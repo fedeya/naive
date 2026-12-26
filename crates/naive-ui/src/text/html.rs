@@ -112,7 +112,6 @@ impl Reader {
         let name = element(node);
         match name {
             "head" | "script" | "style" | "svg" | "template" => return,
-            // The renderer writes the label of an alert.
             "p" if has_class(node, "markdown-alert-title") => return,
             "br" if self.inline => {
                 self.trim();
@@ -131,7 +130,6 @@ impl Reader {
             "code" | "kbd" | "samp" | "tt" => return self.code(&content(node).replace('\n', " ")),
             "table" if !self.cell => return self.table(node, steps),
             "a" => {
-                // An anchor without a destination is only a position.
                 if let Some(url) = attribute(node, "href") {
                     self.open(steps, link(url));
                 }
@@ -139,7 +137,6 @@ impl Reader {
             "em" | "i" | "cite" => self.open(steps, Tag::Emphasis),
             "strong" | "b" => self.open(steps, Tag::Strong),
             "del" | "s" | "strike" => self.open(steps, Tag::Strikethrough),
-            // Keep the cells of a nested table apart.
             "td" | "th" => self.text(" "),
             _ => {
                 if let Some(tag) = block(node, name) {
@@ -176,7 +173,6 @@ impl Reader {
                 self.depth += 1;
             }
         }
-        // These write the text before them without an empty row.
         if matches!(tag, Tag::BlockQuote(_) | Tag::List(_)) {
             self.trim();
             self.inline = false;
@@ -201,7 +197,6 @@ impl Reader {
         if matches!(tag, List(_) | Table) {
             self.close();
         } else {
-            // The renderer writes the text when one of these ends.
             self.trim();
             (self.inline, self.item) = (false, false);
         }
@@ -213,7 +208,6 @@ impl Reader {
         let mut rows = vec![];
         for child in table.children.borrow().iter() {
             match element(child) {
-                // It goes before the grid.
                 "caption" => {
                     self.text(&content(child));
                     self.close();
@@ -473,7 +467,6 @@ fn language(pre: &Handle) -> Option<String> {
             if let Some(language) = name.strip_prefix("language-") {
                 return Some(language.to_owned());
             }
-            // GitHub uses TextMate scopes, such as text-html-basic.
             let scope = name.strip_prefix("highlight-source-");
             let scope = scope.or_else(|| name.strip_prefix("highlight-text-"))?;
             scope.split('-').next().map(str::to_owned)
@@ -611,6 +604,36 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
             ]
         );
         assert_eq!(html.images[&7], ["a.png"]);
+    }
+
+    #[test]
+    fn table_images_use_the_same_column_widths_as_their_labels() {
+        let grid = "<table><tr><th>Before</th><th>After</th></tr><tr><td>old</td><td>new layout with notes</td></tr></table>";
+        let pictures = grid.replace(">old<", "><img src='a' alt='old'><").replace(
+            ">new layout with notes<",
+            "><img src='b' alt='new layout with notes'><",
+        );
+        for width in [20, 28, 46, 80] {
+            let table = render(&pictures, width);
+            assert_eq!(texts(&table.rows), texts(&render(grid, width).rows));
+            let first = &table.rows[3];
+            let columns = &first.cells.as_ref().unwrap().columns;
+            assert_eq!(columns.len(), 2);
+            assert_eq!(first.actions[0].range.start, columns[0].start);
+            assert_eq!(first.actions[1].range.start, columns[1].start);
+        }
+    }
+
+    #[test]
+    fn records_keep_a_header_image_once() {
+        let html = r#"<table><tr><th><img src="icon" alt="key"></th></tr>
+            <tr><td>one</td></tr><tr><td>two</td></tr></table>"#;
+        let result = render(html, 6);
+        assert_eq!(result.images[&0], ["icon"]);
+        assert_eq!(
+            texts(&result.rows),
+            ["key", "──────", "one", "──────", "two"]
+        );
     }
 
     #[test]

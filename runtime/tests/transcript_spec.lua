@@ -119,6 +119,27 @@ end)
 t.describe("Activity footer", function()
   local activity = require("naive.components.activity")
 
+  t.it("shows handoff only while delivering to a different agent in this window", function()
+    local session = { id = 2, provider = "claude" }
+    local ctx = { width = 48, height = 8, status = "sending", elapsed_ms = 0,
+      session = 2, sessions = { { id = 1, provider = "codex", conversation_provider = "claude" }, session },
+      progress = "connecting", interrupt = function() end, vim = true }
+    t.eq("Connecting…", activity(ctx)[2][4].text)
+    session.conversation_provider = "codex"
+    t.eq("Handing off…", activity(ctx)[2][4].text)
+    session.unseen_turns, ctx.progress = 1, "resuming"
+    t.eq("Handing off…", activity(ctx)[2][4].text)
+    ctx.status = "error"
+    t.eq(nil, activity(ctx))
+    session.send_failed, ctx.status = true, "sending"
+    t.eq("Handing off…", activity(ctx)[2][4].text)
+    session.conversation_provider, ctx.status, ctx.progress = "claude", "working", nil
+    ctx.activity = "compacting"
+    t.eq("Compacting…", activity(ctx)[2][4].text)
+    ctx.status, ctx.progress = "sending", "sending"
+    t.eq("Sending…", activity(ctx)[2][4].text)
+  end)
+
   t.it("shares the spinner row with temporary activity and gives delivery priority", function()
     local ctx = { width = 48, height = 8, status = "working", elapsed_ms = 0,
       interrupt = function() end, vim = true }
@@ -197,6 +218,104 @@ t.describe("Activity footer", function()
     t.eq(nil, activity(ctx))
   end)
 
+  t.it("links outstanding tasks and keeps the remaining wait visible after a report", function()
+    local function child(id, title)
+      return { id = id, title = title, parent = 1, links = { ["naive:report"] = "pending" } }
+    end
+    local first, second = child(2, "Review"), child(3, "Run tests")
+    local ctx = { session = 1, width = 50, height = 10, status = "done", sessions = { { id = 1 }, first, second } }
+    local rows = activity(ctx)
+    t.eq("Waiting for 2 agents", rows[2][2].text)
+    t.eq("Review", rows[3][2].text)
+    local focused
+    naive.sessions.focus = function(id) focused = id end
+    rows[4][2].on_click()
+    t.eq(3, focused)
+    ctx.height, second.status = 2, "needs_input"
+    rows = activity(ctx)
+    t.eq("Needs your input · Run tests", rows[1][2].text)
+    t.eq(" +1", rows[1][3].text)
+    ctx.height, second.status = 10, "working"
+    first.links["naive:report"] = "sent"
+    t.eq("Waiting for Run tests", activity(ctx)[2][2].text)
+    second.status = "needs_input"
+    rows = activity(ctx)
+    t.eq("Needs your input · Run tests", rows[2][2].text)
+    t.eq(2, #rows)
+    second.links["naive:report"] = "sent"
+    t.eq(nil, activity(ctx))
+  end)
+
+  t.it("summarizes large groups, preserving requests and the epic's nested progress", function()
+    local parent = { id = 1, links = {} }
+    local sessions = { parent }
+    local ctx = { session = 1, width = 60, height = 10, status = "done", sessions = sessions }
+    for id = 2, 6 do
+      sessions[id] = { id = id, title = "Task " .. id, status = id <= 4 and "working" or "done",
+        parent = id == 6 and 2 or 1,
+        links = { ["naive:subagent"] = "spawn", ["naive:report"] = id <= 4 and "pending" or "sent" } }
+    end
+    local rows = activity(ctx)
+    t.eq(2, #rows)
+    t.eq("Waiting for 3 agents · 1 of 4 completed ▸", rows[2][2].text)
+    assert(rows[2][2].on_click == require("naive.subagents").pick)
+    parent.links["epic:notes"] = "example"
+    t.eq("Waiting for 3 agents · 2 of 5 completed ▸", activity(ctx)[2][2].text)
+    sessions[4].status, ctx.width = "needs_input", 34
+    rows = activity(ctx)
+    t.eq(3, #rows)
+    t.eq("Needs your input · Task 4", rows[2][2].text)
+    t.eq("Waiting for 3 agents · 2/5 ▸", rows[3][2].text)
+    sessions[4].links["naive:report"] = "sent"
+    t.eq("Waiting for 2 agents", activity(ctx)[2][2].text)
+  end)
+
+  t.it("follows the current session title and ignores timers and unrelated tasks", function()
+    local session = { id = 1, links = {
+      ["naive:schedule:1"] = '{"action":"prompt","wait":{"on":"session","key":"other","name":"Old"}}',
+      ["naive:schedule:2"] = '{"action":"prompt","next":1234}',
+    } }
+    local other = { id = 2, uuid = "other", title = "Build" }
+    local ctx = { session = 1, width = 50, height = 10, status = "done", sessions = { other, session } }
+    t.eq("Waiting for Build", activity(ctx)[2][2].text)
+    session.links["naive:schedule:1"] = nil
+    t.eq(nil, activity(ctx))
+    session.background = 2
+    t.eq("Waiting for 2 background tasks", activity(ctx)[2][2].text)
+    session.send_failed = true
+    t.eq(nil, activity(ctx))
+  end)
+
+  t.it("distinguishes merge waits, passive watches and due prompts", function()
+    local session = { id = 1, links = {} }
+    local ctx = { session = 1, width = 60, height = 10, status = "done", sessions = { session } }
+    local url = "https://github.com/demo/shop/pull/123"
+    local entry = { action = "prompt", wait = { on = "pull_request", key = url } }
+    local function draw()
+      session.links["naive:schedule:1"] = naive.json.encode(entry)
+      return activity(ctx)
+    end
+    local opened
+    require("naive.links").open = function(link) opened = link end
+    local rows = draw()
+    t.eq("Waiting for PR #123 to merge or close", rows[2][2].text)
+    t.eq("    Will resume automatically", rows[3][1].text)
+    rows[2][2].on_click()
+    t.eq(url, opened)
+    session.stage = "settled"
+    t.eq(nil, draw())
+    session.stage, entry.next = nil, 1
+    t.eq("Resuming…", draw()[2][2].text)
+    entry.next, entry.wait.on, entry.action = nil, "activity", "activity"
+    t.eq("Watching PR #123 for CI and review updates", draw()[2][2].text)
+    ctx.height, ctx.width = 2, 18
+    rows = draw()
+    t.eq(1, #rows)
+    assert(naive.str.width(rows[1][2].text) <= 14)
+    naive.g.schedules = false
+    t.eq(nil, draw())
+  end)
+
   t.it("uses elapsed time and pauses for requests without hiding stop", function()
     local ctx = { width = 24, height = 8, status = "working", elapsed_ms = 95,
       interrupt = function() end, vim = true }
@@ -213,6 +332,82 @@ t.describe("Activity footer", function()
 end)
 
 t.describe("Image previews", function()
+  t.it("shares a pending file between Markdown and a tool and only activates decoded pixels", function()
+    local pending, loaded = {}, { width = 640, height = 480, graphic = "abc" }
+    local thumbnail = { width = 640, height = 480, source = { key = "file" } }
+    local item = { data = { images = { { offset = 6, thumbnail = thumbnail } } } }
+    local tool = { data = { thumbnail = thumbnail }, status = "completed" }
+    naive.defer = function(_, run) pending[#pending + 1] = run end
+    naive.image.decode = function(source)
+      t.eq("file", source.key)
+      return loaded
+    end
+    local function message() return transcript.bodies.message(item).images[1] end
+    t.eq({ offset = 6, thumbnail = thumbnail }, message())
+    t.eq(thumbnail, transcript.bodies.tool(tool, { expanded = true }).thumbnail)
+    t.eq(1, #pending)
+    pending[1]()
+    t.eq({ offset = 6, thumbnail = loaded, value = "image:abc" }, message())
+    t.eq(loaded, transcript.bodies.tool(tool, { expanded = true }).thumbnail)
+    t.eq(1, #pending)
+  end)
+
+  t.it("keeps the text when the file disappears after measurement", function()
+    local thumbnail = { source = { key = "gone" } }
+    local item = { data = { images = { { offset = 6, thumbnail = thumbnail } } } }
+    local start
+    naive.defer = function(_, run) start = run end
+    naive.image.decode = function() return nil end
+    t.eq(thumbnail, transcript.bodies.message(item).images[1].thumbnail)
+    start()
+    t.eq({}, transcript.bodies.message(item).images)
+  end)
+
+  t.it("loads a restored video once after layout and retains the link on failure", function()
+    local pending, calls = {}, 0
+    local path = "/work/demo clip.mp4"
+    local stat = { type = "file", size = 42, mtime = 1 }
+    naive.fs.stat = function() return stat end
+    local video = require("naive.video")
+    local source = { video = true, path = path, key = video.key(path, stat) }
+    local placeholder = { width = 640, height = 360, source = source }
+    local item = { data = { images = { { offset = 10, thumbnail = placeholder, video = path } } } }
+    local function render() return transcript.bodies.message(item).images end
+    naive.defer = function(_, run) pending[#pending + 1] = run end
+    naive.system = function(argv, opts)
+      calls = calls + 1
+      t.eq("ffmpeg", argv[1])
+      t.eq(path, opts.stdin_path)
+      assert(opts.binary)
+      return calls == 1 and { code = 0, stdout = "png" } or { code = 1 }
+    end
+    naive.image.decode = function(bytes)
+      t.eq("png", bytes)
+      return { width = 180, height = 360, graphic = "abc" }
+    end
+    t.eq(placeholder, render()[1].thumbnail)
+    t.eq(path, render()[1].value)
+    t.eq(0, calls)
+    t.eq(1, #pending)
+    pending[1]()
+    t.eq("abc", render()[1].thumbnail.graphic)
+    t.eq(path, render()[1].value)
+    t.eq(1, #pending)
+    stat.mtime = 2
+    source.key = video.key(path, stat)
+    t.eq(placeholder, render()[1].thumbnail)
+    pending[2]()
+    t.eq({}, render())
+    t.eq(2, #pending)
+    stat.mtime = 3
+    source.key = video.key(path, stat)
+    t.eq(placeholder, render()[1].thumbnail)
+    stat.mtime = 4
+    pending[3]()
+    t.eq(2, calls)
+    t.eq({}, render())
+  end)
+
   t.it("opens video posters in the system player and skips them in :images", function(app)
     app:open("/work/project")
     local path = "/work/project/demo clip.mp4"

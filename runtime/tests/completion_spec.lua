@@ -56,9 +56,23 @@ t.describe("Completion without an input", function()
     naive.defer = function(ms, fn)
       if ms == 0 then assert(not start) start = fn end
     end
+    os.getenv = function() return nil end
     naive.system = function(argv, opts, done)
-      t.eq("pr", argv[2])
+      if argv[1] == "gh" then
+        t.eq("auth", argv[2])
+        return done({ code = 0, stdout = "test-token" })
+      end
+      t.eq("git", argv[1])
       t.eq("/work", opts.cwd)
+      done({ code = 0, stdout = [[remote.origin.url git@github.com:A/B.git
+remote.upstream.url https://github.com/other/b.git
+remote.origin.gh-resolved base]] })
+    end
+    naive.net.request = function(url, opts, done)
+      t.eq("https://api.github.com/graphql", url)
+      local input = naive.json.decode(opts.body)
+      t.eq({ owner = "a", name = "b" }, input.variables)
+      assert(input.query:find("pullRequests") and input.query:find("states:OPEN"))
       finish = done
     end
     local loading = a:complete({ text = "#pr:1", cwd = "/work" }, function() error("obsolete") end)
@@ -66,15 +80,41 @@ t.describe("Completion without an input", function()
     start()
     a:complete({ text = "See #pr:2", cwd = "/work" }, function(r) first = r end)
     b:complete({ text = "#pr:1", cwd = "/work" }, function(r) second = r end)
-    finish({ code = 0, stdout = [[
+    finish({ status = 200, body = [[
+      {"data":{"repository":{"items":{"nodes":
       [{"number":1,"title":"Docs","url":"https://github.com/a/b/pull/1"},
        {"number":2,"title":"Tests","url":"https://github.com/a/b/pull/2"}]
+      }}}}
     ]] })
     t.eq(false, first.pending)
     t.eq(4, first.range.start)
     t.eq("#2", first.items[1].label)
     t.eq("#1", second.items[1].label)
     t.eq("github", second.items[1].source)
+  end)
+
+  t.it("uses GH_REPO for issues and rejects a host other than github.com", function()
+    local source = require("naive.sources.github").entries[2]
+    local override = "github.com/demo/app"
+    os.getenv = function(key) if key == "GH_REPO" then return override end end
+    naive.defer = function(ms, run) if ms == 0 then run() end end
+    naive.system = function(argv, _, done)
+      t.eq("gh", argv[1])
+      t.eq("auth", argv[2])
+      done({ code = 0, stdout = "token" })
+    end
+    naive.net.request = function(_, opts, done)
+      local input = naive.json.decode(opts.body)
+      t.eq({ owner = "demo", name = "app" }, input.variables)
+      assert(input.query:find("issues") and input.query:find("states:OPEN"))
+      local nodes = { { number = 5, title = "Bug", url = "https://github.com/demo/app/issues/5" } }
+      done({ status = 200, body = naive.json.encode({ data = { repository = { items = { nodes = nodes } } } }) })
+    end
+    local items = source.items({ root = "/pending" })
+    t.eq("https://github.com/demo/app/issues/5", items[1].text)
+    override = "other.example/demo/app"
+    local _, hint = source.items({ root = "/other" })
+    t.eq("Expected a github.com repository", hint)
   end)
 
   t.it("adapts the same source for a draft without running a task", function()
@@ -168,9 +208,15 @@ t.describe("File mentions", function()
   end)
 end)
 
-t.describe("Session reference text", function()
+t.describe("Mention text", function()
+  t.it("keeps model labels in previews and leaves unrelated links visible", function()
+    local conversation = require("naive.conversation")
+    local preview = "Ask @[Opus](model:opencode:vendor/opus:latest) about @[docs](https://example.com)"
+    t.eq("Ask @Opus about @[docs](https://example.com)", conversation.title({ preview = preview }))
+  end)
+
   t.it("maps UTF-8 labels to the chosen UUID even for duplicate titles", function()
-    local source = require("naive.sources.sessions")
+    local source = require("naive.mentions")
     local first = "@[Diseño del menú](session:019a-abcd)"
     local second = "@[Diseño del menú](session:019b-ef01)"
     local before = "Compará 🍊 "

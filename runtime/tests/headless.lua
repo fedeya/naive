@@ -1,4 +1,3 @@
--- Run through the CLI so these checks exercise the real TUI and backend bridge.
 local function eventually(app, ready)
   for _ = 1, 20 do
     app:wait(10)
@@ -7,7 +6,6 @@ local function eventually(app, ready)
   error(app:screen())
 end
 
--- A stray q in normal mode keeps the session and draft open.
 do
   local app = naive.headless.new()
   app:open("/work/project")
@@ -45,7 +43,6 @@ for x, y, symbol, fg, bg in cells do
 end
 assert(count == 64 * 16 and styled)
 
--- Live changes repaint existing rows and stay local to this client.
 do
   local function has_background(app, color)
     for _, _, _, _, bg in app:cells() do
@@ -63,16 +60,17 @@ do
   assert(not has_background(a, "#123456"))
 end
 
--- Actions run inside the chosen UI state and go through normal dispatch.
 assert(a:lua("probe = 12; print('hi'); return naive.projects.current()") == 'hi\n"/work/project"')
 assert(a:lua("=probe") == "12" and b:lua("=probe") == "nil")
+a:lua("naive.defer(0, function() probe = 13 end)")
+a:wait(0)
+assert(a:lua("=probe") == "13")
 local before = #a:inspect().windows
 a:lua("naive.windows.split('right')")
 assert(#a:inspect().windows == before + 1)
 a:lua("naive.projects.open('/work/other')")
 assert(a:lua("=naive.projects.current()") == '"/work/other"')
 
--- Only the heading button opens the new-session picker.
 local sidebar = naive.headless.new()
 sidebar:open("/work/first")
 local original = sidebar:inspect()
@@ -82,8 +80,6 @@ assert(after.dialog == original.dialog and after.focused == original.focused)
 sidebar:click(28, 0)
 assert(sidebar:screen():find("Choose project"))
 
--- Nine rows fit below the header row: a project, its section and seven of
--- its sessions. Only Enter changes sessions.
 local sessions = naive.headless.new({ width = 80, height = 11 })
 sessions:lua("require('naive.sessions').group = function() return 'work', 'work' end")
 for i = 1, 9 do
@@ -115,7 +111,6 @@ assert(not ui:screen():find("Transcript ·", 1, true), ui:screen())
 ui:feed("<leader>wz")
 assert(ui:screen():find("zoom") and not ui:screen():find("live"), ui:screen())
 
--- A reply below the viewport stays flagged until the reader returns to live output.
 local history = naive.headless.new({ width = 132, height = 16 })
 history:open("/work/history")
 history:submit("Review the changes")
@@ -148,7 +143,6 @@ assert(not history:screen():find("New messages"))
 history:scroll(45, 5, "up")
 assert(not history:screen():find("New messages"))
 
--- Nothing is out of sight here, whichever block is selected.
 local short = naive.headless.new({ width = 100, height = 24 })
 short:open("/work/short")
 short:submit("Check the build")
@@ -163,7 +157,6 @@ short:notify("reply", { session = 1, text = ("A file\n"):rep(40) .. "Last file" 
 assert(short:screen():find("Last file"), short:screen())
 assert(not short:screen():find("New messages"), short:screen())
 
--- Interrupt from the composer without losing the draft or touching another session.
 local stop = naive.headless.new()
 stop:open("/work/background")
 stop:submit("Keep working")
@@ -173,7 +166,6 @@ for _, keys in ipairs({ "<prefix>x", "<Esc><leader>x", "<Esc>:interrupt<CR>", "<
   stop:feed("<Esc>idraft")
   assert(stop:screen():find("Ctrl-a x interrupt", 1, true), stop:screen())
   if keys == "<C-c>" then
-    -- Cancel insert mode, selections, operators and partial mappings first.
     stop:feed("<C-c>v<C-c>d<C-c><leader><C-c>")
     assert(stop:inspect().mode == "Normal")
     stop:lua('assert(naive.sessions.turns(2, { last = 1 })[1].status == "working")')
@@ -189,7 +181,6 @@ end
 stop:feed(":interrupt<CR>")
 assert(stop:screen():find("No interruptible turn in the current session", 1, true))
 
--- Wait for a synthetic checkout with a submitted prompt and a separate draft.
 local pending = naive.headless.new({ width = 60, height = 14 })
 pending:lua([[
   require("naive.checkouts").create = function(_, done, report)
@@ -220,8 +211,6 @@ pending:notify("reply", { session = 1, text = "First reply" })
 screen = pending:screen()
 assert(screen:find("First reply") and screen:find("Next draft"), screen)
 
--- Click the actual cells of a rendered reply, including the continuation of a
--- long URL. Capture process arguments instead of launching desktop apps.
 local links = naive.headless.new({ width = 80, height = 20 })
 links:open("/work/links")
 links:lua([[
@@ -262,7 +251,6 @@ click_glyph("Q", "nil", 1)
 links:resize(110, 24)
 click_glyph("Z", '"' .. url .. '"')
 
--- A plugin can hand out work in any project without disturbing the user.
 local board = naive.headless.new({ width = 100, height = 24 })
 board:open("/work/project")
 board:feed("i")
@@ -301,11 +289,9 @@ board:lua([[
     assert(not pcall(naive.sessions.create, { cwd = "/work/api", [field] = "x" }))
   end
 ]])
--- Without background it takes focus and still sends the prompt.
 board:lua([[naive.sessions.create({ cwd = "/work/api", prompt = "Look at this" })]])
 assert(board:inspect().session == 4 and board:screen():find("Look at this", 1, true), board:screen())
 
--- Open delegated sessions from their rows in the parent's transcript.
 local lead = naive.headless.new({ width = 160, height = 30 })
 lead:open("/work/project")
 lead:submit("Delegate the review")
@@ -339,14 +325,12 @@ for _, keys in ipairs({ "<leader>wv", "<leader>ws", "<CR>" }) do
   lead:feed(keys)
   assert(lead:inspect().session == 2, keys .. lead:screen())
   assert(lead:screen():find("Read the parser"), lead:screen())
-  -- A split keeps the parent visible.
   assert((lead:screen():find("Deleted task") ~= nil) == (keys ~= "<CR>"), keys .. lead:screen())
   lead:feed("<Esc><leader>ab")
   assert(lead:inspect().session == 1, keys .. lead:screen())
   if keys ~= "<CR>" then lead:lua("naive.windows.close(naive.windows.find({ resource = naive.sessions.list()[2].conversation }).id)") end
 end
 
--- Changing agents keeps the current chat and sends context only on submit.
 local chat = naive.headless.new()
 chat:open("/work/project")
 chat:submit("Review the parser")
@@ -367,7 +351,7 @@ chat:lua([[
   end)
 ]])
 chat:feed("<leader>agclaude<CR>")
-assert(chat:screen():find("Codex → Claude"), chat:screen())
+assert(chat:screen():find(" Claude *\n") and not chat:screen():find("Codex → Claude"), chat:screen())
 chat:feed("<leader>agcodex<CR>")
 eventually(chat, function()
   return chat:lua("=table.concat(switches, ',')") == '"codex/claude,claude/codex"'
@@ -395,7 +379,7 @@ assert(chat:lua("=captured"):find("Parser is ready"))
 assert(chat:screen():find("Review the parser") and chat:screen():find("Continue"))
 chat:notify("reply", { session = 1, text = "Added parser checks" })
 chat:feed("<Esc><leader>agcodex<CR>")
-assert(chat:screen():find("Claude → Codex · resume"), chat:screen())
+assert(chat:screen():find(" Codex *\n") and not chat:screen():find("Claude → Codex"), chat:screen())
 assert(chat:lua("=calls") == "1")
 chat:submit("Review those tests")
 assert(chat:screen():find("─  Claude → Codex  ─", 1, true), chat:screen())
@@ -406,10 +390,12 @@ chat:notify("reply", { session = 1, text = "All green" })
 chat:submit("One more thing")
 assert(chat:lua("=calls") == "2")
 
--- A plugin can veto a switch and replace context, thread selection and labels.
 chat:notify("reply", { session = 1, text = "Done" })
 chat:lua([[
   naive.group("handoff"):clear()
+  naive.on("session.agent_label", function(event)
+    event.label = "Selected " .. event.label
+  end)
   naive.on("session.before_backend_change", function(event)
     event.cancelled = true
   end, { once = true })
@@ -420,16 +406,14 @@ chat:lua([[
   end)
 ]])
 chat:feed("<Esc><leader>agclaude<CR>")
--- The earlier handoff stays in the transcript. Check the composer label.
-assert(chat:screen():find(" Codex *\n") and not chat:screen():find("Codex → Claude *\n"), chat:screen())
+assert(chat:screen():find(" Codex *\n") and not chat:screen():find("Selected Claude"), chat:screen())
 chat:feed("<leader>agclaude<CR>")
-assert(chat:screen():find("Codex → Claude *\n") and not chat:screen():find("· resume"), chat:screen())
+assert(chat:screen():find("Selected Claude *\n"), chat:screen())
 assert(chat:lua("=replacement") == "nil")
 chat:submit("With my own plugin")
 assert(chat:lua("=replacement") == '"claude"')
 assert(chat:lua("=calls") == "2")
 
--- Listen to a background agent without playing audio on the test machine.
 local sounds = naive.headless.new()
 sounds:lua([[
   naive.g.github = false
@@ -445,10 +429,9 @@ sounds:open("/work/agent")
 sounds:submit("review")
 sounds:open("/work/other")
 sounds:notify("approval", { session = 1, text = "Run tests?" })
-sounds:wait(20)
-assert(sounds:lua("=#played") == "1")
+eventually(sounds, function() return sounds:lua("=#played") == "1" end)
 sounds:notify("reply", { session = 1, text = "Done" })
-sounds:wait(20)
+eventually(sounds, function() return sounds:lua("=#played") == "2" end)
 assert(sounds:lua("=#played == 2 and played[1] ~= played[2]") == "true")
 assert(sounds:screen():find("Agent finished · review", 1, true), sounds:screen())
 sounds:submit("fail")
@@ -463,7 +446,6 @@ sounds:notify("reply", { session = 2, text = "Done" })
 sounds:wait(20)
 assert(sounds:lua("=#played") == "2")
 
--- Creation runs once per local session. Switching back only emits entry.
 local lifecycle = naive.headless.new()
 lifecycle:lua([[
   seen = {}
@@ -478,14 +460,12 @@ lifecycle:lua([[
 lifecycle:open("/work/alpha")
 lifecycle:lua('naive.projects.open("/work/beta")')
 lifecycle:lua('naive.sessions.focus(1)')
-lifecycle:wait(40)
+eventually(lifecycle, function() return lifecycle:lua("=#seen") == "5" end)
 assert(lifecycle:lua('=table.concat(seen, ",")') == '"new alpha,enter 1,new beta,enter 2,enter 1"')
 
--- A quick return before deferred listeners run must never delete the active session.
 assert(lifecycle:lua("=#naive.sessions.list()") == "1")
 assert(lifecycle:inspect().session == 1)
 
--- Check the first departure with the real navigation bindings and event queue.
 local empty = naive.headless.new()
 empty:open("/work/project")
 empty:submit("keep this conversation")
@@ -521,7 +501,47 @@ assert(leave_new(project, 'naive.tabs.rename("review")') == "2")
 assert(leave_new(project, 'naive.sessions.set_stage(2, "review")') == "2")
 assert(leave_new(project, 'naive.group("empty_sessions"):clear()') == "2")
 
--- A one-column PNG with a red pixel above a blue one.
+for _, shortcut in ipairs({ "t", "%" }) do
+  local nav = naive.headless.new({ width = 110, height = 26, projects = { "/work/never-opened" } })
+  nav:open("/work/alpha")
+  nav:feed("<prefix>" .. shortcut)
+  assert(nav:inspect().mode == "Terminal", nav:screen())
+  local win = nav:inspect().focused
+  nav:feed("<prefix>n/work/beta<CR>")
+  nav:feed("keep this draft")
+  assert(nav:inspect().session == 2, nav:screen())
+  nav:feed("<prefix>p")
+  assert(nav:screen():find("Switch project") and not nav:screen():find("never%-opened"), nav:screen())
+  nav:feed("<C-c><prefix>o")
+  assert(nav:screen():find("Running terminals") and not nav:screen():find("never%-opened"), nav:screen())
+  nav:feed("alpha<CR>")
+  local state = nav:inspect()
+  assert(state.session == 1 and state.mode == "Terminal" and state.focused == win, nav:screen())
+  assert(nav:lua("=#naive.terminals.list()") == "1")
+  assert(nav:lua("=naive.tabs.count()") == (shortcut == "t" and "2" or "1"))
+  nav:feed("<prefix>pbeta<CR>")
+  assert(nav:screen():find("keep this draft"), nav:screen())
+  assert(nav:inspect().session == 2, nav:screen())
+end
+
+do
+  local nav = naive.headless.new({ width = 100, height = 24 })
+  nav:open("/work/alpha")
+  nav:feed("<Esc>idraft one")
+  nav:lua('naive.sessions.create({ cwd = "/trees/feature", project = "/work/alpha" })')
+  nav:feed("<Esc>idraft two")
+  nav:lua('naive.sessions.focus(1)')
+  nav:open("/work/beta")
+  nav:feed("<prefix>p")
+  assert(nav:screen():find("2/2") and not nav:screen():find("/trees/feature"), nav:screen())
+  nav:feed("alpha<CR>")
+  assert(nav:inspect().session == 1, nav:screen())
+  nav:lua("naive.sessions.focus(2)")
+  nav:lua("naive.sessions.focus(3)")
+  nav:feed("<Esc>:projects alpha<CR>")
+  assert(nav:inspect().session == 2 and nav:inspect().sessions == 3, nav:screen())
+end
+
 local images = naive.headless.new({ width = 100, height = 30 })
 images:open("/work/example")
 images:submit("Review this image")
@@ -550,7 +570,6 @@ assert(thumbnail_visible(), images:screen())
 images:resize(36, 20)
 assert(images:screen():find("▀"))
 
--- The thumbnail opens a full-window dialog. The header still toggles output.
 images:resize(100, 30)
 local before = images:screen()
 images:click(left, top)
@@ -568,7 +587,6 @@ assert(images:screen() == before)
 images:click(left, top - 1)
 assert(not images:screen():find("▀"))
 
--- The prompt and approval belong to the chat, including while the shell has focus.
 local function pane(app, title)
   local match
   for _, window in ipairs(app:inspect().windows) do
@@ -612,7 +630,6 @@ for _, size in ipairs({ { 96, 21 }, { 48, 15 } }) do
   assert(text:find("1/3") and text:find("report?", 1, true) and text:find("CSV +JSON +PDF +Markdown"), text)
   assert(not text:find("Easy to edit") and not text:find("<leader>r"), text)
 end
--- Repaint a pending batch in place, including the clickable space around a choice.
 local function question_colors()
   local cells = {}
   for x, y, symbol, _, bg in questions:cells() do
@@ -634,7 +651,6 @@ questions:lua([[naive.colorscheme("naive", { overrides = {
 } })]])
 local panel, choice = question_colors()
 assert(panel == "#123456" and choice == "#654321")
--- An inline choice starts the same editable batch. Nothing is sent before the last page.
 questions:click(31, 9)
 assert(questions:screen():find("Question 2 of 3") and questions:screen():find("Type your answer…"), questions:screen())
 questions:feed("<CR>")
@@ -664,7 +680,6 @@ questions:feed("<Down><CR>")
 assert(questions:lua([=[=submitted == '["Parquet","Equipo de diseño",2]']=]) == "true")
 assert(questions:screen():find("keep my draft") and not questions:screen():find("3/3"))
 
--- Normal mode navigates choices. Switching modes alone keeps the current answer.
 questionnaire("second")
 questions:feed("<leader>r")
 assert(questions:inspect().mode == "Insert" and questions:screen():find("Esc normal"))
@@ -677,7 +692,6 @@ assert(questions:inspect().mode == "Insert" and questions:screen():find("› 2  
 questions:feed("<Esc><CR><C-s>2<CR>")
 assert(questions:lua([=[=submitted == '[2,false,2]']=]) == "true", questions:screen())
 
--- A leading digit is text in Insert. Vim edits and undo use the same field.
 questionnaire("third")
 questions:feed("<leader>r2026<Space>weekly<Space>report<Esc>")
 assert(questions:inspect().dialog == "2026 weekly report")
@@ -694,7 +708,6 @@ assert(questions:screen():find("keep my draft"))
 questions:feed("<leader>r<Esc><CR><C-s><CR>")
 assert(questions:lua([=[=submitted == '["2026 monthly report",false,1]']=]) == "true")
 
--- Unrelated questions remain separate. Plain action IDs still work for plugins.
 for _, title in ipairs({ "Another format?", "Which theme?" }) do
   questions:notify("request", { session = 1, request = {
     id = title, kind = "question", title = title, actions = { { id = "default", label = "Default" } },
@@ -710,7 +723,6 @@ assert(questions:lua('=submitted == "default"') == "true")
 assert(questions:screen():find("Which theme"))
 questions:feed("<leader>r<CR>")
 
--- Approvals use the same card, but every dialog needs an explicit decision.
 local approvals = naive.headless.new({ width = 48, height = 15 })
 approvals:open("/work/chat")
 approvals:submit("Check the build")
@@ -759,7 +771,6 @@ assert(command:find("printf 'done'") and command:find("Approve for this session"
 approvals:feed("2<CR>")
 assert(approvals:lua('=decision == "cmd/approve_session"') == "true")
 
--- The pending picker groups actions by request, including decline-only prompts.
 permission("first", "Check settings", { { id = "approve", label = "Approve" }, decline })
 permission("second", "Unsupported form", { decline })
 approvals:feed("<leader>r")
@@ -800,6 +811,38 @@ assert(not split:screen():find("Codex") and not split:screen():find("keep this d
 split:feed("<prefix>wz")
 assert(split:screen():find("keep this draft") and split:screen():find("Run tests?"))
 
+do
+  local app = naive.headless.new({ width = 70, height = 30 })
+  app:open("/work/chat")
+  app:feed("<Esc>:resize<CR>")
+  assert(app:screen():find("No visible split"), app:screen())
+  app:feed("<prefix>%")
+  local shell = pane(app, "Terminal")
+  app:feed("<prefix>wr<C-h><C-h>")
+  assert(app:screen():find("Resize"), app:screen())
+  app:feed("<Esc>")
+  assert(pane(app, "Terminal").bounds[3] == shell.bounds[3] + 10)
+  assert(app:inspect().mode == "Terminal" and app:inspect().focused == shell.id)
+  app:feed("<C-h>")
+  assert(app:inspect().focused == pane(app, "Transcript").id)
+  app:feed("<leader>wrl<CR>")
+  assert(pane(app, "Terminal").bounds[3] == shell.bounds[3])
+  app:feed("idraft<prefix>wr<Right><Esc>!")
+  assert(app:lua("=naive.sessions.draft(1)") == '"draft!"')
+  assert(pane(app, "Terminal").bounds[3] == shell.bounds[3] - 10)
+end
+
+do
+  local app = naive.headless.new({ width = 36, height = 24 })
+  app:open("/work/chat")
+  app:feed('<prefix>"')
+  local height = pane(app, "Terminal").bounds[4]
+  app:feed("<prefix>wr<C-k><Esc>")
+  assert(pane(app, "Terminal").bounds[4] == height + 5)
+  app:feed("<prefix>wrjjjj<Esc>")
+  assert(pane(app, "Terminal").bounds[4] == 4)
+end
+
 local below = naive.headless.new({ width = 60, height = 24 })
 below:open("/work/chat")
 below:feed('<prefix>"')
@@ -818,7 +861,6 @@ assert(below:inspect().focused == upper and below:inspect().mode == "Terminal")
 below:feed("<C-j>")
 assert(below:inspect().focused == lower and below:inspect().mode == "Terminal")
 
--- Terminal mappings are independent and can replace themselves during dispatch.
 local mapped = naive.headless.new({ width = 100, height = 24 })
 mapped:open("/work/chat")
 mapped:lua([[
@@ -835,8 +877,6 @@ assert(mapped:inspect().focused == pane(mapped, "Transcript").id)
 mapped:feed("<C-h>")
 assert(mapped:inspect().focused == pane(mapped, "Sessions").id)
 
--- An expression picks the action from the program in front. Without one, the
--- program receives the key. Nothing runs here, so the pane leaves typing instead.
 local expr = naive.headless.new({ width = 100, height = 24 })
 expr:open("/work/chat")
 expr:lua([[
@@ -863,7 +903,6 @@ assert(expr:lua("=seen"):find("sh terminal://", 1, true), expr:lua("=seen"))
 assert(expr:inspect().focused == editor)
 expr:feed("<C-g>")
 assert(expr:screen():find("chosen"), expr:screen())
--- Lua moves by direction with the geometry that shortcuts use.
 local move = naive.headless.new({ width = 100, height = 24 })
 move:open("/work/chat")
 move:submit("Inspect")
@@ -882,14 +921,12 @@ move:lua('naive.panels.focus("up"); naive.panels.neighbor("up")')
 move:lua('naive.panels.focus("left")')
 assert(move:inspect().focused == pane(move, "Sessions").id)
 move:lua('naive.panels.focus("right")')
--- The command line covers the panels and still acts on the ones below it.
 move:feed(":")
 move:type('lua if naive.panels.focus("right") then naive.windows.zoom() end')
 move:feed("<CR>")
 assert(move:inspect().focused == program and move:inspect().mode == "Terminal")
 assert(not pane(move, "Transcript"), move:screen())
 move:feed("<prefix>wz")
--- An expression can look around, but only the function it returns can move.
 move:lua([[
   naive.keymap.set("t", "<C-g>", function()
     if naive.panels.neighbor("left") then return function() naive.panels.focus("left") end end
@@ -900,7 +937,6 @@ assert(move:inspect().focused == transcript)
 local ok, err = pcall(move.lua, move, 'naive.panels.focus("north")')
 assert(not ok and tostring(err):find("expected left, down, up or right", 1, true), tostring(err))
 
--- A broken expression reports the problem and never types the key.
 for body, message in pairs({
   ['return "missing.command"'] = "Unknown command · missing.command",
   ["return 42"] = "to return an action or nil, got integer",
@@ -914,7 +950,36 @@ for body, message in pairs({
   assert(not ok and tostring(err):find(message, 1, true), tostring(err))
 end
 
--- Two views of the same stream share one draft, attached to the last focused view.
+do
+  local app = naive.headless.new({ width = 120, height = 24 })
+  app:lua([[
+    local conversation = require("naive.components.conversation")
+    conversation:before("transcript", "composer")
+    conversation:after("composer", "project", function(ctx)
+      assert(ctx.width == ctx.window.width)
+      if ctx.owns_draft then return naive.ui.text("Draft project", { height = 1 }) end
+    end)
+  ]])
+  app:open("/work/demo")
+  app:submit("Inspect changes")
+  app:notify("approval", { session = 1, text = "Run tests?" })
+  eventually(app, function() return app:screen():find("Run tests?", 1, true) end)
+  app:feed("<Esc>iKeep this<Esc><leader>wv")
+  local function check(right)
+    local prompt = pane(app, "Prompt")
+    assert((prompt.bounds[1] >= 75) == right and prompt.bounds[2] == 0, app:screen())
+    local screen = app:screen()
+    for _, text in ipairs({ "Keep this", "Draft project", "Run tests?" }) do
+      local _, last = screen:find(text, 1, true)
+      assert(last and not screen:find(text, last + 1, true), screen)
+    end
+    return prompt.id
+  end
+  local id = check(true)
+  app:feed("<C-h>")
+  assert(check(false) == id)
+end
+
 local views = naive.headless.new({ width = 60, height = 18 })
 views:open("/work/chat")
 views:submit("Inspect")
@@ -926,11 +991,9 @@ views:feed("<C-h>")
 local left = pane(views, "Prompt")
 assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 29)
 
--- The divider is shared by both windows and joins splits on either side.
 views:feed("<leader>ws")
 assert(views:screen():find("─┤"), views:screen())
 
--- Only the divider cells that touch the focused window use the active color.
 local function dividers(app)
   local names, colors = { ["#6be5bb"] = "active", ["#3f4352"] = "idle" }, {}
   for x, y, symbol, fg in app:cells() do
@@ -938,7 +1001,41 @@ local function dividers(app)
   end
   return colors
 end
--- The lower left window has focus. Its top and right edges are active.
+do
+  local app = naive.headless.new({ width = 60, height = 18 })
+  app:open("/work/chat")
+  app:feed("<prefix>%")
+  local shell = pane(app, "Terminal")
+  local colors = dividers(app)
+  assert(colors["29,8"] == "idle" and colors["29,9"] == "active")
+  app:feed("<prefix>hh")
+  assert(pane(app, "Terminal").bounds[3] == 40)
+  app:feed("l")
+  assert(pane(app, "Terminal").bounds[3] == 30)
+  app:drag(29, 4, 24, 8)
+  assert(pane(app, "Terminal").bounds[3] == 35, app:screen())
+  assert(app:inspect().focused == shell.id and app:inspect().mode == "Terminal")
+  app:feed("<C-h>")
+  colors = dividers(app)
+  assert(colors["24,8"] == "active" and colors["24,9"] == "idle")
+  app:feed("i<prefix><C-h><C-h>xhj")
+  assert(pane(app, "Terminal").bounds[3] == 45)
+  assert(app:lua("=naive.sessions.draft(1)") == '"xhj"')
+end
+
+do
+  local app = naive.headless.new({ width = 60, height = 18 })
+  app:open("/work/chat")
+  app:feed('<prefix>"')
+  local colors = dividers(app)
+  assert(colors["29,8"] == "idle" and colors["30,8"] == "active")
+  app:drag(9, 8, 8, 0)
+  assert(pane(app, "Terminal").bounds[4] == 12)
+  app:feed("<C-k>")
+  colors = dividers(app)
+  assert(colors["29,4"] == "active" and colors["30,4"] == "idle")
+end
+
 local focus, marks = pane(views, "Prompt").bounds, dividers(views)
 local edge = focus[1] + focus[3]
 assert(marks[edge .. "," .. focus[2]] == "active", views:screen())
@@ -953,7 +1050,6 @@ assert(not views:screen():find("│"), views:screen())
 views:resize(25, 18)
 assert(views:screen():find("─┼─"), views:screen())
 
--- A replacement layout can put controls on terminals and leave chats untouched.
 local custom = naive.headless.new({ width = 60, height = 20 })
 custom:open("/work/tool")
 custom:lua([[
@@ -984,13 +1080,11 @@ assert(not pane(custom, "Prompt") and pane(custom, "Terminal").bounds[2] == 1)
 custom:feed("<prefix>wz")
 assert(custom:screen():find("Active 60x19 / 1"), custom:screen())
 
--- Passive notifications leave the editor focused.
 local alerts = naive.headless.new({ width = 80, height = 20 })
 alerts:open("/work/alpha")
 alerts:submit("Review")
 alerts:notify("reply", { session = 1, text = "Ready" })
-alerts:wait(30)
-assert(alerts:screen():find("✓ Agent finished", 1, true), alerts:screen())
+eventually(alerts, function() return alerts:screen():find("✓ Agent finished", 1, true) end)
 alerts:feed("<Esc>i")
 local focus = alerts:inspect().focused
 alerts:lua([[
@@ -1009,7 +1103,6 @@ assert(alerts:screen():find("✓ Indexed", 1, true))
 alerts:wait(150)
 assert(not alerts:screen():find("Indexed"))
 
--- A notification received while picking a session gets its full lifetime on first display.
 local floats = naive.headless.new({ width = 80, height = 24 })
 floats:open("/work/pickers")
 floats:feed("<Esc><leader>s")
@@ -1022,8 +1115,6 @@ assert(floats:screen():find("Build finished"), floats:screen())
 floats:wait(150)
 assert(not floats:screen():find("Build finished"))
 
--- The lightweight dialog fixture only exposes rows and preview text. Check
--- the sign-in actions on the actual footer at both picker widths.
 do
   local inspector = naive.headless.new({ width = 128, height = 26 })
   inspector:open("/work/project")
@@ -1045,8 +1136,6 @@ do
   assert(inspector:screen():find("x cancel", 1, true), inspector:screen())
 end
 
--- Only active actions appear in the footer. A key pressed during loading
--- still applies to the selected match when the items arrive.
 floats:lua([[
   naive.ui.select(function(done) load_items = done end, {
     actions = {
@@ -1063,7 +1152,6 @@ assert(floats:inspect().dialog == "sec")
 floats:lua('load_items({ "first", "second" })')
 assert(floats:lua("=copied") == '"second"')
 
--- A dialog without a local Ctrl-C binding can still be dismissed.
 floats:lua([[
   naive.ui.float { render = function()
     return { width = 20, height = 1, view = naive.ui.text("Close me") }
@@ -1073,7 +1161,6 @@ assert(floats:screen():find("Close me"), floats:screen())
 floats:feed("<C-c>")
 assert(not floats:screen():find("Close me"))
 
--- Independent plugins can pin hints without displacing the bundled key preview.
 floats:lua([[
   local ui = naive.ui
   unpin = ui.float {
@@ -1090,7 +1177,6 @@ floats:feed("<Esc>")
 floats:lua("unpin()")
 assert(not floats:screen():find("Pinned hint"))
 
--- Complete a file and a session, then read the selected conversation across projects.
 local mentions = naive.headless.new()
 mentions:open("/work/alpha")
 mentions:submit("Review the picker")
@@ -1139,15 +1225,28 @@ mentions:feed("<Esc>u")
 assert(mentions:screen():find("Compare src/main.lua with @picker", 1, true), mentions:screen())
 mentions:feed("<C-r>A")
 check_mention()
+mentions:lua([[
+  local options = naive.sessions.options
+  naive.sessions.options = function(agent, ...)
+    if agent == "opencode" then
+      return { { id = "model", choices = { { id = "vendor/opus:latest", label = "Opus" } } } }
+    end
+    return options(agent, ...)
+  end
+]])
+mentions:type("using @opus:open")
+mentions:feed("<Tab>")
+check_mention()
+assert(mentions:screen():find("using @Opus", 1, true), mentions:screen())
+assert(not mentions:screen():find("model:", 1, true), mentions:screen())
 mentions:feed("<CR>")
 mentions:lua([[
   local source, caller = table.unpack(naive.sessions.list())
-  assert(naive.sessions.turns(caller.id)[1].prompt == "Compare src/main.lua with @[Review the picker](session:" .. source.uuid .. ") ")
+  assert(naive.sessions.turns(caller.id)[1].prompt == "Compare src/main.lua with @[Review the picker](session:" .. source.uuid .. ") using @[Opus](model:opencode:vendor/opus:latest) ")
   local result = naive.tools.call(caller, nil, "read_session", { session_id = source.uuid, all_projects = true })
   assert(result.turns[1].text == "User: Review the picker\nAssistant: Looks good", result.turns[1].text)
 ]])
 
--- Completing a reference in a task must leave the parent turn running.
 local tasks = naive.headless.new()
 tasks:open("/work/example")
 tasks:feed("<Esc>i")
@@ -1164,13 +1263,24 @@ tasks:lua([[
 tasks:lua([[
   local system = naive.system
   naive.system = function(argv, opts, done)
+    if argv[1] == "git" and argv[2] == "config" then
+      return done({ code = 0, stdout = "remote.origin.url git@github.com:demo/app.git" })
+    end
     if argv[1] ~= "gh" then return system(argv, opts, done) end
-    done({ code = 0, stdout = '[{"number":2,"title":"Add tabs","url":"https://github.com/demo/app/pull/2"}]' })
+    assert(argv[2] == "auth")
+    done({ code = 0, stdout = "test-token" })
+  end
+  naive.net.request = function(url, opts, done)
+    assert(url == "https://api.github.com/graphql" and opts.headers.Authorization == "Bearer test-token")
+    local items = { nodes = { { number = 2, title = "Add tabs", url = "https://github.com/demo/app/pull/2" } } }
+    done({ status = 200, body = naive.json.encode({ data = { repository = { items = items } } }) })
   end
 ]])
 tasks:feed("<Esc>i")
 tasks:type("/spa")
 tasks:feed("<Tab>")
+assert(tasks:screen():find("▌ /spawn antigravity", 1, true), tasks:screen())
+tasks:feed("<C-n>")
 tasks:feed("<C-n>")
 assert(tasks:screen():find("▌ /spawn codex", 1, true), tasks:screen())
 tasks:feed("<C-p>")
@@ -1196,7 +1306,6 @@ tasks:notify("reply", { session = 2, text = "Review complete" })
 tasks:notify("reply", { session = 1, text = "Parent complete" })
 assert(tasks:screen():find("Parent complete"))
 
--- The command line can launch a task without consuming the parent draft.
 tasks:feed("<Esc>i")
 tasks:type("Keep this draft")
 tasks:feed("<Esc>:spawn codex Check tests<CR>")
@@ -1206,7 +1315,6 @@ tasks:lua([[
   assert(child.parent == parent.id and naive.sessions.turns(child.id)[1].prompt == "Check tests")
 ]])
 
--- Only the parent appears while it waits. Open the task from its result.
 do
   local app = naive.headless.new({ width = 130, height = 30 })
   app:open("/work/project")
@@ -1217,12 +1325,13 @@ do
   ]])
   app:notify("reply", { session = 1, text = "Waiting" })
   local waiting = app:screen()
-  assert(waiting:find("Working  1") and waiting:find("● Delegate", 1, true), waiting)
-  assert(not waiting:find("Subtask") and not waiting:find("Agent finished") and not waiting:find("✓ Done"), waiting)
+  assert(waiting:find("Waiting  1") and waiting:find("◷ Delegate", 1, true), waiting)
+  assert(waiting:find("Waiting for Subtask") and not waiting:find("Agent finished") and not waiting:find("✓ Done"), waiting)
   app:notify("reply", { session = 2, text = "**Result**" })
   eventually(app, function() return app:lua("=naive.sessions.list()[1].busy") == "true" end)
   app:notify("reply", { session = 1, text = "Merged" })
   local screen = app:screen()
+  assert(not screen:find("Waiting for Subtask"), screen)
   assert(not screen:find("Agent finished · Subtask", 1, true), screen)
   assert(not screen:find("↳", 1, true) and not screen:find("session_id", 1, true), screen)
   assert(screen:find("▸ ✓ Subtask  Codex · completed", 1, true) and not screen:find("Result", 1, true), screen)
@@ -1232,7 +1341,6 @@ do
   assert(app:inspect().session == 2 and app:screen():find("↳", 1, true), app:screen())
 end
 
--- Each result of a report is a row that folds and opens by itself.
 do
   local app = naive.headless.new({ width = 130, height = 30 })
   app:open("/work/project")
@@ -1258,12 +1366,10 @@ do
   local screen = app:screen()
   assert(screen:find("▸ ✓ Subtask 1", 1, true) and screen:find("▾ ✓ Subtask 2", 1, true), screen)
   assert(screen:find("╰ Finding 2", 1, true) and not screen:find("Finding 1", 1, true), screen)
-  -- The body belongs to the same task as its row.
   app:feed("j<CR>")
   assert(app:inspect().session == 3, app:screen())
 end
 
--- Split shortcuts are local to the subagent plugin.
 tasks:lua([[
   local keys = require("naive.subagents").keys
   keys.right, keys.below = "<C-y>", nil
@@ -1285,7 +1391,6 @@ local function agent_picker(width, height)
   return app
 end
 
--- Reopening a running conversation preserves the draft and the live turn.
 do
   local app = agent_picker(120, 24)
   assert(app:screen():find("Trace expiry") and app:screen():find("Check tests"))
@@ -1317,8 +1422,6 @@ do
   assert(not app:screen():find("Child finished") and not app:screen():find("Keep my draft"))
 end
 
--- Ordinary focus keeps the local history. Explicitly reopening the child
--- can join a turn that the simulated provider now reports as running.
 do
   local app = agent_picker(120, 24)
   app:feed("expiry<CR>")
@@ -1334,7 +1437,6 @@ do
   assert(app:screen():find("Resumed reply"), app:screen())
 end
 
--- Filter or move in either picker mode. The split and composer follow the selection.
 for _, step in ipairs({
   { "check tests<C-v>", 1 }, { "<Esc>j<C-s>", 2 },
   { "<C-n><C-s>", 2 }, { "tests<Esc><C-v>", 1 },
@@ -1362,7 +1464,6 @@ for _, step in ipairs({
   assert(not app:screen():find("Subagent ·", 1, true), app:screen())
 end
 
--- The global status line follows focus even when the two runs differ.
 do
   local app = agent_picker(130, 25)
   local function status()
@@ -1378,7 +1479,6 @@ do
   assert(status():find("Done") and not status():find("Codex") and app:screen():find("Codex"), app:screen())
 end
 
--- Enter changes only the resource. A new tab keeps an independent selection.
 do
   local app = agent_picker(150, 26)
   app:lua("w = naive.windows; original = w.current()")
@@ -1405,7 +1505,6 @@ do
   app:lua("assert(w.current().id == original.id and not w.get(child.id))")
 end
 
--- Explicit session navigation must not restore another conversation's focus.
 for _, key in ipairs({ "<CR>", "<C-v>", "<C-t>" }) do
   local app = agent_picker(150, 26)
   app:lua("w = naive.windows; original = w.current()")
@@ -1415,7 +1514,6 @@ for _, key in ipairs({ "<CR>", "<C-v>", "<C-t>" }) do
   app:lua("assert(w.session() == 1 and w.current().id == original.id and w.current().resource == original.resource)")
 end
 
--- The PR panel, terminal and approval each route through their own target.
 do
   local app = agent_picker(210, 32)
   app:feed("tests<C-v>")
@@ -1457,7 +1555,6 @@ do
   app:lua("assert(not naive.windows.get(pr.id))")
 end
 
--- A plugin can rebind a background window without moving the cursor.
 do
   local app = naive.headless.new({ width = 165, height = 24 })
   app:open("/work/first")
@@ -1478,7 +1575,6 @@ do
   app:lua("assert(w.current().id == right.id and w.get(left.id).resource == left.resource)")
 end
 
--- A child owns a second composer. Switching panes must not move either draft.
 do
   local app = agent_picker(144, 28)
   app:feed("tests<C-v>")
@@ -1519,7 +1615,6 @@ do
   app:lua('assert(not naive.sessions.list()[2].busy)')
 end
 
--- Returning from another conversation's tab restores the original draft binding.
 do
   local app = naive.headless.new({ width = 126, height = 24 })
   app:open("/work/other")
@@ -1547,7 +1642,6 @@ do
   check(2)
 end
 
--- An ordinary session can share a window tree with two unrelated conversations.
 do
   local app = naive.headless.new({ width = 192, height = 34 })
   for _, name in ipairs({ "first", "second", "host" }) do
@@ -1582,16 +1676,17 @@ do
   app:feed("zzz<C-v>")
   assert(app:inspect().dialog == "zzz" and app:inspect().sessions == 1)
 end
--- Open an agent link, navigate a real review panel and exercise the merge
--- dialog without starting gh or waiting for a wall-clock polling interval.
 local review = naive.headless.new({ width = 116, height = 24 })
-review:lua('naive.group("notifications"):clear()')
+review:lua([[
+  naive.group("notifications"):clear()
+  naive.g.sounds = false
+  naive.g.statusline_git = false
+]])
 review:open("/work/project")
 review:submit("Review")
 review:notify("reply", { session = 1, text = "Ready [PR #12](https://github.com/example/repo/pull/12)" })
-review:wait(20)
+eventually(review, function() return review:screen():find("PR #12", 1, true) end)
 review:lua([[
-  naive.g.statusline_git = false
   -- Keep notices from obscuring the tabs in the small test window.
   naive.notify = function(text) notice = text end
   local defer = naive.defer
@@ -1615,7 +1710,8 @@ review:lua([[
   pr.comments[1].bodyHTML = pr.comments[1].bodyHTML .. screenshot
   downloads, lookups = 0, 0
   reads, files, merges, approvals, posts, replies, stacks = 0, 0, 0, 0, 0, 0, 0
-  naive.net.request = function(url, opts, done)
+  local function image(url, opts, done)
+    assert(not opts.headers)
     assert(opts.redirect == false)
     if opts.method == "HEAD" then
       assert(url == asset)
@@ -1627,13 +1723,19 @@ review:lua([[
     return done({ status = 200, headers = {}, body = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
   end
   naive.system = function(argv, opts, done)
-    assert(argv[1] == "gh" and opts.env.GH_HOST == "github.com")
+    assert(argv[1] == "gh" and argv[2] == "auth" and argv[3] == "token" and argv[5] == "github.com")
+    done({ code = 0, stdout = "test-token\n" })
+  end
+  naive.net.request = function(url, opts, done)
+    local path = url:match("^https://api%.github%.com/(.+)$")
+    if not path then return image(url, opts, done) end
+    assert(opts.redirect == false and opts.headers.Authorization == "Bearer test-token")
     local reply
-    if argv[3]:match("/files%?") then
+    if path:match("/files%?") then
       files = files + 1
-      reply = { { { filename = "src/main.lua", additions = 1, deletions = 1, patch = "@@ -1 +1 @@\n-old\n+new = function() return 42 end\n@@ -9 +9 @@\n-x\n+y" } } }
-    elseif argv[3] == "graphql" then
-      local input = naive.json.decode(opts.stdin)
+      reply = { { filename = "src/main.lua", additions = 1, deletions = 1, patch = "@@ -1 +1 @@\n-old\n+new = function() return 42 end\n@@ -9 +9 @@\n-x\n+y" } }
+    elseif path == "graphql" then
+      local input = naive.json.decode(opts.body)
       local vars = input.variables
       local function page(item, cursor)
         return { nodes = { item }, pageInfo = { hasNextPage = cursor ~= nil, endCursor = cursor } }
@@ -1652,9 +1754,21 @@ review:lua([[
           assert(vars.withComments and vars.withChecks and vars.withReviews)
           pull.comments = page(nil, "more")
           pull.reviews = page({ state = "APPROVED", body = "", author = { login = "alice" } })
-          pull.commits = { nodes = { { commit = { statusCheckRollup = { contexts = page(pr.statusCheckRollup[1]) } } } } }
+          pull.commits = { nodes = { { commit = { oid = pr.headRefOid, statusCheckRollup = {
+            state = pr.checkState or "SUCCESS", contexts = page(pr.statusCheckRollup[1]),
+          } } } } }
         end
         reply = { data = { repository = { pullRequest = pull } } }
+      elseif input.query:find("updatePullRequestBranch") then
+        assert(vars.input.pullRequestId == "PR12" and vars.input.expectedHeadOid == pr.headRefOid)
+        assert(vars.input.updateMethod == "REBASE")
+        updated = true
+        reply = { data = { updatePullRequestBranch = { pullRequest = { id = "PR12" } } } }
+      elseif input.query:find("ReviewCommits") then
+        reply = { data = { repository = { pullRequest = {
+          headRefOid = pr.headRefOid, baseRefOid = pr.baseRefOid,
+          commits = page({ commit = { oid = pr.headRefOid, messageHeadline = "Preview changes" } }),
+        } } } }
       elseif input.query:find("ReviewStack") then
         assert(vars.owner == "example" and vars.name == "repo" and vars.below == "main" and vars.above == "feature")
         stacks = stacks + 1
@@ -1698,27 +1812,25 @@ review:lua([[
         reply = { data = { repository = { pullRequest = { headRefOid = pr.headRefOid, reviewThreads = threads } } } }
       end
     else
-      assert(argv[6] == "--input" and argv[7] == "-")
-      local payload = naive.json.decode(opts.stdin)
-      if argv[3] == "repos/example/repo/issues/12/comments" then
-        assert(argv[5] == "POST" and payload.body == "Nice work!")
+      local payload = naive.json.decode(opts.body)
+      if path == "repos/example/repo/issues/12/comments" then
+        assert(opts.method == "POST" and payload.body == "Nice work!")
         posts, reply = posts + 1, { id = 99 }
-      elseif argv[3] == "repos/example/repo/pulls/12/reviews" then
-        assert(argv[5] == "POST" and payload.event == "APPROVE" and payload.commit_id == pr.headRefOid)
+      elseif path == "repos/example/repo/pulls/12/reviews" then
+        assert(opts.method == "POST" and payload.event == "APPROVE" and payload.commit_id == pr.headRefOid)
         approvals, reply = approvals + 1, { state = "APPROVED" }
       else
-        assert(argv[3] == "repos/example/repo/pulls/12/merge" and argv[5] == "PUT")
+        assert(path == "repos/example/repo/pulls/12/merge" and opts.method == "PUT")
         assert(payload.sha == pr.headRefOid and payload.merge_method == "squash")
         assert(payload.commit_title == "My title" and payload.commit_message == "My message")
         merges, pr.state, reply = merges + 1, "MERGED", { merged = true }
       end
     end
-    done({ code = 0, stdout = naive.json.encode(reply) })
+    done({ status = 200, headers = {}, body = naive.json.encode(reply) })
   end
 ]])
 review:click(41, 4)
 eventually(review, function() return review:screen():find("Preview changes") end)
--- One continuous separator covers the header, content and footer.
 do
   local count = 0
   for x, _, char in review:cells() do
@@ -1748,18 +1860,35 @@ review:feed("gg")
 review:lua('assert(naive.ui.cursor().id == "Overview")')
 review:lua("assert(downloads == 1 and lookups == 1)")
 assert(not review:screen():find("Overview %(gb%)"), review:screen())
+review:resize(116, 10)
+assert(review:screen():find("Preview changes"))
+review:scroll(80, 4, "down")
+assert(not review:screen():find("Preview changes") and review:screen():find("Ready for review"), review:screen())
+review:scroll(80, 4, "up")
+assert(review:screen():find("Preview changes"))
+review:lua('assert(naive.ui.cursor().id == "Overview")')
 review:resize(170, 24)
 assert(review:screen():find("Overview %(gb%)") and review:screen():find("Checks %(gs%)"), review:screen())
 review:resize(116, 24)
 review:lua("assert(files == 0)")
 assert(not review:screen():find("Looks good!"), review:screen())
-review:click(108, 1)
+review:click(98, 1)
 review:lua('assert(naive.ui.cursor().id == "Checks")')
 assert(review:screen():find("1/1 passed", 1, true) and review:screen():find("Build  success"), review:screen())
 assert(not review:screen():find("src/main.lua"), review:screen())
-review:feed("jlh")
+review:lua([[
+  external = require("naive.links").external
+  require("naive.links").external = function(url) opened = url end
+]])
+review:feed("jgo")
+review:lua([[
+  assert(opened == "https://github.com/example/repo/pull/12")
+  require("naive.links").external = external
+  assert(naive.ui.cursor().id == 2)
+]])
+review:feed("lh")
 review:lua('assert(naive.ui.cursor().id == 2)')
-review:click(79, 1)
+review:click(74, 1)
 review:click(77, 3)
 assert(review:screen():find("+new", 1, true), review:screen())
 assert(review:screen():find("1 reply") and not review:screen():find("Question"), review:screen())
@@ -1775,12 +1904,12 @@ review:feed("jj<Tab>")
 review:lua('assert(naive.ui.cursor().id == "inline:thread1")')
 assert(not review:screen():find("Question"), review:screen())
 review:lua("poll()")
-review:wait(20)
+eventually(review, function() return review:lua("=reads >= 2") == "true" end)
 review:lua("assert(reads == 2 and files == 1 and stacks == 1)")
 assert(review:screen():find("+new", 1, true), review:screen())
 review:click(77, 3)
 assert(not review:screen():find("+new", 1, true), review:screen())
-review:click(92, 1)
+review:click(84, 1)
 assert(review:screen():find("Looks good!") and review:screen():find("src/main.lua:1"), review:screen())
 assert(review:screen():find("Good catch") and review:screen():find("Outdated"), review:screen())
 assert(review:screen():find("▀"), review:screen())
@@ -1790,13 +1919,11 @@ review:click(74, 8)
 assert(review:screen():find("Reply #12", 1, true), review:screen())
 review:feed("<Esc>")
 review:lua("assert(replies == 0)")
--- Reach the replacement line from a reply, then return to its thread.
 review:feed("gcjjjjgd")
 assert(not review:screen():find("Looks good!"), review:screen())
 review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua", naive.ui.cursor().id)')
 review:feed("gc")
 review:lua('assert(naive.ui.cursor().id == "thread:thread1")')
--- A plugin hides the numbers while the review is narrow. The source ID stays put.
 review:lua([[
   numbered = naive.ui.diff
   naive.ui.diff = function(lines, width, opts)
@@ -1822,15 +1949,15 @@ assert(review:screen():find("Preview changes") and not review:screen():find("Old
 review:feed("gd")
 review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua")')
 review:feed("<C-h>")
-review:click(92, 1)
+review:click(84, 1)
 review:lua('assert(naive.ui.cursor().id == "closed:thread2")')
-review:click(79, 1)
+review:click(74, 1)
 review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua")')
 assert(review:screen():find("+new", 1, true), review:screen())
 review:click(110, 22)
 assert(review:screen():find("Confirm merge"), review:screen())
 review:lua('pr.headRefOid = string.rep("b", 40); poll()')
-review:wait(20)
+eventually(review, function() return review:lua("=reads") == "3" end)
 review:feed("s<CR>")
 review:lua("assert(reads == 3 and merges == 0)")
 review:feed("?")
@@ -1850,7 +1977,6 @@ review:lua('assert(naive.ui.cursor().id == "hunk:1:src/main.lua")')
 assert(not review:screen():find("+new", 1, true), review:screen())
 review:feed("4")
 assert(review:screen():find("+new", 1, true) and review:screen():find("+y", 1, true), review:screen())
--- Select patch lines. Copies leave out the line numbers and the fold markers.
 review:feed("ggjjjvj")
 assert(review:screen():find("VISUAL", 1, true), review:screen())
 review:feed("y")
@@ -1859,11 +1985,10 @@ review:lua([[
   assert(copied == "-old\n+new = function() return 42 end", copied)
   assert(naive.ui.cursor().list and not naive.ui.cursor().anchor)
 ]])
--- Another tab has other rows, so the selection ends with the old ones.
 review:feed("v")
-review:click(92, 1)
+review:click(84, 1)
 review:lua("assert(not naive.ui.cursor().anchor)")
-review:click(79, 1)
+review:click(74, 1)
 review:feed("gg")
 review:lua("another_thread = true")
 review:feed("R")
@@ -1872,6 +1997,24 @@ review:feed("]cjjjjgdgc")
 review:lua('assert(naive.ui.cursor().id == "closed:another")')
 assert(review:screen():find("Already fixed"), review:screen())
 review:feed("h4")
+review:lua([[
+  pr.id, pr.viewerCanUpdateBranch = "PR12", true
+  naive.sessions.follow_up = function(id, text)
+    assert(id == 1 and text:find("https://github.com/example/repo/pull/12", 1, true))
+    assert(text:find(pr.headRefOid, 1, true))
+    sent = true
+  end
+]])
+review:feed("RuRebase<CR><Esc>")
+review:lua("assert(not updated)")
+review:feed("uRebase<CR><CR>")
+review:wait(30)
+review:lua('assert(updated); pr.mergeable = "CONFLICTING"')
+review:feed("Rf<Esc>")
+review:lua("assert(not sent)")
+review:feed("f<CR>")
+review:lua('assert(sent); pr.mergeable = "MERGEABLE"; pr.viewerCanUpdateBranch = false')
+review:feed("R")
 review:feed("c<Esc>a<Esc>ms<Esc>")
 review:lua("assert(posts == 0 and approvals == 0 and merges == 0)")
 review:feed("]cjjjrFixed!<CR>")
@@ -1883,12 +2026,33 @@ review:wait(20)
 review:feed("a<CR>")
 review:wait(20)
 review:lua("assert(posts == 1 and approvals == 1)")
+review:lua('pr.checkState = "PENDING"; pr.statusCheckRollup[1].conclusion = "QUEUED"')
+review:feed("msw")
+assert(review:screen():find("Confirm squash after checks"), review:screen())
+review:feed("<CR>")
+eventually(review, function() return review:screen():find("Waiting for checks") end)
+review:feed("m")
+assert(review:screen():find("Merge canceled"), review:screen())
+review:feed("msw<CR>")
+review:lua('pr.checkState = "FAILURE"; poll()')
+eventually(review, function() return review:screen():find("checks failed") end)
+review:lua('pr.checkState = "PENDING"')
+review:feed("mrw<CR>")
+review:lua('pr.baseRefOid = "new"; poll()')
+eventually(review, function() return review:screen():find("Merge canceled · PR changed") end)
+review:feed("mstMy title<CR>bMy message<CR>w<CR>")
+review:lua('pr.statusCheckRollup[1].conclusion = "SUCCESS"; poll()')
+review:wait(20)
+review:lua('assert(merges == 0); pr.checkState = "SUCCESS"; poll()')
+eventually(review, function() return review:screen():find("MERGED") end)
+review:lua('assert(merges == 1); pr.state = "OPEN"; poll()')
+eventually(review, function() return review:screen():find("Merge…") end)
 review:feed("mstMy title<CR>bMy message<CR>")
 assert(review:screen():find("Confirm squash") and review:screen():find("My message"), review:screen())
-review:lua("assert(merges == 0)")
+review:lua("assert(merges == 1)")
 review:feed("<CR>")
 review:wait(20)
-review:lua("assert(merges == 1)")
+review:lua("assert(merges == 2)")
 assert(review:screen():find("MERGED") and not review:screen():find("Merge…"), review:screen())
 review:resize(80, 15)
 assert(review:screen():find("Overview") and not review:screen():find("Overview %(gb%)"), review:screen())
@@ -1901,24 +2065,21 @@ review:feed("q")
 review:wait(20)
 assert(not review:screen():find("Files %(1%)") and review:screen():find("PR #12"), review:screen())
 
--- A hidden session pauses polling. A late lookup cannot replace a newer
--- selection, and a failed refresh keeps the previous snapshot read-only.
 review:lua([[
   local open = require("naive.links").open
-  system = naive.system
-  naive.system = function(_, _, done) late = done end
+  request = naive.net.request
+  naive.net.request = function(_, _, done) late = done end
   open("https://github.com/example/repo/pull/13")
 ]])
-review:wait(30)
+eventually(review, function() return review:lua("=type(late) == 'function'") == "true" end)
 review:lua([[
-  naive.system = system
+  naive.net.request = request
   pr.state = "OPEN"
   require("naive.links").open("https://github.com/example/repo/pull/12")
 ]])
 eventually(review, function() return review:screen():find("Preview changes") end)
-review:lua([[late({ code = 1, stderr = "Stale failure" })]])
+review:lua([[late({ error = "Stale failure" })]])
 assert(review:screen():find("Preview changes") and not review:screen():find("Stale failure"), review:screen())
--- Two windows share the snapshot and load different tabs independently.
 review:resize(116, 24)
 review:feed("gcjgdj<Tab>")
 review:lua([[
@@ -1943,8 +2104,9 @@ assert(review:screen():find("CI results") and not review:screen():find("Files %(
 review:feed("q")
 review:lua('assert(naive.windows.current().id == first.id and naive.ui.cursor().id == "inline:thread1")')
 
--- The same URL in another session owns an independent instance.
 review:open("/work/other")
+review:submit("Review another PR")
+review:notify("reply", { session = 2, text = "Ready" })
 review:lua([[require("naive.links").open("https://github.com/example/repo/pull/12")]])
 eventually(review, function() return review:screen():find("Preview changes") end)
 review:feed("gs")
@@ -1954,19 +2116,33 @@ review:lua('assert(naive.windows.current().id == first.id and naive.ui.cursor().
 review:feed("gb")
 review:lua("naive.sessions.focus(2)")
 assert(review:screen():find("CI results"), review:screen())
+review:lua('pr.checkState = "PENDING"')
+review:feed("msw<CR>")
+review:lua("poll_second = poll; before = reads; naive.sessions.focus(1); poll_second()")
+eventually(review, function() return review:lua("=reads > before") == "true" end)
+review:lua("naive.sessions.focus(2)")
+assert(review:screen():find("Waiting for checks"), review:screen())
+review:lua([[
+  pr.checkState = "SUCCESS"
+  naive.net.request = function(url, opts, done)
+    naive.net.request = request
+    resume_read = function() request(url, opts, done) end
+  end
+]])
+review:feed("R")
+eventually(review, function() return review:lua("=resume_read ~= nil") == "true" end)
 review:feed("q")
-review:lua("before = reads; poll_first()")
+review:lua('resume_read(); before = reads; poll_second(); poll_first()')
 review:wait(20)
 assert(not review:screen():find("Files %(1%)"), review:screen())
 review:lua([[
   assert(reads == before)
-  naive.system = function(_, _, done) done({ code = 1, stderr = "Login expired" }) end
+  naive.net.request = function(_, _, done) done({ status = 401, body = '{"message":"Login expired"}' }) end
   naive.sessions.focus(1)
 ]])
 eventually(review, function() return review:screen():find("Login expired") end)
 assert(review:screen():find("Preview changes") and not review:screen():find("Merge…"), review:screen())
 
--- A user plugin also gets independent tab windows and close callbacks.
 local results = naive.headless.new({ width = 110, height = 25 })
 results:open("/work/tests")
 results:lua([[
@@ -2005,7 +2181,6 @@ results:wait(25)
 results:lua('assert(closed[a.id]); naive.windows.open(report, { split = "down" })')
 results:lua('assert(naive.windows.current().id ~= a.id and naive.ui.cursor().id == 1)')
 
--- URI reuse reveals the right tab without redrawing the resource as a new view.
 local browser = naive.headless.new({ width = 130, height = 28 })
 browser:open("/work/views")
 browser:lua([[
@@ -2039,7 +2214,7 @@ browser:lua([[
   assert(main.visible and main.resource.kind == "conversation")
   w.open(report(), { tab = true })
 ]])
-browser:wait(25)
+eventually(browser, function() return browser:lua("=registrations") == "3" end)
 browser:feed("jjj")
 browser:lua([[
   saved = w.current()
@@ -2093,7 +2268,6 @@ browser:lua("w.open(report(), { replace = main.id })")
 browser:lua("assert(#w.list() == 1 and w.current().uri == 'tests://package'); w.close()")
 browser:lua("assert(#w.list() == 1 and w.current().resource == conversation and not w.get(main.id))")
 
--- Client-wide window IDs can reveal a hidden tab and its shared resource.
 browser:lua([[
   function shared()
     return r.get_or_create {
@@ -2118,7 +2292,6 @@ browser:lua([[
 ]])
 browser:lua("assert(w.current().id == left.id and w.current().resource == common)")
 
--- A single renderer decorates every resource and addresses its local keys.
 local decorated = naive.headless.new({ width = 148, height = 30 })
 decorated:open("/work/resources")
 decorated:lua([[
@@ -2213,7 +2386,6 @@ decorated:lua([[
 decorated:wait(25)
 decorated:lua('assert(table.concat(seen[report], ",") == "visible,hidden,dispose")')
 
--- A plugin resource can also be the root of a keyed layout.
 local root_view = naive.headless.new({ width = 80, height = 20 })
 root_view:open("/work/layout")
 root_view:lua([[

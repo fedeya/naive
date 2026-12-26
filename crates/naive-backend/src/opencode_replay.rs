@@ -1,4 +1,4 @@
-//! Replay API and ACP messages from OpenCode without starting the CLI or using an account.
+//! Replay API and ACP messages from OpenCode and Antigravity without starting the CLI or using an account.
 use super::{Output, Protocol};
 use crate::{Provider, process};
 use naive_core::{
@@ -7,9 +7,13 @@ use naive_core::{
 use serde_json::{Value, json};
 
 fn connect() -> Protocol {
+    provider("opencode")
+}
+
+fn provider(name: &str) -> Protocol {
     let p = Protocol::new(&Provider {
-        name: "opencode".into(),
-        module: "naive.backends.opencode".into(),
+        name: name.into(),
+        module: format!("naive.backends.{name}"),
         path: String::new(),
         dirs: Vec::new(),
         flags: Default::default(),
@@ -20,6 +24,7 @@ fn connect() -> Protocol {
 }
 
 struct Agent {
+    program: &'static str,
     protocol: Protocol,
     process: u64,
 }
@@ -27,13 +32,25 @@ struct Agent {
 impl Agent {
     fn new() -> Self {
         Self {
+            program: "opencode",
             protocol: connect(),
+            process: 0,
+        }
+    }
+
+    fn antigravity() -> Self {
+        Self {
+            program: "agy",
+            protocol: provider("antigravity"),
             process: 0,
         }
     }
 
     fn begin(&mut self, action: Action, steering: bool, ws: &mut Workspace) -> Value {
         let session = action.session();
+        let skip = self.program == "agy"
+            && matches!(&action,
+            Action::Submit(s) if s.options.get("permissions").is_some_and(|v| v == "full"));
         let mut output = self.protocol.command(action).unwrap().into_iter();
         let Some(Output::Event(event)) = output.next() else {
             panic!("expected connection progress")
@@ -48,10 +65,16 @@ impl Agent {
                 .as_deref(),
             Some("connecting")
         );
-        self.handshake(output.as_slice(), steering, ws)
+        self.handshake(output.as_slice(), steering, ws, skip)
     }
 
-    fn handshake(&mut self, output: &[Output], steering: bool, ws: &mut Workspace) -> Value {
+    fn handshake(
+        &mut self,
+        output: &[Output],
+        steering: bool,
+        ws: &mut Workspace,
+        skip: bool,
+    ) -> Value {
         let [
             Output::Process(process::Request::Start(id, spec)),
             Output::Process(process::Request::Send(target, init)),
@@ -59,7 +82,11 @@ impl Agent {
         else {
             panic!("{output:?}")
         };
-        assert_eq!(spec.argv, ["opencode", "acp"]);
+        if skip {
+            assert_eq!(spec.argv, ["agy", "acp", "--dangerously-skip-permissions"]);
+        } else {
+            assert_eq!(spec.argv, [self.program, "acp"]);
+        }
         assert!(spec.env.is_empty());
         assert_eq!(id, target);
         self.process = *id;
@@ -104,7 +131,6 @@ fn apply(ws: &mut Workspace, output: Vec<Output>) -> Vec<Value> {
             }
             Output::Event(event) => assert!(ws.apply(event)),
             Output::Process(process::Request::Send(_, message)) => messages.push(message),
-            // Every turn ends by asking where the session is.
             Output::Process(process::Request::Start(_, spec)) => {
                 assert_eq!(spec.argv[..3], ["opencode", "api", "GET"]);
             }
@@ -155,8 +181,94 @@ fn discover_models_without_opening_a_session() {
     let [Output::Options(specs)] = &result[..] else {
         panic!("{result:?}")
     };
+    check_permissions(specs);
     assert_eq!(specs[0].choices.len(), 2);
     assert_eq!(specs[0].choices[1].id, "provider/model");
+}
+
+#[test]
+fn antigravity_uses_base_models_and_acp_thinking_levels() {
+    let mut p = Agent::antigravity();
+    let output = p.protocol.describe().unwrap();
+    let Output::Process(process::Request::Start(id, spec)) = &output[0] else {
+        panic!()
+    };
+    assert_eq!(spec.argv, ["agy", "models"]);
+    p.process = *id;
+    for line in [
+        "Fetching available models...",
+        "m-high\tM (High)",
+        "m-low\tM (Low)",
+        "o-neon\tO (Neon)",
+    ] {
+        p.receive(json!(line)).unwrap();
+    }
+    let catalog = p
+        .protocol
+        .process(
+            *id,
+            process::Event::Exited(process::Exit {
+                code: Some(0),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let [Output::Options(specs)] = &catalog[..] else {
+        panic!("{catalog:?}")
+    };
+    check_permissions(specs);
+    assert_eq!(specs[0].choices.len(), 3);
+    assert_eq!(specs[0].choices[1].id, "m");
+    assert_eq!(specs[0].choices[2].id, "o-neon");
+
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "hello".into());
+    let mut submission = ws.submit(id).unwrap();
+    submission.options.insert("reasoning".into(), "high".into());
+    let new = p.begin(Action::Submit(submission), false, &mut ws);
+    assert_eq!(new["method"], "session/new");
+    let mut config = json!([{"id":"thought_level","name":"Thinking Level","type":"select",
+        "currentValue":"low","options":[{"value":"high","name":"High"}]}]);
+    let output = p
+        .receive(json!({"id":new["id"],"result":{"sessionId":"s","configOptions":config}}))
+        .unwrap();
+    let [
+        Output::Options(specs),
+        Output::Process(process::Request::Send(_, set)),
+    ] = &output[..]
+    else {
+        panic!("{output:?}")
+    };
+    check_permissions(specs);
+    assert_eq!(specs[0].id, "reasoning");
+    assert_eq!(set["method"], "session/set_config_option");
+    assert_eq!(
+        set["params"],
+        json!({"sessionId":"s","configId":"thought_level","value":"high"})
+    );
+    config[0]["currentValue"] = json!("high");
+    let mut output = p
+        .receive(json!({"id":set["id"],"result":{"configOptions":config}}))
+        .unwrap();
+    assert!(matches!(output.remove(0), Output::Options(_)));
+    let prompt = send(&mut ws, output);
+    assert_eq!(prompt["method"], "session/prompt");
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}),
+    );
+    let output = p
+        .receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+        .unwrap();
+    assert!(
+        !output
+            .iter()
+            .any(|o| matches!(o, Output::Process(process::Request::Start(..))))
+    );
+    apply(&mut ws, output);
+    assert_eq!(ws.get(id).unwrap().latest().unwrap().items[0].text, "hello");
 }
 
 #[test]
@@ -171,7 +283,7 @@ fn configure_stream_approve_and_cancel() {
         .insert("model".into(), "provider/model".into());
     submission
         .options
-        .insert("permissions".into(), "full".into());
+        .insert("permissions".into(), "default".into());
     submission.options.insert("reasoning".into(), "high".into());
     let run = submission.run;
     let new = p.begin(Action::Submit(submission), true, &mut ws);
@@ -439,7 +551,99 @@ fn load_in_original_directory_and_resume_without_replaying_twice() {
             }),
         )
         .unwrap();
-    let load = p.handshake(&fallback, true, &mut ws);
+    check_acp_history(p, ws, id, fallback);
+}
+
+#[test]
+fn antigravity_replays_prompts_without_instruction_blocks() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "next".into());
+    let mut submission = ws.submit(id).unwrap();
+    submission.integration = Some(Box::new(json!({"instructions":"Custom rules"})));
+    let new = p.begin(Action::Submit(submission), false, &mut ws);
+    let prompt = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    let blocks = &prompt["params"]["prompt"];
+    assert_eq!(blocks[0]["text"], "next");
+    assert_eq!(blocks[1]["annotations"]["audience"], json!(["assistant"]));
+    let rules = blocks[1]["text"].as_str().unwrap();
+    assert!(rules.contains("Custom rules"));
+
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.restore(
+        "/project".into(),
+        Record {
+            conversation: Some(ConversationRef {
+                provider: "antigravity".into(),
+                native_id: "s".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    let output = p.command(ws.load_history(id).unwrap()).unwrap();
+    let load = p.handshake(&output, false, &mut ws, false);
+    let legacy = "You are running in Naive. Naive tools operate on this session.\n\nAfter creating or pushing to a GitHub pull request, immediately call link_pull_request with its full URL.";
+    for (event, text) in [
+        ("user_message_chunk", "first"),
+        ("user_message_chunk", legacy),
+        ("agent_message_chunk", "one"),
+        ("user_message_chunk", "next"),
+        ("user_message_chunk", rules),
+        ("agent_message_chunk", "two"),
+        ("user_message_chunk", legacy),
+        ("user_message_chunk", "Custom rules"),
+    ] {
+        update(
+            &mut p,
+            &mut ws,
+            json!({"sessionUpdate":event,"content":{"type":"text","text":text}}),
+        );
+    }
+    apply(
+        &mut ws,
+        p.receive(json!({"id":load["id"],"result":{}})).unwrap(),
+    );
+    let turns = &ws.get(id).unwrap().turns;
+    assert_eq!(turns.len(), 4);
+    assert_eq!(turns[0].prompt, "first");
+    assert_eq!(turns[0].items[0].text, "one");
+    assert_eq!(turns[1].prompt, "next");
+    assert_eq!(turns[1].items[0].text, "two");
+    assert_eq!(turns[2].prompt, legacy);
+    assert_eq!(turns[3].prompt, "Custom rules");
+}
+
+#[test]
+fn antigravity_loads_over_acp_without_opencode_api() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.restore(
+        "/other".into(),
+        Record {
+            conversation: Some(ConversationRef {
+                provider: "antigravity".into(),
+                native_id: "s".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    let output = p.command(ws.load_history(id).unwrap()).unwrap();
+    check_acp_history(p, ws, id, output);
+}
+
+fn check_acp_history(
+    mut p: Agent,
+    mut ws: Workspace,
+    id: naive_core::SessionId,
+    output: Vec<Output>,
+) {
+    let load = p.handshake(&output, false, &mut ws, false);
     assert_eq!(load["method"], "session/load");
     assert_eq!(
         load["params"],
@@ -506,7 +710,6 @@ fn resume_follows_a_session_that_opencode_moved_to_another_project() {
         let resume = p.begin(Action::Submit(submission), true, &mut ws);
         assert_eq!(resume["params"]["cwd"], "/other");
 
-        // Recorded from OpenCode 2.6.7 after `POST /api/session/s/move`.
         let rejection = |request: &Value, directory: &str| {
             let cwd = &request["params"]["cwd"];
             json!({"id":request["id"],"error":{"code":-32602,
@@ -835,7 +1038,6 @@ fn opencode_diagnostics_hide_the_private_values_of_the_servers() {
 fn restored_opencode_errors_hide_the_private_values_of_an_earlier_turn() {
     let (mut ws, id) = saved_session();
     let mut p = connect();
-    // Any turn of this worker teaches it the values.
     let other = ws.create("/app".into());
     ws.set_draft(other, "work".into());
     let mut submission = ws.submit(other).unwrap();
@@ -865,7 +1067,6 @@ fn restored_opencode_errors_hide_the_private_values_of_an_earlier_turn() {
         turn.status,
         Status::Finished(Outcome::Failed("refused [private]".into()))
     );
-    // What the agent wrote and what its tools returned is the transcript.
     assert_eq!(turn.items[0].text, "I read header-key");
     assert_eq!(turn.items[1].text, "header-key");
 }
@@ -975,4 +1176,94 @@ fn opencode_resumes_with_current_servers_on_every_revision() {
                 .unwrap(),
         );
     }
+}
+
+fn check_permissions(specs: &[naive_core::OptionSpec]) {
+    let permissions = specs.last().unwrap();
+    assert_eq!(permissions.id, "permissions");
+    assert!(permissions.strict);
+    assert_eq!(permissions.default, "default");
+    assert_eq!(
+        permissions
+            .choices
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["default", "full"]
+    );
+}
+
+#[test]
+fn antigravity_keeps_only_its_builtin_bridge_on_the_shared_acp_client() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "first".into());
+    let mut submission = ws.submit(id).unwrap();
+    submission.integration = Some(Box::new(json!({
+        "server":{"command":"naive","args":["mcp"],"env":{"TOKEN":"bridge"}},
+        "servers":{"docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer secret"}}}
+    })));
+    let new = p.begin(Action::Submit(submission), false, &mut ws);
+    assert_eq!(
+        new["params"]["mcpServers"],
+        json!([{"name":"naive","command":"naive","args":["mcp"],
+            "env":[{"name":"TOKEN","value":"bridge"}]}])
+    );
+}
+
+#[test]
+fn antigravity_full_access_is_a_per_turn_launch_flag() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "first".into());
+    ws.set_option(id, "permissions".into(), "full".into());
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    let prompt = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    apply(
+        &mut ws,
+        p.receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+            .unwrap(),
+    );
+    ws.set_option(id, "permissions".into(), "default".into());
+    ws.set_draft(id, "second".into());
+    let resume = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    assert_eq!(resume["method"], "session/resume");
+}
+
+#[test]
+fn opencode_full_access_selects_only_one_time_grants_for_the_current_session() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "first".into());
+    ws.set_option(id, "permissions".into(), "full".into());
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    let prompt = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    let mut request = json!({"id":12,"method":"session/request_permission","params":{"sessionId":"other","toolCall":{"title":"Read"},
+        "options":[{"optionId":"all","kind":"allow_always","name":"Always"},{"optionId":"temporary","kind":"allow_once","name":"Once"}]}});
+    let cancelled = send(&mut ws, p.receive(request.clone()).unwrap());
+    assert_eq!(cancelled["result"]["outcome"]["outcome"], "cancelled");
+    request["params"]["sessionId"] = json!("s");
+    request["id"] = json!(13);
+    let reply = send(&mut ws, p.receive(request.clone()).unwrap());
+    assert_eq!(
+        reply["result"]["outcome"],
+        json!({"outcome":"selected","optionId":"temporary"})
+    );
+    assert!(ws.get(id).unwrap().latest().unwrap().requests.is_empty());
+    request["id"] = json!(14);
+    request["params"]["options"].as_array_mut().unwrap().pop();
+    assert!(apply(&mut ws, p.receive(request).unwrap()).is_empty());
+    assert_eq!(ws.get(id).unwrap().latest().unwrap().requests.len(), 1);
+    assert_eq!(prompt["method"], "session/prompt");
 }

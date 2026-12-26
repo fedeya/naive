@@ -1,6 +1,6 @@
 //! Markdown for a terminal. Incomplete text renders too, because replies are
 //! painted while they arrive. The HTML formatter lays out its blocks here too.
-use std::ops::Range;
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
@@ -33,6 +33,7 @@ struct Table<'a> {
     alignments: Vec<Alignment>,
     /// The first row names the columns.
     header: bool,
+    header_image: bool,
     rows: Vec<Vec<Vec<Run<'a>>>>,
 }
 
@@ -56,38 +57,222 @@ struct Renderer<'a> {
     table: Option<Table<'a>>,
     /// Leave an empty row before the next block.
     gap: bool,
+    /// True when rows were already emitted before this renderer's slice.
+    has_prior_rows: bool,
+    /// Depth of open block-level tags, used to record safe streaming checkpoints.
+    depth: usize,
+    checkpoints: Vec<Checkpoint>,
 }
 
 struct Code<'a> {
     language: String,
+    fenced: bool,
     runs: Vec<Run<'a>>,
 }
 
 type Part = (String, TextStyle);
 
-pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<TextRow> {
-    let options = Options::ENABLE_TABLES
+#[derive(Clone, Copy)]
+struct Checkpoint {
+    byte_end: usize,
+    row_end: usize,
+    gap: bool,
+}
+
+struct PrefixCache {
+    width: usize,
+    text: String,
+    actions: Vec<TextAction>,
+    rows: Vec<Rc<TextRow>>,
+    checkpoints: Vec<Checkpoint>,
+}
+
+const PREFIX_CACHE_LIMIT: usize = 8;
+
+thread_local! {
+    static PREFIXES: RefCell<Vec<PrefixCache>> = const { RefCell::new(Vec::new()) };
+}
+
+fn markdown_options() -> Options {
+    Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_GFM;
-    let events = Parser::new_ext(text, options).into_offset_iter();
-    let events = events.map(|(event, range)| {
-        // Inline code includes its backticks in the parser range.
-        let range = if let Event::Code(code) = &event
-            && let Some(offset) = text[range.clone()].find(code.as_ref())
-        {
-            let start = range.start + offset;
-            start..start + code.len()
-        } else {
-            range
-        };
-        (event, range)
-    });
-    let rows = layout(events, width, actions, true);
-    if rows.is_empty() {
-        return vec![TextRow::plain(1, String::new())];
+        | Options::ENABLE_GFM
+}
+
+fn parse_events<'a>(text: &'a str) -> impl Iterator<Item = (Event<'a>, Range<usize>)> + 'a {
+    Parser::new_ext(text, markdown_options())
+        .into_offset_iter()
+        .map(move |(event, range)| {
+            let range = if let Event::Code(code) = &event
+                && let Some(offset) = text[range.clone()].find(code.as_ref())
+            {
+                let start = range.start + offset;
+                start..start + code.len()
+            } else {
+                range
+            };
+            (event, range)
+        })
+}
+
+fn actions_before(actions: &[TextAction], cut: usize) -> Option<&[TextAction]> {
+    let idx = actions.partition_point(|a| a.range.end <= cut);
+    if actions.get(idx).is_some_and(|a| a.range.start < cut) {
+        return None;
     }
-    rows
+    Some(&actions[..idx])
+}
+
+pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<TextRow> {
+    rows_shared(text, width, actions, None)
+        .into_iter()
+        .map(|row| Rc::try_unwrap(row).unwrap_or_else(|row| (*row).clone()))
+        .collect()
+}
+
+pub(super) fn rows_tail(text: &str, width: usize, tail: Option<usize>) -> Vec<Rc<TextRow>> {
+    rows_shared(text, width, &[], tail)
+}
+
+fn rows_shared(
+    text: &str,
+    width: usize,
+    actions: &[TextAction],
+    tail: Option<usize>,
+) -> Vec<Rc<TextRow>> {
+    let slice_tail = |mut rows: Vec<Rc<TextRow>>| {
+        if let Some(limit) = tail
+            && rows.len() > limit
+        {
+            return rows.split_off(rows.len() - limit);
+        }
+        rows
+    };
+    if text.len() > 256 && !text.contains("]:") {
+        let cached = PREFIXES.with(|cache| {
+            let cache = cache.borrow();
+            for entry in cache.iter().rev() {
+                if entry.width != width {
+                    continue;
+                }
+                for cp in entry.checkpoints.iter().rev() {
+                    if text.len() >= cp.byte_end
+                        && text.is_char_boundary(cp.byte_end)
+                        && text.as_bytes()[..cp.byte_end] == entry.text.as_bytes()[..cp.byte_end]
+                        && text[cp.byte_end..].starts_with("\n\n")
+                        && let Some(cur_actions) = actions_before(actions, cp.byte_end)
+                        && let Some(old_actions) = actions_before(&entry.actions, cp.byte_end)
+                        && cur_actions == old_actions
+                    {
+                        return Some((
+                            *cp,
+                            entry.rows[..cp.row_end].to_vec(),
+                            entry
+                                .checkpoints
+                                .iter()
+                                .copied()
+                                .take_while(|c| c.byte_end <= cp.byte_end)
+                                .collect::<Vec<_>>(),
+                        ));
+                    }
+                }
+            }
+            None
+        });
+
+        if let Some((cp, mut prefix_rows, mut checkpoints)) = cached {
+            let cut = cp.byte_end;
+            let suffix = &text[cut..];
+            let mut renderer = Renderer {
+                actions,
+                urls: true,
+                width,
+                gap: cp.gap,
+                has_prior_rows: !prefix_rows.is_empty(),
+                writer: Writer {
+                    rows: Vec::new(),
+                    last_offset: prefix_rows.last().map_or(0, |r| r.offset),
+                },
+                ..Default::default()
+            };
+            for (event, range) in parse_events(suffix) {
+                renderer.event(event, range.start + cut..range.end + cut);
+            }
+            let base_rows = prefix_rows.len();
+            prefix_rows.extend(renderer.writer.rows.into_iter().map(Rc::new));
+            for mut new_cp in renderer.checkpoints {
+                new_cp.row_end += base_rows;
+                checkpoints.push(new_cp);
+            }
+            if !checkpoints.is_empty() {
+                let stored = PrefixCache {
+                    width,
+                    text: text.to_owned(),
+                    actions: actions.to_vec(),
+                    rows: prefix_rows.clone(),
+                    checkpoints,
+                };
+                PREFIXES.with(|cache| {
+                    let mut cache = cache.borrow_mut();
+                    cache.retain(|e| {
+                        !(e.width == width
+                            && text.starts_with(
+                                &e.text[..e.checkpoints.last().map_or(0, |c| c.byte_end)],
+                            ))
+                    });
+                    if cache.len() >= PREFIX_CACHE_LIMIT {
+                        cache.remove(0);
+                    }
+                    cache.push(stored);
+                });
+            }
+            if prefix_rows.is_empty() {
+                return vec![Rc::new(TextRow::plain(1, String::new()))];
+            }
+            return slice_tail(prefix_rows);
+        }
+
+        let mut renderer = Renderer {
+            actions,
+            urls: true,
+            width,
+            ..Default::default()
+        };
+        for (event, range) in parse_events(text) {
+            renderer.event(event, range);
+        }
+        let rows: Vec<Rc<TextRow>> = renderer.writer.rows.into_iter().map(Rc::new).collect();
+        if !renderer.checkpoints.is_empty() {
+            let stored = PrefixCache {
+                width,
+                text: text.to_owned(),
+                actions: actions.to_vec(),
+                rows: rows.clone(),
+                checkpoints: renderer.checkpoints,
+            };
+            PREFIXES.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if cache.len() >= PREFIX_CACHE_LIMIT {
+                    cache.remove(0);
+                }
+                cache.push(stored);
+            });
+        }
+        if rows.is_empty() {
+            return vec![Rc::new(TextRow::plain(1, String::new()))];
+        }
+        return slice_tail(rows);
+    }
+
+    let rows: Vec<Rc<TextRow>> = layout(parse_events(text), width, actions, true)
+        .into_iter()
+        .map(Rc::new)
+        .collect();
+    if rows.is_empty() {
+        return vec![Rc::new(TextRow::plain(1, String::new()))];
+    }
+    slice_tail(rows)
 }
 
 pub(super) fn layout<'a>(
@@ -122,8 +307,31 @@ fn alert(kind: BlockQuoteKind) -> (&'static str, &'static str) {
 impl<'a> Renderer<'a> {
     fn event(&mut self, event: Event<'a>, range: Range<usize>) {
         match event {
-            Event::Start(tag) => self.start(tag, range),
-            Event::End(tag) => self.end(tag, range),
+            Event::Start(tag) => {
+                self.depth += 1;
+                self.start(tag, range);
+            }
+            Event::End(tag) => {
+                let fenced_code = self.code.as_ref().is_some_and(|code| code.fenced);
+                let safe = self.depth == 1
+                    && match tag {
+                        TagEnd::Paragraph
+                        | TagEnd::Heading(_)
+                        | TagEnd::Table
+                        | TagEnd::BlockQuote(_) => true,
+                        TagEnd::CodeBlock => fenced_code,
+                        _ => false,
+                    };
+                self.end(tag, range.clone());
+                self.depth = self.depth.saturating_sub(1);
+                if safe && self.containers.is_empty() && self.lists.is_empty() {
+                    self.checkpoints.push(Checkpoint {
+                        byte_end: range.end,
+                        row_end: self.writer.rows.len(),
+                        gap: self.gap,
+                    });
+                }
+            }
             Event::Text(text) => {
                 let style = self.style();
                 let run = Run {
@@ -147,7 +355,6 @@ impl<'a> Renderer<'a> {
                     style,
                 });
             }
-            // Prose often has generics such as Vec<T>, which look like tags.
             Event::Html(text) | Event::InlineHtml(text) => {
                 let tag = text.trim_end_matches([' ', '/', '>']);
                 let text = if tag.eq_ignore_ascii_case("<br") {
@@ -162,7 +369,6 @@ impl<'a> Renderer<'a> {
                     style,
                 });
             }
-            // Agents break lines on purpose.
             Event::SoftBreak | Event::HardBreak => self.runs.push(Run {
                 text: "\n".into(),
                 source: range,
@@ -175,14 +381,12 @@ impl<'a> Renderer<'a> {
                 self.push(range.start, &rest, [(line.as_str(), MUTED)], None);
                 self.gap = true;
             }
-            // The box takes the place of the bullet.
             Event::TaskListMarker(done) => {
                 if let Some(Container::Item { marker, width }) = self.containers.last_mut() {
                     *marker = Some(if done { "☑ " } else { "☐ " }.into());
                     *width = 2;
                 }
             }
-            // Disabled extensions.
             _ => {}
         }
     }
@@ -214,14 +418,15 @@ impl<'a> Renderer<'a> {
             Tag::CodeBlock(kind) => {
                 self.flush(range.start);
                 self.separate();
-                let language = match &kind {
+                let (fenced, language) = match &kind {
                     CodeBlockKind::Fenced(info) => {
-                        info.split([' ', ',', '\t']).next().unwrap_or("")
+                        (true, info.split([' ', ',', '\t']).next().unwrap_or(""))
                     }
-                    CodeBlockKind::Indented => "",
+                    CodeBlockKind::Indented => (false, ""),
                 };
                 self.code = Some(Code {
                     language: language.to_ascii_lowercase(),
+                    fenced,
                     runs: vec![],
                 });
             }
@@ -265,7 +470,16 @@ impl<'a> Renderer<'a> {
             Tag::Emphasis => self.italic += 1,
             Tag::Strong => self.bold += 1,
             Tag::Strikethrough => self.muted += 1,
-            Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+            Tag::Link { dest_url, .. } => {
+                self.links.push((dest_url.into_string(), self.runs.len()));
+            }
+            Tag::Image { dest_url, .. } => {
+                if let Some(table) = &mut self.table
+                    && table.header
+                    && table.rows.len() == 1
+                {
+                    table.header_image = true;
+                }
                 self.links.push((dest_url.into_string(), self.runs.len()));
             }
             _ => {}
@@ -299,7 +513,6 @@ impl<'a> Renderer<'a> {
             }
             TagEnd::Item => {
                 self.flush(range.start);
-                // An empty item still shows its marker.
                 if let Some(Container::Item {
                     marker: Some(_), ..
                 }) = self.containers.last()
@@ -332,9 +545,7 @@ impl<'a> Renderer<'a> {
                     return;
                 }
                 let label: String = self.runs[first..].iter().map(|r| &*r.text).collect();
-                // Local references already say where they point.
                 if url.starts_with("http") && !url.ends_with(&label) {
-                    // Empty source ranges keep the added punctuation out of click targets.
                     let at = range.end - 1;
                     self.runs.extend([
                         Run {
@@ -408,7 +619,6 @@ impl<'a> Renderer<'a> {
             Container::Item { width, .. } => *width,
         };
         let indent = self.containers.iter().map(width).sum::<usize>();
-        // Deep nesting in a narrow window must leave room for the text.
         if indent + 8 > self.width { 0 } else { indent }
     }
 
@@ -424,7 +634,7 @@ impl<'a> Renderer<'a> {
     }
 
     fn separate(&mut self) {
-        if std::mem::take(&mut self.gap) && !self.writer.rows.is_empty() {
+        if std::mem::take(&mut self.gap) && (self.has_prior_rows || !self.writer.rows.is_empty()) {
             let mut bars: Vec<_> = (self.containers.iter())
                 .filter_map(|container| match container {
                     Container::Quote(style) => Some((BAR, *style)),
@@ -442,7 +652,6 @@ impl<'a> Renderer<'a> {
 
     fn flush(&mut self, source: usize) {
         let mut runs = std::mem::take(&mut self.runs);
-        // An HTML block ends with its line break.
         while runs.last().is_some_and(|run| run.text.trim().is_empty()) {
             runs.pop();
         }
@@ -460,13 +669,15 @@ impl<'a> Renderer<'a> {
         {
             super::syntax::highlight(&mut glyphs, language);
         }
-        // Code has a margin on both sides of its background.
         let margin = usize::from(code.is_some());
-        let room = self.width.saturating_sub(cells(&rest) + 2 * margin).max(1);
+        let first_cells = cells(&first);
+        let rest_cells = cells(&rest);
+        let first_quoted = quoted(&first);
+        let rest_quoted = quoted(&rest);
+        let room = self.width.saturating_sub(rest_cells + 2 * margin).max(1);
         let mut diff = None;
         for (index, range) in wrap(&glyphs, room, code.is_none()).into_iter().enumerate() {
             let at = glyphs.get(range.start).map_or(source, |g| g.source);
-            // A wrapped line keeps the color of its first row.
             if is_diff && (range.start == 0 || glyphs[range.start - 1].text == "\n") {
                 let sign = glyphs.get(range.start).map(|g| g.text);
                 diff = match sign {
@@ -477,7 +688,11 @@ impl<'a> Renderer<'a> {
             }
             let join = joined(&glyphs, range.start);
             let line = &glyphs[range];
-            let prefix = if index == 0 { &first } else { &rest };
+            let (prefix, prefix_cells, prefix_quoted) = if index == 0 {
+                (&first, first_cells, first_quoted)
+            } else {
+                (&rest, rest_cells, rest_quoted)
+            };
             let padding = [(" ", TextStyle::default())].into_iter().take(margin);
             self.push(
                 at,
@@ -486,21 +701,19 @@ impl<'a> Renderer<'a> {
                 code.map(|_| diff.unwrap_or("code")),
             );
             let row = self.writer.rows.last_mut().unwrap();
-            row.tabs = tabs(line, cells(prefix) + margin);
-            // Copied prose keeps its list markers. Code has to run as it is.
+            row.tabs = tabs(line, prefix_cells + margin);
             row.inset = if join.is_some() || code.is_some() {
-                cells(prefix) + margin
+                prefix_cells + margin
             } else {
-                quoted(prefix)
+                prefix_quoted
             };
             row.heading = self.heading.map(|level| level as u8);
             row.join = join;
-            row.map_actions(self.actions, line, cells(prefix) + margin);
+            row.map_actions(self.actions, line, prefix_cells + margin);
         }
     }
 
     fn code_block(&mut self, mut code: Code<'a>, source: usize) {
-        // The line break before the closing fence is not part of the code.
         if let Some(last) = code.runs.last_mut() {
             let text = last.text.strip_suffix('\n').unwrap_or(&last.text);
             let end = text.strip_suffix('\r').unwrap_or(text).len();
@@ -523,7 +736,6 @@ impl<'a> Renderer<'a> {
             return;
         }
         let size = |glyphs: &[Glyph]| glyphs.iter().map(|g| g.cells).sum::<usize>();
-        // What each column takes on one line, and its longest word.
         let (mut widths, mut words) = (vec![1; columns], vec![1; columns]);
         for row in &rows {
             for (column, cell) in row.iter().enumerate() {
@@ -535,29 +747,32 @@ impl<'a> Renderer<'a> {
                 }
             }
         }
-        // Every cell has a border and a space on each side.
         let room = self.width.saturating_sub(self.indent() + 3 * columns + 1);
         if words.iter().sum::<usize>() > room {
             return self.records(&table, source);
         }
         let (first, rest) = self.prefixes();
-        // Find the shortest table that fits. A column that wraps into that many
-        // lines needs this much room, and never less than its longest word.
-        let floors = |height: usize| {
-            let column = |(width, word): (&usize, &usize)| width.div_ceil(height).max(*word);
-            widths.iter().zip(&words).map(column).collect::<Vec<_>>()
+        let floors_sum = |height: usize| -> usize {
+            widths
+                .iter()
+                .zip(&words)
+                .map(|(width, word)| width.div_ceil(height).max(*word))
+                .sum()
         };
         let (mut low, mut high) = (1, widths.iter().copied().max().unwrap_or(1));
         while low < high {
             let middle = (low + high) / 2;
-            if floors(middle).iter().sum::<usize>() > room {
+            if floors_sum(middle) > room {
                 low = middle + 1;
             } else {
                 high = middle;
             }
         }
-        let floors = floors(low);
-        // The room left over goes first to the columns closest to one line.
+        let floors: Vec<usize> = widths
+            .iter()
+            .zip(&words)
+            .map(|(width, word)| width.div_ceil(low).max(*word))
+            .collect();
         let mut spare = room - floors.iter().sum::<usize>();
         let mut order: Vec<_> = (0..columns).collect();
         order.sort_by_key(|column| widths[*column] - floors[*column]);
@@ -575,13 +790,11 @@ impl<'a> Renderer<'a> {
                     .collect()
             })
             .collect();
-        // Rows of several lines need a rule to stay apart.
         let tall = lines.iter().flatten().any(|cell| cell.len() > 1);
         let rule = |left: &str, middle: &str, right: &str| {
             let line: Vec<_> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
             format!("{left}{}{right}", line.join(middle))
         };
-        // Copying a selection takes the text of the cells and leaves the box.
         let indent = self::cells(&rest);
         let mut start = indent + 2;
         let columns: Vec<_> = (widths.iter())
@@ -599,10 +812,14 @@ impl<'a> Renderer<'a> {
             });
         };
         border(self, &first, rule("┌", "┬", "┐"), 0);
+        let max_pad = widths.iter().copied().max().unwrap_or(0);
+        let spaces = " ".repeat(max_pad);
+        let mut parts: Vec<(&str, TextStyle)> = Vec::new();
         for (index, (row, wrapped)) in rows.iter().zip(&lines).enumerate() {
             let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
             for line in 0..height {
-                let mut parts: Vec<(String, TextStyle)> = vec![("│ ".into(), MUTED)];
+                parts.clear();
+                parts.push(("│ ", MUTED));
                 let mut at = None;
                 let mut targets = Vec::new();
                 for (column, width) in widths.iter().enumerate() {
@@ -618,18 +835,22 @@ impl<'a> Renderer<'a> {
                     if !self.actions.is_empty() {
                         targets.push((columns[column].start + left, text));
                     }
-                    parts.push((" ".repeat(left), TextStyle::default()));
-                    parts.extend(text.iter().map(|g| (g.text.to_owned(), g.style)));
-                    parts.push((" ".repeat(space - left), TextStyle::default()));
+                    if left > 0 {
+                        parts.push((&spaces[..left], TextStyle::default()));
+                    }
+                    parts.extend(text.iter().map(|g| (g.text, g.style)));
+                    let right = space - left;
+                    if right > 0 {
+                        parts.push((&spaces[..right], TextStyle::default()));
+                    }
                     let border = if column + 1 < widths.len() {
                         " │ "
                     } else {
                         " │"
                     };
-                    parts.push((border.into(), MUTED));
+                    parts.push((border, MUTED));
                 }
-                let parts = parts.iter().map(|(text, style)| (text.as_str(), *style));
-                self.push(at.unwrap_or(source), &rest, parts, None);
+                self.push(at.unwrap_or(source), &rest, parts.iter().copied(), None);
                 let drawn = self.writer.rows.last_mut().unwrap();
                 for (offset, text) in targets {
                     drawn.map_actions(self.actions, text, offset);
@@ -650,7 +871,9 @@ impl<'a> Renderer<'a> {
     /// name of their column.
     fn records(&mut self, table: &Table, source: usize) {
         let (labels, body) = match table.rows.split_first() {
-            Some((labels, body)) if table.header && !body.is_empty() => (&labels[..], body),
+            Some((labels, body)) if table.header && !table.header_image && !body.is_empty() => {
+                (&labels[..], body)
+            }
             _ => (&[][..], &table.rows[..]),
         };
         let mut at = source;
@@ -662,7 +885,6 @@ impl<'a> Renderer<'a> {
             }
             for (column, cell) in row.iter().enumerate() {
                 at = cell.first().map_or(at, |run| run.source.start);
-                // The name has no place of its own in the source of this row.
                 let label = labels.get(column).into_iter().flatten().map(|run| Run {
                     text: run.text.replace('\n', " ").into(),
                     source: at..at,
@@ -843,7 +1065,6 @@ mod tests {
         let row = &table[table.len() - 2];
         assert_eq!(row.actions.len(), 1);
         assert_eq!(row.actions[0].range, 7..13);
-        // A table without room for its columns keeps its targets too.
         let table = super::rows(text, 8, &[action]);
         assert_eq!(texts(&table), ["a: x", "heading:", "target"]);
         assert_eq!(table[2].actions[0].range, 0..6);
@@ -919,7 +1140,6 @@ mod tests {
                 .spans()
                 .any(|(text, style)| text.starts_with("a long") && !style.bold)
         );
-        // A selection reads the cells of a row, on however many lines.
         let cells = |row: usize| rows[row].cells.clone().unwrap();
         let columns = vec![2..10, 13..18];
         assert_eq!((cells(0).row, cells(2).row, cells(5).row), (0, 0, 1));
@@ -943,7 +1163,6 @@ mod tests {
             }
         );
         assert_eq!(cells(6), Cells { row: 2, columns });
-        // A header alone, as it arrives, and a list marker before the box.
         assert_eq!(
             texts(&render("- | a | b |\n  |:-:|---|", 20)),
             ["• ┌───┬───┐", "  │ a │ b │", "  └───┴───┘"]
@@ -966,7 +1185,6 @@ mod tests {
                 "└─────────┴────────────────────────┴─────────────┘",
             ]
         );
-        // Only a word longer than a column should have breaks.
         let text = "| File | Note |\n|---|---|\n| crates/naive-ui/src/text/markdown.rs | short words here |";
         assert_eq!(
             texts(&render(text, 34)),
@@ -1010,7 +1228,6 @@ mod tests {
         ]));
         assert_eq!(rows[0].offset, text.find("a long").unwrap() + 1);
         assert!(rows.iter().all(|row| row.cells.is_none()));
-        // Without names or rows to put under them, the cells stand alone.
         assert_eq!(
             texts(&render("| Name | Count |\n|---|---|", 9)),
             ["Name", "Count"]
@@ -1027,8 +1244,38 @@ mod tests {
                 render(&text[..end], width);
             }
         }
-        // Deeply nested input neither overflows nor loses its text.
         let deep = format!("{}end", "> ".repeat(500));
         assert!(render(&deep, 20).iter().any(|r| r.text.contains("end")));
+    }
+
+    #[test]
+    fn streaming_prefix_cache_matches_uncached_layout() {
+        let block = "## Heading\n\nSome **bold** prose with `code` and [link](https://example.com/a).\n\n\
+            > Quoted paragraph\n>\n> Second quote line\n\n\
+            | A | B |\n|---|---|\n| 1 | 2 |\n\n\
+            ```rust\nfn demo() -> usize {\n    42\n}\n```\n\n\
+                indented_one()\n\n";
+        let mut growing = String::new();
+        for _ in 0..4 {
+            growing.push_str(block);
+            let cached = rows(&growing, 60, &[]);
+            let fresh = layout(parse_events(&growing), 60, &[], true);
+            assert_eq!(cached.len(), fresh.len());
+            for (a, b) in cached.iter().zip(&fresh) {
+                assert_eq!(a.offset, b.offset);
+                assert_eq!(a.text, b.text);
+                assert_eq!(a.background, b.background);
+                assert_eq!(a.heading, b.heading);
+                assert_eq!(a.inset, b.inset);
+                assert_eq!(a.cells, b.cells);
+                assert!(a.spans().eq(b.spans()));
+            }
+            let tail = rows_tail(&growing, 60, Some(5));
+            assert_eq!(tail.len(), 5);
+            for (a, b) in tail.iter().zip(&fresh[fresh.len() - 5..]) {
+                assert_eq!(a.text, b.text);
+                assert_eq!(a.offset, b.offset);
+            }
+        }
     }
 }

@@ -56,6 +56,8 @@ impl Agent {
         for item in output {
             match item {
                 Output::Event(AgentEvent::Directory { path, .. }) => self.directories.push(path),
+                Output::Event(AgentEvent::Signal { data, .. }) if data["kind"] == "token_usage" => {
+                }
                 Output::Event(AgentEvent::Signal { data, .. }) => {
                     assert_eq!(data, json!({"kind":"mcp_connect","name":"docs"}))
                 }
@@ -224,7 +226,6 @@ fn claude_suggestion_follows_the_result_once() {
     );
     agent.receive(suggestion);
 
-    // A follow-up should not kill a background process just to turn suggestions off.
     agent.receive(json!({"type":"system","subtype":"background_tasks_changed",
         "tasks":[{"task_id":"server"}]}));
     let next = agent
@@ -304,7 +305,6 @@ fn thinking_is_separate_from_answers_and_skips_signatures_and_hidden_blocks() {
     assert_eq!(items[0].info.status, ItemStatus::Completed);
     assert_eq!(items[1].text, "another");
     assert_eq!(items[1].info.status, ItemStatus::Completed);
-    // A thinking block alone must not suppress the CLI's result.
     assert_eq!(items[2].info.kind, "message");
     assert_eq!(items[2].text, "done");
 }
@@ -322,7 +322,6 @@ fn a_turn_streams_text_and_tools_and_ignores_other_turns() {
     assert_eq!(pair(spec, "--model"), None);
     assert_eq!(agent.sent[0]["message"]["content"], "fix it");
 
-    // A background command can wake Claude before it reads this prompt.
     agent.assistant(json!({"type":"text","text":"from another turn"}));
     agent.receive(json!({"type":"result","is_error":false,"result":"from another turn"}));
     agent.begin();
@@ -373,7 +372,6 @@ fn a_turn_streams_text_and_tools_and_ignores_other_turns() {
     agent.tool("mcp", "mcp__linear__get_issue", &json!({"id":"NAI-1"}));
     assert_eq!(agent.turn().items[3].info.title, "linear · get_issue");
     agent.output("mcp", "found", false, Value::Null);
-    // A message opens the session that received it, but did not start it.
     let input = json!({"session_id":"0a-1","message":"Hi"});
     for (id, server) in [("send", "naive"), ("other", "linear")] {
         agent.tool(id, &format!("mcp__{server}__send_message"), &input);
@@ -411,7 +409,6 @@ fn edits_show_their_diff_before_and_after_approval() {
     let diff = "@@ -3,7 +3,8 @@\n line 3\n line 4\n line 5\n-line 6\n+six\n+and a half\n line 7\n line 8\n line 9";
     assert_eq!(item.text, format!("{}\n{diff}", path.display()));
 
-    // The offer to accept every edit is the narrowest one here.
     let mode = json!([{"type":"setMode","mode":"acceptEdits","destination":"session"}]);
     agent.ask(
         "ask",
@@ -474,7 +471,6 @@ fn a_session_approval_never_widens_beyond_the_command() {
         (&json!("addRules"), &json!("session"))
     );
 
-    // Another client or an interruption can settle a request first.
     agent.ask("gone", "bash", "Bash", &input, json!({}));
     agent.receive(json!({"type":"control_cancel_request","request_id":"gone"}));
     assert!(agent.turn().requests.is_empty());
@@ -517,7 +513,6 @@ fn questions_and_plans_become_requests() {
     agent.respond("approve");
     assert_eq!(agent.decision()["updatedPermissions"][0]["mode"], "default");
     agent.finish();
-    // The session still says "Read only", so the next prompt sets it again.
     agent.submit("next");
     assert_eq!(
         agent.sent.last().unwrap()["request"]["subtype"],
@@ -597,7 +592,6 @@ fn new_options_apply_before_the_prompt_or_fail_the_turn() {
     agent.begin();
     agent.finish();
 
-    // Full access, a model and an effort need another process.
     set(&mut agent, "permissions", "full");
     set(&mut agent, "model", "haiku");
     set(&mut agent, "reasoning", "low");
@@ -630,7 +624,6 @@ fn worktrees_move_the_session_but_shell_directories_do_not() {
     agent.finish();
     agent.submit("two");
     agent.begin();
-    // The shell ran `cd web` in the previous turn.
     agent.receive(init("/app/web"));
     assert!(agent.directories.is_empty());
 
@@ -643,7 +636,6 @@ fn worktrees_move_the_session_but_shell_directories_do_not() {
     );
     assert_eq!(agent.directories, ["/trees/fix"]);
     agent.finish();
-    // Following it keeps the process and what it runs in the background.
     agent.workspace.relocate(agent.session, "/trees/fix".into());
     agent.submit("three");
     assert!(agent.killed.is_empty());
@@ -659,7 +651,6 @@ fn worktrees_move_the_session_but_shell_directories_do_not() {
     agent.finish();
     agent.workspace.relocate(agent.session, "/app".into());
 
-    // Naive moved this one, so another process has to resume there.
     agent.workspace.relocate(agent.session, "/trees/own".into());
     agent.submit("four");
     assert_eq!(agent.killed.len(), 1);
@@ -668,7 +659,6 @@ fn worktrees_move_the_session_but_shell_directories_do_not() {
     assert_eq!(spec.cwd.as_deref(), Some("/trees/own"));
     assert_eq!(pair(spec, "--resume"), Some(CONVERSATION));
     agent.begin();
-    // Claude can resume in a worktree that Naive has not heard of.
     agent.receive(init("/trees/other"));
     assert_eq!(agent.directories.last().unwrap(), "/trees/other");
 }
@@ -718,6 +708,34 @@ fn failures_explain_themselves_and_the_next_prompt_starts_again() {
 }
 
 #[test]
+fn claude_counts_final_message_usage_without_cache_hits() {
+    let mut agent = Agent::new();
+    let run = agent.submit("Review");
+    agent.begin();
+    for id in ["a", "b"] {
+        agent.receive(
+            json!({"type":"stream_event","event":{"type":"message_start","message":{"id":id}}}),
+        );
+        for output in [3, 8] {
+            agent.receive(
+                json!({"type":"stream_event","event":{"type":"message_delta",
+                "usage":{"input_tokens":2,"cache_creation_input_tokens":30,
+                "cache_read_input_tokens":60,"output_tokens":output}}}),
+            );
+        }
+    }
+    let message = json!({"type":"result","is_error":false,"user_message_uuid":agent.prompt()});
+    let out = agent
+        .protocol
+        .process(agent.process, Event::Message(message))
+        .unwrap();
+    assert!(out.iter().any(
+        |event| matches!(event, Output::Event(AgentEvent::Signal {run: id, data})
+        if *id == run && data == &json!({"kind":"token_usage","tokens":80}))
+    ));
+}
+
+#[test]
 fn context_use_combines_the_window_of_the_model_with_the_last_message() {
     let mut agent = Agent::new();
     let context = |agent: &Agent| {
@@ -743,7 +761,6 @@ fn context_use_combines_the_window_of_the_model_with_the_last_message() {
         "request_id":request["request_id"],"response":{"totalTokens":5,"maxTokens":200}}}),
     );
     assert_eq!(context(&agent), Some((100, 200)));
-    // A subagent has a window of its own.
     usage(&mut agent, "task".into(), 1000);
     assert_eq!(context(&agent), Some((100, 200)));
     agent.finish();
@@ -752,7 +769,6 @@ fn context_use_combines_the_window_of_the_model_with_the_last_message() {
     usage(&mut agent, Value::Null, 80);
     assert_eq!(context(&agent), Some((120, 200)));
     assert_eq!(asked(&agent).len(), 1);
-    // The totals count the shared context again for each model that answered.
     agent.receive(json!({"type":"stream_event","parent_tool_use_id":null,"event":{
         "type":"message_delta","delta":{},"usage":{"input_tokens":290,"output_tokens":9,"iterations":[
             {"type":"message","input_tokens":140,"output_tokens":4},
@@ -762,7 +778,6 @@ fn context_use_combines_the_window_of_the_model_with_the_last_message() {
     agent.receive(json!({"type":"system","subtype":"compact_boundary",
         "compact_metadata":{"trigger":"auto","pre_tokens":155,"post_tokens":20}}));
     assert_eq!(context(&agent), Some((20, 200)));
-    // Claude can close a compaction with an empty message.
     agent.receive(
         json!({"type":"stream_event","parent_tool_use_id":null,"event":{
         "type":"message_delta","delta":{},"usage":{"input_tokens":0,"output_tokens":0}}}),
@@ -801,14 +816,12 @@ fn background_work_lasts_until_claude_answers_its_last_task() {
     tasks(&mut agent, &["b"]);
     answer(&mut agent);
     assert_eq!(count(&agent), 1);
-    // The list is empty before Claude starts to answer.
     notify(&mut agent, "b");
     tasks(&mut agent, &[]);
     assert_eq!(count(&agent), 1);
     answer(&mut agent);
     assert_eq!(count(&agent), 0);
 
-    // A server from an earlier prompt says nothing about the next ones.
     agent.submit("serve");
     agent.begin();
     tasks(&mut agent, &["server"]);
@@ -843,7 +856,6 @@ fn only_a_few_idle_conversations_keep_their_process() {
         let output = agent.protocol.process(agent.process, begin).unwrap();
         agent.apply(output);
         if n == 0 {
-            // Its command still runs, so this process stays.
             let tasks =
                 message(json!({"type":"system","subtype":"background_tasks_changed","tasks":[{}]}));
             let output = agent.protocol.process(agent.process, tasks).unwrap();
@@ -928,6 +940,26 @@ fn cancelled_steer_preserves_the_draft_and_releases_the_previous_result() {
 }
 
 #[test]
+fn claude_reopens_a_cached_conversation_with_new_instructions() {
+    let mut a = Agent::new();
+    a.submit("before");
+    a.begin();
+    a.finish();
+    let mut next = a
+        .workspace
+        .follow_up(a.session, "after".into(), None)
+        .unwrap();
+    next.integration = Some(Box::new(json!({"refresh":true,"instructions":"New rules"})));
+    a.act(Action::Submit(next));
+    assert_eq!(a.killed.len(), 1);
+    assert_eq!(pair(&a.started[1], "--resume"), Some(CONVERSATION));
+    assert_eq!(
+        pair(&a.started[1], "--append-system-prompt"),
+        Some("New rules")
+    );
+}
+
+#[test]
 fn claude_mcp_credentials_stay_out_of_the_command_line() {
     let mut a = Agent::new();
     a.workspace.set_draft(a.session, "work".into()).unwrap();
@@ -985,9 +1017,9 @@ fn claude_receives_shared_servers_without_their_private_values_in_the_command_li
 
 /// The servers and private values that a process of Claude started with.
 fn servers(spec: &Spec) -> (Value, Vec<&str>) {
-    let config: Value = serde_json::from_str(pair(spec, "--mcp-config").unwrap()).unwrap();
+    let mut config: Value = serde_json::from_str(pair(spec, "--mcp-config").unwrap()).unwrap();
     let values = spec.env.values().map(String::as_str).collect();
-    (config["mcpServers"].clone(), values)
+    (config["mcpServers"].take(), values)
 }
 
 #[test]
@@ -1008,7 +1040,6 @@ fn every_restart_of_claude_uses_the_latest_servers() {
     agent.begin();
     agent.finish();
 
-    // A process that stays keeps the servers it started with.
     agent.submit_with("two", docs("v2"));
     assert_eq!((agent.started.len(), agent.killed.len()), (1, 0));
     agent.begin();
@@ -1036,7 +1067,6 @@ fn every_restart_of_claude_uses_the_latest_servers() {
     agent.begin();
     agent.finish();
 
-    // The process ended by itself between two prompts.
     agent.exit(Exit::default());
     agent.submit_with("five", docs("v5"));
     assert_eq!(
@@ -1046,7 +1076,6 @@ fn every_restart_of_claude_uses_the_latest_servers() {
     agent.begin();
     agent.finish();
 
-    // Without any server left, nothing remains of the earlier ones.
     agent.exit(Exit::default());
     agent.submit("six");
     assert!(pair(&agent.started[4], "--mcp-config").is_none());
@@ -1081,7 +1110,6 @@ fn claude_diagnostics_hide_the_private_values_of_the_servers() {
     agent.submit_with("two", integration("first-key"));
     agent.begin();
     agent.finish();
-    // The process keeps the first value while the session already has another.
     agent.submit_with("three", integration("second-key"));
     agent.begin();
     let uuid = agent.prompt();
@@ -1117,7 +1145,6 @@ fn shown(values: &[&str], message: &str) -> String {
 
 #[test]
 fn private_values_are_hidden_in_the_forms_that_errors_use() {
-    // Each of these has an escaped form that differs from the last one.
     for (value, quoted) in [
         (r"C:\docs\key", r#"{"env":"C:\\docs\\key"}"#),
         ("a\"bcdefgh", r#"{"env":"a\"bcdefgh"}"#),
@@ -1132,7 +1159,6 @@ fn private_values_are_hidden_in_the_forms_that_errors_use() {
     for text in ["a+b/c=def", "a%2Bb%2Fc%3Ddef", "a%2bb%2fc%3ddef"] {
         assert_eq!(shown(&["a+b/c=def"], text), "[private]");
     }
-    // A longer value goes first, whatever the order.
     let nested = ["synthetic-key", "https://synthetic-key@example.com"];
     assert_eq!(
         shown(
@@ -1198,7 +1224,6 @@ fn claude_reconnects_a_revised_server_before_sending_the_prompt() {
     agent.begin();
     agent.finish();
 
-    // An older CLI can reject the control. The prompt goes to the resumed process.
     agent.submit_with("four", docs("c"));
     let request = agent.sent.last().unwrap()["request_id"].clone();
     agent.receive(json!({"type":"control_response","response":{

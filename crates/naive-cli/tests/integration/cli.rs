@@ -57,7 +57,7 @@ fn doctor_uses_the_selected_configuration_and_its_lua_directory() {
     fs::write(dir.join("naive/init.lua"), "error('broken')").unwrap();
     assert!(naive(dir, &["doctor"], 1).contains("broken"));
     let report = naive(dir, &["doctor", "--clean"], 0);
-    for backend in ["codex", "claude", "opencode"] {
+    for backend in ["codex", "claude", "opencode", "antigravity"] {
         assert!(report.contains(&format!("Backend {backend}")));
     }
 
@@ -170,19 +170,26 @@ mod attached {
         }
 
         fn with_args(dir: &Path, cols: u16, args: &[&str]) -> Self {
+            Self::start(dir, cols, args, false)
+        }
+
+        fn start(dir: &Path, cols: u16, args: &[&str], graphics: bool) -> Self {
             let size = PtySize {
                 rows: 24,
                 cols,
-                ..Default::default()
+                pixel_width: if graphics { cols * 9 } else { 0 },
+                pixel_height: if graphics { 24 * 18 } else { 0 },
             };
             let pty = native_pty_system().openpty(size).unwrap();
             let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_naive"));
             command.args(args);
+            if graphics {
+                command.env("NAIVE_GRAPHICS", "kitty");
+            }
             command.cwd(dir);
             command.env("NAIVE_DATA_DIR", dir.join("data"));
             command.env("NAIVE_PROJECTS", dir.join("projects"));
             command.env_remove("NAIVE_SOCKET");
-            // Never read the directories this user visits.
             let path = std::env::var("PATH").unwrap();
             command.env("PATH", format!("{}:{path}", dir.join("bin").display()));
             let child = pty.slave.spawn_command(command).unwrap();
@@ -207,11 +214,17 @@ mod attached {
             self.input.flush().unwrap();
         }
 
+        fn open_project(&mut self) {
+            self.wait("alpha");
+            self.send("\r");
+            self.wait("Write a message");
+        }
+
         fn paste(&mut self, text: &str) {
             self.send(&format!("\x1b[200~{text}\x1b[201~"));
         }
 
-        fn wait(&self, text: &str) {
+        fn wait(&self, text: &str) -> String {
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut seen = Vec::new();
             while !String::from_utf8_lossy(&seen).contains(text) {
@@ -221,6 +234,7 @@ mod attached {
                 };
                 seen.extend(bytes);
             }
+            String::from_utf8_lossy(&seen).into_owned()
         }
     }
 
@@ -229,7 +243,6 @@ mod attached {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         fs::create_dir(dir.join("bin")).unwrap();
-        // Simulate how SSH interprets the command on the host.
         let ssh = dir.join("bin/ssh");
         fs::write(
             &ssh,
@@ -325,7 +338,7 @@ exec /bin/sh -c "$4"
         terminal.send("\x03");
         terminal.wait("NORMAL");
         terminal.send(" t");
-        terminal.wait("F12");
+        terminal.wait("TERMINAL");
         terminal.send("\x1b[24~");
         terminal.wait("NORMAL");
         terminal.send(":quit\r");
@@ -359,7 +372,7 @@ exec /bin/sh -c "$4"
             std::thread::sleep(Duration::from_millis(200));
         }
         terminal.send(" t");
-        terminal.wait("F12");
+        terminal.wait("TERMINAL");
         terminal.send("\x1b[24~");
         terminal.wait("NORMAL");
         terminal.send(":update\r");
@@ -370,6 +383,434 @@ exec /bin/sh -c "$4"
         terminal.wait("NORMAL");
         terminal.send(":qa\r");
         assert!(terminal.child.wait().unwrap().success());
+    }
+
+    /// A workspace whose agent is a shell. It reports its PID, asks for
+    /// approval and reports the PID again when it gets an answer.
+    struct Agent {
+        tmp: tempfile::TempDir,
+    }
+
+    impl Agent {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            fs::create_dir_all(dir.join("projects/alpha")).unwrap();
+            fs::create_dir(dir.join("lua")).unwrap();
+            fs::create_dir(dir.join("bin")).unwrap();
+            let zoxide = dir.join("bin/zoxide");
+            fs::write(&zoxide, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&zoxide, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(
+                dir.join("config.lua"),
+                r#"
+                naive.backends.register("shell", "shell")
+                naive.g.backend = "shell"
+                naive.g.title_model = nil
+                naive.g.sounds = false
+                "#,
+            )
+            .unwrap();
+            fs::write(
+                dir.join("lua/shell.lua"),
+                r#"
+                return {
+                  capabilities = { history = true, interrupt = true, respond = true },
+                  connect = function()
+                    local live = {}
+                    return {
+                      submit = function(run, text)
+                        local process
+                        local script = 'echo "begin-$$"; read answer; echo "end-$$"'
+                        process = naive.spawn({ "/bin/sh", "-c", script }, {
+                          on_line = function(line)
+                            if line:find("begin") then
+                              run:started("thread")
+                              run:final("begin", text == "once more" and ("next-" .. line) or line)
+                              run:request {
+                                id = "go", kind = "approval", title = "Approval", description = "Continue?",
+                                actions = { { id = "approve", label = "Approve" }, { id = "decline", label = "Decline" } },
+                              }
+                            else
+                              run:resolved("go")
+                              run:final("end", line)
+                              run:finish("completed")
+                            end
+                          end,
+                          on_exit = function() end,
+                        })
+                        live[run.session] = process
+                      end,
+                      respond = function(run) live[run.session]:send({ ok = true }) end,
+                      interrupt = function(run)
+                        live[run.session]:kill()
+                        run:finish("interrupted")
+                      end,
+                      -- Like real agents, save a running turn right away.
+                      history = function(_, done)
+                        done({
+                          { prompt = "earlier", items = { { id = "x", kind = "message", status = "completed", text = "first-reply" } }, status = "completed" },
+                          { prompt = "hello agent", items = {}, status = "interrupted" },
+                        })
+                      end,
+                    }
+                  end,
+                }
+                "#,
+            )
+            .unwrap();
+            Self { tmp }
+        }
+
+        fn dir(&self) -> &Path {
+            self.tmp.path()
+        }
+
+        fn open(&self) -> Terminal {
+            Terminal::with_args(self.dir(), 100, &["--config", "config.lua"])
+        }
+
+        fn stop(&self, force: bool) -> String {
+            let output = Command::new(env!("CARGO_BIN_EXE_naive"))
+                .args(["--config", "config.lua", "stop"])
+                .args(force.then_some("--force"))
+                .current_dir(self.dir())
+                .env("NAIVE_DATA_DIR", self.dir().join("data"))
+                .output()
+                .unwrap();
+            String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+        }
+
+        /// Start a turn and return the PID of its process.
+        fn begin(&self, terminal: &mut Terminal) -> String {
+            terminal.open_project();
+            terminal.paste("hello agent");
+            terminal.wait("hello agent");
+            terminal.send("\r");
+            Self::pid(terminal, "begin-")
+        }
+
+        fn pid(terminal: &Terminal, prefix: &str) -> String {
+            let seen = terminal.wait(prefix);
+            let pid = |seen: &str| {
+                let (_, rest) = seen.split_once(prefix)?;
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                (rest.len() > digits.len()).then_some(digits)
+            };
+            pid(&seen).unwrap_or_else(|| panic!("{seen}"))
+        }
+
+        fn parent(pid: &str) -> String {
+            let output = Command::new("ps")
+                .args(["-o", "ppid=", "-p", pid])
+                .output()
+                .unwrap();
+            let parent = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+            assert!(parent.parse::<u32>().unwrap() > 1);
+            parent
+        }
+
+        fn follow_up(terminal: &mut Terminal) -> String {
+            terminal.send("i");
+            terminal.wait("INSERT");
+            terminal.paste("once more");
+            terminal.send("\r");
+            Self::pid(terminal, "next-begin-")
+        }
+
+        /// End the workspace without giving it time to clean up.
+        fn crash(&self) {
+            std::thread::sleep(Duration::from_millis(500));
+            self.kill();
+        }
+
+        fn kill(&self) {
+            let name = self.dir().file_name().unwrap().to_str().unwrap();
+            let pattern = format!("{}.*config.lua server", name.trim_start_matches('.'));
+            let status = Command::new("pkill")
+                .args(["-KILL", "-f", &pattern])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+
+        fn ends(pid: &str) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Self::alive(pid) {
+                assert!(Instant::now() < deadline, "{pid} is still running");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn alive(pid: &str) -> bool {
+            Command::new("kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        }
+    }
+
+    impl Drop for Agent {
+        fn drop(&mut self) {
+            self.stop(true);
+        }
+    }
+
+    impl Agent {
+        fn images(&self, provider: &str) -> Terminal {
+            fs::write(self.dir().join("lua/shell.lua"), provider).unwrap();
+            let mut terminal = Terminal::start(self.dir(), 110, &["--config", "config.lua"], true);
+            terminal.open_project();
+            terminal.paste("show images");
+            terminal.send("\r");
+            terminal
+        }
+    }
+
+    impl Terminal {
+        fn wait_png(&self, width: u32, height: u32) {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            header.extend(width.to_be_bytes());
+            header.extend(height.to_be_bytes());
+            self.wait(&STANDARD.encode(header));
+        }
+
+        fn restart(&mut self) {
+            self.send("\x1b");
+            std::thread::sleep(Duration::from_millis(200));
+            self.send(":restart\r");
+        }
+    }
+
+    #[test]
+    fn shared_images_survive_adoption_and_keep_the_original_for_zoom() {
+        let agent = Agent::new();
+        let path = agent.dir().join("projects/alpha/large.png");
+        image::RgbImage::new(1600, 200).save(&path).unwrap();
+        let mut terminal = agent.images(
+            r#"
+            return { capabilities = { history = true }, connect = function() return {
+              submit = function(run)
+                run:started("thread")
+                run:final("reply", "![demo](large.png)")
+              end,
+              history = function(_, done) done({}) end,
+            } end }
+        "#,
+        );
+        terminal.wait_png(1440, 180);
+        fs::remove_file(path).unwrap();
+        terminal.restart();
+        terminal.wait_png(1440, 180);
+        terminal.send(":images\r");
+        terminal.wait_png(1600, 200);
+    }
+
+    #[test]
+    fn shared_tool_bytes_and_restored_file_placeholders_reach_the_terminal() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let agent = Agent::new();
+        let path = agent.dir().join("projects/alpha/history.png");
+        image::RgbImage::new(128, 48).save(&path).unwrap();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(64, 32)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let mut terminal = agent.images(
+            &r#"
+            return { capabilities = { history = true }, connect = function() return {
+              submit = function(run)
+                run:started("thread")
+                run:item { id = "tool", kind = "tool", title = "Chart", status = "completed",
+                  data = { thumbnail = naive.thumbnail { base64 = "PNG" } } }
+                run:final("done", "ChartReady")
+                run:finish("completed")
+              end,
+              history = function(_, done)
+                done({ { prompt = "show images", status = "completed",
+                  messages = { { id = "reply", text = "![restored](history.png)" } } } })
+              end,
+            } end }
+        "#
+            .replace("PNG", &STANDARD.encode(bytes.into_inner())),
+        );
+        terminal.wait("ChartReady");
+        terminal.send("\x1b");
+        std::thread::sleep(Duration::from_millis(200));
+        terminal.send(":images\r");
+        terminal.wait_png(64, 32);
+        terminal.send("q");
+        terminal.restart();
+        terminal.wait_png(128, 48);
+    }
+
+    #[test]
+    fn a_running_turn_and_its_pending_approval_survive_a_restart() {
+        let agent = Agent::new();
+        let mut terminal = agent.open();
+        let pid = agent.begin(&mut terminal);
+        for _ in 0..2 {
+            terminal.send("\x1b");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let host = Agent::parent(&pid);
+        let config = agent.dir().join("config.lua");
+        let original = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            format!("{original}\nnaive.g.hide_sidebar = true\n"),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            terminal.send(":lua naive.system({'sleep', '0.5'}, {cwd = '/'}, function() end)\r");
+            terminal.send(":restart\r");
+            terminal.wait("first-reply");
+            assert!(Agent::alive(&pid));
+        }
+        terminal.send(" ay");
+        terminal.wait(&format!("end-{pid}"));
+        Agent::ends(&pid);
+
+        terminal.send(":restart\r");
+        terminal.wait("first-reply");
+        let next = Agent::follow_up(&mut terminal);
+        assert_eq!(Agent::parent(&next), host);
+        terminal.send("\x1b");
+        std::thread::sleep(Duration::from_millis(200));
+        terminal.send(" ay");
+        terminal.wait(&format!("end-{next}"));
+    }
+
+    #[test]
+    fn changed_backend_flags_replace_the_host_after_its_last_turn() {
+        let agent = Agent::new();
+        let mut terminal = agent.open();
+        let pid = agent.begin(&mut terminal);
+        let host = Agent::parent(&pid);
+        let config = agent.dir().join("config.lua");
+        let original = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            format!("{original}\nnaive.backends.setup('shell', {{ flag = true }})\n"),
+        )
+        .unwrap();
+        terminal.send("\x1b");
+        std::thread::sleep(Duration::from_millis(200));
+        terminal.send(":restart\r");
+        terminal.wait("first-reply");
+        assert!(Agent::alive(&pid));
+        terminal.send(" ay");
+        terminal.wait(&format!("end-{pid}"));
+        Agent::ends(&host);
+        let next = Agent::follow_up(&mut terminal);
+        assert_ne!(Agent::parent(&next), host);
+    }
+
+    #[test]
+    fn a_crashed_workspace_leaves_its_agents_to_the_next_one() {
+        let agent = Agent::new();
+        let mut terminal = agent.open();
+        let pid = agent.begin(&mut terminal);
+        agent.crash();
+        terminal.child.wait().unwrap();
+        assert!(agent.stop(false).contains("--force"));
+        assert!(Agent::alive(&pid));
+
+        let mut standalone = Terminal::with_args(
+            agent.dir(),
+            100,
+            &["--config", "config.lua", "--standalone"],
+        );
+        standalone.wait("read only");
+        standalone.send(":quit\r");
+        standalone.child.wait().unwrap();
+
+        let mut terminal = agent.open();
+        terminal.wait("first-reply");
+        terminal.send(" ay");
+        terminal.wait(&format!("end-{pid}"));
+
+        Agent::follow_up(&mut terminal);
+    }
+
+    #[test]
+    fn an_agent_whose_session_was_never_saved_does_not_linger() {
+        let agent = Agent::new();
+        let mut terminal = agent.open();
+        let pid = agent.begin(&mut terminal);
+        std::thread::sleep(Duration::from_millis(500));
+        agent.kill();
+        terminal.child.wait().unwrap();
+        for name in ["naive.db", "naive.db-wal", "naive.db-shm"] {
+            let _ = fs::remove_file(agent.dir().join("data").join(name));
+        }
+        agent.open().wait("alpha");
+        Agent::ends(&pid);
+    }
+
+    #[test]
+    fn a_suspended_agent_host_does_not_block_reopening_or_forced_stop() {
+        use rustix::process::{Pid, Signal, kill_process};
+        let agent = Agent::new();
+        let mut terminal = agent.open();
+        let pid = agent.begin(&mut terminal);
+        let parent = Agent::parent(&pid);
+        let host = Pid::from_raw(parent.trim().parse().unwrap()).unwrap();
+        assert!(host.as_raw_pid() > 1);
+        let cmd = Command::new("ps")
+            .args(["-o", "command=", "-p", parent.trim()])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&cmd.stdout).contains("naive agents "));
+        agent.crash();
+        terminal.child.wait().unwrap();
+        kill_process(host, Signal::STOP).unwrap();
+        struct Resume(Pid);
+        impl Drop for Resume {
+            fn drop(&mut self) {
+                let _ = kill_process(self.0, Signal::CONT);
+            }
+        }
+        let resume = Resume(host);
+        let mut reopened = agent.open();
+        reopened.wait("read only");
+        assert!(agent.stop(false).contains("--force"));
+        assert!(Agent::alive(&pid));
+        assert_eq!(agent.stop(true).trim(), "Naive stopped");
+        reopened.child.wait().unwrap();
+        Agent::ends(&pid);
+        drop(resume);
+    }
+
+    #[test]
+    fn stopping_by_force_also_ends_agents_without_a_workspace() {
+        let agent = Agent::new();
+        let mut terminal = agent.open();
+        let pid = agent.begin(&mut terminal);
+        assert!(agent.stop(false).contains("1 agent"));
+        assert_eq!(agent.stop(true).trim(), "Naive stopped");
+        Agent::ends(&pid);
+        terminal.child.wait().unwrap();
+
+        let mut terminal = agent.open();
+        terminal.wait("first-reply");
+        terminal.send("i");
+        terminal.wait("INSERT");
+        terminal.paste("again");
+        terminal.send("\r");
+        let seen = terminal.wait("begin-");
+        let digits = seen.rsplit_once("begin-").unwrap().1;
+        let end = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        let pid = digits[..end].to_owned();
+        agent.crash();
+        assert_eq!(agent.stop(true).trim(), "Naive stopped");
+        Agent::ends(&pid);
+        assert!(agent.stop(false).contains("not running"));
     }
 
     #[test]
@@ -390,14 +831,12 @@ exec /bin/sh -c "$4"
         first.paste("shared");
         second.wait("shared");
 
-        // Start a shell from one terminal, then lose that terminal.
-        // The first Escape leaves the filter and the second one the picker.
         for _ in 0..2 {
             first.send("\x1b");
             std::thread::sleep(Duration::from_millis(200));
         }
         first.send(" t");
-        first.wait("F12");
+        first.wait("TERMINAL");
         first.send("VALUE=kept\r");
         second.wait("VALUE=kept");
         first.child.kill().unwrap();
@@ -405,7 +844,6 @@ exec /bin/sh -c "$4"
         second.send("echo is-$VALUE\r");
         second.wait("is-kept");
 
-        // Leave with nobody watching. The shell survives and holds back `stop`.
         second.send("\x1b[24~");
         second.wait("NORMAL");
         second.send(":restart\r");
@@ -422,7 +860,6 @@ exec /bin/sh -c "$4"
         third.wait("Naive stopped");
         assert!(third.child.wait().unwrap().success());
 
-        // An idle workspace ends with its last terminal.
         let mut last = Terminal::open(dir, 90);
         last.wait("INSERT");
         last.send("\x03");

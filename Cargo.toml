@@ -6,19 +6,23 @@ exclude = ["spikes"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
 base64 = "0.22"
 fast_image_resize = { version = "6.2", features = ["image"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+imagesize = { version = "0.15", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 naive-mcp = { path = "crates/naive-mcp" }
 naive-backend = { path = "crates/naive-backend" }
 naive-store = { path = "crates/naive-store" }
 naive-core = { path = "crates/naive-core" }
+naive-protocol = { path = "crates/naive-protocol" }
 naive-client = { path = "crates/naive-client" }
 naive-runtime = { path = "crates/naive-runtime" }
 naive-ui = { path = "crates/naive-ui" }
+naive-pty = { path = "crates/naive-pty" }
 naive-tui = { path = "crates/naive-tui" }
 
 clap = { version = "4.6", features = ["derive"] }

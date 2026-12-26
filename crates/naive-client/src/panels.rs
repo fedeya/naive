@@ -41,13 +41,34 @@ pub struct Panel {
     pub list: Option<ListState>,
 }
 
+impl Panel {
+    pub fn local_key(&self) -> Option<&str> {
+        let key = self.key.as_deref()?;
+        if self.owner.is_some()
+            && let Some(local) = key
+                .strip_prefix("@window:")
+                .and_then(|key| key.split_once(':'))
+        {
+            return Some(local.1);
+        }
+        Some(key)
+    }
+}
+
+#[derive(Default)]
 pub struct ListState {
     pub(crate) shortcuts: Vec<String>,
+    pub document: Option<i64>,
+    pub(crate) visual_keys: Vec<String>,
     pub cursor: Option<ItemId>,
     /// The other end of a visual selection.
     pub anchor: Option<ItemId>,
     /// Where the cursor was last drawn, in case its item goes away.
     pub position: usize,
+    /// Actual row of the cursor in the last frame.
+    pub row: usize,
+    /// Pending wheel movement. Some(0) keeps the row on subsequent draws.
+    pub wheel: Option<isize>,
     active: Option<ItemId>,
     follow_active: bool,
 }
@@ -60,7 +81,6 @@ struct Registry {
 
 impl Registry {
     fn insert(&mut self, title: String, lines: Option<Vec<String>>) -> PanelId {
-        // Never recycle the ID of a closed panel. An event can outlive its frame.
         self.next = self.next.checked_add(1).expect("panel ID space exhausted");
         let id = WindowId(self.next);
         self.entries.insert(
@@ -204,8 +224,6 @@ impl Panels {
         self.registry.insert(title.into(), None)
     }
 
-    // Reuse only a view with the same key and kind. A replaced view gets a
-    // fresh handle so its queued actions cannot reach the replacement.
     fn view(
         &mut self,
         key: &str,
@@ -288,22 +306,36 @@ impl Panels {
         shortcuts: Vec<String>,
     ) -> PanelId {
         let (id, panel) = self.view(key, title, |p| p.list.is_some());
-        let (cursor, anchor, position) = panel
+        let previous = panel
             .list
             .take()
-            .filter(|old| !follow_active || old.active == active)
-            .map_or((None, None, 0), |old| {
-                (old.cursor, old.anchor, old.position)
-            });
+            .filter(|old| !follow_active || old.active == active);
         panel.list = Some(ListState {
             shortcuts,
-            cursor,
-            anchor,
-            position,
+            document: None,
+            visual_keys: Vec::new(),
             active,
             follow_active,
+            ..previous.unwrap_or_default()
         });
         id
+    }
+
+    pub fn document(
+        &mut self,
+        id: PanelId,
+        generation: i64,
+        visual_keys: Vec<String>,
+        cursor: Option<ItemId>,
+        anchor: Option<ItemId>,
+    ) {
+        if let Some(list) = self.list_mut(id) {
+            list.document = Some(generation);
+            list.visual_keys = visual_keys;
+            list.cursor = cursor;
+            list.anchor = anchor;
+            list.wheel = None;
+        }
     }
 
     pub fn select_draft(&mut self, session: SessionId) {
@@ -319,8 +351,6 @@ impl Panels {
 
     pub fn retain_views(&mut self, active: Option<SessionId>, keep: impl Fn(PanelId) -> bool) {
         let was_prompt = self.focused == self.prompt();
-        // Preserve widgets in hidden windows. Retire removed children of a
-        // visible window, just like transient views in the root layout.
         let mounted: std::collections::HashSet<_> = self
             .iter()
             .filter(|(id, _)| keep(*id))
@@ -344,35 +374,38 @@ impl Panels {
         } else {
             self.draft_view = None;
         }
-        // New sessions enter insert mode before Lua has mounted their draft view.
         if was_prompt {
             self.focused = self.prompt();
         }
     }
 
+    pub(crate) fn list_mut(&mut self, id: PanelId) -> Option<&mut ListState> {
+        self.registry.entries.get_mut(&id)?.list.as_mut()
+    }
+
     pub fn select(&mut self, id: PanelId, key: Option<ItemId>) {
-        if let Some(panel) = self.registry.entries.get_mut(&id)
-            && let Some(list) = &mut panel.list
-        {
+        if let Some(list) = self.list_mut(id) {
             list.cursor = key;
+            list.wheel = None;
         }
     }
 
     /// Start a selection at an item, or end it with `None`.
     pub fn set_anchor(&mut self, id: PanelId, key: Option<ItemId>) {
-        if let Some(panel) = self.registry.entries.get_mut(&id)
-            && let Some(list) = &mut panel.list
-        {
+        if let Some(list) = self.list_mut(id) {
             list.anchor = key;
         }
     }
 
     /// Remember what a frame shows under the cursor.
-    pub fn place_cursor(&mut self, id: PanelId, key: ItemId, position: usize) {
-        self.select(id, Some(key));
-        let panel = self.registry.entries.get_mut(&id);
-        if let Some(list) = panel.and_then(|p| p.list.as_mut()) {
+    pub fn place_cursor(&mut self, id: PanelId, key: ItemId, position: usize, row: usize) {
+        if let Some(list) = self.list_mut(id) {
+            list.cursor = Some(key);
             list.position = position;
+            list.row = row;
+            if list.wheel.is_some() {
+                list.wheel = Some(0);
+            }
         }
     }
 
@@ -382,7 +415,6 @@ impl Panels {
     }
 
     pub fn remove(&mut self, id: PanelId) -> bool {
-        // Conversation windows must also be removed from their split tree.
         if self.window(id).is_some() {
             return false;
         }
@@ -441,6 +473,7 @@ impl Panels {
             && list.follow_active
         {
             list.cursor = list.active.clone();
+            list.wheel = None;
             list.anchor = None;
         }
         self.focused = id;

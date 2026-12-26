@@ -6,6 +6,8 @@ mod expression;
 mod files;
 mod float;
 mod modal;
+#[cfg(any(test, feature = "live-lua"))]
+mod optional;
 mod runtime;
 mod workspace;
 

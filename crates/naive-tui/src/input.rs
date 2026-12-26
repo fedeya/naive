@@ -22,6 +22,9 @@ pub struct Hits {
     pub prefix_visible: bool,
     pub passive: Vec<Rect>,
     pub dialog: Option<crate::float::Dialog>,
+    pub(crate) overlays: Vec<Rect>,
+    pub(crate) overlay_panels: usize,
+    pub(crate) overlay_targets: usize,
     pub panels: Vec<(PanelId, Rect)>,
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
@@ -32,11 +35,29 @@ pub struct Hits {
     pub completion: Option<crate::completion::Menu>,
     pub interrupt: Option<Command>,
     pub lines: Vec<crate::selection::TextLine>,
-    /// The program that covers the whole screen, without its bar.
-    pub fullscreen: Option<Rect>,
 }
 
 impl Hits {
+    pub(crate) fn over_window(&self, point: Position) -> bool {
+        self.overlays.iter().any(|area| area.contains(point))
+    }
+
+    fn panels_at(&self, point: Position) -> &[(PanelId, Rect)] {
+        if self.over_window(point) {
+            &self.panels[..self.overlay_panels]
+        } else {
+            &self.panels
+        }
+    }
+
+    fn targets_at(&self, point: Position) -> &[(Rect, Command)] {
+        if self.over_window(point) {
+            &self.targets[..self.overlay_targets]
+        } else {
+            &self.targets
+        }
+    }
+
     pub fn redraw_after(&mut self, delay: std::time::Duration) {
         let next = tokio::time::Instant::now() + delay;
         self.redraw_at = Some(self.redraw_at.map_or(next, |old| old.min(next)));
@@ -116,7 +137,10 @@ impl Hits {
             return Some(id);
         }
         let point = Position::new(mouse.column, mouse.row);
-        let &(id, area) = self.panels.iter().find(|(_, area)| area.contains(point))?;
+        let &(id, area) = self
+            .panels_at(point)
+            .iter()
+            .find(|(_, area)| area.contains(point))?;
         app.window_terminal(id)?;
         if !(capture && id == app.panel())
             && !matches!(
@@ -140,12 +164,14 @@ impl Hits {
         if let Some(dialog) = &self.dialog {
             return dialog.texts.iter().copied().find(contains);
         }
-        let panel = self.panels.iter().map(|(_, area)| *area).find(contains);
-        panel.or(self.fullscreen.filter(contains))
+        self.panels_at(point)
+            .iter()
+            .map(|(_, area)| *area)
+            .find(contains)
     }
 
     pub fn panel_at(&self, point: Position) -> Option<PanelId> {
-        self.panels
+        self.panels_at(point)
             .iter()
             .find(|(_, area)| area.contains(point))
             .map(|(id, _)| *id)
@@ -178,7 +204,6 @@ impl Hits {
         let id = app.panel();
         app.mode() == Mode::Terminal
             && app.float().is_none()
-            && app.terminal().is_none()
             && self.visible(id)
             && app
                 .panels
@@ -242,10 +267,17 @@ pub fn command(
         }
         Event::Mouse(mouse) => match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => hits
-                .targets
+                .targets_at(Position::new(mouse.column, mouse.row))
                 .iter()
                 .find(|(rect, _)| rect.contains(Position::new(mouse.column, mouse.row)))
-                .map(|(_, command)| command.clone())
+                .map(|(rect, command)| match command {
+                    Command::Activate(panel, Some(key))
+                        if app.panels.get(*panel).is_some_and(|p| p.list.is_some()) =>
+                    {
+                        Command::ClickItem(*panel, key.clone(), mouse.column - rect.x)
+                    }
+                    _ => command.clone(),
+                })
                 .or_else(|| {
                     let point = Position::new(mouse.column, mouse.row);
                     hits.panel_at(point).map(Command::FocusPanel)
@@ -326,18 +358,11 @@ fn key_command(
 
 pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
     match action {
-        // At an edge the program still owns the chord (e.g. Ctrl-L clears a shell).
-        Binding::Panel(direction) if app.mode() == Mode::Terminal || app.terminal().is_some() => {
+        Binding::Panel(direction) if app.mode() == Mode::Terminal => hits.navigate(app, direction),
+        Binding::Panel(direction) => Some(
             hits.navigate(app, direction)
-        }
-        Binding::Panel(direction) => {
-            // Consume the chord at an edge too. Ctrl-h and Ctrl-k would
-            // otherwise reach the line editor and delete draft text.
-            Some(
-                hits.navigate(app, direction)
-                    .unwrap_or(Command::FocusPanel(app.panel())),
-            )
-        }
+                .unwrap_or(Command::FocusPanel(app.panel())),
+        ),
         Binding::ToggleFold
         | Binding::FirstBlock
         | Binding::PreviousTool
@@ -353,7 +378,6 @@ pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Comman
             .find(|(id, b, _)| *id == app.panel() && *b == action)
             .map(|(_, _, cmd)| cmd.clone()),
         Binding::Callback(id) => Some(Command::Callback(id)),
-        // Only terminal chords allow them, already resolved by the caller.
         Binding::Expression(_) => None,
         Binding::Pick => Some(Command::Pick),
         Binding::NewSession => Some(Command::NewSession),

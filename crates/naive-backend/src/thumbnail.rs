@@ -3,33 +3,36 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     fs::File,
-    hash::{BuildHasher, RandomState},
-    io::{Cursor, Read},
+    io::{BufReader, Cursor, Read},
+    os::unix::fs::MetadataExt,
     path::Path,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, Mutex},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageReader, Limits};
 use mlua::{Lua, Result, Table, UserData, UserDataMethods, Value};
-use std::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
+const GRAPHIC_SIZE: (u32, u32) = (1440, 1080);
+const SAMPLE_SIZE: (u32, u32) = (128, 80);
+const CACHE_BYTES: usize = 32 << 20;
+const MAX_SIDE: u32 = 8192;
 const MAX_BYTES: u64 = 16 << 20;
-// Encoded originals must fit in one frame of a client, next to other images.
 const MAX_ORIGINAL: usize = 24 << 20;
 
-fn read(path: &Path) -> Option<Vec<u8>> {
+fn open(path: &Path) -> Option<File> {
     let meta = path.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return None;
     }
+    File::open(path).ok()
+}
+
+fn read(file: File) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
 
@@ -40,17 +43,65 @@ fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
+
     let mut limits = Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(64 << 20);
     reader.limits(limits);
     reader.decode().ok()
 }
 
+fn file_key(file: &File) -> Option<String> {
+    let meta = file.metadata().ok()?;
+    let mut hash = blake3::Hasher::new();
+    hash.update(&meta.dev().to_le_bytes());
+    hash.update(&meta.ino().to_le_bytes());
+    hash.update(&meta.len().to_le_bytes());
+    for time in [
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    ] {
+        hash.update(&time.to_le_bytes());
+    }
+    Some(hash.finalize().to_hex().to_string())
+}
+
+fn placeholder(lua: &Lua, path: &Path, file: File, color: [u8; 4]) -> Result<Option<Table>> {
+    let Some(key) = file_key(&file) else {
+        return Ok(None);
+    };
+    let Ok(size) = imagesize::reader_size(BufReader::new(file)) else {
+        return Ok(None);
+    };
+    let valid = 1..=MAX_SIDE as usize;
+    if !valid.contains(&size.width) || !valid.contains(&size.height) {
+        return Ok(None);
+    }
+    let (w, h) = (size.width as u32, size.height as u32);
+    let (w1, h1) = scaled_size(w, h, GRAPHIC_SIZE);
+    let (columns, rows) = scaled_size(w1, h1, SAMPLE_SIZE);
+    let source = lua.create_table()?;
+    source.set("path", path)?;
+    source.set("key", key)?;
+    let result = lua.create_table()?;
+    result.set("source", source)?;
+    result.set("width", w)?;
+    result.set("height", h)?;
+    result.set("columns", columns)?;
+    result.set("rows", rows)?;
+    result.set(
+        "rgba",
+        STANDARD.encode(color.repeat((columns * rows) as usize)),
+    )?;
+    Ok(Some(result))
+}
+
 pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
     let bytes = if let Some(path) = source.get::<Option<String>>("path")? {
-        if let Some(root) = source.get::<Option<String>>("root")? {
+        let path = if let Some(root) = source.get::<Option<String>>("root")? {
             let Ok(root) = Path::new(&root).canonicalize() else {
                 return Ok(None);
             };
@@ -60,10 +111,17 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
             if !path.starts_with(root) {
                 return Ok(None);
             }
-            read(&path)
+            path
         } else {
-            read(Path::new(&path))
+            path.into()
+        };
+        let Some(file) = open(&path) else {
+            return Ok(None);
+        };
+        if let Some(color) = source.get::<Option<[u8; 4]>>("placeholder")? {
+            return placeholder(lua, &path, file, color);
         }
+        read(file)
     } else if let Some(data) = source.get::<Option<mlua::LuaString>>("bytes")? {
         let bytes = data.as_bytes();
         (bytes.len() <= MAX_BYTES as usize).then(|| bytes.to_vec())
@@ -80,47 +138,94 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         .transpose()
 }
 
-// One bounded queue per workspace. Reuse the same cache for provider
-// thumbnails and bytes from Lua, and keep the Lua VM on its owning thread.
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Return a function that reports whether the work is done and its result.
-fn enqueue<T: Send + 'static>(
+/// Poll for admission and completion from the same suspendable Lua action.
+/// Build the worker closure only after reserving space, so waiting for a slot
+/// never copies a Lua byte string or creates a second queue of jobs.
+fn enqueue<I: Send + 'static, T: Send + 'static>(
     lua: &Lua,
-    work: impl FnOnce() -> Option<T> + Send + 'static,
+    prepare: impl FnOnce() -> I + 'static,
+    work: fn(I) -> Option<T>,
     finish: impl Fn(&Lua, T) -> Result<Table> + 'static,
 ) -> Result<mlua::Function> {
-    if lua.app_data_ref::<mpsc::SyncSender<Job>>().is_none() {
-        let (send, jobs) = mpsc::sync_channel::<Job>(4);
+    if lua.app_data_ref::<mpsc::Sender<Job>>().is_none() {
+        let (send, mut jobs) = mpsc::channel::<Job>(4);
         std::thread::Builder::new()
             .name("image-decoder".into())
-            .spawn(move || jobs.into_iter().for_each(|job| job()))
+            .spawn(move || {
+                while let Some(job) = jobs.blocking_recv() {
+                    job();
+                }
+            })
             .map_err(mlua::Error::external)?;
         lua.set_app_data(send);
     }
-    let (tx, rx) = mpsc::channel();
-    let queue = lua.app_data_ref::<mpsc::SyncSender<Job>>().unwrap();
-    let job = Box::new(move || {
-        let _ = tx.send(work());
-    });
-    if queue.try_send(job).is_err() {
-        return lua.create_function(|_, ()| Ok(true));
-    }
-    lua.create_function(move |lua, ()| match rx.try_recv() {
-        Ok(Some(value)) => Ok((true, Some(finish(lua, value)?))),
-        Err(mpsc::TryRecvError::Empty) => Ok((false, None)),
-        _ => Ok((true, None)),
+    let mut prepare = Some(prepare);
+    let mut result = None;
+    lua.create_function_mut(move |lua, cancel: bool| {
+        if cancel {
+            prepare.take();
+            result.take();
+            return Ok((true, None));
+        }
+        if prepare.is_some() {
+            let queue = lua.app_data_ref::<mpsc::Sender<Job>>().unwrap();
+            let slot = match queue.try_reserve() {
+                Ok(slot) => slot,
+                Err(mpsc::error::TrySendError::Full(_)) => return Ok((false, None)),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Ok((true, None)),
+            };
+            let input = prepare.take().unwrap()();
+            let (tx, rx) = oneshot::channel();
+            slot.send(Box::new(move || {
+                if !tx.is_closed() {
+                    let _ = tx.send(work(input));
+                }
+            }));
+            result = Some(rx);
+            return Ok((false, None));
+        }
+        let Some(rx) = &mut result else {
+            return Ok((true, None));
+        };
+        match rx.try_recv() {
+            Ok(Some(value)) => Ok((true, Some(finish(lua, value)?))),
+            Err(oneshot::error::TryRecvError::Empty) => Ok((false, None)),
+            _ => Ok((true, None)),
+        }
     })
 }
 
-pub fn decode_image(lua: &Lua, bytes: mlua::LuaString) -> Result<mlua::Function> {
+pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
+    if let Value::Table(source) = source {
+        let path = source.get::<std::path::PathBuf>("path")?;
+        let key = source.get::<String>("key")?;
+        return enqueue(
+            lua,
+            move || (path, key),
+            |(path, key)| {
+                let file = open(&path)?;
+                if file_key(&file)? != key {
+                    return None;
+                }
+                preview(&read(file)?)
+            },
+            |lua, entry| preview_table(lua, &entry),
+        );
+    }
+    let Value::String(bytes) = source else {
+        return Err(mlua::Error::runtime(
+            "Expected image bytes or a thumbnail source",
+        ));
+    };
     if bytes.as_bytes().len() > MAX_BYTES as usize {
         return lua.create_function(|_, ()| Ok(true));
     }
-    let bytes = bytes.as_bytes().to_vec();
     enqueue(
         lua,
-        move || preview(&bytes),
+        move || bytes.as_bytes().to_vec(),
+        |bytes| preview(&bytes),
         |lua, entry| preview_table(lua, &entry),
     )
 }
@@ -134,7 +239,8 @@ pub fn original_image(lua: &Lua, thumbnail: Table) -> Result<mlua::Function> {
     let key = key.to_string_lossy();
     enqueue(
         lua,
-        move || original(&key),
+        move || key,
+        |key| original(&key),
         move |lua, image| {
             let result = lua.create_table()?;
             for name in ["width", "height", "columns", "rows", "rgba"] {
@@ -164,13 +270,17 @@ impl UserData for OriginalImage {
     }
 }
 
+fn source(key: &str) -> Option<Arc<[u8]>> {
+    let mut sources = SOURCES.lock().ok()?;
+    let index = sources.iter().position(|(other, _)| other == key)?;
+    let entry = sources.remove(index)?;
+    let bytes = entry.1.clone();
+    sources.push_back(entry);
+    Some(bytes)
+}
+
 fn original(key: &str) -> Option<(String, Graphic)> {
-    let source = SOURCES.lock().ok().and_then(|sources| {
-        let (_, bytes) = sources.iter().find(|(other, _)| other == key)?;
-        Some(bytes.clone())
-    });
-    let Some(source) = source else {
-        // A small image was never scaled down, so its preview is complete.
+    let Some(source) = source(key) else {
         let cache = CACHE.lock().ok()?;
         let entry = cache.iter().find(|entry| entry.key == key)?;
         let image = entry.graphic.clone()?;
@@ -191,7 +301,7 @@ fn bounded(mut image: DynamicImage, limit: usize) -> Option<Graphic> {
         }
         let scale = (limit as f64 / graphic.png.len() as f64).sqrt() * 0.95;
         let scaled = |n: u32| ((f64::from(n) * scale) as u32).max(1);
-        image = downsample(&image, scaled(image.width()), scaled(image.height()))?;
+        image = downsample(&image, (scaled(image.width()), scaled(image.height())))?;
     }
     None
 }
@@ -212,18 +322,31 @@ fn remember(key: &str, bytes: &[u8]) {
     }
 }
 
+fn cached(key: &str) -> Option<Arc<Entry>> {
+    let mut cache = CACHE.lock().ok()?;
+    let index = cache.iter().position(|entry| entry.key == key)?;
+    let entry = cache.remove(index)?;
+    cache.push_back(entry.clone());
+    Some(entry)
+}
+
+fn cache_preview(entry: Arc<Entry>) {
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.retain(|old| old.key != entry.key);
+        cache.push_back(entry);
+        let mut size = cache.iter().map(|entry| entry.bytes()).sum::<usize>();
+        while size > CACHE_BYTES || cache.len() > 128 {
+            size -= cache.pop_front().unwrap().bytes();
+        }
+    }
+}
+
 fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
     if bytes.len() > MAX_BYTES as usize {
         return None;
     }
-    let key = format!("{:016x}", HASH.hash_one(bytes));
-    let cached = CACHE.lock().ok().and_then(|mut cache| {
-        let index = cache.iter().position(|entry| entry.key == key)?;
-        let entry = cache.remove(index)?;
-        cache.push_back(entry.clone());
-        Some(entry)
-    });
-    let entry = match cached {
+    let key = blake3::hash(bytes).to_hex().to_string();
+    let entry = match cached(&key) {
         Some(entry) => entry,
         None => {
             let image = decode(bytes)?;
@@ -235,13 +358,7 @@ fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
                 rgba: STANDARD.encode(small.as_raw()),
                 graphic,
             });
-            if let Ok(mut cache) = CACHE.lock() {
-                cache.push_back(entry.clone());
-                let mut size = cache.iter().map(|entry| entry.bytes()).sum::<usize>();
-                while size > 32 << 20 || cache.len() > 128 {
-                    size -= cache.pop_front().unwrap().bytes();
-                }
-            }
+            cache_preview(entry.clone());
             entry
         }
     };
@@ -265,8 +382,6 @@ fn preview_table(lua: &Lua, entry: &Entry) -> Result<Table> {
     Ok(result)
 }
 
-// Keep display bytes out of item metadata and the per-frame Lua bridge. The
-// compact RGBA rendition remains usable after this process-local cache evicts.
 struct Entry {
     key: String,
     original: (u32, u32),
@@ -290,36 +405,150 @@ pub struct Graphic {
 
 static CACHE: Mutex<VecDeque<Arc<Entry>>> = Mutex::new(VecDeque::new());
 static SOURCES: Mutex<VecDeque<(String, Arc<[u8]>)>> = Mutex::new(VecDeque::new());
-static HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 pub fn graphic(key: &str) -> Option<Graphic> {
     let cache = CACHE.lock().ok()?;
     cache.iter().find(|entry| entry.key == key)?.graphic.clone()
 }
 
-// Filter before sampling so fine lines don't disappear at fractional scales.
-// Keep the decoded pixel format until after scaling, especially for grayscale.
-fn downsample(image: &DynamicImage, width: u32, height: u32) -> Option<DynamicImage> {
-    let scale = (width as f64 / image.width() as f64).min(height as f64 / image.height() as f64);
-    if scale >= 1.0 {
+/// Refresh both LRU entries on a hit. A scaled preview alone cannot
+/// satisfy a subsequent request for the original.
+pub fn reuse_image(key: &str) -> bool {
+    let Some(entry) = cached(key) else {
+        return false;
+    };
+    let Some(graphic) = &entry.graphic else {
+        return false;
+    };
+    entry.original == (graphic.width, graphic.height) || source(key).is_some()
+}
+
+/// A cache transfer on the private agent connection. The PNG is already
+/// terminal-ready. Only scaled previews need a second, compressed source.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ImageHeader {
+    key: String,
+    original: (u32, u32),
+    size: (u32, u32),
+    rgba: String,
+    dimensions: (u32, u32),
+    png: usize,
+    source: usize,
+}
+
+pub struct ImageTransfer {
+    pub header: ImageHeader,
+    pub png: Arc<str>,
+    pub source: Option<Arc<[u8]>>,
+}
+
+pub fn export_image(key: &str) -> Option<ImageTransfer> {
+    let entry = cached(key)?;
+    let graphic = entry.graphic.as_ref()?;
+    let source = source(key);
+    Some(ImageTransfer {
+        header: ImageHeader {
+            key: entry.key.clone(),
+            original: entry.original,
+            size: entry.size,
+            rgba: entry.rgba.clone(),
+            dimensions: (graphic.width, graphic.height),
+            png: graphic.png.len(),
+            source: source.as_ref().map_or(0, |bytes| bytes.len()),
+        },
+        png: graphic.png.clone(),
+        source,
+    })
+}
+
+impl ImageHeader {
+    pub async fn receive(
+        self,
+        input: &mut (impl tokio::io::AsyncRead + Unpin),
+    ) -> std::io::Result<()> {
+        use std::io::ErrorKind::InvalidData;
+        use tokio::io::AsyncReadExt;
+        let (w, h) = self.original;
+        if !(1..=MAX_SIDE).contains(&w)
+            || !(1..=MAX_SIDE).contains(&h)
+            || self.dimensions != scaled_size(w, h, GRAPHIC_SIZE)
+            || self.size != scaled_size(self.dimensions.0, self.dimensions.1, SAMPLE_SIZE)
+            || self.rgba.len() != ((self.size.0 * self.size.1 * 4) as usize).div_ceil(3) * 4
+            || self.png == 0
+            || self.png > CACHE_BYTES
+            || self.source > MAX_BYTES as usize
+        {
+            return Err(InvalidData.into());
+        }
+        let mut png = vec![0; self.png];
+        input.read_exact(&mut png).await?;
+        let mut source = vec![0; self.source];
+        input.read_exact(&mut source).await?;
+        if png.len() + source.len() >= 256 << 10 {
+            tokio::task::spawn_blocking(move || self.install(&png, &source))
+                .await
+                .map_err(std::io::Error::other)?
+        } else {
+            self.install(&png, &source)
+        }
+    }
+
+    fn install(self, png: &[u8], source: &[u8]) -> std::io::Result<()> {
+        use std::io::ErrorKind::InvalidData;
+        let png = std::str::from_utf8(png).map_err(|_| InvalidData)?;
+        if !png
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return Err(InvalidData.into());
+        }
+        if !source.is_empty() {
+            if blake3::hash(source).to_hex().as_str() != self.key {
+                return Err(InvalidData.into());
+            }
+            remember(&self.key, source);
+        }
+        cache_preview(Arc::new(Entry {
+            key: self.key,
+            original: self.original,
+            size: self.size,
+            rgba: self.rgba,
+            graphic: Some(Graphic {
+                width: self.dimensions.0,
+                height: self.dimensions.1,
+                png: png.into(),
+            }),
+        }));
+        Ok(())
+    }
+}
+
+fn scaled_size(w: u32, h: u32, (width, height): (u32, u32)) -> (u32, u32) {
+    let scale = (width as f64 / w as f64)
+        .min(height as f64 / h as f64)
+        .min(1.0);
+    let scaled = |n: u32| ((n as f64 * scale).round() as u32).max(1);
+    (scaled(w), scaled(h))
+}
+
+fn downsample(image: &DynamicImage, bounds: (u32, u32)) -> Option<DynamicImage> {
+    let (w, h) = scaled_size(image.width(), image.height(), bounds);
+    if (w, h) == (image.width(), image.height()) {
         return None;
     }
-    let scaled = |n: u32| ((n as f64 * scale).round() as u32).max(1);
-    let mut output =
-        DynamicImage::new(scaled(image.width()), scaled(image.height()), image.color());
+    let mut output = DynamicImage::new(w, h, image.color());
     let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
     if Resizer::new().resize(image, &mut output, &options).is_err() {
-        return Some(image.thumbnail(width, height));
+        return Some(image.thumbnail_exact(w, h));
     }
     Some(output)
 }
 
 fn previews(image: &DynamicImage) -> (image::RgbaImage, Option<Graphic>) {
-    // Read a large source only once. Both renditions stay in the worker cache.
-    let scaled = downsample(image, 1440, 1080);
+    let scaled = downsample(image, GRAPHIC_SIZE);
     let image = scaled.as_ref().unwrap_or(image);
     let small =
-        downsample(image, 128, 80).map_or_else(|| image.to_rgba8(), DynamicImage::into_rgba8);
+        downsample(image, SAMPLE_SIZE).map_or_else(|| image.to_rgba8(), DynamicImage::into_rgba8);
     (small, encode(image))
 }
 
@@ -377,6 +606,197 @@ mod tests {
     use image::{Rgba, RgbaImage};
 
     #[test]
+    fn saturated_decoder_waits_for_space_then_finishes_each_request_once() -> Result<()> {
+        let lua = Lua::new();
+        let (send, mut jobs) = mpsc::channel::<Job>(4);
+        for _ in 0..4 {
+            send.try_send(Box::new(|| {})).unwrap();
+        }
+        lua.set_app_data(send);
+        let png = encode(&DynamicImage::new_rgb8(21, 12)).unwrap();
+        let bytes = STANDARD.decode(&*png.png).unwrap();
+        let valid = decode_image(&lua, Value::String(lua.create_string(&bytes)?))?;
+        let invalid = decode_image(&lua, Value::String(lua.create_string("broken")?))?;
+        let pending = |poll: &mlua::Function| -> Result<()> {
+            assert!(!poll.call::<bool>(())?);
+            Ok(())
+        };
+        for _ in 0..3 {
+            pending(&valid)?;
+            pending(&invalid)?;
+        }
+        for _ in 0..4 {
+            jobs.try_recv().unwrap()();
+            pending(&valid)?;
+        }
+        jobs.try_recv().unwrap()();
+        let (done, preview) = valid.call::<(bool, Table)>(())?;
+        assert!(done);
+        assert_eq!(preview.get::<u32>("width")?, 21);
+        assert!(jobs.try_recv().is_err());
+
+        let queue = lua.app_data_ref::<mpsc::Sender<Job>>().unwrap();
+        for _ in 0..4 {
+            queue.try_send(Box::new(|| {})).unwrap();
+        }
+        drop(queue);
+        let original = original_image(&lua, preview)?;
+        pending(&original)?;
+        for _ in 0..4 {
+            jobs.try_recv().unwrap()();
+        }
+        pending(&invalid)?;
+        pending(&original)?;
+        jobs.try_recv().unwrap()();
+        jobs.try_recv().unwrap()();
+        let (done, result) = invalid.call::<(bool, Option<Table>)>(())?;
+        assert!(done && result.is_none());
+        let (done, full) = original.call::<(bool, Table)>(())?;
+        assert!(
+            done && full
+                .get::<mlua::AnyUserData>("graphic")?
+                .is::<OriginalImage>()
+        );
+        assert!(jobs.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_skips_waiting_and_queued_work_and_disconnect_is_terminal() -> Result<()> {
+        let lua = Lua::new();
+        let (send, mut jobs) = mpsc::channel::<Job>(1);
+        lua.set_app_data(send);
+        let request = || {
+            enqueue(
+                &lua,
+                || (),
+                |()| -> Option<()> { panic!("cancelled job ran") },
+                |lua, ()| lua.create_table(),
+            )
+        };
+        let queued = request()?;
+        let waiting = request()?;
+        assert!(!queued.call::<bool>(())?);
+        assert!(!waiting.call::<bool>(())?);
+        waiting.call::<()>(true)?;
+        queued.call::<()>(true)?;
+        jobs.try_recv().unwrap()();
+        assert!(waiting.call::<bool>(())?);
+        assert!(jobs.try_recv().is_err());
+
+        let queued = request()?;
+        let waiting = request()?;
+        assert!(!queued.call::<bool>(())?);
+        assert!(!waiting.call::<bool>(())?);
+        drop(jobs);
+        for poll in [queued, waiting] {
+            let (done, image) = poll.call::<(bool, Option<Table>)>(())?;
+            assert!(done && image.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn headers_predict_the_samples_before_any_pixels_are_decoded() {
+        let lua = Lua::new();
+        let dir = tempfile::tempdir().unwrap();
+        for (ext, w, h) in [
+            ("png", 1555, 33),
+            ("jpg", 3, 7),
+            ("webp", 351, 190),
+            ("gif", 1, 2),
+        ] {
+            let path = dir.path().join(format!("example.{ext}"));
+            image::RgbImage::new(w, h).save(&path).unwrap();
+            let source = lua.create_table().unwrap();
+            source.set("path", path.as_path()).unwrap();
+            source.set("placeholder", [80u8, 80, 80, 64]).unwrap();
+            let pending = thumbnail(&lua, source.clone()).unwrap().unwrap();
+            let token = pending.get::<Table>("source").unwrap();
+            assert!(!pending.contains_key("graphic").unwrap());
+            let decoded = preview(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(pending.get::<u32>("columns").unwrap(), decoded.size.0);
+            assert_eq!(pending.get::<u32>("rows").unwrap(), decoded.size.1);
+            assert_eq!(
+                token.get::<String>("key").unwrap(),
+                file_key(&open(&path).unwrap()).unwrap()
+            );
+            if ext == "png" {
+                let file = File::options().write(true).open(&path).unwrap();
+                file.set_len(24).unwrap();
+                assert!(thumbnail(&lua, source).unwrap().is_some());
+                assert!(preview(&std::fs::read(&path).unwrap()).is_none());
+                assert_ne!(
+                    token.get::<String>("key").unwrap(),
+                    file_key(&file).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_retargeted_symlink_invalidates_a_measured_file_even_at_the_same_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link.png");
+        let replace = |name: &str| {
+            let target = dir.path().join(name);
+            image::RgbImage::new(4, 4).save(&target).unwrap();
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            file_key(&open(&link).unwrap()).unwrap()
+        };
+        let key = replace("first.png");
+        std::fs::remove_file(&link).unwrap();
+        assert_ne!(key, replace("second.png"));
+    }
+
+    #[test]
+    fn cache_answers_require_both_preview_and_zoom_pixels() {
+        let make = |w| {
+            let image = encode(&DynamicImage::new_rgb8(w, 17)).unwrap();
+            preview(&STANDARD.decode(&*image.png).unwrap()).unwrap()
+        };
+        assert!(reuse_image(&make(77).key));
+        let large = make(1601);
+        assert!(reuse_image(&large.key));
+        SOURCES.lock().unwrap().retain(|(key, _)| key != &large.key);
+        assert!(graphic(&large.key).is_some());
+        assert!(!reuse_image(&large.key));
+
+        let other = make(1602);
+        CACHE.lock().unwrap().retain(|entry| entry.key != other.key);
+        assert!(source(&other.key).is_some());
+        assert!(!reuse_image(&other.key));
+    }
+
+    #[tokio::test]
+    async fn reject_oversized_truncated_or_unsafe_image_transfers() {
+        use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+        let image = encode(&DynamicImage::new_rgb8(11, 7)).unwrap();
+        let entry = preview(&STANDARD.decode(&*image.png).unwrap()).unwrap();
+        let header = || export_image(&entry.key).unwrap().header;
+        let mut oversized = header();
+        oversized.source = MAX_BYTES as usize + 1;
+        assert_eq!(
+            oversized.receive(&mut &[][..]).await.unwrap_err().kind(),
+            InvalidData
+        );
+        assert_eq!(
+            header().receive(&mut &[][..]).await.unwrap_err().kind(),
+            UnexpectedEof
+        );
+        let mut unsafe_png = image.png.as_bytes().to_vec();
+        unsafe_png[0] = 0x1b;
+        assert_eq!(
+            header()
+                .receive(&mut unsafe_png.as_slice())
+                .await
+                .unwrap_err()
+                .kind(),
+            InvalidData
+        );
+    }
+
+    #[test]
     fn downsampling_keeps_hidden_colors_out_of_transparent_edges() {
         let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(4, 2, |x, _| {
             if x % 2 == 0 {
@@ -385,7 +805,7 @@ mod tests {
                 Rgba([0, 0, 255, 0])
             }
         }));
-        let pixels = downsample(&source, 2, 2).unwrap().into_rgba8();
+        let pixels = downsample(&source, (2, 2)).unwrap().into_rgba8();
         assert_eq!(pixels.dimensions(), (2, 1));
         for Rgba([red, _, blue, alpha]) in pixels.pixels() {
             assert!(*red >= 254 && *blue == 0 && (1..255).contains(alpha));
@@ -395,7 +815,6 @@ mod tests {
     #[test]
     fn the_original_keeps_the_pixels_that_the_preview_lost() {
         let png = |width, height| {
-            // Noise does not compress, like a photo.
             let mut seed = 1u32;
             let image = DynamicImage::ImageRgb8(image::RgbImage::from_fn(width, height, |_, _| {
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -416,7 +835,6 @@ mod tests {
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!(decoded.as_bytes(), pixels.as_bytes());
 
-        // A complete preview already has them. Terminals keep the same copy.
         let (small, _) = png(30, 20);
         let entry = preview(&small).unwrap();
         let (key, image) = original(&entry.key).unwrap();

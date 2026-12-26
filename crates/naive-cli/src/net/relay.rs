@@ -80,7 +80,6 @@ impl Target {
         }
         let mut headers = HeaderMap::new();
         for (name, value) in spec.headers {
-            // Name the header and keep its value out of the message.
             let invalid = || format!("Invalid header {name}");
             let key = HeaderName::try_from(name.as_str()).map_err(|_| invalid())?;
             let mut value = HeaderValue::try_from(value).map_err(|_| invalid())?;
@@ -181,7 +180,6 @@ impl Events {
         let Waiting { queue, missed } = &mut *waiting;
         if queue.len() >= EVENTS && matches!(event, NetEvent::Relayed(_)) {
             let result = |(_, event): &(u64, NetEvent)| matches!(event, NetEvent::Relayed(_));
-            // A busy relay does not push out the last answer of a quiet one.
             let own = queue.iter().position(|item| item.0 == id && result(item));
             let oldest = own.or_else(|| queue.iter().position(result));
             if let Some((dropped, _)) = oldest.and_then(|at| queue.remove(at)) {
@@ -196,7 +194,6 @@ impl Events {
     fn pop(&self) -> Option<(u64, NetEvent)> {
         let mut waiting = self.waiting.lock().unwrap();
         let (id, mut event) = waiting.queue.pop_front()?;
-        // The oldest ones went first, so all of them came before this one.
         let missed = waiting.missed.remove(&id).unwrap_or_default();
         if let NetEvent::Relayed(result) = &mut event {
             result.missed = missed;
@@ -272,7 +269,6 @@ impl Relays {
         if let Some(address) = *address {
             return Ok(address);
         }
-        // Only this machine can connect.
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .and_then(|listener| {
                 listener.set_nonblocking(true)?;
@@ -359,8 +355,6 @@ async fn listen(
                     })
                 }
             });
-            // A caller that hangs up drops the request it was waiting for,
-            // which also cancels the upstream one.
             let _ = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .serve_connection(TokioIo::new(stream), service)
@@ -418,7 +412,6 @@ fn below(base: &Url, rest: &str, query: Option<&str>) -> Option<Url> {
     if !rest.is_empty() {
         let mut names = rest.strip_prefix('/')?.split('/').peekable();
         while let Some(name) = names.next() {
-            // Only the last one can be empty, for an address that ends in a slash.
             if name.is_empty() && names.peek().is_some() {
                 return None;
             }
@@ -427,12 +420,10 @@ fn below(base: &Url, rest: &str, query: Option<&str>) -> Option<Url> {
             if name.len() - read.len() != 2 * escapes {
                 return None;
             }
-            // A proxy and the application behind it can both resolve escapes.
             if plain(std::str::from_utf8(&read).ok()?).len() != read.len() {
                 return None;
             }
             let hidden = |byte: &u8| matches!(byte, b'/' | b'\\') || byte.is_ascii_control();
-            // Some servers drop what follows a semicolon before they compare.
             let first = read.split(|byte| *byte == b';').next();
             if read.iter().any(hidden) || matches!(first, Some(b"." | b"..")) {
                 return None;
@@ -441,14 +432,12 @@ fn below(base: &Url, rest: &str, query: Option<&str>) -> Option<Url> {
         let root = base.path().trim_end_matches('/');
         let path = format!("{root}{rest}");
         url.set_path(&path);
-        // The parser agrees that nothing was removed.
         let depth = |path: &str| path.matches('/').count();
         if !url.path().starts_with(&format!("{root}/")) || depth(url.path()) != depth(&path) {
             return None;
         }
     }
     if let Some(query) = query.filter(|query| !query.is_empty()) {
-        // What the owner of the relay configured wins over what the caller sent.
         let own: Vec<Vec<u8>> = base
             .query_pairs()
             .map(|(name, _)| name.as_bytes().to_vec())
@@ -465,11 +454,9 @@ fn below(base: &Url, rest: &str, query: Option<&str>) -> Option<Url> {
 }
 
 async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
-    // No browser page has a reason to call a relay.
     if request.headers().contains_key(header::ORIGIN) {
         return refuse(StatusCode::FORBIDDEN, "Browsers cannot use this relay");
     }
-    // The relay comes first in the path. Only some of them forward the rest.
     let path = request.uri().path().strip_prefix('/').unwrap_or_default();
     let (id, rest) = match path.find('/') {
         Some(at) => path.split_at(at),
@@ -486,7 +473,6 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     let (target, claimed, mut closed) = {
         let routes = shared.routes.lock().unwrap();
         let route = id.and_then(|id| routes.get(&id));
-        // An unknown relay and a wrong credential look the same from outside.
         let known = |route: &&Route| {
             (route.target.paths || rest.is_empty())
                 && bearer.is_some_and(|bearer| same(bearer, route.token.as_bytes()))
@@ -502,14 +488,12 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
             let issued = claimed.get(name);
             let owned = |value| issued.is_some_and(|values| values.contains(value));
             if !request.headers().get_all(name).iter().all(owned) {
-                // Whoever holds a session of another relay starts its own.
                 return refuse(StatusCode::NOT_FOUND, "Unknown session");
             }
         }
         let claims = route.claimed.clone();
         (route.target.clone(), claims, route.open.subscribe())
     };
-    // Until the body of the answer, everything ends with the relay.
     let ends = closed.clone();
     tokio::select! {
         reply = forward(shared, id.unwrap(), &target, &claimed, ends, rest, request) => reply,
@@ -548,7 +532,6 @@ async fn forward(
         target.url.clone()
     };
     let (head, body) = request.into_parts();
-    // Read no more than the limit, whatever the caller announced.
     let large = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large");
     if body.size_hint().lower() > target.max_bytes as u64 {
         return large();
@@ -565,7 +548,6 @@ async fn forward(
             headers.append(name, value.clone());
         }
     }
-    // What the owner of the relay configured wins over what the caller sent.
     for (name, value) in &target.headers {
         headers.insert(name, value.clone());
     }
@@ -598,7 +580,6 @@ async fn forward(
             if !body.is_empty() {
                 upstream = upstream.body(body);
             }
-            // Only the start of the answer has a deadline. A stream can last.
             limit(target.timeout, async {
                 upstream.send().await.map_err(describe)
             })
@@ -620,7 +601,6 @@ async fn forward(
         (!values.is_empty()).then(|| (name.to_string(), values.join(", ")))
     });
     result(Some(status.as_u16()), None, reported.collect());
-    // Following it would carry the headers to an address nobody configured.
     if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
         return refuse(
             StatusCode::BAD_GATEWAY,
@@ -641,7 +621,6 @@ async fn forward(
             }
         }
     }
-    // The owner of the relay words this answer. The upstream's body is dropped.
     if let Some((_, kind, body)) = target.replace.iter().find(|(code, ..)| *code == status) {
         let mut response = refuse(status, "");
         *response.body_mut() = Either::Left(Full::new(body.clone()));
@@ -656,7 +635,6 @@ async fn forward(
             headers.append(name, value.clone());
         }
     }
-    // An event stream has to arrive as it is sent.
     let cache = HeaderValue::from_static("no-store, no-transform");
     headers.insert(header::CACHE_CONTROL, cache);
     let mut response = Response::new(Either::Right(Piped {

@@ -425,7 +425,7 @@ fn replacement_selector_from_config_module_handles_both_stock_actions() {
         dir.path().join("lua/my_picker.lua"),
         r#"
         return function(source, opts, choose)
-          assert(type(source) == "function")
+          assert(type(source) == (opts.action == "switch" and "table" or "function"))
           local ui, query = require("naive.ui"), ""
           naive.ui.float({
             render = function(ctx)
@@ -436,7 +436,7 @@ fn replacement_selector_from_config_module_handles_both_stock_actions() {
               } }
             end,
             on_change = function(text) query = text end,
-            keys = { i = { ["<cr>"] = function() choose({ path = "/custom" }) end } },
+            keys = { i = { ["<cr>"] = function() choose(opts.action == "switch" and source[1] or { path = "/custom" }) end } },
           })
         end
     "#,
@@ -447,8 +447,8 @@ fn replacement_selector_from_config_module_handles_both_stock_actions() {
     let mut runtime = load_file(&init).unwrap().runtime;
     let mut app = App::default();
     for (id, cmd, prompt, mode) in [
-        (1, Command::Pick, "My open", Mode::Normal),
-        (2, Command::NewSession, "My create", Mode::Insert),
+        (1, Command::NewSession, "My create", Mode::Insert),
+        (1, Command::Pick, "My switch", Mode::Normal),
     ] {
         assert_eq!(run(&mut runtime, &mut app, cmd), Effect::None);
         filter(&mut runtime, &mut app, "now");
@@ -457,12 +457,14 @@ fn replacement_selector_from_config_module_handles_both_stock_actions() {
             (dialog.title.as_str(), &*dialog.rows[0]),
             (prompt, "Go now")
         );
-        assert_eq!(
-            press(&mut runtime, &mut app, "<CR>"),
-            Effect::Open(id, "/custom".into())
-        );
-        let update = runtime.update(&mut app, Msg::Resolved(id, Ok("/custom".into())));
-        assert!(update.persist);
+        let effect = press(&mut runtime, &mut app, "<CR>");
+        if mode == Mode::Insert {
+            assert_eq!(effect, Effect::Open(id, "/custom".into()));
+            let update = runtime.update(&mut app, Msg::Resolved(id, Ok("/custom".into())));
+            assert!(update.persist);
+        } else {
+            assert!(app.float().is_none());
+        }
         assert_eq!(app.mode(), mode);
         assert_eq!(app.sessions().len(), id as usize);
     }
@@ -474,12 +476,13 @@ fn project_discovery_keeps_open_projects_first_and_preserves_distinct_paths() {
     let mut app = App::default();
     app.open("/z/app".into());
     assert_eq!(
-        run(&mut runtime, &mut app, Command::Pick),
+        run(&mut runtime, &mut app, Command::NewSession),
         Effect::Discover(1)
     );
     let paths = ["/z/app", "/a/Beta", "/a/app", "/c/alpha", "/a/app"];
     discovered(&mut runtime, &mut app, 1, "", &paths);
     let rows = shown(&mut runtime, &mut app).rows;
+    let rows: Vec<_> = rows.iter().filter(|r| !r.contains("No project")).collect();
     for (row, path) in rows.iter().zip(["/z/app", "/c/alpha", "/a/app", "/a/Beta"]) {
         assert!(row.ends_with(path), "{row}");
     }
@@ -505,7 +508,6 @@ fn explicit_paths_can_open_before_discovery_and_retry_after_failure() {
         press(&mut runtime, &mut app, "<CR>"),
         Effect::Open(2, "~/pro/app".into())
     );
-    // The list can still arrive. It keeps the path that was typed.
     discovered(&mut runtime, &mut app, 1, "", &["/other"]);
     runtime.update(&mut app, Msg::Resolved(2, Err("missing".into())));
     assert!(app.notice().unwrap().contains("missing"));
@@ -533,7 +535,7 @@ fn enter_before_discovery_uses_only_the_matching_live_picker() {
     press(&mut runtime, &mut app, "<CR>");
     press(&mut runtime, &mut app, "<C-c>");
     let first = runtime.process_requests();
-    run(&mut runtime, &mut app, Command::Pick);
+    run(&mut runtime, &mut app, Command::NewSession);
     assert_eq!(first.len(), 1);
     filter(&mut runtime, &mut app, "ñ");
     press(&mut runtime, &mut app, "<CR>");
@@ -545,7 +547,7 @@ fn enter_before_discovery_uses_only_the_matching_live_picker() {
     let update = discovered(&mut runtime, &mut app, 2, "", &["/a", "/Ñ"]);
     assert_eq!(update.effect, Effect::Open(3, "/Ñ".into()));
     runtime.update(&mut app, Msg::Resolved(3, Ok("/Ñ".into())));
-    assert_eq!(app.mode(), Mode::Normal);
+    assert_eq!(app.mode(), Mode::Insert);
 }
 
 #[test]
@@ -622,7 +624,6 @@ fn assert_editor(spec: &naive_client::TerminalSpec) {
         panic!("{:?}", spec.argv)
     };
     assert_eq!([program, listen, path], ["nvim", "--listen", "."]);
-    // Unix sockets have a limit of about 100 bytes.
     assert!(socket.starts_with('/') && socket.len() < 100, "{socket}");
 }
 
@@ -648,8 +649,7 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
             .runtime
             .update(&mut app, Msg::Resolved(id, Ok("/project".into())));
         assert!(!result.persist);
-        let Effect::Terminal(spec, naive_client::TerminalPlacement::Fullscreen) = result.effect
-        else {
+        let Effect::Terminal(spec, naive_client::TerminalPlacement::Reuse) = result.effect else {
             panic!()
         };
         if key == 't' {
@@ -657,17 +657,13 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
         } else {
             assert_editor(&spec);
         }
-        app.show_terminal(spec, naive_client::TerminalPlacement::Fullscreen)
+        app.show_terminal(spec, naive_client::TerminalPlacement::Reuse)
             .unwrap();
         app.dispatch(Command::ToggleTerminal);
     }
     assert_eq!(app.terminals().len(), 2);
     let action = leader_callback(&config.keymap, 'o');
-    assert_eq!(
-        run(&mut config.runtime, &mut app, action),
-        Effect::Discover(3)
-    );
-    discovered(&mut config.runtime, &mut app, 3, "", &["/project"]);
+    assert_eq!(run(&mut config.runtime, &mut app, action), Effect::None);
     assert_eq!(shown(&mut config.runtime, &mut app).rows.len(), 2);
     let shell = app.terminals()[1].spec.clone();
     let resume = naive_client::TerminalPlacement::Resume(app.terminals()[1].resource, None);
@@ -677,33 +673,23 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
     );
     app.show_terminal(shell.clone(), resume).unwrap();
     assert_eq!(app.terminals().len(), 2);
-    assert_eq!(app.terminal().map(|t| &t.spec), Some(&shell));
+    config.runtime.compose(&mut app, 120, 32);
+    assert_eq!(app.focused_terminal().map(|t| &t.spec), Some(&shell));
     app.terminal_exited(app.terminals()[0].resource);
-    assert!(app.terminal().is_none());
+    assert!(app.focused_terminal().is_none());
     assert_eq!(app.saved_state(), state);
 }
 
 #[test]
-fn open_folder_in_neovim_without_creating_an_agent_session() {
+fn terminal_picker_never_offers_directories_or_starts_programs() {
     let mut config = parse("").unwrap();
     let mut app = App::default();
     let action = leader_callback(&config.keymap, 'o');
-    run(&mut config.runtime, &mut app, action);
-    filter(&mut config.runtime, &mut app, "~/.config");
+    assert_eq!(run(&mut config.runtime, &mut app, action), Effect::None);
     assert_eq!(
-        press(&mut config.runtime, &mut app, "<CR>"),
-        Effect::Open(2, "~/.config".into())
+        notification(&config.runtime).as_deref(),
+        Some("No running terminals")
     );
-    let update = config
-        .runtime
-        .update(&mut app, Msg::Resolved(2, Ok("/home/user/.config".into())));
-    let Effect::Terminal(spec, naive_client::TerminalPlacement::Fullscreen) = update.effect else {
-        panic!()
-    };
-    assert_editor(&spec);
-    app.show_terminal(spec, naive_client::TerminalPlacement::Fullscreen)
-        .unwrap();
-    assert!(app.saved_state().sessions.is_empty());
     assert!(app.float().is_none());
 }
 

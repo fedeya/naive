@@ -86,7 +86,7 @@ fn simulations_never_start_providers_processes_or_connections() {
         .replace("PORT", &port),
     )
     .unwrap();
-    let scenario = include_str!("../../../examples/preview.json");
+    let scenario = include_str!("../../../../examples/preview.json");
     let screen = run(&["fixture", scenario]);
     assert!(screen.contains("1 awaiting input") && screen.contains("sidebar"));
     let output = run(&["--config", "config.lua", "keys", "X"]);
@@ -139,7 +139,7 @@ fn invalid_input_cannot_replace_a_working_scenario() {
 fn lua_runs_once_in_the_ui_and_replay_cannot_execute_code() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| dev(dir.path(), args);
-    let scenario = include_str!("../../../examples/preview.json");
+    let scenario = include_str!("../../../../examples/preview.json");
     let original = run(&["fixture", scenario]);
     let saved = run(&["save"]);
     let result = run(&[
@@ -171,28 +171,40 @@ fn lua_runs_once_in_the_ui_and_replay_cannot_execute_code() {
     }
 }
 
-#[test]
-fn scripts_drive_independent_clients_without_saving() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in [
-        "runtime/tests/headless.lua",
-        "runtime/tests/headless/activity.lua",
-        "runtime/tests/headless/selection.lua",
-        "runtime/tests/headless/sidebar.lua",
-        "examples/headless.lua",
-    ] {
-        dev(dir.path(), &["run", root.join(file).to_str().unwrap()]);
-    }
-    assert!(!dir.path().join("data/previews").exists());
+macro_rules! headless {
+    ($name:ident, $file:literal) => {
+        #[test]
+        fn $name() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join($file);
+            dev(dir.path(), &["run", path.to_str().unwrap()]);
+            assert!(!dir.path().join("data/previews").exists());
+        }
+    };
 }
+
+headless!(
+    scripts_drive_independent_clients_without_saving,
+    "runtime/tests/headless.lua"
+);
+headless!(activity, "runtime/tests/headless/activity.lua");
+headless!(selection, "runtime/tests/headless/selection.lua");
+headless!(mounts, "runtime/tests/headless/mounts.lua");
+headless!(footer, "runtime/tests/headless/footer.lua");
+headless!(preview, "runtime/tests/headless/preview.lua");
+headless!(plugins, "runtime/tests/headless/plugins.lua");
+headless!(sidebar, "runtime/tests/headless/sidebar.lua");
+headless!(worktrunk, "runtime/tests/headless/worktrunk.lua");
+headless!(example, "examples/headless.lua");
 
 #[test]
 fn epics_follow_their_tasks_and_share_notes() {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = dir.path().join("epic.lua");
-    fs::write(&config, "require('naive.epic').setup()").unwrap();
+    fs::write(&config, "naive.pack.add('naive.epic')").unwrap();
     dev(
         dir.path(),
         &[
@@ -268,6 +280,23 @@ fn assistant_image_links_render_inside_and_outside_the_project() {
     );
 }
 
+#[test]
+fn inbox_reads_one_document_in_multiple_placements() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    dev(
+        dir.path(),
+        &[
+            "--config",
+            root.join("examples/inbox.lua").to_str().unwrap(),
+            "run",
+            root.join("runtime/tests/headless/inbox.lua")
+                .to_str()
+                .unwrap(),
+        ],
+    );
+}
+
 fn modal_scenario(name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/tests/headless");
@@ -302,4 +331,139 @@ fn shared_visual_and_operator_mappings_resolve_ranges_on_the_focused_surface() {
 #[test]
 fn any_list_can_be_selected_and_copied_without_plugin_code() {
     modal_scenario("lists");
+}
+
+#[tokio::test]
+async fn replay_local_logs_in_isolation_and_measure_native_frames() {
+    use naive_client::{App, ConversationRef, SavedState};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("source");
+    let logs = root.join("codex/sessions/2026/01/02");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(source.join("epics")).unwrap();
+    let epic = source.join("epics/demo.md");
+    fs::write(&epic, "# Preview\n\n## Plan\n\n- Check the lighting\n").unwrap();
+    let mut store = naive_store::Store::open(&source).await.unwrap();
+    let mut app = App::default();
+    app.open(root.into());
+    app.open(root.join("other"));
+    let mut state = app.saved_state();
+    let selected = &mut state.sessions[0];
+    let uuid = selected.uuid.to_string();
+    selected.conversation = Some(ConversationRef {
+        provider: "codex".into(),
+        native_id: "thread-a".into(),
+    });
+    selected.links.insert("epic:notes".into(), "demo".into());
+    state.sessions[1].conversation = Some(ConversationRef {
+        provider: "claude".into(),
+        native_id: "thread-b".into(),
+    });
+    let other = state.sessions[1].uuid.to_string();
+    store.save(&SavedState::default(), &state).await.unwrap();
+    let before = store.load().await.unwrap();
+    let mut rows = String::new();
+    for item in [
+        json!({"type":"task_started"}),
+        json!({"type":"item_completed","item":{"type":"UserMessage","id":"1","content":[{"text":"Old turn"}]}}),
+        json!({"type":"task_complete"}),
+        json!({"type":"task_started"}),
+        json!({"type":"item_completed","item":{"type":"UserMessage","id":"2","content":[{"text":"Check the preview"}]}}),
+        json!({"type":"item_completed","item":{"type":"CommandExecution","id":"3","status":"completed","command":["touch","leaked"]}}),
+        json!({"type":"item_completed","item":{"type":"AgentMessage","id":"4","content":[{"text":"Local answer\n\n![Frame](chart.png)"}]}}),
+        json!({"type":"task_complete"}),
+    ] {
+        rows.push_str(&json!({"type":"event_msg","payload":item}).to_string());
+        rows.push('\n');
+    }
+    fs::write(logs.join("rollout-stamp-thread-a.jsonl"), &rows).unwrap();
+    image::RgbImage::new(320, 180)
+        .save(root.join("chart.png"))
+        .unwrap();
+    let claude = root.join("claude/projects/example");
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(claude.join("thread-b.jsonl"), concat!(
+        r#"{"type":"user","uuid":"q","message":{"role":"user","content":"Second session"}}"#, "\n",
+        r#"{"type":"assistant","uuid":"a","message":{"id":"reply-a","role":"assistant","content":[{"type":"text","text":"Other answer"}]}}"#, "\n"
+    )).unwrap();
+    let synthetic = dev(root, &["start"]);
+    let invoke = |id: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_naive"))
+            .args(["dev", "--session", id])
+            .args(args)
+            .current_dir(root)
+            .env("NAIVE_DATA_DIR", root.join("data"))
+            .env("NAIVE_PREVIEW_SOURCE", &source)
+            .env("CODEX_HOME", root.join("codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+            .output()
+            .unwrap()
+    };
+    let run = |id: &str, args: &[&str]| {
+        let result = invoke(id, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let text = run(&uuid, &["start", "--size", "160x48"]);
+    assert!(
+        text.contains("Local answer") && text.contains("Check the lighting"),
+        "{text}"
+    );
+    let inspect: Value = serde_json::from_str(&run(&uuid, &["inspect"])).unwrap();
+    assert_eq!(inspect["session"], 1);
+    assert!(
+        inspect["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["resource"]["kind"] == "conversation" && w["id"] == inspect["focused"])
+    );
+    let saved = run(&uuid, &["save"]);
+    assert!(!saved.contains("Local answer"));
+    let svg = run(&uuid, &["screen", "--native"]);
+    assert!(svg.contains("data:image/png;base64,iVBOR") && !svg.contains('▀'));
+    let report: Value = serde_json::from_str(&run(&uuid, &["perf", "--count", "6"])).unwrap();
+    assert_eq!(report["samples"].as_array().unwrap().len(), 6);
+    assert!(report["image_frames"].as_u64().unwrap() > 0);
+    assert_eq!(run(&uuid, &["save"]), saved);
+    assert!(run(&other, &["screen"]).contains("Other answer"));
+    assert_eq!(run(&uuid, &["save"]), saved);
+    assert!(
+        !invoke(&uuid, &["fixture", r#"{"sessions":[]}"#])
+            .status
+            .success()
+    );
+    assert!(!invoke(&uuid, &["perf", "--count", "0"]).status.success());
+    assert!(
+        !invoke(&naive_client::Uuid::now_v7().to_string(), &["screen"])
+            .status
+            .success()
+    );
+    fs::write(
+        root.join("attempt.lua"),
+        "naive.headless.new():submit('Do not send')",
+    )
+    .unwrap();
+    let submit = invoke(&uuid, &["run", "attempt.lua"]);
+    assert!(
+        !submit.status.success()
+            && String::from_utf8_lossy(&submit.stderr).contains("cannot contact agents"),
+        "{submit:?}"
+    );
+    assert_eq!(dev(root, &["screen"]), synthetic);
+    assert_eq!(store.load().await.unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(logs.join("rollout-stamp-thread-a.jsonl")).unwrap(),
+        rows
+    );
+    assert_eq!(
+        fs::read_to_string(epic).unwrap(),
+        "# Preview\n\n## Plan\n\n- Check the lighting\n"
+    );
+    assert!(!root.join("leaked").exists());
 }

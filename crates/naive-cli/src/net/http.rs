@@ -47,7 +47,6 @@ pub(super) fn client(redirect: bool) -> reqwest::Result<Client> {
     });
     Client::builder()
         .user_agent(concat!("naive/", env!("CARGO_PKG_VERSION")))
-        // The address of a request can hold a secret.
         .referer(false)
         .connect_timeout(CONNECT)
         .redirect(if redirect { policy } else { Policy::none() })
@@ -78,7 +77,6 @@ pub async fn run(
 ) -> HttpResult {
     let mut result = HttpResult::default();
     if let Err(error) = exchange(id, client, spec, reports, &mut result).await {
-        // Half a body looks like a whole one.
         result.body.clear();
         result.error = Some(error);
     }
@@ -103,7 +101,6 @@ async fn exchange(
     }
     let send = async { request.send().await.map_err(describe) };
     if spec.stream {
-        // Events can keep coming for hours. Only the start has a deadline.
         let mut response = limit(spec.timeout, send).await?;
         let head = head(&response);
         result.head = Some(head.clone());
@@ -121,7 +118,6 @@ async fn exchange(
         result.head = Some(head(&response));
         let large = || format!("The response is larger than {} bytes", spec.max_bytes);
         let size = response.content_length().unwrap_or(0);
-        // A reply to HEAD announces a body that never comes.
         if size > spec.max_bytes as u64 && spec.method != "HEAD" {
             return Err(large());
         }

@@ -96,6 +96,27 @@ t.describe("Picker", function()
     t.eq(5, app:dialog(80, 32).selected)
   end)
 
+  t.it("measures wrapping only when it can affect preview scrolling", function(app)
+    local picker = require("naive.ui.picker")
+    local overflow, calls = picker.overflow, 0
+    picker.overflow = function(...)
+      calls = calls + 1
+      return overflow(...)
+    end
+    local lines = {}
+    for i = 1, 100 do lines[i] = tostring(i) end
+    items = { "one" }
+    options = { expanded = true, preview = function() return lines end }
+    app:feed("P")
+    app:dialog(180, 48)
+    app:feed("<C-f>")
+    app:dialog(180, 48)
+    t.eq(0, calls)
+    lines = { ("word "):rep(400) }
+    app:dialog(180, 48)
+    t.eq(1, calls)
+  end)
+
   t.it("supports custom keys, layout and preview", function(app)
     local picker = require("naive.ui.picker")
     picker.keys.i["<Esc>"] = "close"

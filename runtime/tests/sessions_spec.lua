@@ -25,7 +25,6 @@ t.describe("Session navigation", function()
     t.one_project()
     app:restore { {}, {}, { stage = "settled" } }
     t.eq({ 2, 1 }, t.sessions(app))
-    -- The list at the bottom stays folded around the current session.
     t.eq({ "section", 3 }, app:list_ids("settled"))
     app:feed("[s")
     t.eq(1, app:current().id)
@@ -58,7 +57,6 @@ t.describe("Subagents in the sidebar", function()
       state.parent, state.links = 2, spawned
       t.eq({ { 1 }, {}, { 2, 3 } }, lists { {}, { parent = 1, links = delegated }, state })
     end
-    -- Ordinary child sessions and tasks without a parent remain accessible.
     t.eq({ { 1, 2 }, {}, {} }, lists { { links = delegated }, { parent = 1 } })
   end)
 
@@ -79,7 +77,6 @@ t.describe("Projects and sections in the sidebar", function()
   local organize = require("naive.sessions")
   local pr = "https://github.com/acme/app/pull/7"
 
-  -- Read results in project `a`, newest first, unless a session says otherwise.
   local function prepare(sessions)
     for i, session in ipairs(sessions) do
       session.id, session.updated_at, session.links = i, -i, session.links or {}
@@ -95,7 +92,6 @@ t.describe("Projects and sections in the sidebar", function()
     return list
   end
 
-  -- Each project with its fold and the sessions of each section.
   local function shape(sessions)
     local outline = organize.outline(prepare(sessions))
     local projects = {}
@@ -121,7 +117,7 @@ t.describe("Projects and sections in the sidebar", function()
     t.eq({ 7 }, settled)
   end)
 
-  t.it("keep automatic waits in Working even when an intermediate reply is unread", function()
+  t.it("show automatic waits separately even when an intermediate reply is unread", function()
     local wait = { ["naive:schedule:1"] = '{"action":"prompt","wait":{"on":"session","key":"other"}}' }
     local timer = { ["naive:schedule:1"] = '{"action":"prompt","next":1234}' }
     local child = { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" }
@@ -130,7 +126,7 @@ t.describe("Projects and sections in the sidebar", function()
       { links = wait, unread = true }, { background = 1 }, { links = timer },
       { links = wait, status = "needs_input" }, { links = wait, send_failed = true },
     }
-    t.eq({ { "a", true, { "Needs you", { 6, 7 } }, { "Working", { 1, 3, 4 } }, { "Idle", { 5 } } } },
+    t.eq({ { "a", true, { "Needs you", { 6, 7 } }, { "Waiting", { 1, 3, 4 } }, { "Idle", { 5 } } } },
       (shape(sessions)))
     t.eq({ 6, 7, 1, 3, 4, 5, 2 }, ids(organize.ordered(sessions)))
     child["naive:report"] = "sent"
@@ -141,7 +137,6 @@ t.describe("Projects and sections in the sidebar", function()
   t.it("keep a session with the tasks below it", function()
     local sessions = { {}, { parent = 1, status = "working" }, { parent = 2 }, {} }
     t.eq({ { "a", true, { "Working", { 1, 2, 3 } }, { "Idle", { 4 } } } }, (shape(sessions)))
-    -- Each one still knows where it would go alone.
     t.eq("Idle", sessions[1].section.name)
     t.eq("Working", sessions[2].section.name)
     sessions[3].status, sessions[3].finished = "needs_input", false
@@ -153,7 +148,6 @@ t.describe("Projects and sections in the sidebar", function()
       { root = "/z" }, { root = "/b", active = true }, { root = "/a", stage = "settled" }, { root = "/b" },
     }
     t.eq({ { "b", false, { "Idle", { 2, 4 } } }, { "z", true, { "Idle", { 1 } } } }, projects)
-    -- A project without open sessions only shows up in the settled list.
     t.eq({ 3 }, settled)
   end)
 
@@ -168,7 +162,6 @@ t.describe("Projects and sections in the sidebar", function()
     t.eq(true, organize.folded(blocked))
     organize.fold(blocked)
     t.eq(false, organize.folded(blocked))
-    -- Without a match the session still has a place.
     organize.sections = { blocked }
     organize.group = function(session) return session.status, session.status end
     t.eq({
@@ -192,7 +185,6 @@ t.describe("Projects and sections in the sidebar", function()
     app:feed("[p")
     t.eq({ one, two, "section:/work/project-2:Idle", 2, three, 3 }, app:list_ids("sessions"))
     t.eq(3, app:current().id)
-    -- Sessions on view are one step away, and the view follows the focus.
     app:feed("]s")
     t.eq(2, app:current().id)
     t.eq({ one, two, "section:/work/project-2:Idle", 2, three }, app:list_ids("sessions"))
@@ -248,6 +240,25 @@ t.describe("Session picker", function()
     app:feed(" s")
     app:feed("<CR>")
     t.eq(1, app:current().id)
+  end)
+
+  t.it("formats repeated replies once per preview width and shows both", function(app)
+    app:open("/work")
+    app:turn("First", "**Done**")
+    app:turn("Second", "**Done**")
+    local markdown = naive.ui.markdown
+    local calls = 0
+    naive.ui.markdown = function(text, ...)
+      if text == "**Done**" then calls = calls + 1 end
+      return markdown(text, ...)
+    end
+    app:feed(" s")
+    local preview = app:dialog(180, 48).preview
+    local _, count = table.concat(preview, "\n"):gsub("Done", "")
+    t.eq(2, count)
+    t.eq(1, calls)
+    app:dialog(80, 24)
+    t.eq(2, calls)
   end)
 
   t.it("keeps its size while filtering and moves the preview on resize", function(app)
@@ -316,4 +327,42 @@ t.describe("Agent handoff", function()
     assert(text:find("Fix parser") and text:find("Ready$"))
     assert(not text:find("private") and not text:find("output") and not text:find("unsent"))
   end)
+end)
+
+local matching
+naive.keymap.set("n", "ZL", function()
+  naive.sessions.set_link(1, "example.job:a", "ready")
+  naive.sessions.set_link(1, "other", "kept")
+  naive.sessions.set_link(2, "exampleXjob:b", "ignored")
+  naive.sessions.set_link(3, "example.job:c", "ready")
+end)
+naive.keymap.set("n", "ZF", function()
+  matching = naive.sessions.list({ writable = true, link_prefix = "example.job:" })
+end)
+
+t.it("filters sessions by literal link prefix and keeps all matching owners' links", function(app)
+  app:restore { {}, {}, {}, {} }
+  app:feed("ZL")
+  app:feed("ZF")
+  t.eq(2, #matching)
+  t.eq(1, matching[1].id)
+  t.eq("kept", matching[1].links.other)
+  t.eq(3, matching[2].id)
+end)
+
+t.it("groups the sidebar and settled list once per snapshot", function()
+  local organize = require("naive.sessions")
+  local calls = 0
+  local outline = organize.outline
+  organize.outline = function(sessions)
+    calls = calls + 1
+    return outline(sessions)
+  end
+  local ctx = { height = 24, sessions = { { id = 1, stage = "settled", root = "/work", project = "work" } } }
+  require("naive.components.sidebar")(ctx)
+  assert(require("naive.components.settled")(ctx))
+  t.eq(1, calls)
+  ctx.sessions = {}
+  assert(not require("naive.components.settled")(ctx))
+  t.eq(2, calls)
 end)

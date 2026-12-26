@@ -1,11 +1,10 @@
--- A sign-in server and a protected service that answer naive.net.request, a
--- listener that the test plays the browser against, and a clock that only
--- the test moves. Everything is synthetic.
 local M = {}
 local oauth = require("naive.oauth")
 
 local action
-naive.keymap.set("n", "<F9>", function() action() end)
+naive.keymap.set("n", "<F9>", function()
+  action()
+end)
 
 local letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 ---@param data string
@@ -14,7 +13,9 @@ local function base64url(data)
   for at = 1, #data, 3 do
     local a, b, c = data:byte(at, at + 2)
     local bits, text = a << 16 | (b or 0) << 8 | (c or 0), ""
-    for shift = 18, 0, -6 do text = text .. letters:sub((bits >> shift & 63) + 1, (bits >> shift & 63) + 1) end
+    for shift = 18, 0, -6 do
+      text = text .. letters:sub((bits >> shift & 63) + 1, (bits >> shift & 63) + 1)
+    end
     out[#out + 1] = text:sub(1, c and 4 or b and 3 or 2)
   end
   return table.concat(out)
@@ -25,7 +26,9 @@ end
 function M.query(text)
   local params = {}
   for name, value in text:gmatch("([^&=]+)=([^&]*)") do
-    params[name] = value:gsub("+", " "):gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)
+    params[name] = value:gsub("+", " "):gsub("%%(%x%x)", function(hex)
+      return string.char(tonumber(hex, 16))
+    end)
   end
   return params
 end
@@ -60,12 +63,21 @@ function M.new(app, opts)
   local server, issuer = opts.server or "https://mcp.example.com/mcp", opts.issuer or "https://auth.example.com"
   local origin = server:match("^(%a+://[^/]+)")
   local world = {
-    requests = {}, grants = {}, routes = {}, listeners = 0, clock = 1700000000, life = 3600,
-    server = server, issuer = issuer,
+    requests = {},
+    grants = {},
+    routes = {},
+    listeners = 0,
+    clock = 1700000000,
+    life = 3600,
+    server = server,
+    issuer = issuer,
     protected = { resource = server, authorization_servers = { issuer }, scopes_supported = { "read", "write" } },
     meta = {
-      issuer = issuer, authorization_endpoint = issuer .. "/authorize", token_endpoint = issuer .. "/token",
-      registration_endpoint = issuer .. "/register", code_challenge_methods_supported = { "S256" },
+      issuer = issuer,
+      authorization_endpoint = issuer .. "/authorize",
+      token_endpoint = issuer .. "/token",
+      registration_endpoint = issuer .. "/register",
+      code_challenge_methods_supported = { "S256" },
     },
   }
   local codes, issued, refresh, registered, timers = {}, 0, nil, 0, {}
@@ -73,7 +85,9 @@ function M.new(app, opts)
   world.routes[origin .. "/.well-known/oauth-protected-resource" .. server:sub(#origin + 1)] = function()
     return json(200, world.protected)
   end
-  world.routes[issuer:match("^(%a+://[^/]+)") .. "/.well-known/oauth-authorization-server" .. issuer:match("^%a+://[^/]+(.*)$")] = function()
+  world.routes[issuer:match("^(%a+://[^/]+)") .. "/.well-known/oauth-authorization-server" .. issuer:match(
+    "^%a+://[^/]+(.*)$"
+  )] = function()
     return json(200, world.meta)
   end
   world.routes[issuer .. "/register"] = function(request)
@@ -84,16 +98,22 @@ function M.new(app, opts)
   world.routes[issuer .. "/token"] = function(request)
     local form = request.form
     world.grants[#world.grants + 1] = form
-    if world.down then return { error = "error sending request · connection refused" } end
-    -- A real server may repeat what it received in its description.
+    if world.down then
+      return { error = "error sending request · connection refused" }
+    end
     if world.refuse then
       return json(400, { error = world.refuse, error_description = "refused " .. (form.refresh_token or form.code) })
     end
     if form.grant_type == "authorization_code" then
       local code = codes[form.code]
       codes[form.code] = nil
-      if not code or base64url(naive.crypto.sha256(form.code_verifier or "")) ~= code.challenge
-          or form.redirect_uri ~= code.redirect or form.client_id ~= code.client or form.resource ~= code.resource then
+      if
+        not code
+        or base64url(naive.crypto.sha256(form.code_verifier or "")) ~= code.challenge
+        or form.redirect_uri ~= code.redirect
+        or form.client_id ~= code.client
+        or form.resource ~= code.resource
+      then
         return json(400, { error = "invalid_grant" })
       end
     elseif form.grant_type ~= "refresh_token" or form.refresh_token ~= refresh then
@@ -102,16 +122,29 @@ function M.new(app, opts)
     issued = issued + 1
     refresh = "refresh-" .. issued
     return json(200, {
-      access_token = "access-" .. issued, token_type = "Bearer", expires_in = world.life, refresh_token = refresh,
+      access_token = "access-" .. issued,
+      token_type = "Bearer",
+      expires_in = world.life,
+      refresh_token = refresh,
     })
   end
 
-  local real = { request = naive.net.request, listen = naive.net.listen, defer = naive.defer, getenv = os.getenv }
+  local real = {
+    request = naive.net.request,
+    listen = naive.net.listen,
+    defer = naive.defer,
+    cancel_timer = naive.cancel_timer,
+    getenv = os.getenv,
+  }
   naive.net.request = function(url, request)
     request = request or {}
     local seen = {
-      url = url, method = request.method or (request.body and "POST" or "GET"), headers = request.headers or {},
-      body = request.body, form = M.query(request.body or ""), redirect = request.redirect ~= false,
+      url = url,
+      method = request.method or (request.body and "POST" or "GET"),
+      headers = request.headers or {},
+      body = request.body,
+      form = M.query(request.body or ""),
+      redirect = request.redirect ~= false,
     }
     world.requests[#world.requests + 1] = seen
     local route = world.routes[url]
@@ -129,21 +162,32 @@ function M.new(app, opts)
     if world.busy and world.busy == address.port then
       handlers.on_close("Address already in use")
     else
-      handlers.on_open({ host = address.host, port = address.port ~= 0 and address.port or 49152 + world.listeners })
+      handlers.on_open { host = address.host, port = address.port ~= 0 and address.port or 49152 + world.listeners }
     end
     return listener
   end
-  -- Short timers belong to the workspace. The long ones are the sign-in's.
   naive.defer = function(ms, callback, keep)
     timers[callback] = nil
-    if ms < 1000 then return real.defer(ms, callback, keep) end
+    if ms < 1000 then
+      return real.defer(ms, callback, keep)
+    end
     timers[callback] = world.clock + ms // 1000
   end
-  oauth.now = function() return world.clock end
-  oauth.open = function(url) world.opened = url end
+  naive.cancel_timer = function(callback)
+    timers[callback] = nil
+    real.cancel_timer(callback)
+  end
+  oauth.now = function()
+    return world.clock
+  end
+  oauth.open = function(url)
+    world.opened = url
+  end
   world.root = assert(naive.fs.realpath(assert(naive.fs.tempdir(nil, "naive-oauth-spec-"))))
   os.getenv = function(name)
-    if name == "NAIVE_DATA_DIR" then return world.root end
+    if name == "NAIVE_DATA_DIR" then
+      return world.root
+    end
     return real.getenv(name)
   end
 
@@ -151,7 +195,9 @@ function M.new(app, opts)
   ---@param run fun()
   function world.act(run)
     local ok, problem
-    action = function() ok, problem = pcall(run) end
+    action = function()
+      ok, problem = pcall(run)
+    end
     app:feed("<F9>")
     assert(ok, problem)
   end
@@ -163,7 +209,9 @@ function M.new(app, opts)
     world.act(function()
       local due = {}
       for callback, at in pairs(timers) do
-        if at <= world.clock then due[#due + 1] = callback end
+        if at <= world.clock then
+          due[#due + 1] = callback
+        end
       end
       for _, callback in ipairs(due) do
         timers[callback] = nil
@@ -176,7 +224,9 @@ function M.new(app, opts)
   ---@return integer?
   function world.next_timer()
     local soonest
-    for _, at in pairs(timers) do soonest = math.min(soonest or at, at) end
+    for _, at in pairs(timers) do
+      soonest = math.min(soonest or at, at)
+    end
     return soonest and soonest - world.clock
   end
 
@@ -185,7 +235,12 @@ function M.new(app, opts)
   ---@return string response
   function world.visit(target)
     local written = {}
-    local socket = { write = function(_, data) written[#written + 1] = data end, close = function() end }
+    local socket = {
+      write = function(_, data)
+        written[#written + 1] = data
+      end,
+      close = function() end,
+    }
     world.act(function()
       local handlers = world.listener.handlers.on_connection(socket)
       handlers.on_data("GET " .. target .. " HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n")
@@ -195,7 +250,9 @@ function M.new(app, opts)
 
   ---What the sign-in page received.
   ---@return table<string, string>
-  function world.asked() return M.query(assert(world.opened, "no browser opened"):match("%?(.*)$")) end
+  function world.asked()
+    return M.query(assert(world.opened, "no browser opened"):match("%?(.*)$"))
+  end
 
   ---Answer the sign-in page as the user would and follow its redirect.
   ---@param extra? string More of the query, or `error=…` to refuse.
@@ -206,7 +263,9 @@ function M.new(app, opts)
     if not (extra and extra:find("error=", 1, true)) then
       local code = "code-" .. #world.requests
       codes[code] = {
-        challenge = asked.code_challenge, redirect = asked.redirect_uri, client = asked.client_id,
+        challenge = asked.code_challenge,
+        redirect = asked.redirect_uri,
+        client = asked.client_id,
         resource = asked.resource,
       }
       target = target .. "&code=" .. code
@@ -219,7 +278,9 @@ function M.new(app, opts)
   function world.to(url)
     local found = {}
     for _, request in ipairs(world.requests) do
-      if request.url == url then found[#found + 1] = request end
+      if request.url == url then
+        found[#found + 1] = request
+      end
     end
     return found
   end
@@ -235,6 +296,7 @@ function M.new(app, opts)
 
   function world.cleanup()
     naive.net.request, naive.net.listen, naive.defer, os.getenv = real.request, real.listen, real.defer, real.getenv
+    naive.cancel_timer = real.cancel_timer
     oauth.now = os.time
     assert(naive.fs.remove(world.root, { recursive = true }))
   end

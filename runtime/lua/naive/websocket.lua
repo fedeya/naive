@@ -1,10 +1,6 @@
--- A WebSocket client on top of naive.net.connect. It speaks RFC 6455 without
--- extensions, so a message arrives exactly as the server sent it.
 local M = {}
 
--- A server cannot make the workspace hold more than this for one message.
 M.max_message = 16 * 1024 * 1024
--- How long the server has to answer a close before the connection drops.
 M.close_timeout = 5000
 
 ---@class Naive.WebSocketOptions
@@ -45,7 +41,6 @@ end
 ---@param count integer
 local function rotate(x, count) return (x << count | x >> (32 - count)) & 0xffffffff end
 
--- The handshake proves that the server understood it with a SHA-1 of the key.
 ---@param message string
 ---@return string
 local function sha1(message)
@@ -75,8 +70,6 @@ local function sha1(message)
   return (">I4I4I4I4I4"):pack(h0, h1, h2, h3, h4)
 end
 
--- A client hides its payload from proxies that would mistake it for HTTP.
--- Eight bytes at a time, because a message can be large.
 ---@param data string
 ---@param key string Four bytes.
 ---@return string
@@ -110,7 +103,6 @@ local function frame(opcode, payload)
   else
     head = string.char(0x80 | opcode, 0x80 | 127) .. (">I8"):pack(size)
   end
-  -- RFC 6455 asks for a key that nobody who chose the payload can predict.
   local key = naive.crypto.random(4)
   return head .. key .. mask(payload, key)
 end
@@ -149,12 +141,10 @@ function M.connect(url, opts)
   local socket
   local state = "connecting" ---@type "connecting"|"open"|"closing"|"closed"
   local outbox = {}
-  -- A frame waits in chunks until all of it is here, so a large one is joined once.
   local chunks, skip, held, needed = {}, 0, 0, 1
   local parts, binary, size
   local result, failure
 
-  -- Stop for a reason of this side. After the handshake, tell the server.
   ---@param code integer
   ---@param reason string
   local function fail(code, reason)
@@ -197,7 +187,6 @@ function M.connect(url, opts)
       elseif opcode == CLOSE then
         local code = #payload > 0 and (">I2"):unpack(payload) or 1005
         result = result or { code, payload:sub(3) }
-        -- Answer unless this side spoke first.
         if state == "open" then socket:write(frame(CLOSE, payload:sub(1, 2))) end
         state = "closing"
         socket:close()
@@ -221,7 +210,6 @@ function M.connect(url, opts)
     local data = table.concat(parts)
     parts = nil
     if not binary and not utf8.len(data) then return fail(1007, "Text is not UTF-8") end
-    -- After this side said goodbye, the plugin expects nothing more.
     if state == "open" and opts.on_message then opts.on_message(data, binary) end
   end
 
@@ -231,7 +219,6 @@ function M.connect(url, opts)
     held = held + #data
     if held < needed then return end
     local buffer, pos = table.concat(chunks):sub(skip + 1), 1
-    -- Record what is used up before a handler of the plugin runs, since it can fail.
     local function consume(to)
       pos = to
       chunks, skip, held, needed = { buffer }, to - 1, #buffer - to + 1, 1
@@ -251,7 +238,6 @@ function M.connect(url, opts)
       if held < needed then return end
       local first, second = buffer:byte(pos, pos + 1)
       local length, at = second & 0x7f, pos + 2
-      -- No extension was offered, and only a client masks.
       if first & 0x70 ~= 0 or second & 0x80 ~= 0 then return fail(1002, "Bad frame") end
       if length > 125 then
         needed = length == 126 and 4 or 10
@@ -303,7 +289,6 @@ function M.connect(url, opts)
     if state ~= "open" then return end
     socket:write(frame(CLOSE, (">I2"):pack(code or 1000) .. (reason or "")))
     state = "closing"
-    -- A server that never answers must not keep the connection.
     naive.defer(M.close_timeout, function()
       if state ~= "closed" then socket:close() end
     end)

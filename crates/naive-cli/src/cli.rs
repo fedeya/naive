@@ -68,6 +68,10 @@ enum Command {
     },
     #[command(hide = true)]
     Server,
+    /// Host the agents of a workspace.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Agents { socket: PathBuf },
     /// Check configuration, backend, local tools and paths.
     Doctor,
     /// Write a shell completion script to stdout.
@@ -79,8 +83,6 @@ enum Command {
 
 pub fn run() -> io::Result<()> {
     let args = Cli::parse();
-    // Clap validates conflicts within one command. Global flags can also
-    // appear on opposite sides of a subcommand.
     if args.clean && args.config.is_some() {
         Cli::command()
             .error(
@@ -119,6 +121,8 @@ pub fn run() -> io::Result<()> {
     match args.command {
         #[cfg(unix)]
         Some(Command::Mcp) => naive_mcp::proxy(),
+        #[cfg(unix)]
+        Some(Command::Agents { socket }) => crate::agents::serve(socket),
         Some(Command::Dev(cmd)) => crate::dev::run(source, cmd),
         Some(Command::Doctor) => doctor(source, &mut io::stdout().lock()),
         #[cfg(unix)]
@@ -139,7 +143,6 @@ pub fn run() -> io::Result<()> {
 
 fn connect(host: &str, binary: &str, clean: bool, config: Option<&Path>) -> io::Result<()> {
     crate::require_terminal()?;
-    // SSH passes one command string to the remote shell. Keep paths literal.
     let quote = |path: &str| format!("'{}'", path.replace('\'', "'\\''"));
     let mut remote = quote(binary);
     if clean {
@@ -156,7 +159,6 @@ fn connect(host: &str, binary: &str, clean: bool, config: Option<&Path>) -> io::
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // Hand the terminal and exit status directly to ssh.
         let error = ssh.exec();
         Err(io::Error::new(
             error.kind(),
@@ -202,7 +204,6 @@ fn doctor(source: Source, out: &mut impl Write) -> io::Result<()> {
             None => writeln!(out, "[ok] Backend {name} · Lua only")?,
         }
         for (module, file) in backend.replacements().map_err(lua_error)? {
-            // The UI and the workers share some modules.
             replaced
                 .entry(module)
                 .and_modify(|shared| shared.used |= file.used)

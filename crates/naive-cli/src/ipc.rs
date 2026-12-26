@@ -126,7 +126,6 @@ mod unix {
 
     impl Server {
         pub fn start() -> io::Result<Self> {
-            // Keep the socket path short enough for sockaddr_un, even on macOS.
             let dir = tempfile::Builder::new()
                 .prefix("naive-")
                 .permissions(Permissions::from_mode(0o700))

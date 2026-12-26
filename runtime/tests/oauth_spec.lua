@@ -13,7 +13,9 @@ local function case(name, body, opts)
     local world = stub.new(app, opts)
     local ok, problem = pcall(body, world, app)
     world.cleanup()
-    if not ok then error(problem, 0) end
+    if not ok then
+      error(problem, 0)
+    end
   end)
 end
 
@@ -24,7 +26,9 @@ local function account(world, opts)
   opts = opts or {}
   opts.name, opts.resource = opts.name or "docs", opts.resource or world.server
   local found, changes = oauth.account(opts), { count = 0 }
-  found:watch(function() changes.count = changes.count + 1 end)
+  found:watch(function()
+    changes.count = changes.count + 1
+  end)
   return found, changes
 end
 
@@ -33,14 +37,16 @@ end
 ---@param opts? {challenge?: string}
 local function start(world, found, opts)
   world.opened = nil
-  world.act(function() found:sign_in(opts) end)
+  world.act(function()
+    found:sign_in(opts)
+  end)
 end
 
 ---Nothing that a user or an agent reads may hold a token or a code.
 ---@param ... string
 local function clean(...)
-  for _, text in ipairs({ ... }) do
-    for _, secret in ipairs({ "access%-%d", "refresh%-%d", "code%-%d", "s3cret" }) do
+  for _, text in ipairs { ... } do
+    for _, secret in ipairs { "access%-%d", "refresh%-%d", "code%-%d", "s3cret" } do
       assert(not text:find(secret), text)
     end
   end
@@ -48,14 +54,20 @@ end
 
 t.describe("Random bytes and hashes", function()
   t.it("gives unpredictable bytes and the SHA-256 of any bytes", function()
-    local function hex(data) return (data:gsub(".", function(char) return ("%02x"):format(char:byte()) end)) end
+    local function hex(data)
+      return (data:gsub(".", function(char)
+        return ("%02x"):format(char:byte())
+      end))
+    end
     t.eq("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", hex(naive.crypto.sha256("abc")))
     t.eq("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", hex(naive.crypto.sha256("")))
     t.eq(32, #naive.crypto.sha256(("\0\255"):rep(4096)))
     local first, second = naive.crypto.random(32), naive.crypto.random(32)
     t.eq({ 32, 32, 1, 4096 }, { #first, #second, #naive.crypto.random(1), #naive.crypto.random(4096) })
     assert(first ~= second)
-    for _, count in ipairs({ 0, 4097, -1, "many" }) do assert(not pcall(naive.crypto.random, count), count) end
+    for _, count in ipairs { 0, 4097, -1, "many" } do
+      assert(not pcall(naive.crypto.random, count), count)
+    end
     assert(not pcall(naive.crypto.sha256, {}))
   end)
 end)
@@ -67,16 +79,20 @@ t.describe("OAuth sign-in", function()
     t.eq(nil, docs:token())
     start(world, docs)
 
-    -- It found the sign-in server from the service and registered itself.
     t.eq(1, #world.to("https://mcp.example.com/.well-known/oauth-protected-resource/mcp"))
     t.eq(1, #world.to("https://auth.example.com/.well-known/oauth-authorization-server"))
     t.eq({
-      client_name = "Naive", redirect_uris = { "http://127.0.0.1:49153/callback" }, application_type = "native",
-      grant_types = { "authorization_code", "refresh_token" }, response_types = { "code" },
+      client_name = "Naive",
+      redirect_uris = { "http://127.0.0.1:49153/callback" },
+      application_type = "native",
+      grant_types = { "authorization_code", "refresh_token" },
+      response_types = { "code" },
       token_endpoint_auth_method = "none",
     }, world.registration)
     t.eq({ host = "127.0.0.1", port = 0 }, world.listener.address)
-    for _, request in ipairs(world.requests) do t.eq(false, request.redirect) end
+    for _, request in ipairs(world.requests) do
+      t.eq(false, request.redirect)
+    end
 
     local status, asked = docs:status(), world.asked()
     t.eq({ "signing_in", world.opened }, { status.state, status.url })
@@ -84,8 +100,12 @@ t.describe("OAuth sign-in", function()
     local state, challenge = asked.state, asked.code_challenge
     asked.state, asked.code_challenge = nil, nil
     t.eq({
-      response_type = "code", client_id = "client-1", redirect_uri = "http://127.0.0.1:49153/callback",
-      code_challenge_method = "S256", resource = resource, scope = "read write",
+      response_type = "code",
+      client_id = "client-1",
+      redirect_uri = "http://127.0.0.1:49153/callback",
+      code_challenge_method = "S256",
+      resource = resource,
+      scope = "read write",
     }, asked)
     t.eq({ 43, 43 }, { #state, #challenge })
 
@@ -96,7 +116,9 @@ t.describe("OAuth sign-in", function()
     t.eq(43, #grant.code_verifier)
     grant.code_verifier, grant.code = nil, nil
     t.eq({
-      grant_type = "authorization_code", redirect_uri = "http://127.0.0.1:49153/callback", client_id = "client-1",
+      grant_type = "authorization_code",
+      redirect_uri = "http://127.0.0.1:49153/callback",
+      client_id = "client-1",
       resource = resource,
     }, grant)
     t.eq(nil, world.to("https://auth.example.com/token")[1].headers.authorization)
@@ -107,7 +129,6 @@ t.describe("OAuth sign-in", function()
     t.eq(true, world.listener.closed)
     assert(changes.count >= 3, changes.count)
 
-    -- The file is for this user only and holds what the next start needs.
     local directory = naive.paths.data("oauth")
     local files = naive.fs.list(directory)
     t.eq(1, #files)
@@ -115,9 +136,8 @@ t.describe("OAuth sign-in", function()
     assert(world.saved():find('"access_token":"access-1"', 1, true) and world.saved():find("refresh-1", 1, true))
     package.loaded["naive.oauth"] = nil
     require("naive.oauth").now = oauth.now
-    local again = require("naive.oauth").account({ name = "docs", resource = resource })
+    local again = require("naive.oauth").account { name = "docs", resource = resource }
     t.eq({ "signed_in", "access-1" }, { again:status().state, again:token() })
-    -- Another name or another address is another account.
     t.eq("signed_out", require("naive.oauth").account({ name = "other", resource = resource }):status().state)
     t.eq("signed_out", require("naive.oauth").account({ name = "docs", resource = resource .. "/v2" }):status().state)
   end)
@@ -126,17 +146,17 @@ t.describe("OAuth sign-in", function()
     local docs, changes = account(world)
     start(world, docs)
     world.approve()
-    -- Five minutes before the hour is over.
     t.eq(3300, world.next_timer())
     world.advance(3299)
     t.eq(1, #world.grants)
     world.advance(1)
-    t.eq({ grant_type = "refresh_token", refresh_token = "refresh-1", client_id = "client-1", resource = resource },
-      world.grants[2])
+    t.eq(
+      { grant_type = "refresh_token", refresh_token = "refresh-1", client_id = "client-1", resource = resource },
+      world.grants[2]
+    )
     t.eq({ "access-2", world.clock + 3600 }, { docs:token(), docs:status().expires_at })
     assert(world.saved():find("refresh-2", 1, true) and not world.saved():find("refresh-1", 1, true))
 
-    -- An outage keeps the token and tries again in a minute.
     world.down = true
     local before = changes.count
     world.advance(3300)
@@ -146,23 +166,22 @@ t.describe("OAuth sign-in", function()
     world.advance(60)
     t.eq({ "access-3", nil }, { docs:token(), docs:status().problem })
 
-    -- Asking twice at once sends one request.
     world.act(function()
       t.eq(true, docs:refresh())
       t.eq(5, #world.grants)
     end)
     t.eq("access-4", docs:token())
 
-    -- The server ended the sign-in, so only the browser can start it again.
     world.refuse = "invalid_grant"
-    world.act(function() docs:refresh() end)
+    world.act(function()
+      docs:refresh()
+    end)
     local status = docs:status()
     t.eq({ state = "signed_out", problem = "the sign-in ended · sign in again" }, status)
     t.eq(nil, docs:token())
     t.eq(false, docs:refresh())
     clean(status.problem)
     assert(not world.saved():find("access-", 1, true) and not world.saved():find("refresh-", 1, true), world.saved())
-    -- The registration survives, so the next sign-in reuses it.
     world.refuse = nil
     start(world, docs)
     t.eq("client-1", world.asked().client_id)
@@ -187,7 +206,7 @@ t.describe("OAuth sign-in", function()
     world.protected.resource = "https://shared.example.com/"
     world.routes[well], world.routes[well .. "/evil/mcp"] = world.routes[well .. "/evil/mcp"], nil
     local docs = account(world)
-    for _, challenge in ipairs({ "", 'Bearer resource_metadata="' .. well .. '"' }) do
+    for _, challenge in ipairs { "", 'Bearer resource_metadata="' .. well .. '"' } do
       start(world, docs, { challenge = challenge })
       t.eq(world.server, world.asked().resource)
       world.approve()
@@ -197,7 +216,7 @@ t.describe("OAuth sign-in", function()
     end
   end, { server = "https://shared.example.com/evil/mcp" })
 
-  for _, host in ipairs({ "10.0.0.5", "192.168.1.10:8443", "my_host.corp" }) do
+  for _, host in ipairs { "10.0.0.5", "192.168.1.10:8443", "my_host.corp" } do
     case("allows the configured resource host " .. host, function(world)
       local docs = account(world)
       start(world, docs)
@@ -221,7 +240,7 @@ t.describe("OAuth sign-in", function()
     package.loaded["naive.oauth"] = nil
     local other = require("naive.oauth")
     other.now = oauth.now
-    return other.account({ name = "docs", resource = world.server })
+    return other.account { name = "docs", resource = world.server }
   end
 
   case("waits beyond a request deadline without overwriting a competing renewal", function(world)
@@ -230,13 +249,19 @@ t.describe("OAuth sign-in", function()
     world.approve()
     local other, elapsed, sleep = another(world), 0, naive.sleep
     local lock = assert(naive.fs.lock(docs.file .. ".lock"))
-    naive.sleep = function(ms) elapsed = elapsed + ms end
-    world.act(function() other:refresh(true) end)
+    naive.sleep = function(ms)
+      elapsed = elapsed + ms
+    end
+    world.act(function()
+      other:refresh(true)
+    end)
     naive.sleep = sleep
     lock:release()
     assert(elapsed > oauth.request_timeout, elapsed)
     assert(world.saved():find("refresh-1", 1, true))
-    world.act(function() docs:refresh() end)
+    world.act(function()
+      docs:refresh()
+    end)
     t.eq("access-2", docs:token())
   end)
 
@@ -245,38 +270,73 @@ t.describe("OAuth sign-in", function()
     start(world, docs)
     world.approve()
     local other = another(world)
-    world.act(function() docs:refresh() other:forget() end)
+    world.act(function()
+      docs:refresh()
+      other:forget()
+    end)
     t.eq("access-2", other:token())
     assert(world.saved():find("refresh-2", 1, true))
   end)
 
   case("never requests remote metadata from a local or private literal", function(world)
     local docs = account(world)
-    for _, host in ipairs({ "127.0.0.2", "127.1", "2130706433", "0.0.0.0", "[::ffff:127.0.0.1]",
-        "localhost.", "10.0.0.1", "169.254.169.254", "172.16.1.2", "192.168.0.1", "0x7f000001",
-        "0177.0.0.1", "[::]", "[fc00::1]", "[fe80::2]", "[::ffff:7f00:1]", "%31%32%37.1" }) do
+    for _, host in ipairs {
+      "127.0.0.2",
+      "127.1",
+      "2130706433",
+      "0.0.0.0",
+      "[::ffff:127.0.0.1]",
+      "localhost.",
+      "10.0.0.1",
+      "169.254.169.254",
+      "172.16.1.2",
+      "192.168.0.1",
+      "0x7f000001",
+      "0177.0.0.1",
+      "[::]",
+      "[fc00::1]",
+      "[fe80::2]",
+      "[::ffff:7f00:1]",
+      "%31%32%37.1",
+    } do
       local url = "https://" .. host .. "/meta"
       start(world, docs, { challenge = 'Bearer resource_metadata="' .. url .. '"' })
       t.eq(0, #world.to(url), host)
-      world.act(function() docs:cancel() end)
+      world.act(function()
+        docs:cancel()
+      end)
     end
   end)
 
-  for _, during in ipairs({ "exchange", "renewal" }) do
+  for _, during in ipairs { "exchange", "renewal" } do
     case("revokes tokens discarded during " .. during, function(world)
       local docs = account(world)
       world.meta.revocation_endpoint = world.issuer .. "/revoke"
       start(world, docs)
-      if during == "renewal" then world.approve() end
+      if during == "renewal" then
+        world.approve()
+      end
       local grant = world.routes[world.meta.token_endpoint]
       world.routes[world.meta.token_endpoint] = function(request)
         local result = grant(request)
-        if during == "renewal" then docs:sign_out() else docs:cancel() end
+        if during == "renewal" then
+          docs:sign_out()
+        else
+          docs:cancel()
+        end
         return result
       end
-      if during == "renewal" then world.act(function() docs:refresh() end) else world.approve() end
+      if during == "renewal" then
+        world.act(function()
+          docs:refresh()
+        end)
+      else
+        world.approve()
+      end
       local revoked = {}
-      for _, request in ipairs(world.to(world.meta.revocation_endpoint)) do revoked[request.form.token] = true end
+      for _, request in ipairs(world.to(world.meta.revocation_endpoint)) do
+        revoked[request.form.token] = true
+      end
       local id = during == "exchange" and "1" or "2"
       assert(revoked["access-" .. id] and revoked["refresh-" .. id])
       t.eq(nil, docs:token())
@@ -293,7 +353,9 @@ t.describe("OAuth sign-in", function()
     local other = another(world)
     start(world, other)
     t.eq("signing_in", other:status().state)
-    world.act(function() other:sign_out() end)
+    world.act(function()
+      other:sign_out()
+    end)
     t.eq(nil, naive.fs.read(docs.file))
   end)
 
@@ -310,21 +372,26 @@ t.describe("OAuth sign-in", function()
     local docs = account(world)
     start(world, docs)
     world.approve()
-    -- The other workspace is another copy of the module on the same files.
     package.loaded["naive.oauth"] = nil
     local other = require("naive.oauth")
     other.now = oauth.now
-    local theirs = other.account({ name = "docs", resource = resource })
-    world.act(function() theirs:refresh() end)
+    local theirs = other.account { name = "docs", resource = resource }
+    world.act(function()
+      theirs:refresh()
+    end)
     t.eq({ "access-2", "access-1" }, { theirs:token(), docs:token() })
-    -- Renewing here reads the file first and sends nothing.
-    world.act(function() docs:refresh() end)
+    world.act(function()
+      docs:refresh()
+    end)
     t.eq({ "access-2", 2 }, { docs:token(), #world.grants })
-    -- So does a look before the next turn.
-    world.act(function() theirs:refresh() end)
+    world.act(function()
+      theirs:refresh()
+    end)
     docs:reload()
     t.eq("access-3", docs:token())
-    world.act(function() theirs:sign_out() end)
+    world.act(function()
+      theirs:sign_out()
+    end)
     docs:reload()
     t.eq("signed_out", docs:status().state)
   end)
@@ -333,10 +400,12 @@ t.describe("OAuth sign-in", function()
     local docs = account(world)
     start(world, docs)
     local asked = world.asked()
-    for _, target in ipairs({
-      "/callback?code=stolen&state=" .. ("A"):rep(43), "/callback?code=stolen", "/callback",
+    for _, target in ipairs {
+      "/callback?code=stolen&state=" .. ("A"):rep(43),
+      "/callback?code=stolen",
+      "/callback",
       "/callback?state=" .. asked.state:sub(1, 42) .. "&code=stolen",
-    }) do
+    } do
       local page = world.visit(target)
       assert(page:find("^HTTP/1%.1 400 ") and page:find("did not start this sign-in", 1, true), page)
     end
@@ -345,7 +414,6 @@ t.describe("OAuth sign-in", function()
     t.eq({ "signing_in", 0, nil }, { docs:status().state, #world.grants, world.listener.closed })
     world.approve()
     t.eq({ "signed_in", 1 }, { docs:status().state, #world.grants })
-    -- The address works once.
     assert(world.listener.closed)
   end)
 
@@ -356,11 +424,9 @@ t.describe("OAuth sign-in", function()
     assert(page:find("did not finish", 1, true), page)
     t.eq({ state = "signed_out", problem = "the answer came from another sign-in server" }, docs:status())
     t.eq(0, #world.grants)
-    -- An error from elsewhere is not shown either.
     start(world, docs)
     world.approve("iss=https%3A%2F%2Fevil.example&error=access_denied")
     t.eq("the answer came from another sign-in server", docs:status().problem)
-    -- A server that promises to name itself has to.
     world.meta.authorization_response_iss_parameter_supported = true
     start(world, docs)
     world.approve()
@@ -386,7 +452,6 @@ t.describe("OAuth sign-in", function()
     world.approve("error=%3Cb%3Es3cret")
     t.eq("the sign-in server refused", docs:status().problem)
 
-    -- The token endpoint may repeat the code in its description.
     world.refuse = "invalid_client"
     start(world, docs)
     world.approve()
@@ -402,12 +467,17 @@ t.describe("OAuth sign-in", function()
 
   case("keeps request exceptions and malformed bearer values out of errors", function(world)
     local docs = account(world)
-    world.routes[world.meta.token_endpoint] = function() error({ problem = "s3cret access-1 refresh-1" }) end
+    world.routes[world.meta.token_endpoint] = function()
+      error { problem = "s3cret access-1 refresh-1" }
+    end
     start(world, docs)
     world.approve()
     t.eq("the sign-in failed", docs:status().problem)
     world.routes[world.meta.token_endpoint] = function()
-      return { status = 200, body = naive.json.encode({ access_token = "access-1\r\nX-Test: s3cret", token_type = "Bearer" }) }
+      return {
+        status = 200,
+        body = naive.json.encode { access_token = "access-1\r\nX-Test: s3cret", token_type = "Bearer" },
+      }
     end
     start(world, docs)
     world.approve()
@@ -418,7 +488,10 @@ t.describe("OAuth sign-in", function()
   case("expires a token without a refresh grant", function(world)
     local docs = account(world)
     world.routes[world.meta.token_endpoint] = function()
-      return { status = 200, body = naive.json.encode({ access_token = "access-1", expires_in = 10, token_type = "Bearer" }) }
+      return {
+        status = 200,
+        body = naive.json.encode { access_token = "access-1", expires_in = 10, token_type = "Bearer" },
+      }
     end
     start(world, docs)
     world.approve()
@@ -433,13 +506,18 @@ t.describe("OAuth sign-in", function()
     world.meta.registration_endpoint = nil
     local docs = account(world)
     start(world, docs)
-    t.eq({ state = "signed_out", problem = "its sign-in server does not register clients · set a client_id" },
-      docs:status())
+    t.eq(
+      { state = "signed_out", problem = "its sign-in server does not register clients · set a client_id" },
+      docs:status()
+    )
     t.eq({ nil, true }, { world.opened, world.listener.closed })
 
-    -- A client that the user registered signs in without asking the server.
     local app = account(world, {
-      name = "app", client_id = "my-app", client_secret = "s3cret", issuer = world.issuer, port = 8976,
+      name = "app",
+      client_id = "my-app",
+      client_secret = "s3cret",
+      issuer = world.issuer,
+      port = 8976,
     })
     start(world, app)
     t.eq({ host = "127.0.0.1", port = 8976 }, world.listener.address)
@@ -447,7 +525,6 @@ t.describe("OAuth sign-in", function()
     world.approve()
     t.eq("signed_in", app:status().state)
     t.eq(0, #world.to("https://auth.example.com/register"))
-    -- The secret goes in the header, and the file does not keep it.
     local sent = world.to("https://auth.example.com/token")[1]
     t.eq("Basic bXktYXBwOnMzY3JldA==", sent.headers.authorization)
     t.eq({ nil, "my-app" }, { sent.form.client_secret, sent.form.client_id })
@@ -456,17 +533,18 @@ t.describe("OAuth sign-in", function()
     t.eq("Basic bXktYXBwOnMzY3JldA==", world.to("https://auth.example.com/token")[2].headers.authorization)
     t.eq("access-2", app:token())
 
-    -- A server that only reads the body gets the secret there.
     world.meta.token_endpoint_auth_methods_supported = { "client_secret_post" }
     local posted = account(world, {
-      name = "posted", client_id = "my-app", client_secret = "s3cret", issuer = world.issuer,
+      name = "posted",
+      client_id = "my-app",
+      client_secret = "s3cret",
+      issuer = world.issuer,
     })
     start(world, posted)
     world.approve()
     sent = world.to("https://auth.example.com/token")[3]
     t.eq({ nil, "s3cret" }, { sent.headers.authorization, sent.form.client_secret })
 
-    -- A published document is the client where the server reads them.
     world.meta.client_id_metadata_document_supported = true
     oauth.client_document = "https://naive.example/oauth/client.json"
     local published = account(world, { name = "published" })
@@ -478,28 +556,36 @@ t.describe("OAuth sign-in", function()
   case("sends a client secret only to a sign-in server that the user trusts", function(world)
     local docs = account(world, { client_id = "my-app", client_secret = "s3cret" })
     start(world, docs)
-    t.eq("its sign-in server is on another host · set issuer to trust it with the client secret", docs:status().problem)
+    t.eq(
+      "its sign-in server is on another host · set issuer to trust it with the client secret",
+      docs:status().problem
+    )
     t.eq(nil, world.opened)
-    local pinned = account(world, { name = "pinned", client_id = "my-app", client_secret = "s3cret", issuer = world.issuer })
+    local pinned =
+      account(world, { name = "pinned", client_id = "my-app", client_secret = "s3cret", issuer = world.issuer })
     start(world, pinned)
     world.approve()
     t.eq("signed_in", pinned:status().state)
-    -- The service now names another server, which never receives the secret.
     world.protected.authorization_servers = { "https://other.example" }
-    world.act(function() pinned:forget() end)
+    world.act(function()
+      pinned:forget()
+    end)
     start(world, pinned)
     t.eq("it names another sign-in server than the one you set", pinned:status().problem)
     t.eq(0, #world.to("https://other.example/.well-known/oauth-authorization-server"))
-    -- Without a secret, the client still belongs to the server that it signed in with.
     local plain = account(world, { name = "plain", client_id = "my-app" })
     world.protected.authorization_servers = { world.issuer }
     start(world, plain)
     world.approve()
-    world.act(function() plain:forget() end)
+    world.act(function()
+      plain:forget()
+    end)
     world.protected.authorization_servers = { "https://other.example" }
     world.routes["https://other.example/.well-known/oauth-authorization-server"] = function()
       local meta = {}
-      for key, value in pairs(world.meta) do meta[key] = type(value) == "string" and value:gsub("auth%.example%.com", "other.example") or value end
+      for key, value in pairs(world.meta) do
+        meta[key] = type(value) == "string" and value:gsub("auth%.example%.com", "other.example") or value
+      end
       return { status = 200, headers = {}, body = naive.json.encode(meta) }
     end
     start(world, plain)
@@ -519,7 +605,11 @@ t.describe("OAuth sign-in", function()
     local protected, meta = world.protected, world.meta
     local function with(target, key, value)
       local before = target[key]
-      return problem(function() target[key] = value end, function() target[key] = before end)
+      return problem(function()
+        target[key] = value
+      end, function()
+        target[key] = before
+      end)
     end
     t.eq("its sign-in details describe another server", with(protected, "resource", "https://other.example/mcp"))
     t.eq("its sign-in details describe another server", with(protected, "resource", "https://mcp.example.com/mcp/v2"))
@@ -527,27 +617,42 @@ t.describe("OAuth sign-in", function()
     t.eq("its sign-in details describe another server", with(protected, "resource", "http://mcp.example.com/mcp"))
     t.eq("its sign-in details describe another server", with(protected, "resource", nil))
     t.eq("its sign-in details describe another server", with(protected, "authorization_servers", {}))
-    t.eq("its sign-in server does not use HTTPS", with(protected, "authorization_servers", { "http://auth.example.com" }))
+    t.eq(
+      "its sign-in server does not use HTTPS",
+      with(protected, "authorization_servers", { "http://auth.example.com" })
+    )
     t.eq("its sign-in server does not use HTTPS", with(protected, "authorization_servers", { "http://127.0.0.1:9000" }))
-    t.eq("its sign-in server does not use HTTPS",
-      with(protected, "authorization_servers", { "https://user:pass@auth.example.com" }))
+    t.eq(
+      "its sign-in server does not use HTTPS",
+      with(protected, "authorization_servers", { "https://user:pass@auth.example.com" })
+    )
     t.eq("its sign-in server could not be read", with(meta, "issuer", "https://auth.example.com/"))
     t.eq("its sign-in server could not be read", with(meta, "issuer", "https://honest.example"))
     t.eq("its sign-in server does not use HTTPS", with(meta, "token_endpoint", "http://auth.example.com/token"))
     t.eq("its sign-in server does not use HTTPS", with(meta, "token_endpoint", "http://localhost:9000/token"))
     t.eq("its sign-in server does not use HTTPS", with(meta, "authorization_endpoint", nil))
-    t.eq("its sign-in server does not protect the sign-in with PKCE", with(meta, "code_challenge_methods_supported", nil))
-    t.eq("its sign-in server does not protect the sign-in with PKCE",
-      with(meta, "code_challenge_methods_supported", { "plain" }))
-    -- A page that is not JSON, or that redirects, is no metadata.
+    t.eq(
+      "its sign-in server does not protect the sign-in with PKCE",
+      with(meta, "code_challenge_methods_supported", nil)
+    )
+    t.eq(
+      "its sign-in server does not protect the sign-in with PKCE",
+      with(meta, "code_challenge_methods_supported", { "plain" })
+    )
     local well = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
     local route = world.routes[well]
-    world.routes[well] = function() return { status = 302, headers = { location = "https://evil.example" }, body = "" } end
-    t.eq("it offers no sign-in that Naive can use", problem(function() end, function() world.routes[well] = route end))
+    world.routes[well] = function()
+      return { status = 302, headers = { location = "https://evil.example" }, body = "" }
+    end
+    t.eq(
+      "it offers no sign-in that Naive can use",
+      problem(function() end, function()
+        world.routes[well] = route
+      end)
+    )
     t.eq(0, #world.to("https://evil.example"))
     t.eq(0, world.listeners)
 
-    -- The root document may describe the root.
     world.routes[well] = nil
     world.routes["https://mcp.example.com/.well-known/oauth-protected-resource"] = route
     protected.resource = "https://mcp.example.com"
@@ -558,7 +663,6 @@ t.describe("OAuth sign-in", function()
   end)
 
   case("follows the challenge of the service and asks for what it names", function(world)
-    -- Its metadata is only where the challenge says, and its issuer has a path.
     world.routes["https://mcp.example.com/.well-known/oauth-protected-resource/mcp"] = nil
     world.routes["https://auth.example.com/.well-known/oauth-authorization-server/tenant"] = nil
     world.routes["https://mcp.example.com/meta"] = function()
@@ -573,7 +677,9 @@ t.describe("OAuth sign-in", function()
       challenge = 'Bearer error="invalid_token", resource_metadata="https://mcp.example.com/meta", scope="files:read"',
     })
     local order = {}
-    for i, request in ipairs(world.requests) do order[i] = request.url end
+    for i, request in ipairs(world.requests) do
+      order[i] = request.url
+    end
     t.eq({
       "https://mcp.example.com/meta",
       "https://auth.example.com/.well-known/oauth-authorization-server/tenant",
@@ -583,27 +689,34 @@ t.describe("OAuth sign-in", function()
     }, order)
     t.eq("files:read offline_access", world.asked().scope)
     world.approve()
-    -- More access later keeps what was granted before.
-    world.act(function() docs:forget() end)
+    world.act(function()
+      docs:forget()
+    end)
     start(world, docs, {
       challenge = 'Bearer error="insufficient_scope", scope="files:write files:read", '
         .. 'resource_metadata="https://mcp.example.com/meta"',
     })
     t.eq("files:write files:read offline_access", world.asked().scope)
-    world.act(function() docs:cancel() end)
+    world.act(function()
+      docs:cancel()
+    end)
 
-    -- Without a challenge it asks the service, which answers with one.
     world.routes[world.server] = function()
-      return { status = 401, headers = { ["www-authenticate"] = 'Bearer resource_metadata="https://mcp.example.com/meta"' }, body = "" }
+      return {
+        status = 401,
+        headers = { ["www-authenticate"] = 'Bearer resource_metadata="https://mcp.example.com/meta"' },
+        body = "",
+      }
     end
     start(world, docs)
     t.eq("read", world.asked().scope:match("^read"))
-    -- The current challenge is authoritative even with a configured default.
     local fixed = account(world, { name = "fixed", scopes = { "admin" } })
     start(world, fixed, { challenge = 'Bearer resource_metadata="https://mcp.example.com/meta", scope="files:read"' })
     t.eq("files:read offline_access", world.asked().scope)
-    t.eq({ resource_metadata = "https://x.dev/m", scope = "a b", error = "invalid_token", realm = "x" },
-      oauth.challenge('Bearer realm=x, error="invalid_token",scope="a b", Resource_Metadata="https://x.dev/m"'))
+    t.eq(
+      { resource_metadata = "https://x.dev/m", scope = "a b", error = "invalid_token", realm = "x" },
+      oauth.challenge('Bearer realm=x, error="invalid_token",scope="a b", Resource_Metadata="https://x.dev/m"')
+    )
     t.eq({}, oauth.challenge(nil))
   end, { issuer = "https://auth.example.com/tenant" })
 
@@ -620,23 +733,26 @@ t.describe("OAuth sign-in", function()
     t.eq(0, #world.grants)
 
     start(world, docs)
-    -- A second start while one runs changes nothing.
     start(world, docs)
     t.eq(2, world.listeners)
-    world.act(function() docs:cancel() end)
+    world.act(function()
+      docs:cancel()
+    end)
     t.eq({ { state = "signed_out" }, true }, { docs:status(), world.listener.closed })
 
-    -- Signing out tells the server and removes the file.
     world.meta.revocation_endpoint = "https://auth.example.com/revoke"
     start(world, docs)
     world.approve()
-    world.act(function() docs:sign_out() end)
+    world.act(function()
+      docs:sign_out()
+    end)
     t.eq({ { state = "signed_out" }, "" }, { docs:status(), world.saved() })
     t.eq({ token = "refresh-1", client_id = "client-1" }, world.to("https://auth.example.com/revoke")[1].form)
-    -- Signing out while the browser is open ends that sign-in too.
     start(world, docs)
     local pending = world.asked()
-    world.act(function() docs:sign_out() end)
+    world.act(function()
+      docs:sign_out()
+    end)
     assert(world.visit("/callback?code=late&state=" .. pending.state):find("^HTTP/1%.1 400 "))
     t.eq({ "signed_out", nil }, { docs:status().state, docs:token() })
   end)
@@ -645,16 +761,20 @@ t.describe("OAuth sign-in", function()
     local docs = account(world)
     start(world, docs)
     world.approve()
-    world.act(function() docs:forget() end)
+    world.act(function()
+      docs:forget()
+    end)
     start(world, docs)
     t.eq({ 49153, "client-1" }, { world.listener.address.port, world.asked().client_id })
-    world.act(function() docs:cancel() end)
-    -- Another program has the port, so the client is registered for a new one.
+    world.act(function()
+      docs:cancel()
+    end)
     world.busy = 49153
     start(world, docs)
     t.eq({ "http://127.0.0.1:49156/callback", "client-2" }, { world.asked().redirect_uri, world.asked().client_id })
-    world.act(function() docs:cancel() end)
-    -- A port from the configuration has no second choice.
+    world.act(function()
+      docs:cancel()
+    end)
     world.busy = 8976
     local fixed = account(world, { name = "fixed", port = 8976 })
     start(world, fixed)
@@ -670,14 +790,21 @@ t.describe("OAuth sign-in", function()
   end, { server = "http://localhost:3000/mcp", issuer = "http://127.0.0.1:9000" })
 
   t.it("names the option that is wrong", function()
-    local function problem(opts) return select(2, pcall(oauth.account, opts)):gsub("^.-:%d+: ", "") end
-    t.eq("expected a name", problem({ resource = resource }))
-    t.eq("resource must be an HTTPS address, or HTTP on this machine", problem({ name = "docs", resource = "http://x.dev" }))
-    t.eq("resource must be an HTTPS address, or HTTP on this machine",
-      problem({ name = "docs", resource = "https://user:pass@x.dev" }))
-    t.eq("client_secret needs a client_id", problem({ name = "docs", resource = resource, client_secret = "x" }))
-    t.eq("scopes must be a list of text", problem({ name = "docs", resource = resource, scopes = { "a b" } }))
-    t.eq("port must be a number from 1 to 65535", problem({ name = "docs", resource = resource, port = 0 }))
-    t.eq("issuer must be text", problem({ name = "docs", resource = resource, issuer = 5 }))
+    local function problem(opts)
+      return select(2, pcall(oauth.account, opts)):gsub("^.-:%d+: ", "")
+    end
+    t.eq("expected a name", problem { resource = resource })
+    t.eq(
+      "resource must be an HTTPS address, or HTTP on this machine",
+      problem { name = "docs", resource = "http://x.dev" }
+    )
+    t.eq(
+      "resource must be an HTTPS address, or HTTP on this machine",
+      problem { name = "docs", resource = "https://user:pass@x.dev" }
+    )
+    t.eq("client_secret needs a client_id", problem { name = "docs", resource = resource, client_secret = "x" })
+    t.eq("scopes must be a list of text", problem { name = "docs", resource = resource, scopes = { "a b" } })
+    t.eq("port must be a number from 1 to 65535", problem { name = "docs", resource = resource, port = 0 })
+    t.eq("issuer must be text", problem { name = "docs", resource = resource, issuer = 5 })
   end)
 end)

@@ -193,7 +193,6 @@ fn an_agent_finds_and_imports_conversations_without_changing_focus() {
             .collect::<Vec<_>>()
     };
 
-    // The caller's project, including its worktrees but not a similar path.
     let found = call(&mut team, "find_external_sessions", json!({})).unwrap();
     assert_eq!(ids(&found), ["claude:a", "claude:b", "claude:e"]);
     assert_eq!(found["sessions"][2]["stage"], "settled");
@@ -264,7 +263,6 @@ fn a_cancelled_import_attaches_nothing_else() {
                 effect => panic!("{effect:?}"),
             };
             opened.push(path.clone());
-            // The user interrupts while the first directory resolves.
             team.change(team.turn, Change::Finished(Outcome::Interrupted));
             let resolved = Msg::Resolved(id, Ok(path));
             effects.push(team.rt.update(&mut team.app, resolved).effect);
@@ -376,7 +374,6 @@ fn a_message_joins_a_running_task_or_waits_for_its_turn_to_end() {
         (status, effects),
         (json!("queued until its turn ends"), vec![])
     );
-    // The queued message comes before the result that the parent hears.
     team.finish(second.run, "Done");
     let next = team.submitted();
     assert_eq!(next.run.session, second.run.session);
@@ -431,7 +428,6 @@ fn an_independent_session_never_reports_but_can_answer() {
     team.finish(team.turn, "Created");
     assert_eq!(team.settle(), []);
 
-    // Both sides need a running turn to call tools.
     let Effect::Agent(Action::Submit(work)) = team.app.follow_up(team.lead, "ask it".into(), None)
     else {
         panic!()
@@ -491,4 +487,62 @@ fn a_task_reports_after_its_own_tasks_and_stops_with_them() {
     assert_eq!(stopped, []);
     team.finish(report.run, "Stopped");
     assert_eq!(team.settle(), []);
+}
+
+#[test]
+fn tools_can_answer_background_notifications_only_while_the_completed_run_is_live() {
+    let mut team = Team::new(
+        r#"
+        naive.tools.register("delayed", {
+          description = "Reply on the next tick",
+          run = function() return naive.tools.wait(0, function() return "ok" end) end,
+        })
+    "#,
+    );
+    let run = team.turn;
+    let background = |team: &mut Team, count| {
+        team.rt.update(
+            &mut team.app,
+            Msg::Agent(AgentEvent::Background { run, count }),
+        );
+    };
+    team.finish(run, "Waiting");
+    assert!(team.call(team.lead, "list_sessions", json!({})).is_err());
+    background(&mut team, 1);
+    let reply = team
+        .call(
+            team.lead,
+            "link_pull_request",
+            json!({"url":"https://github.com/example/project/pull/42"}),
+        )
+        .unwrap();
+    assert!(reply.try_recv().unwrap().is_ok());
+    assert!(
+        team.app.sessions()[team.lead.index()]
+            .links
+            .contains_key("https://github.com/example/project/pull/42")
+    );
+    let ready = team.call(team.lead, "delayed", json!({})).unwrap();
+    team.settle();
+    assert_eq!(ready.try_recv().unwrap().unwrap(), "ok");
+    let expired = team.call(team.lead, "delayed", json!({})).unwrap();
+    background(&mut team, 0);
+    team.settle();
+    assert!(expired.try_recv().unwrap().is_err());
+    assert!(team.call(team.lead, "list_sessions", json!({})).is_err());
+    let Effect::Agent(Action::Submit(next)) = team.app.follow_up(team.lead, "Again".into(), None)
+    else {
+        panic!()
+    };
+    team.start(next.run);
+    team.change(next.run, Change::Finished(Outcome::Interrupted));
+    background(&mut team, 1);
+    team.rt.update(
+        &mut team.app,
+        Msg::Agent(AgentEvent::Background {
+            run: next.run,
+            count: 1,
+        }),
+    );
+    assert!(team.call(team.lead, "list_sessions", json!({})).is_err());
 }

@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "std::boxed::Box::leak", reason = "Give the allocation an owner with a bounded lifetime" },
+    { path = "tokio::runtime::Handle::block_on", reason = "Await on the active runtime" },
+]

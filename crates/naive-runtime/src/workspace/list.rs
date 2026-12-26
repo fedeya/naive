@@ -1,8 +1,14 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use mlua::{Error, Function, Lua, Result, Table, Value};
 use naive_client::{App, ItemId, PanelId};
 use naive_ui::{Bounds, Line, List, Navigation, Row, Span};
+
+struct Rows {
+    source: Table,
+    keys: Vec<ItemId>,
+    items: HashMap<ItemId, (usize, Table)>,
+}
 
 pub(super) struct ListSpec {
     pub(super) key: String,
@@ -14,16 +20,21 @@ pub(super) struct ListSpec {
     render: Function,
     pub(super) activate: Function,
     row_height: u16,
+    pub(super) top: Option<usize>,
+    pub(super) document: Option<Table>,
     pub(super) active: Option<ItemId>,
     pub(super) follow_active: bool,
-    keys: Vec<ItemId>,
-    pub(super) items: HashMap<ItemId, Table>,
+    rows: Rc<Rows>,
     /// What the plugin passed, for actions on the rows it mounted.
     pub(super) spec: Table,
 }
 
 fn clean(text: String) -> String {
-    text.replace(char::is_control, " ")
+    if text.bytes().all(|b| (0x20..0x7f).contains(&b)) || !text.chars().any(char::is_control) {
+        text
+    } else {
+        text.replace(char::is_control, " ")
+    }
 }
 
 pub(crate) fn item_key(value: Value) -> Result<ItemId> {
@@ -35,21 +46,42 @@ pub(crate) fn item_key(value: Value) -> Result<ItemId> {
 }
 
 impl ListSpec {
-    pub(super) fn parse(spec: &Table, key: String, title: String) -> Result<Self> {
+    pub(super) fn item(&self, key: &ItemId) -> Option<&Table> {
+        self.rows.items.get(key).map(|(_, row)| row)
+    }
+
+    pub(super) fn parse(
+        spec: &Table,
+        key: String,
+        title: String,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
         let row_height = spec.get::<Option<u16>>("row_height")?.unwrap_or(1);
         if row_height == 0 {
             return Err(Error::runtime("Lists need a positive row height"));
         }
-        let mut items = HashMap::new();
-        let mut keys = Vec::new();
-        for item in spec.get::<Table>("items")?.sequence_values::<Table>() {
-            let item = item?;
-            let id = item_key(item.get("id")?)?;
-            if items.insert(id.clone(), item).is_some() {
-                return Err(Error::runtime("Duplicate list item id"));
+        let source = spec.get::<Table>("items")?;
+        let rows = if let Some(old) =
+            previous.filter(|old| old.document.is_some() && old.rows.source == source)
+        {
+            Rc::clone(&old.rows)
+        } else {
+            let mut items = HashMap::new();
+            let mut keys = Vec::new();
+            for item in source.sequence_values::<Table>() {
+                let item = item?;
+                let id = item_key(item.get("id")?)?;
+                if items.insert(id.clone(), (keys.len(), item)).is_some() {
+                    return Err(Error::runtime("Duplicate list item id"));
+                }
+                keys.push(id);
             }
-            keys.push(id);
-        }
+            Rc::new(Rows {
+                source,
+                items,
+                keys,
+            })
+        };
         let mut shortcuts = HashMap::new();
         if let Some(bindings) = spec.get::<Option<Table>>("keys")? {
             for pair in bindings.pairs::<String, Function>() {
@@ -77,9 +109,10 @@ impl ListSpec {
             key,
             button,
             on_button,
-            items,
-            keys,
+            rows,
             row_height,
+            top: None,
+            document: None,
             render: spec.get("render")?,
             activate: spec.get("on_activate")?,
             active: spec
@@ -102,38 +135,53 @@ impl ListSpec {
         let selected = state
             .and_then(|state| {
                 let key = state.cursor.as_ref()?;
-                // Acting on an item can remove it. Stay where it was.
-                let next = || self.keys.get(state.position).or(self.keys.last());
-                let gone = !self.items.contains_key(key);
+                let next = || self.rows.keys.get(state.position).or(self.rows.keys.last());
+                let gone = !self.rows.items.contains_key(key);
                 if gone { next() } else { Some(key) }
             })
             .or(self.active.as_ref());
         let anchor = state.and_then(|state| state.anchor.as_ref());
-        let index = |key: &ItemId| self.keys.iter().position(|k| k == key);
-        let marked = anchor.and_then(index).zip(selected.and_then(index));
+        let index = |key: &ItemId| self.rows.items.get(key).map(|(i, _)| *i);
+        let header = u16::from(self.heading.is_some() || self.button.is_some());
+        let capacity = usize::from(bounds.height.saturating_sub(header) / self.row_height);
+        let current = selected.and_then(index).unwrap_or(0);
+        let step = state.and_then(|list| list.wheel).unwrap_or_default();
+        let position = current
+            .saturating_add_signed(step)
+            .min(self.rows.keys.len().saturating_sub(1));
+        let row = state.and_then(|list| {
+            list.wheel?;
+            let center = capacity / 2;
+            let moved = current.saturating_sub(list.position.saturating_sub(list.row));
+            Some(moved.clamp(list.row.min(center), list.row.max(center)))
+        });
+        let marked = anchor.and_then(index).map(|a| (a, position));
         let marked = marked.map(|(a, b)| a.min(b)..=a.max(b));
         let gone = anchor.is_some() && marked.is_none();
-        let header = u16::from(self.heading.is_some() || self.button.is_some());
-        let capacity = bounds.height.saturating_sub(header) / self.row_height;
         let mut list = List {
             heading: self.heading.clone(),
             button: self.button.clone(),
             row_height: self.row_height,
             rows: vec![],
             navigation: None,
+            document: state.and_then(|list| list.document),
         };
-        if let Some((nav, range)) = Navigation::window(&self.keys, selected, capacity.into()) {
+        if let Some((nav, range)) = Navigation::window(&self.rows.keys, position, capacity, row) {
+            let range = self.top.map_or(range, |start| {
+                start..(start + capacity).min(self.rows.keys.len())
+            });
+            let cursor_row = position.saturating_sub(range.start);
             for i in range {
-                let key = &self.keys[i];
+                let key = &self.rows.keys[i];
                 let active = self.active.as_ref() == Some(key);
-                let state = lua.create_table()?;
-                state.set("focused", focused)?;
-                state.set("selected", focused && key == &nav.selected)?;
-                state.set("active", active)?;
+                let state = lua.create_table_with_capacity(0, 5)?;
+                state.raw_set("focused", focused)?;
+                state.raw_set("selected", focused && key == &nav.selected)?;
+                state.raw_set("active", active)?;
                 let marked = marked.as_ref().is_some_and(|range| range.contains(&i));
-                state.set("marked", marked)?;
-                state.set("width", bounds.width)?;
-                let value: Value = self.render.call((self.items[key].clone(), state))?;
+                state.raw_set("marked", marked)?;
+                state.raw_set("width", bounds.width)?;
+                let value: Value = self.render.call((self.rows.items[key].1.clone(), state))?;
                 list.rows.push(Row {
                     key: key.clone(),
                     active,
@@ -145,9 +193,8 @@ impl ListSpec {
                     lines: lines(value, self.row_height)?,
                 });
             }
-            let position = self.keys.iter().position(|key| *key == nav.selected);
             app.panels
-                .place_cursor(panel, nav.selected.clone(), position.unwrap_or_default());
+                .place_cursor(panel, nav.selected.clone(), position, cursor_row);
             list.navigation = Some(nav);
         }
         if gone {
@@ -164,45 +211,57 @@ pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
             text: clean(text.to_string_lossy()),
             ..Default::default()
         }]),
-        Value::Table(spans) => spans
-            .sequence_values::<Table>()
-            .map(|span| {
-                let span = span?;
-                Ok(Span {
-                    text: clean(span.get("text")?),
-                    style: span.get::<Option<String>>("style")?.unwrap_or_default(),
-                    bold: span.get("bold")?,
-                    italic: span.get("italic")?,
-                })
-            })
-            .collect(),
+        Value::Table(spans) => {
+            let count = spans.raw_len();
+            let mut out = Vec::with_capacity(count);
+            for i in 1..=count {
+                let span: Table = spans.raw_get(i)?;
+                out.push(Span {
+                    text: clean(span.raw_get("text")?),
+                    style: span.raw_get::<Option<String>>("style")?.unwrap_or_default(),
+                    bold: span.raw_get::<Option<bool>>("bold")?.unwrap_or(false),
+                    italic: span.raw_get::<Option<bool>>("italic")?.unwrap_or(false),
+                });
+            }
+            Ok(out)
+        }
         _ => Err(Error::runtime("Expected text or a line of spans")),
     }
 }
 
-pub(super) fn pixels(row: &Value) -> Result<Option<std::sync::Arc<naive_ui::PixelRow>>> {
-    let Value::Table(line) = row else {
-        return Ok(None);
-    };
-    let Some(data) = line.get::<Option<mlua::AnyUserData>>("pixels")? else {
-        return Ok(None);
-    };
-    let pixels = data.borrow::<std::sync::Arc<naive_ui::PixelRow>>()?;
-    Ok(Some(std::sync::Arc::clone(&pixels)))
+/// Parse image placements once for both list items and workspace text.
+pub(super) fn styled(row: Value) -> Result<Line> {
+    use std::sync::Arc;
+    use unicode_width::UnicodeWidthStr;
+    let spans = line(row.clone())?;
+    let mut graphics = Vec::new();
+    let mut background = None;
+    if let Value::Table(parts) = row {
+        background = parts.raw_get("background")?;
+        let mut place = |column, data: mlua::AnyUserData| -> Result<()> {
+            let pixels = data.borrow::<Arc<naive_ui::PixelRow>>()?;
+            graphics.push((column, Arc::clone(&pixels)));
+            Ok(())
+        };
+        if let Some(data) = parts.raw_get::<Option<mlua::AnyUserData>>("pixels")? {
+            let prefix: usize = spans.iter().map(|s| s.text.width()).sum();
+            place(prefix.min(u16::MAX as usize) as u16, data)?;
+        }
+        if let Some(images) = parts.raw_get::<Option<Table>>("graphics")? {
+            for image in images.sequence_values::<Table>() {
+                let image = image?;
+                place(image.raw_get("column")?, image.raw_get("pixels")?)?;
+            }
+        }
+    }
+    Ok(Line {
+        spans,
+        background,
+        graphics,
+    })
 }
 
 pub(crate) fn lines(value: Value, height: u16) -> Result<Vec<Line>> {
-    let styled = |row: Value| {
-        let background = match &row {
-            Value::Table(parts) => parts.get("background")?,
-            _ => None,
-        };
-        Ok(Line {
-            pixels: pixels(&row)?,
-            spans: line(row)?,
-            background,
-        })
-    };
     match value {
         Value::String(_) => Ok(vec![styled(value)?]),
         Value::Table(rows) => rows

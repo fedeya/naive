@@ -3,7 +3,8 @@
 local M = {}
 ---@type {name: string, source: Naive.McpServer|fun(ctx: Naive.AgentContext): Naive.McpServer?}[]
 local entries = {}
-local fields = { command = true, args = true, env = true, url = true, headers = true, relay = true, oauth = true, revision = true }
+local fields =
+  { command = true, args = true, env = true, url = true, headers = true, relay = true, oauth = true, revision = true }
 local oauth = require("naive.oauth")
 
 ---What a relay passes to carry MCP over streamable HTTP. Change it before
@@ -12,11 +13,8 @@ local oauth = require("naive.oauth")
 M.transport = {
   methods = { "GET", "POST", "DELETE" },
   forward = { "accept", "content-type", "last-event-id", "mcp-*" },
-  -- A session belongs to the conversation that started it.
   claim = { "mcp-session-id" },
   max_bytes = 8 * 1024 * 1024,
-  -- A server can hold its whole answer until a long tool call ends. The agent
-  -- usually gives up first, which also ends the request.
   timeout = 60 * 60 * 1000,
 }
 
@@ -32,10 +30,8 @@ M.transport = {
 ---@field connected? boolean A POST succeeded on this connection.
 ---@field revision? integer
 
--- The open relays and what each last heard, by session and server.
 ---@type table<integer, table<string, Naive.McpRoute>>
 local routes = {}
--- Only accounts used by a live relay renew automatically.
 ---@type table<Naive.OAuthAccount, {unwatch: fun(), refusals: integer}>
 local signed = {}
 
@@ -43,7 +39,9 @@ local function stop_unused()
   local used = {}
   for _, open in pairs(routes) do
     for _, route in pairs(open) do
-      if route.account and not route.relay.closed then used[route.account] = true end
+      if route.account and not route.relay.closed then
+        used[route.account] = true
+      end
     end
   end
   for account, track in pairs(signed) do
@@ -54,14 +52,15 @@ local function stop_unused()
   end
 end
 
--- A removed account must not leave a credential on an unattended relay.
 local function remove_account(name)
   for session, open in pairs(routes) do
     local route = open[name]
     if route and route.account then
       route.relay:close()
       open[name] = nil
-      if not next(open) then routes[session] = nil end
+      if not next(open) then
+        routes[session] = nil
+      end
     end
   end
   stop_unused()
@@ -74,7 +73,9 @@ end
 ---@return Naive.McpServer
 local function check(name, spec)
   local function expect(ok, problem)
-    if not ok then error(("MCP server %s · %s"):format(name, problem), 0) end
+    if not ok then
+      error(("MCP server %s · %s"):format(name, problem), 0)
+    end
   end
   expect(type(spec) == "table", "expected a table with command or url")
   for key in pairs(spec) do
@@ -98,24 +99,33 @@ local function check(name, spec)
     local headers, relay, sign = map("headers"), spec.relay, spec.oauth
     expect(sign == nil or type(sign) == "boolean" or type(sign) == "table", "oauth must be true or a table")
     if sign then
-      -- The token never leaves Naive, so the agent cannot connect by itself.
       expect(relay ~= false, "oauth needs the relay")
       for header in pairs(headers or {}) do
         expect(header:lower() ~= "authorization", "oauth sets Authorization, so leave it out of headers")
       end
       local opts = { name = name, resource = spec.url }
       for key, value in pairs(sign == true and {} or sign) do
-        expect(key == "resource" or key == "client_id" or key == "client_secret" or key == "issuer" or key == "scopes" or key == "port",
-          "unknown field oauth." .. tostring(key))
-        if key == "resource" then opts.url = spec.url end
+        expect(
+          key == "resource"
+            or key == "client_id"
+            or key == "client_secret"
+            or key == "issuer"
+            or key == "scopes"
+            or key == "port",
+          "unknown field oauth." .. tostring(key)
+        )
+        if key == "resource" then
+          opts.url = spec.url
+        end
         opts[key] = value
       end
       local ok, problem = pcall(oauth.check, opts)
       expect(ok, "oauth · " .. tostring(problem):gsub("^.-:%d+: ", ""))
       return { url = spec.url, headers = headers, relay = true, oauth = opts, revision = spec.revision }
     end
-    -- Headers are where a credential goes, so they stay in Naive by default.
-    if relay == nil then relay = headers ~= nil end
+    if relay == nil then
+      relay = headers ~= nil
+    end
     return { url = spec.url, headers = headers, relay = relay or nil, revision = spec.revision }
   end
   expect(type(spec.command) == "string" and spec.command ~= "", "set command or url")
@@ -129,7 +139,6 @@ local function check(name, spec)
     args = args or {}
     args[key], count, last = value, count + 1, math.max(last, key)
   end
-  -- The length of a list with a missing entry is not reliable.
   expect(count == last, "args must be a list of text")
   return { command = spec.command, args = args, env = map("env"), revision = spec.revision }
 end
@@ -137,14 +146,17 @@ end
 ---@param name string
 ---@param source Naive.McpServer|fun(ctx: Naive.AgentContext): Naive.McpServer?
 function M.add(name, source)
-  assert(type(name) == "string" and #name <= 64 and name:match("^[%w_-]+$"),
-    "expected a server name of letters, digits, _ or -")
+  assert(
+    type(name) == "string" and #name <= 64 and name:match("^[%w_-]+$"),
+    "expected a server name of letters, digits, _ or -"
+  )
   assert(name ~= "naive", "naive is the name of the built-in server")
-  -- Claude Code calls a tool mcp__server__tool and OpenCode server_tool.
   assert(not name:find("__", 1, true), "expected a server name without __, which separates it from its tools")
   assert(not name:find("^_") and not name:find("_$"), "expected a server name that does not start or end with _")
   assert(not name:find("^naive_"), "naive_ is the prefix of the built-in server")
-  if type(source) ~= "function" then check(name, source) end
+  if type(source) ~= "function" then
+    check(name, source)
+  end
   for _, entry in ipairs(entries) do
     if entry.name == name then
       entry.source = source
@@ -164,13 +176,17 @@ function M.remove(name)
 end
 
 function M.clear()
-  for _, entry in ipairs(entries) do remove_account(entry.name) end
+  for _, entry in ipairs(entries) do
+    remove_account(entry.name)
+  end
   entries = {}
 end
 
 function M.list()
   local names = {}
-  for i, entry in ipairs(entries) do names[i] = entry.name end
+  for i, entry in ipairs(entries) do
+    names[i] = entry.name
+  end
   return names
 end
 
@@ -189,7 +205,9 @@ local function read(ctx)
   for _, entry in ipairs(snapshot) do
     local ok, spec = pcall(function()
       local spec = entry.source
-      if type(spec) == "function" then spec = spec(ctx) end
+      if type(spec) == "function" then
+        spec = spec(ctx)
+      end
       return spec and check(entry.name, spec) or nil
     end)
     if ok then
@@ -208,37 +226,44 @@ end
 ---@return table<string, Naive.McpServer>? servers Nil when the session gets none.
 function M.resolve(ctx)
   local _, servers, _, problem = read(ctx)
-  if problem then error(problem, 0) end
+  if problem then
+    error(problem, 0)
+  end
   return next(servers) and servers or nil
 end
 
 local group = require("naive.events").group("mcp", { clear = true })
 group:on("session.signal", function(event)
   local data = event.data
-  if data.kind ~= "mcp_connect" then return end
+  if data.kind ~= "mcp_connect" then
+    return
+  end
   local route = (routes[event.session.id] or {})[data.name]
-  if route then route.connected = nil end
+  if route then
+    route.connected = nil
+  end
 end)
 
--- The provider must receive the same registry snapshot that we renewed.
--- Reading callbacks again could apply their own registry edits mid-turn.
 local snapshots = {}
 local function take(ctx)
   local snapshot = snapshots[ctx.session]
-  if not snapshot then return read(ctx) end
+  if not snapshot then
+    return read(ctx)
+  end
   snapshots[ctx.session] = nil
   return table.unpack(snapshot, 1, snapshot.n)
 end
 
--- Provider startup is synchronous. Start all missing renewals in the
--- suspendable submission hook and give them one shared deadline. A slow
--- renewal can still finish and update the live relay after the turn starts.
 group:on("session.before_submit", function(event)
   snapshots[event.session.id] = nil
-  if #entries == 0 then return end
+  if #entries == 0 then
+    return
+  end
   local model
   for _, option in ipairs(event.session.options or {}) do
-    if option.id == "model" then model = option.value end
+    if option.id == "model" then
+      model = option.value
+    end
   end
   local snapshot = table.pack(read(naive.tools.context(event.session, model)))
   local servers = snapshot[2]
@@ -250,17 +275,24 @@ group:on("session.before_submit", function(event)
       local status = account:status()
       if status.retrying and status.state ~= "signing_in" and (status.retry_at or 0) <= oauth.now() then
         local _, task = account:refresh()
-        if task then tasks[#tasks + 1] = task end
+        if task then
+          tasks[#tasks + 1] = task
+        end
       end
     end
   end
   if #tasks > 0 then
-    naive.task.race({
-      function() for _, task in ipairs(tasks) do task:join() end end,
-      function() naive.sleep(5000) end,
-    })
+    naive.task.race {
+      function()
+        for _, task in ipairs(tasks) do
+          task:join()
+        end
+      end,
+      function()
+        naive.sleep(5000)
+      end,
+    }
   end
-  -- A cancellation while waiting must not leave a snapshot for another turn.
   snapshots[event.session.id] = snapshot
 end, { desc = "Renew expired MCP sign-ins before the agent connects" })
 
@@ -272,19 +304,26 @@ function M.judge(result)
   local status = result.status
   if not status then
     local error = result.error or "unknown error"
-    -- The last cause is the specific one, such as a refused connection.
     return false, "not reachable", error:match(".* · (.*)$") or error
   end
-  -- "Not modified" also comes from a server that works.
-  if status < 300 or status == 304 then return true end
+  if status < 300 or status == 304 then
+    return true
+  end
   if status == 401 or status == 403 then
     return false, ("credentials refused (%d)"):format(status), "check its headers"
   end
-  if status < 400 then return false, ("redirected (%d)"):format(status), "check its url" end
-  if status >= 500 then return false, ("server failed (%d)"):format(status) end
-  -- A server may offer no event stream and no way to end a session.
-  if result.method ~= "POST" then return nil end
-  if status == 404 then return false, "not found (404)", "check its url" end
+  if status < 400 then
+    return false, ("redirected (%d)"):format(status), "check its url"
+  end
+  if status >= 500 then
+    return false, ("server failed (%d)"):format(status)
+  end
+  if result.method ~= "POST" then
+    return nil
+  end
+  if status == 404 then
+    return false, "not found (404)", "check its url"
+  end
   return false, ("request refused (%d)"):format(status)
 end
 
@@ -295,13 +334,19 @@ end
 ---@param pending? boolean A browser sign-in is in progress.
 ---@return string
 function M.hint(name, signed_in, pending)
-  if pending then return ("Finish signing in to %s in the browser, then try on the next turn."):format(name) end
-  if signed_in then
-    return ("Naive is renewing its sign-in to the MCP server %s. Try again in a moment. "
-      .. "If it keeps failing, ask the user to type :mcp in Naive and sign in to %s again."):format(name, name)
+  if pending then
+    return ("Finish signing in to %s in the browser, then try on the next turn."):format(name)
   end
-  return ("The MCP server %s needs a sign-in. Ask the user to type :mcp in Naive, select %s "
-    .. "and press Ctrl-s. The tools return on the next turn after sign-in."):format(name, name)
+  if signed_in then
+    return (
+      "Naive is renewing its sign-in to the MCP server %s. Try again in a moment. "
+      .. "If it keeps failing, ask the user to type :mcp in Naive and sign in to %s again."
+    ):format(name, name)
+  end
+  return (
+    "The MCP server %s needs a sign-in. Ask the user to type :mcp in Naive, select %s "
+    .. "and press Ctrl-s. The tools return on the next turn after sign-in."
+  ):format(name, name)
 end
 
 ---@param name string
@@ -310,14 +355,19 @@ end
 ---@return Naive.RelayOptions
 local function request(name, spec, session)
   local options = { url = spec.url, headers = spec.headers, session = session }
-  for key, value in pairs(M.transport) do options[key] = value end
+  for key, value in pairs(M.transport) do
+    options[key] = value
+  end
   local account = spec.oauth and oauth.account(spec.oauth)
   if account then
     local token = account:token()
     options.headers = {}
-    for header, value in pairs(spec.headers or {}) do options.headers[header] = value end
-    if token then options.headers.Authorization = "Bearer " .. token end
-    -- The challenge says where to sign in and what to ask for.
+    for header, value in pairs(spec.headers or {}) do
+      options.headers[header] = value
+    end
+    if token then
+      options.headers.Authorization = "Bearer " .. token
+    end
     options.report = { "www-authenticate" }
     local status = account:status()
     options.replace = { [401] = M.hint(name, token ~= nil or status.retrying == true, status.state == "signing_in") }
@@ -334,9 +384,12 @@ local function connect(name, spec, ctx)
   local route = { url = spec.url }
   local options = request(name, spec, ctx.session)
   options.on_result = function(result)
-    -- One of the lost answers may have said something else.
-    if result.missed then route.last = nil end
-    if route.relay.closed or result.generation and result.generation ~= route.relay.generation then return end
+    if result.missed then
+      route.last = nil
+    end
+    if route.relay.closed or result.generation and result.generation ~= route.relay.generation then
+      return
+    end
     local account = route.account
     local ok, problem, hint = M.judge(result)
     local asked = account and result.headers and result.headers["www-authenticate"]
@@ -346,29 +399,35 @@ local function connect(name, spec, ctx)
     elseif asked and not route.step_up and (result.status == 401 or result.status == 403) then
       route.challenge = asked
     end
-    -- A failed first POST calls for another connection on the next turn.
-    -- Established clients keep their connection through renewal outages.
-    if account and result.method == "POST" and ok == false and not route.connected then route.usable = false end
+    if account and result.method == "POST" and ok == false and not route.connected then
+      route.usable = false
+    end
     if account and (result.status == 401 or result.status == 403) then
       ok, problem, hint = M.refused(account, result)
     elseif account and ok and signed[account] then
-      if result.method == "POST" then route.connected = true end
+      if result.method == "POST" then
+        route.connected = true
+      end
       signed[account].refusals = 0
     end
     if ok ~= nil and (not route.step_up or step_up) then
       route.last = { ok = ok, problem = problem, hint = hint, at = os.time() }
     end
   end
-  -- The host ended it with its session.
   options.on_close = function()
     local open = routes[ctx.session]
-    if open and open[name] == route then open[name] = nil end
-    if open and not next(open) then routes[ctx.session] = nil end
+    if open and open[name] == route then
+      open[name] = nil
+    end
+    if open and not next(open) then
+      routes[ctx.session] = nil
+    end
     stop_unused()
   end
   local relay, reason = naive.net.relay(options)
-  -- Never fall back to handing the headers to the provider.
-  if not relay then error(("MCP server %s · could not open its relay · %s"):format(name, reason), 0) end
+  if not relay then
+    error(("MCP server %s · could not open its relay · %s"):format(name, reason), 0)
+  end
   route.relay = relay
   return route
 end
@@ -381,13 +440,21 @@ end
 function M.refused(account, result)
   local asked = oauth.challenge(result.headers and result.headers["www-authenticate"])
   if result.status == 403 then
-    if asked.error ~= "insufficient_scope" then return false, "access refused (403)" end
+    if asked.error ~= "insufficient_scope" then
+      return false, "access refused (403)"
+    end
     return false, "more access needed", "sign in again to grant it"
   end
   local status, track = account:status(), signed[account]
-  if status.state == "signing_in" then return false, "signing in" end
-  if status.retrying then return false, "retrying" end
-  if status.state ~= "signed_in" then return false, "sign in needed" end
+  if status.state == "signing_in" then
+    return false, "signing in"
+  end
+  if status.retrying then
+    return false, "retrying"
+  end
+  if status.state ~= "signed_in" then
+    return false, "sign in needed"
+  end
   if status.renewing then
     account:refresh(true)
     return nil
@@ -401,31 +468,38 @@ function M.refused(account, result)
   return nil
 end
 
--- A provider that failed to initialize needs another connection. Rotating
--- a usable credential on schedule leaves the existing connection alone.
 local function availability(route, account, event)
   local usable = account:token() ~= nil
   if usable and (event == "signed_in" or route.usable == false and not route.connected) then
     route.revision = (route.revision or 0) + 1
   end
-  if event == "signed_in" then route.connected = nil end
+  if event == "signed_in" then
+    route.connected = nil
+  end
   route.usable = usable
 end
 
 ---@param account Naive.OAuthAccount
 local function follow(account)
-  if signed[account] then return end
+  if signed[account] then
+    return
+  end
   local track = { refusals = 0 }
   track.unwatch = account:watch(function(event)
     local status = account:status()
-    if event == "signed_in" then track.refusals = 0 end
-    -- Every relay of this server gets the token that the account has now.
+    if event == "signed_in" then
+      track.refusals = 0
+    end
     for session, open in pairs(routes) do
       for server, route in pairs(open) do
         if route.account == account then
-          if not route.relay:set(request(server, route.spec, session)) then route.relay:close() end
+          if not route.relay:set(request(server, route.spec, session)) then
+            route.relay:close()
+          end
           availability(route, account, event)
-          if event == "signed_in" then route.step_up = nil end
+          if event == "signed_in" then
+            route.step_up = nil
+          end
           if not route.step_up and status.state == "signed_in" and not status.problem then
             route.last, route.challenge = nil, nil
           end
@@ -443,7 +517,9 @@ local function close(session, name)
   local open = routes[session]
   local route = open[name]
   open[name] = nil
-  if not next(open) then routes[session] = nil end
+  if not next(open) then
+    routes[session] = nil
+  end
   route.relay:close()
   stop_unused()
 end
@@ -456,7 +532,9 @@ end
 local function close_removed(session, servers, failed)
   for name, route in pairs(routes[session] or {}) do
     local spec = servers[name]
-    if not failed[name] and not (spec and spec.relay and spec.url == route.url) then close(session, name) end
+    if not failed[name] and not (spec and spec.relay and spec.url == route.url) then
+      close(session, name)
+    end
   end
 end
 
@@ -477,21 +555,24 @@ end
 function M.prepare(ctx)
   local names, servers, failed, problem = take(ctx)
   local session, opened = ctx.session, {}
-  -- This comes first, so that no failure keeps a removed server reachable.
   close_removed(session, servers, failed)
-  if problem then error(problem, 0) end
+  if problem then
+    error(problem, 0)
+  end
   ---@param name string
   ---@param spec Naive.McpServer
   ---@return Naive.McpServer
   local function entry(name, spec)
     local account = spec.oauth and oauth.account(spec.oauth)
-    if account then account:reload() end
+    if account then
+      account:reload()
+    end
     local route = (routes[session] or {})[name]
     if not route or not route.relay:set(request(name, spec, session)) then
-      -- The host may no longer have this one. If it only refused the options,
-      -- this fails too and the agent keeps the relay that works.
       local fresh = connect(name, spec, ctx)
-      if route then close(session, name) end
+      if route then
+        close(session, name)
+      end
       route = fresh
       routes[session] = routes[session] or {}
       routes[session][name] = route
@@ -506,7 +587,6 @@ function M.prepare(ctx)
     end
     return { url = route.relay.url, headers = { Authorization = "Bearer " .. route.relay.token }, revision = revision }
   end
-  -- Apart from the specs, so that one with real headers can never stay in it.
   local result = {}
   local ok, reason = pcall(function()
     for _, name in ipairs(names) do
@@ -520,8 +600,9 @@ function M.prepare(ctx)
   end)
   stop_unused()
   if not ok then
-    -- No provider hears about the new ones.
-    for _, name in ipairs(opened) do close(session, name) end
+    for _, name in ipairs(opened) do
+      close(session, name)
+    end
     error(reason, 0)
   end
   return next(result) and result or nil
@@ -545,10 +626,16 @@ end
 ---@return Naive.OAuthAccount? account, string? reason
 function M.account(name, ctx)
   ctx = ctx or naive.tools.active()
-  if not ctx then return nil, "Open a session first" end
+  if not ctx then
+    return nil, "Open a session first"
+  end
   local spec = (M.resolve(ctx) or {})[name]
-  if not spec then return nil, ("This session has no MCP server %s"):format(name) end
-  if not spec.oauth then return nil, name .. " has no sign-in · add oauth = true to it" end
+  if not spec then
+    return nil, ("This session has no MCP server %s"):format(name)
+  end
+  if not spec.oauth then
+    return nil, name .. " has no sign-in · add oauth = true to it"
+  end
   return oauth.account(spec.oauth)
 end
 
@@ -557,10 +644,12 @@ end
 ---@param ctx? Naive.AgentContext Defaults to the active session.
 function M.sign_in(name, ctx)
   local account, reason = M.account(name, ctx)
-  if not account then return naive.notify(reason) end
-  if account:status().state == "signing_in" then return end
-  -- A sign-in can start before the first turn. Only listen for its progress
-  -- until it finishes, even when the browser never returns.
+  if not account then
+    return naive.notify(reason)
+  end
+  if account:status().state == "signing_in" then
+    return
+  end
   local unwatch, url
   unwatch = account:watch(function(event)
     local status = account:status()
@@ -575,12 +664,14 @@ function M.sign_in(name, ctx)
     if status.problem then
       naive.notify(("Could not sign in to %s · %s"):format(name, status.problem))
     elseif event == "signed_in" then
-      if signed[account] then signed[account].refusals = 0 end
+      if signed[account] then
+        signed[account].refusals = 0
+      end
       naive.notify("Signed in to " .. name)
     end
   end)
   local route = (routes[(ctx or naive.tools.active()).session] or {})[name]
-  account:sign_in({ challenge = route and route.account == account and route.challenge or nil })
+  account:sign_in { challenge = route and route.account == account and route.challenge or nil }
 end
 
 ---Forget the sign-in of a server.
@@ -588,7 +679,9 @@ end
 ---@param ctx? Naive.AgentContext Defaults to the active session.
 function M.sign_out(name, ctx)
   local account, reason = M.account(name, ctx)
-  if not account then return naive.notify(reason) end
+  if not account then
+    return naive.notify(reason)
+  end
   account:sign_out()
   naive.notify(account:status().problem or ("Signed out of " .. name))
 end
@@ -597,32 +690,48 @@ end
 ---@return string? names Never the values, which can be credentials.
 local function names(values)
   local list = {}
-  for name in pairs(values or {}) do list[#list + 1] = name end
+  for name in pairs(values or {}) do
+    list[#list + 1] = name
+  end
   table.sort(list)
-  if #list > 0 then return table.concat(list, ", ") end
+  if #list > 0 then
+    return table.concat(list, ", ")
+  end
 end
 
 ---@param seconds integer
 local function ago(seconds)
-  if seconds < 60 then return "just now" end
-  if seconds < 3600 then return ("%d min ago"):format(seconds // 60) end
+  if seconds < 60 then
+    return "just now"
+  end
+  if seconds < 3600 then
+    return ("%d min ago"):format(seconds // 60)
+  end
   return ("%d h ago"):format(seconds // 3600)
 end
 
 ---@param seconds integer
 local function within(seconds)
-  if seconds < 60 then return "in less than a minute" end
-  if seconds < 3600 then return ("in %d min"):format(seconds // 60) end
+  if seconds < 60 then
+    return "in less than a minute"
+  end
+  if seconds < 3600 then
+    return ("in %d min"):format(seconds // 60)
+  end
   return ("in %d h"):format(seconds // 3600)
 end
 
 function M.show()
   local ctx = naive.tools.active()
-  if not ctx then return naive.notify("Open a session first") end
+  if not ctx then
+    return naive.notify("Open a session first")
+  end
   local icons = require("naive.conversation").icons
   local accounts, pending = false, nil
   local order, servers, _, wrong = read(ctx)
-  if wrong then error(wrong, 0) end
+  if wrong then
+    error(wrong, 0)
+  end
   local status, open, items = M.status(ctx.session), routes[ctx.session] or {}, {}
   for _, name in ipairs(order) do
     local spec = servers[name]
@@ -630,7 +739,9 @@ function M.show()
       local target = spec.url or table.concat({ spec.command, table.unpack(spec.args or {}) }, " ")
       local private = names(spec.url and spec.headers or spec.env)
       local detail = { target, "" }
-      if private then detail[#detail + 1] = ("%s · %s"):format(spec.url and "Headers" or "Environment", private) end
+      if private then
+        detail[#detail + 1] = ("%s · %s"):format(spec.url and "Headers" or "Environment", private)
+      end
       local item = { name = name, target = target }
       local sign = spec.oauth and oauth.account(spec.oauth):status()
       if sign then
@@ -649,7 +760,8 @@ function M.show()
           detail[#detail + 1] = "Waiting to renew the sign-in" .. (sign.problem and " · " .. sign.problem or "")
         elseif sign.state == "signed_out" then
           item.state, item.icon = sign.problem and "sign-in failed" or "sign in needed", icons.error
-          detail[#detail + 1] = sign.problem and ("Sign-in failed · %s · press Ctrl-s to try again"):format(sign.problem)
+          detail[#detail + 1] = sign.problem
+              and ("Sign-in failed · %s · press Ctrl-s to try again"):format(sign.problem)
             or "Sign in needed · press Ctrl-s to sign in with the browser"
         else
           local expires = sign.expires_at and " · expires " .. within(math.max(sign.expires_at - oauth.now(), 0)) or ""
@@ -676,7 +788,8 @@ function M.show()
           detail[#detail + 1] = ("%s · %s"):format(problem, ago(os.time() - last.at))
         end
       elseif spec.url and not sign then
-        detail[#detail + 1] = private and "Direct · the agent receives the headers" or "Direct · the agent connects by itself"
+        detail[#detail + 1] = private and "Direct · the agent receives the headers"
+          or "Direct · the agent connects by itself"
       end
       item.detail = table.concat(detail, "\n")
       items[#items + 1] = item
@@ -685,32 +798,48 @@ function M.show()
   ---@param act fun(name: string, item: table)
   local function on_account(act)
     return function(item)
-      if not item.oauth then return naive.notify(item.name .. " has no sign-in · add oauth = true to it") end
+      if not item.oauth then
+        return naive.notify(item.name .. " has no sign-in · add oauth = true to it")
+      end
       act(item.name, item)
     end
   end
   naive.ui.select(items, {
-    header = "MCP servers for this session", empty = "No servers · add one with naive.mcp.add", action = "close",
+    header = "MCP servers for this session",
+    empty = "No servers · add one with naive.mcp.add",
+    action = "close",
     format_item = function(item)
-      -- The state comes first, since a narrow list cuts the end of the row.
       return item.name, (item.state and item.state .. " · " or "") .. item.target, item.icon
     end,
-    preview = function(item) return item.detail end,
-    -- Only a session with a server that signs in has something to do here.
+    preview = function(item)
+      return item.detail
+    end,
     actions = accounts and {
-      { key = "<C-s>", desc = "sign in", run = on_account(function(name) M.sign_in(name, ctx) end) },
+      { key = "<C-s>", desc = "sign in", run = on_account(function(name)
+        M.sign_in(name, ctx)
+      end) },
       {
-        key = "<C-x>", desc = function(item) return item and item.pending and "cancel" or "sign out" end,
+        key = "<C-x>",
+        desc = function(item)
+          return item and item.pending and "cancel" or "sign out"
+        end,
         run = on_account(function(name, item)
-          if not item.pending then return M.sign_out(name, ctx) end
+          if not item.pending then
+            return M.sign_out(name, ctx)
+          end
           local account = M.account(name, ctx)
-          if account then account:cancel() end
+          if account then
+            account:cancel()
+          end
         end),
       },
       pending and {
-        key = "<C-y>", desc = "copy URL",
+        key = "<C-y>",
+        desc = "copy URL",
         run = on_account(function(name, item)
-          if not item.url then return naive.notify(name .. " is not signing in") end
+          if not item.url then
+            return naive.notify(name .. " is not signing in")
+          end
           naive.clipboard.write(item.url)
           naive.notify("Copied the sign-in address of " .. name)
         end),

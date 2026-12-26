@@ -4,7 +4,6 @@ local websocket = require("naive.websocket")
 local accepted = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nconnection: keep-alive, Upgrade\r\n"
   .. "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
 
--- The test plays the server: it keeps what the client writes and answers by hand.
 ---@param url string
 ---@param opts? Naive.WebSocketOptions
 local function connect(url, opts)
@@ -14,7 +13,6 @@ local function connect(url, opts)
   opts.on_message = opts.on_message or function(data, binary) table.insert(wire.events, { data, binary }) end
   opts.on_close = function(code, reason) table.insert(wire.events, { "close", code, reason }) end
   local real, random = naive.net.connect, naive.crypto.random
-  -- The key of the example in RFC 6455, whose answer is known.
   naive.crypto.random = function(count) return ("the sample nonce"):sub(1, count) end
   naive.net.connect = function(address, handlers)
     wire.address, wire.handlers = address, handlers
@@ -42,7 +40,6 @@ local function frame(opcode, payload, more)
   return string.char((more and 0 or 0x80) | opcode) .. size .. payload
 end
 
--- Undo the mask of every frame that the client wrote after its request.
 local function sent(wire)
   local frames, data, at = {}, table.concat(wire.written, "", 2), 1
   while at <= #data do
@@ -100,7 +97,6 @@ t.describe("WebSocket", function()
     local stream = frame(1, "héllo") .. frame(1, long) .. frame(2, huge)
       .. frame(1, "one ", true) .. frame(9, "are you there") .. frame(0, "two ", true) .. frame(0, "three")
       .. frame(10, "") .. frame(2, "")
-    -- One byte at a time first, then in pieces that cut frames anywhere.
     for at = 1, 400 do wire.handlers.on_data(stream:sub(at, at)) end
     for at = 401, #stream, 1500 do wire.handlers.on_data(stream:sub(at, at + 1499)) end
     t.eq({ { "open" }, { "héllo", false }, { long, false }, { huge, true }, { "one two three", false }, { "", true } }, wire.events)
@@ -119,7 +115,6 @@ t.describe("WebSocket", function()
     wire.socket:ping("still here")
     expected[#expected + 1] = { 9, "still here" }
     t.eq(expected, sent(wire))
-    -- The bytes on the wire differ from the message.
     assert(not wire.written[4]:find("125·125·", 1, true))
     assert(not pcall(wire.socket.send, wire.socket, 5) and not pcall(wire.socket.ping, wire.socket, ("x"):rep(126)))
   end)
@@ -145,7 +140,6 @@ t.describe("WebSocket", function()
     wire.handlers.on_close()
     t.eq({ { "open" }, { "close", 4000, "" } }, wire.events)
 
-    -- A server that never answers loses the connection.
     wire = connect("ws://localhost")
     wire.accept()
     wire.socket:close()
@@ -175,8 +169,8 @@ t.describe("WebSocket", function()
     t.eq({ 1006, "The server answered something that is not HTTP" }, { code, reason })
 
     local broken = {
-      { 1002, "\129\133abcdhello" }, -- Masked by a server.
-      { 1002, "\193\1x" }, -- An extension that nobody offered.
+      { 1002, "\129\133abcdhello" },
+      { 1002, "\193\1x" },
       { 1002, frame(0, "rest") },
       { 1002, frame(1, "a", true) .. frame(1, "b") },
       { 1002, frame(9, ("x"):rep(126)) },

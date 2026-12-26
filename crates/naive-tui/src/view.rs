@@ -36,34 +36,17 @@ pub fn render(
     let mut hits = Hits::default();
     app.set_displayed(Vec::new());
     let area = frame.area();
-    if let Some(live) = app.terminal()
-        && let Some(child) = children.get_mut(&live.resource)
-    {
-        let drawn = child.draw(
-            frame,
-            area,
-            &live.spec,
-            crate::terminal::Presentation::Fullscreen,
-            palette,
-        );
-        layout.cover(app, Some(live.resource));
-        hits.absorb(drawn);
-        let height = area.height.saturating_sub(1);
-        hits.fullscreen = Some(Rect { height, ..area });
-        hits.dialog = draw_dialog(frame, app, layout, editors, palette, appearance);
-        return hits;
-    }
     frame.render_widget(
         Block::new().bg(palette.bg("base")).fg(palette.fg("text")),
         area,
     );
     if area.width < 24 || area.height < 7 {
-        layout.cover(app, None);
+        layout.cover(app);
         frame.render_widget("naive · resize", area);
         return hits;
     }
 
-    workspace(
+    let overlays = workspace(
         frame,
         app,
         layout,
@@ -72,19 +55,75 @@ pub fn render(
         &mut hits,
         transcripts,
     );
-    hits.report(app);
-    for (id, area) in hits.panels.clone() {
+    for i in 0..hits.panels.len() {
+        let (id, area) = hits.panels[i];
         if let Some(live) = app.window_terminal(id)
             && let Some(child) = children.get_mut(&live.resource)
         {
             let captured =
                 app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
-            let presentation = crate::terminal::Presentation::Window { captured };
-            hits.absorb(child.draw(frame, area, &live.spec, presentation, palette));
+            hits.absorb(child.draw(frame, area, captured, palette));
         }
     }
+    if !overlays.is_empty() {
+        let mut outlines = std::collections::BTreeMap::<PanelId, Rect>::new();
+        for (pane, area) in &overlays {
+            outlines
+                .entry(app.panels.owner(pane.id))
+                .and_modify(|rect| *rect = rect.union(*area))
+                .or_insert(*area);
+        }
+        for area in outlines.values() {
+            if area.x > 0
+                && area.y > 0
+                && area.right() < frame.area().right()
+                && area.bottom() < frame.area().bottom()
+            {
+                let border = Rect::new(area.x - 1, area.y - 1, area.width + 2, area.height + 2);
+                hits.overlays.push(border);
+                frame.render_widget(ratatui::widgets::Clear, border);
+                frame.render_widget(Block::bordered().border_style(palette.fg("info")), border);
+            } else {
+                hits.overlays.push(*area);
+            }
+        }
+        hits.graphics.retain(|strip| {
+            !hits
+                .overlays
+                .iter()
+                .any(|area| strip.area.intersects(*area))
+        });
+        let targets = hits.targets.len();
+        let panels = hits.panels.len();
+        let mut visual = app.visual_selection().then_some(" VISUAL ");
+        for (pane, area) in overlays {
+            frame.render_widget(ratatui::widgets::Clear, area);
+            frame.render_widget(
+                Block::new().bg(palette.bg("panel")).fg(palette.fg("text")),
+                area,
+            );
+            if let Some(text) = &pane.text {
+                styled_text(frame, palette, &mut hits, pane.id, area, text);
+            } else {
+                hits.panels.push((pane.id, area));
+                widget(
+                    palette,
+                    frame,
+                    app,
+                    editors,
+                    &mut hits,
+                    (&pane, area),
+                    &mut visual,
+                );
+            }
+        }
+        hits.overlay_panels = hits.panels.len() - panels;
+        hits.overlay_targets = hits.targets.len() - targets;
+        hits.targets.rotate_left(targets);
+        hits.panels.rotate_left(panels);
+    }
+    hits.report(app);
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance) {
-        // Only the dialog contributes input targets while it is visible.
         hits = Hits {
             dialog: Some(dialog),
             ..Hits::default()
@@ -94,6 +133,7 @@ pub fn render(
             palette,
             frame.buffer_mut(),
             &hits.panels,
+            &hits.overlays,
             &app.panels,
             appearance.inactive_dim,
         );
@@ -114,9 +154,21 @@ fn draw_dialog(
 ) -> Option<crate::float::Dialog> {
     let area = frame.area();
     let view = layout.float(app, area.width, area.height)?;
-    // Lua can fail to draw the dialog, which closes it.
     let float = app.float()?;
-    dim_background(palette, frame.buffer_mut(), area, appearance.inactive_dim);
+    let skip = Rect::new(
+        area.x + view.bounds.x,
+        area.y + view.bounds.y,
+        view.bounds.width,
+        view.bounds.height,
+    )
+    .intersection(area);
+    dim_background(
+        palette,
+        frame.buffer_mut(),
+        area,
+        skip,
+        appearance.inactive_dim,
+    );
     Some(crate::float::draw(
         frame,
         Some(float),
@@ -126,9 +178,15 @@ fn draw_dialog(
     ))
 }
 
+fn focused_directory(app: &App) -> Option<&std::path::Path> {
+    app.focused_terminal()
+        .map(|term| term.spec.cwd.as_path())
+        .or_else(|| app.current().map(|session| session.directory.as_path()))
+}
+
 fn header_line(palette: &Palette, frame: &mut Frame, app: &App, header: Rect) {
-    let heading = match app.current() {
-        Some(session) => session.directory.to_string_lossy(),
+    let heading = match focused_directory(app) {
+        Some(directory) => directory.to_string_lossy(),
         None => "Home".into(),
     };
     let brand = "  naive".fg(palette.fg("accent")).bold();
@@ -144,29 +202,42 @@ fn header_line(palette: &Palette, frame: &mut Frame, app: &App, header: Rect) {
     );
 }
 
-fn blend(color: Color, target: Color, amount: f32) -> Color {
+fn blend_scaled(color: Color, target: Color, scale: u16) -> Color {
     let (Color::Rgb(r, g, b), Color::Rgb(tr, tg, tb)) = (color, target) else {
         return color;
     };
-    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+    let inv = 256 - scale;
+    let mix = |a: u8, b: u8| ((u16::from(a) * inv + u16::from(b) * scale + 128) >> 8) as u8;
     Color::Rgb(mix(r, tr), mix(g, tg), mix(b, tb))
 }
 
-fn dim_background(palette: &Palette, buffer: &mut Buffer, area: Rect, amount: f32) {
+fn blend(color: Color, target: Color, amount: f32) -> Color {
+    let scale = (amount.clamp(0.0, 1.0) * 256.0).round() as u16;
+    blend_scaled(color, target, scale)
+}
+
+fn dim_background(palette: &Palette, buffer: &mut Buffer, area: Rect, skip: Rect, amount: f32) {
     if amount == 0.0 {
         return;
     }
     let bg = palette.bg("base");
     let target = palette.bg("dim");
-    for pos in area.positions() {
-        let cell = &mut buffer[pos];
-        if matches!(cell.fg, Color::Rgb(..)) {
-            cell.fg = blend(cell.fg, bg, amount);
-        } else {
-            // Embedded programs may use the terminal palette instead of RGB.
-            cell.modifier.insert(ratatui::style::Modifier::DIM);
+    let fg_scale = (amount.clamp(0.0, 1.0) * 256.0).round() as u16;
+    let bg_scale = ((amount * 0.75).clamp(0.0, 1.0) * 256.0).round() as u16;
+    for y in area.top()..area.bottom() {
+        let in_skip_y = y >= skip.top() && y < skip.bottom();
+        for x in area.left()..area.right() {
+            if in_skip_y && x >= skip.left() && x < skip.right() {
+                continue;
+            }
+            let cell = &mut buffer[(x, y)];
+            if matches!(cell.fg, Color::Rgb(..)) {
+                cell.fg = blend_scaled(cell.fg, bg, fg_scale);
+            } else {
+                cell.modifier.insert(ratatui::style::Modifier::DIM);
+            }
+            cell.bg = blend_scaled(cell.bg, target, bg_scale);
         }
-        cell.bg = blend(cell.bg, target, amount * 0.75);
     }
 }
 
@@ -174,6 +245,7 @@ fn dim_inactive(
     palette: &Palette,
     buffer: &mut Buffer,
     panels: &[(PanelId, Rect)],
+    overlays: &[Rect],
     registry: &Panels,
     amount: f32,
 ) {
@@ -192,8 +264,9 @@ fn dim_inactive(
             continue;
         }
         for pos in area.positions() {
-            // Text keeps its colors so an unfocused panel stays readable.
-            // Highlights with their own background stay distinct too.
+            if overlays.iter().any(|overlay| overlay.contains(pos)) {
+                continue;
+            }
             let cell = &mut buffer[pos];
             if cell.bg == original_bg {
                 cell.bg = bg;
@@ -204,7 +277,6 @@ fn dim_inactive(
     }
 }
 
-// Keep the directory name visible even when a long root doesn't fit.
 fn path_line(palette: &Palette, frame: &mut Frame, line: Line, area: Rect) {
     if line.width() > usize::from(area.width) {
         frame.render_widget(line.right_aligned(), area);
@@ -300,13 +372,7 @@ fn styled_text(
             }
             x += width;
         }
-        if let Some(pixels) = &line.pixels
-            && x < row.right()
-        {
-            let image = Rect::new(x, row.y, row.right() - x, 1);
-            crate::graphics::record(&mut hits.graphics, image, pixels);
-            frame.render_widget(crate::graphics::line(pixels, palette), image);
-        }
+        crate::graphics::draw_line(frame, &mut hits.graphics, row, line, palette);
     }
 }
 
@@ -318,7 +384,8 @@ fn workspace(
     children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
     hits: &mut Hits,
     transcripts: &mut Transcripts,
-) {
+) -> Vec<(naive_ui::Pane, Rect)> {
+    let mut overlays = Vec::new();
     let palette = &Palette(layout.theme());
     let body = frame.area();
     let cursor = if app.panel() == app.panels.prompt() && app.float().is_none() {
@@ -347,6 +414,14 @@ fn workspace(
             bounds.width,
             bounds.height,
         );
+        if app
+            .panels
+            .window(app.panels.owner(id))
+            .is_some_and(|w| w.floating)
+        {
+            overlays.push((pane.clone(), area));
+            continue;
+        }
         if id == app.panels.header() {
             has_header = true;
             header_line(palette, frame, app, area);
@@ -373,7 +448,6 @@ fn workspace(
         } else if id == app.panels.native_transcript() || app.panels.window(id).is_some() {
             conversations.push((id, area));
         } else if id == app.panels.native_prompt() {
-            // Minimal editor for the legacy surface and plugin error recovery.
             let view = InputView {
                 border: true,
                 label: "Prompt".into(),
@@ -393,63 +467,16 @@ fn workspace(
             }
             hits.targets.push((area, Command::Insert));
             hits.enter.push((id, Command::Insert));
-        } else if let Some(list) = &pane.list {
-            crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
-        } else if let Some(panel) = app.panels.get(id) {
-            if let Some(view) = &pane.input {
-                if view.vim && id == app.panel() {
-                    visual = editors.vim(app).and_then(|editor| editor.mode_label());
-                }
-                let inner = input_area(palette, frame, app, id, area, view, visual);
-                if let Some(footer) = &view.footer {
-                    let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
-                    input_footer(palette, frame, id, row, footer, hits);
-                }
-                if view.vim {
-                    if app.panels.prompt() == id {
-                        hits.vim = Some(id);
-                    }
-                    if let Some(editor) = editors.vim_for(app, id) {
-                        if editing(app, id)
-                            && let Some(index) = editor.completion_index()
-                        {
-                            if view.margin_top > 0 && !view.completion_hint.is_empty() {
-                                let row = Rect::new(inner.x, area.y, inner.width, 1);
-                                frame.render_widget(palette.line(&view.completion_hint), row);
-                            }
-                            hits.completion = crate::completion::Menu::new(view, area, index);
-                        }
-                        editor.draw(
-                            frame,
-                            inner,
-                            &view.placeholder,
-                            (app.panel() == id && app.float().is_none()).then_some(app.mode()),
-                            &view.conceal,
-                            palette,
-                        );
-                    }
-                } else if let Some(input) = editors.input(app, id) {
-                    field(
-                        palette,
-                        frame,
-                        input,
-                        inner,
-                        &view.placeholder,
-                        editing(app, id),
-                    );
-                }
-                hits.controls
-                    .extend(view.controls.iter().map(|&ch| (id, ch)));
-                hits.targets.push((area, Command::EditField(id)));
-                hits.enter.push((id, Command::EditField(id)));
-            } else {
-                let scroll = text_panel(palette, frame, id, panel, app.panel(), area);
-                if panel.scrollable {
-                    hits.bindings.push((id, Binding::Up, scroll.up.clone()));
-                    hits.bindings.push((id, Binding::Down, scroll.down.clone()));
-                    hits.scrolls.push((id, scroll));
-                }
-            }
+        } else {
+            widget(
+                palette,
+                frame,
+                app,
+                editors,
+                hits,
+                (pane, area),
+                &mut visual,
+            );
         }
     }
     for (id, content) in conversations {
@@ -460,9 +487,8 @@ fn workspace(
             hits.targets.push((content, Command::NewSession));
         }
     }
-    transcripts.finish_frame();
+    transcripts.finish_frame(app.previous_session());
     for (window, session, at_end) in std::mem::take(&mut hits.settled) {
-        // The footer was laid out first and may still offer to jump to the end.
         if app.settle_window(window, session, at_end) {
             hits.redraw_after(std::time::Duration::ZERO);
         }
@@ -471,7 +497,6 @@ fn workspace(
         mode_badge(palette, frame, app, area, visual);
     }
     if let Some(mut status) = status {
-        // A separate badge owns the mode, as a header owns the project.
         if badge.is_none() {
             let width = mode_label(app, palette, visual).0.len() as u16;
             let [badge, rest] = Layout::horizontal([Length(width), Fill(1)]).areas(status);
@@ -480,6 +505,77 @@ fn workspace(
         }
         if let Some(project) = status_line(palette, frame, app, status, has_header) {
             hits.targets.push((project, Command::Pick));
+        }
+    }
+    overlays
+}
+
+fn widget(
+    palette: &Palette,
+    frame: &mut Frame,
+    app: &App,
+    editors: &mut Editors,
+    hits: &mut Hits,
+    (pane, area): (&naive_ui::Pane, Rect),
+    visual: &mut Option<&'static str>,
+) {
+    let id = pane.id;
+    if let Some(list) = &pane.list {
+        crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
+    } else if let Some(panel) = app.panels.get(id) {
+        if let Some(view) = &pane.input {
+            if view.vim && id == app.panel() {
+                *visual = editors.vim(app).and_then(|editor| editor.mode_label());
+            }
+            let inner = input_area(palette, frame, app, id, area, view, *visual);
+            if let Some(footer) = &view.footer {
+                let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
+                input_footer(palette, frame, id, row, footer, hits);
+            }
+            if view.vim {
+                if app.panels.prompt() == id {
+                    hits.vim = Some(id);
+                }
+                if let Some(editor) = editors.vim_for(app, id) {
+                    if editing(app, id)
+                        && let Some(index) = editor.completion_index()
+                    {
+                        if view.margin_top > 0 && !view.completion_hint.is_empty() {
+                            let row = Rect::new(inner.x, area.y, inner.width, 1);
+                            frame.render_widget(palette.line(&view.completion_hint), row);
+                        }
+                        hits.completion = crate::completion::Menu::new(view, area, index);
+                    }
+                    editor.draw(
+                        frame,
+                        inner,
+                        &view.placeholder,
+                        (app.panel() == id && app.float().is_none()).then_some(app.mode()),
+                        &view.conceal,
+                        palette,
+                    );
+                }
+            } else if let Some(input) = editors.input(app, id) {
+                field(
+                    palette,
+                    frame,
+                    input,
+                    inner,
+                    &view.placeholder,
+                    editing(app, id),
+                );
+            }
+            hits.controls
+                .extend(view.controls.iter().map(|&ch| (id, ch)));
+            hits.targets.push((area, Command::EditField(id)));
+            hits.enter.push((id, Command::EditField(id)));
+        } else {
+            let scroll = text_panel(palette, frame, id, panel, app.panel(), area);
+            if panel.scrollable {
+                hits.bindings.push((id, Binding::Up, scroll.up.clone()));
+                hits.bindings.push((id, Binding::Down, scroll.down.clone()));
+                hits.scrolls.push((id, scroll));
+            }
         }
     }
 }
@@ -498,8 +594,6 @@ fn transcript(
         return;
     };
     if app.current().is_none_or(|s| s.id != current.id) {
-        // First focus the other conversation. Never route its tools or footer
-        // actions through the active conversation's composer.
         hits.targets.push((content, Command::FocusPanel(id)));
         if current.latest().is_some() {
             transcripts.draw(frame, content, app, id, hits, layout);
@@ -590,7 +684,6 @@ fn input_area(
     visual: Option<&'static str>,
 ) -> Rect {
     let focused = app.panel() == id;
-    // Keep the margin in the pane bounds so directional navigation crosses it.
     let mut area = area;
     area.y += u16::from(view.margin_top);
     area.height -= u16::from(view.margin_top);
@@ -628,7 +721,6 @@ fn input_area(
     let mut inner = area.inner(Margin::new(view.padding.into(), 0));
     inner.y += u16::from(view.top);
     inner.height -= u16::from(view.top) + u16::from(view.bottom);
-    // The caller draws the footer in the row below.
     inner.height -= u16::from(view.footer.is_some());
     inner
 }
@@ -646,7 +738,6 @@ fn input_footer(
     let used = left.width().min(row.width.into()) as u16;
     let right = Rect::new(row.x + used, row.y, row.width - used, 1);
     let line = palette.line(&footer.right);
-    // A line that is too long loses its start.
     let start = i32::from(right.right()) - line.width() as i32;
     let sides = [(i32::from(row.x), row, &left), (start, right, &line)];
     let mut index = 0;
@@ -747,7 +838,10 @@ fn mode_style(
 }
 
 fn project_path(palette: &Palette, directory: &std::path::Path) -> Line<'static> {
-    let short = std::env::home_dir()
+    static HOME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let short = HOME
+        .get_or_init(std::env::home_dir)
+        .as_deref()
         .and_then(|home| directory.strip_prefix(home).ok())
         .map(|tail| std::path::Path::new("~").join(tail));
     let path = short.as_deref().unwrap_or(directory);
@@ -783,6 +877,7 @@ fn status_details(palette: &Palette, app: &App, available: usize) -> Line<'stati
     };
     if let Some(panel) = app.panels.get(app.panel())
         && app.current().is_some()
+        && app.focused_terminal().is_none()
         && !matches!(
             panel.title.as_str(),
             "Prompt" | "Transcript" | "Sessions" | "Requests" | "Terminal" | ""
@@ -838,7 +933,6 @@ fn status_line(
 ) -> Option<Rect> {
     frame.render_widget(Block::new().bg(palette.bg("panel")), area);
 
-    // Reserve a gap after the mode and keep the end of the directory visible.
     let gap = if has_header || app.notice().is_some() {
         0
     } else {
@@ -859,8 +953,8 @@ fn status_line(
         return None;
     }
     let [_, directory] = Layout::horizontal([Length(gap), Fill(1)]).areas(left);
-    let path = match app.current() {
-        Some(session) => project_path(palette, &session.directory),
+    let path = match focused_directory(app) {
+        Some(directory) => project_path(palette, directory),
         None => Line::from("Home").fg(palette.fg("text")),
     };
     let width = path.width().min(usize::from(directory.width)) as u16;
@@ -1083,7 +1177,6 @@ pub(super) mod tests {
         let active = (palette.fg("text"), palette.bg("base"));
         let (left, dimmed) = draw(first, Appearance::default());
         assert_eq!(left, active);
-        // Only the background changes, so unfocused text stays readable.
         assert_eq!(dimmed.0, palette.fg("text"));
         assert_ne!(dimmed.1, palette.bg("base"));
         assert_eq!(draw(second, Appearance::default()), (dimmed, active));
@@ -1119,7 +1212,7 @@ pub(super) mod tests {
             for cell in &mut buffer.content {
                 cell.set_fg(palette.fg("text")).set_bg(palette.bg("base"));
             }
-            dim_inactive(palette, &mut buffer, &panels, &app.panels, 0.4);
+            dim_inactive(palette, &mut buffer, &panels, &[], &app.panels, 0.4);
             for (id, area) in panels {
                 let cell = &buffer[(area.x, area.y)];
                 let bright = (id == notes) == (focus == notes);
@@ -1144,7 +1237,7 @@ pub(super) mod tests {
             .set_symbol("!")
             .set_fg(palette.fg("warning"))
             .set_bg(palette.bg("selected"));
-        dim_inactive(palette, &mut buffer, &panels, &app.panels, 1.0);
+        dim_inactive(palette, &mut buffer, &panels, &[], &app.panels, 1.0);
         assert_eq!(buffer[(0, 0)].fg, palette.fg("warning"));
         assert_eq!(buffer[(0, 0)].bg, palette.bg("selected"));
     }
@@ -1203,6 +1296,7 @@ pub(super) mod tests {
     fn control_navigation_browses_before_switching_and_preserves_drafts() {
         use crossterm::event::KeyCode::{Char, Enter};
         let mut app = App::default();
+        let mut runtime = one_project();
         app.open("/a".into());
         let first = app.current().unwrap().id;
         app.open("/b".into());
@@ -1212,27 +1306,32 @@ pub(super) mod tests {
             session: second,
             text: "draft".into(),
         });
-        let hits = frame_hits(&mut app, 100, &mut one_project());
-        press(&mut app, &hits, Char('k'), KeyModifiers::CONTROL);
+        let mut press = |app: &mut App, key, modifiers| {
+            let hits = frame_hits(app, 100, &mut runtime);
+            let event = Event::Key(crossterm::event::KeyEvent::new(key, modifiers));
+            let cmd = input::command(app, &hits, &mut Default::default(), &event).unwrap();
+            runtime.update(app, naive_client::Msg::Command(cmd))
+        };
+        press(&mut app, Char('k'), KeyModifiers::CONTROL);
         assert_eq!(
             (app.panel(), app.mode()),
             (app.panels.transcript(), Mode::Normal)
         );
-        press(&mut app, &hits, Char('j'), KeyModifiers::CONTROL);
+        press(&mut app, Char('j'), KeyModifiers::CONTROL);
         assert_eq!(
             (app.panel(), app.mode()),
             (app.panels.prompt(), Mode::Normal)
         );
-        press(&mut app, &hits, Enter, KeyModifiers::NONE);
+        press(&mut app, Enter, KeyModifiers::NONE);
         assert_eq!(app.mode(), Mode::Insert);
-        press(&mut app, &hits, Char('h'), KeyModifiers::CONTROL);
+        press(&mut app, Char('h'), KeyModifiers::CONTROL);
         let sessions = app.panel();
         assert_eq!(
-            app.panels.get(sessions).unwrap().key.as_deref(),
+            app.panels.get(sessions).unwrap().local_key(),
             Some("sessions")
         );
         assert_eq!(app.mode(), Mode::Normal);
-        press(&mut app, &hits, Char('j'), KeyModifiers::NONE);
+        press(&mut app, Char('j'), KeyModifiers::NONE);
         assert_eq!(
             app.panels
                 .get(sessions)
@@ -1245,11 +1344,10 @@ pub(super) mod tests {
             Some(&naive_client::ItemId::Integer(1))
         );
         assert_eq!(app.current().unwrap().id, second);
-        press(&mut app, &hits, Char('l'), KeyModifiers::CONTROL);
+        press(&mut app, Char('l'), KeyModifiers::CONTROL);
         assert_eq!(app.panel(), app.panels.transcript());
         assert_eq!(app.current().unwrap().draft, "draft");
-        let hits = frame_hits(&mut app, 100, &mut one_project());
-        press(&mut app, &hits, Char('h'), KeyModifiers::CONTROL);
+        press(&mut app, Char('h'), KeyModifiers::CONTROL);
         assert_eq!(
             app.panels
                 .get(sessions)
@@ -1261,16 +1359,8 @@ pub(super) mod tests {
                 .as_ref(),
             Some(&naive_client::ItemId::Integer(2))
         );
-        press(&mut app, &hits, Char('j'), KeyModifiers::NONE);
-        let mut runtime = one_project();
-        let hits = frame_hits(&mut app, 100, &mut runtime);
-        let event = Event::Key(crossterm::event::KeyEvent::new(Enter, KeyModifiers::NONE));
-        let cmd = input::command(&app, &hits, &mut Default::default(), &event).unwrap();
-        assert!(
-            runtime
-                .update(&mut app, naive_client::Msg::Command(cmd))
-                .persist
-        );
+        press(&mut app, Char('j'), KeyModifiers::NONE);
+        assert!(press(&mut app, Enter, KeyModifiers::NONE).persist);
         assert_eq!(app.current().unwrap().id, first);
         assert_eq!(app.panel(), app.panels.transcript());
         assert_eq!(app.saved_state().previous, Some(second.index()));
@@ -1314,7 +1404,6 @@ pub(super) mod tests {
         let original = frame_hits(&mut app, 100, &mut runtime);
         let panel = original.panels[0].0;
         runtime.update(&mut app, Msg::Command(Command::FocusPanel(panel)));
-        // The first visible row is session B. Move down to A, then swap them.
         send(&mut runtime, &mut app, &original, key(KeyCode::Char('j')));
         let swapped = frame_hits(&mut app, 90, &mut runtime);
         assert_eq!(app.panel(), panel);
@@ -1339,7 +1428,6 @@ pub(super) mod tests {
         for i in 0..20 {
             app.open(format!("/project-{i}").into());
         }
-        // Start at the oldest session at the bottom of the sidebar.
         app.dispatch(Command::Focus(app.sessions()[0].id));
         app.dispatch(Command::Insert);
         let mut runtime = one_project();
@@ -1354,11 +1442,18 @@ pub(super) mod tests {
             let cmd = input::command(app, hits, &mut Default::default(), &event).unwrap();
             runtime.update(app, Msg::Command(cmd));
         };
-        // The cursor stays in the middle, so the rows only move after half a page.
-        for _ in 0..12 {
-            mouse(&mut app, &mut runtime, &hits, MouseEventKind::ScrollUp);
-            hits = frame_hits(&mut app, 100, &mut runtime);
-        }
+        let wheel = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 2,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(matches!(
+            hits.wheel(&wheel).unwrap()[2],
+            Command::ScrollList(_, -9)
+        ));
+        mouse(&mut app, &mut runtime, &hits, MouseEventKind::ScrollUp);
+        hits = frame_hits(&mut app, 100, &mut runtime);
         assert_eq!(app.panel(), app.panels.prompt());
         assert_eq!(app.mode(), Mode::Insert);
         mouse(
@@ -1367,7 +1462,7 @@ pub(super) mod tests {
             &hits,
             MouseEventKind::Down(MouseButton::Left),
         );
-        assert_eq!(app.current().unwrap().id.index(), 18);
+        assert_eq!(app.current().unwrap().id.index(), 15);
     }
 
     #[test]
@@ -1672,7 +1767,6 @@ pub(super) mod tests {
         assert_eq!(*button, Rect::new(27, 0, 3, 1));
         let mut runtime = show_picker(&mut app, 1);
         let (dialog, _) = screen(&mut app, &mut runtime);
-        // The mode shown is the one that receives the keys.
         assert!(dialog.trim_end().ends_with("INSERT   /app"));
         assert!(dialog.contains("Choose project"));
         assert!(dialog.contains("Enter create"));
@@ -1775,11 +1869,9 @@ pub(super) mod tests {
                 float_event(app, &mut runtime, &mut editors, &mut keys, &hits, event);
             }
         };
-        // Letters that are mapped in normal mode are text while inserting.
         send(&mut app, "item jk\x1b");
         assert_eq!(app.float().unwrap().text, "item jk");
         assert_eq!(app.float().unwrap().mode, Mode::Normal);
-        // The motion after an operator belongs to Vim, even when it is mapped.
         send(&mut app, "db");
         assert_eq!(app.float().unwrap().text, "item k");
         send(&mut app, "dj");

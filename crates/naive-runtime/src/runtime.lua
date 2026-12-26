@@ -1,5 +1,7 @@
--- What the host lends during a call.
 ---@class Naive.Lent
+---@field outside_render fun(name: string)
+---@field load fun(publish: function, key: string|integer, value: any)
+---@field optional table<string, Naive.PluginSource>
 ---@field file_index fun(path: string): fun(query: string, limit: integer): fun(): string[]?
 ---@field relay fun(action: "open"|"set"|"close", id: integer, spec?: table): {url?: string, token?: string}?, string?
 ---@field pending fun(): Naive.Pending?
@@ -7,18 +9,65 @@
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
----@field list fun(key: string): Naive.List?, integer?
+---@field list fun(key: string): Naive.List?, integer?, table?
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
----@field sessions? fun(writable: boolean): Naive.Session[]
+---@field option_snapshot fun(template: Naive.SessionOption[]): table
+---@field sessions? fun(writable: boolean, link_prefix?: string, id?: integer, active: boolean, uuid?: string): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean, through: integer): Naive.Turn[]?, string?
 ---@field draft? fun(id: integer): string
 ---@field revision? fun(id: integer): integer
 ---@type Naive.Lent
 local lent = ...
+local outside = lent.outside_render
+local function guard(api, prefix, names)
+  if not api then return end
+  for _, name in ipairs(names) do
+    local fn, label = api[name], prefix .. "." .. name
+    if fn then
+      api[name] = function(...)
+        outside(label)
+        return fn(...)
+      end
+    end
+  end
+end
+guard(naive.fs, "naive.fs", { "stat", "list", "read", "write", "mkdir", "tempdir", "remove",
+  "rename", "copy", "symlink", "readlink", "realpath", "chmod", "lock" })
+guard(naive.runtimepath, "naive.runtimepath", { "find", "add" })
+guard(io, "io", { "open", "popen", "lines", "input", "output", "tmpfile", "write", "read" })
+guard(os, "os", { "execute", "remove", "rename", "tmpname", "exit" })
 
--- Stage a callback's requests until it returns successfully.
+---@param load fun(key: string|integer, value: any)
+---@param limit? integer
+---@return fun(key: string|integer, value?: any) request
+---@return fun(key: string|integer): boolean pending
+function naive.ui.loader(load, limit)
+  outside("naive.ui.loader")
+  assert(type(load) == "function", "expected a loader")
+  assert(limit == nil or (math.type(limit) == "integer" and limit > 0), "expected a positive limit")
+  local queued, size = {}, 0
+  local function publish(key, value)
+    if queued[key] then
+      queued[key].value = value
+      return
+    end
+    if limit and size >= limit then return end
+    size = size + 1
+    local item = { value = value }
+    queued[key] = item
+    naive.defer(0, function()
+      queued[key], size = nil, size - 1
+      load(key, item.value)
+    end)
+  end
+  return function(key, value)
+    assert(type(key) == "string" or math.type(key) == "integer", "expected a string or integer key")
+    lent.load(publish, key, value)
+  end, function(key) return queued[key] ~= nil end
+end
+
 ---@class Naive.Pending: Naive.KeyBatch
 ---@field float? Naive.Float
 ---@field close? boolean
@@ -39,7 +88,7 @@ local lent = ...
 ---@field edit? boolean
 ---@field release? string
 ---@field panel? Naive.Direction
----@field window? {action: string, amount?: integer, cursor?: integer, selection?: integer, target?: userdata}
+---@field window? {action: string, amount?: integer, direction?: Naive.Direction, cursor?: integer, selection?: integer, target?: userdata}
 ---@field interrupt? {id: integer, index: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -64,19 +113,23 @@ local function request(key, value)
   pending[key] = value
 end
 
--- Capture the run that was drawn, even if a new turn starts before a click.
-function lent.interrupt(id, index)
-  return function() request("interrupt", { id = id, index = index }) end
+function lent.interrupt(id, index, draw)
+  return function()
+    if draw.published then request("interrupt", { id = id, index = index }) end
+  end
 end
 
-function lent.follow(target)
-  return function() request("window", { action = "follow", target = target }) end
+function lent.follow(target, draw)
+  return function()
+    if draw.published then request("window", { action = "follow", target = target }) end
+  end
 end
 
 function naive.ui.set_cursor(list, id, anchor)
   request("list_cursor", { list = list, id = id, anchor = anchor })
 end
-naive.ui.selection = require("naive.ui.selection").new(lent.list)
+local list_spec = naive.modal.list.spec
+naive.ui.selection, list_spec.position, list_spec.select = require("naive.ui.selection").new(lent.list)
 
 function naive.quit()
   request("quit", true)
@@ -88,7 +141,6 @@ naive.task = tasks
 function naive.sleep(ms)
   tasks.wait(function(done)
     naive.defer(ms, done, true)
-    -- Reset the same timer so cancellation also releases its keep-alive.
     return function() naive.defer(0, done) end
   end)
 end
@@ -99,25 +151,33 @@ function naive.clipboard.write(text)
   assert(pending, "call this function from an action callback")
   assert(type(text) == "string", "expected text to copy")
   assert(#text <= 1048576, "text is too long to copy")
-  -- The last write of an action wins, as in any clipboard.
   pending.clipboard = text
 end
 
 naive.image = {}
 local function decoded(poll)
+  local guard <close> = setmetatable({}, { __close = function() poll(true) end })
   while true do
     local done, image = poll()
     if done then return image end
     naive.sleep(10)
   end
 end
-function naive.image.decode(bytes) return decoded(lent.decode_image(bytes)) end
-function naive.image.original(thumbnail) return decoded(lent.original_image(thumbnail)) end
+function naive.image.decode(source)
+  outside("naive.image.decode")
+  return decoded(lent.decode_image(source))
+end
+function naive.image.original(thumbnail)
+  outside("naive.image.original")
+  return decoded(lent.original_image(thumbnail))
+end
 
 naive.paths = require("naive.paths")
 function naive.fs.index(path)
+  outside("naive.fs.index")
   local search = lent.file_index(path)
   return function(query, limit)
+    outside("file search")
     local poll = search(query, limit)
     local paths = poll()
     while not paths do
@@ -140,15 +200,23 @@ naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
 naive.mcp = require("naive.mcp")
 naive.skills = require("naive.skills")
+naive.pack = require("naive.pack")(lent.optional)
 local options = require("naive.options")
 naive.o, naive.bo = options.global, options.buffer
 naive.commands = require("naive.commands")
 naive.agent = require("naive.agent")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
--- Each passive float has an independent lifetime. Dialogs still own the input field.
+local redraw
+---Schedule a frame when an action changes state read by a Lua renderer.
+function naive.ui.redraw()
+  outside("naive.ui.redraw")
+  redraw = true
+end
+
 lent.passive = {}
 function naive.ui.float(spec)
+  outside("naive.ui.float")
   assert(type(spec) == "table", "ui.float needs a view or renderer")
   local render = spec.render
   if not render and spec.view then render = function() return spec end end
@@ -158,9 +226,15 @@ function naive.ui.float(spec)
       "Passive floats cannot own dialog input")
     local function draw(ctx) return render(ctx) end
     table.insert(lent.passive, draw)
+    naive.ui.redraw()
     return function()
+      outside("closing a passive float")
       for i, entry in ipairs(lent.passive) do
-        if entry == draw then table.remove(lent.passive, i) return end
+        if entry == draw then
+          table.remove(lent.passive, i)
+          naive.ui.redraw()
+          return
+        end
       end
     end
   end
@@ -215,10 +289,11 @@ local function start(command, opts, on_exit)
   assert(type(command) == "table" and type(command[1]) == "string" and command[1] ~= "",
     "expected a program followed by its arguments")
   opts = opts or {}
+  assert(opts.stdin == nil or opts.stdin_path == nil, "choose either stdin or stdin_path")
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
-    env = opts.env, stdin = opts.stdin, timeout = opts.timeout,
+    env = opts.env, stdin = opts.stdin, stdin_path = opts.stdin_path, timeout = opts.timeout,
     binary = opts.binary, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
     on_exit = on_exit,
   })
@@ -231,6 +306,7 @@ end
 ---@param on_exit fun(result: Naive.ProcessResult)
 ---@return Naive.Process
 function naive.system(command, opts, on_exit)
+  outside("naive.system")
   if on_exit then return start(command, opts, on_exit) end
   assert(not opts or opts.stdin ~= true, "stdin = true requires an exit callback")
   return tasks.wait(function(done)
@@ -239,11 +315,11 @@ function naive.system(command, opts, on_exit)
   end)
 end
 
--- Handlers by socket. The host only knows the ID.
 local sockets, opened_sockets = {}, 0
 
 ---@param spec table
 local function net(spec)
+  outside("naive.net")
   assert(pending, "call this function from an action callback")
   pending.net = pending.net or {}
   table.insert(pending.net, spec)
@@ -263,7 +339,6 @@ end
 function Socket.close(self)
   if self.closed then return end
   net({ id = self.id, action = "close" })
-  -- Nothing that is already on its way should reach the plugin.
   naive.after_action(function() self.closed = true end)
 end
 
@@ -346,7 +421,6 @@ local function send(url, opts, done)
     method = (opts.method or (opts.body and "POST" or "GET")):upper(),
     timeout = opts.timeout or 30000, max_bytes = opts.max_bytes or 16 * 1024 * 1024,
     redirect = opts.redirect ~= false, stream = opts.on_data ~= nil,
-    -- A reply that someone waits for should not get lost by detaching.
     keep_alive = opts.keep_alive == nil and not opts.on_data or opts.keep_alive == true,
   })
   naive.after_action(function() sockets[handle.id] = { request = handle, on_data = opts.on_data, done = done } end)
@@ -377,7 +451,6 @@ local function respond(id, entry, kind, value)
   end
 end
 
--- A UDP socket has no connection, so each datagram names where it goes.
 local Datagrams = { close = Socket.close }
 Datagrams.__index = Datagrams
 ---@param self Naive.Datagrams
@@ -408,14 +481,11 @@ function naive.net.udp(address, handlers)
   return socket
 end
 
--- A relay answers at once, so the caller can hand out its address in the same
--- step. Only its results arrive later.
 local Relay = {}
 Relay.__index = Relay
 local relay_defaults = { forward = { "accept", "content-type" }, methods = { "POST" }, claim = {}, report = {} }
 local relay_handlers = { on_result = true, on_close = true }
 
--- The message is for whoever wrote the options, so it names no line of this file.
 local function expect(ok, problem)
   if not ok then error(problem, 0) end
 end
@@ -430,7 +500,6 @@ local function names(value, problem)
     expect(math.type(key) == "integer" and key >= 1 and type(name) == "string", problem)
     count, last = count + 1, math.max(last, key)
   end
-  -- `ipairs` would stop at a gap and drop the rest without a word.
   expect(count == last, problem)
   return value
 end
@@ -491,12 +560,12 @@ end
 ---@return table? entry, string? reason
 local function relay_call(action, id, spec, session)
   local ok, entry, reason = pcall(function()
+    outside("naive.net.relay")
     local request = relay_request(spec)
     expect(action == "open" or request.session == nil or request.session == session, "A relay keeps its session")
     return lent.relay(action, id, request)
   end)
   if ok then return entry, reason end
-  -- An error of the host adds a traceback below its first line.
   return nil, tostring(entry):match("^[^\n]*")
 end
 
@@ -514,6 +583,7 @@ end
 
 ---@param self Naive.Relay
 function Relay.close(self)
+  outside("relay:close")
   if self.closed then return end
   self.closed = true
   sockets[self.id] = nil
@@ -540,7 +610,6 @@ local function accept(listener, id)
     return handlers and check_handlers(handlers, handler_names)
   end)
   if not ok then
-    -- Discard what it asked for, but never leave the other side waiting.
     pending = {}
     naive.notify("Lua · " .. tostring(handlers))
   end
@@ -582,13 +651,12 @@ function naive.terminals.open(opts)
     return request("open", { resource = opts.resource, split = opts.split })
   end
   if not opts.cwd then
-    for _, session in ipairs(naive.sessions.list()) do
-      if session.active and not session.ready then
-        if session.status == "new" then
-          return naive.notify("Run :here to open a terminal in the project directory")
-        end
-        return naive.notify("This session is not ready yet")
+    local session = naive.sessions.list({ active = true })[1]
+    if session and not session.ready then
+      if session.status == "new" then
+        return naive.notify("Run :here to open a terminal in the project directory")
       end
+      return naive.notify("This session is not ready yet")
     end
   end
   local path = opts.cwd or naive.projects.current() or "."
@@ -599,7 +667,6 @@ function naive.windows.session()
   return (assert(lent.session, "call from an action callback"))
 end
 
--- Keep plugin state changes local until an action has returned successfully.
 function naive.after_action(callback)
   if not pending then return callback() end
   pending.commit = pending.commit or {}
@@ -634,6 +701,7 @@ local hooks = {}
 local function hook(name)
   return function(handler)
     assert(type(handler) == "function", "expected a callback")
+    outside("listener registration")
     local previous = hooks[name]
     hooks[name] = handler
     return previous
@@ -658,7 +726,6 @@ function hooks.net(id, kind, value, peer)
   end
   if socket.closed then return end
   if kind == "end" then
-    -- Answer everything first, then end this side too.
     if handlers.on_end then return handlers.on_end() end
     return socket:close()
   end
@@ -666,7 +733,6 @@ function hooks.net(id, kind, value, peer)
   if handler then return handler(value, peer) end
 end
 
--- Keep the synchronous layout policy separate from asynchronous observers.
 naive.windows.on_open = hook("open_group")
 naive.windows.on_close = hook("close_group")
 local opened = {}
@@ -693,6 +759,8 @@ naive.tabs = require("naive.tabpages")
 ---@param direction Naive.Split
 function naive.windows.split(direction)
   assert(direction == "right" or direction == "down", "expected right or down")
+  local win = naive.windows.current()
+  if win and win.primary then return naive.windows.open(win.primary, { split = direction }) end
   request("window", { action = direction })
 end
 ---@param cursor integer
@@ -709,6 +777,15 @@ function naive.windows.resize(amount)
     "expected an integer percentage from -100 to 100")
   request("window", { action = "resize", amount = amount })
 end
+
+---@param direction Naive.Direction
+---@param cells integer
+function naive.windows.resize_cells(direction, cells)
+  assert(math.type(cells) == "integer" and cells > 0 and cells <= 65535,
+    "expected an integer cell count from 1 to 65535")
+  request("window", { action = "resize_cells", direction = direction, amount = cells })
+end
+
 for _, action in ipairs({ "swap", "zoom", "previous_turn", "next_turn", "select_turn" }) do
   naive.windows[action] = function() request("window", { action = action }) end
 end
@@ -719,11 +796,36 @@ function naive.requests.list()
   return displayed or {}
 end
 
----@param opts? {writable?: boolean}
+function lent.option_snapshot(template)
+  local function options(session)
+    local list = {}
+    for i, item in ipairs(template) do
+      local choices = {}
+      for j, choice in ipairs(item.choices) do
+        choices[j] = { id = choice.id, label = choice.label, detail = choice.detail }
+      end
+      list[i] = { id = item.id, name = item.name, value = item.value, label = item.label, choices = choices }
+    end
+    rawset(session, "options", list)
+    return list
+  end
+  return {
+    __index = function(session, key)
+      if key == "options" then return options(session) end
+    end,
+    __pairs = function(session)
+      if rawget(session, "options") == nil then options(session) end
+      return next, session, nil
+    end,
+  }
+end
+
+---@param opts? {writable?: boolean, link_prefix?: string, id?: integer, active?: boolean, uuid?: string}
 ---@return Naive.Session[]
 function naive.sessions.list(opts)
   local list = assert(lent.sessions, "sessions are only available while a callback runs")
-  return list(opts and opts.writable or false)
+  return list(opts and opts.writable or false, opts and opts.link_prefix, opts and opts.id,
+    opts and opts.active or false, opts and opts.uuid)
 end
 
 ---@param item Naive.Request
@@ -950,7 +1052,6 @@ function naive.sessions.create(opts, done)
     path = opts.cwd, create = true, parent = parent, project = opts.project, native_id = opts.native_id,
     backend = opts.backend, prepare = opts.prepare, options = opts.options, title = opts.title,
     links = opts.links, prompt = opts.prompt, background = opts.background, done = done,
-    -- Typing while the path resolves cancels an empty session, but not work.
     launch = (opts.native_id or opts.prompt or opts.background or done) and true or false,
   })
 end
@@ -989,26 +1090,23 @@ end
 ---@param options? table<string,string>
 function naive.sessions.set_backend(name, options)
   check_backend(name)
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then
-      local id, from = session.id, session.provider
-      local remember = true
-      if from ~= name then
-        local event = naive.dispatch("session.before_backend_change", { session = session, from = from, to = name })
-        if event.cancelled then return end
-        remember = event.remember == true
-      elseif not options or not next(options) then
-        return
-      end
-      request("backend", { id = id, from = from, name = name, remember = remember, options = options or {} })
+  local session = naive.sessions.list({ active = true })[1]
+  if session then
+    local id, from = session.id, session.provider
+    local remember = true
+    if from ~= name then
+      local event = naive.dispatch("session.before_backend_change", { session = session, from = from, to = name })
+      if event.cancelled then return end
+      remember = event.remember == true
+    elseif not options or not next(options) then
       return
     end
+    request("backend", { id = id, from = from, name = name, remember = remember, options = options or {} })
+    return
   end
   error("Open a session first")
 end
 
--- Run a plugin action before choosing a fallback UI. A failed action
--- discards its requests. A successful one may already own the next view.
 function naive.try_action(callback)
   assert(pending, "call this function from an action callback")
   for key in pairs(pending) do
@@ -1018,15 +1116,13 @@ function naive.try_action(callback)
   pending = { close = previous.close }
   local ok, value = pcall(callback)
   if not ok then pending = previous end
-  -- A plugin can also change Lua state read by the root layout.
-  pending.redraw = true
+  naive.ui.redraw()
   local busy = pending.float or pending.window or pending.focus or pending.list_cursor or pending.open
     or pending.discover or pending.draft or pending.response
   return ok, value, not not busy
 end
 
 local calling_tool = false
--- Hold the reply of a tool call without stopping the workspace.
 ---@param ms integer
 ---@param done fun(): unknown
 function naive.tools.wait(ms, done)
@@ -1042,8 +1138,8 @@ end
 ---@param ... unknown
 ---@return Naive.Pending
 local function invoke(callback, requests, float, tool, ...)
+  redraw = false
   pending, displayed, shown = {}, requests, float
-  -- Tools use explicit history callbacks. Never suspend a tool on arbitrary tasks.
   local ok, value
   if tool then
     calling_tool = true
@@ -1055,8 +1151,6 @@ local function invoke(callback, requests, float, tool, ...)
   local result = pending
   pending, displayed, shown = nil, nil, nil
   if not ok then
-    -- Discard staged work, but a failed group may have cancelled programs or
-    -- requests that are already running from an earlier action.
     for _, spec in ipairs(result.processes or {}) do
       if spec.cancelled then naive.defer(0, function() process(spec) end, true) end
     end
@@ -1070,11 +1164,13 @@ local function invoke(callback, requests, float, tool, ...)
     naive.emit("terminal.open_requested", { session_id = lent.session })
   end
   for _, commit in ipairs(result.commit or {}) do commit() end
+  if redraw then result.redraw = true end
   result.value = value
   return result
 end
 
 local events = require("naive.events")
+events.outside_render = outside
 naive.group = events.group
 naive.on = events.on
 naive.emit = events.emit
@@ -1086,7 +1182,6 @@ function hooks.before_submit(event, state)
   state.done = true
   if not ok and not state.cancelled then
     state.error = tostring(err)
-    -- Fail the host action too, so invoke discards any requests staged on this resume.
     error(err, 0)
   end
 end

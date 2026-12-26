@@ -118,7 +118,7 @@ end
 naive.transcript.render = messages_first
 ```
 
-To apply this view to just one [conversation window](ui.md#conversation-windows), pass `projection = messages_first` to its `ui.windows` and leave the global setting alone. Each split keeps its own selection, scroll position and open folds.
+For one [conversation window](ui.md#build-a-conversation-from-scratch), use `ctx.history { render = messages_first }` in its Lua layout. To set the projection for an entire window group, pass `projection = messages_first` to `ui.windows`. Each split keeps its own selection, scroll position and open folds.
 
 The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, optional `turn.error`, `turn.requests` while the turn is active (the [pending requests](backends.md#interactive-requests)), the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
 
@@ -145,7 +145,7 @@ Return an array in display order. Leaving out a source hides it. An empty array 
 
 Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, duplicate key or invalid item reference shows a diagnostic and the original turn.
 
-Keep the function stable across layout renders. Naive only runs it for turns near the screen and caches completed ones per window and width. Streaming updates rerun the callback for the active turn. Opening a fold uses the cached children. Assigning another render function switches projections automatically. If a keybinding changes a value captured by the same function, call `naive.transcript.invalidate()` in the keybinding to refresh cached turns.
+Keep the function stable across layout renders. Naive only runs it for turns near the screen and caches completed ones per window and width. When switching sessions, Naive keeps one formatted viewport from the previous session for a quick return at the same width. It releases expanded tool output and checks the history and projection versions on return. Streaming updates rerun the callback for the active turn. Opening a fold uses the cached children. Assigning another render function switches projections automatically. If a keybinding changes a value captured by the same function, call `naive.transcript.invalidate()` in the keybinding to refresh cached turns.
 
 ## What the clients do
 
@@ -288,10 +288,13 @@ Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code,
 
 Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to start at the last distinct image in the loaded conversation. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position. The [viewer](../runtime/lua/naive/images.lua) shows identical images only once.
 
-On terminals with native graphics, the viewer loads the pixels of the original file. A large image starts scaled down to fit and a small one at its actual size. The title shows the scale, where 100% maps each image pixel to a pixel of the terminal.
+Opening or browsing to an image fits the whole image to the window, enlarging small images as needed. Resize the window and the image follows it. On text terminals the viewer always fits the image.
 
-- Scroll to zoom toward the pointer, up to 800%. `+` and `-` step through fixed scales.
-- `0` fits the image, `1` shows 100% and `2` shows 200%.
+With native graphics the viewer requests the original pixels and shows the scale in the title. Enlarging a tiny icon can make individual pixels visible.
+
+- Press `1` for 100% (one terminal pixel per source pixel) or `2` for 200%. Manual zoom stays at the chosen scale across resizes, even when there is room to enlarge the image.
+- Scroll to zoom toward the pointer. `+` and `-` step through preset scales and use the wheel factor beyond either end of the list. Zooming out stops when the longer side reaches one pixel or the renderer reaches its minimum scale.
+- Press `0` to center the image and resume automatic fitting.
 - When the image is larger than the view, drag it or use `h`, `j`, `k`, `l` or the arrows to move. Press `0` to browse again.
 
 Set `require("naive.images").presets` to a list of ascending scales or `wheel` to the factor of one scroll step to change them.
@@ -303,6 +306,8 @@ For local MP4, M4V, MOV, MKV and WebM links such as `[Demo](demo.mp4)`, Naive sh
 When Codex opens an image, a thumbnail appears under the tool header until the next item arrives or the turn ends. Claude Code, OpenCode and Codex MCP calls use the same behavior for the first decodable image in a result. Click the header to keep the thumbnail and the path or tool output open, or to reopen them in history. Click the thumbnail to see the image full screen.
 
 On Kitty and Ghostty, Naive sends a PNG up to 1440 × 1080 for each preview to the terminal using the [Kitty graphics protocol](terminal.md#images-and-the-kitty-graphics-protocol). Other terminals show a preview with two color samples per cell. Use `NAIVE_GRAPHICS=text naive` to force the fallback or `NAIVE_GRAPHICS=kitty naive` to opt in on another compatible terminal.
+
+On reopening a session, local images in Markdown and Codex `imageView` results start as muted rectangles sized from the file headers. Naive reads and decodes the files in the background as it lays out the surrounding turns or opens the image viewer. The rectangles and the previews use the same sample dimensions, so they wrap and resize together. Restored video links reserve a 16∶9 rectangle while a background process extracts the first frame near the viewport. Its shape can change for other aspect ratios. If extraction fails the rectangle disappears and the link remains. Embedded image data still arrives with its pixels.
 
 Codex reports a path for `imageView`. Reloading history resolves paths again and shows the files as they exist now. Missing files, unsupported formats and oversized images keep their text fallback. The backend decodes PNG, JPEG, GIF and WebP as still images, with limits of 16 MiB of input, 8192 pixels per side and a 64 MiB decoder allocation budget.
 
@@ -320,9 +325,21 @@ end
 
 A backend plugin can call `naive.thumbnail { path = absolute_path }`, `naive.thumbnail { base64 = encoded_bytes }` or `naive.thumbnail { bytes = raw_bytes }`. Pass `root = cwd` with a relative or absolute path to limit reads to that directory after resolving symlinks. The result is `nil` on failure or a JSON-compatible table with the original `width` and `height`, up to 128 × 80 RGBA samples and a cache handle. Attach it as `data.thumbnail` to a completed `tool` item.
 
+To reserve space before decoding a file, a worker can supply a placeholder color as four RGBA bytes. The resulting thumbnail has a `source` instead of a `graphic`. The UI can draw it immediately and decode the source from an action.
+
+```lua
+-- Backend worker
+local thumbnail = naive.thumbnail { path = path, placeholder = { 128, 128, 128, 48 } }
+
+-- UI action, after receiving the thumbnail in item.data
+local preview = naive.image.decode(item.data.thumbnail.source)
+```
+
+The source refers to the measured file version in this workspace. A missing, replaced or undecodable file returns nil. The bundled renderers share decoded previews by source key and call `naive.transcript.invalidate()` to replace the rectangles. A custom renderer can use `require("naive.images").resolve(thumbnail)` to get the placeholder while waiting, the decoded thumbnail when ready, or nil on failure.
+
 The [bundled worker](../runtime/lua/naive/backends/images.lua) uses [`naive.system`](backends.md#processes) to capture the first frame from FFmpeg, then passes the PNG bytes to `naive.thumbnail`. Lua keeps up to eight frames of at most 1 MiB each per worker. A change to the file size or modification time invalidates the cached frame.
 
-A worker can override `naive.message_data(text, cwd)` to change how final replies and restored messages without metadata acquire images. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry pairs an `offset` with a `thumbnail`. A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target.
+A worker can override `naive.message_data(text, cwd, restored)` to change how final replies and restored messages without metadata acquire images. The third argument is true for history. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry pairs an `offset` with a `thumbnail`. A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target. For a video placeholder (`thumbnail.source.video`), the renderer uses `naive.system` with `stdin_path` to supply a seekable file to FFmpeg and passes the resulting PNG bytes to `naive.image.decode`.
 
 A custom body renderer can also show an image for another kind of item, such as a chart from a test report.
 

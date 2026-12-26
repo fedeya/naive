@@ -8,7 +8,6 @@ local organize = require("naive.sessions")
 ---@field session_order? fun(a: Naive.Session, b: Naive.Session): boolean
 local M = {}
 
--- A path opens a directory outside the list. Anything else matches by name.
 ---@param query string
 ---@return Naive.Project[]?
 local function typed_path(_, query)
@@ -48,16 +47,21 @@ local function directories(source, opts, choose)
 end
 
 function M.projects()
-  directories(naive.projects.list, {
-    header = "Projects", prompt = "Open project", action = "open",
-  }, function(project)
-    naive.projects.open(project.path)
+  local items = projects.recent()
+  if #items == 0 then return naive.notify("No open projects · use :new") end
+  naive.ui.select(items, {
+    prompt = "Switch project", action = "switch", search_detail = true,
+    placeholder = "Search open projects…", empty = "No matching project. Use :new to start one.",
+    format_item = function(session)
+      return session.project, short(session.root), session.active
+    end,
+  }, function(session)
+    if session then naive.sessions.focus(session.id) end
   end)
 end
 
 function M.new_session(backend, options, path)
   local function create(cwd)
-    -- Custom checkouts decide when to prepare the directory.
     naive.sessions.create({
       cwd = cwd, backend = backend, options = options, prepare = checkouts.create ~= checkouts.directory,
     })
@@ -65,7 +69,6 @@ function M.new_session(backend, options, path)
   if path then return create(path) end
   directories(function(done)
     naive.projects.list(function(items)
-      -- Keep Enter on the first project when one is available.
       table.insert(items, math.min(2, #items + 1), standalone)
       done(items)
     end)
@@ -125,50 +128,31 @@ end
 
 function M.open()
   local live = naive.terminals.list()
-  directories(function(done)
-    ---@param projects Naive.Project[]
-    naive.projects.list(function(projects)
-      ---@type Naive.Project[], table<string, boolean>
-      local entries, editors = {}, {}
-      for _, term in ipairs(live) do
-        local program = term.command[1] or "shell"
-        if editor.shared(term) then
-          program = "nvim"
-          editors[term.cwd] = true
-        end
-        local name = term.cwd:match("([^/]+)$") or term.cwd
-        entries[#entries + 1] = {
-          name = name .. " · " .. program .. " #" .. term.id, path = term.cwd, open = true, terminal = term,
-        }
-      end
-      for _, project in ipairs(projects) do
-        if not editors[project.path] then
-          entries[#entries + 1] = { name = project.name, path = project.path }
-        end
-      end
-      done(entries)
-    end)
-  end, {
-    header = "Terminals", prompt = "Resume terminal or open in Neovim", action = "open",
-  }, function(item)
-    if item.terminal then
-      naive.terminals.open(item.terminal)
-    else
-      M.editor(item.path)
-    end
+  if #live == 0 then return naive.notify("No running terminals") end
+  local current = naive.terminals.current()
+  naive.ui.select(live, {
+    prompt = "Running terminals", action = "resume", search_detail = true,
+    placeholder = "Search by program or path…", empty = "No matching terminals.",
+    format_item = function(term)
+      local program = editor.shared(term) and "nvim" or term.process or term.command[1] or "shell"
+      local name = term.cwd:match("([^/]+)$") or term.cwd
+      return name .. " · " .. program .. " #" .. term.id, short(term.cwd), current and current.id == term.id
+    end,
+  }, function(term)
+    if term then naive.terminals.open({ resource = term.resource }) end
   end)
 end
 
 ---@return Naive.Session?
 local function current()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then return session end
-  end
+  return naive.sessions.list({ active = true })[1]
 end
 
 local questions_ui = require("naive.ui.questions")
 
 function M.requests()
+  local setup = checkouts.pending(current())
+  if setup then return setup.open() end
   local pending, dialogs = {}, false
   for _, item in ipairs(naive.requests.list()) do
     if not item.responding then
@@ -179,7 +163,6 @@ function M.requests()
   if #pending == 0 then return naive.notify("No pending requests") end
   if dialogs and #pending == 1 then return questions_ui.open(pending[1]) end
 
-  -- Keep all answers to a question or permission request together.
   local choices = {}
   for _, item in ipairs(pending) do
     if questions_ui.handles(item) then

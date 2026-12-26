@@ -18,7 +18,6 @@ pub fn api(lua: &Lua) -> Result<Table> {
                 )));
             }
             let mut bytes = vec![0; count];
-            // The system's generator, which no other program can predict.
             getrandom::fill(&mut bytes).map_err(mlua::Error::external)?;
             lua.create_string(&bytes)
         })?,

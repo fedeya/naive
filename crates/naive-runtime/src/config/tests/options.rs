@@ -7,6 +7,7 @@ fn spec(id: &str, choices: Vec<OptionChoice>) -> OptionSpec {
         id: id.into(),
         name: id.to_uppercase(),
         default: choices[0].id.clone(),
+        strict: false,
         choices,
     }
 }
@@ -77,7 +78,6 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     assert!(app.float().is_none() && notification(&rt).unwrap().contains("not listed"));
 
     rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
-    // The large model has no "high" level, so its own default applies.
     assert_eq!(selected_options(&app), ["large", "low", "workspace"]);
     run(&mut rt, &mut app, model);
     let rows = shown(&mut rt, &mut app).rows;
@@ -89,12 +89,10 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     assert!(update.persist && app.float().is_none());
     assert_eq!(selected_options(&app), ["small", "high", "workspace"]);
 
-    // The picker starts on the current value, so a stray Enter keeps it.
     run(&mut rt, &mut app, window_key(&config.keymap, " am"));
     assert_eq!(shown(&mut rt, &mut app).selected, Some(1));
     press(&mut rt, &mut app, "<C-c>");
 
-    // The general menu leads to the same picker.
     run(&mut rt, &mut app, window_key(&config.keymap, " aa"));
     filter(&mut rt, &mut app, "perm");
     press(&mut rt, &mut app, "<CR>");
@@ -107,15 +105,13 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     );
     assert_eq!(options.len(), 3);
 
-    // Another session keeps the defaults. Values the backend did not list yet
-    // still reach it.
     app.open("/b".into());
     assert!(app.current().unwrap().options.is_empty());
     assert_eq!(selected_options(&app), ["large", "low", "workspace"]);
     assert_eq!(app.sessions()[first.index()].options.len(), 2);
     let mut unlisted = App::default();
     unlisted.default_backend = "codex".into();
-    unlisted.option_defaults = config.backends.options.clone();
+    unlisted.option_defaults = config.backends.options;
     unlisted.open("/a".into());
     assert_eq!(submit(&mut rt, &mut unlisted)["reasoning"], "high");
 }
@@ -152,13 +148,50 @@ fn shared_defaults_cover_every_backend_and_its_own_values_win() {
         "#,
     )
     .unwrap();
-    let value = |backend: &str, id: &str| config.backends.options[backend][id].clone();
+    let value = |backend: &str, id: &str| config.backends.options[backend].values[id].clone();
     assert_eq!(value("codex", "permissions"), "full");
     assert_eq!(value("codex", "reasoning"), "low");
     assert_eq!(value("claude", "permissions"), "plan");
     assert_eq!(value("claude", "reasoning"), "high");
     assert_eq!(value("opencode", "reasoning"), "high");
-    assert_eq!(config.backends.options.len(), 3);
+    assert_eq!(value("antigravity", "reasoning"), "high");
+    assert_eq!(config.backends.options.len(), 4);
+}
+
+#[test]
+fn unlisted_wildcard_restrictions_reach_the_backend_without_catalog_warnings() {
+    for provider in ["antigravity", "opencode"] {
+        for permission in ["full", "read-only"] {
+            let mut config = parse(&format!(
+                r#"naive.backends.setup("*", {{ permissions = "{permission}", reasoning = "high" }})"#
+            )).unwrap();
+            let mut app = App::default();
+            app.default_backend = provider.into();
+            app.option_defaults = config.backends.options;
+            app.open("/a".into());
+            let id = app.current().unwrap().id;
+            assert_eq!(app.settings(id)["permissions"], permission);
+            let mut specs = catalog();
+            specs.pop();
+            app.update(Msg::BackendOptions(provider.into(), specs));
+            assert_eq!(app.notice(), None);
+            assert_eq!(
+                submit(&mut config.runtime, &mut app)["permissions"],
+                permission
+            );
+        }
+    }
+    let config = parse(
+        r#"
+        naive.backends.setup("*", { permissions = "full" })
+        naive.backends.setup("opencode", { permissions = "full" })
+    "#,
+    )
+    .unwrap();
+    let mut app = App::default();
+    app.option_defaults = config.backends.options;
+    app.update(Msg::BackendOptions("opencode".into(), vec![]));
+    assert_eq!(app.notice(), Some("opencode has no option \"permissions\""));
 }
 
 #[test]
@@ -179,7 +212,10 @@ fn unknown_settings_are_reported() {
     ] {
         let mut app = App::default();
         app.option_defaults
-            .insert("codex".into(), [(id.into(), value.into())].into());
+            .entry("codex".into())
+            .or_default()
+            .values
+            .insert(id.into(), value.into());
         app.update(Msg::BackendOptions("codex".into(), catalog()));
         assert!(app.notice().unwrap().contains(expected));
     }
@@ -309,16 +345,16 @@ fn agent_selection_is_locked_during_a_turn() {
     let agent = window_key(&config.keymap, " ag");
     run(&mut rt, &mut app, agent.clone());
     let rows = shown(&mut rt, &mut app).rows;
-    assert_eq!(rows.len(), 3);
-    assert!(rows[0].contains("Claude") && rows[1].contains("● Codex"));
-    assert!(rows[2].contains("OpenCode"));
+    assert_eq!(rows.len(), 4);
+    assert!(rows[0].contains("Antigravity"));
+    assert!(rows[1].contains("Claude") && rows[2].contains("● Codex"));
+    assert!(rows[3].contains("OpenCode"));
     filter(&mut rt, &mut app, "claude");
     let enter = FloatAction::Key("<CR>".into());
     let command = Command::Float(app.float().unwrap().id(), enter);
     let update = rt.update(&mut app, Msg::Command(command));
     assert!(update.persist && update.effect == Effect::Connect("claude".into()));
     assert_eq!(app.backend(session), "claude");
-    // The other agent cannot understand the earlier choice.
     assert!(submit(&mut rt, &mut app).is_empty());
     assert_eq!(
         app.saved_state().sessions[0].backend.as_deref(),
@@ -534,5 +570,86 @@ fn changed_catalog_rejects_the_whole_selection_before_switch_or_creation() {
         assert_eq!(app.backend(app.current().unwrap().id), "codex");
         assert!(app.current().unwrap().options.is_empty());
         assert_eq!(app.notice(), Some("These options are no longer available"));
+    }
+}
+
+#[test]
+fn session_snapshots_keep_independent_options_across_catalog_changes() {
+    let config = parse(
+        r#"
+        naive.keymap.set("n", "P", function()
+          local rows = naive.sessions.list()
+          assert(#rows == 3 and naive.sessions.list({ id = 2, writable = true })[1].cwd == "/b")
+          assert(naive.sessions.list({ uuid = rows[2].uuid })[1].id == 2)
+          assert(#naive.sessions.list({ uuid = "invalid" }) == 0)
+          assert(#naive.sessions.list({ uuid = rows[2].uuid, id = 1 }) == 0)
+          local active = naive.sessions.list({ active = true })
+          assert(#active == 1 and active[1].active)
+          assert(#naive.sessions.list({ active = true, id = active[1].id + 1 }) == 0)
+          assert(#naive.sessions.list({ id = 0 }) == 0)
+          assert(#naive.sessions.list({ id = 4 }) == 0)
+          assert(#naive.sessions.list({ id = 2, link_prefix = "pr:" }) == 0)
+          rows[1].options[1].choices[1].label = "edited"
+          assert(rows[1].options[1].choices[1].label == "edited")
+          local copy = {}
+          for key, value in pairs(rows[2]) do copy[key] = value end
+          assert(copy.options[1].choices[1].label == "LARGE")
+          saved = rows[3]
+        end)
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    for path in ["/a", "/b", "/c"] {
+        app.open(path.into());
+    }
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
+    run(&mut rt, &mut app, window_key(&config.keymap, "P"));
+    assert_eq!(app.notice(), None);
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), vec![]));
+    rt.lua
+        .load("assert(saved.options[1].value == 'large')")
+        .exec()
+        .unwrap();
+}
+
+#[test]
+fn acp_permissions_keep_configured_restrictions_and_prefer_session_choices() {
+    let mut config = parse(
+        r#"
+        naive.backends.setup("*", { permissions = "full" })
+        naive.backends.setup("antigravity", { permissions = "default" })
+    "#,
+    )
+    .unwrap();
+    for (provider, expected) in [("opencode", "full"), ("antigravity", "default")] {
+        let mut app = App::default();
+        app.default_backend = provider.into();
+        app.option_defaults = config.backends.options.clone();
+        app.open("/a".into());
+        let id = app.current().unwrap().id;
+        let mut permissions = spec(
+            "permissions",
+            vec![choice("default", vec![]), choice("full", vec![])],
+        );
+        permissions.strict = true;
+        app.update(Msg::BackendOptions(provider.into(), vec![permissions]));
+        assert_eq!(app.settings(id)["permissions"], expected);
+        app.option_defaults
+            .get_mut(provider)
+            .unwrap()
+            .values
+            .insert("permissions".into(), "read-only".into());
+        assert_eq!(app.settings(id)["permissions"], "read-only");
+        run(
+            &mut config.runtime,
+            &mut app,
+            window_key(&config.keymap, " ap"),
+        );
+        filter(&mut config.runtime, &mut app, "full");
+        press(&mut config.runtime, &mut app, "<CR>");
+        assert_eq!(submit(&mut config.runtime, &mut app)["permissions"], "full");
     }
 }

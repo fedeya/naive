@@ -1,4 +1,3 @@
--- Session options offered by Claude Code, and how they map to its flags.
 local worker = naive --[[@as Naive.Worker]]
 local M = {}
 
@@ -8,7 +7,6 @@ local M = {}
 ---@field label string
 ---@field detail string
 
--- Levels that Codex also has share its IDs, so one default can cover both.
 ---@type Naive.ClaudePermission[]
 local permissions = {
   { id = "read-only", mode = "manual", label = "Read only", detail = "Asks before edits and commands" },
@@ -22,7 +20,6 @@ M.default_permission = "read-only"
 ---@param value unknown
 ---@return unknown
 function M.mode(value)
-  -- The protocol still uses the original name of this mode.
   return value == "default" and "manual" or value
 end
 
@@ -84,7 +81,6 @@ local function specs(reply, settings)
   local listed = false
   for _, model in ipairs(worker.json.is_array(reply.models) and reply.models or {}) do
     local id = str(model.value)
-    -- Its "default" entry does not always run the model that it names.
     if id and id ~= "default" then
       local running = model.resolvedModel == applied.model
       if running and not current then current = id end
@@ -132,7 +128,6 @@ function M.describe(program, publish)
   })
   process:send({ type = "control_request", request_id = "models", request = { subtype = "initialize" } })
   process:send({ type = "control_request", request_id = "settings", request = { subtype = "get_settings" } })
-  -- It answers what it has already read before exiting.
   process:close()
 end
 

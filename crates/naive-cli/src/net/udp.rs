@@ -38,18 +38,15 @@ pub(super) async fn run(id: u64, spec: UdpSpec, wires: Wires, reports: &Reports)
                     let datagram = NetEvent::Datagram(data, peer.ip().to_string(), peer.port());
                     let _ = report(datagram).await;
                 }
-                // A broken socket would fail again at once.
                 Err(error) => {
                     let _ = report(NetEvent::Failed(error.to_string())).await;
                     sleep(Duration::from_millis(100)).await;
                 }
             },
             outgoing = writes.recv() => {
-                // Nothing is left once the plugin closed the socket and all was sent.
                 let (data, peer) = outgoing?;
                 queued.fetch_sub(data.len(), Ordering::Relaxed);
                 let Some((host, port)) = peer else { continue };
-                // A name that never resolves must not hold the others back.
                 let sent = timeout(GRACE, send(&socket, bound, &data, &host, port))
                     .await
                     .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
@@ -85,7 +82,6 @@ async fn send(
     host: &str,
     port: u16,
 ) -> io::Result<()> {
-    // A name can have both kinds of address. This socket reaches only its own.
     let peer = lookup_host((host, port))
         .await?
         .find(|peer| peer.is_ipv4() == bound.is_ipv4())

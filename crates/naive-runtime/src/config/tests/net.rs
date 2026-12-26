@@ -49,15 +49,23 @@ fn a_plugin_connects_and_talks_in_bytes() {
         (250, to, &b"hello"[..])
     );
     let id = *id;
-    assert!(send(&mut rt, &mut app, id, NetEvent::Opened(address)).is_empty());
+    assert!(
+        !rt.update(&mut app, Msg::Net(id, NetEvent::Opened(address)))
+            .redraw
+    );
+    assert!(rt.net_requests().is_empty());
+    let data = Msg::Net(id, NetEvent::Data(vec![0, 255, 10]));
+    assert!(!rt.update(&mut app, data).redraw);
     assert_eq!(
-        send(&mut rt, &mut app, id, NetEvent::Data(vec![0, 255, 10])),
+        rt.net_requests(),
         [NetRequest::Write(id, vec![0, 255]), NetRequest::Close(id)]
     );
-    // Already on its way when the plugin closed the socket.
     assert!(send(&mut rt, &mut app, id, NetEvent::Data(vec![1])).is_empty());
     assert!(send(&mut rt, &mut app, id, NetEvent::Ended).is_empty());
-    send(&mut rt, &mut app, id, NetEvent::Closed(None));
+    assert!(
+        rt.update(&mut app, Msg::Net(id, NetEvent::Closed(None)))
+            .redraw
+    );
     assert_eq!(notification(&rt).as_deref(), Some("127.0.0.14711 3 nil"));
 }
 
@@ -88,14 +96,12 @@ fn a_listener_chooses_handlers_for_each_connection() {
     let mut accept = |child| send(&mut rt, &mut app, *id, NetEvent::Accepted(child));
     assert_eq!(accept(100), [NetRequest::Read(100)]);
     assert_eq!(accept(101), [NetRequest::Close(101)]);
-    // A broken handler must not leave the other side waiting.
     assert_eq!(accept(102), [NetRequest::Close(102)]);
     assert!(notification(&rt).unwrap().contains("broken"));
     assert_eq!(
         send(&mut rt, &mut app, 100, NetEvent::Data(b"hi".to_vec())),
         [NetRequest::Write(100, b"HI".to_vec())]
     );
-    // Without on_end the socket closes after its last answer.
     assert_eq!(
         send(&mut rt, &mut app, 100, NetEvent::Ended),
         [NetRequest::Close(100)]
@@ -157,7 +163,6 @@ fn a_plugin_exchanges_datagrams_with_any_peer() {
         send(&mut rt, &mut app, id, heard("bye")),
         [reply("BYE"), NetRequest::Close(id)]
     );
-    // Already on its way when the plugin closed the socket.
     assert!(send(&mut rt, &mut app, id, heard("late")).is_empty());
     send(&mut rt, &mut app, id, NetEvent::Closed(None));
     assert_eq!(notification(&rt).as_deref(), Some("4000 lost nil"));
@@ -298,39 +303,41 @@ fn a_plugin_relays_http_and_hears_each_result() {
         notification(&rt).unwrap(),
         "nil The address must start with http:// or https://\nhttp://127.0.0.1:9/1 token-1"
     );
-    let (action, id, spec) = relay.0.borrow()[0].clone();
-    assert_eq!((action.as_str(), id), ("open", 1));
-    assert_eq!(spec.url, "https://example.com/api");
-    assert_eq!(
-        spec.headers,
-        [("Authorization".into(), "Bearer key".into())]
-    );
-    assert_eq!(spec.forward, ["accept", "mcp-*"]);
-    assert_eq!(spec.methods, ["GET", "POST"]);
-    assert_eq!(spec.claim, ["mcp-session-id"]);
-    assert_eq!(spec.max_bytes, 1024);
-    assert_eq!(spec.timeout, Duration::from_secs(5));
-    assert!(spec.paths);
-    assert_eq!(spec.report, ["www-authenticate"]);
-    let mut replaced: Vec<_> = spec.replace.iter().collect();
-    replaced.sort_by_key(|answer| answer.status);
-    let replaced: Vec<_> = replaced
-        .iter()
-        .map(|answer| {
-            (
-                answer.status,
-                answer.content_type.as_str(),
-                answer.body.as_str(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        replaced,
-        [
-            (401, "text/plain; charset=utf-8", "Sign in first"),
-            (403, "application/json", "{}")
-        ]
-    );
+    {
+        let (action, id, spec) = &relay.0.borrow()[0];
+        assert_eq!((action.as_str(), *id), ("open", 1));
+        assert_eq!(spec.url, "https://example.com/api");
+        assert_eq!(
+            spec.headers,
+            [("Authorization".into(), "Bearer key".into())]
+        );
+        assert_eq!(spec.forward, ["accept", "mcp-*"]);
+        assert_eq!(spec.methods, ["GET", "POST"]);
+        assert_eq!(spec.claim, ["mcp-session-id"]);
+        assert_eq!(spec.max_bytes, 1024);
+        assert_eq!(spec.timeout, Duration::from_secs(5));
+        assert!(spec.paths);
+        assert_eq!(spec.report, ["www-authenticate"]);
+        let mut replaced: Vec<_> = spec.replace.iter().collect();
+        replaced.sort_by_key(|answer| answer.status);
+        let replaced: Vec<_> = replaced
+            .iter()
+            .map(|answer| {
+                (
+                    answer.status,
+                    answer.content_type.as_str(),
+                    answer.body.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            replaced,
+            [
+                (401, "text/plain; charset=utf-8", "Sign in first"),
+                (403, "application/json", "{}")
+            ]
+        );
+    }
 
     let answered = |status: Option<u16>, error: Option<&str>| {
         NetEvent::Relayed(RelayResult {
@@ -354,7 +361,6 @@ fn a_plugin_relays_http_and_hears_each_result() {
     send(&mut rt, &mut app, 1, answered(Some(401), None));
     let refused = answered(None, Some("Connection refused"));
     send(&mut rt, &mut app, 1, refused);
-    // The host ended the second one with its session.
     send(&mut rt, &mut app, 2, NetEvent::Closed(None));
     run(&mut rt, &mut app, key);
     assert_eq!(
@@ -362,13 +368,12 @@ fn a_plugin_relays_http_and_hears_each_result() {
         "POST/users 401 Bearer scope=\"read\"\nPOST nil Connection refused missed 3\nended\ntrue\n\
          The address must start with http:// or https://\nfalse\ntrue false The relay is closed"
     );
-    // The defaults pass a JSON request to one address and nothing else.
-    let (_, _, spec) = relay.0.borrow()[2].clone();
+    let (_, _, spec) = &relay.0.borrow()[2];
     assert!(!spec.paths && spec.report.is_empty() && spec.replace.is_empty());
     assert_eq!(spec.forward, ["accept", "content-type"]);
     assert_eq!(
-        (spec.methods, spec.max_bytes),
-        (vec!["POST".to_owned()], 8 << 20)
+        (&spec.methods, spec.max_bytes),
+        (&vec!["POST".to_owned()], 8 << 20)
     );
     assert!(spec.headers.is_empty() && spec.claim.is_empty());
     assert_eq!(spec.timeout, Duration::from_secs(30));
@@ -383,7 +388,6 @@ fn a_plugin_relays_http_and_hears_each_result() {
             "close 1 https://example.com/api"
         ]
     );
-    // A result that was already on its way reaches nobody.
     send(&mut rt, &mut app, 1, answered(Some(200), None));
     assert_eq!(notification(&rt).unwrap().lines().count(), 7);
 }
@@ -392,7 +396,6 @@ fn a_plugin_relays_http_and_hears_each_result() {
 fn a_relay_refuses_every_wrong_option_and_keeps_its_target() {
     let (mut rt, mut app, key) = setup(
         r#"
-        -- Each with the options that give it. `nil` cannot be a value in here.
         local wrong = {
           { "expected a table with a url", { url = false }, { url = 5 } },
           { "paths must be true or false", { paths = "all" }, { paths = 0 } },
@@ -438,14 +441,12 @@ fn a_relay_refuses_every_wrong_option_and_keeps_its_target() {
           refused("expected a table with a url", naive.net.relay(nil))
           refused("expected a table with a url", relay:set(nil))
           refused("A relay keeps its session", relay:set({ url = "https://example.com/v2", session = 4 }))
-          -- The host words this one. It stays on one line and without the value.
           local secret = { url = "https://example.com/v2", headers = { Authorization = "Bearer key\255" } }
           for _, reason in ipairs({ select(2, naive.net.relay(secret)), (select(2, relay:set(secret))) }) do
             assert(reason:find("invalid utf-8", 1, true) and not reason:find("[\n]") and not reason:find("key", 1, true), reason)
             count = count + 1
           end
           assert(relay.generation == 0)
-          -- An empty list is a choice and not a missing one.
           assert(relay:set({ url = "https://example.com/v3", forward = {}, methods = {}, claim = {}, report = {}, replace = {} }))
           assert(relay.generation == 1)
           naive.notify(tostring(count))
@@ -454,9 +455,7 @@ fn a_relay_refuses_every_wrong_option_and_keeps_its_target() {
     let relay = RecordedRelay::default();
     rt.set_relay(Box::new(relay.clone()));
     run(&mut rt, &mut app, key);
-    // 82 wrong shapes for both calls, three more reasons and two of the host.
     assert_eq!(notification(&rt).as_deref(), Some("169"));
-    // The host heard of nothing but the two that were right.
     assert_eq!(
         relay.calls(),
         [
@@ -464,7 +463,7 @@ fn a_relay_refuses_every_wrong_option_and_keeps_its_target() {
             "set 1 https://example.com/v3"
         ]
     );
-    let (_, _, spec) = relay.0.borrow()[1].clone();
+    let (_, _, spec) = &relay.0.borrow()[1];
     assert!(spec.forward.is_empty() && spec.methods.is_empty());
 }
 

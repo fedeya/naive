@@ -14,7 +14,6 @@ t.it("stays off until setup", function() t.eq({ false, true }, { before, enabled
 
 local notes = "# Login\n\n## Plan\n\n- Port tokens\n- Swap middleware\n\n## Decisions\n\n## Open questions\n"
 
--- Keep the notes in memory.
 local function files()
   local disk = {}
   epic.directory = "/epics"
@@ -29,7 +28,6 @@ local function session(id, parent, status, links)
     title = "Task " .. id, links = links or { ["naive:subagent"] = "spawn" }, cwd = "/work" }
 end
 
--- Links are only written after an action. Write them at once.
 local function use(sessions)
   naive.sessions.list = function() return sessions end
   naive.sessions.set_link = function(id, key, value) sessions[id].links[key] = value end
@@ -49,7 +47,6 @@ t.it("edits one section and leaves the rest of the notes alone", function()
   text = epic.edit(notes, "Plan", "Port the tokens", "Port  tokens")
   assert(text:find("## Plan\n\n- Port the tokens\n- Swap middleware\n", 1, true), text)
   assert(not epic.edit(notes, "Plan", nil, "Swap middleware"):find("Swap"))
-  -- An item of another section does not match.
   assert(not pcall(epic.edit, notes, "Decisions", nil, "Port tokens"))
 end)
 
@@ -68,7 +65,6 @@ t.it("splits notes for the view, with questions first", function()
   end
   t.eq({ { "Plan", 2, "- Port tokens", "- Swap middleware" } }, outline(notes))
   t.eq({}, outline("# Login\n\n## Plan\n"))
-  -- Text around the items and sections of the user stay.
   t.eq({
     { "", 0, "Why\n\nNow" }, { "Open questions", 1, "- Keep /v1?" }, { "Plan", 1, "Soon", "- A\n\n- B\n```\n## C\n```", "Later" },
     { "Decisions", 1, "- D" }, { "Links", 0, "[x](y)" },
@@ -103,6 +99,7 @@ t.it("finds the epic of nested tasks and leaves side chats out", function()
   local coordinator, id = epic.find(sessions, 4)
   t.eq({ 1, "a" }, { coordinator.id, id })
   t.eq(nil, epic.find(sessions, 6))
+  t.eq(nil, epic.find(sessions, 5))
   local found = {}
   for i, task in ipairs(epic.tasks(sessions, 1)) do found[i] = { task.session.id, task.state } end
   t.eq({ { 2, "done" }, { 4, "working" }, { 3, "waiting" } }, found)
@@ -120,9 +117,8 @@ t.it("shares notes with tasks through tools and their first prompt", function()
   t.eq({ "s2", "codex", nil }, { result.tasks[1].session_id, result.tasks[1].agent, result.tasks[1].model })
   sessions[2].options = { { id = "reasoning", value = "high" }, { id = "model", value = "gpt-6", label = "GPT-6" } }
   t.eq("gpt-6", call(1, "read_epic", {}).tasks[1].model)
-  -- Only the coordinator chooses who does the work.
-  t.eq(epic.staffing(), call(1, "read_epic", {}).staffing)
-  t.eq(nil, call(2, "read_epic", {}).staffing)
+  t.eq(epic.staffing(), call(1, "read_epic", { full = true }).staffing)
+  t.eq(nil, call(2, "read_epic", { full = true }).staffing)
   for _, args in ipairs({ { section = "Plan" }, { section = "Other", add = "A" }, { section = "Plan", add = " " },
     { section = "Plan", add = "A", path = "/etc" }, { section = "Plan", add = ("é"):rep(241) },
     { section = "Open questions", add = "Review of #12: hold, two tests fail" } }) do
@@ -130,7 +126,6 @@ t.it("shares notes with tasks through tools and their first prompt", function()
   end
   call(2, "update_epic", { section = "Open questions", add = "Drop /v1? I recommend keeping it" })
   call(2, "update_epic", { section = "Plan", add = ("é"):rep(240) })
-  -- An agent can always remove what was there before.
   disk["/epics/a.md"] = disk["/epics/a.md"]:gsub("Port tokens", ("x"):rep(500))
   call(2, "update_epic", { section = "Plan", remove = ("x"):rep(500) })
   assert(not pcall(call, 3, "read_epic", {}))
@@ -147,42 +142,79 @@ t.it("shares notes with tasks through tools and their first prompt", function()
   assert(utf8.len(text) and text:find("truncated", 1, true), text)
 end)
 
+t.it("keeps repeat reads small and recovers past owners and notes on demand", function()
+  local disk = files()
+  disk["/epics/a.md"] = notes
+  local sessions = { session(1, nil, "working", { ["epic:notes"] = "a" }), session(2, 1, "done") }
+  sessions[2].links["https://github.com/example/api/pull/1"] = "open"
+  for i = 3, 56 do sessions[i] = session(i, 1, "done") end
+  use(sessions)
+  local function read(args) return naive.tools.call(sessions[1], nil, "read_epic", args or {}) end
+  local full = read({ full = true })
+  t.eq(55, #full.tasks)
+  t.eq("s56", full.tasks[55].session_id)
+  local small = read()
+  t.eq(54, small.omitted)
+  t.eq("review", small.tasks[1].state)
+  assert(not small.notes and not small.changes and not small.staffing)
+  assert(#naive.json.encode(small) * 10 < #naive.json.encode(full))
+  disk["/epics/a.md"] = epic.edit(notes, "Decisions", "Keep /v1")
+  t.eq("- Decisions: Keep /v1", read().changes)
+  t.eq(nil, read().changes)
+  t.eq(disk["/epics/a.md"], read({ full = true }).notes)
+  assert(not pcall(read, { full = "true" }))
+  assert(not pcall(read, { bad = true }))
+end)
+
+t.it("counts reported turn usage and distinct PRs only within the epic", function()
+  local lead = session(1, nil, "working", { ["epic:notes"] = "a", ["naive:epic:started"] = "100" })
+  local sessions = { lead, session(2, 1, "done"), session(3, 2, "working"), session(4, 1, "done", {}) }
+  use(sessions)
+  local function measure() return { epic.metrics(lead, epic.tasks(sessions, 1)) } end
+  t.eq({ "", "" }, measure())
+  for _, id in ipairs({ 1, 2, 2, 3, 4 }) do
+    naive.dispatch("session.signal", { session = sessions[id], data = { kind = "token_usage", tokens = 400 } })
+  end
+  t.eq(nil, sessions[4].links["naive:epic:tokens"])
+  local url = "https://github.com/example/api/pull/1"
+  sessions[2].links[url], sessions[3].links[url] = "merged", "open"
+  naive.g.github = false
+  naive.dispatch("github.link", { session_id = 3, url = url })
+  assert(lead.links["naive:epic:first_pr"])
+  lead.links["naive:epic:first_pr"] = "230"
+  naive.dispatch("github.link", { session_id = 2, url = url })
+  t.eq({ "1 PR · first link 2m", "1.6k tokens · 400 coordinator" }, measure())
+end)
+
 t.it("tells a session what changed in the notes since it last saw them", function()
   local disk = files()
   disk["/epics/a.md"] = notes
   local sessions = { session(1, nil, "done", { ["epic:notes"] = "a" }), session(2, 1, "done"), session(3, 1, "new") }
   sessions[1].saved, sessions[2].saved = true, true
   use(sessions)
-  -- The start of the news, without the chat that another plugin added.
   local function news(id)
     return (context(sessions[id]):gsub("^Earlier chat\n*", ""):gsub("^The notes of this epic changed[^\n]*\n", ""))
   end
   local function update(id, section, add, remove)
     naive.tools.call(sessions[id], nil, "update_epic", { section = section, add = add, remove = remove })
   end
-  -- Sessions from before Naive kept track do not get everything as news.
   t.eq({ "", "" }, { news(1), news(2) })
   t.eq("", news(2))
   update(1, "Decisions", "Opaque tokens")
   update(1, "Plan", nil, "Port tokens")
-  -- Not its own changes, and only once.
   t.eq("", news(1))
-  t.eq("- Decisions: Opaque tokens\n- 1 earlier note was changed or removed. Call read_epic if you relied on the old notes.", news(2))
+  t.eq("- Decisions: Opaque tokens\n- 1 earlier note was changed or removed. Call read_epic with full=true if you relied on the old notes.", news(2))
   t.eq("", news(2))
-  -- A change by hand counts. One that a session has not seen survives its own.
   disk["/epics/a.md"] = disk["/epics/a.md"]:gsub("Swap middleware", "Swap  it\n  soon")
   update(2, "Open questions", "Keep /v1?")
-  t.eq("- Plan: Swap it soon\n- 1 earlier note was changed or removed. Call read_epic if you relied on the old notes.", news(2))
+  t.eq("- Plan: Swap it soon\n- 1 earlier note was changed or removed. Call read_epic with full=true if you relied on the old notes.", news(2))
   assert(news(1):find("^%- Open questions: Keep /v1%?\n%- Plan: Swap it soon\n"))
-  -- Reading the notes is enough.
   update(1, "Decisions", "Keep /v1")
   naive.tools.call(sessions[2], nil, "read_epic", {})
   t.eq("", news(2))
-  -- A first prompt has all the notes, and what came with it is not news later.
   assert(news(3):find("> - Keep /v1", 1, true))
   sessions[3].saved = true
   t.eq("", news(3))
-  -- Notes without items, and a prompt that another plugin stopped.
   disk["/epics/a.md"] = "# Login\n"
   assert(news(2):find("^%- 4 earlier notes were"), news(2))
   t.eq("", news(2))
@@ -201,7 +233,7 @@ t.it("tells running tasks at once about a new decision", function()
     sessions[id] = session(id, 1, "working", { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" })
     sessions[id].busy, sessions[id].steerable, sessions[id].saved = true, true, true
   end
-  sessions[4].busy = false -- Done, so it hears with its next prompt.
+  sessions[4].busy = false
   sessions[5].links["naive:report"] = "stopped"
   sessions[6].steerable = false
   use(sessions)
@@ -218,15 +250,12 @@ t.it("tells running tasks at once about a new decision", function()
   end
   update(1, "Plan", "Write docs")
   t.eq(nil, timer)
-  -- Changes in a row arrive in one message, and not to the task that made them.
   update(2, "Decisions", "Opaque tokens")
   update(2, "Decisions", "Keep /v1")
   timer()
   t.eq({ { 1, "s3", "- Decisions: Opaque tokens\n- Decisions: Keep /v1" } }, sent)
-  -- The plan waits for the next prompt, without repeating the decisions.
   t.eq("- Plan: Write docs", context(sessions[3]):match("last saw them:\n(.*)$"))
   assert(context(sessions[4]):find("- Decisions: Keep /v1", 1, true))
-  -- A message that could not be sent is not lost.
   sent, fail = {}, "s3"
   update(1, "Decisions", "Drop cookies")
   timer()
@@ -293,8 +322,7 @@ t.it("turns a conversation into an epic with what it already settled", function(
   t.eq(text, result.notes)
   t.eq(table.concat({ epic.coordinator, epic.watch.coordinator, epic.staffing() }, "\n\n"), result.instructions)
   t.eq(text, disk["/epics/" .. sessions[1].links["epic:notes"] .. ".md"])
-  -- Work that it delegated before counts too.
-  t.eq("s2", naive.tools.call(sessions[1], nil, "read_epic", {}).tasks[1].session_id)
+  t.eq("s2", naive.tools.call(sessions[1], nil, "read_epic", { full = true }).tasks[1].session_id)
   assert(not pcall(start, 1, { title = "Again" }))
   assert(not pcall(start, 2, { title = "Nested" }))
 end)

@@ -14,7 +14,7 @@ use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{ChildStdin, ChildStdout, Command},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::{Instant, sleep_until, timeout},
 };
 
@@ -22,6 +22,7 @@ use crate::{
     Provider, Registry,
     process::Processes,
     protocol::{Output, Protocol},
+    runtimepath::Sources,
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -35,12 +36,15 @@ pub enum Event {
 
 pub struct Host {
     pub registry: Registry,
+    sources: Sources,
     workers: HashMap<String, mpsc::Sender<Action>>,
+    retiring: watch::Sender<bool>,
     shutdown: Vec<oneshot::Receiver<()>>,
     events: mpsc::Sender<Event>,
 }
 
-fn failure(action: Action, reason: String) -> Box<AgentEvent> {
+/// Report an action that could not reach its agent.
+pub fn failure(action: Action, reason: String) -> Box<AgentEvent> {
     Box::new(match action {
         Action::LoadHistory {
             session,
@@ -80,7 +84,9 @@ impl Host {
         (
             Self {
                 registry,
+                sources: Sources::default(),
                 workers: HashMap::new(),
+                retiring: watch::Sender::new(false),
                 shutdown: vec![],
                 events,
             },
@@ -115,22 +121,38 @@ impl Host {
             })
     }
 
+    /// A workspace restart must pick up edited modules and replace failed workers.
+    pub fn reusable(&self) -> bool {
+        self.workers.values().all(|worker| !worker.is_closed()) && self.sources.unchanged()
+    }
+
+    /// New submissions go elsewhere. Workers can release idle conversations
+    /// even if a different turn keeps this host alive.
+    pub fn retire(&self) {
+        self.retiring.send_replace(true);
+    }
+
     /// Start the worker unless it already exists.
     pub fn connect(&mut self, name: &str) -> Result<(), String> {
         if !self.workers.contains_key(name) {
             let Some(provider) = self.registry.get(name).cloned() else {
                 return Err(format!("Backend unavailable · {name}"));
             };
-            let (tx, rx) = mpsc::channel(32);
+            let (tx, actions) = mpsc::channel(32);
+            let inbox = Inbox {
+                actions,
+                retiring: self.retiring.subscribe(),
+            };
             let (done, wait) = oneshot::channel();
             let events = self.events.clone();
+            let sources = self.sources.clone();
             let worker = thread::Builder::new()
                 .name(format!("naive-{name}"))
                 .spawn(move || {
                     let result = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
-                        .and_then(|rt| rt.block_on(run(&provider, rx, &events)));
+                        .and_then(|rt| rt.block_on(run(&provider, inbox, &events, sources)));
                     if let Err(error) = result {
                         let reason = format!("{} · {error} · Restart Naive", provider.name);
                         let _ = events.blocking_send(Event::Disconnected(provider.name, reason));
@@ -161,12 +183,18 @@ struct Pipes {
     lines: Lines<BufReader<ChildStdout>>,
 }
 
+struct Inbox {
+    actions: mpsc::Receiver<Action>,
+    retiring: watch::Receiver<bool>,
+}
+
 async fn run(
     provider: &Provider,
-    actions: mpsc::Receiver<Action>,
+    inbox: Inbox,
     events: &mpsc::Sender<Event>,
+    sources: Sources,
 ) -> io::Result<()> {
-    let mut protocol = Protocol::new(provider).map_err(lua_error)?;
+    let mut protocol = Protocol::tracked(provider, sources).map_err(lua_error)?;
     if events
         .send(Event::Capabilities(
             provider.name.clone(),
@@ -184,7 +212,7 @@ async fn run(
             protocol,
             None,
             &mut processes,
-            actions,
+            inbox,
             events,
         )
         .await;
@@ -206,10 +234,9 @@ async fn run(
         stdin: child.stdin.take().expect("piped stdin"),
         lines: BufReader::new(child.stdout.take().expect("piped stdout")).lines(),
     };
-    // Dropping the UI must also cancel a blocked write to a stalled child.
     let result = tokio::select! {
         _ = events.closed() => Ok(()),
-        result = communicate(&provider.name, protocol, Some(pipes), &mut processes, actions, events) => result,
+        result = communicate(&provider.name, protocol, Some(pipes), &mut processes, inbox, events) => result,
     };
     processes.shutdown().await;
     if timeout(Duration::from_secs(1), child.wait()).await.is_err() {
@@ -223,12 +250,13 @@ async fn communicate(
     mut protocol: Protocol,
     mut pipes: Option<Pipes>,
     processes: &mut Processes,
-    mut actions: mpsc::Receiver<Action>,
+    mut inbox: Inbox,
     events: &mpsc::Sender<Event>,
 ) -> io::Result<()> {
     let mut pending = BTreeMap::new();
     let mut output = protocol.drain();
     let mut described = false;
+    let mut retired = false;
     loop {
         if protocol.ready() && !described {
             described = true;
@@ -268,7 +296,6 @@ async fn communicate(
                 "Backend initialization did not signal ready",
             ));
         }
-        // Only RPC acknowledgments expire. A turn may wait for a user indefinitely.
         let deadline = pending.first_key_value().map(|(_, (when, _))| *when);
         output = tokio::select! {
             _ = events.closed() => return Ok(()),
@@ -276,7 +303,15 @@ async fn communicate(
                 let (_, (_,method)) = pending.pop_first().unwrap();
                 return Err(io::Error::new(io::ErrorKind::TimedOut,format!("Request timed out · {method}")));
             }
-            action = actions.recv(), if protocol.ready() => match action {
+            Ok(_) = inbox.retiring.wait_for(|retiring| *retiring), if protocol.ready() && !retired => {
+                if let Ok(action) = inbox.actions.try_recv() {
+                    protocol.command(action).map_err(lua_error)?
+                } else {
+                    retired = true;
+                    protocol.retire().map_err(lua_error)?
+                }
+            }
+            action = inbox.actions.recv(), if protocol.ready() => match action {
                 Some(action) => protocol.command(action).map_err(lua_error)?,
                 None => return Ok(()),
             },

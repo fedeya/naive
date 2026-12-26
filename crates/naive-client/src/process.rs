@@ -23,6 +23,8 @@ pub enum ProcessInput {
     Text(String),
     /// Accept writes until CloseStdin.
     Pipe,
+    /// Start with a seekable regular file as standard input.
+    File(PathBuf),
 }
 
 #[derive(Debug, PartialEq, Eq)]

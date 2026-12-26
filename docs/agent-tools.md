@@ -1,6 +1,6 @@
 # Agent tools and instructions
 
-On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code and OpenCode when a conversation starts or resumes. No separate installation or global agent configuration is required. The agent still follows its permission settings and may ask before calling a tool.
+On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code, OpenCode and Antigravity when a conversation starts or resumes. No separate installation or global agent configuration is required. The agent still follows its permission settings and may ask before calling a tool.
 
 - Type `:tools` to inspect the tools Naive offers.
 - Type `:instructions` to preview the instructions Naive would add for the current session. The provider can have additional instructions of its own.
@@ -10,6 +10,8 @@ On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code and Op
 ## Session history
 
 Ask an agent to find a past decision, look up the session for a PR or read another agent's latest reply. These [Lua tools](../runtime/lua/naive/defaults/session_tools.lua) use Naive's session list and the provider's saved history. They leave focus and drafts alone. They do not scan conversations stored outside Naive. To find those, [import them](#import-sessions).
+
+Requests above the page size for `list_sessions` or `read_session` return a capped page. Use the returned `next_offset` to continue.
 
 All three tools default to the calling session's project root, including its separate worktrees. To select another project, pass its exact display name or absolute root as `project`. Use the root when names overlap. To include every project, pass `all_projects = true` instead. Repeat the scope when reading a result or requesting another page.
 
@@ -63,7 +65,7 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 | `create_session` | Requires `prompt` and accepts the same options as `delegate_task`. Starts an independent session that does not report back. |
 
 - The child sees only the task text. The child can still ask for approval, and you can interrupt it or talk to it.
-- A task never gets broader permissions than its parent. If the agent lacks the parent's level, Naive picks the broadest one below it. An agent that cannot enforce a restriction, such as OpenCode, only accepts tasks from a parent with full access. If the parent's agent has no permissions option, your default for the target agent is the limit.
+- A task never gets broader permissions than its parent. If the agent lacks the parent's level, Naive picks the broadest one below it. OpenCode and Antigravity accept tasks from a full-access parent or a parent using native agent rules. A parent using native rules cannot grant full access. If the parent's agent has no permissions option, your default for the target agent is the limit.
 - A busy parent receives results after its turn. If you interrupt the parent or its turn fails, results wait until a later turn completes. Results that arrive meanwhile share one message.
 - A report says if the task left commands running in the background. It does not wait for them, because some never end.
 - Naive attempts each report once. If the provider refuses it, `read_session` still returns the result.
@@ -97,7 +99,7 @@ It uses the same `delegation.checkout` as [delegated tasks](#give-a-task-its-own
 
 ### Messages between sessions
 
-`send_message` reaches the agent's own tasks and any other session of the same project.
+`send_message` reaches another writable session in any project of this workspace by its exact `session_id`. Use a session mention or find the UUID with `list_sessions` or `search_sessions`. Those tools default to the current project. Once you have the UUID, send only `session_id` and `message`.
 
 - A running turn receives the message at once if its agent allows it. Otherwise the message waits for the turn to end.
 - An idle session starts a new turn. A task then reports its new result. Other sessions do not reply by themselves, but their agent can send a message back.
@@ -144,7 +146,7 @@ Work often depends on a PR that has not merged or on what another session is bui
 | `pull_request` | Once, when the PR merges or closes. One that already ended counts. | Whether it merged or closed without merging. |
 | `session_id` | Once, when that session's turn ends. An idle session counts from its next turn. | The session and whether the turn completed, failed or was interrupted, so it can call `read_session`. |
 
-- Any GitHub PR works, also one that no session has linked. Naive asks your signed-in GitHub CLI about once a minute while it runs, also [detached](server.md#attach-detach-and-stop). The session that tracks the PR hears of a merge at once. After three failed lookups Naive tells you and stops keeping a detached workspace up. `naive.g.github = false` refuses these waits.
+- Any GitHub PR works, also one that no session has linked. Naive queries the GitHub API about once a minute while it runs, also [detached](server.md#attach-detach-and-stop). The session that tracks the PR hears of a merge at once. After three failed lookups Naive tells you and stops keeping a detached workspace up. `naive.g.github = false` refuses these waits.
 - A session whose own PR merges [stays active](projects.md#track-github-pull-requests) if a prompt waited for that merge.
 - Use `@` to [name the other session](#session-references). It can belong to another project. A session that [delegated tasks](#delegate-tasks) counts once it has heard their results. If the session is deleted, the prompt runs and says so.
 - The turn that ends may only have asked a question. The agent reads the result and can wait again.
@@ -162,9 +164,11 @@ Tell the agent to "see this PR through" or "fix the CI until it passes". It call
 | What happened | When the agent hears |
 | --- | --- |
 | Checks failed | Once per check and commit, with their names and links. After three commits in a row that fail, Naive tells you instead of waking it again. |
-| Checks passed | Once per commit, after two looks in a row, so that a check that starts late counts. |
+| Checks passed | After two consecutive polls see the same passing checks on the current commit. Rerunning checks on that commit can wake the session again. |
 | A comment or a review | Every new one, with the text and the inline comments. |
 | A conflict with the base | Once, until it is gone. |
+
+GitHub can still report checks from the previous commit immediately after a push. The watcher compares the commit and the identities of individual runs, so it can also detect a rerun that finishes between polls.
 
 - **Whose comments count.** Only those of the owner, members and collaborators of the repository, because anyone can comment on a public PR and the agent acts on what it reads. Comments from your own account never count, since agents write with it too. Add review bots by name. After five wakes in a row that only bots caused, their comments stop waking the agent until a person comments.
 - **During a turn.** Naive looks again when the turn ends. Several changes arrive in one prompt.
@@ -197,13 +201,15 @@ naive.tools.remove("rename_session")
 
 When you ask an agent to create or push to a GitHub PR, Naive instructs it to call `link_pull_request` with the full URL. The agent can also call `unlink_pull_request` at your request. Neither tool creates, modifies or merges a PR on GitHub.
 
-The sidebar shows `linked` immediately. Naive then checks its state with your signed-in GitHub CLI, even if the PR belongs to another branch or repository. Only a PR that Naive has seen open can [settle the session after a merge](projects.md#track-github-pull-requests). A PR merged before the first successful open check cannot settle the session.
+For dependent PRs, the bundled guidance prefers [GitHub native stacks](https://github.com/github/gh-stack). An agent can use `gh stack link` with existing PR URLs in order from the base up, even across separate worktrees. For a locally tracked stack, it can use `gh stack submit` after checking which branches would be pushed. Independent PRs stay separate. When stacks are unavailable, the agent should report that it chained the PRs by base branch. The agent still links each PR it worked on to Naive and waits for an explicit request to merge.
+
+The sidebar shows `linked` immediately. Naive then checks its state through the GitHub API, even if the PR belongs to another branch or repository. Only a PR that Naive has seen open can [settle the session after a merge](projects.md#track-github-pull-requests). A PR merged before the first successful open check cannot settle the session.
 
 If the agent skips the call, Naive can still discover PRs in separate worktrees. Automatic discovery respects an explicit unlink. Run `:pr` to link open PRs for the current branch again.
 
 ## Share MCP servers
 
-Codex, Claude Code and OpenCode each keep their own list of MCP servers. Add a server in `init.lua` instead and every agent gets it, in each one's own format. The servers you configured in a provider stay as they are.
+Codex, Claude Code and OpenCode each keep their own list of MCP servers. Add a server in `init.lua` instead and these three agents receive it in their own format. The servers you configured in a provider stay as they are.
 
 ```lua
 naive.mcp.add("playwright", { command = "npx", args = { "@playwright/mcp@latest" } })
@@ -303,11 +309,11 @@ Naive allows internal hosts you name in the server URL or `issuer`. It rejects o
 
 OAuth always uses the relay. Leave out `headers.Authorization` and `relay = false`. The agent can start a turn while signed out. After sign-in, each session reconnects on its next turn to get the tools.
 
-- Claude Code reconnects the named server. A server error leaves the other tools and background tasks running. Only a CLI that lacks the reconnect control needs a restart for a revision change.
+- Claude Code reconnects the named server. A server error leaves the other tools and background tasks running. Only a CLI that lacks the reconnect control needs a restart for a revision change. Claude must confirm a permission change before the prompt goes out. An interrupted change requires confirmation on the next turn.
 - Codex unsubscribes and resumes the thread on the shared app-server. In Codex 0.177.3 a running shell command continues, but an active thread may retain the previous MCP connections. Naive retries the change on the next idle turn.
 - OpenCode starts a new ACP process each turn.
 
-Naive starts renewals for expired grants together before the provider connects and waits up to five seconds in total. Slow renewals continue in the background. A 401 gives the agent instructions to retry after sign-in or renewal. Naive never replays a tool call. While at least one relay uses the account, Naive renews ahead of expiry when a refresh token is available and on a 401, updating running relays in place. Removing the OAuth server closes its relays. Opening the inspector alone never starts renewal. If renewal fails temporarily, Naive keeps the refresh grant and retries after a delay. Sign in again if the issuer ends the grant. A 403 requesting more scope also needs a new sign-in.
+Naive starts renewals for expired grants together before the provider connects and waits up to five seconds in total. The provider receives the same server snapshot used for renewal. Slow renewals continue in the background. A 401 gives the agent instructions to retry after sign-in or renewal. Naive never replays a tool call. While at least one relay uses the account, Naive renews ahead of expiry when a refresh token is available and on a 401, updating running relays in place. Removing the OAuth server closes its relays. Opening the inspector alone never starts renewal. If renewal fails temporarily, Naive keeps the refresh grant and retries after a delay. Sign in again if the issuer ends the grant. A 403 requesting more scope also needs a new sign-in.
 
 Accounts share a private JSON file (mode 0600) under `naive.paths.data("oauth")` by name, server URL, token audience, configured client ID and pinned issuer. The file is readable by programs running as you. Trust the upstream server and local plugins. For a custom inspector use `naive.mcp.account(name):status()`, `naive.mcp.sign_in(name)` and `naive.mcp.sign_out(name)` in an active session. Other plugins can [use OAuth directly](ui.md#sign-in-from-a-plugin).
 
@@ -354,7 +360,7 @@ end)
 
 ## Configure the agent in Lua
 
-Put these examples in `init.lua` and [restart the workspace](server.md#attach-detach-and-stop). Codex receives the configuration when Naive starts or resumes its thread. Claude Code receives it when Naive launches its conversation process. OpenCode receives it with each turn, including the first one after a restart.
+Put these examples in `init.lua` and [restart the workspace](server.md#attach-detach-and-stop). Codex receives the configuration when Naive starts or resumes its thread. Claude Code receives it when Naive launches its conversation process. OpenCode and Antigravity receive it with each turn, including the first one after a restart.
 
 ```lua
 naive.instructions.add("tests", "Run the relevant tests before handing back changes.")
@@ -385,7 +391,7 @@ naive.tools.register("session_directory", {
 
 The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
 
-Lua callbacks run synchronously on the workspace thread during a live turn. Keep them short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)` and rename its session with `naive.sessions.set_title(ctx.session, title)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
+Lua callbacks run synchronously on the workspace thread. A backend can call tools during a turn and while it reports background work for its latest successfully completed turn. This lets Claude Code answer a task notification between prompts. The session must still be writable and use the same backend. Keep Lua callbacks short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)` and rename its session with `naive.sessions.set_title(ctx.session, title)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
 
 ```lua
 naive.tools.remove("unlink_pull_request") -- Also removes its instructions.
@@ -396,7 +402,7 @@ Disabling MCP leaves independent Lua instructions and GitHub polling available. 
 
 ### Read saved history from a tool
 
-A history search and a session reader both need pages that may still be on disk. Use `naive.sessions.load(id, done)` or `naive.sessions.load_older(id, limit, done)` to let the workspace process input while the provider responds. Return the tool result from the callback or request another page there. The older-page callback receives `changed, has_older`. Check `naive.sessions.turns` after a load because the provider can fail. The host binds each continuation to the original live turn and rejects writes, UI actions and program launches during the read.
+A history search and a session reader both need pages that may still be on disk. Use `naive.sessions.load(id, done)` or `naive.sessions.load_older(id, limit, done)` to let the workspace process input while the provider responds. Return the tool result from the callback or request another page there. The older-page callback receives `changed, has_older`. Check `naive.sessions.turns` after a load because the provider can fail. The host binds each continuation to the original run and rejects writes, UI actions and program launches during the read.
 
 ```lua
 naive.tools.register("recent_turn_count", {
@@ -457,7 +463,7 @@ naive.tools.register("wait_until_idle", {
 })
 ```
 
-A call can take up to 48 seconds in total. It ends early if the calling turn ends. The callback has the same restrictions as the tool.
+A call can take up to 48 seconds in total. It ends early when the calling run stops working or another run replaces it. The callback has the same restrictions as the tool.
 
 ### Register a fixed program
 
@@ -479,6 +485,6 @@ Return an array of literal argument strings. The host runs the program asynchron
 
 ## Transport
 
-The [server](../crates/naive-mcp/src/lib.rs) uses the Rust MCP SDK. Each provider launches the current executable as `naive mcp` over stdio. This process authenticates with a temporary per-session credential and forwards the stream to a Unix socket in the workspace's private directory. The daemon routes calls to the session that owns the connection, even when another session is focused. The bridge never starts a workspace or opens SQLite. Restarting the daemon invalidates its credentials.
+The [server](../crates/naive-mcp/src/lib.rs) uses the Rust MCP SDK. Each provider launches the current executable as `naive mcp` over stdio. This process authenticates with a temporary per-session credential and forwards the stream to a Unix socket in a private directory of the [process that hosts the agent](server.md#how-it-works). Naive routes calls to the session that owns the connection, even when another session is focused. The bridge never starts a workspace or opens SQLite. A credential lasts as long as that process, so it stays valid for a turn that continues through a restart.
 
-The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) passes a thread-specific MCP override to the shared app-server. The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) supplies an additional MCP configuration and appends the instructions. The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) starts a private `opencode acp` process for each turn because OpenCode shares MCP servers between sessions in the same directory within one process. It passes the bridge configuration over stdio when creating or resuming the session. It sends instructions as a separate text block for the assistant. Each adapter also translates the [shared servers](#share-mcp-servers). Codex gets one `mcp_servers` override per server, Claude Code gets them in the same MCP configuration with private values passed through the environment of the process, and OpenCode gets them in the ACP session. A [relayed server](#keep-credentials-in-naive) reaches every adapter as an ordinary HTTP entry that points at the [relay](../crates/naive-cli/src/net/relay.rs) of the workspace, so the adapters need nothing special for it. Its address and credential stay the same across turns. They end when the server is removed or gets another `url`, when the session is deleted or when the workspace ends. The adapters leave Naive tools and shared servers out of title generation and history reads.
+The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) passes a thread-specific MCP override to the shared app-server. The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) supplies an additional MCP configuration and appends the instructions. The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) starts a private `opencode acp` process for each turn because OpenCode shares MCP servers between sessions in the same directory within one process. It passes the bridge configuration over stdio when creating or resuming the session. It sends instructions as a separate text block for the assistant. The [Antigravity adapter](../runtime/lua/naive/backends/antigravity.lua) uses the same ACP flow with `agy acp`. Codex, Claude Code and OpenCode also translate the [shared servers](#share-mcp-servers). Codex gets one `mcp_servers` override per server, Claude Code gets them in the same MCP configuration with private values passed through the environment of the process, and OpenCode gets them in the ACP session. Antigravity receives only the built-in bridge. A [relayed server](#keep-credentials-in-naive) reaches every adapter as an ordinary HTTP entry that points at the [relay](../crates/naive-cli/src/net/relay.rs) of the workspace, so the adapters need nothing special for it. Its address and credential stay the same across turns. They end when the server is removed or gets another `url`, when the session is deleted or when the workspace ends. The adapters leave Naive tools and shared servers out of title generation and history reads.

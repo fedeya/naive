@@ -12,16 +12,22 @@ end
 local function relays(refused)
   local opened = {}
   naive.net.relay = function(spec)
-    if refused and refused[spec.url] then return nil, refused[spec.url] end
+    if refused and refused[spec.url] then
+      return nil, refused[spec.url]
+    end
     local id = #opened + 1
     local relay = { url = "http://127.0.0.1:4000/" .. id, token = "token" .. id, spec = spec, generation = 0 }
     function relay.set(self, changed)
-      if self.closed then return false, "The relay is closed" end
+      if self.closed then
+        return false, "The relay is closed"
+      end
       changed.on_result, changed.on_close = self.spec.on_result, self.spec.on_close
       self.spec, self.generation = changed, self.generation + 1
       return true
     end
-    function relay.close(self) self.closed = true end
+    function relay.close(self)
+      self.closed = true
+    end
     opened[id] = relay
     return relay
   end
@@ -48,8 +54,10 @@ t.describe("MCP servers", function()
     }, servers)
     naive.mcp.remove("docs")
     naive.g.mcp = false
-    t.eq({ browser = { command = "npx", args = { "@playwright/mcp@latest" } } },
-      naive.mcp.resolve(context(app, "/work/blog")))
+    t.eq(
+      { browser = { command = "npx", args = { "@playwright/mcp@latest" } } },
+      naive.mcp.resolve(context(app, "/work/blog"))
+    )
     naive.mcp.clear()
     t.eq({}, naive.mcp.list())
   end)
@@ -67,8 +75,7 @@ t.describe("MCP servers", function()
     t.eq("MCP server docs · headers need a url", problem("docs", { command = "x", headers = { A = "b" } }))
     t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = { 1 } }))
     t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = { a = "b" } }))
-    -- A missing entry would reach the provider as a null.
-    for _, args in ipairs({ { "a", nil, "c", "d" }, { [2] = "b" }, { nil, "b" }, { "a", [1.5] = "b" } }) do
+    for _, args in ipairs { { "a", nil, "c", "d" }, { [2] = "b" }, { nil, "b" }, { "a", [1.5] = "b" } } do
       t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = args }))
     end
     t.eq("MCP server docs · env must map names to text", problem("docs", { command = "x", env = { PORT = 80 } }))
@@ -76,37 +83,56 @@ t.describe("MCP servers", function()
     t.eq("MCP server docs · relay needs a url", problem("docs", { command = "x", relay = false }))
     t.eq("MCP server docs · oauth needs a url", problem("docs", { command = "x", oauth = true }))
     t.eq("MCP server docs · oauth must be true or a table", problem("docs", { url = "https://x.dev", oauth = "yes" }))
-    t.eq("MCP server docs · oauth needs the relay", problem("docs", { url = "https://x.dev", oauth = true, relay = false }))
-    t.eq("MCP server docs · oauth sets Authorization, so leave it out of headers",
-      problem("docs", { url = "https://x.dev", oauth = true, headers = { authorization = "Bearer mine" } }))
-    t.eq("MCP server docs · unknown field oauth.secret", problem("docs", { url = "https://x.dev", oauth = { secret = "x" } }))
-    t.eq("MCP server docs · oauth · client_secret needs a client_id",
-      problem("docs", { url = "https://x.dev", oauth = { client_secret = "x" } }))
-    t.eq("MCP server docs · oauth · resource must be an HTTPS address, or HTTP on this machine",
-      problem("docs", { url = "http://x.dev", oauth = true }))
+    t.eq(
+      "MCP server docs · oauth needs the relay",
+      problem("docs", { url = "https://x.dev", oauth = true, relay = false })
+    )
+    t.eq(
+      "MCP server docs · oauth sets Authorization, so leave it out of headers",
+      problem("docs", { url = "https://x.dev", oauth = true, headers = { authorization = "Bearer mine" } })
+    )
+    t.eq(
+      "MCP server docs · unknown field oauth.secret",
+      problem("docs", { url = "https://x.dev", oauth = { secret = "x" } })
+    )
+    t.eq(
+      "MCP server docs · oauth · client_secret needs a client_id",
+      problem("docs", { url = "https://x.dev", oauth = { client_secret = "x" } })
+    )
+    t.eq(
+      "MCP server docs · oauth · resource must be an HTTPS address, or HTTP on this machine",
+      problem("docs", { url = "http://x.dev", oauth = true })
+    )
     assert(problem("naive", { command = "x" }):find("built-in server", 1, true))
-    -- Claude Code separates the server and the tool with two underscores.
-    for _, name in ipairs({ "naive__docs", "my__docs", "docs___x" }) do
+    for _, name in ipairs { "naive__docs", "my__docs", "docs___x" } do
       assert(problem(name, { command = "x" }):find("without __", 1, true))
     end
-    -- OpenCode uses one.
     assert(problem("naive_docs", { command = "x" }):find("prefix of the built-in server", 1, true))
-    -- One at either end would join the two that separate a tool.
-    for _, name in ipairs({ "app_", "_app", "_" }) do
-      t.eq("expected a server name that does not start or end with _", (problem(name, { command = "x" }):gsub("^.-:%d+: ", "")))
+    for _, name in ipairs { "app_", "_app", "_" } do
+      t.eq(
+        "expected a server name that does not start or end with _",
+        (problem(name, { command = "x" }):gsub("^.-:%d+: ", ""))
+      )
     end
     assert(problem("my.docs", { command = "x" }):find("letters, digits", 1, true))
-    naive.mcp.add("late", function() return { command = "x", args = "y" } end)
+    naive.mcp.add("late", function()
+      return { command = "x", args = "y" }
+    end)
     local ok, message = pcall(naive.mcp.resolve, context(app, "/one"))
     t.eq(false, ok)
     t.eq("MCP server late · args must be a list of text", message)
   end)
 
   t.it("shows servers in the inspector without their private values", function(app)
-    naive.mcp.add("database", { command = "db-mcp", args = { "--read-only" }, env = { DATABASE_URL = "postgres://secret" } })
+    naive.mcp.add(
+      "database",
+      { command = "db-mcp", args = { "--read-only" }, env = { DATABASE_URL = "postgres://secret" } }
+    )
     naive.mcp.add("docs", { url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" } })
     naive.mcp.add("elsewhere", function(ctx)
-      if ctx.project == "other" then return { command = "x" } end
+      if ctx.project == "other" then
+        return { command = "x" }
+      end
     end)
     app:open("/work/shop")
     app:feed(":")
@@ -128,7 +154,6 @@ t.describe("MCP servers", function()
     naive.mcp.add("watched", { url = "https://example.com/watched", relay = true })
     naive.mcp.add("local", { command = "db-mcp" })
     local ctx = context(app, "/work/shop")
-    -- Looking at the servers opens nothing and shows them as written.
     local written = naive.mcp.resolve(ctx)
     t.eq({ url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" }, relay = true }, written.docs)
     t.eq({ url = "https://example.com/direct", headers = { ["X-Key"] = "mine" } }, written.direct)
@@ -137,7 +162,9 @@ t.describe("MCP servers", function()
     local _, _, servers = naive.tools.describe(app:current())
     t.eq(2, #opened)
     local by_url = {}
-    for _, relay in ipairs(opened) do by_url[relay.spec.url] = relay end
+    for _, relay in ipairs(opened) do
+      by_url[relay.spec.url] = relay
+    end
     local docs, watched = by_url["https://example.com/mcp"], by_url["https://example.com/watched"]
     t.eq({
       docs = { url = docs.url, headers = { Authorization = "Bearer " .. docs.token } },
@@ -150,13 +177,11 @@ t.describe("MCP servers", function()
     t.eq(nil, watched.spec.headers)
     t.eq(ctx.session, docs.spec.session)
     t.eq({ "GET", "POST", "DELETE" }, docs.spec.methods)
-    -- One address for each server. Naive forwards no path or query of the agent.
     t.eq(nil, docs.spec.paths)
     t.eq({ "accept", "content-type", "last-event-id", "mcp-*" }, docs.spec.forward)
     t.eq({ "mcp-session-id" }, docs.spec.claim)
     t.eq(8 * 1024 * 1024, docs.spec.max_bytes)
 
-    -- A long-lived provider keeps its entry, so the next turn changes the relay in place.
     naive.mcp.add("docs", { url = "https://example.com/mcp", headers = { Authorization = "Bearer rotated" } })
     local _, _, again = naive.tools.describe(app:current())
     t.eq(servers.docs, again.docs)
@@ -173,15 +198,14 @@ t.describe("MCP servers", function()
     app:open("/work/shop")
     local session = app:current().id
     local first = use("https://example.com/v1")
-    opened[1].spec.on_result({ method = "POST", status = 200 })
+    opened[1].spec.on_result { method = "POST", status = 200 }
     t.eq(true, naive.mcp.status(session).docs.ok)
 
-    -- What the first server issued and what is known about it say nothing about the second.
     local second = use("https://example.com/v2")
     t.eq({ 2, true, nil }, { #opened, opened[1].closed, opened[2].closed })
     assert(first.url ~= second.url and first.headers.Authorization ~= second.headers.Authorization)
     t.eq({ docs = {} }, naive.mcp.status(session))
-    opened[1].spec.on_result({ method = "POST", status = 200 })
+    opened[1].spec.on_result { method = "POST", status = 200 }
     opened[1].spec.on_close()
     t.eq({ docs = {} }, naive.mcp.status(session))
     t.eq(second, use("https://example.com/v2"))
@@ -196,7 +220,9 @@ t.describe("MCP servers", function()
     local function live()
       local urls = {}
       for _, relay in ipairs(opened) do
-        if not relay.closed then urls[#urls + 1] = relay.spec.url:match("[^/]+$") end
+        if not relay.closed then
+          urls[#urls + 1] = relay.spec.url:match("[^/]+$")
+        end
       end
       table.sort(urls)
       return urls
@@ -214,7 +240,6 @@ t.describe("MCP servers", function()
     naive.tools.describe(app:current())
     t.eq({ "kept", "moved", "removed" }, live())
 
-    -- One relay cannot open. The new ones around it do not stay behind.
     naive.mcp.remove("removed")
     add("moved", "https://example.com/elsewhere")
     add("before")
@@ -225,24 +250,26 @@ t.describe("MCP servers", function()
     t.eq({ "kept" }, live())
     t.eq({ kept = {} }, naive.mcp.status(session))
 
-    -- The same goes for an error while it opens and for one in a function.
     add("removed")
     refused["https://example.com/broken"] = nil
     naive.tools.describe(app:current())
     t.eq({ "after", "before", "broken", "elsewhere", "kept", "removed" }, live())
     naive.mcp.remove("removed")
-    naive.mcp.add("before", function() error("no token yet", 0) end)
+    naive.mcp.add("before", function()
+      error("no token yet", 0)
+    end)
     fails("no token yet")
     t.eq({ "after", "before", "broken", "elsewhere", "kept" }, live())
     naive.mcp.remove("after")
     add("before")
     add("another")
     local open = naive.net.relay
-    naive.net.relay = function() error("out of memory", 0) end
+    naive.net.relay = function()
+      error("out of memory", 0)
+    end
     fails("out of memory")
     t.eq({ "before", "broken", "elsewhere", "kept" }, live())
 
-    -- Once it works again, the ones that stayed keep their address.
     naive.net.relay = open
     local count = #opened
     local _, _, servers = naive.tools.describe(app:current())
@@ -256,12 +283,19 @@ t.describe("MCP servers", function()
     local function server(name)
       return { url = "https://example.com/" .. name, headers = { Authorization = "Bearer secret-" .. name } }
     end
-    -- Each change happens inside a function that Naive calls for a server.
     local changes = {
-      ["removes itself"] = function() naive.mcp.remove("once") end,
-      ["removes an earlier one"] = function() naive.mcp.remove("first") end,
-      ["removes a later one"] = function() naive.mcp.remove("last") end,
-      ["removes all of them"] = function() naive.mcp.clear() end,
+      ["removes itself"] = function()
+        naive.mcp.remove("once")
+      end,
+      ["removes an earlier one"] = function()
+        naive.mcp.remove("first")
+      end,
+      ["removes a later one"] = function()
+        naive.mcp.remove("last")
+      end,
+      ["removes all of them"] = function()
+        naive.mcp.clear()
+      end,
       ["adds and replaces some"] = function()
         naive.mcp.add("extra", server("extra"))
         naive.mcp.add("last", server("replaced"))
@@ -279,17 +313,20 @@ t.describe("MCP servers", function()
       naive.mcp.add("last", server("last"))
       local before = #opened
       local _, _, servers = naive.tools.describe(app:current())
-      -- The turn gets the servers of the moment when it started.
       local got = {}
       for key, spec in pairs(servers) do
         got[#got + 1] = key
-        assert(spec.url:find("^http://127%.0%.0%.1") and not spec.headers.Authorization:find("secret", 1, true),
-          name .. " · " .. key .. " · " .. spec.url)
+        assert(
+          spec.url:find("^http://127%.0%.0%.1") and not spec.headers.Authorization:find("secret", 1, true),
+          name .. " · " .. key .. " · " .. spec.url
+        )
       end
       table.sort(got)
       t.eq({ "first", "last", "once" }, got)
       local urls = {}
-      for i = before + 1, #opened do urls[#urls + 1] = opened[i].spec.url:match("[^/]+$") end
+      for i = before + 1, #opened do
+        urls[#urls + 1] = opened[i].spec.url:match("[^/]+$")
+      end
       t.eq({ "first", "once", "last" }, urls)
     end
   end)
@@ -306,16 +343,18 @@ t.describe("MCP servers", function()
     naive.tools.describe(session)
     naive.mcp.remove("removed")
     add("new")
-    naive.instructions.add("broken", function() error("no rules today", 0) end)
+    naive.instructions.add("broken", function()
+      error("no rules today", 0)
+    end)
     local ok, message = pcall(naive.tools.describe, session)
     t.eq({ false, "no rules today" }, { ok, message })
-    -- Nothing opens for a turn that does not start.
     t.eq({ 2, nil, true }, { #opened, opened[1].closed, opened[2].closed })
     t.eq({ kept = {} }, naive.mcp.status(session.id))
 
-    -- The same goes for a server that the failing part removes and for a wrong server.
     naive.mcp.remove("new")
-    naive.mcp.add("wrong", function() error("no token yet", 0) end)
+    naive.mcp.add("wrong", function()
+      error("no token yet", 0)
+    end)
     naive.instructions.add("broken", function()
       naive.mcp.remove("kept")
       error("no rules today", 0)
@@ -336,11 +375,12 @@ t.describe("MCP servers", function()
     app:open("/work/shop")
     use("Bearer first")
     local set = opened[1].set
-    opened[1].set = function() return false, "Invalid header Authorization" end
+    opened[1].set = function()
+      return false, "Invalid header Authorization"
+    end
     refused["https://example.com/docs"] = "Invalid header Authorization"
     local ok, message = use("Bearer\nwrong")
     t.eq({ false, "MCP server docs · could not open its relay · Invalid header Authorization" }, { ok, message })
-    -- The agent goes on with the address that it has.
     t.eq({ 1, nil }, { #opened, opened[1].closed })
     opened[1].set, refused["https://example.com/docs"] = set, nil
     local _, _, _, servers = use("Bearer second")
@@ -354,12 +394,11 @@ t.describe("MCP servers", function()
     local session = app:current()
     naive.tools.describe(session)
     local answer = opened[1].spec.on_result
-    answer({ method = "POST", status = 200 })
+    answer { method = "POST", status = 200 }
     t.eq(true, naive.mcp.status(session.id).docs.ok)
-    -- A 405 for the event stream says nothing, and the lost one may have been a refusal.
-    answer({ method = "GET", status = 405, missed = 1 })
+    answer { method = "GET", status = 405, missed = 1 }
     t.eq({ docs = {} }, naive.mcp.status(session.id))
-    answer({ method = "POST", status = 401, missed = 3 })
+    answer { method = "POST", status = 401, missed = 3 }
     t.eq("credentials refused (401)", naive.mcp.status(session.id).docs.problem)
   end)
 
@@ -379,13 +418,12 @@ t.describe("MCP servers", function()
     app:open("/work/shop")
     use("https://example.com/v1")
     naive.tools.describe(app:current())
-    opened[1].spec.on_result({ method = "POST", status = 200 })
+    opened[1].spec.on_result { method = "POST", status = 200 }
     local text = shown()
     assert(text:find("reachable · https://example.com/v1", 1, true), text)
     use("https://example.com/v2")
     text = shown()
     assert(text:find("not used yet · https://example.com/v2", 1, true) and not text:find("eachable"), text)
-    -- The relay is still the one of the last turn.
     use("https://example.com/v1")
     text = shown()
     assert(text:find("reachable · https://example.com/v1", 1, true), text)
@@ -410,14 +448,14 @@ t.describe("MCP servers", function()
     t.eq(nil, blog.docs)
     t.eq(5, #opened)
 
-    -- Removing a server ends its relay with the next turn of each session.
     naive.mcp.remove("tracker")
     t.eq({ docs = other.docs }, servers("/work/other"))
     local closed = {}
-    for _, relay in ipairs(opened) do closed[#closed + 1] = relay.closed and relay.spec.url or nil end
+    for _, relay in ipairs(opened) do
+      closed[#closed + 1] = relay.closed and relay.spec.url or nil
+    end
     t.eq({ "https://example.com/tracker" }, closed)
 
-    -- The host ends the relays of a deleted session and says so.
     app:open("/work/shop")
     local session = app:current().id
     t.eq({ docs = {}, tracker = {} }, naive.mcp.status(session))
@@ -429,9 +467,10 @@ t.describe("MCP servers", function()
     end
     t.eq({}, naive.mcp.status(session))
 
-    -- If the host no longer has a relay, the next turn opens another.
     for _, relay in ipairs(opened) do
-      if relay.url == other.docs.url then relay.closed = true end
+      if relay.url == other.docs.url then
+        relay.closed = true
+      end
     end
     local reopened = servers("/work/other")
     t.eq(6, #opened)
@@ -445,16 +484,21 @@ t.describe("MCP servers", function()
     local ok, message = pcall(naive.tools.describe, app:current())
     t.eq(false, ok)
     t.eq("MCP server docs · could not open its relay · Relays are not available here", message)
-    -- Opting out is a decision of the user.
-    naive.mcp.add("docs", { url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" }, relay = false })
+    naive.mcp.add(
+      "docs",
+      { url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" }, relay = false }
+    )
     local _, _, servers = naive.tools.describe(app:current())
     t.eq({ docs = { url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" } } }, servers)
   end)
 
   t.it("shows in the inspector what each relayed server last answered", function(app)
     local opened = relays()
-    for _, name in ipairs({ "docs", "tracker", "search", "quiet", "later" }) do
-      naive.mcp.add(name, { url = "https://example.com/" .. name, headers = { Authorization = "Bearer secret-" .. name } })
+    for _, name in ipairs { "docs", "tracker", "search", "quiet", "later" } do
+      naive.mcp.add(
+        name,
+        { url = "https://example.com/" .. name, headers = { Authorization = "Bearer secret-" .. name } }
+      )
     end
     naive.mcp.add("direct", { url = "https://example.com/direct", headers = { ["X-Key"] = "secret" }, relay = false })
     app:open("/work/shop")
@@ -464,35 +508,37 @@ t.describe("MCP servers", function()
     naive.tools.describe(app:current())
     naive.mcp.add("later", { url = "https://example.com/later", headers = { Authorization = "Bearer secret-later" } })
     local answer = {}
-    for _, relay in ipairs(opened) do answer[relay.spec.url:match("[^/]+$")] = relay.spec.on_result end
-    answer.docs({ method = "POST", status = 401 })
-    answer.docs({ method = "POST", status = 200 })
-    -- A server may refuse to open an event stream. That says nothing about it.
-    answer.docs({ method = "GET", status = 405 })
-    answer.docs({ method = "DELETE", status = 404 })
-    answer.tracker({ method = "POST", status = 200 })
-    answer.tracker({ method = "GET", status = 401 })
-    answer.search({
+    for _, relay in ipairs(opened) do
+      answer[relay.spec.url:match("[^/]+$")] = relay.spec.on_result
+    end
+    answer.docs { method = "POST", status = 401 }
+    answer.docs { method = "POST", status = 200 }
+    answer.docs { method = "GET", status = 405 }
+    answer.docs { method = "DELETE", status = 404 }
+    answer.tracker { method = "POST", status = 200 }
+    answer.tracker { method = "GET", status = 401 }
+    answer.search {
       method = "POST",
       error = "error sending request · client error (Connect) · tcp connect error · Connection refused (os error 61)",
-    })
+    }
     local status = naive.mcp.status(session)
     t.eq({ true, nil }, { status.docs.ok, status.docs.problem })
-    t.eq({ false, "credentials refused (401)", "check its headers" },
-      { status.tracker.ok, status.tracker.problem, status.tracker.hint })
+    t.eq(
+      { false, "credentials refused (401)", "check its headers" },
+      { status.tracker.ok, status.tracker.problem, status.tracker.hint }
+    )
     t.eq({ "not reachable", "Connection refused (os error 61)" }, { status.search.problem, status.search.hint })
     t.eq({}, status.quiet)
     t.eq(nil, status.later)
-    for result, problem in pairs({
+    for result, problem in pairs {
       [{ method = "POST", status = 302 }] = { "redirected (302)", "check its url" },
       [{ method = "POST", status = 404 }] = { "not found (404)", "check its url" },
       [{ method = "POST", status = 400 }] = { "request refused (400)" },
       [{ method = "GET", status = 503 }] = { "server failed (503)" },
-    }) do
+    } do
       t.eq({ false, problem[1], problem[2] }, { naive.mcp.judge(result) })
     end
-    -- "Not modified" sends nobody elsewhere.
-    t.eq({ true }, { naive.mcp.judge({ method = "GET", status = 304 }) })
+    t.eq({ true }, { naive.mcp.judge { method = "GET", status = 304 } })
 
     app:feed(":")
     app:filter("mcp")
@@ -515,7 +561,10 @@ t.describe("MCP servers", function()
     preview = preview .. table.concat(app:dialog(140, 30).preview, "\n")
     assert(preview:find("Not reachable · Connection refused (os error 61) · just now", 1, true), preview)
     local all = text .. preview
-    assert(not all:find("secret", 1, true) and not all:find("token", 1, true) and not all:find("127.0.0.1", 1, true), all)
+    assert(
+      not all:find("secret", 1, true) and not all:find("token", 1, true) and not all:find("127.0.0.1", 1, true),
+      all
+    )
   end)
 
   ---Run a case with a synthetic sign-in server and remove its files afterwards.
@@ -526,7 +575,9 @@ t.describe("MCP servers", function()
       local world = stub.new(app)
       local ok, problem = pcall(body, world, app, relays())
       world.cleanup()
-      if not ok then error(problem, 0) end
+      if not ok then
+        error(problem, 0)
+      end
     end)
   end
 
@@ -545,7 +596,12 @@ t.describe("MCP servers", function()
   ---@param asked? string
   local function answer(world, relay, status, asked, generation)
     world.act(function()
-      relay.spec.on_result({ generation = generation or relay.generation, method = "POST", status = status, headers = { ["www-authenticate"] = asked } })
+      relay.spec.on_result {
+        generation = generation or relay.generation,
+        method = "POST",
+        status = status,
+        headers = { ["www-authenticate"] = asked },
+      }
     end)
   end
 
@@ -557,7 +613,9 @@ t.describe("MCP servers", function()
       naive.mcp.remove("docs")
       return { url = world.server, oauth = true }
     end)
-    world.act(function() naive.dispatch("session.before_submit", { session = session }) end)
+    world.act(function()
+      naive.dispatch("session.before_submit", { session = session })
+    end)
     local _, _, servers = naive.tools.describe(session)
     assert(servers and servers.docs and not servers.docs.oauth)
     t.eq(1, reads)
@@ -568,11 +626,13 @@ t.describe("MCP servers", function()
     local parent = "https://mcp.example.com"
     world.protected.resource = parent
     local ctx = context(app, "/work/shop")
-    for _, other in ipairs({ "https://other.example.com", parent .. "/mc", parent .. "/mcp/sub", parent .. "?x" }) do
+    for _, other in ipairs { "https://other.example.com", parent .. "/mc", parent .. "/mcp/sub", parent .. "?x" } do
       assert(not pcall(naive.mcp.add, "docs", { url = world.server, oauth = { resource = other } }))
     end
     naive.mcp.add("docs", { url = world.server, oauth = { resource = parent } })
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     t.eq(parent, world.asked().resource)
     world.approve()
     naive.mcp.prepare(ctx)
@@ -587,18 +647,22 @@ t.describe("MCP servers", function()
     world.protected.resource = "https://mcp.example.com"
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local ctx = context(app, "/work/shop")
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     world.refuse = "invalid_target"
     world.approve()
     local text = inspector(app)
     assert(text:find("invalid_target", 1, true) and text:find('resource = "https://mcp.example.com"', 1, true), text)
   end)
 
-  for _, failure in ipairs({ "first", "restart", "outage" }) do
+  for _, failure in ipairs { "first", "restart", "outage" } do
     signing("tracks provider connection state after " .. failure, function(world, app, opened)
       naive.mcp.add("docs", { url = world.server, oauth = true })
       local ctx = context(app, "/work/shop")
-      world.act(function() naive.mcp.sign_in("docs", ctx) end)
+      world.act(function()
+        naive.mcp.sign_in("docs", ctx)
+      end)
       world.approve()
       local before = naive.mcp.prepare(ctx).docs.revision
       if failure == "first" then
@@ -626,11 +690,15 @@ t.describe("MCP servers", function()
   signing("renews an expired grant before the first turn", function(world, app, opened)
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local ctx = context(app, "/work/shop")
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     world.approve()
     world.clock = world.clock + world.life
     local session = app:current()
-    world.act(function() naive.dispatch("session.before_submit", { session = session }) end)
+    world.act(function()
+      naive.dispatch("session.before_submit", { session = session })
+    end)
     naive.mcp.prepare(ctx)
     t.eq("Bearer access-2", opened[1].spec.headers.Authorization)
   end)
@@ -638,13 +706,17 @@ t.describe("MCP servers", function()
   signing("respects the retry delay across turns while offline", function(world, app, opened)
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local ctx = context(app, "/work/shop")
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     world.approve()
     world.clock = world.clock + world.life
     local session = app:current()
     world.down = true
     for _ = 1, 2 do
-      world.act(function() naive.dispatch("session.before_submit", { session = session }) end)
+      world.act(function()
+        naive.dispatch("session.before_submit", { session = session })
+      end)
       naive.mcp.prepare(ctx)
     end
     t.eq(2, #world.grants)
@@ -659,14 +731,18 @@ t.describe("MCP servers", function()
   signing("limits the wait for renewal and reconnects when it finishes", function(world, app, opened)
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local ctx = context(app, "/work/shop")
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     world.approve()
     world.clock = world.clock + world.life
     local session = app:current()
     local resume, before
     local grant = world.routes[world.meta.token_endpoint]
     world.routes[world.meta.token_endpoint] = function(request)
-      naive.task.wait(function(done) resume = done end)
+      naive.task.wait(function(done)
+        resume = done
+      end)
       return grant(request)
     end
     world.act(function()
@@ -687,7 +763,9 @@ t.describe("MCP servers", function()
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local a, b = context(app, "/work/a"), context(app, "/work/b")
     local first, second = naive.mcp.prepare(a).docs, naive.mcp.prepare(b).docs
-    world.act(function() naive.mcp.sign_in("docs", a) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", a)
+    end)
     world.approve()
     local current = naive.mcp.prepare(a).docs
     assert(current.revision ~= first.revision)
@@ -700,7 +778,9 @@ t.describe("MCP servers", function()
   signing("keeps an initialized conversation running through a successful 401 renewal", function(world, app, opened)
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local ctx = context(app, "/work/shop")
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     world.approve()
     local before = naive.mcp.prepare(ctx)
     answer(world, opened[1], 200)
@@ -713,12 +793,16 @@ t.describe("MCP servers", function()
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local ctx = context(app, "/work/shop")
     naive.mcp.prepare(ctx)
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     world.approve()
     local relay = opened[1]
     local old = relay.generation
     answer(world, relay, 401)
-    for _ = 1, 3 do answer(world, relay, 401, nil, old) end
+    for _ = 1, 3 do
+      answer(world, relay, 401, nil, old)
+    end
     t.eq(2, #world.grants)
     t.eq("Bearer access-2", relay.spec.headers.Authorization)
   end)
@@ -734,28 +818,30 @@ t.describe("MCP servers", function()
     t.eq({ name = "docs", resource = "https://mcp.example.com/mcp" }, naive.mcp.resolve(ctx).docs.oauth)
     local _, _, servers = naive.tools.describe(app:current())
     local relay = opened[1]
-    -- The agent gets the same kind of entry as for any relayed server.
     t.eq({ relay.url, { Authorization = "Bearer " .. relay.token } }, { servers.docs.url, servers.docs.headers })
     t.eq({ ["X-Team"] = "docs" }, relay.spec.headers)
     t.eq({ "www-authenticate" }, relay.spec.report)
-    t.eq("The MCP server docs needs a sign-in. Ask the user to type :mcp in Naive, select docs and press Ctrl-s. "
-      .. "The tools return on the next turn after sign-in.", relay.spec.replace[401])
-    -- The server refuses the agent, which reads the hint. Nobody renews anything.
+    t.eq(
+      "The MCP server docs needs a sign-in. Ask the user to type :mcp in Naive, select docs and press Ctrl-s. "
+        .. "The tools return on the next turn after sign-in.",
+      relay.spec.replace[401]
+    )
     local challenge = 'Bearer resource_metadata="https://mcp.example.com/meta", scope="files:read"'
     answer(world, relay, 401, challenge)
     t.eq("sign in needed", naive.mcp.status(ctx.session).docs.problem)
     t.eq(0, #world.requests)
 
-    -- The sign-in follows the challenge that the relay heard.
-    world.routes["https://mcp.example.com/meta"] = world.routes["https://mcp.example.com/.well-known/oauth-protected-resource/mcp"]
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.routes["https://mcp.example.com/meta"] =
+      world.routes["https://mcp.example.com/.well-known/oauth-protected-resource/mcp"]
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     t.eq("https://mcp.example.com/meta", world.requests[1].url)
     t.eq("files:read", world.asked().scope)
     t.eq("Sign in to docs in the browser · :mcp has the address", app:notice())
     t.eq({ ["X-Team"] = "docs" }, relay.spec.headers)
     world.approve()
     t.eq("Signed in to docs", app:notice())
-    -- The running provider keeps its entry and the relay now adds the token.
     t.eq({ ["X-Team"] = "docs", Authorization = "Bearer access-1" }, relay.spec.headers)
     assert(relay.spec.replace[401]:find("renewing its sign-in to the MCP server docs", 1, true))
     local _, _, again = naive.tools.describe(app:current())
@@ -763,15 +849,18 @@ t.describe("MCP servers", function()
     t.eq({ servers.docs.url, servers.docs.headers, 1 }, { again.docs.url, again.docs.headers, #opened })
     answer(world, relay, 200)
     t.eq(true, naive.mcp.status(ctx.session).docs.ok)
-    -- More access needs the user again, and the token stays.
     answer(world, relay, 403, 'Bearer error="insufficient_scope", scope="files:write"')
-    t.eq({ "more access needed", "sign in again to grant it" },
-      { naive.mcp.status(ctx.session).docs.problem, naive.mcp.status(ctx.session).docs.hint })
+    t.eq(
+      { "more access needed", "sign in again to grant it" },
+      { naive.mcp.status(ctx.session).docs.problem, naive.mcp.status(ctx.session).docs.hint }
+    )
     t.eq("Bearer access-1", relay.spec.headers.Authorization)
     world.advance(3300)
     answer(world, relay, 403, 'Bearer error="access_denied"')
     t.eq("more access needed", naive.mcp.status(ctx.session).docs.problem)
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     t.eq("files:write files:read", world.asked().scope)
   end)
 
@@ -779,21 +868,30 @@ t.describe("MCP servers", function()
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local issues_url = "https://issues.example.com/mcp"
     world.routes["https://issues.example.com/.well-known/oauth-protected-resource/mcp"] = function()
-      return { status = 200, body = naive.json.encode({ resource = issues_url, authorization_servers = { world.issuer } }) }
+      return {
+        status = 200,
+        body = naive.json.encode { resource = issues_url, authorization_servers = { world.issuer } },
+      }
     end
     naive.mcp.add("issues", { url = issues_url, oauth = true })
     local ctx = context(app, "/work/shop")
     naive.mcp.prepare(ctx)
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     local first, listener = world.opened, world.listener
-    world.act(function() naive.mcp.sign_in("issues", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("issues", ctx)
+    end)
     assert(listener ~= world.listener and first ~= world.opened)
     world.approve()
     world.opened, world.listener = first, listener
     world.approve()
     local docs, issues = naive.mcp.account("docs", ctx), naive.mcp.account("issues", ctx)
     t.eq({ "access-2", "access-1" }, { docs:token(), issues:token() })
-    world.act(function() naive.mcp.sign_out("issues", ctx) end)
+    world.act(function()
+      naive.mcp.sign_out("issues", ctx)
+    end)
     t.eq({ "access-2", nil, 2 }, { docs:token(), issues:token(), #opened })
     assert(not world.saved():find("access-1", 1, true))
   end)
@@ -803,10 +901,13 @@ t.describe("MCP servers", function()
     naive.mcp.add("docs", spec)
     local ctx = context(app, "/work/shop")
     naive.mcp.prepare(ctx)
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     world.approve()
     naive.mcp.remove("docs")
     t.eq(true, opened[1].closed)
+    t.eq(nil, world.next_timer())
     world.advance(3301)
     t.eq(1, #world.to(world.meta.token_endpoint))
 
@@ -815,6 +916,7 @@ t.describe("MCP servers", function()
     world.advance(1)
     t.eq("Bearer access-2", opened[2].spec.headers.Authorization)
     naive.mcp.clear()
+    t.eq(nil, world.next_timer())
     world.advance(3301)
     t.eq(2, #world.to(world.meta.token_endpoint))
   end)
@@ -823,7 +925,9 @@ t.describe("MCP servers", function()
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local shop = context(app, "/work/shop")
     naive.mcp.prepare(shop)
-    world.act(function() naive.mcp.sign_in("docs", shop) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", shop)
+    end)
     world.approve()
     naive.mcp.prepare(context(app, "/work/blog"))
     opened[1].closed = true
@@ -855,9 +959,13 @@ t.describe("MCP servers", function()
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local ctx = context(app, "/work/shop")
     naive.mcp.prepare(ctx)
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     world.approve()
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     inspector(app)
     app:feed("<C-x>")
     t.eq("Bearer access-1", opened[1].spec.headers.Authorization)
@@ -869,9 +977,13 @@ t.describe("MCP servers", function()
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local ctx = context(app, "/work/shop")
     naive.mcp.prepare(ctx)
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     world.approve()
-    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
     answer(world, opened[1], 401)
     t.eq("signing in", naive.mcp.status(ctx.session).docs.problem)
     assert(not opened[1].spec.replace[401]:find("renewing"))
@@ -882,26 +994,38 @@ t.describe("MCP servers", function()
     naive.mcp.add("docs", { url = "https://mcp.example.com/mcp", oauth = true })
     local shop = context(app, "/work/shop")
     naive.tools.describe(app:current())
-    world.act(function() naive.mcp.sign_in("docs", shop) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", shop)
+    end)
     world.approve()
     local blog = context(app, "/work/blog")
     naive.tools.describe(app:current())
     t.eq(2, #opened)
     local first, second = opened[1], opened[2]
-    t.eq({ "Bearer access-1", "Bearer access-1" }, { first.spec.headers.Authorization, second.spec.headers.Authorization })
+    t.eq(
+      { "Bearer access-1", "Bearer access-1" },
+      { first.spec.headers.Authorization, second.spec.headers.Authorization }
+    )
 
-    -- The first request can be refused immediately after sign-in.
     answer(world, first, 401, 'Bearer error="invalid_token"')
-    t.eq({ grant_type = "refresh_token", refresh_token = "refresh-1", client_id = "client-1",
-      resource = "https://mcp.example.com/mcp" }, world.grants[2])
-    t.eq({ "Bearer access-2", "Bearer access-2" }, { first.spec.headers.Authorization, second.spec.headers.Authorization })
+    t.eq({
+      grant_type = "refresh_token",
+      refresh_token = "refresh-1",
+      client_id = "client-1",
+      resource = "https://mcp.example.com/mcp",
+    }, world.grants[2])
+    t.eq(
+      { "Bearer access-2", "Bearer access-2" },
+      { first.spec.headers.Authorization, second.spec.headers.Authorization }
+    )
     t.eq(nil, naive.mcp.status(shop.session).docs.problem)
     t.eq(nil, naive.mcp.status(blog.session).docs.ok)
-    -- The timer renews it for both as well.
     world.advance(3300)
-    t.eq({ "Bearer access-3", "Bearer access-3" }, { first.spec.headers.Authorization, second.spec.headers.Authorization })
+    t.eq(
+      { "Bearer access-3", "Bearer access-3" },
+      { first.spec.headers.Authorization, second.spec.headers.Authorization }
+    )
 
-    -- A server that refuses every token it is given ends the sign-in.
     answer(world, first, 200)
     for _ = 1, 2 do
       world.advance(60)
@@ -915,17 +1039,19 @@ t.describe("MCP servers", function()
     local account = naive.mcp.account("docs", blog)
     t.eq({ state = "signed_out", problem = "the server refused the tokens of its own sign-in" }, account:status())
 
-    -- One that the sign-in server ended does too, at the first refusal.
-    world.act(function() naive.mcp.sign_in("docs", blog) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", blog)
+    end)
     world.approve()
     answer(world, first, 200)
     world.refuse = "invalid_grant"
     world.advance(60)
     answer(world, first, 401)
     t.eq({ nil, "the sign-in ended · sign in again" }, { second.spec.headers.Authorization, account:status().problem })
-    -- A deleted session leaves the others signed in.
     world.refuse = nil
-    world.act(function() naive.mcp.sign_in("docs", blog) end)
+    world.act(function()
+      naive.mcp.sign_in("docs", blog)
+    end)
     world.approve()
     first.closed = true
     first.spec.on_close()
@@ -964,9 +1090,7 @@ t.describe("MCP servers", function()
     assert(text:find("docs%s+signed in · https://mcp%.example"), text)
     assert(text:find("Signed in · expires in 1 h", 1, true), text)
     app:close()
-    -- Once the session talks to it, the row says how that went.
     naive.tools.describe(app:current())
-    -- The servers open in no particular order.
     local docs = opened[1].spec.url == "https://mcp.example.com/mcp" and opened[1] or opened[2]
     answer(world, docs, 200)
     text = look()
@@ -985,7 +1109,6 @@ t.describe("MCP servers", function()
     t.eq("Bearer access-2", docs.spec.headers.Authorization)
 
     look()
-    -- A server without a sign-in says so.
     app:feed("<Down>")
     app:feed("<C-s>")
     t.eq("plain has no sign-in · add oauth = true to it", app:notice())
@@ -996,7 +1119,6 @@ t.describe("MCP servers", function()
     assert(text:find("docs%s+sign in needed"), text)
     t.eq(nil, docs.spec.headers.Authorization)
 
-    -- A failed sign-in says why and how to try again.
     app:feed("<C-s>")
     world.approve("error=access_denied")
     t.eq("Could not sign in to docs · the sign-in was declined", app:notice())
@@ -1004,7 +1126,7 @@ t.describe("MCP servers", function()
     assert(text:find("docs%s+sign%-in failed"), text)
     assert(text:find("Sign-in failed · the sign-in was declined · press Ctrl-s to try again", 1, true), text)
     for _, shown in ipairs(seen) do
-      for _, secret in ipairs({ "access%-%d", "refresh%-%d", "code%-%d", "mine" }) do
+      for _, secret in ipairs { "access%-%d", "refresh%-%d", "code%-%d", "mine" } do
         assert(not shown:find(secret), shown)
       end
     end

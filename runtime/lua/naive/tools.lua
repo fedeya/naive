@@ -68,7 +68,6 @@ function M.describe(session, model)
   local tools = M.list(session.cwd)
   local ok, instructions = pcall(naive.instructions.resolve, ctx)
   if not ok then
-    -- The turn stops here, but the servers that were removed still go.
     naive.mcp.prune(ctx)
     error(instructions, 0)
   end
@@ -78,14 +77,13 @@ end
 ---The context of the session on screen, for the inspectors.
 ---@return Naive.AgentContext?
 function M.active()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then
-      local model
-      for _, option in ipairs(session.options or {}) do
-        if option.id == "model" then model = option.value end
-      end
-      return M.context(session, model)
+  local session = naive.sessions.list({ active = true })[1]
+  if session then
+    local model
+    for _, option in ipairs(session.options or {}) do
+      if option.id == "model" then model = option.value end
     end
+    return M.context(session, model)
   end
 end
 

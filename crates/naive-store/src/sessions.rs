@@ -119,6 +119,41 @@ impl SessionRow {
     }
 }
 
+/// Inspect a workspace without acquiring session locks, running migrations or
+/// creating a database. One SELECT captures the metadata at a single revision.
+pub async fn read_sessions(dir: &Path) -> sqlx::Result<Vec<SavedSession>> {
+    use sqlx::ConnectOptions;
+    let mut connection = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.join("naive.db"))
+        .read_only(true)
+        .connect()
+        .await?;
+    Ok(sessions(&mut connection)
+        .await?
+        .into_iter()
+        .map(|(_, session)| session)
+        .collect())
+}
+
+async fn sessions(connection: &mut SqliteConnection) -> sqlx::Result<Vec<(i64, SavedSession)>> {
+    sqlx::query_as::<_, SessionRow>(
+        "SELECT s.id, s.uuid, s.parent_uuid, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
+                s.provider_options,
+                (SELECT json_group_array(json_array(t.provider, t.native_id, p.end_activity) ORDER BY p.position)
+                   FROM conversation_segments p JOIN conversations t ON p.conversation_id=t.id
+                   WHERE p.session_id=s.id) AS previous,
+                s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
+                s.stage, s.links, s.context_used, s.context_limit, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
+         FROM sessions s LEFT JOIN conversations c
+           ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
+    )
+    .fetch_all(connection)
+    .await?
+    .into_iter()
+    .map(|row| Ok((row.id, row.into_session()?)))
+    .collect()
+}
+
 impl Store {
     pub async fn load(&mut self) -> sqlx::Result<SavedState> {
         self.data_version = self.version().await?;
@@ -127,7 +162,6 @@ impl Store {
             sqlx::query_as("SELECT active, previous FROM navigation WHERE singleton = 1")
                 .fetch_one(&mut self.connection)
                 .await?;
-        // A client that started later may have added the active session.
         let index = |key: Option<i64>| keys.iter().position(|k| Some(*k) == key);
         let state = SavedState {
             active: index(active),
@@ -155,28 +189,12 @@ impl Store {
     }
 
     async fn sessions(&mut self) -> sqlx::Result<Vec<(i64, SavedSession)>> {
-        sqlx::query_as::<_, SessionRow>(
-            "SELECT s.id, s.uuid, s.parent_uuid, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
-                    s.provider_options,
-                    (SELECT json_group_array(json_array(t.provider, t.native_id, p.end_activity) ORDER BY p.position)
-                       FROM conversation_segments p JOIN conversations t ON p.conversation_id=t.id
-                       WHERE p.session_id=s.id) AS previous,
-                    s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
-                    s.stage, s.links, s.context_used, s.context_limit, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
-             FROM sessions s LEFT JOIN conversations c
-               ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
-        )
-        .fetch_all(&mut self.connection)
-        .await?
-        .into_iter()
-        .map(|row| Ok((row.id, row.into_session()?)))
-        .collect()
+        sessions(&mut self.connection).await
     }
 
     /// Write what this client changed between two snapshots. Other clients own
     /// the rest of the database, including sessions this client only displays.
     pub async fn save(&mut self, before: &SavedState, state: &SavedState) -> sqlx::Result<()> {
-        // Take the write lock first. Upgrading a read can fail without waiting.
         let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
         let mut keys = Vec::with_capacity(state.sessions.len());
         let mut created = Vec::new();
@@ -207,7 +225,6 @@ impl Store {
                     .bind(record.parent_uuid)
                     .fetch_one(&mut *tx)
                     .await?;
-                    // Lock the row before another client can see it.
                     if !self.locks.acquire_key(id).map_err(sqlx::Error::Io)? {
                         return Err(sqlx::Error::Protocol(
                             "New session is already locked".into(),
@@ -234,7 +251,6 @@ impl Store {
                         .execute(&mut *tx)
                         .await?;
                 }
-                // The first save already has the directory of most sessions.
                 let place = |s: &SavedSession| (s.directory.clone(), s.project.clone(), s.pending);
                 if old.map_or(record.pending, |o| place(o) != place(record)) {
                     sqlx::query(
@@ -335,7 +351,6 @@ impl Store {
                     set_conversation(&mut tx, id, reference).await?;
                 }
             } else if record.title.is_some() {
-                // Loading old history can fill in a missing title without owning it.
                 sqlx::query(
                     "UPDATE sessions SET title=?2 WHERE id=?1 AND title IS NULL AND NOT deleted",
                 )
@@ -357,7 +372,6 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
-            // Reading does not take ownership. The last window to scroll wins.
             if new
                 || old.is_some_and(|o| {
                     (o.anchor, &o.anchor_item_id, o.anchor_window)
@@ -438,8 +452,6 @@ async fn set_conversation(
     if let Some(reference) = reference {
         ensure_conversation(connection, id, reference).await?;
     }
-    // A missing reference clears the link, and so does one that another client
-    // saved first. Failing instead would stop every later save of this client.
     sqlx::query(
         "UPDATE sessions SET active_conversation_id =
          (SELECT id FROM conversations WHERE session_id=?1 AND provider=?2 AND native_id=?3) WHERE id=?1",
@@ -464,7 +476,6 @@ fn integer(value: usize) -> sqlx::Result<i64> {
     i64::try_from(value).map_err(|e| sqlx::Error::Encode(e.into()))
 }
 
-// On Unix, a project can be opened even if its path contains non-UTF-8 bytes.
 fn encode_path(path: &Path) -> sqlx::Result<&[u8]> {
     #[cfg(unix)]
     {

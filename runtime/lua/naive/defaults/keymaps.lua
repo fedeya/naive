@@ -3,8 +3,6 @@ local pickers = require("naive.pickers")
 local sessions = require("naive.sessions")
 local windows = require("naive.windows")
 
--- Keep the bundled shortcuts available through both maps. Register the
--- normal shortcut last so it remains the default hint.
 local function shared(keys, action, opts)
   map("n", "<prefix>" .. keys, action, opts)
   map("n", "<leader>" .. keys, action, opts)
@@ -26,11 +24,9 @@ shared("t", pickers.shell)
 shared("e", pickers.editor)
 shared("gd", windows.diff_right)
 
--- Vim owns plain keys while the prompt has text. These leader keys work there too.
 shared("ay", naive.requests.approve, { desc = "Approve request" })
 shared("an", naive.requests.decline, { desc = "Decline request" })
 map("n", "n", naive.requests.decline)
--- Prefer the global shortcut in the activity footer while typing.
 map("n", "<C-c>", naive.sessions.interrupt, { desc = "Interrupt turn" })
 map("n", "<leader>x", sessions.interrupt)
 map("n", "<prefix>x", sessions.interrupt)
@@ -63,6 +59,7 @@ shared("wv", windows.split_right)
 shared("wc", naive.windows.close, { desc = "Close window" })
 shared("wz", naive.windows.zoom)
 shared("wx", naive.windows.swap)
+shared("wr", windows.resize)
 shared("w+", windows.grow)
 shared("w-", windows.shrink)
 map("n", "[t", naive.windows.previous_turn)
@@ -74,7 +71,12 @@ local tabs = require("naive.tabs")
 shared("b", function() naive.g.hide_sidebar = not naive.g.hide_sidebar end, { desc = "Toggle sidebar" })
 shared("B", naive.tabs.toggle_bar, { desc = "Toggle tab bar" })
 shared("c", tabs.new, { desc = "New shell tab" })
-shared("l", naive.tabs.last, { desc = "Last tab" })
+map("n", "<prefix>L", naive.tabs.last, { desc = "Last tab" })
+map("n", "<leader>l", naive.tabs.last, { desc = "Last tab" })
+for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
+  map("n", "<prefix>" .. key, function() windows.move_divider(direction) end,
+    { desc = "Move divider " .. direction, repeat_ms = 500 })
+end
 shared("]", naive.tabs.next, { desc = "Next tab" })
 shared("[", naive.tabs.previous, { desc = "Previous tab" })
 shared("X", naive.tabs.close, { desc = "Close tab" })

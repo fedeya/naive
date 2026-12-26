@@ -7,7 +7,9 @@ local schema = {
 
 naive.tools.register("link_pull_request", {
   description = "Link a GitHub pull request to this Naive session. Status is verified separately.",
-  instructions = [[After creating or pushing to a GitHub pull request, immediately call link_pull_request with its full URL. Link each PR you worked on. Skip PRs mentioned only as context. Report linking failures.]],
+  instructions = [[After creating or pushing to a GitHub pull request, immediately call link_pull_request with its full URL. Link each PR you worked on. Skip PRs mentioned only as context. Report linking failures.
+
+For dependent GitHub PRs, prefer native stacks. Use gh stack link with the PR URLs from bottom to top, or gh stack submit for a locally tracked stack after checking which branches it will push. Keep independent PRs separate. If stacks are unavailable, chain the bases and report the fallback. Only merge on explicit request.]],
   input_schema = schema,
   run = github.link,
 })
@@ -24,7 +26,6 @@ naive.tools.register("list_links", {
     assert(next(args) == nil, "list_links takes no arguments")
     local links = {}
     for key, state in pairs(ctx.links) do
-      -- Bundled plugins keep their own state under naive:.
       if state ~= "unlinked" and key:sub(1, 6) ~= "naive:" then links[key] = state end
     end
     return { links = links }

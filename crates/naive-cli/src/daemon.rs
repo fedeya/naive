@@ -38,14 +38,12 @@ impl Paths {
             Source::Default(path) => path.clone(),
             Source::Explicit(path) => absolute(path)?,
         };
-        // FNV-1a. The name must not change between builds, unlike std's hasher.
         let name = [data.as_os_str(), config.as_os_str()]
             .iter()
             .flat_map(|part| part.as_bytes().iter().chain(&[0]))
             .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
                 (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
             });
-        // sockaddr_un is too short for an arbitrary data directory.
         let run = format!("/tmp/naive-{}", rustix::process::getuid().as_raw());
         Ok(Self {
             socket: Path::new(&run).join(format!("{name:016x}.sock")),
@@ -56,7 +54,6 @@ impl Paths {
 }
 
 fn absolute(path: &Path) -> io::Result<PathBuf> {
-    // The server reports a missing file, after looking for it in the same place.
     path.canonicalize().or_else(|_| std::path::absolute(path))
 }
 
@@ -97,7 +94,6 @@ pub async fn lock(data: &Path, source: &Source) -> io::Result<Option<Lock>> {
                     socket: paths.socket,
                 }));
             }
-            // The previous server may still be saving.
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => sleep(RETRY).await,
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Error(e)) => return Err(e),
@@ -106,9 +102,13 @@ pub async fn lock(data: &Path, source: &Source) -> io::Result<Option<Lock>> {
 }
 
 impl Lock {
+    /// The start of every socket path for the agents of this workspace.
+    pub fn agents(&self) -> PathBuf {
+        self.socket.with_extension("")
+    }
+
     pub fn listen(self) -> io::Result<Listener> {
         private_run_dir(self.socket.parent().expect("socket directory"))?;
-        // The lock proves that nobody listens on a socket left by a crash.
         match fs::remove_file(&self.socket) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -132,7 +132,6 @@ impl Listener {
         loop {
             match self.listener.accept().await {
                 Ok((stream, _)) => return stream,
-                // Usually a temporary lack of file descriptors.
                 Err(_) => sleep(Duration::from_millis(100)).await,
             }
         }
@@ -142,8 +141,6 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.socket);
-        // Agents and pending writes still need to finish. The next server waits
-        // for this process to exit.
         std::mem::forget(self.lock.take());
     }
 }
@@ -227,14 +224,30 @@ pub async fn stop(source: &Source, force: bool) -> io::Result<&'static str> {
         return Ok(NOTHING);
     }
     let paths = Paths::new(&data, source)?;
-    let Ok(mut stream) = UnixStream::connect(&paths.socket).await else {
-        return Ok(NOTHING);
+    let running = if let Ok(mut stream) = UnixStream::connect(&paths.socket).await {
+        protocol::send(&mut stream, &Request::Stop { force }).await?;
+        if let Some(Reply::Control(Control::Refused(reason))) =
+            timeout(Duration::from_secs(5), protocol::reply(&mut stream)).await??
+        {
+            return Err(io::Error::other(reason));
+        }
+        if !force {
+            return Ok("Naive stopped");
+        }
+        true
+    } else {
+        false
     };
-    protocol::send(&mut stream, &Request::Stop { force }).await?;
-    match timeout(Duration::from_secs(5), protocol::reply(&mut stream)).await?? {
-        Some(Reply::Control(Control::Refused(reason))) => Err(io::Error::other(reason)),
-        _ => Ok("Naive stopped"),
-    }
+    private_run_dir(paths.socket.parent().expect("socket directory"))?;
+    let Some(lock) = lock(&data, source).await? else {
+        return Err(io::Error::other("Another workspace owns these agents"));
+    };
+    let agents = crate::agents::stop(&lock.agents(), force).await?;
+    Ok(if running || agents {
+        "Naive stopped"
+    } else {
+        NOTHING
+    })
 }
 
 #[cfg(test)]
@@ -251,10 +264,8 @@ mod tests {
         let other = Source::Explicit(tmp.path().join("init.lua"));
         assert_ne!(lock(&data, &other).await.unwrap().unwrap().socket, socket);
 
-        // A crash leaves the file behind. Only the lock proves it is unused.
         private_run_dir(socket.parent().unwrap()).unwrap();
         drop(UnixListener::bind(&socket).unwrap());
-        // Other tests start processes. Between fork and exec they hold a copy.
         let closed = async {
             while UnixStream::connect(&socket).await.is_ok() {
                 sleep(RETRY).await;
@@ -265,7 +276,6 @@ mod tests {
         let (client, _) = tokio::join!(UnixStream::connect(&socket), listener.accept());
         client.unwrap();
 
-        // A late rival waits instead of taking the socket away.
         let rival = lock(&data, &Source::Bundled);
         assert!(timeout(Duration::from_millis(100), rival).await.is_err());
         drop(listener);

@@ -8,7 +8,7 @@ local windows = require("naive.windows")
 
 local labels = {
   preparing = "Preparing", loading = "Loading", sending = "Sending", working = "Working",
-  needs_input = "Awaiting input", done = "Done", interrupted = "Interrupted", error = "Failed",
+  waiting = "Waiting", needs_input = "Awaiting input", done = "Done", interrupted = "Interrupted", error = "Failed",
 }
 
 local function link(text, style, click)
@@ -23,19 +23,19 @@ end
 return function(ctx, scope)
   local native = ui.surface(ctx.surfaces.statusline, { height = 1 })
   local s = ctx.session
-  if not s then return native end
+  if not s then git(nil) return native end
   local position = windows.position(ctx.conversation_window)
   if ctx.width < 54 then
+    git(nil)
     if not position or naive.str.width(position) + 16 > ctx.width then return native end
     local line = { ui.span(" " .. position .. " ", "normal"), background = "panel" }
     return ui.row { native, ui.text({ line }, { width = naive.str.width(position) + 2 }), height = 1 }
   end
 
-  -- Leave room for the mode, path, notices, pending requests and scroll position.
   local running, pending = 0, 0
   for _, other in ipairs(ctx.sessions) do
     if not other.active then
-      if other.status == "needs_input" then pending = pending + 1
+      if conversation.status(other) == "needs_input" then pending = pending + 1
       elseif other.busy and not idle.subagent(other) then running = running + 1 end
     end
   end
@@ -61,12 +61,12 @@ return function(ctx, scope)
   end
 
   if position then add("activity", { ui.span(position, "normal") }) end
-  local status = s.status
-  if not s.busy and idle.waiting(s, idle.pending(ctx.sessions)) then status = "working" end
+  local status = conversation.status(s)
+  if not s.busy and idle.waiting(s, idle.pending(ctx.sessions)) then status = "waiting" end
   local label = labels[status]
   if scope ~= "workspace" and label and not (naive.tabs.key() and s.busy) then
     local icon = conversation.icons[status]
-    local action = s.status == "needs_input" and pickers.requests or pickers.sessions
+    local action = status == "needs_input" and pickers.requests or pickers.sessions
     add("activity", { link(icon.text .. " " .. label, icon.style, action) })
   end
   if running > 0 then
@@ -88,6 +88,8 @@ return function(ctx, scope)
       spans[#spans + 1] = ahead
       if not add("git", spans) and not add("git", short) then add("git", { spans[1] }) end
     end
+  else
+    git(nil)
   end
   if scope ~= "workspace" and s.context and s.context.used > 0 then
     local percent = math.min(100, math.floor(100 * s.context.used / s.context.limit + 0.5))
@@ -99,7 +101,6 @@ return function(ctx, scope)
   end
   if not next(sections) then return native end
 
-  -- Location starts on the left, next to the mode. Activity stays on the right.
   local row = { height = 1 }
   local function append(name, line, background)
     line.background = background
@@ -108,7 +109,6 @@ return function(ctx, scope)
     row[#row + 1] = ui.text({ line }, { key = "status-" .. name, width = width })
   end
   if sections.git then
-    -- Fit the longest mode label so the sections stay in place.
     row[1] = ui.surface(ctx.surfaces.mode, { width = 10 })
     table.insert(sections.git, ui.span(padding))
     append("git", sections.git, "statusline.git")

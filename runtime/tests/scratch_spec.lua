@@ -28,8 +28,11 @@ t.it("keeps a saved scratch session out of project sources and visible in sessio
   projects.sources = { function(done) done({ path, "/work/app" }) end }
   app:open(path)
   run(app, "projects")
+  t.eq(nil, app:dialog())
+  t.eq("No open projects · use :new", app:notice())
+  run(app, "new")
   local rows = app:dialog().rows
-  t.eq(1, #rows)
+  t.eq(2, #rows)
   assert(rows[1]:find("/work/app"))
   app:close()
   run(app, "sessions")
