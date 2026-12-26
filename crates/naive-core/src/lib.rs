@@ -262,7 +262,6 @@ impl Session {
             conversation: self.segment_ref(index)?.clone(),
             cursor,
             limit,
-            integration: None,
         })
     }
 

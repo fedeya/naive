@@ -423,18 +423,6 @@ async fn event_loop(
                         }
                     }
                 }
-                if let naive_client::Action::LoadHistory {
-                    session,
-                    integration,
-                    ..
-                } = &mut action
-                {
-                    // The history is worth showing even if a server is wrong,
-                    // which the next turn reports.
-                    let servers = runtime.agent_servers(app, *session).ok().flatten();
-                    *integration =
-                        servers.map(|servers| Box::new(serde_json::json!({ "servers": servers })));
-                }
                 // Never block the UI waiting for a full or disconnected transport.
                 let provider = match &action {
                     naive_client::Action::LoadHistory { conversation, .. } => {
