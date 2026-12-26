@@ -123,26 +123,81 @@ pub fn draw(
             } => {
                 let background =
                     |line: &Line| line.background.as_deref().map(|name| palette.bg(name));
-                let text = lines.iter().map(|line| match background(line) {
-                    Some(color) => palette.line(&line.spans).bg(color),
-                    None => palette.line(&line.spans),
-                });
-                let text: Vec<_> = text.collect();
+                fn styled<'a>(palette: &Palette, line: &'a Line) -> ratatui::text::Line<'a> {
+                    match line.background.as_deref().map(|name| palette.bg(name)) {
+                        Some(color) => palette.line(&line.spans).bg(color),
+                        None => palette.line(&line.spans),
+                    }
+                }
                 dialog.texts.push(area);
-                let text = Paragraph::new(text);
                 if *wrap {
-                    let text = text.wrap(Wrap { trim: false });
-                    // Only the wrapped text tells how far it can scroll.
-                    let rows = text.line_count(area.width);
-                    let last = rows.saturating_sub(area.height.into());
-                    let offset = usize::from(*offset).min(last);
-                    let top = if *from_end { last - offset } else { offset };
-                    let top = u16::try_from(top).unwrap_or(u16::MAX);
-                    frame.render_widget(text.scroll((top, 0)), area);
+                    let height = usize::from(area.height);
+                    let offset = usize::from(*offset);
+                    if *from_end {
+                        // Walk backwards from the end, wrapping only enough lines to fill the viewport.
+                        let target = offset.saturating_add(height);
+                        let mut total = 0usize;
+                        let mut slice = Vec::new();
+                        for line in lines.iter().rev() {
+                            let rendered = styled(palette, line);
+                            let count = Paragraph::new(rendered.clone())
+                                .wrap(Wrap { trim: false })
+                                .line_count(area.width);
+                            slice.push(rendered);
+                            total += count;
+                            if total >= target {
+                                break;
+                            }
+                        }
+                        slice.reverse();
+                        let last = total.saturating_sub(height);
+                        let top = last - offset.min(last);
+                        let top = u16::try_from(top).unwrap_or(u16::MAX);
+                        frame.render_widget(
+                            Paragraph::new(slice)
+                                .wrap(Wrap { trim: false })
+                                .scroll((top, 0)),
+                            area,
+                        );
+                    } else {
+                        // Walk forward, stopping once we have confirmed `offset + height` wrapped rows.
+                        let target = offset.saturating_add(height);
+                        let mut total = 0usize;
+                        let mut counts = Vec::new();
+                        let mut rendered = Vec::new();
+                        for line in lines {
+                            let item = styled(palette, line);
+                            let count = Paragraph::new(item.clone())
+                                .wrap(Wrap { trim: false })
+                                .line_count(area.width);
+                            counts.push(count);
+                            rendered.push(item);
+                            total += count;
+                            if total >= target {
+                                break;
+                            }
+                        }
+                        let last = total.saturating_sub(height);
+                        let mut skip = offset.min(last);
+                        let mut start = 0usize;
+                        while start < counts.len() && skip >= counts[start] {
+                            skip -= counts[start];
+                            start += 1;
+                        }
+                        let top = u16::try_from(skip).unwrap_or(u16::MAX);
+                        frame.render_widget(
+                            Paragraph::new(rendered.split_off(start))
+                                .wrap(Wrap { trim: false })
+                                .scroll((top, 0)),
+                            area,
+                        );
+                    }
                 } else {
-                    frame.render_widget(text.scroll((*offset, 0)), area);
-                    let visible = lines.iter().skip(usize::from(*offset));
-                    for (line, row) in visible.zip(area.rows()) {
+                    let start = usize::from(*offset).min(lines.len());
+                    let visible = &lines[start..lines.len().min(start + usize::from(area.height))];
+                    let text: Vec<_> = visible.iter().map(|line| styled(palette, line)).collect();
+                    frame.render_widget(Paragraph::new(text), area);
+                    for (line, row) in visible.iter().zip(area.rows()) {
                         if let Some(color) = background(line) {
                             frame.buffer_mut().set_style(row, Style::new().bg(color));
                         }

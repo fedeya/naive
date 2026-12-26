@@ -330,7 +330,7 @@ impl UserData for Run {
         methods.add_method("final", |lua, run, (item, text): (String, String)| {
             if let Some(data) = message_data(lua, &text, run.directory.to_str(), false) {
                 let mut info = ItemInfo::message(ItemStatus::Completed);
-                info.data = data;
+                info.data = data.into();
                 return run.emit(
                     lua,
                     Change::Item(ItemSnapshot {
@@ -488,7 +488,7 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
                     && let Some(text) = &item.text
                     && let Some(data) = message_data(lua, text, cwd, true)
                 {
-                    item.info.data = data;
+                    item.info.data = data.into();
                 }
             }
             Ok(HistoricalTurn {

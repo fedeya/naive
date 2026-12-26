@@ -25,7 +25,7 @@ pub struct Graphic {
     pub data: Arc<str>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PixelRow {
     pub cells: Box<[[[u8; 4]; 2]]>,
     pub graphic: Option<Arc<Graphic>>,

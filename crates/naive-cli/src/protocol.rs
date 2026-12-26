@@ -59,11 +59,28 @@ pub enum Control {
 
 async fn write(out: &mut (impl AsyncWrite + Unpin), kind: u8, payload: &[u8]) -> io::Result<()> {
     let len = u32::try_from(payload.len()).map_err(io::Error::other)?;
-    let mut frame = Vec::with_capacity(payload.len() + 5);
-    frame.push(kind);
-    frame.extend_from_slice(&len.to_be_bytes());
-    frame.extend_from_slice(payload);
-    out.write_all(&frame).await?;
+    let mut header = [0u8; 5];
+    header[0] = kind;
+    header[1..5].copy_from_slice(&len.to_be_bytes());
+    let mut h_off = 0usize;
+    let mut p_off = 0usize;
+    while h_off < header.len() || p_off < payload.len() {
+        let written = if h_off < header.len() {
+            let slices = [
+                io::IoSlice::new(&header[h_off..]),
+                io::IoSlice::new(&payload[p_off..]),
+            ];
+            out.write_vectored(&slices).await?
+        } else {
+            out.write(&payload[p_off..]).await?
+        };
+        if written == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        let from_header = written.min(header.len() - h_off);
+        h_off += from_header;
+        p_off += written - from_header;
+    }
     out.flush().await
 }
 
@@ -80,7 +97,7 @@ async fn read(
     if len > limit {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
-    let mut payload = Vec::new();
+    let mut payload = Vec::with_capacity((len as usize).min(64 * 1024));
     // Grow with the data instead of trusting the announced length.
     input.take(len.into()).read_to_end(&mut payload).await?;
     if payload.len() != len as usize {

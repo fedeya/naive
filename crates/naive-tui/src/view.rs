@@ -56,7 +56,8 @@ pub fn render(
         transcripts,
     );
     hits.report(app);
-    for (id, area) in hits.panels.clone() {
+    for i in 0..hits.panels.len() {
+        let (id, area) = hits.panels[i];
         if let Some(live) = app.window_terminal(id)
             && let Some(child) = children.get_mut(&live.resource)
         {
@@ -98,7 +99,20 @@ fn draw_dialog(
     let view = layout.float(app, area.width, area.height)?;
     // Lua can fail to draw the dialog, which closes it.
     let float = app.float()?;
-    dim_background(palette, frame.buffer_mut(), area, appearance.inactive_dim);
+    let skip = Rect::new(
+        area.x + view.bounds.x,
+        area.y + view.bounds.y,
+        view.bounds.width,
+        view.bounds.height,
+    )
+    .intersection(area);
+    dim_background(
+        palette,
+        frame.buffer_mut(),
+        area,
+        skip,
+        appearance.inactive_dim,
+    );
     Some(crate::float::draw(
         frame,
         Some(float),
@@ -133,29 +147,43 @@ fn header_line(palette: &Palette, frame: &mut Frame, app: &App, header: Rect) {
     );
 }
 
-fn blend(color: Color, target: Color, amount: f32) -> Color {
+fn blend_scaled(color: Color, target: Color, scale: u16) -> Color {
     let (Color::Rgb(r, g, b), Color::Rgb(tr, tg, tb)) = (color, target) else {
         return color;
     };
-    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+    let inv = 256 - scale;
+    let mix = |a: u8, b: u8| ((u16::from(a) * inv + u16::from(b) * scale + 128) >> 8) as u8;
     Color::Rgb(mix(r, tr), mix(g, tg), mix(b, tb))
 }
 
-fn dim_background(palette: &Palette, buffer: &mut Buffer, area: Rect, amount: f32) {
+fn blend(color: Color, target: Color, amount: f32) -> Color {
+    let scale = (amount.clamp(0.0, 1.0) * 256.0).round() as u16;
+    blend_scaled(color, target, scale)
+}
+
+fn dim_background(palette: &Palette, buffer: &mut Buffer, area: Rect, skip: Rect, amount: f32) {
     if amount == 0.0 {
         return;
     }
     let bg = palette.bg("base");
     let target = palette.bg("dim");
-    for pos in area.positions() {
-        let cell = &mut buffer[pos];
-        if matches!(cell.fg, Color::Rgb(..)) {
-            cell.fg = blend(cell.fg, bg, amount);
-        } else {
-            // Embedded programs may use the terminal palette instead of RGB.
-            cell.modifier.insert(ratatui::style::Modifier::DIM);
+    let fg_scale = (amount.clamp(0.0, 1.0) * 256.0).round() as u16;
+    let bg_scale = ((amount * 0.75).clamp(0.0, 1.0) * 256.0).round() as u16;
+    for y in area.top()..area.bottom() {
+        let in_skip_y = y >= skip.top() && y < skip.bottom();
+        for x in area.left()..area.right() {
+            if in_skip_y && x >= skip.left() && x < skip.right() {
+                continue;
+            }
+            let cell = &mut buffer[(x, y)];
+            if matches!(cell.fg, Color::Rgb(..)) {
+                cell.fg = blend_scaled(cell.fg, bg, fg_scale);
+            } else {
+                // Embedded programs may use the terminal palette instead of RGB.
+                cell.modifier.insert(ratatui::style::Modifier::DIM);
+            }
+            cell.bg = blend_scaled(cell.bg, target, bg_scale);
         }
-        cell.bg = blend(cell.bg, target, amount * 0.75);
     }
 }
 
@@ -730,7 +758,10 @@ fn mode_style(
 }
 
 fn project_path(palette: &Palette, directory: &std::path::Path) -> Line<'static> {
-    let short = std::env::home_dir()
+    static HOME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let short = HOME
+        .get_or_init(std::env::home_dir)
+        .as_deref()
         .and_then(|home| directory.strip_prefix(home).ok())
         .map(|tail| std::path::Path::new("~").join(tail));
     let path = short.as_deref().unwrap_or(directory);

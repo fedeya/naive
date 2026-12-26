@@ -8,6 +8,12 @@ local function on_click(value)
   return links.open(value)
 end
 
+local versions = setmetatable({}, { __mode = "k" })
+local serial = 0
+local function invalidate()
+  versions = setmetatable({}, { __mode = "k" })
+end
+
 ---@type table<string, Naive.TranscriptRenderer>
 local renderers = {}
 
@@ -19,6 +25,7 @@ local function register(kind, render)
   assert(type(render) == "function", "expected a transcript renderer")
   local previous = renderers[kind]
   renderers[kind] = render
+  invalidate()
   return previous
 end
 
@@ -236,12 +243,6 @@ local function render(turn)
   local blocks = { ui.item(turn.prompt) }
   for _, item in ipairs(turn.items) do blocks[#blocks + 1] = ui.item(item) end
   return blocks
-end
-
-local versions = setmetatable({}, { __mode = "k" })
-local serial = 0
-local function invalidate()
-  versions = setmetatable({}, { __mode = "k" })
 end
 
 -- Also returns whether to ask the function. Skip the one that changes nothing.

@@ -154,8 +154,11 @@ impl Scene {
                 change: Change::Item(_) | Change::Delta { .. } | Change::Final { .. },
                 ..
             })
-            | Msg::Command(Command::ScrollPanel { .. } | Command::SetField(..))
+            | Msg::Command(
+                Command::ScrollPanel { .. } | Command::SetField(..) | Command::Prefetch(_),
+            )
             | Msg::Terminal(_)
+            | Msg::Wake
             | Msg::StorageFailed => {}
             Msg::Command(
                 Command::SelectItem(..) | Command::ScrollList(..) | Command::FocusPanel(_),
@@ -192,7 +195,9 @@ impl Scene {
     ) -> Option<(Function, Option<Table>)> {
         let list = self.sources.iter().find(|s| s.id == panel)?.list.as_ref()?;
         let cursor = app.panels.get(panel)?.list.as_ref()?.cursor.as_ref();
-        let item = cursor.and_then(|id| list.items.get(id)).cloned();
+        let item = cursor
+            .and_then(|id| list.items.get(id))
+            .map(|(_, item)| item.clone());
         Some((list.shortcuts.get(keys)?.clone(), item))
     }
 
@@ -216,7 +221,7 @@ impl Scene {
         }
         let list = source.list.as_ref()?;
         match key {
-            Some(key) => Some((list.activate.clone(), Some(list.items.get(key)?.clone()))),
+            Some(key) => Some((list.activate.clone(), Some(list.items.get(key)?.1.clone()))),
             None => Some((list.on_button.clone()?, None)),
         }
     }
@@ -702,12 +707,16 @@ impl Workspace for Runtime {
         mode: ToolMode,
         width: u16,
     ) -> Option<Vec<Span>> {
-        let render = || -> Result<Vec<Span>> {
-            let result = render_tool(&self.lua, "renderers", item, mode, width.into())?;
-            list::line(result.get("summary")?)
+        let render = || -> Result<Option<Vec<Span>>> {
+            let Some(result) = render_tool(&self.lua, "renderers", item, mode, width.into())?
+            else {
+                return Ok(None);
+            };
+            list::line(result.get("summary")?).map(Some)
         };
         render()
             .ok()
+            .flatten()
             .filter(|spans| spans.iter().any(|s| !s.text.is_empty()))
     }
 
@@ -754,9 +763,11 @@ impl Workspace for Runtime {
 
     fn transcript_body(&self, item: &Item, mode: ToolMode, width: usize) -> ToolBody {
         let kind = item.info.kind.as_str();
-        let select = || -> Result<ToolBody> {
-            let result = render_tool(&self.lua, "bodies", item, mode, width)?;
-            Ok(match result.get::<String>("format")?.as_str() {
+        let select = || -> Result<Option<ToolBody>> {
+            let Some(result) = render_tool(&self.lua, "bodies", item, mode, width)? else {
+                return Ok(None);
+            };
+            Ok(Some(match result.get::<String>("format")?.as_str() {
                 "image" => ToolBody::Image(thumbnail(&result, &result, self.cell)?),
                 "markdown" if result.contains_key("images")? => {
                     let mut images = Vec::new();
@@ -771,9 +782,12 @@ impl Workspace for Runtime {
                     ToolBody::Illustrated(images)
                 }
                 name => text_body(name, &result)?,
-            })
+            }))
         };
-        select().unwrap_or_else(|_| ToolBody::Text(self.transcript_format(kind)))
+        select()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| ToolBody::Text(self.transcript_format(kind)))
     }
 
     fn set_focus(&mut self, app: &mut App, focus: Option<bool>) {
@@ -815,6 +829,15 @@ impl Workspace for Runtime {
         height: u16,
         prefix: Option<(&str, bool)>,
     ) -> (Vec<FloatView>, Option<std::time::Duration>) {
+        if self
+            .lent
+            .raw_get::<Option<Table>>("passive")
+            .ok()
+            .flatten()
+            .is_some_and(|table| table.raw_len() == 0)
+        {
+            return (Vec::new(), None);
+        }
         let mut views = Vec::new();
         let mut delay: Option<u32> = None;
         let mut failure = None;
@@ -1077,38 +1100,39 @@ pub(super) fn html_lines(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) 
 }
 
 /// Rows that fit the width, for Lua to place in a dialog.
-pub(super) fn styled_rows(
+pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     lua: &Lua,
-    rows: impl AsRef<[naive_ui::TextRow]>,
+    rows: impl AsRef<[R]>,
     width: usize,
 ) -> Result<Table> {
     let rows = rows.as_ref();
     let lines = lua.create_table_with_capacity(rows.len(), 0)?;
     for row in rows {
+        let row = row.borrow();
         let line = lua.create_table()?;
         for (text, style) in row.spans() {
             let span = lua.create_table_with_capacity(0, 2)?;
-            span.set("text", text)?;
+            span.raw_set("text", text)?;
             if !style.tone.is_empty() {
-                span.set("style", style.tone)?;
+                span.raw_set("style", style.tone)?;
             }
             if style.bold {
-                span.set("bold", true)?;
+                span.raw_set("bold", true)?;
             }
             if style.italic {
-                span.set("italic", true)?;
+                span.raw_set("italic", true)?;
             }
             line.raw_push(span)?;
         }
         if let Some(level) = row.heading {
-            line.set("heading", level)?;
+            line.raw_set("heading", level)?;
         }
         if let Some(background) = row.background {
-            line.set("background", background)?;
+            line.raw_set("background", background)?;
             // Wrapped text only paints behind its characters.
             let space = width.saturating_sub(row.text.width());
-            let span = lua.create_table()?;
-            span.set("text", " ".repeat(space))?;
+            let span = lua.create_table_with_capacity(0, 1)?;
+            span.raw_set("text", " ".repeat(space))?;
             line.raw_push(span)?;
         }
         lines.raw_push(line)?;
@@ -1174,15 +1198,18 @@ fn render_tool(
     item: &Item,
     mode: ToolMode,
     width: usize,
-) -> Result<Table> {
+) -> Result<Option<Table>> {
     let api: Table = lua.globals().get::<Table>("naive")?.get("transcript")?;
-    let renderer = api
+    let Some(renderer) = api
         .get::<Table>(registry)?
-        .get::<Function>(item.info.kind.as_str())?;
-    let view = lua.create_table()?;
-    view.set("expanded", mode == ToolMode::Expanded)?;
-    view.set("live_preview", mode == ToolMode::LivePreview)?;
-    view.set("width", width)?;
+        .get::<Option<Function>>(item.info.kind.as_str())?
+    else {
+        return Ok(None);
+    };
+    let view = lua.create_table_with_capacity(0, 3)?;
+    view.raw_set("expanded", mode == ToolMode::Expanded)?;
+    view.raw_set("live_preview", mode == ToolMode::LivePreview)?;
+    view.raw_set("width", width)?;
     renderer.call((transcript_item(lua, item)?, view))
 }
 
@@ -1198,14 +1225,152 @@ fn text_body(name: &str, spec: &Table) -> Result<ToolBody> {
     })
 }
 
+struct LazyJson {
+    backing: Table,
+    meta: Table,
+}
+
+struct LazyObject {
+    data: std::sync::Arc<serde_json::Value>,
+    cache: Option<Table>,
+}
+
+fn materialize_lazy(lua: &Lua, table: &Table, backing: &Table) -> Result<()> {
+    let Some(data) = backing.raw_get::<Option<mlua::AnyUserData>>(table)? else {
+        return Ok(());
+    };
+    let (value, cache) = {
+        let mut object = data.borrow_mut::<LazyObject>()?;
+        (std::sync::Arc::clone(&object.data), object.cache.take())
+    };
+    backing.raw_set(table, Value::Nil)?;
+    table.set_metatable(None)?;
+    if let serde_json::Value::Object(map) = &*value {
+        for (k, v) in map {
+            let cached = match &cache {
+                Some(cache) => cache.raw_get::<Value>(k.as_str())?,
+                None => Value::Nil,
+            };
+            let entry = if cached.is_nil() {
+                lua.to_value(v)?
+            } else {
+                cached
+            };
+            table.raw_set(k.as_str(), entry)?;
+        }
+    }
+    Ok(())
+}
+
+fn lazy_json_tables(lua: &Lua) -> Result<(Table, Table)> {
+    if let Some(state) = lua.app_data_ref::<LazyJson>() {
+        return Ok((state.backing.clone(), state.meta.clone()));
+    }
+    let backing = lua.create_table()?;
+    let weak = lua.create_table_with_capacity(0, 1)?;
+    weak.raw_set("__mode", "k")?;
+    backing.set_metatable(Some(weak))?;
+
+    let meta = lua.create_table_with_capacity(0, 4)?;
+    let backing_idx = backing.clone();
+    meta.raw_set(
+        "__index",
+        lua.create_function(move |lua, (table, key): (Table, Value)| {
+            let Value::String(key_str) = key else {
+                return Ok(Value::Nil);
+            };
+            let Ok(key_utf8) = key_str.to_str() else {
+                return Ok(Value::Nil);
+            };
+            let Some(data) = backing_idx.raw_get::<Option<mlua::AnyUserData>>(&table)? else {
+                return Ok(Value::Nil);
+            };
+            let mut object = data.borrow_mut::<LazyObject>()?;
+            if let Some(cache) = &object.cache {
+                let hit = cache.raw_get::<Value>(&key_str)?;
+                if !hit.is_nil() {
+                    return Ok(hit);
+                }
+            }
+            let Some(entry) = object.data.as_object().and_then(|map| map.get(&*key_utf8)) else {
+                return Ok(Value::Nil);
+            };
+            let mutable = matches!(
+                entry,
+                serde_json::Value::Object(_) | serde_json::Value::Array(_)
+            );
+            let converted = lua.to_value(entry)?;
+            if mutable {
+                let cache = match &object.cache {
+                    Some(cache) => cache,
+                    None => object.cache.insert(lua.create_table()?),
+                };
+                cache.raw_set(key_str, converted.clone())?;
+            }
+            Ok(converted)
+        })?,
+    )?;
+    let backing_new = backing.clone();
+    meta.raw_set(
+        "__newindex",
+        lua.create_function(move |lua, (table, key, value): (Table, Value, Value)| {
+            materialize_lazy(lua, &table, &backing_new)?;
+            table.raw_set(key, value)
+        })?,
+    )?;
+    let backing_pairs = backing.clone();
+    let next_fn: Function = lua.globals().get("next")?;
+    meta.raw_set(
+        "__pairs",
+        lua.create_function(move |lua, table: Table| {
+            materialize_lazy(lua, &table, &backing_pairs)?;
+            Ok((next_fn.clone(), table, Value::Nil))
+        })?,
+    )?;
+    let backing_mat = backing.clone();
+    meta.raw_set(
+        "__materialize",
+        lua.create_function(move |lua, table: Table| materialize_lazy(lua, &table, &backing_mat))?,
+    )?;
+    lua.set_app_data(LazyJson {
+        backing: backing.clone(),
+        meta: meta.clone(),
+    });
+    Ok((backing, meta))
+}
+
+fn shared_value_to_lua(lua: &Lua, value: &naive_client::SharedValue) -> Result<Value> {
+    let Some(arc) = value.share() else {
+        return Ok(Value::Nil);
+    };
+    match &*arc {
+        serde_json::Value::Object(map) if !map.is_empty() => {
+            let (backing, meta) = lazy_json_tables(lua)?;
+            let table = lua.create_table()?;
+            let object = lua.create_any_userdata(LazyObject {
+                data: arc,
+                cache: None,
+            })?;
+            backing.raw_set(&table, object)?;
+            table.set_metatable(Some(meta))?;
+            Ok(Value::Table(table))
+        }
+        serde_json::Value::Object(_) => Ok(Value::Table(lua.create_table()?)),
+        other => lua.to_value(other),
+    }
+}
+
 fn transcript_item(lua: &Lua, item: &Item) -> Result<Table> {
-    let spec = lua.create_table()?;
-    spec.set("id", item.id.as_str())?;
-    spec.set("kind", item.info.kind.as_str())?;
-    spec.set("title", item.info.title.as_str())?;
-    spec.set("foldable", item.is_foldable())?;
-    spec.set("data", lua.to_value(&item.info.data)?)?;
-    spec.set("status", item_status(item.info.status))?;
+    let spec = lua.create_table_with_capacity(0, 6)?;
+    spec.raw_set("id", item.id.as_str())?;
+    spec.raw_set("kind", item.info.kind.as_str())?;
+    spec.raw_set("title", item.info.title.as_str())?;
+    spec.raw_set("foldable", item.is_foldable())?;
+    let data = shared_value_to_lua(lua, &item.info.data)?;
+    if !data.is_nil() {
+        spec.raw_set("data", data)?;
+    }
+    spec.raw_set("status", item_status(item.info.status))?;
     Ok(spec)
 }
 
@@ -1429,31 +1594,33 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     let active = app.current().is_some_and(|current| current.id == s.id);
     // Reserve the common fields up front for each session in the workspace.
     let item = lua.create_table_with_capacity(0, 32)?;
-    item.set("id", s.id.index() + 1)?;
-    item.set("uuid", s.uuid.to_string())?;
-    item.set("parent", s.parent.map(|id| id.index() + 1))?;
-    item.set(
-        "native_id",
-        s.conversation.as_ref().map(|r| r.native_id.as_str()),
-    )?;
-    if !s.previous_conversations.is_empty() {
-        let previous = s.previous_conversations.iter().map(|segment| {
-            lua.create_table_from([
-                ("provider", segment.conversation.provider.as_str()),
-                ("native_id", segment.conversation.native_id.as_str()),
-            ])
-        });
-        let previous = previous.collect::<Result<Vec<_>>>()?;
-        item.set("previous_conversations", previous)?;
+    item.raw_set("id", s.id.index() + 1)?;
+    item.raw_set("uuid", s.uuid.to_string())?;
+    if let Some(parent) = s.parent {
+        item.raw_set("parent", parent.index() + 1)?;
     }
-    item.set("active", active)?;
-    item.set("visited", app.visited(s.id))?;
-    item.set("updated_at", s.updated_at)?;
-    item.set(
+    if let Some(conv) = &s.conversation {
+        item.raw_set("native_id", conv.native_id.as_str())?;
+        item.raw_set("conversation_provider", conv.provider.as_str())?;
+    }
+    if !s.previous_conversations.is_empty() {
+        let previous = lua.create_table_with_capacity(s.previous_conversations.len(), 0)?;
+        for segment in &s.previous_conversations {
+            let entry = lua.create_table_with_capacity(0, 2)?;
+            entry.raw_set("provider", segment.conversation.provider.as_str())?;
+            entry.raw_set("native_id", segment.conversation.native_id.as_str())?;
+            previous.raw_push(entry)?;
+        }
+        item.raw_set("previous_conversations", previous)?;
+    }
+    item.raw_set("active", active)?;
+    item.raw_set("visited", app.visited(s.id))?;
+    item.raw_set("updated_at", s.updated_at)?;
+    item.raw_set(
         "conversation",
         Resource::get(lua, app, ResourceId::Conversation(s.id))?,
     )?;
-    item.set(
+    item.raw_set(
         "draft_resource",
         Resource::get(lua, app, ResourceId::Draft(s.id))?,
     )?;
@@ -1461,69 +1628,75 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
         Some(turn) => request_list(lua, turn, s.turns.len())?,
         None => lua.create_table()?,
     };
-    item.set("requests", requests)?;
+    item.raw_set("requests", requests)?;
     let options = app.options(s.id);
     let options = options.iter().map(|(o, c)| (*o, c.id.as_str()));
-    item.set("options", option_list(lua, options)?)?;
-    item.set("title", s.title.as_deref())?;
-    item.set("project", project)?;
-    item.set("root", s.project())?;
-    item.set("cwd", s.directory.as_path())?;
-    item.set("provider", app.backend(s.id))?;
-    item.set("send_failed", s.send_failed)?;
-    item.set("has_older", s.has_older())?;
-    item.set("older_failed", s.older_failed)?;
-    item.set("unseen_turns", s.unseen_turns())?;
-    item.set(
-        "conversation_provider",
-        s.conversation.as_ref().map(|r| r.provider.as_str()),
-    )?;
-    item.set("status", Activity::of(s).name())?;
-    item.set("ready", s.setup.is_none())?;
-    item.set("queued", s.queued())?;
-    if let Some(Setup::Running { since, step }) = &s.setup {
-        item.set("setup_seconds", since.elapsed().as_secs())?;
-        item.set("setup_step", step.as_deref())?;
+    item.raw_set("options", option_list(lua, options)?)?;
+    if let Some(title) = s.title.as_deref() {
+        item.raw_set("title", title)?;
     }
-    item.set("unread", s.summary.unread())?;
-    item.set(
+    item.raw_set("project", project)?;
+    item.raw_set("root", s.project())?;
+    item.raw_set("cwd", s.directory.as_path())?;
+    let backend = app.backend(s.id);
+    item.raw_set("provider", backend)?;
+    item.raw_set("send_failed", s.send_failed)?;
+    item.raw_set("has_older", s.has_older())?;
+    item.raw_set("older_failed", s.older_failed)?;
+    item.raw_set("unseen_turns", s.unseen_turns())?;
+    item.raw_set("status", Activity::of(s).name())?;
+    item.raw_set("ready", s.setup.is_none())?;
+    item.raw_set("queued", s.queued())?;
+    if let Some(Setup::Running { since, step }) = &s.setup {
+        item.raw_set("setup_seconds", since.elapsed().as_secs())?;
+        if let Some(step) = step.as_deref() {
+            item.raw_set("setup_step", step)?;
+        }
+    }
+    item.raw_set("unread", s.summary.unread())?;
+    item.raw_set(
         "finished",
         s.summary.result.is_some()
             && s.setup.is_none()
             && s.active_turn().is_none()
             && !matches!(s.history, History::Failed(_)),
     )?;
-    item.set("saved", s.conversation.is_some())?;
-    item.set("stage", s.stage.as_deref())?;
-    item.set(
-        "links",
-        lua.create_table_from(s.links.iter().map(|(k, v)| (k.as_str(), v.as_str())))?,
-    )?;
-    item.set("busy", s.busy())?;
-    item.set("steerable", app.steerable(s.id))?;
-    item.set("background", s.background())?;
-    // A pending switch starts or resumes another conversation.
-    let selected = |r: &naive_client::ConversationRef| r.provider == app.backend(s.id);
-    if let Some(context) = s.context
-        && s.conversation.as_ref().is_some_and(selected)
-    {
-        let window = lua.create_table()?;
-        window.set("used", context.used)?;
-        window.set("limit", context.limit)?;
-        item.set("context", window)?;
+    item.raw_set("saved", s.conversation.is_some())?;
+    if let Some(stage) = s.stage.as_deref() {
+        item.raw_set("stage", stage)?;
     }
-    item.set("has_draft", !s.draft.is_empty())?;
+    let links = lua.create_table_with_capacity(0, s.links.len())?;
+    for (k, v) in &s.links {
+        links.raw_set(k.as_str(), v.as_str())?;
+    }
+    item.raw_set("links", links)?;
+    item.raw_set("busy", s.busy())?;
+    item.raw_set("steerable", app.steerable(s.id))?;
+    item.raw_set("background", s.background())?;
+    // A pending switch starts or resumes another conversation.
+    if let Some(context) = s.context
+        && s.conversation.as_ref().is_some_and(|r| r.provider == backend)
+    {
+        let window = lua.create_table_with_capacity(0, 2)?;
+        window.raw_set("used", context.used)?;
+        window.raw_set("limit", context.limit)?;
+        item.raw_set("context", window)?;
+    }
+    item.raw_set("has_draft", !s.draft.is_empty())?;
     let text = s
         .latest()
         .filter(|turn| !matches!(turn.status, Status::Finished(_)))
         .map_or(&s.draft, |turn| &turn.prompt);
-    let preview: String = text
-        .graphemes(true)
-        .take(80)
-        .take_while(|g| !g.contains(['\r', '\n']))
-        .collect();
-    if !preview.trim().is_empty() {
-        item.set("preview", preview.trim())?;
+    if !text.is_empty() {
+        let preview: String = text
+            .graphemes(true)
+            .take(80)
+            .take_while(|g| !g.contains(['\r', '\n']))
+            .collect();
+        let trimmed = preview.trim();
+        if !trimmed.is_empty() {
+            item.raw_set("preview", trimmed)?;
+        }
     }
     Ok(item)
 }

@@ -254,10 +254,7 @@ impl Renderer {
                     };
                 }
                 if raw.has_hyperlink()? {
-                    let link = hyperlink(term, x, y)?;
-                    if last_link.as_deref() != link.as_deref() {
-                        last_link = link.map(Into::into);
-                    }
+                    update_hyperlink(term, x, y, &mut last_link)?;
                     decoration.link.clone_from(&last_link);
                 }
                 if decoration != Decoration::default() {
@@ -288,19 +285,30 @@ impl Renderer {
     }
 }
 
-fn hyperlink(term: &Terminal, x: u16, y: u16) -> Result<Option<String>> {
+fn update_hyperlink(
+    term: &Terminal,
+    x: u16,
+    y: u16,
+    last_link: &mut Option<Arc<str>>,
+) -> Result<()> {
     let cell = term.grid_ref(Point::Viewport(PointCoordinate { x, y: y.into() }))?;
     // Longer addresses are data rather than something to click.
     let mut bytes = [0; 2048];
     let len = match cell.hyperlink_uri(&mut bytes) {
-        Err(Error::OutOfSpace { .. }) => return Ok(None),
+        Err(Error::OutOfSpace { .. }) => {
+            *last_link = None;
+            return Ok(());
+        }
         len => len?,
     };
     // This text ends up inside a control sequence of the outer terminal.
-    let link = std::str::from_utf8(&bytes[..len]).ok();
-    Ok(link
-        .filter(|link| !link.is_empty() && !link.contains(char::is_control))
-        .map(Into::into))
+    let link = std::str::from_utf8(&bytes[..len])
+        .ok()
+        .filter(|link| !link.is_empty() && !link.contains(char::is_control));
+    if last_link.as_deref() != link {
+        *last_link = link.map(Arc::from);
+    }
+    Ok(())
 }
 
 pub(super) fn bar(frame: &mut Frame, area: Rect, text: &str, palette: &crate::palette::Palette) {

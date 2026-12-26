@@ -17,13 +17,19 @@ pub(super) struct ListSpec {
     pub(super) active: Option<ItemId>,
     pub(super) follow_active: bool,
     keys: Vec<ItemId>,
-    pub(super) items: HashMap<ItemId, Table>,
+    pub(super) items: HashMap<ItemId, (usize, Table)>,
     /// What the plugin passed, for actions on the rows it mounted.
     pub(super) spec: Table,
 }
 
 fn clean(text: String) -> String {
-    text.replace(char::is_control, " ")
+    if text.bytes().all(|b| (0x20..0x7f).contains(&b))
+        || !text.chars().any(char::is_control)
+    {
+        text
+    } else {
+        text.replace(char::is_control, " ")
+    }
 }
 
 pub(crate) fn item_key(value: Value) -> Result<ItemId> {
@@ -45,7 +51,8 @@ impl ListSpec {
         for item in spec.get::<Table>("items")?.sequence_values::<Table>() {
             let item = item?;
             let id = item_key(item.get("id")?)?;
-            if items.insert(id.clone(), item).is_some() {
+            let position = keys.len();
+            if items.insert(id.clone(), (position, item)).is_some() {
                 return Err(Error::runtime("Duplicate list item id"));
             }
             keys.push(id);
@@ -109,7 +116,7 @@ impl ListSpec {
             })
             .or(self.active.as_ref());
         let anchor = state.and_then(|state| state.anchor.as_ref());
-        let index = |key: &ItemId| self.keys.iter().position(|k| k == key);
+        let index = |key: &ItemId| self.items.get(key).map(|(i, _)| *i);
         let header = u16::from(self.heading.is_some() || self.button.is_some());
         let capacity = usize::from(bounds.height.saturating_sub(header) / self.row_height);
         let current = selected.and_then(index).unwrap_or(0);
@@ -140,14 +147,14 @@ impl ListSpec {
             for i in range {
                 let key = &self.keys[i];
                 let active = self.active.as_ref() == Some(key);
-                let state = lua.create_table()?;
-                state.set("focused", focused)?;
-                state.set("selected", focused && key == &nav.selected)?;
-                state.set("active", active)?;
+                let state = lua.create_table_with_capacity(0, 5)?;
+                state.raw_set("focused", focused)?;
+                state.raw_set("selected", focused && key == &nav.selected)?;
+                state.raw_set("active", active)?;
                 let marked = marked.as_ref().is_some_and(|range| range.contains(&i));
-                state.set("marked", marked)?;
-                state.set("width", bounds.width)?;
-                let value: Value = self.render.call((self.items[key].clone(), state))?;
+                state.raw_set("marked", marked)?;
+                state.raw_set("width", bounds.width)?;
+                let value: Value = self.render.call((self.items[key].1.clone(), state))?;
                 list.rows.push(Row {
                     key: key.clone(),
                     active,
@@ -177,18 +184,20 @@ pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
             text: clean(text.to_string_lossy()),
             ..Default::default()
         }]),
-        Value::Table(spans) => spans
-            .sequence_values::<Table>()
-            .map(|span| {
-                let span = span?;
-                Ok(Span {
-                    text: clean(span.get("text")?),
-                    style: span.get::<Option<String>>("style")?.unwrap_or_default(),
-                    bold: span.get("bold")?,
-                    italic: span.get("italic")?,
-                })
-            })
-            .collect(),
+        Value::Table(spans) => {
+            let count = spans.raw_len();
+            let mut out = Vec::with_capacity(count);
+            for i in 1..=count {
+                let span: Table = spans.raw_get(i)?;
+                out.push(Span {
+                    text: clean(span.raw_get("text")?),
+                    style: span.raw_get::<Option<String>>("style")?.unwrap_or_default(),
+                    bold: span.raw_get::<Option<bool>>("bold")?.unwrap_or(false),
+                    italic: span.raw_get::<Option<bool>>("italic")?.unwrap_or(false),
+                });
+            }
+            Ok(out)
+        }
         _ => Err(Error::runtime("Expected text or a line of spans")),
     }
 }
@@ -201,20 +210,20 @@ pub(super) fn styled(row: Value) -> Result<Line> {
     let mut graphics = Vec::new();
     let mut background = None;
     if let Value::Table(parts) = row {
-        background = parts.get("background")?;
+        background = parts.raw_get("background")?;
         let mut place = |column, data: mlua::AnyUserData| -> Result<()> {
             let pixels = data.borrow::<Arc<naive_ui::PixelRow>>()?;
             graphics.push((column, Arc::clone(&pixels)));
             Ok(())
         };
-        if let Some(data) = parts.get::<Option<mlua::AnyUserData>>("pixels")? {
+        if let Some(data) = parts.raw_get::<Option<mlua::AnyUserData>>("pixels")? {
             let prefix: usize = spans.iter().map(|s| s.text.width()).sum();
             place(prefix.min(u16::MAX as usize) as u16, data)?;
         }
-        if let Some(images) = parts.get::<Option<Table>>("graphics")? {
+        if let Some(images) = parts.raw_get::<Option<Table>>("graphics")? {
             for image in images.sequence_values::<Table>() {
                 let image = image?;
-                place(image.get("column")?, image.get("pixels")?)?;
+                place(image.raw_get("column")?, image.raw_get("pixels")?)?;
             }
         }
     }

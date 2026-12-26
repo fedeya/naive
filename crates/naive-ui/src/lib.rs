@@ -69,7 +69,7 @@ pub struct TranscriptView {
 }
 
 /// A folded tool can preview the latest result while its turn is active.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolMode {
     Folded,
     LivePreview,
@@ -196,6 +196,7 @@ pub enum FloatNode {
     Field { placeholder: String },
 }
 
+#[derive(Clone)]
 pub struct Line {
     /// Image strips positioned in terminal columns relative to the line.
     pub graphics: Vec<(u16, std::sync::Arc<PixelRow>)>,
@@ -203,7 +204,7 @@ pub struct Line {
     pub background: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StyledText {
     pub lines: Vec<Line>,
     pub clickable: Vec<bool>,

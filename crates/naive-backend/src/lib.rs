@@ -373,7 +373,12 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/diff.lua"),
             ),
         ] {
-            preload.set(name, lua.load(source).set_name(name).into_function()?)?;
+            preload.set(
+                name,
+                lua.create_function(move |lua, ()| {
+                    lua.load(source).set_name(name).eval::<mlua::MultiValue>()
+                })?,
+            )?;
         }
         let api = lua.create_table()?;
         api.set("json", json_api(&lua)?)?;
@@ -393,6 +398,28 @@ impl Provider {
     }
 }
 
+/// Materialize any lazy proxy tables before serde walks raw table entries.
+fn materialize(value: &Value, depth: u8) -> Result<()> {
+    if depth > 32 {
+        return Ok(());
+    }
+    let Value::Table(table) = value else {
+        return Ok(());
+    };
+    if let Some(meta) = table.metatable()
+        && let Some(expand) = meta.raw_get::<Option<mlua::Function>>("__materialize")?
+    {
+        expand.call::<()>(table)?;
+    }
+    for pair in table.pairs::<Value, Value>() {
+        let (_, entry) = pair?;
+        if entry.is_table() {
+            materialize(&entry, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
 /// Shared JSON conversion for worker and controller scripts.
 pub fn json_api(lua: &Lua) -> Result<Table> {
     let json = lua.create_table()?;
@@ -400,6 +427,7 @@ pub fn json_api(lua: &Lua) -> Result<Table> {
     json.set(
         "encode",
         lua.create_function(|lua, value: Value| {
+            materialize(&value, 0)?;
             let value: serde_json::Value = lua.from_value(value)?;
             Ok(value.to_string())
         })?,

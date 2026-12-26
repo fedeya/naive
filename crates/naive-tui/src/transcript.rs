@@ -35,6 +35,8 @@ struct LayoutKey {
     window: WindowId,
 }
 
+type SummaryCache = HashMap<(usize, usize, ToolMode), (u64, u16, Option<Rc<[naive_ui::Span]>>)>;
+
 #[derive(Default)]
 struct Transcript {
     align_end: bool,
@@ -42,6 +44,7 @@ struct Transcript {
     history: u64,
     projection: Projection,
     turns: BTreeMap<usize, Layout>,
+    summaries: SummaryCache,
 }
 
 // A queued turn has no active provider run yet, but its rows can still change.
@@ -552,7 +555,7 @@ impl Transcript {
         page: usize,
         position: Option<Anchor>,
         ui: &impl Workspace,
-    ) -> Option<(Rows<'_>, &mut Projection, BTreeSet<Anchor>)> {
+    ) -> Option<(Rows<'_>, &mut Projection, BTreeSet<Anchor>, &mut SummaryCache)> {
         if self.history != session.history_revision || self.version != Some(view.version) {
             *self = Self {
                 history: session.history_revision,
@@ -564,7 +567,10 @@ impl Transcript {
         let inner = usize::from(view.width - 2 * gutter(&ui.theme(), view.width));
         let pivot = position.map_or(last_turn, |a| a.turn.min(last_turn));
         let Self {
-            projection, turns, ..
+            projection,
+            turns,
+            summaries,
+            ..
         } = self;
         let mut open = BTreeSet::new();
         // Keep one page of scroll targets on either side of the viewport.
@@ -579,6 +585,7 @@ impl Transcript {
                 item: 0,
                 offset: 0,
             };
+            let before_open = open.len();
             open.extend(
                 view.expanded
                     .range(at(index)..at(index + 1))
@@ -586,6 +593,17 @@ impl Transcript {
                     .filter_map(|a| projection.slot(*a))
                     .filter(|a| projection.is_tool(*a)),
             );
+            if open.len() == before_open {
+                let len = layout.rows.len();
+                let at = position.filter(|_| index == pivot).map_or(len, |p| {
+                    let target = projection.position(p);
+                    layout
+                        .rows
+                        .partition_point(|r| r.anchor <= target)
+                        .saturating_sub(1)
+                });
+                return (len, at);
+            }
             let mut rows = Rows::default();
             layout.project(&mut rows, turn, inner, &open, ui, projection);
             let at = position
@@ -616,7 +634,7 @@ impl Transcript {
         if end == last_turn {
             rows.trim();
         }
-        (rows.len > 0).then_some((rows, projection, open))
+        (rows.len > 0).then_some((rows, projection, open, summaries))
     }
 }
 
@@ -639,6 +657,10 @@ impl Transcripts {
                     .retain(|_, body| std::mem::take(&mut body.used));
                 std::mem::take(&mut layout.used)
             });
+            transcript.projection.prune(&transcript.turns);
+            transcript
+                .summaries
+                .retain(|&(turn, _, _), _| transcript.turns.contains_key(&turn));
             !transcript.turns.is_empty()
         });
     }
@@ -682,7 +704,8 @@ impl Transcripts {
         // Older pages arrive above the visible turns. Leave room there from
         // the first frame, even if the final page won't fill the window.
         let align_end = transcript.align_end || (position.is_none() && session.has_older());
-        let (rows, projection, open) = transcript.viewport(session, view, page, position, ui)?;
+        let (rows, projection, open, summaries) =
+            transcript.viewport(session, view, page, position, ui)?;
         let padding = if align_end {
             page.saturating_sub(rows.len)
         } else {
@@ -904,7 +927,6 @@ impl Transcripts {
                 content.x += geometry.prefix;
                 content.width = geometry.width;
             }
-            let summary;
             let mut line = if let Some(pixels) = &row.line.pixels {
                 crate::graphics::record(&mut hits.graphics, content, pixels);
                 crate::graphics::line(pixels, &palette)
@@ -941,8 +963,29 @@ impl Transcripts {
                 } else {
                     folded_mode(&session.turns[source.turn], source.item)
                 };
-                summary = ui.transcript_summary(item, mode, area.width);
-                match &summary {
+                let entry = summaries.entry((source.turn, source.item, mode));
+                let cached = match entry {
+                    std::collections::hash_map::Entry::Occupied(occupied)
+                        if occupied.get().0 == item.revision && occupied.get().1 == area.width =>
+                    {
+                        occupied.into_mut()
+                    }
+                    std::collections::hash_map::Entry::Occupied(occupied) => {
+                        let rendered = ui
+                            .transcript_summary(item, mode, area.width)
+                            .map(Rc::<[naive_ui::Span]>::from);
+                        let slot = occupied.into_mut();
+                        *slot = (item.revision, area.width, rendered);
+                        slot
+                    }
+                    std::collections::hash_map::Entry::Vacant(vacant) => {
+                        let rendered = ui
+                            .transcript_summary(item, mode, area.width)
+                            .map(Rc::<[naive_ui::Span]>::from);
+                        vacant.insert((item.revision, area.width, rendered))
+                    }
+                };
+                match &cached.2 {
                     Some(spans) => palette.line(spans),
                     None => Line::from(label.fg(palette.fg("warning"))),
                 }
@@ -1231,7 +1274,8 @@ mod tests {
             assert_eq!(draw(&app).0, before);
             let mut info = ItemInfo::message(ItemStatus::Completed);
             info.data = serde_json::json!({"images": [{"offset": 6,
-                "thumbnail": {"columns": 1, "rows": 1, "rgba": "/wAA/w=="}}]});
+                "thumbnail": {"columns": 1, "rows": 1, "rgba": "/wAA/w=="}}]})
+            .into();
             app.update(Msg::Agent(AgentEvent::History {
                 session,
                 conversation,
@@ -1531,7 +1575,7 @@ mod tests {
                     kind: "tool".into(),
                     title: id.into(),
                     status: ItemStatus::Completed,
-                    data: serde_json::json!({"thumbnail": {"columns": 1, "rows": 1, "rgba": "/wAA/w=="}}),
+                    data: serde_json::json!({"thumbnail": {"columns": 1, "rows": 1, "rgba": "/wAA/w=="}}).into(),
                 },
                 text: Some(id.into()),
             })

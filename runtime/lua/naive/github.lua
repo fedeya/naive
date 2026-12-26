@@ -19,8 +19,10 @@ local conflicts = {}
 
 ---@param session Naive.Session
 function M.pull_requests(session)
+  local links = session.links
+  if not links or not next(links) then return {} end
   local entries = {}
-  for url, state in pairs(session.links) do
+  for url, state in pairs(links) do
     local _, number = url:match(pr)
     if number and state ~= "unlinked" then
       local conflicting = state == "open" and conflicts[url:lower()] or nil
@@ -30,10 +32,12 @@ function M.pull_requests(session)
       }
     end
   end
-  table.sort(entries, function(a, b)
-    if a.label == b.label then return a.url < b.url end
-    return a.label < b.label
-  end)
+  if #entries > 1 then
+    table.sort(entries, function(a, b)
+      if a.label == b.label then return a.url < b.url end
+      return a.label < b.label
+    end)
+  end
   return entries
 end
 
@@ -53,11 +57,22 @@ local function tracked(session)
   return urls
 end
 
-local function tracking(session) return #tracked(session) > 0 end
+local function tracking(session)
+  local links = session.links
+  if not links or not next(links) then return false end
+  for url, state in pairs(links) do
+    if (state == "open" or state == "linked") and url:match(pr) then return true end
+  end
+  return false
+end
 
 local function conflicting(session)
-  for _, url in ipairs(tracked(session)) do
-    if conflicts[url:lower()] then return true end
+  local links = session.links
+  if not links or not next(links) or not next(conflicts) then return false end
+  for url, state in pairs(links) do
+    if (state == "open" or state == "linked") and url:match(pr) and conflicts[url:lower()] then
+      return true
+    end
   end
   return false
 end
