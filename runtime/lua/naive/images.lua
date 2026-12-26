@@ -38,13 +38,19 @@ local files = setmetatable({}, { __mode = "k" })
 -- A turn can exceed the entire PNG budget. Repair each miss once across
 -- the redraws caused by this batch, then allow future evictions to recover.
 local repairs, attempts = {}, 0
-local function idle()
-  if running == 0 then repairs, attempts = {}, 0 end
-end
+local latest_idle
 
 local function finished()
   running = running - 1
-  if attempts > 0 and running == 0 then naive.defer(100, idle) end
+  if attempts > 0 and running == 0 then
+    -- Only the last completion can start a full idle interval.
+    local function idle()
+      if latest_idle ~= idle or running > 0 then return end
+      repairs, attempts, latest_idle = {}, 0, nil
+    end
+    latest_idle = idle
+    naive.defer(100, idle)
+  end
   naive.transcript.invalidate()
   ui.redraw()
 end

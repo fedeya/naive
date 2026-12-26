@@ -6,6 +6,7 @@ naive.defer = function(ms, run)
   if ms == 0 then
     pending[#pending + 1] = run
   else
+    t.eq(100, ms)
     idle = run
   end
 end
@@ -90,4 +91,41 @@ t.it("keeps occurrences distinct and stops when the working set exceeds cache ca
   idle()
   images.resolve(a)
   t.eq(1, #pending)
+end)
+
+t.it("only reopens recovery after the last load has been idle for 100 ms", function()
+  pending = {}
+  local a, b = { graphic = "a" }, { graphic = "b" }
+  local calls = 0
+  -- Every decoded PNG is immediately evicted under pressure.
+  naive.image.cached = function()
+    return false, true
+  end
+  naive.image.decode = function(image)
+    calls = calls + 1
+    return image
+  end
+
+  images.resolve(a)
+  finish() -- t = 0
+  local first = idle
+  images.resolve(b)
+  finish() -- t = 95
+  local last = idle
+  first() -- t = 100, simulate delivery of a superseded timer
+  for _ = 1, 256 do
+    images.resolve(a)
+    images.resolve(b)
+  end
+  t.eq(0, #pending)
+  t.eq(2, calls)
+
+  last() -- t = 195
+  images.resolve(b)
+  images.resolve(b)
+  t.eq(1, #pending)
+  finish()
+  t.eq(3, calls)
+  images.resolve(b)
+  t.eq(0, #pending)
 end)
