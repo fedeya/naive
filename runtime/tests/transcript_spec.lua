@@ -244,6 +244,51 @@ t.describe("Image previews", function()
     t.eq({}, transcript.bodies.message(item).images)
   end)
 
+  t.it("loads a restored video once after layout and retains the link on failure", function()
+    local pending, calls = {}, 0
+    local path = "/work/demo clip.mp4"
+    local stat = { type = "file", size = 42, mtime = 1 }
+    naive.fs.stat = function() return stat end
+    local video = require("naive.video")
+    local source = { video = true, path = path, key = video.key(path, stat) }
+    local placeholder = { width = 640, height = 360, source = source }
+    local item = { data = { images = { { offset = 10, thumbnail = placeholder, video = path } } } }
+    local function render() return transcript.bodies.message(item).images end
+    naive.defer = function(_, run) pending[#pending + 1] = run end
+    naive.system = function(argv, opts)
+      calls = calls + 1
+      t.eq("ffmpeg", argv[1])
+      t.eq(path, opts.stdin_path)
+      assert(opts.binary)
+      return calls == 1 and { code = 0, stdout = "png" } or { code = 1 }
+    end
+    naive.image.decode = function(bytes)
+      t.eq("png", bytes)
+      return { width = 180, height = 360, graphic = "abc" }
+    end
+    t.eq(placeholder, render()[1].thumbnail)
+    t.eq(path, render()[1].value)
+    t.eq(0, calls)
+    t.eq(1, #pending)
+    pending[1]()
+    t.eq("abc", render()[1].thumbnail.graphic)
+    t.eq(path, render()[1].value)
+    t.eq(1, #pending)
+    stat.mtime = 2
+    source.key = video.key(path, stat)
+    t.eq(placeholder, render()[1].thumbnail)
+    pending[2]()
+    t.eq({}, render())
+    t.eq(2, #pending)
+    stat.mtime = 3
+    source.key = video.key(path, stat)
+    t.eq(placeholder, render()[1].thumbnail)
+    stat.mtime = 4
+    pending[3]()
+    t.eq(2, calls)
+    t.eq({}, render())
+  end)
+
   t.it("opens video posters in the system player and skips them in :images", function(app)
     app:open("/work/project")
     local path = "/work/project/demo clip.mp4"

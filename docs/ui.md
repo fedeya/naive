@@ -780,6 +780,7 @@ local branch, status = naive.task.all({
 
 - `command` is a program followed by its arguments. No shell interprets them. Use `{ "sh", "-c", text }` when you need one.
 - `opts.cwd` defaults to the current project. `opts.env` adds variables. `opts.stdin` is text to send. `opts.timeout` is in milliseconds.
+- Use `opts.stdin_path` to give a program a seekable regular file as standard input, for example a video decoder or an archive reader. Relative paths start in the process working directory. Choose either `stdin_path` or `stdin`.
 - With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues bytes exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
 - `opts.binary = true` preserves stdout bytes, including NUL and invalid UTF-8, in the Lua string `result.stdout`. Add `opts.on_stdout` to receive the bytes as they arrive, in one string split anywhere. Protocols such as LSP, whose messages do not end in a newline, need this. Stderr stays text. Use binary capture for Git blobs or screenshots.

@@ -459,12 +459,10 @@ end
 -- One row per item. Those that need more unfold.
 ---@param buf Naive.Buffer
 ---@param id string
----@param text string
----@param width integer
-local function item(buf, id, text, width)
-  local lines = ui.markdown(text, math.max(1, width - 10))
-  local first = table.remove(lines, 1) or {}
-  if #lines == 0 then
+---@param lines Naive.Span[][]
+local function item(buf, id, lines)
+  local first = { table.unpack(lines[1] or {}) }
+  if #lines <= 1 then
     table.insert(first, 1, ui.span("    • ", "muted"))
     return buf:line(first, { id = id })
   end
@@ -473,18 +471,17 @@ local function item(buf, id, text, width)
   -- A wrapped line keeps the space where it broke.
   if not open then first[#first + 1] = ui.span(first[#first].text:find(" $") and "…" or " …", "muted") end
   buf:fold(id, first, function()
-    for i, line in ipairs(lines) do
-      table.insert(line, 1, ui.span("      "))
-      buf:line(line, { id = id .. ":" .. i, toggle = id })
+    for i = 2, #lines do
+      buf:line({ ui.span("      "), table.unpack(lines[i]) }, { id = id .. ":" .. (i - 1), toggle = id })
     end
   end)
 end
 
 ---@param buf Naive.Buffer
----@param text string
+---@param parts Epic.Section[]
 ---@param tasks Epic.Task[]
 ---@param width integer
-local function contents(buf, text, tasks, width)
+local function contents(buf, parts, tasks, width, markdown)
   local function rows(list)
     for _, task in ipairs(list) do
       buf:line(row(task, width), { id = "task:" .. task.session.uuid, session = task.session.id })
@@ -497,16 +494,15 @@ local function contents(buf, text, tasks, width)
         -- Follow the text, so a fold stays put when other items change.
         local id = ("item:%s:%s"):format(part.name or "", block.text)
         seen[id] = (seen[id] or 0) + 1
-        item(buf, seen[id] > 1 and id .. ":" .. seen[id] or id, block.text, width)
+        item(buf, seen[id] > 1 and id .. ":" .. seen[id] or id, markdown(block, 10))
       else
-        for _, line in ipairs(ui.markdown(block.text, math.max(1, width - 6))) do
-          table.insert(line, 1, ui.span("    "))
-          buf:line(line)
+        for _, line in ipairs(markdown(block, 6)) do
+          buf:line({ ui.span("    "), table.unpack(line) })
         end
       end
     end
   end
-  local parts, first = M.outline(text), 1
+  local first = 1
   if parts[1] and not parts[1].name then
     notes(parts[1])
     first = 2
@@ -534,10 +530,10 @@ local function contents(buf, text, tasks, width)
   end
 end
 
----@param text string
+---@param parts Epic.Section[]
 ---@return integer
-local function asked(text)
-  for _, part in ipairs(M.outline(text)) do
+local function asked(parts)
+  for _, part in ipairs(parts) do
     if part.name == questions then return part.items end
   end
   return 0
@@ -556,8 +552,19 @@ local resource = {
     if not text then return end
     -- Rendering cannot list sessions or read files, so keep a copy.
     local tasks, visible, expanded = {}, false, {}
+    -- A task update can redraw the panel without changing any of its notes.
+    -- Keep one width per resource. Folds decorate copies of the cached lines.
+    local parts, lines, width = M.outline(text), {}
+    local function markdown(block, indent)
+      if not lines[block] then lines[block] = ui.markdown(block.text, math.max(1, width - indent)) end
+      return lines[block]
+    end
     local function refresh()
-      text, tasks = read(id) or text, {}
+      local latest = read(id)
+      if latest and latest ~= text then
+        text, parts, lines = latest, M.outline(latest), {}
+      end
+      tasks = {}
       local sessions = naive.sessions.list()
       for _, session in ipairs(sessions) do
         if session.links[link] == id then tasks = M.tasks(sessions, session.id) end
@@ -587,13 +594,14 @@ local resource = {
             return key == "tasks" or title ~= nil and not M.folded[title]
           end,
         }
-        contents(buf, text, tasks, win.width)
+        if width ~= win.width then width, lines = win.width, {} end
+        contents(buf, parts, tasks, win.width, markdown)
         buf:map("e", function() edit(id) end)
         buf:map("q", function() naive.windows.close(win.id) end)
         return ui.column {
           ui.text({
             { ui.span("  " .. naive.str.truncate(name(text), math.max(0, win.width - 4)), "info", true) },
-            { ui.span("  " .. naive.str.truncate(progress(tasks, asked(text)), math.max(0, win.width - 4)), "muted") }, "",
+            { ui.span("  " .. naive.str.truncate(progress(tasks, asked(parts)), math.max(0, win.width - 4)), "muted") }, "",
           }, { key = "heading", height = 3 }),
           buf:view {
             key = "epic", title = "Epic",

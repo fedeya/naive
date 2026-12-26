@@ -2141,7 +2141,9 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         cwd: spec.get("cwd")?,
         env: env.unwrap_or_default().into_iter().collect(),
         stdin: match spec.get::<Value>("stdin")? {
-            Value::Nil => None,
+            Value::Nil => spec
+                .get::<Option<PathBuf>>("stdin_path")?
+                .map(ProcessInput::File),
             Value::Boolean(true) => Some(ProcessInput::Pipe),
             Value::String(text) => Some(ProcessInput::Text(text.to_str()?.to_owned())),
             _ => return Err(mlua::Error::runtime("expected stdin to be text or true")),

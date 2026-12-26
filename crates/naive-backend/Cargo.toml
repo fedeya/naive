@@ -14,6 +14,6 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tempfile.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 mlua = { workspace = true, features = ["serde"] }
 pulldown-cmark.workspace = true

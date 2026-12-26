@@ -2,7 +2,7 @@
 //! from a worker or from the image store of an embedded terminal. A child PTY
 //! cannot supply terminal commands here.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::{self, Write},
     sync::Arc,
 };
@@ -353,11 +353,23 @@ fn ceil(length: i64, by: i64) -> i64 {
     (length + by - 1) / by
 }
 
+// At most 24 MiB of RGBA pixels offscreen in each attached terminal.
+const RECENT_IMAGES: usize = 4;
+const MAX_CACHED_PIXELS: u64 = (6 << 20) / 4;
+
 #[derive(Default)]
 pub(crate) struct Graphics {
     cell: Option<(u16, u16)>,
     next: u32,
-    visible: BTreeMap<String, (u32, Vec<Placement>)>,
+    visible: BTreeMap<String, Upload>,
+    // Only IDs, never another copy of the PNG. The terminal keeps the pixels.
+    recent: VecDeque<(String, u32)>,
+}
+
+struct Upload {
+    id: u32,
+    places: Vec<Placement>,
+    reusable: bool,
 }
 
 impl Graphics {
@@ -401,25 +413,40 @@ impl Graphics {
             }
             wanted
                 .entry(key.clone())
-                .or_insert_with(|| (&strip.image, Vec::new()))
+                .or_insert_with(|| (strip, Vec::new()))
                 .1
                 .push(place);
         }
         let mut old = std::mem::take(&mut self.visible);
         if resized {
-            for (id, _) in std::mem::take(&mut old).values() {
+            let visible = old.values().map(|upload| upload.id);
+            let hidden = self.recent.drain(..).map(|(_, id)| id);
+            for id in visible.chain(hidden) {
                 write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
             }
+            old.clear();
         }
-        for (key, (image, places)) in wanted {
-            let id = if let Some((id, previous)) = old.remove(&key) {
-                if places == previous {
-                    self.visible.insert(key, (id, places));
+        for (key, (strip, places)) in wanted {
+            let image = &strip.image;
+            let reusable = matches!(strip.layout, Layout::Inline { .. })
+                && u64::from(image.width) * u64::from(image.height) <= MAX_CACHED_PIXELS;
+            let id = if let Some(previous) = old.remove(&key) {
+                let id = previous.id;
+                if places == previous.places {
+                    self.visible.insert(
+                        key,
+                        Upload {
+                            reusable,
+                            ..previous
+                        },
+                    );
                     continue;
                 }
                 // Lowercase i removes placements but keeps the transmitted PNG.
                 write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
                 id
+            } else if let Some(index) = self.recent.iter().position(|(k, _)| k == &key) {
+                self.recent.remove(index).unwrap().1
             } else {
                 self.next = self.next.wrapping_add(1).max(1);
                 transmit(out, self.next, image)?;
@@ -447,10 +474,27 @@ impl Graphics {
                 }
                 write!(out, "\x1b\\")?;
             }
-            self.visible.insert(key, (id, places));
+            self.visible.insert(
+                key,
+                Upload {
+                    id,
+                    places,
+                    reusable,
+                },
+            );
         }
         // Remove the rest last, so a sharper copy replaces a preview without a gap.
-        for (id, _) in old.values() {
+        for (key, upload) in old {
+            let id = upload.id;
+            if upload.reusable {
+                write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
+                self.recent.push_back((key, id));
+            } else {
+                write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
+            }
+        }
+        while self.recent.len() > RECENT_IMAGES {
+            let (_, id) = self.recent.pop_front().unwrap();
             write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
         }
         Ok(())
@@ -512,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn placement_moves_without_retransmission_and_is_released() {
+    fn inline_images_survive_scrolling_offscreen_until_eviction_or_resize() {
         use ghostty_vt::kitty::graphics::{RustPngDecoder, set_png_decoder};
         set_png_decoder(Some(Box::new(RustPngDecoder::new()))).unwrap();
         let mut term = Terminal::new(TerminalOptions::default()).unwrap();
@@ -552,7 +596,35 @@ mod tests {
             assert!(paint(std::slice::from_ref(&strip)).is_empty());
         }
         term.vt_write(&paint(&[]));
+        {
+            let snapshot = renderer.update(&term).unwrap();
+            assert!(images.update(&snapshot).unwrap().next().is_none());
+        }
+        let back = paint(std::slice::from_ref(&strip));
+        assert!(!String::from_utf8_lossy(&back).contains("a=t,"));
+        term.vt_write(&back);
+        {
+            let snapshot = renderer.update(&term).unwrap();
+            let mut iter = images.update(&snapshot).unwrap();
+            assert_eq!(iter.next().unwrap().unwrap().image_id, 1);
+        }
+        for n in 2..=5 {
+            strip.image = Arc::new(Graphic {
+                key: n.to_string(),
+                width: 1,
+                height: 2,
+                pixels: Pixels::Png,
+                data: strip.image.data.clone(),
+            });
+            term.vt_write(&paint(std::slice::from_ref(&strip)));
+        }
+        term.vt_write(&paint(&[]));
         assert!(term.kitty_graphics().unwrap().image(1).is_none());
+        assert!(term.kitty_graphics().unwrap().image(2).is_some());
+        let mut reset = vec![];
+        graphics.paint(&[], &mut buffer, true, &mut reset).unwrap();
+        term.vt_write(&reset);
+        assert!(term.kitty_graphics().unwrap().image(2).is_none());
     }
 
     #[test]

@@ -189,12 +189,12 @@ async fn execute(
     let mut command = Command::new(&spec.argv[0]);
     command
         .args(&spec.argv[1..])
-        .current_dir(cwd)
+        .current_dir(&cwd)
         .envs(spec.env)
-        .stdin(if spec.stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
+        .stdin(match &spec.stdin {
+            Some(ProcessInput::File(path)) => naive_backend::file_stdin(cwd.join(path)).await?,
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -410,6 +410,21 @@ printf '%s\n' "$@"
                 ProcessEvent::Exited(result) => return (lines, result),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn file_input_is_relative_to_the_child_and_rejects_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("demo clip"), b"abc\0\xff").unwrap();
+        let mut spec = shell("cat");
+        spec.cwd = Some(dir.path().into());
+        spec.stdin = Some(ProcessInput::File("demo clip".into()));
+        let mut processes = Processes::new();
+        let (_, result) = finish(&mut processes, spec.clone()).await;
+        assert_eq!(result.stdout, b"abc\0\xff");
+        spec.stdin = Some(ProcessInput::File(".".into()));
+        let (_, result) = finish(&mut processes, spec).await;
+        assert!(result.error.unwrap().contains("regular file"));
     }
 
     #[tokio::test]

@@ -216,6 +216,21 @@ async fn read_bytes(pipe: impl tokio::io::AsyncRead + Unpin) -> io::Result<Vec<u
     Ok(bytes)
 }
 
+/// Keep file input seekable for tools which read headers at the end of a file.
+pub async fn file_stdin(path: std::path::PathBuf) -> io::Result<Stdio> {
+    use rustix::fs::{Mode, OFlags, open};
+    tokio::task::spawn_blocking(move || {
+        // A path can become a FIFO between a plugin's stat and launch.
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
+        let file = std::fs::File::from(open(path, flags, Mode::empty())?);
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("Expected a regular file for stdin"));
+        }
+        Ok(Stdio::from(file))
+    })
+    .await?
+}
+
 async fn run_once(
     argv: Vec<String>,
     input: Option<String>,
@@ -225,12 +240,7 @@ async fn run_once(
         .split_first()
         .ok_or_else(|| io::Error::other("Empty command"))?;
     let stdin = match input {
-        Some(path) => {
-            if !std::fs::metadata(&path)?.is_file() {
-                return Err(io::Error::other("Expected a regular file for stdin"));
-            }
-            Stdio::from(std::fs::File::open(path)?)
-        }
+        Some(path) => file_stdin(path.into()).await?,
         None => Stdio::null(),
     };
     let mut command = Command::new(program);

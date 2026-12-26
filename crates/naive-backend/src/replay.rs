@@ -1571,6 +1571,13 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
     let text = format!(
         "{link} {link} [bad](missing.webm) ![web](https://example.org/a.mov) `[code](clip.mkv)`"
     );
+    let history = super::message_data(lua, &text, dir.path().to_str(), true).unwrap();
+    assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 0);
+    assert_eq!(history["images"].as_array().unwrap().len(), 1);
+    let pending = &history["images"][0];
+    assert_eq!(pending["video"], json!(path));
+    assert_eq!(pending["thumbnail"]["source"]["video"], true);
+    assert_eq!(pending["thumbnail"]["source"]["path"], json!(path));
     let data = super::message_data(lua, &text, dir.path().to_str(), false).unwrap();
     assert_eq!(data["images"].as_array().unwrap().len(), 1);
     let entry = &data["images"][0];

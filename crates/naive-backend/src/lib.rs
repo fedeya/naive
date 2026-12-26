@@ -8,6 +8,7 @@ mod thumbnail;
 mod transport;
 
 pub use fs::fs_api;
+pub use process::file_stdin;
 pub use protocol::InMemory;
 pub use thumbnail::{OriginalImage, decode_image, graphic, original_image};
 pub use transport::{Event, Host, failure};
@@ -344,6 +345,10 @@ impl Provider {
             (
                 "naive.backends.thinking",
                 include_str!("../../../runtime/lua/naive/backends/thinking.lua"),
+            ),
+            (
+                "naive.video",
+                include_str!("../../../runtime/lua/naive/video.lua"),
             ),
             (
                 "naive.backends.images",
