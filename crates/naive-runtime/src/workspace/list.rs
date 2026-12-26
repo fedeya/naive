@@ -110,11 +110,24 @@ impl ListSpec {
             .or(self.active.as_ref());
         let anchor = state.and_then(|state| state.anchor.as_ref());
         let index = |key: &ItemId| self.keys.iter().position(|k| k == key);
-        let marked = anchor.and_then(index).zip(selected.and_then(index));
+        let header = u16::from(self.heading.is_some() || self.button.is_some());
+        let capacity = usize::from(bounds.height.saturating_sub(header) / self.row_height);
+        let current = selected.and_then(index).unwrap_or(0);
+        let step = state.and_then(|list| list.wheel).unwrap_or_default();
+        let position = current
+            .saturating_add_signed(step)
+            .min(self.keys.len().saturating_sub(1));
+        let row = state.and_then(|list| {
+            list.wheel?;
+            // Wheel movement keeps the cursor on its screen row. When switching
+            // back to keys, approach the center without scrolling backwards.
+            let center = capacity / 2;
+            let moved = current.saturating_sub(list.position.saturating_sub(list.row));
+            Some(moved.clamp(list.row.min(center), list.row.max(center)))
+        });
+        let marked = anchor.and_then(index).map(|a| (a, position));
         let marked = marked.map(|(a, b)| a.min(b)..=a.max(b));
         let gone = anchor.is_some() && marked.is_none();
-        let header = u16::from(self.heading.is_some() || self.button.is_some());
-        let capacity = bounds.height.saturating_sub(header) / self.row_height;
         let mut list = List {
             heading: self.heading.clone(),
             button: self.button.clone(),
@@ -122,7 +135,8 @@ impl ListSpec {
             rows: vec![],
             navigation: None,
         };
-        if let Some((nav, range)) = Navigation::window(&self.keys, selected, capacity.into()) {
+        if let Some((nav, range)) = Navigation::window(&self.keys, position, capacity, row) {
+            let cursor_row = position - range.start;
             for i in range {
                 let key = &self.keys[i];
                 let active = self.active.as_ref() == Some(key);
@@ -145,9 +159,8 @@ impl ListSpec {
                     lines: lines(value, self.row_height)?,
                 });
             }
-            let position = self.keys.iter().position(|key| *key == nav.selected);
             app.panels
-                .place_cursor(panel, nav.selected.clone(), position.unwrap_or_default());
+                .place_cursor(panel, nav.selected.clone(), position, cursor_row);
             list.navigation = Some(nav);
         }
         if gone {

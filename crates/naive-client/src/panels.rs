@@ -41,6 +41,7 @@ pub struct Panel {
     pub list: Option<ListState>,
 }
 
+#[derive(Default)]
 pub struct ListState {
     pub(crate) shortcuts: Vec<String>,
     pub cursor: Option<ItemId>,
@@ -48,6 +49,10 @@ pub struct ListState {
     pub anchor: Option<ItemId>,
     /// Where the cursor was last drawn, in case its item goes away.
     pub position: usize,
+    /// Actual row of the cursor in the last frame.
+    pub row: usize,
+    /// Pending wheel movement. Some(0) keeps the row on subsequent draws.
+    pub wheel: Option<isize>,
     active: Option<ItemId>,
     follow_active: bool,
 }
@@ -288,20 +293,15 @@ impl Panels {
         shortcuts: Vec<String>,
     ) -> PanelId {
         let (id, panel) = self.view(key, title, |p| p.list.is_some());
-        let (cursor, anchor, position) = panel
+        let previous = panel
             .list
             .take()
-            .filter(|old| !follow_active || old.active == active)
-            .map_or((None, None, 0), |old| {
-                (old.cursor, old.anchor, old.position)
-            });
+            .filter(|old| !follow_active || old.active == active);
         panel.list = Some(ListState {
             shortcuts,
-            cursor,
-            anchor,
-            position,
             active,
             follow_active,
+            ..previous.unwrap_or_default()
         });
         id
     }
@@ -350,29 +350,33 @@ impl Panels {
         }
     }
 
+    pub(crate) fn list_mut(&mut self, id: PanelId) -> Option<&mut ListState> {
+        self.registry.entries.get_mut(&id)?.list.as_mut()
+    }
+
     pub fn select(&mut self, id: PanelId, key: Option<ItemId>) {
-        if let Some(panel) = self.registry.entries.get_mut(&id)
-            && let Some(list) = &mut panel.list
-        {
+        if let Some(list) = self.list_mut(id) {
             list.cursor = key;
+            list.wheel = None;
         }
     }
 
     /// Start a selection at an item, or end it with `None`.
     pub fn set_anchor(&mut self, id: PanelId, key: Option<ItemId>) {
-        if let Some(panel) = self.registry.entries.get_mut(&id)
-            && let Some(list) = &mut panel.list
-        {
+        if let Some(list) = self.list_mut(id) {
             list.anchor = key;
         }
     }
 
     /// Remember what a frame shows under the cursor.
-    pub fn place_cursor(&mut self, id: PanelId, key: ItemId, position: usize) {
-        self.select(id, Some(key));
-        let panel = self.registry.entries.get_mut(&id);
-        if let Some(list) = panel.and_then(|p| p.list.as_mut()) {
+    pub fn place_cursor(&mut self, id: PanelId, key: ItemId, position: usize, row: usize) {
+        if let Some(list) = self.list_mut(id) {
+            list.cursor = Some(key);
             list.position = position;
+            list.row = row;
+            if list.wheel.is_some() {
+                list.wheel = Some(0);
+            }
         }
     }
 
@@ -441,6 +445,7 @@ impl Panels {
             && list.follow_active
         {
             list.cursor = list.active.clone();
+            list.wheel = None;
             list.anchor = None;
         }
         self.focused = id;
