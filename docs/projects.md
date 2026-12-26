@@ -111,7 +111,7 @@ naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
 
 ## Coordinate an epic
 
-Some work takes several tasks and days, such as a migration. The [epic plugin](../runtime/pack/opt/epic/init.lua) keeps it together. It comes with Naive and is off by default, because it adds tools and instructions to every session. To try it, type [`:plugins`](ui.md#optional-plugins), choose `epic` and press Enter before starting a conversation. To keep it on across restarts, add this line to `init.lua`.
+Some work takes several tasks and days, such as a migration. The [epic plugin](../runtime/pack/opt/epic/init.lua) keeps it together. It comes with Naive and is off by default, because it adds tools and instructions to every session. To try it, type [`:plugins`](ui.md#optional-plugins), choose `epic` and press `e` before starting a conversation. To keep it on across restarts, add this line to `init.lua`.
 
 ```lua
 naive.pack.add("epic")

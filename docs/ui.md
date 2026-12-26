@@ -24,7 +24,16 @@ Run `lua-language-server --check=. --checklevel=Hint` from the repository root t
 
 ## Optional plugins
 
-Type `:plugins` to see the optional plugins in this workspace. Select one and press Enter to enable it until restart. This affects the whole workspace. Agents already running may need a new conversation to receive new tools and instructions.
+Type `:plugins` to open the bundled plugin catalog in its own tab. The command reuses the `plugins://all` view. Move with `j` and `k`. A single plugin starts expanded.
+
+| Key | Action |
+|---|---|
+| `Enter` | Expand or fold the plugin under the cursor. |
+| `e` | Enable it for the whole workspace until restart, keeping the catalog open. |
+| `y` | Copy the Lua call to paste into `init.lua`. |
+| `q` | Close the catalog. |
+
+These keys also work inside the plugin documentation. Agents already running may need a new conversation to receive new tools and instructions.
 
 To enable [Epic](projects.md#coordinate-an-epic) before Naive restores your windows, put this in `init.lua`. Remove the line and restart to turn it off. An existing `require("naive.epic").setup()` still works.
 
@@ -32,7 +41,7 @@ To enable [Epic](projects.md#coordinate-an-epic) before Naive restores your wind
 naive.pack.add("epic")
 ```
 
-Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. Each directory supplies a module called `naive.<name>`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the picker. For example, to bundle a second plugin, create `runtime/pack/opt/board/init.lua` with this content.
+Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. Each directory supplies a module called `naive.<name>`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle a second plugin, create `runtime/pack/opt/board/init.lua` with this content.
 
 ```lua
 -- Share notes across sessions
@@ -46,9 +55,9 @@ end
 return M
 ```
 
-Rebuild Naive or run `scripts/preview reload` to see the new entry in `:plugins`. A sibling `view.lua` is available as `require("naive.board.view")`. The catalog reads the description without running the module. `naive.pack.list()` returns copies of the entries sorted by name, each with `name`, `module`, `desc` and `enabled`.
+Rebuild Naive or run `scripts/preview reload` to see the new entry in `:plugins`. A sibling `view.lua` is available as `require("naive.board.view")`. Put a [README.md](../runtime/pack/opt/epic/README.md) beside `init.lua` to show a Markdown guide when the plugin expands. Without a README, the view uses the short description. Naive includes both in the build so browsing runs no plugin code. `naive.pack.list()` returns copies of the entries sorted by name, each with `name`, `module`, `desc`, `readme` and `enabled`.
 
-The picker calls `naive.pack.add("board")`. This requires the module and calls its `setup(opts)` once. Accept nil for the default options. To pass options, use `naive.pack.add("board", { title = "Work" })` in `init.lua`. Repeating the call without options does nothing. Passing options after activation raises an error. A module that also supports direct setup can expose `is_enabled()` so the picker recognizes it.
+Pressing `e` on Board calls `naive.pack.add("board")`. This requires the module and calls its `setup(opts)` once. Accept nil for the default options. To pass options, use `naive.pack.add("board", { title = "Work" })` in `init.lua`. Repeating the call without options does nothing. Passing options after activation raises an error. A module that also supports direct setup can expose `is_enabled()` so the catalog recognizes it.
 
 The catalog covers bundled plugins. Use [plugin directories](#plugin-directories) for trusted local modules. Naive does not download plugins.
 

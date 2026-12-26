@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-pub fn entries(runtime: &Path) -> io::Result<BTreeMap<String, String>> {
+pub fn entries(runtime: &Path) -> io::Result<BTreeMap<String, (String, String)>> {
     let mut entries = BTreeMap::new();
     for entry in fs::read_dir(runtime.join("pack/opt"))? {
         let dir = entry?.path();
@@ -29,7 +29,12 @@ pub fn entries(runtime: &Path) -> io::Result<BTreeMap<String, String>> {
         }
         let mut line = String::new();
         BufReader::new(fs::File::open(path)?).read_line(&mut line)?;
-        entries.insert(name.into_owned(), line);
+        let readme = match fs::read_to_string(dir.join("README.md")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        entries.insert(name.into_owned(), (line, readme));
     }
     Ok(entries)
 }
@@ -46,9 +51,14 @@ mod tests {
         fs::create_dir_all(opt.join("empty")).unwrap();
         fs::write(opt.join("board/init.lua"), "-- Notes\nerror('unexpected')").unwrap();
         fs::write(opt.join("board/view.lua"), "return {}").unwrap();
+        fs::write(opt.join("board/README.md"), "# Board").unwrap();
+        fs::create_dir_all(opt.join("plain")).unwrap();
+        fs::write(opt.join("plain/init.lua"), "return {}").unwrap();
         let index = entries(root.path()).unwrap();
-        assert_eq!(index.len(), 1);
-        assert_eq!(index["board"], "-- Notes\n");
+        assert_eq!(index.len(), 2);
+        assert_eq!(index["board"].0, "-- Notes\n");
+        assert_eq!(index["board"].1, "# Board");
+        assert!(index["plain"].1.is_empty());
         fs::create_dir_all(root.path().join("lua/naive/board")).unwrap();
         assert!(entries(root.path()).is_err());
     }

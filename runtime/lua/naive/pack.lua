@@ -1,4 +1,9 @@
+---@class Naive.PluginSource
+---@field line string
+---@field readme string
+
 ---@class Naive.Plugin
+---@field readme string
 ---@field name string
 ---@field module string
 ---@field desc string
@@ -12,7 +17,7 @@ local function active(plugin)
   return plugin.enabled or (type(mod) == "table" and type(mod.is_enabled) == "function" and mod.is_enabled() == true)
 end
 
----@param entries table<string, string> First line of each optional init.lua.
+---@param entries table<string, Naive.PluginSource>
 ---@return Naive.Pack
 return function(entries)
   ---@class Naive.Pack
@@ -20,10 +25,10 @@ return function(entries)
   ---@type table<string, Naive.Plugin>
   local plugins = {}
   local loading = {}
-  for name, line in pairs(entries) do
+  for name, entry in pairs(entries) do
     plugins[name] = {
       name = name, module = "naive." .. name, enabled = false,
-      desc = line:match("^%-%- (.-)%s*$") or "",
+      readme = entry.readme, desc = entry.line:match("^%-%- (.-)%s*$") or "",
     }
   end
 
@@ -31,7 +36,9 @@ return function(entries)
   function M.list()
     local items = {}
     for name, plugin in pairs(plugins) do
-      items[#items + 1] = { name = name, module = plugin.module, desc = plugin.desc, enabled = active(plugin) }
+      items[#items + 1] = {
+        name = name, module = plugin.module, desc = plugin.desc, readme = plugin.readme, enabled = active(plugin),
+      }
     end
     table.sort(items, function(a, b) return a.name < b.name end)
     return items
@@ -59,22 +66,8 @@ return function(entries)
   end
 
   function M.show()
-    ---@type Naive.SelectOptions<Naive.Plugin>
-    local opts = {
-      header = "Plugins", action = "enable until restart", empty = "No optional plugins",
-      format_item = function(plugin)
-        return plugin.name .. (plugin.enabled and "  [on]" or "  [off]"), plugin.desc
-      end,
-      preview = function(plugin)
-        return ("Module   %s\n\nEnable at startup in init.lua\nnaive.pack.add(%q)"):format(plugin.module, plugin.name)
-      end,
-    }
-    opts.on_move = function(plugin) opts.action = plugin.enabled and "close" or "enable until restart" end
-    naive.ui.select(M.list(), opts, function(plugin)
-      if not plugin or plugin.enabled then return end
-      M.add(plugin.name)
-      naive.notify("Enabled " .. plugin.name .. " until restart")
-    end)
+    local resource = naive.resources.get_or_create { uri = "plugins://all", scope = "client" }
+    naive.windows.open(resource, { tab = true, reuse = true })
   end
 
   return M

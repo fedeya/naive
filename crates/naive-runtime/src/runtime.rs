@@ -141,10 +141,17 @@ fn optional_index(lua: &Lua) -> mlua::Result<Table> {
     )))?;
     #[cfg(not(feature = "live-lua"))]
     let entries = {
-        const INDEX: &[(&str, &str)] = &include!(concat!(env!("OUT_DIR"), "/optional.rs"));
+        const INDEX: &[(&str, (&str, &str))] = &include!(concat!(env!("OUT_DIR"), "/optional.rs"));
         INDEX.iter().copied()
     };
-    lua.create_table_from(entries)
+    let index = lua.create_table()?;
+    for (name, (line, readme)) in entries {
+        let entry = lua.create_table()?;
+        entry.set("line", line)?;
+        entry.set("readme", readme)?;
+        index.set(name, entry)?;
+    }
+    Ok(index)
 }
 
 // Check the live turn before the update consumes the message. Take the

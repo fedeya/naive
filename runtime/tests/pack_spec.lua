@@ -8,30 +8,12 @@ local function epic_entry()
   error("missing bundled epic")
 end
 
-t.it("browses without loading epic and activates it from the picker", function(app)
-  app:open("/work")
-  local function open()
-    app:feed(":")
-    app:filter("plugins")
-    app:feed("<CR>")
-    app:filter("epic")
-  end
-  open()
-  assert(app:dialog().rows[1]:find("epic  [off]", 1, true))
-  t.eq("Coordinate tasks and share notes", epic_entry().desc)
+t.it("includes bundled documentation without loading the plugin", function()
+  local epic = epic_entry()
+  t.eq("Coordinate tasks and share notes", epic.desc)
+  assert(epic.readme:find("# Epic", 1, true))
   assert(not package.loaded["naive.epic"])
-  app:close()
-  assert(not epic_entry().enabled)
-  open()
-  app:feed("<CR>")
-  assert(not app:dialog())
-  assert(epic_entry().enabled)
-  assert(require("naive.sessions").decorators.epic)
-  local tools = {}
-  for _, tool in ipairs(naive.tools.list("/work")) do tools[tool.name] = true end
-  assert(tools.start_epic and tools.read_epic and tools.update_epic)
-  open()
-  assert(app:dialog().rows[1]:find("epic  [on]", 1, true))
+  assert(not epic.enabled)
 end)
 
 t.it("recognizes an existing setup without confusing require with activation", function()
@@ -44,7 +26,10 @@ t.it("recognizes an existing setup without confusing require with activation", f
 end)
 
 t.it("lists optional modules by name and passes options once", function()
-  local catalog = require("naive.pack")({ board = "-- Shared notes\n", other = "return {}" })
+  local catalog = require("naive.pack")({
+    board = { line = "-- Shared notes\n", readme = "# Board" },
+    other = { line = "return {}", readme = "" },
+  })
   local calls = {}
   package.preload["naive.board"] = function()
     return { setup = function(opts) calls[#calls + 1] = opts and opts.title or "default" end }
@@ -63,7 +48,7 @@ t.it("lists optional modules by name and passes options once", function()
 end)
 
 t.it("reports a cycle and allows retry after setup fails", function()
-  local catalog = require("naive.pack")({ board = "" })
+  local catalog = require("naive.pack")({ board = { line = "", readme = "" } })
   local retry = false
   package.preload["naive.board"] = function()
     return { setup = function() if not retry then catalog.add("board") end end }

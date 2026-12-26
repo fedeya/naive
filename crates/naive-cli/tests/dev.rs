@@ -180,6 +180,7 @@ fn scripts_drive_independent_clients_without_saving() {
         "runtime/tests/headless/activity.lua",
         "runtime/tests/headless/selection.lua",
         "runtime/tests/headless/preview.lua",
+        "runtime/tests/headless/plugins.lua",
         "runtime/tests/headless/sidebar.lua",
         "examples/headless.lua",
     ] {
