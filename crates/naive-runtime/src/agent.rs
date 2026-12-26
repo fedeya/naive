@@ -107,7 +107,7 @@ impl Runtime {
         {
             return tool_child(id, run, &pending, open).map(ToolReply::Later);
         }
-        for key in pending.clone().pairs::<String, mlua::Value>() {
+        for key in pending.pairs::<String, mlua::Value>() {
             if !matches!(key?.0.as_str(), "links" | "titles" | "value") {
                 return Err(Error::runtime(
                     "Tools may only update links, rename or create a child in their own session",
@@ -166,7 +166,7 @@ impl Runtime {
     pub(crate) fn read_reply(&self, app: &App, run: RunId, pending: Table) -> Result<ToolReply> {
         let load = pending.get::<Option<Table>>("load")?;
         let wait = pending.get::<Option<Table>>("wait")?;
-        for key in pending.clone().pairs::<String, mlua::Value>() {
+        for key in pending.pairs::<String, mlua::Value>() {
             if !matches!(key?.0.as_str(), "load" | "wait" | "value")
                 || load.is_some() && wait.is_some()
             {
@@ -192,7 +192,7 @@ impl Runtime {
 
     /// The result of a callback that must not stage any other request.
     pub(crate) fn tool_value(&self, pending: Table) -> Result<Value> {
-        for key in pending.clone().pairs::<String, mlua::Value>() {
+        for key in pending.pairs::<String, mlua::Value>() {
             if key?.0 != "value" {
                 return Err(Error::runtime("This tool callback may only return a value"));
             }

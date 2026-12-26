@@ -31,12 +31,18 @@ GRAMMARS = {
         [(attribute_item) (inner_attribute_item)] @attribute
         (macro_invocation macro: (_) @macro)
         (token_tree (identifier) @macro . "!" . (token_tree))
+        (call_expression function: [
+            (field_expression field: (field_identifier) @blocking)
+            (scoped_identifier name: (identifier) @blocking)
+            (identifier) @blocking
+        ] (#match? @blocking "^(block_on|sleep)$"))
     """,
     ),
     ".lua": grammar(
         tree_sitter_lua,
         """
         (comment) @comment
+        (for_statement clause: (for_generic_clause) body: (block)) @loop
         (function_call name: (identifier) @name
             arguments: (arguments . (string content: (string_content) @module))
             (#eq? @name "require"))
@@ -129,6 +135,8 @@ def check_attribute(node):
             text,
         ):
             return "do not suppress entire lint groups"
+        if not re.search(r'[,()]reason="[^"]+"', text):
+            return 'explain the local lint exception with reason = "..."'
         if node.type == "inner_attribute_item" and "clippy::" in text:
             return "scope Clippy exceptions to the affected item"
 
@@ -148,6 +156,64 @@ def check_import(path, node):
         "naive.internal",
     } or name.startswith(("naive._", "naive.internal.")):
         return f"use the public API instead of importing {name}"
+
+
+def check_blocking(path, name):
+    call = name.parent
+    node = call
+    while node and node.type not in ("function_item", "async_block", "closure_expression"):
+        node = node.parent
+    if name.text == b"sleep":
+        if not re.search(rb"\bthread\s*::\s*sleep$", call.text):
+            return
+        if node and (
+            node.type == "async_block"
+            or (node.type == "closure_expression" and node.text.startswith(b"async"))
+            or any(c.type == "function_modifiers" and b"async" in c.text for c in node.children)
+        ):
+            return "use a nonblocking delay in async code"
+        return
+    worker = False
+    while node and node.type not in ("function_item", "async_block"):
+        if node.type == "closure_expression" and node.parent.type == "arguments":
+            function = node.parent.parent.child_by_field_name("function")
+            if (
+                function
+                and function.text.endswith(b".spawn")
+                and b"thread::Builder" in function.text
+            ):
+                worker = True
+        node = node.parent
+    if worker and node and node.type == "function_item":
+        entry = (path.as_posix(), node.child_by_field_name("name").text)
+        if entry in {
+            ("crates/naive-backend/src/transport.rs", b"connect"),
+            ("crates/naive-backend/src/process.rs", b"capture"),
+        }:
+            return
+    return "await the future instead of driving a runtime with block_on"
+
+
+def check_scan(loop):
+    clause = loop.child_by_field_name("clause")
+    match = re.fullmatch(
+        rb"_,(\w+)inipairs\(naive\.sessions\.list(?:\(\)|\(\{writable=true,?\}\)|\{writable=true,?\})\)",
+        re.sub(rb"\s+", b"", clause.text),
+    )
+    if not match:
+        return
+    statements = loop.child_by_field_name("body").named_children
+    if (
+        len(statements) != 1
+        or statements[0].type != "if_statement"
+        or statements[0].child_by_field_name("alternative")
+    ):
+        return
+    condition = statements[0].child_by_field_name("condition").text
+    if re.search(rb"\bor\b", condition):
+        return
+    if re.match(match[1] + rb"\s*\.\s*(?:active\b(?!\s*[=~])|(?:id|uuid)\s*==)", condition):
+        return "filter naive.sessions.list by id, uuid or active before copying session snapshots"
 
 
 def check_source(path, data):
@@ -170,6 +236,10 @@ def check_source(path, data):
                 b"unimplemented",
             ):
                 problem = "replace placeholder macro with working code"
+            elif kind == "blocking":
+                problem = check_blocking(path, node)
+            elif kind == "loop":
+                problem = check_scan(node)
             elif kind == "module":
                 problem = check_import(path, node)
             if problem:
@@ -200,6 +270,7 @@ def review(base):
         "scripts/check-*",
         "scripts/test-policy.py",
         "hk.pkl",
+        "clippy.toml",
         "mise.toml",
         ".config/nextest.toml",
         "runtime/tests/test.lua",

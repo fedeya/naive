@@ -11,8 +11,8 @@ local root
 function ui.root(render)
   if render == nil then return root end
   assert(type(render) == "function", "ui.root expects a render function")
-  root = render
   ui.redraw()
+  root = render
 end
 
 ---@param kind "row"|"column"|"list"|"input"|"split"|"windows"|"frame"|"field"|"image"

@@ -58,6 +58,34 @@ struct HistoryLoad {
     older_revision: Option<u64>,
 }
 
+#[derive(Default)]
+struct Render(Vec<(Function, Value, Value)>);
+
+pub(crate) fn rendering<T>(lua: &Lua, draw: impl FnOnce() -> mlua::Result<T>) -> mlua::Result<T> {
+    if lua.app_data_ref::<Render>().is_some() {
+        return draw();
+    }
+    lua.set_app_data(Render::default());
+    let result = draw();
+    let requests = lua
+        .remove_app_data::<Render>()
+        .ok_or_else(|| mlua::Error::runtime("missing render state"))?;
+    let output = result?;
+    for (publish, key, value) in requests.0 {
+        publish.call::<()>((key, value))?;
+    }
+    Ok(output)
+}
+
+fn outside_render(lua: &Lua, operation: &str) -> mlua::Result<()> {
+    if lua.app_data_ref::<Render>().is_some() {
+        return Err(mlua::Error::runtime(format!(
+            "{operation} is unavailable during render. Use an action or a data loader"
+        )));
+    }
+    Ok(())
+}
+
 struct Timer {
     due: Instant,
     callback: Function,
@@ -239,6 +267,7 @@ impl Runtime {
             "defer",
             lua.create_function(
                 |lua, (ms, callback, keep_alive): (u32, Function, Option<bool>)| {
+                    outside_render(lua, "naive.defer")?;
                     let due = Instant::now() + Duration::from_millis(ms.into());
                     let mut timers = lua.app_data_mut::<Vec<Timer>>().unwrap();
                     timers.retain(|t| t.callback != callback);
@@ -254,6 +283,16 @@ impl Runtime {
                     Ok(())
                 },
             )?,
+        )?;
+        api.set(
+            "cancel_timer",
+            lua.create_function(|lua, callback: Function| {
+                outside_render(lua, "naive.cancel_timer")?;
+                lua.app_data_mut::<Vec<Timer>>()
+                    .unwrap()
+                    .retain(|t| t.callback != callback);
+                Ok(())
+            })?,
         )?;
         let ui = lua.create_table()?;
         ui.set(
@@ -422,6 +461,20 @@ impl Runtime {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
+        lent.set(
+            "outside_render",
+            lua.create_function(|lua, name: String| outside_render(lua, &name))?,
+        )?;
+        lent.set(
+            "load",
+            lua.create_function(|lua, (publish, key, value): (Function, Value, Value)| {
+                if let Some(mut render) = lua.app_data_mut::<Render>() {
+                    render.0.push((publish, key, value));
+                    return Ok(());
+                }
+                publish.call::<()>((key, value))
+            })?,
+        )?;
         lent.set("optional", optional_index(&lua)?)?;
         lent.set(
             "list",
@@ -599,7 +652,7 @@ impl Runtime {
         let mut added = HashMap::new();
         let projects = self.pickers.get::<Function>("projects")?;
         let new_session = self.pickers.get::<Function>("new_session")?;
-        for edit in edits.clone().sequence_values::<Table>() {
+        for edit in edits.sequence_values::<Table>() {
             let edit = edit?;
             let keys = edit.get::<String>(1)?;
             let mode = edit.get::<String>("mode")?;
@@ -1150,7 +1203,10 @@ impl Runtime {
     }
 
     /// Returns the arguments for the creation callback.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "The tuple matches the Lua session creation callback"
+    )]
     fn create_child(
         &self,
         app: &mut App,

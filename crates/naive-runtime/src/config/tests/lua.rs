@@ -96,6 +96,10 @@ impl TestApp {
 
 impl UserData for TestApp {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("timers", |_, this, ()| {
+            this.runtime.update(&mut this.app, Msg::Timer);
+            this.check_error()
+        });
         methods.add_method_mut("open", |_, this, path: PathBuf| {
             let effect = this.app.open(path);
             this.apply(effect)?;

@@ -7,7 +7,7 @@ local function fixture()
   local real, now, timers, ran = os.time, at(12), {}, {}
   os.time = function(date) return date and real(date) or now end
   local session = { id = 1, links = {}, stage = "active", busy = false, title = "Work" }
-  naive.sessions.list = function() return { session } end
+  naive.sessions.list = t.session_list({ session })
   naive.sessions.set_link = function(_, key, value) session.links[key] = value end
   naive.defer = function(_, fn) timers[#timers + 1] = fn end
   schedules.register("note", {

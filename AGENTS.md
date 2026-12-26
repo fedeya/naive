@@ -25,6 +25,8 @@ Read the linked skills when they apply, even if your client does not discover th
 
 - Implement the requested behavior through the production path. Keep fixtures, preview shortcuts and test-specific answers out of that path. Mock external dependencies and exercise the real behavior under test.
 - For a bug fix, show that the regression test fails for the expected reason on the previous implementation and passes with the fix when practical. Verify the observable effect of the original gesture or command.
+- Keep renderers free of I/O, timers, subscriptions and redraws. Use actions, resource lifecycle callbacks or [data loaders](docs/ui.md#loading-data-for-renderers). Cancel owned timers and listeners on disposal. Filter session snapshots by `id`, `uuid` or `active` when looking up a single session.
+- Prefer borrowing or moving to redundant copies. Check the ownership boundary before cloning. Keep blocking work off async executors and explain local lint exceptions with a concrete reason.
 - Preserve independent checks. Explain any changed expectation and the requirement behind it. Never weaken tests, hide failures or change the evaluator to make an implementation pass.
 - Before reporting a blocker, check the installed tool's capabilities and try authorized alternatives. Distinguish completed work, simulation, failures and unverified behavior in the report.
 

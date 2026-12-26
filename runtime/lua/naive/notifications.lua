@@ -20,11 +20,22 @@ end
 function Toast:close()
   if self.closed then return end
   self.closed = true
+  if self.expire then naive.cancel_timer(self.expire) end
   self.expire = nil
   remove(self)
   ui.redraw()
   if #slots > #active then table.remove(slots)() end
 end
+
+local arm = ui.loader(function(_, item)
+  local toast = item.toast
+  if toast.closed or toast.expire or toast.version ~= item.version then return end
+  local function expire()
+    if toast.expire == expire then toast:close() end
+  end
+  toast.expire = expire
+  naive.defer(toast.duration, expire)
+end)
 
 local function render(ctx, index)
   if ctx.dialog or ctx.keys or ctx.width < 24 or ctx.height < 7 then return end
@@ -49,11 +60,7 @@ local function render(ctx, index)
     delay = 90 - ctx.elapsed_ms % 90
   end
   if toast.duration > 0 and not toast.expire then
-    local function expire()
-      if toast.expire == expire then toast:close() end
-    end
-    toast.expire = expire
-    naive.defer(toast.duration, expire)
+    arm(index, { toast = toast, version = toast.version })
   end
   return {
     anchor = "top-right", x = 1, y = y, width = width + 4, height = height,
@@ -91,6 +98,8 @@ function Toast:update(content, opts)
     if self.closed then return end
     self.kind, self.content = kind, content
     self.width, self.height = width, height
+    if self.expire then naive.cancel_timer(self.expire) end
+    self.version = (self.version or 0) + 1
     self.duration, self.expire = duration, nil
     remove(self)
     table.insert(active, 1, self)

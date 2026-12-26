@@ -188,7 +188,10 @@ pub(super) fn rows(text: &str, width: usize) -> Vec<TextRow> {
     writer.rows
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Each diff line borrows its text and styles from the current hunk"
+)]
 fn content(
     writer: &mut Writer,
     line: &str,

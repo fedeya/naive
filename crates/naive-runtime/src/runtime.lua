@@ -1,4 +1,6 @@
 ---@class Naive.Lent
+---@field outside_render fun(name: string)
+---@field load fun(publish: function, key: string|integer, value: any)
 ---@field optional table<string, Naive.PluginSource>
 ---@field file_index fun(path: string): fun(query: string, limit: integer): fun(): string[]?
 ---@field pending fun(): Naive.Pending?
@@ -11,12 +13,59 @@
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
 ---@field option_snapshot fun(template: Naive.SessionOption[]): table
----@field sessions? fun(writable: boolean, link_prefix?: string, id?: integer): Naive.Session[]
+---@field sessions? fun(writable: boolean, link_prefix?: string, id?: integer, active: boolean, uuid?: string): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean, through: integer): Naive.Turn[]?, string?
 ---@field draft? fun(id: integer): string
 ---@field revision? fun(id: integer): integer
 ---@type Naive.Lent
 local lent = ...
+local outside = lent.outside_render
+local function guard(api, prefix, names)
+  if not api then return end
+  for _, name in ipairs(names) do
+    local fn, label = api[name], prefix .. "." .. name
+    if fn then
+      api[name] = function(...)
+        outside(label)
+        return fn(...)
+      end
+    end
+  end
+end
+guard(naive.fs, "naive.fs", { "stat", "list", "read", "write", "mkdir", "tempdir", "remove",
+  "rename", "copy", "symlink", "readlink", "realpath", "chmod", "lock" })
+guard(naive.runtimepath, "naive.runtimepath", { "find", "add" })
+guard(io, "io", { "open", "popen", "lines", "input", "output", "tmpfile", "write", "read" })
+guard(os, "os", { "execute", "remove", "rename", "tmpname", "exit" })
+
+---@param load fun(key: string|integer, value: any)
+---@param limit? integer
+---@return fun(key: string|integer, value?: any) request
+---@return fun(key: string|integer): boolean pending
+function naive.ui.loader(load, limit)
+  outside("naive.ui.loader")
+  assert(type(load) == "function", "expected a loader")
+  assert(limit == nil or (math.type(limit) == "integer" and limit > 0), "expected a positive limit")
+  local queued, size = {}, 0
+  local function publish(key, value)
+    if queued[key] then
+      queued[key].value = value
+      return
+    end
+    if limit and size >= limit then return end
+    size = size + 1
+    local item = { value = value }
+    queued[key] = item
+    naive.defer(0, function()
+      queued[key], size = nil, size - 1
+      load(key, item.value)
+    end)
+  end
+  return function(key, value)
+    assert(type(key) == "string" or math.type(key) == "integer", "expected a string or integer key")
+    lent.load(publish, key, value)
+  end, function(key) return queued[key] ~= nil end
+end
 
 ---@class Naive.Pending: Naive.KeyBatch
 ---@field float? Naive.Float
@@ -113,13 +162,21 @@ local function decoded(poll)
     naive.sleep(10)
   end
 end
-function naive.image.decode(source) return decoded(lent.decode_image(source)) end
-function naive.image.original(thumbnail) return decoded(lent.original_image(thumbnail)) end
+function naive.image.decode(source)
+  outside("naive.image.decode")
+  return decoded(lent.decode_image(source))
+end
+function naive.image.original(thumbnail)
+  outside("naive.image.original")
+  return decoded(lent.original_image(thumbnail))
+end
 
 naive.paths = require("naive.paths")
 function naive.fs.index(path)
+  outside("naive.fs.index")
   local search = lent.file_index(path)
   return function(query, limit)
+    outside("file search")
     local poll = search(query, limit)
     local paths = poll()
     while not paths do
@@ -151,11 +208,13 @@ naive.ui.select = require("naive.ui.select")
 local redraw
 ---Schedule a frame when an action changes state read by a Lua renderer.
 function naive.ui.redraw()
+  outside("naive.ui.redraw")
   redraw = true
 end
 
 lent.passive = {}
 function naive.ui.float(spec)
+  outside("naive.ui.float")
   assert(type(spec) == "table", "ui.float needs a view or renderer")
   local render = spec.render
   if not render and spec.view then render = function() return spec end end
@@ -167,6 +226,7 @@ function naive.ui.float(spec)
     table.insert(lent.passive, draw)
     naive.ui.redraw()
     return function()
+      outside("closing a passive float")
       for i, entry in ipairs(lent.passive) do
         if entry == draw then
           table.remove(lent.passive, i)
@@ -244,6 +304,7 @@ end
 ---@param on_exit fun(result: Naive.ProcessResult)
 ---@return Naive.Process
 function naive.system(command, opts, on_exit)
+  outside("naive.system")
   if on_exit then return start(command, opts, on_exit) end
   assert(not opts or opts.stdin ~= true, "stdin = true requires an exit callback")
   return tasks.wait(function(done)
@@ -256,6 +317,7 @@ local sockets, opened_sockets = {}, 0
 
 ---@param spec table
 local function net(spec)
+  outside("naive.net")
   assert(pending, "call this function from an action callback")
   pending.net = pending.net or {}
   table.insert(pending.net, spec)
@@ -465,13 +527,12 @@ function naive.terminals.open(opts)
     return request("open", { resource = opts.resource, split = opts.split })
   end
   if not opts.cwd then
-    for _, session in ipairs(naive.sessions.list()) do
-      if session.active and not session.ready then
-        if session.status == "new" then
-          return naive.notify("Run :here to open a terminal in the project directory")
-        end
-        return naive.notify("This session is not ready yet")
+    local session = naive.sessions.list({ active = true })[1]
+    if session and not session.ready then
+      if session.status == "new" then
+        return naive.notify("Run :here to open a terminal in the project directory")
       end
+      return naive.notify("This session is not ready yet")
     end
   end
   local path = opts.cwd or naive.projects.current() or "."
@@ -516,6 +577,7 @@ local hooks = {}
 local function hook(name)
   return function(handler)
     assert(type(handler) == "function", "expected a callback")
+    outside("listener registration")
     local previous = hooks[name]
     hooks[name] = handler
     return previous
@@ -634,11 +696,12 @@ function lent.option_snapshot(template)
   }
 end
 
----@param opts? {writable?: boolean, link_prefix?: string, id?: integer}
+---@param opts? {writable?: boolean, link_prefix?: string, id?: integer, active?: boolean, uuid?: string}
 ---@return Naive.Session[]
 function naive.sessions.list(opts)
   local list = assert(lent.sessions, "sessions are only available while a callback runs")
-  return list(opts and opts.writable or false, opts and opts.link_prefix, opts and opts.id)
+  return list(opts and opts.writable or false, opts and opts.link_prefix, opts and opts.id,
+    opts and opts.active or false, opts and opts.uuid)
 end
 
 ---@param item Naive.Request
@@ -903,20 +966,19 @@ end
 ---@param options? table<string,string>
 function naive.sessions.set_backend(name, options)
   check_backend(name)
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then
-      local id, from = session.id, session.provider
-      local remember = true
-      if from ~= name then
-        local event = naive.dispatch("session.before_backend_change", { session = session, from = from, to = name })
-        if event.cancelled then return end
-        remember = event.remember == true
-      elseif not options or not next(options) then
-        return
-      end
-      request("backend", { id = id, from = from, name = name, remember = remember, options = options or {} })
+  local session = naive.sessions.list({ active = true })[1]
+  if session then
+    local id, from = session.id, session.provider
+    local remember = true
+    if from ~= name then
+      local event = naive.dispatch("session.before_backend_change", { session = session, from = from, to = name })
+      if event.cancelled then return end
+      remember = event.remember == true
+    elseif not options or not next(options) then
       return
     end
+    request("backend", { id = id, from = from, name = name, remember = remember, options = options or {} })
+    return
   end
   error("Open a session first")
 end
@@ -984,6 +1046,7 @@ local function invoke(callback, requests, float, tool, ...)
 end
 
 local events = require("naive.events")
+events.outside_render = outside
 naive.group = events.group
 naive.on = events.on
 naive.emit = events.emit

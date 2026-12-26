@@ -53,14 +53,19 @@ function M.new(changed)
     end)
   end
 
+  local request = ui.loader(function(key, spec)
+    if closed or cache[key] or running >= 2 or count >= 16 then return end
+    local entry = {}
+    cache[key], running, count = entry, running + 1, count + 1
+    download(spec.url, spec.resolve, entry)
+  end, 2)
+
   function gallery.load(item)
     for _, url in ipairs(item.line.images) do
       if closed or running >= 2 or count >= 16 then return end
       local key, resolve = source(url)
       if key and not cache[key] then
-        local entry = {}
-        cache[key], running, count = entry, running + 1, count + 1
-        naive.defer(0, function() download(url, resolve, entry) end)
+        request(key, { url = url, resolve = resolve })
       end
     end
   end

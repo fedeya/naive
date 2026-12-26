@@ -151,7 +151,7 @@ impl TurnView<'_> {
                 ))
             })?;
             ctx.set("latest_item", latest)?;
-            render.call(ctx)
+            super::rendering(self.lua, || render.call(ctx))
         })?;
         let Some(rows) = rows else {
             return Ok(Default::default());

@@ -29,6 +29,7 @@ local function remove(list, index, index_map)
 end
 
 function Group:clear()
+  M.outside_render("clearing listeners")
   for i = #listeners, 1, -1 do
     if listeners[i].group == self.name then remove(listeners, i, by_name) end
   end
@@ -46,6 +47,7 @@ end
 
 local function subscribe(list, index_map, group, name, callback, opts)
   assert(type(name) == "string" and name ~= "", "expected an event name")
+  M.outside_render("listener registration")
   assert(type(callback) == "function", "expected an event callback")
   opts = opts or {}
   assert(opts.once == nil or type(opts.once) == "boolean", "expected a boolean for once")
@@ -63,6 +65,7 @@ local function subscribe(list, index_map, group, name, callback, opts)
     bucket[#bucket + 1] = entry
   end
   function entry.stop()
+    M.outside_render("removing a listener")
     for i, item in ipairs(list) do
       if item == entry then return remove(list, i, index_map) end
     end
@@ -113,6 +116,7 @@ local function emit(list, name, event)
   assert(type(name) == "string" and name ~= "", "expected an event name")
   assert(event == nil or type(event) == "table", "expected an event table")
   if not list then return end
+  M.outside_render("event delivery")
   event = event or {}
   for _, entry in ipairs(list) do
     if entry.name == name and not entry.queued then

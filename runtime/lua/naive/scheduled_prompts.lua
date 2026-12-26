@@ -11,9 +11,8 @@ local M = {}
 function M.send(session, intro, text, label)
   local id = session.id
   if not naive.sessions.turns(id, { last = 1, items = 0 }) then naive.sessions.load(id) end
-  for _, now in ipairs(naive.sessions.list({ writable = true })) do
-    if now.id == id and now.busy then return 5 end
-  end
+  local now = naive.sessions.list({ id = id, writable = true })[1]
+  if now and now.busy then return 5 end
   if not naive.sessions.turns(id, { last = 1, items = 0 }) then return 300 end
   naive.sessions.follow_up(id, intro .. text, {
     origin = { kind = "naive.schedule", data = { first = #intro + 1, label = label } },
@@ -70,10 +69,9 @@ end
 ---@param ctx Naive.AgentContext
 function M.show(ctx)
   local rows = naive.json.decode("[]")
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.id == ctx.session then
-      for _, entry in ipairs(schedules.list(session)) do rows[#rows + 1] = schedules.describe(entry) end
-    end
+  local session = naive.sessions.list({ id = ctx.session })[1]
+  if session then
+    for _, entry in ipairs(schedules.list(session)) do rows[#rows + 1] = schedules.describe(entry) end
   end
   return { schedules = rows, now = os.date("%Y-%m-%d %H:%M, %A") }
 end

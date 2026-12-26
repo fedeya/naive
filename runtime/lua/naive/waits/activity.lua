@@ -253,8 +253,9 @@ function M.watch(ctx, args)
   assert(naive.g.github ~= false, "The user has disabled GitHub checks")
   local url = github.link(ctx, { url = args.url }).url
   assert(url:match(pattern), "Expected https://github.com/owner/repo/pull/number")
-  for _, session in ipairs(naive.sessions.list()) do
-    for _, entry in ipairs(session.id == ctx.session and schedules.list(session) or {}) do
+  local session = naive.sessions.list({ id = ctx.session })[1]
+  if session then
+    for _, entry in ipairs(schedules.list(session)) do
       if entry.action == kind and entry.args.url:lower() == url:lower() then schedules.cancel(ctx.session, entry.id) end
     end
   end

@@ -15,6 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::Runtime;
+use crate::runtime::rendering;
 
 mod text;
 use text::TextSpec;
@@ -716,7 +717,7 @@ impl Workspace for Runtime {
             let (api, render) = self.projection(window)?;
             api.get::<Function>("_version")?.call(render)
         };
-        let (version, custom) = version().unwrap_or_default();
+        let (version, custom) = rendering(&self.lua, version).unwrap_or_default();
         naive_ui::TranscriptView {
             version,
             custom,
@@ -754,10 +755,9 @@ impl Workspace for Runtime {
         index: usize,
         width: u16,
     ) -> Vec<naive_ui::TranscriptBlock> {
-        self.project_turn(window, turn, index, width)
-            .unwrap_or_else(|error| {
-                transcript::fallback("projection-error", &error, 0..=turn.items.len())
-            })
+        rendering(&self.lua, || self.project_turn(window, turn, index, width)).unwrap_or_else(
+            |error| transcript::fallback("projection-error", &error, 0..=turn.items.len()),
+        )
     }
 
     fn transcript_item(
@@ -766,11 +766,10 @@ impl Workspace for Runtime {
         source: usize,
         width: u16,
     ) -> Option<Vec<naive_ui::TranscriptBlock>> {
-        self.compose_item(turn, source, width)
-            .unwrap_or_else(|error| {
-                let key = format!("item-error-{source}");
-                Some(transcript::fallback(&key, &error, source..=source))
-            })
+        rendering(&self.lua, || self.compose_item(turn, source, width)).unwrap_or_else(|error| {
+            let key = format!("item-error-{source}");
+            Some(transcript::fallback(&key, &error, source..=source))
+        })
     }
 
     fn transcript_summary(
@@ -786,7 +785,7 @@ impl Workspace for Runtime {
             };
             list::line(result.get("summary")?).map(Some)
         };
-        render()
+        rendering(&self.lua, render)
             .ok()
             .flatten()
             .filter(|spans| spans.iter().any(|s| !s.text.is_empty()))
@@ -818,7 +817,7 @@ impl Workspace for Runtime {
             }
             Ok(result)
         };
-        actions().unwrap_or_default()
+        rendering(&self.lua, actions).unwrap_or_default()
     }
 
     fn transcript_format(&self, kind: &str) -> TextFormat {
@@ -827,7 +826,7 @@ impl Workspace for Runtime {
             let transcript: Table = api.get("transcript")?;
             transcript.get::<Table>("formats")?.get(kind)
         };
-        let format = format().ok().flatten();
+        let format = rendering(&self.lua, format).ok().flatten();
         format
             .and_then(|name| TextFormat::parse(&name))
             .unwrap_or_default()
@@ -856,7 +855,7 @@ impl Workspace for Runtime {
                 name => text_body(name, &result)?,
             }))
         };
-        select()
+        rendering(&self.lua, select)
             .ok()
             .flatten()
             .unwrap_or_else(|| ToolBody::Text(self.transcript_format(kind)))
@@ -886,12 +885,14 @@ impl Workspace for Runtime {
 
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
         let spec = self.float.as_mut()?;
-        spec.compose(&self.lua, &self.lent, app, width, height, self.cell)
-            .unwrap_or_else(|error| {
-                app.close_float();
-                app.notify(format!("Lua · {error}"));
-                None
-            })
+        rendering(&self.lua, || {
+            spec.compose(&self.lua, &self.lent, app, width, height, self.cell)
+        })
+        .unwrap_or_else(|error| {
+            app.close_float();
+            app.notify(format!("Lua · {error}"));
+            None
+        })
     }
 
     fn passive_floats(
@@ -927,7 +928,9 @@ impl Workspace for Runtime {
             }
             let renderers: Vec<Function> = self.lent.get("passive")?;
             for render in renderers {
-                match crate::float::passive(render, &ctx, width, height) {
+                match rendering(&self.lua, || {
+                    crate::float::passive(render, &ctx, width, height)
+                }) {
                     Ok((view, ms)) => {
                         views.extend(view);
                         if let Some(ms) = ms {
@@ -994,17 +997,20 @@ impl Workspace for Runtime {
             let lua = &self.lua;
             let previous = lua.remove_app_data::<Lists>();
             let result = (|| -> Result<()> {
-                let mut layout = (scene.size != size)
-                    .then(|| scene.rebuild(lua, app, width, height))
-                    .transpose()?;
-                scene.render(lua, app)?;
-                let focused = app.panels.owner(app.panel());
-                if before != app.current().map(|s| s.id)
-                    || scene.split_focus.is_some_and(|seen| seen != focused)
-                {
-                    layout = Some(scene.rebuild(lua, app, width, height)?);
+                let layout = rendering(lua, || {
+                    let mut layout = (scene.size != size)
+                        .then(|| scene.rebuild(lua, app, width, height))
+                        .transpose()?;
                     scene.render(lua, app)?;
-                }
+                    let focused = app.panels.owner(app.panel());
+                    if before != app.current().map(|s| s.id)
+                        || scene.split_focus.is_some_and(|seen| seen != focused)
+                    {
+                        layout = Some(scene.rebuild(lua, app, width, height)?);
+                        scene.render(lua, app)?;
+                    }
+                    Ok(layout)
+                })?;
                 let token = lua.create_table()?;
                 if let Some(ctx) = layout {
                     scene.sync_resources(lua, app, ctx.get("session")?)?;
@@ -1066,7 +1072,7 @@ impl Workspace for Runtime {
         for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
             if let Some(spec) = &source.text {
                 let mut actions = Vec::new();
-                let result = match spec {
+                let result = rendering(&self.lua, || match spec {
                     TextSource::Content(spec) => {
                         spec.draw(&self.lua, &self.lent, source.bounds, title, &mut actions)
                     }
@@ -1084,7 +1090,7 @@ impl Workspace for Runtime {
                         source.bounds.height,
                         &mut actions,
                     ),
-                };
+                });
                 if result.is_ok() {
                     scene.span_actions.insert(source.id, actions);
                 }
@@ -1481,7 +1487,30 @@ pub(super) fn lend<R>(
     };
     lua.scope(|scope| {
         let sessions = scope.create_function(
-            |lua, (writable, prefix, id): (bool, Option<String>, Option<usize>)| {
+            |lua,
+             (writable, prefix, id, active, uuid): (
+                bool,
+                Option<String>,
+                Option<usize>,
+                bool,
+                Option<String>,
+            )| {
+                let uuid = match uuid.map(|s| s.parse::<naive_client::Uuid>()).transpose() {
+                    Ok(uuid) => uuid,
+                    Err(_) => return Ok(Vec::new()),
+                };
+                let id = if active {
+                    let Some(current) = app.current() else {
+                        return Ok(Vec::new());
+                    };
+                    let active_id = current.id.index() + 1;
+                    if id.is_some_and(|id| id != active_id) {
+                        return Ok(Vec::new());
+                    }
+                    Some(active_id)
+                } else {
+                    id
+                };
                 let mut options = OptionSnapshots::default();
                 let mut labels = None;
                 let slots = match id {
@@ -1491,7 +1520,7 @@ pub(super) fn lend<R>(
                 };
                 slots
                     .iter()
-                    .filter(|s| !s.deleted)
+                    .filter(|s| !s.deleted && uuid.is_none_or(|value| s.uuid == value))
                     .filter(|s| {
                         prefix
                             .as_ref()
@@ -1499,7 +1528,7 @@ pub(super) fn lend<R>(
                     })
                     .filter(|s| !writable || !app.read_only(s.id))
                     .map(|s| {
-                        if id.is_some() {
+                        if id.is_some() || uuid.is_some() {
                             return session_item(lua, app, s, &app.label(s));
                         }
                         let labels = labels.get_or_insert_with(|| app.project_labels());
@@ -2075,7 +2104,6 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
     let view = match kind.as_str() {
         "row" | "column" => {
             let children = node
-                .clone()
                 .sequence_values::<Table>()
                 .map(|value| parse_node(app, value?, seen, depth + 1))
                 .collect::<Result<Vec<_>>>()?;

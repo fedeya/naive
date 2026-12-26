@@ -138,11 +138,10 @@ end
 ---@param id string
 ---@return boolean found
 function M.cancel(session, id)
-  for _, owner in ipairs(naive.sessions.list({ link_prefix = prefix })) do
-    if owner.id == session and owner.links[prefix .. id] then
-      naive.sessions.set_link(session, prefix .. id)
-      return true
-    end
+  local owner = session and naive.sessions.list({ id = session })[1]
+  if owner and owner.links[prefix .. id] then
+    naive.sessions.set_link(session, prefix .. id)
+    return true
   end
   return false
 end
@@ -171,10 +170,7 @@ function M.add(id, spec)
   assert((spec.every and 1 or 0) + (spec.time and 1 or 0) + (spec.at and 1 or 0) + (spec.wait and 1 or 0) == 1,
     "Choose one of every, time, at or wait")
   assert(not spec.days or spec.time, "Days require a time")
-  local session
-  for _, other in ipairs(naive.sessions.list()) do
-    if other.id == id then session = other end
-  end
+  local session = id and naive.sessions.list({ id = id })[1]
   assert(session, "Unknown session")
   local now = os.time()
   local entry = { action = spec.action, args = spec.args or {} }
@@ -247,9 +243,8 @@ function M.happened(on, match, event)
 end
 
 local function find(id, schedule)
-  for _, session in ipairs(naive.sessions.list({ writable = true, link_prefix = prefix })) do
-    if session.id == id then return session, session.links[prefix .. schedule] and decode(session, prefix .. schedule) end
-  end
+  local session = naive.sessions.list({ id = id, writable = true, link_prefix = prefix })[1]
+  if session then return session, session.links[prefix .. schedule] and decode(session, prefix .. schedule) end
 end
 
 local running = {}

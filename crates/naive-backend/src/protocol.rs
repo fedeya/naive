@@ -351,7 +351,7 @@ impl UserData for Run {
             }
             let mut actions = Vec::<RequestAction>::new();
             let offered = spec.get::<Table>("actions")?;
-            for entry in offered.clone().sequence_values::<Table>() {
+            for entry in offered.sequence_values::<Table>() {
                 let entry = entry?;
                 let id = required(&entry, "id")?;
                 if actions.iter().any(|a| a.id == id) {

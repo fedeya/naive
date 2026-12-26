@@ -349,7 +349,10 @@ impl Images {
 
 /// Pixels in a form that every outer terminal accepts, with their size. None
 /// for an image that is still arriving.
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "The pixel tuple borrows data from the terminal image"
+)]
 fn pixels<'t>(image: &Image<'t>) -> Result<Option<((u32, u32), Pixels, Cow<'t, [u8]>)>> {
     let (width, height) = (image.width()?, image.height()?);
     let data = image.data()?;

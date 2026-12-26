@@ -5,6 +5,7 @@ local function checkout(cwd)
   local function expire() indexes[cwd] = nil end
   local search
   local lookup = cache("◌ Searching files…", 3000, function(query, done)
+    naive.defer(60000, expire)
     local ok, paths = pcall(function()
       search = search or naive.fs.index(cwd)
       return search(query, 50)
@@ -16,7 +17,6 @@ local function checkout(cwd)
     done(paths)
   end)
   indexes[cwd] = function(query, refresh)
-    naive.defer(60000, expire)
     return lookup(query, refresh)
   end
   return indexes[cwd]

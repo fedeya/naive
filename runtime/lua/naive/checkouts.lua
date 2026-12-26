@@ -283,10 +283,7 @@ end
 ---@param path string
 function M.prepare(id, path)
   approvals[id] = nil
-  local session
-  for _, item in ipairs(naive.sessions.list()) do
-    if item.id == id then session = item end
-  end
+  local session = naive.sessions.list({ id = id })[1]
   local event = naive.dispatch("session.before_prepare", { session = session, source = M.create })
   event.source(path, function(checkout, reason)
     if checkout then return naive.sessions.place(id, checkout) end
@@ -296,11 +293,10 @@ end
 
 ---Stop waiting and use the project itself for the active session.
 function M.here()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active and not session.ready then
-      approvals[session.id] = nil
-      return naive.sessions.place(session.id, { cwd = session.root })
-    end
+  local session = naive.sessions.list({ active = true })[1]
+  if session and not session.ready then
+    approvals[session.id] = nil
+    return naive.sessions.place(session.id, { cwd = session.root })
   end
   naive.notify("This session already has a directory")
 end

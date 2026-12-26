@@ -145,9 +145,7 @@ end
 
 ---@return Naive.Session?
 local function current()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then return session end
-  end
+  return naive.sessions.list({ active = true })[1]
 end
 
 local questions_ui = require("naive.ui.questions")

@@ -20,6 +20,13 @@ class PolicyTests(unittest.TestCase):
             "#[cfg_attr(unix, ignore)] fn f() {}",
             "#![allow(clippy::too_many_arguments)]",
             "#[allow(warnings)] fn f() {}",
+            "#[allow(unused_variables)] fn f() {}",
+            '#[expect(dead_code, reason = "   ")] fn f() {}',
+            "async fn f() { std::thread::sleep(d); }",
+            "fn f() { let task = async move { thread::sleep(d); }; }",
+            "fn f() { rt.block_on(work()); }",
+            "fn f() { let task = async || thread::sleep(d); }",
+            "fn f() { futures::executor::block_on(work()); }",
             "#![cfg_attr(unix, allow(clippy::all))]",
             "fn f() { std::todo!() }",
             "fn f() { assert_eq!(x, todo!()); }",
@@ -34,8 +41,9 @@ class PolicyTests(unittest.TestCase):
             //! Crate
             /// Example
             #[ignore = "calls the live provider"]
-            #[allow(clippy::type_complexity)]
+            #[allow(clippy::type_complexity, reason = "matches callback arguments")]
             fn demo() {
+                thread::sleep(duration);
                 // SAFETY: the storage outlives the call
                 let _ = r#"// TODO: todo!()"#;
             }
@@ -77,6 +85,34 @@ require("naive.ui")
         self.assertFalse(
             problems("runtime/lua/naive/resources.lua", "require 'naive.resources_restart'")
         )
+
+    def test_runtime_entry_points(self):
+        backend = "crates/naive-backend/src/process.rs"
+        call = "rt.block_on(work())"
+        self.assertTrue(problems(backend, f"fn capture() {{ {call} }}"))
+        worker = f"std::thread::Builder::new().spawn(move || {call})"
+        self.assertFalse(problems(backend, f"fn capture() {{ {worker} }}"))
+        self.assertTrue(problems(backend, f"fn other() {{ {worker} }}"))
+
+    def test_sync_worker(self):
+        self.assertFalse(
+            problems("lib.rs", "async fn f() { spawn_blocking(move || std::thread::sleep(d)); }")
+        )
+
+    def test_session_scans(self):
+        for condition in ("s.id == id", "s.active", "s.uuid == target and s.ready"):
+            code = f"for _, s in ipairs(naive.sessions.list({{ writable = true }})) do if {condition} then return s end end"
+            self.assertIn("filter naive.sessions.list", problems("plugin.lua", code)[0])
+        for condition in (
+            "s.parent == id",
+            "s.active or s.busy",
+            "s.active\nor s.busy",
+            "s.id == id or s.parent == id",
+        ):
+            code = (
+                f"for _, s in ipairs(naive.sessions.list()) do if {condition} then return s end end"
+            )
+            self.assertFalse(problems("plugin.lua", code))
 
     def test_crate_boundaries(self):
         def graph(kind):

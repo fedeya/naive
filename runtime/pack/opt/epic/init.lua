@@ -690,9 +690,7 @@ end
 
 ---@return Naive.Session?
 local function active()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then return session end
-  end
+  return naive.sessions.list({ active = true })[1]
 end
 
 ---@param text string

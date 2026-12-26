@@ -20,9 +20,7 @@ function M.clean(text)
 end
 
 local function find(id)
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.id == id then return session end
-  end
+  return naive.sessions.list({ id = id })[1]
 end
 
 local function first_message(id)

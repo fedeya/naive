@@ -28,30 +28,34 @@ local function cached(thumbnail)
   return thumbnail
 end
 
-function M.resolve(thumbnail)
+local request = ui.loader(function(key, thumbnail)
+  if previews[key] or running >= 2 then return end
   local source = thumbnail.source
-  if not source then return thumbnail end
-  local key = source.key
-  if not previews[key] and running < 2 then
-    running = running + 1
-    local entry = { used = generation }
-    previews[key] = entry
-    naive.defer(0, function()
-      if source.video then
-        local bytes = require("naive.video").frame(source.path, key)
-        if bytes then entry.image = naive.image.decode(bytes) end
-      else
-        local image = naive.image.decode(source)
-        if image and image.width == thumbnail.width and image.height == thumbnail.height then
-          entry.image = image
-        end
-      end
-      entry.done, running = true, running - 1
-      remember(key)
-      ui.redraw()
-    end)
+  running = running + 1
+  local entry = { used = generation }
+  previews[key] = entry
+  if source.video then
+    local bytes = require("naive.video").frame(source.path, key)
+    if bytes then entry.image = naive.image.decode(bytes) end
+  else
+    local image = naive.image.decode(source)
+    if image and image.width == thumbnail.width and image.height == thumbnail.height then
+      entry.image = image
+    end
   end
-  if previews[key] then previews[key].used = generation end
+  entry.done, running = true, running - 1
+  remember(key)
+  ui.redraw()
+end, 2)
+
+function M.resolve(thumbnail)
+  if not thumbnail.source then return thumbnail end
+  local key = thumbnail.source.key
+  if previews[key] then
+    previews[key].used = generation
+  elseif running < 2 then
+    request(key, thumbnail)
+  end
   return cached(thumbnail)
 end
 

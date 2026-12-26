@@ -51,7 +51,13 @@ type Opened = (Agents, mpsc::Receiver<Event>, mpsc::Receiver<Call>);
 
 impl Agents {
     /// `dir` is private to this workspace.
-    #[cfg_attr(not(unix), allow(unused_variables))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Only the Unix session transport uses this binding"
+        )
+    )]
     pub fn local(registry: Registry, dir: &Path) -> io::Result<Opened> {
         let (host, events) = Host::new(registry);
         #[cfg(unix)]
@@ -135,7 +141,13 @@ impl Agents {
     }
 
     /// Release a turn once the workspace has recorded how it ended.
-    #[cfg_attr(not(unix), allow(unused_variables))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Only the Unix session transport uses this binding"
+        )
+    )]
     pub fn settle(&mut self, app: &App, run: RunId, revision: u64) {
         #[cfg(unix)]
         if let Place::Shared(links) = &mut self.place {
@@ -143,7 +155,13 @@ impl Agents {
         }
     }
 
-    #[cfg_attr(not(unix), allow(unused_variables))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Only the Unix session transport uses this binding"
+        )
+    )]
     pub fn committed(&mut self, app: &App, revision: u64) {
         #[cfg(unix)]
         if let Place::Shared(links) = &mut self.place {
@@ -152,7 +170,13 @@ impl Agents {
     }
 
     /// Revoke the tools of deleted sessions.
-    #[cfg_attr(not(unix), allow(unused_variables))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Only the Unix session transport uses this binding"
+        )
+    )]
     pub fn retain(&self, app: &App) {
         #[cfg(unix)]
         if let Place::Local(local) = &self.place {
@@ -164,7 +188,13 @@ impl Agents {
     }
 
     /// `keep` leaves running turns for the next server.
-    #[cfg_attr(not(unix), allow(unused_variables))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Only the Unix session transport uses this binding"
+        )
+    )]
     pub async fn close(self, keep: bool) {
         match self.place {
             Place::Local(local) => drop(timeout(SHUTDOWN, local.host.shutdown()).await),

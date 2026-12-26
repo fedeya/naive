@@ -111,7 +111,7 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     assert_eq!(app.sessions()[first.index()].options.len(), 2);
     let mut unlisted = App::default();
     unlisted.default_backend = "codex".into();
-    unlisted.option_defaults = config.backends.options.clone();
+    unlisted.option_defaults = config.backends.options;
     unlisted.open("/a".into());
     assert_eq!(submit(&mut rt, &mut unlisted)["reasoning"], "high");
 }
@@ -580,6 +580,12 @@ fn session_snapshots_keep_independent_options_across_catalog_changes() {
         naive.keymap.set("n", "P", function()
           local rows = naive.sessions.list()
           assert(#rows == 3 and naive.sessions.list({ id = 2, writable = true })[1].cwd == "/b")
+          assert(naive.sessions.list({ uuid = rows[2].uuid })[1].id == 2)
+          assert(#naive.sessions.list({ uuid = "invalid" }) == 0)
+          assert(#naive.sessions.list({ uuid = rows[2].uuid, id = 1 }) == 0)
+          local active = naive.sessions.list({ active = true })
+          assert(#active == 1 and active[1].active)
+          assert(#naive.sessions.list({ active = true, id = active[1].id + 1 }) == 0)
           assert(#naive.sessions.list({ id = 0 }) == 0)
           assert(#naive.sessions.list({ id = 4 }) == 0)
           assert(#naive.sessions.list({ id = 2, link_prefix = "pr:" }) == 0)

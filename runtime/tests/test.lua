@@ -124,4 +124,18 @@ function M.eq(expected, actual)
   if diff then error(diff, 2) end
 end
 
+function M.session_list(sessions)
+  return function(opts)
+    if not opts then return sessions end
+    local matched = {}
+    for _, session in ipairs(sessions) do
+      if (not opts.id or session.id == opts.id) and (not opts.active or session.active)
+          and (not opts.uuid or session.uuid == opts.uuid) then
+        matched[#matched + 1] = session
+      end
+    end
+    return matched
+  end
+end
+
 return M

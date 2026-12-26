@@ -82,7 +82,9 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   t.eq(0, redraws)
   calls[3].done({ code = 0, stdout = "4\t1\ta\n-\t-\tb\n3\t5\tc\n" })
   t.eq(1, redraws)
+  timers[0] = nil
   local repo = git("/new")
+  t.eq(nil, timers[0])
   t.eq({ "feature", 7, 6 }, { repo.branch, repo.added, repo.removed })
   t.eq("for-each-ref", calls[4].cmd)
   calls[4].done({ code = 0, stdout = "refs/remotes/origin/main\n" })
@@ -111,6 +113,7 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   calls[refresh()].done({ code = 128 })
   t.eq(nil, git("/new").branch)
   git(nil)
+  timers[0]()
   local last = #calls
   timers[30000]()
   t.eq(last, #calls)

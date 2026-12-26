@@ -145,17 +145,23 @@ end
 function M.show()
   local ctx = naive.tools.active()
   if not ctx then return naive.notify("Open a session first") end
+  local previews = {}
+  local request = naive.ui.loader(function(_, path)
+    if previews[path] then return end
+    local handle <close> = io.open(path, "rb")
+    local text = handle and handle:read(65536) or ""
+    previews[path] = text:gsub("^\239\187\191", ""):match("^%-%-%-[^\n]*\n.-\n%-%-%-[^\n]*\n(.*)$") or text
+    naive.ui.redraw()
+  end)
   naive.ui.select(M.resolve(ctx), {
     header = "Skills for this session", action = "open", expanded = true, search_detail = true,
     empty = "No skills · add a folder under skills/ beside init.lua",
     format_item = function(skill) return skill.name, skill.problem or skill.description end,
     preview = function(skill, size)
-      local handle = io.open(skill.path, "rb")
-      local text = handle and handle:read(65536) or ""
-      if handle then handle:close() end
-      local body = text:gsub("^\239\187\191", ""):match("^%-%-%-[^\n]*\n.-\n%-%-%-[^\n]*\n(.*)$") or text
+      local body = previews[skill.path]
+      if not body then request("preview", skill.path) end
       local summary = skill.problem or skill.description
-      return naive.ui.markdown(("`%s`\n\n> %s\n\n%s"):format(skill.path, summary, body), size.width)
+      return naive.ui.markdown(("`%s`\n\n> %s\n\n%s"):format(skill.path, summary, body or "Loading…"), size.width)
     end,
   }, function(skill)
     if skill and not skill.problem and not require("naive.editor").open(skill.path) then

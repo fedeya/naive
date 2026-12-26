@@ -379,11 +379,13 @@ local function target()
   local state = win and win.uri == "sessions://all" and win.state
   local browsing = cursor ~= nil and (cursor.list == "sessions" or cursor.list == "settled"
     or (state and (cursor.list == state.sessions or cursor.list == state.settled)))
-  for _, session in ipairs(naive.sessions.list()) do
-    if browsing and session.id == cursor.id or not browsing and session.active then
-      return session
-    end
+  local session
+  if not browsing then
+    session = naive.sessions.list({ active = true })[1]
+  elseif math.type(cursor.id) == "integer" then
+    session = naive.sessions.list({ id = cursor.id })[1]
   end
+  if session then return session end
   naive.notify(browsing and "Move to a session first" or "Open a session first")
 end
 
@@ -446,13 +448,12 @@ function M.delete()
     end,
   }, function(choice)
     if choice ~= "Delete session" then return end
-    for _, current in ipairs(naive.sessions.list()) do
-      if current.id == session.id then
-        if in_progress(current, "deleting") then return end
-        naive.sessions.delete(current.id)
-        naive.notify("Deleted · " .. naive.str.truncate(title, 40))
-        return leave(current)
-      end
+    local current = naive.sessions.list({ id = session.id })[1]
+    if current then
+      if in_progress(current, "deleting") then return end
+      naive.sessions.delete(current.id)
+      naive.notify("Deleted · " .. naive.str.truncate(title, 40))
+      return leave(current)
     end
   end)
 end

@@ -16,9 +16,7 @@ local jobs = {}
 ---@param id Naive.SessionId
 ---@return Naive.Session?
 local function find(id)
-  for _, session in ipairs(naive.sessions.list({ writable = true })) do
-    if session.id == id then return session end
-  end
+  return naive.sessions.list({ id = id, writable = true })[1]
 end
 
 ---@param path string

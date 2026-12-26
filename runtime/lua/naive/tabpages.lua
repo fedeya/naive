@@ -20,11 +20,15 @@ local function find(set, key)
   end
 end
 
-local function select(set, item)
+local function activate(set, item)
   if item and set.current ~= item then
     set.previous, set.current = set.current, item
-    naive.ui.redraw()
+    return true
   end
+end
+
+local function select(set, item)
+  if activate(set, item) then naive.ui.redraw() end
 end
 
 local function remove(set, index)
@@ -115,7 +119,7 @@ function naive.ui.compose(ctx)
     local set = sessions[selected]
     local current = ctx.selected[M.key() or root_key(selected)]
     if set and current and current.session and current.session ~= selected then
-      select(set, find(set, nil))
+      activate(set, find(set, nil))
       local root = ctx.selected[root_key(selected)]
       ctx.reveal_conversation = root and root.session and root.session ~= selected
     end

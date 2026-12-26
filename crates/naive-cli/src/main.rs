@@ -327,7 +327,10 @@ fn agent_config(
     Ok(Box::new(config))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The event loop borrows the independent client services"
+)]
 async fn event_loop(
     tui: &mut Tui,
     app: &mut App,
@@ -446,7 +449,13 @@ async fn event_loop(
             Effect::Connect(name) => {
                 agents.connect(&name);
             }
-            #[cfg_attr(not(unix), allow(unused_mut))]
+            #[cfg_attr(
+                not(unix),
+                allow(
+                    unused_mut,
+                    reason = "Only the Unix session transport uses this binding"
+                )
+            )]
             Effect::Agent(mut action) => {
                 #[cfg(unix)]
                 if let naive_client::Action::Submit(submit) = &mut action {

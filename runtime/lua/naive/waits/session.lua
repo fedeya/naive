@@ -42,10 +42,7 @@ end
 ---@return Naive.ScheduleWait wait
 ---@return string? note For an agent, when the session is not in a turn.
 function M.wait(uuid, owner)
-  local target
-  for _, other in ipairs(naive.sessions.list()) do
-    if other.uuid == uuid then target = other end
-  end
+  local target = uuid and naive.sessions.list({ uuid = uuid })[1]
   assert(target, "Unknown session")
   assert(target.id ~= owner, "Choose another session")
   return {

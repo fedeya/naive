@@ -115,15 +115,14 @@ group:on("session.finish", function(event)
 end, { desc = "Prepare a recap while the conversation is out of sight" })
 
 function M.command()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then
-      if session.busy then return naive.notify("Wait for this turn to finish") end
-      if not naive.agent.providers[session.conversation_provider] then return naive.notify("No recap agent for this session") end
-      local note = notes[session.id] or track(session)
-      note.manual = true
-      if note.text then note.shown = true return end
-      return request(note)
-    end
+  local session = naive.sessions.list({ active = true })[1]
+  if session then
+    if session.busy then return naive.notify("Wait for this turn to finish") end
+    if not naive.agent.providers[session.conversation_provider] then return naive.notify("No recap agent for this session") end
+    local note = notes[session.id] or track(session)
+    note.manual = true
+    if note.text then note.shown = true return end
+    return request(note)
   end
 end
 

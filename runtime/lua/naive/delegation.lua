@@ -209,7 +209,7 @@ end, { desc = "Give delegated sessions their own worktree" })
 
 ---A task that this session delegated.
 local function task(ctx, uuid)
-  local child = find(naive.sessions.list({ writable = true }), "uuid", uuid)
+  local child = uuid and naive.sessions.list({ uuid = uuid, writable = true })[1]
   assert(child and child.parent == ctx.session and child.links[report], "Unknown task in this session")
   return child
 end
@@ -239,9 +239,8 @@ end
 ---@param ctx Naive.AgentContext
 ---@param args {session_id: string, message: string}
 function M.send(ctx, args)
-  local sessions = naive.sessions.list({ writable = true })
-  local session = assert(by_id(sessions, ctx.session), "Unknown session")
-  local target = assert(find(sessions, "uuid", args.session_id), "Unknown session")
+  local session = assert(naive.sessions.list({ id = ctx.session, writable = true })[1], "Unknown session")
+  local target = assert(args.session_id and naive.sessions.list({ uuid = args.session_id, writable = true })[1], "Unknown session")
   assert(target.id ~= session.id, "Choose another session")
   assert(target.ready and (target.saved or target.busy), "That session has not started yet")
   reaches(session, target)

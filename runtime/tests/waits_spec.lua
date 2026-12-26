@@ -12,7 +12,7 @@ local function world()
   os.time = function(date) return date and real(date) or now end
   local session = { id = 1, uuid = "self", links = {}, stage = "active", busy = false, title = "Work" }
   local sessions = { session, { id = 2, uuid = "other", links = {}, title = "Parser", busy = true, status = "working" } }
-  naive.sessions.list = function() return sessions end
+  naive.sessions.list = t.session_list(sessions)
   naive.sessions.turns = function() return {} end
   naive.sessions.load = function() end
   naive.sessions.set_link = function(_, key, value) session.links[key] = value end

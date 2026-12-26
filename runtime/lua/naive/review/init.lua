@@ -203,14 +203,13 @@ local function branch_action(pr)
 end
 
 local function resolve(pr)
-  for _, session in ipairs(naive.sessions.list({ writable = true })) do
-    if session.id == pr.session and session.active and not session.busy then
-      naive.sessions.follow_up(pr.session, ("Resolve merge conflicts for %s (expected head %s). " ..
-        "Verify the repository, PR head and base before editing. Stop if the head changed or the checkout is unsafe. " ..
-        "Merge the current PR base into its head, preserve unrelated work, run relevant tests and push the resolution " ..
-        "to the PR branch without force. Do not merge the PR."):format(pr.url, pr.data.headRefOid))
-      return
-    end
+  local session = pr.session and naive.sessions.list({ id = pr.session, writable = true, active = true })[1]
+  if session and not session.busy then
+    naive.sessions.follow_up(pr.session, ("Resolve merge conflicts for %s (expected head %s). " ..
+      "Verify the repository, PR head and base before editing. Stop if the head changed or the checkout is unsafe. " ..
+      "Merge the current PR base into its head, preserve unrelated work, run relevant tests and push the resolution " ..
+      "to the PR branch without force. Do not merge the PR."):format(pr.url, pr.data.headRefOid))
+    return
   end
   naive.notify("Wait for an idle, writable session")
 end
@@ -326,6 +325,8 @@ local function review(uri)
       resource:on("visible", function() if model.expired then refresh(model) end end)
       resource:on("dispose", function()
         model.closed, model.waiting = true, nil
+        naive.cancel_timer(model.expire)
+        naive.cancel_timer(model.refresh)
         naive.defer(0, function() order.cancel(model) end)
         model.gallery.close()
       end)
@@ -428,9 +429,8 @@ function M.menu()
   local pr = current()
   if not pr or not active(pr) then
     local links = {}
-    for _, session in ipairs(naive.sessions.list()) do
-      if session.active then links = require("naive.github").pull_requests(session) end
-    end
+    local session = naive.sessions.list({ active = true })[1]
+    if session then links = require("naive.github").pull_requests(session) end
     if #links == 0 then return naive.notify("No linked pull requests · try :pr or :links") end
     local link = #links == 1 and links[1] or ui.select(links, {
       prompt = "Pull requests", format_item = function(item) return item.url end,

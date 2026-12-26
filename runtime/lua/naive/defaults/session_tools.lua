@@ -23,7 +23,8 @@ end
 
 local function select_sessions(ctx, args)
   assert(not (args.project and args.all_projects), "Choose project or all_projects")
-  local sessions = naive.sessions.list()
+  local filter = args.session_id and not args.project and { uuid = args.session_id } or nil
+  local sessions = naive.sessions.list(filter)
   local root = ctx.root
   if args.project then
     if args.project:sub(1, 1) == "/" then
@@ -126,9 +127,8 @@ local function page(s, skip, count, done)
   end
   if naive.sessions.turns(s.id, { last = 0 }) then return read(s.has_older) end
   return naive.sessions.load(s.id, function()
-    for _, live in ipairs(naive.sessions.list()) do
-      if live.uuid == s.uuid then return read(live.has_older) end
-    end
+    local live = naive.sessions.list({ uuid = s.uuid })[1]
+    if live then return read(live.has_older) end
     return done(nil, "Session unavailable")
   end)
 end

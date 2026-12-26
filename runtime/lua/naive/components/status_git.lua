@@ -1,8 +1,6 @@
 local current
 
-naive.on("workspace.focus", function(event)
-  if not event.attached then current = nil end
-end)
+local attached = true
 
 local function refresh()
   local snapshot = current
@@ -47,11 +45,28 @@ local function refresh()
   end)
 end
 
-return function(cwd)
-  if not cwd then current = nil return end
-  if not current or current.cwd ~= cwd then
+local function stop()
+  naive.cancel_timer(refresh)
+  current = nil
+end
+
+naive.on("workspace.focus", function(event)
+  attached = event.attached
+  if not attached then stop() end
+end)
+
+local request, pending = naive.ui.loader(function(_, cwd)
+  if not attached or (current and current.cwd == cwd) then return end
+  stop()
+  if cwd then
     current = { cwd = cwd }
-    naive.defer(0, refresh)
+    refresh()
   end
-  return current
+end)
+
+return function(cwd)
+  if attached and ((current and current.cwd) ~= cwd or pending("repository")) then
+    request("repository", cwd)
+  end
+  if cwd then return current and current.cwd == cwd and current or {} end
 end

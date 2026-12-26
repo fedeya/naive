@@ -76,6 +76,9 @@ t.describe("Skills", function()
     for _, text in ipairs({ "release-notes", "Write release notes", "no-description", "No description, so agents" }) do
       assert(rows:find(text, 1, true), rows)
     end
+    assert(table.concat(dialog.preview):find("Loading…", 1, true))
+    app:timers()
+    dialog = app:dialog()
     local preview = table.concat(dialog.preview, "\n")
     assert(preview:find("A skill needs a description", 1, true), preview)
     assert(table.concat(dialog.preview):find("no-description/SKILL.md", 1, true), preview)
