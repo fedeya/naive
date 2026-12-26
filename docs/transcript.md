@@ -118,7 +118,7 @@ end
 naive.transcript.render = messages_first
 ```
 
-To apply this view to just one [conversation window](ui.md#conversation-windows), pass `projection = messages_first` to its `ui.windows` and leave the global setting alone. Each split keeps its own selection, scroll position and open folds.
+For one [conversation window](ui.md#build-a-conversation-from-scratch), use `ctx.history { render = messages_first }` in its Lua layout. To set the projection for an entire window group, pass `projection = messages_first` to `ui.windows`. Each split keeps its own selection, scroll position and open folds.
 
 The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, optional `turn.error`, `turn.requests` while the turn is active (the [pending requests](backends.md#interactive-requests)), the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
 

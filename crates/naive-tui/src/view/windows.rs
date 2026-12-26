@@ -1699,6 +1699,71 @@ fn compact_shows_a_pending_diff_until_the_request_is_resolved() {
 }
 
 #[test]
+fn custom_conversations_bind_projection_and_live_actions_to_each_split() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        local function outline(turn)
+          return { ui.text("Summary", {key = "label"}), ui.item(turn.prompt) }
+        end
+        local function live(turn)
+          local _, _, bytes = turn.latest_item("message")
+          return { { { text = "Stop " .. (bytes or 0), on_click = turn.interrupt } } }, 100
+        end
+        require("naive.defaults").setup {
+          sidebar = false,
+          conversation = function(ctx)
+            return ui.column {
+              ctx.owns_draft and ctx.activity { render = live } or nil,
+              ctx.history { render = not ctx.owns_draft and outline or nil },
+              ctx.requests(),
+              ctx.composer(),
+            }
+          end,
+        }
+        "#,
+    );
+    let run = screen.start("Inspect");
+    screen.confirm(run);
+    add_call(&mut screen, run, "alpha");
+    screen.keys(" wv");
+    let (hits, lines) = screen.render(120);
+    let text = lines.join("\n");
+    assert!(hits.redraw_at.is_some());
+    assert_eq!(text.matches("Summary").count(), 1, "{text}");
+    assert_eq!(text.matches("Inspect").count(), 2, "{text}");
+    assert_eq!(text.matches("Read alpha").count(), 1, "{text}");
+    assert!(!text.contains("interrupt"), "{text}");
+    assert!(lines[0].contains("Stop 0"), "{text}");
+
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Delta {
+                item: "reply".into(),
+                text: "sí".into(),
+            },
+        }),
+    );
+    let (hits, lines) = screen.render(120);
+    let column = lines[0]
+        .split_once("Stop 3")
+        .map(|(left, _)| left.chars().count())
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(column >= 60);
+    let event = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: column as u16,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    });
+    let click = input::command(&screen.app, &hits, &mut PendingKeys::default(), &event).unwrap();
+    let update = screen.runtime.update(&mut screen.app, Msg::Command(click));
+    assert_eq!(update.effect, Effect::Agent(Action::Interrupt(run)));
+}
+
+#[test]
 fn equal_splits_project_independently_and_reordered_items_keep_their_identity() {
     let mut screen = projected_screen(
         r#"

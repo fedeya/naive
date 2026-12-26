@@ -32,3 +32,29 @@ t.it("lets a window choose a different layout while keeping the configured compo
   assert(panes[1].prompt and panes[2].transcript)
   t.eq({ "Review" }, panes[3].lines)
 end)
+
+t.it("composes a window from scratch even when optional rows are absent", function(app)
+  require("naive.defaults").setup {
+    sidebar = false,
+    conversation = function(ctx)
+      return ui.column {
+        ctx.queued(),
+        ui.text("Header", { height = 1 }),
+        ctx.activity(),
+        ctx.history(),
+        ctx.requests(),
+        ctx.composer(),
+      }
+    end,
+  }
+  app:open("/work")
+  local panes = app:panes(80, 18)
+  t.eq({ "Header" }, panes[1].lines)
+  assert(panes[2].transcript and panes[3].prompt)
+  t.eq(1, panes[2].bounds.y)
+end)
+
+t.it("keeps the order and size of a row with optional children", function()
+  local row = ui.row { nil, ui.text("first"), nil, nil, ui.text("last"), height = 1 }
+  t.eq({ "first", "last", 1, 2 }, { row[1].text, row[2].text, row.height, #row })
+end)

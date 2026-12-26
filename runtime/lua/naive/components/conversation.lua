@@ -13,8 +13,8 @@ end
 return ui.parts {
   { "subagents", function(ctx) return require("naive.subagents").header(ctx, ctx.window) end },
   { "position", position },
-  { "transcript", function(ctx) return ctx.window:view() end },
-  { "queued", function(ctx) return ctx.draft_part("queued") end },
-  { "requests", function(ctx) return ctx.draft_part("requests") end },
-  { "composer", function(ctx) return ctx.draft_part("composer") end },
+  { "transcript", function(ctx) return ctx.history { footer = naive.transcript.footer } end },
+  { "queued", function(ctx) return ctx.queued() end },
+  { "requests", function(ctx) return ctx.requests() end },
+  { "composer", function(ctx) return ctx.composer() end },
 }
