@@ -1,11 +1,19 @@
 //! Choices a backend offers for a session, such as a model or a permission
 //! level. Only the backend knows what they mean.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 /// Chosen values by option ID.
 pub type Settings = BTreeMap<String, String>;
+
+/// Resolved configuration for one provider. Only wildcard choices are optional
+/// when the provider publishes a catalog without that option.
+#[derive(Clone, Default)]
+pub struct OptionDefaults {
+    pub values: Settings,
+    pub inherited: BTreeSet<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptionSpec {

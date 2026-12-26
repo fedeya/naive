@@ -139,3 +139,40 @@ t.it("only sends messages within the project and the sender's permissions", func
   sessions[2].options[1].value, sessions[2].root = "workspace", "/elsewhere"
   assert(not send())
 end)
+
+t.it("rechecks an idle target when two messages arrive before deferred delivery", function()
+  local _, sessions = fixture("full", { "full" })
+  local target = { id = 2, uuid = "task", provider = "claude", ready = true, saved = true,
+    options = { option("permissions", "full", { "full" }) }, links = {} }
+  sessions[2] = target
+  local deferred, sent = {}, {}
+  naive.defer = function(_, fn) deferred[#deferred + 1] = fn end
+  naive.sessions.turns = function() return { { status = "done" } } end
+  naive.sessions.follow_up = function(_, text, opts)
+    assert(not target.busy)
+    target.busy = true
+    local sender = opts.origin.data.agents[1]
+    t.eq("p", sender.session)
+    sent[#sent + 1] = text:sub(sender.first, sender.last)
+  end
+  for _, text in ipairs({ "First", "Second" }) do
+    delegation.send({ session = 1 }, { session_id = "task", message = text })
+  end
+  for _, fn in ipairs(deferred) do fn() end
+  t.eq({ "First" }, sent)
+  target.busy = false
+  assert(delegation.flush(2))
+  t.eq({ "First", "Second" }, sent)
+  assert(not delegation.flush(2))
+end)
+
+t.it("keeps reports pending when the parent history fails to load", function()
+  local _, sessions = fixture("full", { "full" })
+  sessions[1].status, sessions[1].busy = "done", false
+  sessions[2] = { id = 2, parent = 1, status = "done", links = { ["naive:report"] = "pending" } }
+  naive.sessions.turns = function(id) if id == 2 then return { { items = {} } } end end
+  naive.sessions.load = function() end
+  naive.sessions.set_link = function() error("report was not sent") end
+  naive.sessions.follow_up = function() error("parent history unavailable") end
+  delegation.deliver(1)
+end)

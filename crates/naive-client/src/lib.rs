@@ -363,7 +363,7 @@ pub struct App {
     capabilities: HashMap<String, Capabilities>,
     options: HashMap<String, Vec<OptionSpec>>,
     /// Option values from init.lua, by backend.
-    pub option_defaults: HashMap<String, Settings>,
+    pub option_defaults: HashMap<String, naive_core::OptionDefaults>,
     storage_failed: bool,
     /// Absent when no other client can reach these sessions.
     pub locks: Option<Box<dyn SessionLocks>>,
@@ -796,9 +796,11 @@ impl App {
             }
             Msg::BackendOptions(provider, options) => {
                 let unknown = self.option_defaults.get(&provider).and_then(|defaults| {
-                    defaults
-                        .iter()
-                        .find(|(id, value)| !naive_core::accepts(&options, id, value))
+                    defaults.values.iter().find(|(id, value)| {
+                        !naive_core::accepts(&options, id, value)
+                            && (!defaults.inherited.contains(*id)
+                                || naive_core::offers(&options, id))
+                    })
                 });
                 if let Some((id, _)) = unknown.filter(|(id, _)| !naive_core::offers(&options, id)) {
                     self.notice = Some(format!("{provider} has no option \"{id}\""));
@@ -1234,7 +1236,7 @@ impl App {
                 layers.extend(session.provider_options.get(backend));
             }
         }
-        layers.extend(self.option_defaults.get(backend));
+        layers.extend(self.option_defaults.get(backend).map(|d| &d.values));
         naive_core::resolve(specs, &layers)
     }
 
@@ -1255,7 +1257,13 @@ impl App {
     pub fn settings(&self, id: SessionId) -> Settings {
         let backend = self.backend(id);
         let defaults = self.option_defaults.get(backend);
-        let mut settings = defaults.cloned().unwrap_or_default();
+        let mut settings = defaults.map(|d| d.values.clone()).unwrap_or_default();
+        if self.options.contains_key(backend)
+            && let Some(defaults) = defaults
+        {
+            // Only resolved wildcard choices belong in a published catalog.
+            settings.retain(|id, _| !defaults.inherited.contains(id));
+        }
         if let Some(session) = self.workspace.get(id) {
             settings.extend(session.options.clone());
         }
@@ -1583,7 +1591,9 @@ impl App {
         self.history_cache.push(id);
         while self.history_cache.len() > CAPACITY {
             let Some(i) = self.history_cache.iter().position(|&key| {
-                Some(key) != self.active
+                // Let the reader consume the page even when every other entry is busy.
+                key != id
+                    && Some(key) != self.active
                     && !self
                         .windows
                         .visible

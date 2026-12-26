@@ -2066,3 +2066,18 @@ fn automatic_pr_checks_only_redraw_when_links_or_conflicts_change() {
         tick(&mut runtime, &mut app);
     }
 }
+
+#[test]
+fn a_full_cache_of_running_sessions_still_serves_a_history_reader() {
+    let (mut runtime, mut app, _) = restored(9);
+    for n in 1..=8 {
+        let id = app.sessions()[n - 1].id;
+        assert_eq!(loading(app.load_history(id)), n);
+        history(&mut runtime, &mut app, n, "hello", "hi");
+        assert!(app.sessions()[n - 1].latest().is_some());
+        assert!(matches!(
+            app.follow_up(id, "next".into(), None),
+            Effect::Agent(Action::Submit(_))
+        ));
+    }
+}

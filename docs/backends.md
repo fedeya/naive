@@ -145,6 +145,8 @@ For each option, Naive uses the first value the backend offers from this list.
 4. The option's `default`.
 5. The first choice.
 
+After the backend publishes its choices, Naive skips wildcard defaults for options it does not offer. A setting for a named backend still warns about unknown options. Both forms warn about unsupported values for an offered option.
+
 Reuse the IDs of the bundled adapters where the meaning matches, so that a default for every backend also reaches yours. All four use `model` and `reasoning`. Codex and Claude Code also use `permissions` with the levels `read-only`, `workspace` and `full`.
 
 The connection opens when a session without a conversation gets focus, so the options are ready before the first prompt. If a prompt leaves before the backend publishes them, `submit` receives the saved and configured values unchecked. Validate any value that grants permissions and fail the turn if it is unknown.

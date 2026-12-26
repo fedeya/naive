@@ -152,7 +152,7 @@ fn shared_defaults_cover_every_backend_and_its_own_values_win() {
         "#,
     )
     .unwrap();
-    let value = |backend: &str, id: &str| config.backends.options[backend][id].clone();
+    let value = |backend: &str, id: &str| config.backends.options[backend].values[id].clone();
     assert_eq!(value("codex", "permissions"), "full");
     assert_eq!(value("codex", "reasoning"), "low");
     assert_eq!(value("claude", "permissions"), "plan");
@@ -160,6 +160,39 @@ fn shared_defaults_cover_every_backend_and_its_own_values_win() {
     assert_eq!(value("opencode", "reasoning"), "high");
     assert_eq!(value("antigravity", "reasoning"), "high");
     assert_eq!(config.backends.options.len(), 4);
+}
+
+#[test]
+fn wildcard_options_follow_each_catalog_but_explicit_mistakes_still_warn() {
+    for provider in ["antigravity", "opencode"] {
+        let config =
+            parse(r#"naive.backends.setup("*", { permissions = "full", reasoning = "high" })"#)
+                .unwrap();
+        let mut app = App::default();
+        app.default_backend = provider.into();
+        app.option_defaults = config.backends.options;
+        app.open("/a".into());
+        let id = app.current().unwrap().id;
+        assert_eq!(app.settings(id)["permissions"], "full");
+        let mut specs = catalog();
+        specs.pop();
+        app.update(Msg::BackendOptions(provider.into(), specs));
+        assert_eq!(app.notice(), None);
+        assert!(!app.settings(id).contains_key("permissions"));
+        app.update(Msg::BackendOptions(provider.into(), catalog()));
+        assert_eq!(app.settings(id)["permissions"], "full");
+    }
+    let config = parse(
+        r#"
+        naive.backends.setup("*", { permissions = "full" })
+        naive.backends.setup("opencode", { permissions = "full" })
+    "#,
+    )
+    .unwrap();
+    let mut app = App::default();
+    app.option_defaults = config.backends.options;
+    app.update(Msg::BackendOptions("opencode".into(), vec![]));
+    assert_eq!(app.notice(), Some("opencode has no option \"permissions\""));
 }
 
 #[test]
@@ -180,7 +213,10 @@ fn unknown_settings_are_reported() {
     ] {
         let mut app = App::default();
         app.option_defaults
-            .insert("codex".into(), [(id.into(), value.into())].into());
+            .entry("codex".into())
+            .or_default()
+            .values
+            .insert(id.into(), value.into());
         app.update(Msg::BackendOptions("codex".into(), catalog()));
         assert!(app.notice().unwrap().contains(expected));
     }
