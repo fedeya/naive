@@ -1194,36 +1194,8 @@ pub(super) fn option_list<'a>(
 
 /// Wrapped lines share one set of cell bounds and image sources. A plugin
 /// can extend the row after its last line even when captions differ in height.
-pub(super) fn html_lines(
-    lua: &Lua,
-    html: naive_ui::HtmlRows,
-    grid: Option<usize>,
-) -> Result<Table> {
-    let rows = html.rows;
-    let lines = project_rows(lua, &rows, grid)?;
-    // Image annotations use the original display row indices. Remap them
-    // when the logical projection joins soft breaks before a table.
-    let mut number = 0;
-    let indices: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            if grid.is_some() || row.join.is_none() || number == 0 {
-                number += 1;
-            }
-            number
-        })
-        .collect();
-    for (index, images) in html.images {
-        let line: Table = lines.raw_get(indices[index])?;
-        let sources = match line.raw_get::<Option<Table>>("images")? {
-            Some(sources) => sources,
-            None => lua.create_table()?,
-        };
-        for image in images {
-            sources.raw_push(image)?;
-        }
-        line.raw_set("images", sources)?;
-    }
+pub(super) fn html_lines(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) -> Result<Table> {
+    let lines = styled_rows(lua, &rows, width)?;
     let mut offset = 0;
     for group in rows.chunk_by(|a, b| a.cells == b.cells) {
         let first = offset;
@@ -1250,8 +1222,10 @@ pub(super) fn html_lines(
             cell.set("images", sources)?;
             cells.raw_push(cell)?;
         }
-        for &index in &indices[first..offset] {
-            lines.raw_get::<Table>(index)?.set("cells", cells.clone())?;
+        for index in first..offset {
+            lines
+                .raw_get::<Table>(index + 1)?
+                .set("cells", cells.clone())?;
         }
     }
     Ok(lines)
@@ -1266,8 +1240,7 @@ pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     project_rows(lua, rows, Some(width))
 }
 
-// A logical projection joins soft breaks and omits layout margins before
-// another reader reflows the spans. A display projection keeps the grid.
+// Keep Markdown prefixes out of the logical text and its byte offsets.
 pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     lua: &Lua,
     rows: impl AsRef<[R]>,
@@ -1277,35 +1250,35 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     let lines = lua.create_table_with_capacity(rows.len(), 0)?;
     for row in rows {
         let row = row.borrow();
-        let join = row
-            .join
-            .as_ref()
-            .filter(|_| grid.is_none() && lines.raw_len() > 0);
-        let line = if let Some(space) = join {
-            let line: Table = lines.raw_get(lines.raw_len())?;
-            if !space.is_empty() {
-                let span = lua.create_table()?;
-                span.raw_set("text", space.as_str())?;
-                line.raw_push(span)?;
+        let line = lua.create_table()?;
+        let mut skip = 0;
+        if grid.is_none() {
+            if row.rule {
+                line.raw_set("rule", true)?;
             }
-            line
-        } else {
-            lua.create_table()?
-        };
-        let mut inset = if grid.is_none() { row.inset } else { 0 };
-        let mut remaining = if grid.is_none() {
-            row.text.trim_end().len()
-        } else {
-            row.text.len()
-        };
+            if row.inset > 0 {
+                let mut rest = String::new();
+                let mut cells = 0;
+                for glyph in row.text.graphemes(true) {
+                    if cells >= row.inset {
+                        break;
+                    }
+                    skip += glyph.len();
+                    cells += glyph.width();
+                    if glyph == "▎" {
+                        rest.push_str(glyph);
+                    } else {
+                        rest.push_str(&" ".repeat(glyph.width()));
+                    }
+                }
+                line.raw_set("prefix", &row.text[..skip])?;
+                line.raw_set("continuation", rest)?;
+            }
+        }
         for (text, style) in row.spans() {
-            let mut text = &text[..remaining.min(text.len())];
-            remaining -= text.len();
-            while inset > 0 && !text.is_empty() {
-                let glyph = text.graphemes(true).next().unwrap();
-                inset = inset.saturating_sub(glyph.width());
-                text = &text[glyph.len()..];
-            }
+            let cut = skip.min(text.len());
+            skip -= cut;
+            let text = &text[cut..];
             if text.is_empty() {
                 continue;
             }
@@ -1335,9 +1308,7 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
             span.raw_set("text", " ".repeat(space))?;
             line.raw_push(span)?;
         }
-        if join.is_none() {
-            lines.raw_push(line)?;
-        }
+        lines.raw_push(line)?;
     }
     Ok(lines)
 }

@@ -23,6 +23,14 @@ pub struct HtmlRows {
 
 /// A fragment without visible content has no rows.
 pub fn html_rows(html: &str, width: usize) -> HtmlRows {
+    project(html, Some(width))
+}
+
+pub fn html_lines(html: &str) -> HtmlRows {
+    project(html, None)
+}
+
+fn project(html: &str, width: Option<usize>) -> HtmlRows {
     let options = ParseOpts {
         tree_builder: TreeBuilderOpts {
             scripting_enabled: false,
@@ -33,7 +41,10 @@ pub fn html_rows(html: &str, width: usize) -> HtmlRows {
     let dom = parse_document(RcDom::default(), options).one(html);
     let mut reader = Reader::default();
     reader.read(&dom.document);
-    let rows = markdown::layout(reader.events, width.max(1), &reader.images, false);
+    let rows = match width {
+        Some(width) => markdown::layout(reader.events, width.max(1), &reader.images, false),
+        None => markdown::logical_layout(reader.events, &reader.images, false),
+    };
     let mut images = BTreeMap::<usize, Vec<String>>::new();
     for (index, row) in rows.iter().enumerate() {
         for image in &row.actions {

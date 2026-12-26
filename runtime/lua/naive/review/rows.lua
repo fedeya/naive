@@ -47,7 +47,9 @@ end
 local function body_rows(item, cells)
   local html = text(item.bodyHTML)
   if html:find("%S") then
-    local lines, seen = ui.html(html, cells, { logical = true }), {}
+    -- Comparison galleries need the table's cell coordinates.
+    local comparison = html:find("<table") and html:find("<img")
+    local lines, seen = ui.html(html, cells, { logical = not comparison }), {}
     -- A wrapped label repeats its image. Keep the last row, where the preview goes.
     for i = #lines, 1, -1 do
       local images = lines[i].images or {}
@@ -61,7 +63,7 @@ local function body_rows(item, cells)
   end
   local body = text(item.body)
   if not body:gsub("<!%-%-.-%-%->", ""):find("%S") then return {} end
-  return decorate(ui.markdown(body, cells, { logical = true }))
+  return decorate(ui.markdown(body, nil, { logical = true }))
 end
 
 local function message(item, cells, emit, guide, label, report)
@@ -377,7 +379,7 @@ return function(pr)
     add(join({ span("  CI results", "info", true) }, { pr.checks.summary }), nil, nil, "Checks")
     checks.render(pr.checks, buffer, cells)
   else
-    for index, line in ipairs(ui.markdown(data.title, cells, { bold = true, logical = true })) do
+    for index, line in ipairs(ui.markdown(data.title, nil, { bold = true, logical = true })) do
       add(line, nil, nil, index == 1 and "Overview" or nil)
     end
     -- Set the title apart from the facts about the pull request.

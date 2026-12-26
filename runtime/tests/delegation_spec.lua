@@ -123,12 +123,18 @@ t.it("delivers a message that the running turn refused, unless it was stopped", 
   t.eq(nil, sent)
 end)
 
-t.it("only sends messages within the project and the sender's permissions", function()
+t.it("sends by UUID across projects within the sender's permissions", function()
   local _, sessions = fixture("workspace", { "workspace", "full" })
   sessions[1].root = "/work"
   sessions[2] = { id = 2, uuid = "other", provider = "claude", root = "/work", ready = true, saved = true,
     options = { option("permissions", "workspace", { "workspace", "full" }) }, links = {} }
   naive.sessions.turns = function() return { {} } end
+  local delivered = {}
+  naive.defer = function(_, fn) fn() end
+  naive.sessions.follow_up = function(id, text, opts)
+    local sender = opts.origin.data.agents[1]
+    delivered[#delivered + 1] = { id, sender.session, text:sub(sender.first, sender.last) }
+  end
   local function send(id)
     return pcall(delegation.send, { session = 1 }, { session_id = id or "other", message = "Hi" })
   end
@@ -136,6 +142,59 @@ t.it("only sends messages within the project and the sender's permissions", func
   assert(not send("p") and not send("unknown"))
   sessions[2].options[1].value = "full"
   assert(not send())
-  sessions[2].options[1].value, sessions[2].root = "workspace", "/elsewhere"
+  sessions[2].root = "/elsewhere"
   assert(not send())
+  sessions[2].options[1].value = "workspace"
+  assert(send())
+  sessions[2].ready = false
+  assert(not send())
+  t.eq({ { 2, "p", "Hi" }, { 2, "p", "Hi" } }, delivered)
+end)
+
+t.it("rechecks an idle target when two messages arrive before deferred delivery", function()
+  local _, sessions = fixture("full", { "full" })
+  local target = { id = 2, uuid = "task", provider = "claude", root = "/elsewhere", ready = true, saved = true,
+    options = { option("permissions", "full", { "full" }) }, links = {} }
+  sessions[2] = target
+  local deferred, sent = {}, {}
+  naive.defer = function(_, fn) deferred[#deferred + 1] = fn end
+  naive.sessions.turns = function() return { { status = "done" } } end
+  naive.sessions.follow_up = function(_, text, opts)
+    assert(not target.busy)
+    target.busy = true
+    local sender = opts.origin.data.agents[1]
+    t.eq("p", sender.session)
+    sent[#sent + 1] = text:sub(sender.first, sender.last)
+  end
+  for _, text in ipairs({ "First", "Second" }) do
+    delegation.send({ session = 1 }, { session_id = "task", message = text })
+  end
+  for _, fn in ipairs(deferred) do fn() end
+  t.eq({ "First" }, sent)
+  target.busy = false
+  assert(delegation.flush(2))
+  t.eq({ "First", "Second" }, sent)
+  assert(not delegation.flush(2))
+end)
+
+t.it("keeps reports pending when the parent history fails to load", function()
+  local _, sessions = fixture("full", { "full" })
+  sessions[1].status, sessions[1].busy = "done", false
+  sessions[2] = { id = 2, parent = 1, status = "done", links = { ["naive:report"] = "pending" } }
+  naive.sessions.turns = function(id) if id == 2 then return { { items = {} } } end end
+  naive.sessions.load = function() end
+  naive.sessions.set_link = function() error("report was not sent") end
+  naive.sessions.follow_up = function() error("parent history unavailable") end
+  delegation.deliver(1)
+end)
+
+t.it("respects native approval rules when delegating to an ACP agent", function()
+  local levels = { "default", "full" }
+  local full = fixture("full", levels)
+  t.eq("full", full({}).options.permissions)
+  t.eq("default", full({ options = { permissions = "default" } }).options.permissions)
+  local native = fixture("default", levels)
+  t.eq("default", native({}).options.permissions)
+  assert(not pcall(native, { options = { permissions = "full" } }))
+  assert(not pcall(fixture("workspace", levels), {}))
 end)

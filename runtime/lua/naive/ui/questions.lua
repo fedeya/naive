@@ -113,9 +113,10 @@ local function rows(page, selected, width, available)
   return lines
 end
 
----@param item Naive.Request
+---@param item Naive.Request|Naive.CheckoutApproval
 ---@param choice? integer Inline selection.
 function M.open(item, choice)
+  if item.open then return item.open(choice) end
   if choice and item.kind == "approval" then
     return naive.requests.respond(item, item.actions[choice].id)
   end

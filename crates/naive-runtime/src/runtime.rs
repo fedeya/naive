@@ -39,10 +39,7 @@ struct ToolReader {
 
 impl ToolReader {
     fn expired(&self, app: &App) -> bool {
-        let caller = &app.sessions()[self.run.session.index()];
-        caller.deleted
-            || app.read_only(caller.id)
-            || caller.active_turn().is_none_or(|turn| turn.id != self.run)
+        crate::agent::tool_run(app, self.run.session) != Some(self.run)
             || Instant::now() >= self.deadline
     }
 }
@@ -295,14 +292,30 @@ impl Runtime {
         )?;
         ui.set(
             "html",
-            lua.create_function(|lua, (html, width, opts): (String, usize, Option<Table>)| {
-                let logical = opts.is_some_and(|opts| opts.get("logical").unwrap_or(false));
-                crate::workspace::html_lines(
-                    lua,
-                    naive_ui::html_rows(&html, width),
-                    (!logical).then_some(width),
-                )
-            })?,
+            lua.create_function(
+                |lua, (html, width, opts): (String, Option<usize>, Option<Table>)| {
+                    let logical = opts.is_some_and(|opts| opts.get("logical").unwrap_or(false));
+                    let (lines, images) = if logical {
+                        let html = naive_ui::html_lines(&html);
+                        (
+                            crate::workspace::project_rows(lua, html.rows, None)?,
+                            html.images,
+                        )
+                    } else {
+                        let width =
+                            width.ok_or_else(|| mlua::Error::runtime("expected HTML width"))?;
+                        let html = naive_ui::html_rows(&html, width);
+                        (
+                            crate::workspace::html_lines(lua, html.rows, width)?,
+                            html.images,
+                        )
+                    };
+                    for (index, images) in images {
+                        lines.raw_get::<Table>(index + 1)?.set("images", images)?;
+                    }
+                    Ok(lines)
+                },
+            )?,
         )?;
         ui.set(
             "image_rows",
@@ -361,16 +374,20 @@ impl Runtime {
                 |lua,
                  (text, width, tail, logical): (
                     mlua::BorrowedStr,
-                    usize,
+                    Option<usize>,
                     Option<usize>,
                     Option<bool>,
                 )| {
-                    let rows = TextFormat::markdown_tail(&text, width, tail);
-                    crate::workspace::project_rows(
-                        lua,
-                        &rows,
-                        (!logical.unwrap_or(false)).then_some(width),
-                    )
+                    if logical.unwrap_or(false) {
+                        let lines = TextFormat::markdown_lines(&text);
+                        let start = lines.len().saturating_sub(tail.unwrap_or(usize::MAX));
+                        crate::workspace::project_rows(lua, &lines[start..], None)
+                    } else {
+                        let width = width
+                            .ok_or_else(|| mlua::Error::runtime("expected a Markdown width"))?;
+                        let rows = TextFormat::markdown_tail(&text, width, tail);
+                        styled_rows(lua, &rows, width)
+                    }
                 },
             )?,
         )?;

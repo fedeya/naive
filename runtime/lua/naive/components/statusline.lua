@@ -36,7 +36,7 @@ return function(ctx, scope)
   local running, pending = 0, 0
   for _, other in ipairs(ctx.sessions) do
     if not other.active then
-      if other.status == "needs_input" then pending = pending + 1
+      if conversation.status(other) == "needs_input" then pending = pending + 1
       elseif other.busy and not idle.subagent(other) then running = running + 1 end
     end
   end
@@ -62,12 +62,12 @@ return function(ctx, scope)
   end
 
   if position then add("activity", { ui.span(position, "normal") }) end
-  local status = s.status
+  local status = conversation.status(s)
   if not s.busy and idle.waiting(s, idle.pending(ctx.sessions)) then status = "waiting" end
   local label = labels[status]
   if scope ~= "workspace" and label and not (naive.tabs.key() and s.busy) then
     local icon = conversation.icons[status]
-    local action = s.status == "needs_input" and pickers.requests or pickers.sessions
+    local action = status == "needs_input" and pickers.requests or pickers.sessions
     add("activity", { link(icon.text .. " " .. label, icon.style, action) })
   end
   if running > 0 then

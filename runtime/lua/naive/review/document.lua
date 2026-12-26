@@ -60,7 +60,14 @@ function M.get(pr)
       folded = closed,
       gutter = marker,
       wrap_words = not source,
-      lines = { { id = "text", spans = parts, version = source } },
+      lines = { {
+        id = "text",
+        spans = parts,
+        version = source,
+        prefix = row.line.prefix and ui.span(row.line.prefix, "muted"),
+        continuation = row.line.continuation and ui.span(row.line.continuation, "muted"),
+        fill = row.line.rule and ui.span("─", "muted"),
+      } },
     }
   end
   doc.buffer:replace(items)

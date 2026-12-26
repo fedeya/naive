@@ -56,6 +56,8 @@ impl Agent {
         for item in output {
             match item {
                 Output::Event(AgentEvent::Directory { path, .. }) => self.directories.push(path),
+                Output::Event(AgentEvent::Signal { data, .. }) if data["kind"] == "token_usage" => {
+                }
                 Output::Event(event) => assert!(self.workspace.apply(event)),
                 Output::Process(Request::Start(id, spec)) => {
                     self.process = id;
@@ -705,6 +707,34 @@ fn failures_explain_themselves_and_the_next_prompt_starts_again() {
     assert_eq!(agent.outcome(), &Outcome::Failed("Unknown model".into()));
     assert!(agent.turn().items.is_empty(), "the error appears once");
     assert_eq!(agent.started.len(), 3);
+}
+
+#[test]
+fn claude_counts_final_message_usage_without_cache_hits() {
+    let mut agent = Agent::new();
+    let run = agent.submit("Review");
+    agent.begin();
+    for id in ["a", "b"] {
+        agent.receive(
+            json!({"type":"stream_event","event":{"type":"message_start","message":{"id":id}}}),
+        );
+        for output in [3, 8] {
+            agent.receive(
+                json!({"type":"stream_event","event":{"type":"message_delta",
+                "usage":{"input_tokens":2,"cache_creation_input_tokens":30,
+                "cache_read_input_tokens":60,"output_tokens":output}}}),
+            );
+        }
+    }
+    let message = json!({"type":"result","is_error":false,"user_message_uuid":agent.prompt()});
+    let out = agent
+        .protocol
+        .process(agent.process, Event::Message(message))
+        .unwrap();
+    assert!(out.iter().any(
+        |event| matches!(event, Output::Event(AgentEvent::Signal {run: id, data})
+        if *id == run && data == &json!({"kind":"token_usage","tokens":80}))
+    ));
 }
 
 #[test]

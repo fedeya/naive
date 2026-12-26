@@ -45,7 +45,10 @@ end
 ---Whether a task may use a level, given the most its parent can grant.
 local function allows(ceiling, level)
   local most, wanted = M.levels[ceiling], M.levels[level]
-  return level == ceiling or most ~= nil and wanted ~= nil and wanted <= most
+  -- Native rules are provider-specific. Only a full-access caller can
+  -- choose them instead of a known restriction.
+  return level == ceiling or ceiling == "full" and level == "default"
+    or most ~= nil and wanted ~= nil and wanted <= most
 end
 
 ---The most that the caller can grant to a task run by another agent. Without
@@ -251,8 +254,7 @@ end
 function M.send(ctx, args)
   local sessions = naive.sessions.list({ writable = true })
   local session = assert(by_id(sessions, ctx.session), "Unknown session")
-  local target = find(sessions, "uuid", args.session_id)
-  assert(target and target.root == session.root, "Unknown session in this project")
+  local target = assert(find(sessions, "uuid", args.session_id), "Unknown session")
   assert(target.id ~= session.id, "Choose another session")
   assert(target.ready and (target.saved or target.busy), "That session has not started yet")
   reaches(session, target)
@@ -264,37 +266,37 @@ function M.send(ctx, args)
     session_id = target.uuid,
     next = own and "Naive will send you the result in a new message. Do not poll." or nil,
   }
-  local function relay()
+  -- A history load or another deferred message can change the turn before
+  -- delivery. Decide whether to steer, queue or start a turn at that point.
+  local function deliver()
+    local now = naive.sessions.list({ id = id, writable = true })[1]
+    if not now then return end
+    reaches(session, now)
     if own then naive.sessions.set_link(id, report, "pending") end
+    if now.steerable then
+      post(added, id, prompt)
+      return naive.sessions.steer(id, prompt.text, { origin = prompt.origin })
+    end
+    if now.busy or target.busy then
+      post(waiting, id, prompt)
+      if not now.busy then M.flush(id) end
+      return
+    end
+    naive.sessions.follow_up(id, prompt.text, { origin = prompt.origin })
   end
 
-  if target.busy then
-    reply.status = target.steerable and "added to the running turn" or "queued until its turn ends"
-    naive.defer(0, function()
-      local now = naive.sessions.list({ id = id, writable = true })[1]
-      if not now then return end
-      relay()
-      if now.steerable then
-        post(added, id, prompt)
-        return naive.sessions.steer(id, prompt.text, { origin = prompt.origin })
-      end
-      post(waiting, id, prompt)
-      -- The turn can end before this runs.
-      if not now.busy then M.flush(id) end
-    end, true)
-    return reply
-  end
   local function send()
-    local turns = naive.sessions.turns(id, { last = 1, items = 0 })
-    assert(turns and turns[1], "Could not load that conversation")
-    naive.defer(0, function()
-      relay()
-      naive.sessions.follow_up(id, prompt.text, { origin = prompt.origin })
-    end, true)
-    reply.status = "sent"
+    if target.busy then
+      reply.status = target.steerable and "added to the running turn" or "queued until its turn ends"
+    else
+      local turns = naive.sessions.turns(id, { last = 1, items = 0 })
+      assert(turns and turns[1], "Could not load that conversation")
+      reply.status = "sent"
+    end
+    naive.defer(0, deliver, true)
     return reply
   end
-  if naive.sessions.turns(id, { last = 1, items = 0 }) then return send() end
+  if target.busy or naive.sessions.turns(id, { last = 1, items = 0 }) then return send() end
   return naive.sessions.load(id, send)
 end
 
@@ -484,7 +486,7 @@ function M.deliver(id)
   end
   if not naive.sessions.turns(id, { last = 1, items = 0 }) then naive.sessions.load(id) end
   -- Loading takes time. The user may have continued either side meanwhile.
-  if not ready() then return end
+  if not ready() or not naive.sessions.turns(id, { last = 0 }) then return end
   local fresh = finished(id)
   for _, child in ipairs(children) do
     if not by_id(fresh, child.id) then return naive.defer(0, function() M.deliver(id) end, true) end

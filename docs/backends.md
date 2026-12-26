@@ -145,7 +145,11 @@ For each option, Naive uses the first value the backend offers from this list.
 4. The option's `default`.
 5. The first choice.
 
-Reuse the IDs of the bundled adapters where the meaning matches, so that a default for every backend also reaches yours. All four use `model` and `reasoning`. Codex and Claude Code also use `permissions` with the levels `read-only`, `workspace` and `full`.
+Naive suppresses warnings for wildcard options missing from a backend’s catalog. The backend still receives those settings so it can reject restrictions it cannot enforce. A setting for a named backend still warns about unknown options. Both forms warn about unsupported values for an offered option.
+
+For settings such as permissions or a required execution environment, add `strict = true` to the option spec. Naive still lists valid choices in the picker. On submission, it forwards the highest-priority configured or saved value even if that choice is missing. Validate it in `submit` and reject unsupported values before launching the agent. Without `strict`, Naive falls back to an available choice.
+
+All four bundled adapters use `model`, `reasoning` and `permissions`. The shared permission level `full` enables automatic approvals across all four. Codex and Claude Code also offer `read-only` and `workspace`. OpenCode and Antigravity offer `default` for native approval rules.
 
 The connection opens when a session without a conversation gets focus, so the options are ready before the first prompt. If a prompt leaves before the backend publishes them, `submit` receives the saved and configured values unchecked. Validate any value that grants permissions and fail the turn if it is unknown.
 
@@ -166,6 +170,8 @@ naive.on("session.signal", function(event)
   if event.data.kind == "quota" then naive.notify(event.data.label) end
 end)
 ```
+
+To report usage to plugins such as [Epic](projects.md#coordinate-an-epic), emit `run:signal { kind = "token_usage", tokens = count }` once before finishing a turn with known usage. Count input (including cache writes) and output across the turn, excluding cache reads. The context window shown by `run:context` measures a separate quantity.
 
 The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "prompt_suggestion", text = "Check the error path" }`. The bundled Codex and Claude adapters request predictions only when configured with `prompt_suggestions = true`. Claude Code sets this flag at process startup. While background commands are running, Naive keeps the existing process and its flag. Claude may still generate a prediction for an automated follow-up in that process. Naive discards it.
 
@@ -311,7 +317,7 @@ The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.
 Install the Antigravity CLI, run `agy login` and check that `agy acp --help` works on your `PATH`. Choose **Antigravity** in `:agent` or set `naive.g.backend = "antigravity"`. The [adapter](../runtime/lua/naive/backends/antigravity.lua) uses the same [ACP client](../runtime/lua/naive/backends/acp/init.lua) as OpenCode. Each turn gets a private `agy acp` process with its own [Naive tools and instructions](agent-tools.md).
 
 - **Model and mode.** Before the first prompt, Naive reads `agy models` and groups thinking levels under their base model. Once a session opens, ACP supplies the choices for `model`, `mode` and `reasoning` (Antigravity’s `thought_level`). Select **Current** to leave a setting unchanged.
-- **Permissions.** Antigravity decides when to ask. Answer its requests in Naive. Use `mode=default` for your normal rules or `mode=plan` for planning. The `accept-edits` and `auto` modes can approve actions automatically. A shared `permissions` setting other than `full` blocks submission because the adapter cannot enforce it. Even with `full`, Naive keeps Antigravity’s own checks enabled.
+- **Permissions.** With `permissions=default`, Antigravity decides when to ask and Naive shows its requests. The `accept-edits` and `auto` modes can approve actions automatically. With `permissions=full`, Naive starts each new or resumed turn with `agy acp --dangerously-skip-permissions`. History reads always omit the flag. Unsupported restrictions such as `read-only` block submission.
 - **History.** Naive restores the full conversation with `session/load` without attaching tools. Antigravity can replay assistant-only instructions as user text. Naive marks the instruction block with `<naive-instructions>` and recognizes the default Naive header in older sessions so replies stay with the original prompt. The next prompt resumes the saved ID. Follow-ups wait for the current answer when the CLI lacks steering.
 - **Scope.** You can reopen Antigravity sessions started in Naive. External import and the usage dialog do not include Antigravity.
 
@@ -321,7 +327,7 @@ Select **OpenCode** in `:agent` before sending a prompt. The [adapter](../runtim
 
 - **Delivery.** The activity row shows **Connecting…** during startup and **Resuming…** when reopening an existing session. Once Naive sends `session/prompt`, it shows **Working…**. ACP has no separate delivery acknowledgment, so Naive keeps the draft recoverable until OpenCode streams text or reasoning, invokes a tool, requests permission or returns a successful result.
 - **Model and mode.** Naive runs `opencode models --standalone` to populate `:set model=` before the first prompt. Once a session opens, OpenCode supplies the choices for `model`, `mode` and, when available, `reasoning`. A **Current** choice leaves that setting as it is in the OpenCode session.
-- **Permissions.** OpenCode decides when to ask. Choose an action in Naive, or use `y` to allow once and `n` to reject when offered. Configure `permissions` defaults separately for Codex and Claude Code. A shared `full` default leaves OpenCode’s own checks in place. Other shared permission levels block submission because the adapter cannot enforce those restrictions.
+- **Permissions.** With `permissions=default`, Naive shows OpenCode’s requests. Choose an action or use `y` to allow once and `n` to reject when offered. With `permissions=full`, Naive selects `allow_once` on each request for the active turn. If that choice is missing, Naive asks you. It never saves an automatic approval or overrides OpenCode’s deny rules. Unsupported restrictions such as `read-only` block submission.
 - **Titles.** Naive saves OpenCode’s [background title](persistence.md#session-titles) for new conversations. OpenCode selects the model using its own settings.
 - **History.** The [history reader](../runtime/lua/naive/backends/opencode/history.lua) runs `opencode api GET` with `--standalone` in the original project directory. It reads the newest messages first and joins pages at user prompts so a turn keeps its thinking, tools and replies together. If the first request cannot use the v2 API, Naive falls back to a full ACP replay. A failure while scrolling leaves the current turns in place for a retry.
 - **Moved sessions.** OpenCode keeps its own directory for each session. Its agent can change it with `session.move`, and so can another client. Naive asks for it after each turn and [follows the session](projects.md#when-a-session-moves). If OpenCode rejects the old directory on the next prompt, Naive resumes in the one that OpenCode reports. When Naive moves a session itself, the [`opencode_moves` listeners](../runtime/lua/naive/opencode_moves.lua) move it in OpenCode before the next prompt. If that fails, the prompt stays in the composer.

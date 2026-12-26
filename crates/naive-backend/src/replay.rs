@@ -79,7 +79,7 @@ fn setup_delivers_boolean_flags_to_plugins_before_initialization() {
     .unwrap();
     let registry = crate::Registry::finish(&lua).unwrap();
     assert_eq!(
-        registry.options["demo"],
+        registry.options["demo"].values,
         [("model".into(), "small".into())].into()
     );
     assert!(!registry.options.contains_key("codex"));
@@ -286,6 +286,24 @@ fn token_usage_reports_the_latest_request_against_a_known_window() {
         panic!("{output:?}")
     };
     assert_eq!((*id, context.used, context.limit), (run, 120, 400));
+}
+
+#[test]
+fn codex_counts_each_request_once_without_cache_hits() {
+    let (mut p, run) = starting();
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    for total in [900, 900, 1020] {
+        p.receive(json!({"method":"thread/tokenUsage/updated","params":{
+            "threadId":"a","turnId":"current","tokenUsage":{"total":{"totalTokens":total},
+            "last":{"totalTokens":120,"cachedInputTokens":80}}}}));
+    }
+    let out = p.receive(json!({"method":"turn/completed","params":{
+        "threadId":"a","turn":{"id":"current","status":"completed"}
+    }}));
+    assert!(
+        matches!(out.first(), Some(Output::Event(AgentEvent::Signal {run: id, data}))
+        if *id == run && data == &json!({"kind":"token_usage","tokens":80}))
+    );
 }
 
 #[test]
