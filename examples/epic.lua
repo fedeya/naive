@@ -274,16 +274,26 @@ local labels = {
   done = "done", stopped = "stopped",
 }
 
+---The model of a task. Nil until its agent has connected and listed them.
+---@param session Naive.Session
+---@return Naive.SessionOption?
+local function model(session)
+  for _, option in ipairs(session.options or {}) do
+    if option.id == "model" then return option end
+  end
+end
+
 ---@param task Epic.Task
 ---@param width integer
 ---@return Naive.Span[]
 local function row(task, width)
   local session = task.session
-  local details = { conversation.agent(session.provider) }
-  local pulls = github.label(session)
+  local details, pulls, chosen = {}, github.label(session), model(session)
   -- The pull request already says that it is open.
-  if task.state ~= "done" and task.state ~= "review" then details[2] = labels[task.state] end
+  if task.state ~= "done" and task.state ~= "review" then details[1] = labels[task.state] end
   if pulls ~= "" then details[#details + 1] = pulls end
+  -- A narrow split cuts the end first.
+  details[#details + 1] = chosen and (chosen.label or chosen.value) or conversation.agent(session.provider)
   local room = width - 7
   -- Keep the state on a narrow split. The title can take the rest.
   local detail = naive.str.truncate(table.concat(details, " · "), math.max(0, room // 2))
@@ -710,9 +720,10 @@ naive.tools.register("read_epic", {
     local coordinator, _, notes, sessions = current(ctx)
     local rows = naive.json.decode("[]")
     for _, task in ipairs(M.tasks(sessions, coordinator.id)) do
-      local pulls = github.label(task.session)
+      local pulls, chosen = github.label(task.session), model(task.session)
       rows[#rows + 1] = {
         session_id = task.session.uuid, title = conversation.title(task.session), agent = task.session.provider,
+        model = chosen and chosen.value or nil,
         state = task.state, pull_requests = pulls ~= "" and pulls or nil,
       }
     end

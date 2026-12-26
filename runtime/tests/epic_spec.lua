@@ -95,7 +95,9 @@ t.it("shares notes with tasks through tools and their first prompt", function()
   call(2, "update_epic", { section = "Decisions", add = "Opaque tokens" })
   local result = call(1, "read_epic", {})
   assert(result.notes:find("- Opaque tokens", 1, true))
-  t.eq("s2", result.tasks[1].session_id)
+  t.eq({ "s2", "codex", nil }, { result.tasks[1].session_id, result.tasks[1].agent, result.tasks[1].model })
+  sessions[2].options = { { id = "reasoning", value = "high" }, { id = "model", value = "gpt-6", label = "GPT-6" } }
+  t.eq("gpt-6", call(1, "read_epic", {}).tasks[1].model)
   for _, args in ipairs({ { section = "Plan" }, { section = "Other", add = "A" }, { section = "Plan", add = " " },
     { section = "Plan", add = "A", path = "/etc" }, { section = "Plan", add = ("é"):rep(241) },
     { section = "Open questions", add = "Review of #12: hold, two tests fail" } }) do
