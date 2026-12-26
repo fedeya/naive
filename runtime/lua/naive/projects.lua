@@ -63,6 +63,25 @@ function M.roots(done) naive.projects.scan(done) end
 ---@type Naive.ProjectSource[]
 M.sources = { M.zoxide, M.roots }
 
+---One destination per open project, including sessions in worktrees.
+---@return Naive.Session[]
+function M.recent()
+  local by_root, list = {}, {}
+  for _, session in ipairs(naive.sessions.list()) do
+    local root = session.root
+    if not scratch(root) then
+      local index = by_root[root]
+      if not index then
+        list[#list + 1] = session
+        by_root[root] = #list
+      elseif session.visited >= list[index].visited then
+        list[index] = session
+      end
+    end
+  end
+  return list
+end
+
 ---@param done fun(projects: Naive.Project[])
 function M.list(done)
   local sources = M.sources
@@ -80,7 +99,7 @@ function M.list(done)
       seen[path] = true
       projects[#projects + 1] = { name = path:match("([^/]+)/?$") or path, path = path, open = open }
     end
-    for _, session in ipairs(naive.sessions.list()) do add(session.root, true) end
+    for _, session in ipairs(M.recent()) do add(session.root, true) end
     for i = 1, #sources do
       for _, path in ipairs(found[i]) do add(path, false) end
     end

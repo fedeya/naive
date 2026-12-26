@@ -32,8 +32,6 @@ pub struct Hits {
     pub completion: Option<crate::completion::Menu>,
     pub interrupt: Option<Command>,
     pub lines: Vec<crate::selection::TextLine>,
-    /// The program that covers the whole screen, without its bar.
-    pub fullscreen: Option<Rect>,
 }
 
 impl Hits {
@@ -140,8 +138,7 @@ impl Hits {
         if let Some(dialog) = &self.dialog {
             return dialog.texts.iter().copied().find(contains);
         }
-        let panel = self.panels.iter().map(|(_, area)| *area).find(contains);
-        panel.or(self.fullscreen.filter(contains))
+        self.panels.iter().map(|(_, area)| *area).find(contains)
     }
 
     pub fn panel_at(&self, point: Position) -> Option<PanelId> {
@@ -178,7 +175,6 @@ impl Hits {
         let id = app.panel();
         app.mode() == Mode::Terminal
             && app.float().is_none()
-            && app.terminal().is_none()
             && self.visible(id)
             && app
                 .panels
@@ -334,9 +330,7 @@ fn key_command(
 pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
     match action {
         // At an edge the program still owns the chord (e.g. Ctrl-L clears a shell).
-        Binding::Panel(direction) if app.mode() == Mode::Terminal || app.terminal().is_some() => {
-            hits.navigate(app, direction)
-        }
+        Binding::Panel(direction) if app.mode() == Mode::Terminal => hits.navigate(app, direction),
         Binding::Panel(direction) => {
             // Consume the chord at an edge too. Ctrl-h and Ctrl-k would
             // otherwise reach the line editor and delete draft text.

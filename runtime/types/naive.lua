@@ -96,7 +96,6 @@
 ---@field name string
 ---@field path string
 ---@field open? boolean
----@field terminal? Naive.Terminal
 
 ---@class Naive.Projects
 ---@field current fun(): string? Where the active session runs.
@@ -301,7 +300,7 @@
 ---@field on_toggle fun(callback: fun(id: integer)): function?
 ---@field title fun(resource: Naive.TerminalResource): string? Read the foreground title during text rendering.
 ---@field list fun(): Naive.Terminal[]
----@field current fun(): Naive.Terminal? The full-screen terminal, or the one in the focused window.
+---@field current fun(): Naive.Terminal? The terminal in the focused window.
 ---@field open fun(opts?: Naive.TerminalOptions)
 
 ---@class Naive.ResourceSpec

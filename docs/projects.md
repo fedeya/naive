@@ -8,7 +8,9 @@ On first launch, choose a project or **No project** for a new session. Confirmin
 
 The first time you switch away from a new session, Naive automatically removes it if you left it empty. A draft, a prompt, a terminal, a named tab or a separate worktree keeps it around. Side chats and their parents stay too. This only applies to sessions you create locally during the current run. Files and directories stay on disk. To keep all empty sessions, add `naive.group("empty_sessions"):clear()` to `init.lua`.
 
-The picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions of a project share one picker entry, even if they run in [different worktrees](#where-new-sessions-run). Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
+Use `<leader>p` or `:projects` to switch among open projects. Each row returns to the last session visited in that project. Use `<leader>n` or `:new` to start a session in any directory.
+
+The **New session** picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions of a project share one picker entry, even if they run in [different worktrees](#where-new-sessions-run). Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
 
 The [default Lua sidebar](ui.md#lua-workspace) groups open sessions [by project and by what they need](#the-sidebar). Each row shows activity, the session title and the numbers of its open PRs. A background result stays marked across restarts until you open the session. A check mark (✓) means success and an exclamation mark (!) can mean a failure or a pending request. Read results and interruptions use a neutral dot (·). While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short title](../README.md#ai-session-titles) in the language of the prompt. This runs in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
 
@@ -435,7 +437,7 @@ end, { desc = "Work in the other checkout" })
 
 ## Modal navigation
 
-Use normal mode to navigate, visual mode to select and insert mode to type. The project picker floats over the dimmed workspace and has its own modes. Agent output and visible terminals keep updating. Type to filter, move with `Ctrl-n` and `Ctrl-p`, then press `Enter` or click a result. After `Esc`, [`j`, `k` and Vim edits](ui.md#move-and-edit-in-the-picker) work too. Press `Esc` again or click outside the dialog to dismiss it without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.
+Use normal mode to navigate, visual mode to select and insert mode to type. The project picker floats over the dimmed workspace and has its own modes. Agent output and visible terminals keep updating. Type to filter, move with `Ctrl-n` and `Ctrl-p`, then press `Enter` or click a result. After `Esc`, [`j`, `k` and Vim edits](ui.md#move-and-edit-in-the-picker) work too. Press `Esc` again or click outside the dialog to dismiss it without changing navigation history or the draft. In **New session**, a failed directory lookup keeps the picker open so you can correct the path.
 
 | Normal mode | Default action | Result |
 |---|---|---|
@@ -443,12 +445,12 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `Ctrl-j` | `panels.down` | Move down through any pending actions to the prompt. |
 | `Ctrl-k` | `panels.up` | Move up toward the transcript. |
 | `Ctrl-l` | `panels.right` | Leave Sessions and return to the current transcript. |
-| `<leader>o` | `pickers.open` | Resume a live terminal or choose a directory for Neovim. |
+| `<leader>o` | `pickers.open` | Resume a live terminal. Use `:edit <path>` for a directory. |
 | `<leader>t` | `pickers.shell` | Open an interactive shell. |
 | `<leader>e` | `pickers.editor` | Open Neovim in the current project. [File links](transcript.md#open-a-link) reuse it. |
 | `<leader>s` | `pickers.sessions` | [Find a session](#find-a-session) and preview its conversation. |
 | `<leader>n` | `pickers.new_session` | Choose a project and focus a fresh prompt. An optional [worktree](#where-new-sessions-run) is created on first send. |
-| `<leader>p` | `pickers.projects` | Return to the session last focused in that project during this run. Fall back to its newest session or open its first one. |
+| `<leader>p` | `pickers.projects` | Return to the session last focused in that project during this run. Fall back to its newest session. |
 | `<leader><leader>` | `sessions.alternate` | Switch between the current and previous sessions. |
 | `<leader>d` | `sessions.settle` | [Settle or reopen](#clean-up-the-sidebar) the session highlighted in Sessions, or else the current one. |
 | `<leader>D` | `sessions.delete` | Delete that session after confirming. |
@@ -474,7 +476,7 @@ Use `<prefix>d` from any mode or run `:quit` or `:qa` in normal mode to [detach 
 
 ### Panel focus
 
-Use `F12` to toggle the [full-screen terminal](terminal.md) while keeping the current session in place. Moving focus preserves the open session. In **Sessions**, the cursor starts on that session. Use `j` and `k` or the arrow keys to browse. `Enter` opens the highlighted session. `Esc` returns to the current transcript without switching. Clicking a session opens it directly.
+Use `F12` to switch to the [previous tab](terminal.md#work-in-tabs) in this session. Moving focus preserves the open session. In **Sessions**, the cursor starts on that session. Use `j` and `k` or the arrow keys to browse. `Enter` opens the highlighted session. `Esc` returns to the current transcript without switching. Clicking a session opens it directly.
 
 Panel shortcuts work while editing. Moving away from the prompt returns to normal mode and preserves the draft and cursor. A direction with no visible neighbor leaves focus and mode unchanged. If the sidebar disappears on resize, its focus returns to the transcript. The project picker keeps focus until dismissed or confirmed. Inside it, `Ctrl-j` and `Ctrl-k` also move the selection.
 
@@ -486,7 +488,7 @@ naive.keymap.set("n", "<leader>wL", function()
 end, { desc = "Maximize the right side" })
 ```
 
-Use `naive.panels.neighbor("left")` to look without moving. Both use the panels of the last frame, which include the sidebar and the prompt. A full-screen terminal has no neighbors. To select a specific window instead, use [`naive.windows.focus(id)`](ui.md#opening-and-finding-windows). As a mapping, the command name `"panels.left"` also returns the key to a program when there is nothing on that side. In an [expression](terminal.md#choose-an-action-when-a-key-is-pressed), check `neighbor` to do the same with a function.
+Use `naive.panels.neighbor("left")` to look without moving. Both use the panels of the last frame, which include the sidebar and the prompt. To select a specific window instead, use [`naive.windows.focus(id)`](ui.md#opening-and-finding-windows). As a mapping, the command name `"panels.left"` also returns the key to a program when there is nothing on that side. In an [expression](terminal.md#choose-an-action-when-a-key-is-pressed), check `neighbor` to do the same with a function.
 
 ### Lua configuration
 

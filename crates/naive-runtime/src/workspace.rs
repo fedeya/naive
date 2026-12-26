@@ -96,7 +96,7 @@ pub(crate) struct Scene {
     size: Option<(u16, u16)>,
     cursor: DraftCursor,
     terminal_revision: u64,
-    covered: Option<(Option<ResourceId>, u64)>,
+    covered: Option<u64>,
     setup_seconds: Option<u64>,
     pub(super) requests: Option<Table>,
     sources: Vec<Source>,
@@ -542,13 +542,7 @@ impl Scene {
         self.requests = None;
     }
 
-    fn sync_resources(
-        &self,
-        lua: &Lua,
-        app: &App,
-        session: Option<Table>,
-        fullscreen: Option<AnyUserData>,
-    ) -> Result<()> {
+    fn sync_resources(&self, lua: &Lua, app: &App, session: Option<Table>) -> Result<()> {
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
         // Include hidden trees in all sessions. A closed view and an exited
         // process are different lifetime events.
@@ -578,7 +572,7 @@ impl Scene {
                 Ok(handle.borrow::<Resource>()?.retained(app))
             })?;
             ui.get::<Function>("_finish_windows")?
-                .call::<()>((live, retained, session, drawn, fullscreen))
+                .call::<()>((live, retained, session, drawn))
         })?;
         Ok(())
     }
@@ -626,8 +620,8 @@ fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Resu
 }
 
 impl Workspace for Runtime {
-    fn cover(&mut self, app: &mut App, fullscreen: Option<ResourceId>) {
-        let frame = (fullscreen, app.terminal_revision());
+    fn cover(&mut self, app: &mut App) {
+        let frame = app.terminal_revision();
         if self.scene.covered == Some(frame) {
             return;
         }
@@ -635,13 +629,7 @@ impl Workspace for Runtime {
         self.scene.covered = Some(frame);
         self.scene.refresh();
         self.scene.retire(&self.lua);
-        let update = || {
-            let resource = fullscreen
-                .map(|id| Resource::get(&self.lua, app, id))
-                .transpose()?;
-            self.scene.sync_resources(&self.lua, app, None, resource)
-        };
-        if let Err(error) = update() {
+        if let Err(error) = self.scene.sync_resources(&self.lua, app, None) {
             app.notify(format!("Lua · {error}"));
         }
     }
@@ -926,7 +914,7 @@ impl Workspace for Runtime {
                 }
                 let token = lua.create_table()?;
                 if let Some(ctx) = layout {
-                    scene.sync_resources(lua, app, ctx.get("session")?, None)?;
+                    scene.sync_resources(lua, app, ctx.get("session")?)?;
                     let by_key = scene
                         .sources
                         .iter()
@@ -951,7 +939,7 @@ impl Workspace for Runtime {
                 scene.retire(lua);
                 // Even a broken root must release closed windows. Keep the
                 // original layout diagnostic if cleanup itself fails.
-                if let Err(cleanup) = scene.sync_resources(lua, app, None, None) {
+                if let Err(cleanup) = scene.sync_resources(lua, app, None) {
                     app.notify(format!("Lua · {error} (cleanup: {cleanup})"));
                 }
                 let pane = |id, y, height| Pane {

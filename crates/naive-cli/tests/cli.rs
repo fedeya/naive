@@ -334,7 +334,7 @@ exec /bin/sh -c "$4"
         terminal.send("\x03");
         terminal.wait("NORMAL");
         terminal.send(" t");
-        terminal.wait("F12");
+        terminal.wait("TERMINAL");
         terminal.send("\x1b[24~");
         terminal.wait("NORMAL");
         terminal.send(":quit\r");
@@ -368,7 +368,7 @@ exec /bin/sh -c "$4"
             std::thread::sleep(Duration::from_millis(200));
         }
         terminal.send(" t");
-        terminal.wait("F12");
+        terminal.wait("TERMINAL");
         terminal.send("\x1b[24~");
         terminal.wait("NORMAL");
         terminal.send(":update\r");
@@ -846,7 +846,7 @@ exec /bin/sh -c "$4"
             std::thread::sleep(Duration::from_millis(200));
         }
         first.send(" t");
-        first.wait("F12");
+        first.wait("TERMINAL");
         first.send("VALUE=kept\r");
         second.wait("VALUE=kept");
         first.child.kill().unwrap();

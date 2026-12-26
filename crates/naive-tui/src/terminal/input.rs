@@ -172,13 +172,7 @@ impl Input {
         use MouseEventKind::*;
         use mouse::{Action as Motion, Button};
         let rows = term.rows()?;
-        // The bar below a full-screen program. A drag that ends there still
-        // belongs to the program.
         if m.row >= rows && !matches!(m.kind, Drag(_) | Up(_)) {
-            if matches!(m.kind, Down(MouseButton::Left)) {
-                self.reset_prefix();
-                return Ok(Action::Hide);
-            }
             return Ok(Action::Ignore);
         }
         if !term.is_mouse_tracking()? {
@@ -324,12 +318,12 @@ mod tests {
                 "{kind:?}"
             );
         }
-        // A drag that ends on the bar still reaches the program.
+        // A drag that ends below the pane still reaches the program.
         assert_eq!(
             send(mouse(24, Up(left))),
             Action::Write(b"\x1b[<0;4;24m".to_vec())
         );
-        assert_eq!(send(mouse(24, Down(left))), Action::Hide);
+        assert_eq!(send(mouse(24, Down(left))), Action::Ignore);
     }
 
     #[test]

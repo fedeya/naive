@@ -37,12 +37,6 @@ pub struct TerminalOutput {
     pub(super) bytes: Vec<u8>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Presentation {
-    Fullscreen,
-    Window { captured: bool },
-}
-
 // Long enough for any real frame. Ghostty waits this long too.
 const HOLD: Duration = Duration::from_secs(1);
 const BELL: Duration = Duration::from_millis(250);
@@ -400,12 +394,10 @@ impl Terminal {
         &mut self,
         frame: &mut Frame,
         area: Rect,
-        spec: &TerminalSpec,
-        presentation: Presentation,
+        cursor: bool,
         palette: &crate::palette::Palette,
     ) -> Drawn {
-        let bar = presentation == Presentation::Fullscreen || self.warning.is_some();
-        let cursor = !matches!(presentation, Presentation::Window { captured: false });
+        let bar = self.warning.is_some();
         if let Err(e) = self.resize(content_size(area.as_size(), bar, self.cell)) {
             self.warning = Some(format!("Resize failed · {e}"));
         }
@@ -416,8 +408,8 @@ impl Terminal {
         {
             self.warning = Some(format!("Render failed · {e}"));
         }
-        if presentation == Presentation::Fullscreen || self.warning.is_some() {
-            render::bar(frame, area, spec, self.warning.as_deref(), palette);
+        if let Some(warning) = &self.warning {
+            render::bar(frame, area, warning, palette);
         }
         drawn
     }

@@ -217,12 +217,8 @@ return function(lent, request)
 
   -- Reconcile once after composing the complete frame. Hidden leaves
   -- retain their state. The first and last visible views drive events.
-  function ui._finish_windows(live, retained, session, drawn, fullscreen)
+  function ui._finish_windows(live, retained, session, drawn)
     local visible_resources = {}
-    if fullscreen then
-      entry_for(fullscreen)
-      visible_resources[fullscreen] = true
-    end
     for id, resource in pairs(live) do
       local view = attach(id, resource)
       view.visible = drawn[id] == true

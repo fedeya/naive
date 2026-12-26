@@ -1941,7 +1941,7 @@ impl Runtime {
                             TerminalPlacement::Split(split)
                         }
                     } else {
-                        TerminalPlacement::Fullscreen
+                        TerminalPlacement::Reuse
                     };
                     OpenIntent::Terminal(argv, placement)
                 } else {
