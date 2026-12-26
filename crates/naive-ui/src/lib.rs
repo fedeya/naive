@@ -192,7 +192,8 @@ pub enum FloatNode {
 }
 
 pub struct Line {
-    pub pixels: Option<std::sync::Arc<PixelRow>>,
+    /// Image strips positioned in terminal columns relative to the line.
+    pub graphics: Vec<(u16, std::sync::Arc<PixelRow>)>,
     pub spans: Vec<Span>,
     pub background: Option<String>,
 }

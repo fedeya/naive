@@ -358,7 +358,7 @@ fn text_lines(value: Value, rows: u16) -> Result<Vec<Line>> {
             .lines()
             .take(limit.into())
             .map(|text| Line {
-                pixels: None,
+                graphics: vec![],
                 spans: vec![Span {
                     text: text.replace(char::is_control, " "),
                     ..Default::default()

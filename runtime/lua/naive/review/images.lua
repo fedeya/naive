@@ -78,31 +78,102 @@ function M.new(changed)
     end
   end
 
-  -- Keep the original item IDs stable when previews arrive or resize.
-  -- Pixel rows share their source's navigation and thread actions.
+  -- Keep original item IDs stable as downloads complete. Each strip shares
+  -- the navigation and thread actions of the caption above it.
   function gallery.insert(items, cells)
     if count == 0 then return items end
-    local rows, images, seen = {}, {}, {}
-    for _, item in ipairs(items) do
+    local rows, images, positions = {}, {}, {}
+
+    local function preview(url)
+      local key = source(url)
+      local image = cache[key] and cache[key].image
+      if not image then return end
+      local index = positions[key]
+      if not index then
+        images[#images + 1] = image
+        index = #images
+        positions[key] = index
+      end
+      return image, function() viewer.show(images, index) end
+    end
+
+    local function append(item, suffix, line, open)
+      rows[#rows + 1] = {
+        id = "image:" .. item.id .. ":" .. suffix,
+        line = line, thread = item.thread, parent = item.parent, file = item.file, hunk = item.hunk,
+        open_image = open,
+      }
+    end
+
+    local function comparison(first, last, columns)
+      local item = items[last]
+      local prefix = " " .. (item.line.indent or "")
+      local start = naive.str.width(prefix)
+      local frame = prefix .. string.rep(" ", columns[1].column - 2) .. "│"
+      local strips, captions = {}, {}
+      for _, cell in ipairs(columns) do
+        frame = frame .. string.rep(" ", cell.width + 2) .. "│"
+        local offset = start + cell.column
+        local height = 0
+        for _, url in ipairs(cell.images) do
+          local image, open = preview(url)
+          if image then
+            local target = { left = offset, right = offset + cell.width, open = open }
+            captions[#captions + 1] = target
+            for _, line in ipairs(ui.image_rows(image, cell.width, 10)) do
+              height = height + 1
+              local strip = strips[height] or { graphics = {}, targets = {} }
+              strips[height] = strip
+              table.insert(strip.graphics, {
+                column = offset + (cell.width - line.width) // 2, pixels = line.pixels,
+              })
+              table.insert(strip.targets, target)
+            end
+          end
+        end
+      end
+      if #strips == 0 then return end
+      -- Enter reopens the chosen cell after leaving the viewer.
+      local selected
+      local function activate(targets)
+        return function(column)
+          for _, target in ipairs(targets) do
+            if column and column >= target.left and column < target.right then
+              selected = target
+              return target.open()
+            end
+            if not column and target == selected then return target.open() end
+          end
+          if not column then return targets[1].open() end
+        end
+      end
+      local open = activate(captions)
+      for i = first, last do items[i].open_image = open end
+      for i, strip in ipairs(strips) do
+        append(item, "row:" .. i, { ui.span(frame, "muted"), graphics = strip.graphics }, activate(strip.targets))
+      end
+    end
+
+    local first = 1
+    for index, item in ipairs(items) do
       rows[#rows + 1] = item
-      for n, url in ipairs(item.line.images or {}) do
-        local key = source(url)
-        local image = cache[key] and cache[key].image
-        if image and not seen[key] then
-          seen[key] = true
-          images[#images + 1] = image
-          local index = #images
-          local function open() viewer.show(images, index) end
-          item.open_image = item.open_image or open
-          local prefix = " " .. (item.line.indent or "")
-          local width = math.max(1, cells + 1 - naive.str.width(prefix))
-          for i, line in ipairs(ui.image_rows(image, width, 10)) do
-            line[1] = ui.span(prefix, "muted")
-            rows[#rows + 1] = {
-              id = "image:" .. item.id .. ":" .. n .. ":" .. i,
-              line = line, thread = item.thread, parent = item.parent, file = item.file, hunk = item.hunk,
-              open_image = open,
-            }
+      local columns = item.line.cells
+      if columns then
+        if index == 1 or items[index - 1].line.cells ~= columns then first = index end
+        if not items[index + 1] or items[index + 1].line.cells ~= columns then comparison(first, index, columns) end
+      else
+        for n, url in ipairs(item.line.images or {}) do
+          if not positions[source(url)] then
+            local image, open = preview(url)
+            if image then
+              item.open_image = item.open_image or open
+              local prefix = " " .. (item.line.indent or "")
+              local width = math.max(1, cells + 1 - naive.str.width(prefix))
+              for i, line in ipairs(ui.image_rows(image, width, 10)) do
+                line[1] = ui.span(prefix, "muted")
+                append(item, n .. ":" .. i, line, open)
+              end
+            end
           end
         end
       end

@@ -135,6 +135,36 @@ assert(not zoom:screen():find("zoom"), zoom:screen())
 zoom:feed("q")
 status("Done")
 
+-- Two strips share a line in both text and lists. The click column is local
+-- to the list even with a separate pane before it.
+local pair = naive.headless.new({ width = 40, height = 8 })
+pair:open("/work/example")
+pair:lua([[
+  local ui = naive.ui
+  local pic = { width = 1, height = 2, columns = 1, rows = 2, rgba = "/wAA/wAA//8=" }
+  local strip = ui.image_rows(pic, 2, 2)[1]
+  local line = { ui.span("|  |  |"), graphics = {
+    { column = 1, pixels = strip.pixels }, { column = 4, pixels = strip.pixels },
+  } }
+  ui.root(function()
+    return ui.row {
+      ui.text({ line }, { width = 10 }),
+      ui.list {
+        key = "pair", items = { { id = "both" } },
+        render = function() return { line } end,
+        on_activate = function(item, column) clicked = column or -1 return item.id end,
+      },
+    }
+  end)
+]])
+assert(pair:screen():find("|▀▀|▀▀|   |▀▀|▀▀|", 1, true), pair:screen())
+pair:click(14, 0)
+assert(pair:lua("=clicked") == "4")
+pair:click(11, 0)
+assert(pair:lua("=clicked") == "1")
+pair:feed("<CR>")
+assert(pair:lua("=clicked") == "-1")
+
 -- Stop between measurement and decode so even a warm cache exercises both frames.
 for _, width in ipairs({ 120, 50 }) do
   local saved = naive.headless.new({ width = width, height = 46, cwd = ".", backend = "restored_images" })

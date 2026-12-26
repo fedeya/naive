@@ -177,6 +177,7 @@ pub enum Command {
     },
     SetField(PanelId, String),
     SelectItem(PanelId, ItemId),
+    ClickItem(PanelId, ItemId, u16),
     Activate(PanelId, Option<ItemId>),
     ListKey(PanelId, String),
     Input(PanelId, InputAction),
@@ -221,7 +222,7 @@ pub enum Command {
 pub enum UiEvent {
     Selected(String),
     TranscriptAction(std::sync::Arc<str>),
-    Activate(PanelId, Option<ItemId>),
+    Activate(PanelId, Option<ItemId>, Option<u16>),
     ListKey(PanelId, String),
     Input(PanelId, InputAction),
     Projects,
@@ -1809,7 +1810,11 @@ impl App {
             }
             Command::Activate(panel, key) => {
                 self.panels.set_anchor(panel, None);
-                return Effect::Ui(UiEvent::Activate(panel, key));
+                return Effect::Ui(UiEvent::Activate(panel, key, None));
+            }
+            Command::ClickItem(panel, key, column) => {
+                self.panels.set_anchor(panel, None);
+                return Effect::Ui(UiEvent::Activate(panel, Some(key), Some(column)));
             }
             Command::Float(id, action) => {
                 let Some(float) = self.float.as_mut().filter(|float| float.id == id) else {

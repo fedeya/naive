@@ -1,8 +1,8 @@
 //! Styled workspace text. Span actions belong to the last drawn frame.
-use super::{Resource, line};
+use super::Resource;
 use mlua::{AnyUserData, Function, Lua, Result, Table, Value};
 use naive_client::ResourceId;
-use naive_ui::{Bounds, Line, StyledText};
+use naive_ui::{Bounds, StyledText};
 
 pub(super) struct TextSpec {
     content: Value,
@@ -65,18 +65,8 @@ pub(super) fn styled_text(
     let mut text = StyledText::default();
     for row in rows.sequence_values::<Value>().take(height.into()) {
         let row = row?;
-        let pixels = super::list::pixels(&row)?;
         span_actions(&row, actions)?;
-        let background = match &row {
-            Value::Table(parts) => parts.get("background")?,
-            _ => None,
-        };
-        let spans = line(row)?;
-        text.lines.push(Line {
-            spans,
-            background,
-            pixels,
-        });
+        text.lines.push(super::list::styled(row)?);
     }
     text.clickable = actions.iter().map(Option::is_some).collect();
     Ok(text)

@@ -23,6 +23,9 @@
 ---@field images? string[] Image source URLs reported by ui.html.
 ---@field heading? integer Level of the Markdown or HTML heading on this row, from 1 to 6.
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
+---@field width? integer Width in cells of a row from ui.image_rows.
+---@field graphics? {column: integer, pixels: userdata}[] Image strips at zero-based columns.
+---@field cells? {column: integer, width: integer, images: string[]}[] Shared by wrapped lines of an HTML table row with images.
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background
 
@@ -191,7 +194,7 @@
 ---@field follow_active? boolean
 ---@field items T[] Each item needs a unique string or integer id.
 ---@field render fun(item: T, state: Naive.RowState): Naive.Lines|Naive.ListRows
----@field on_activate fun(item: T): Naive.Id? Return an item ID to focus the list and select that row.
+---@field on_activate fun(item: T, column?: integer): Naive.Id? Return an item ID to focus the list and select that row.
 ---@field keys? table<string, fun(item: T?): Naive.Id?> Focused list actions may return a cursor target.
 ---@field copy? fun(items: T[]): string? Text for a yank. Defaults to the rendered rows.
 
