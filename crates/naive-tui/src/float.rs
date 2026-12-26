@@ -95,7 +95,14 @@ pub fn draw(
                 );
                 if let Some(graphic) = thumbnail.graphic.clone() {
                     dialog.graphics.push(match viewport {
-                        Some(view) => Strip::viewport(graphic, image, area, *view),
+                        Some(view) => Strip::viewport(
+                            graphic,
+                            image,
+                            area,
+                            *view,
+                            thumbnail.clone(),
+                            palette.bg("float"),
+                        ),
                         None => Strip::centered(graphic, image, area),
                     });
                 }

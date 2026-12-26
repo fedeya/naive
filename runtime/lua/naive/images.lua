@@ -138,7 +138,8 @@ function M.show(images, index)
   local function set_zoom(value, from_x, from_y)
     if not cell then return end
     local image, old = images[index], zoom or fit()
-    zoom = supported(value)
+    -- Stop when even the longer side is down to a single pixel.
+    zoom = supported(math.max(value, 1 / math.max(image.width, image.height)))
     local shift = 1 / old - 1 / zoom
     move(x + (from_x or 0) * shift / image.width, y + (from_y or 0) * shift / image.height)
   end

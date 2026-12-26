@@ -159,6 +159,43 @@ local function layer(app)
   return assert(layers[1], app:screen())
 end
 
+-- The scale applies to pixels even when the whole icon is smaller than a cell.
+for _, case in ipairs({
+  { 16, { 20, 40 }, "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQAQAAAAA3iMLMAAAADElEQVR4nGNgIA0AAAAwAAEWiZrRAAAAAElFTkSuQmCC" },
+  { 32, { 10, 24 }, "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgAQAAAABbAUdZAAAADElEQVR4nGNgGNwAAACgAAGwBmIYAAAAAElFTkSuQmCC" },
+}) do
+  local side, cell, png = table.unpack(case)
+  local icon = viewer(cell, png)
+  local function square(size)
+    local image = layer(icon)
+    local x, y, w, h = table.unpack(image.destination)
+    assert(w == size and h == size, icon:screen())
+    assert(x == (122 * cell[1] - size) // 2 and y == (42 * cell[2] - size) // 2)
+    assert(image.source[3] == side and image.source[4] == side)
+  end
+  local fit = 40 * cell[2]
+  square(fit)
+  icon:feed("1")
+  square(side)
+  for i, quarter in ipairs({ 3, 2, 1, 2, 3, 4 }) do
+    icon:feed(i <= 3 and "-" or "+")
+    square(side * quarter // 4)
+  end
+  icon:scroll(60, 20, "down")
+  square(math.floor(side / 1.1 + 0.5))
+  icon:scroll(60, 20, "up")
+  square(side)
+  icon:scroll(60, 20, "up")
+  square(math.floor(side * 1.1 + 0.5))
+  icon:feed("2")
+  square(side * 2)
+  icon:feed("1" .. string.rep("-", 50))
+  square(1)
+  assert(not icon:screen():find(" · 0%%"))
+  icon:feed("0")
+  square(fit)
+end
+
 for _, cell in ipairs({ { 20, 40 }, { 10, 24 } }) do
   local app = viewer(cell, "iVBORw0KGgoAAAANSUhEUgAAAyAAAAHgAQAAAAB1fDRYAAAARUlEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAvBr1gAAHGkBofAAAAAElFTkSuQmCC")
   local function full(percent, width, height)

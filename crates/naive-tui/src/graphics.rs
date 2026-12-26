@@ -7,9 +7,10 @@ use std::{
     sync::Arc,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use crossterm::{cursor::MoveTo, queue};
-use naive_ui::{Graphic, PixelRow, Pixels, Section, Viewport};
-use ratatui::{buffer::Buffer, layout::Rect};
+use naive_ui::{Graphic, PixelRow, Pixels, Section, Thumbnail, Viewport};
+use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
 #[derive(Debug)]
 pub(crate) struct Strip {
@@ -31,6 +32,8 @@ enum Layout {
     Viewport {
         bounds: Rect,
         view: Viewport,
+        thumbnail: Arc<Thumbnail>,
+        background: Color,
     },
     Embedded {
         pane: Rect,
@@ -61,6 +64,8 @@ enum Fit {
     Cells,
     /// Skip scaling, so image pixels land on terminal pixels.
     Actual,
+    /// Transmit a small raster and place it at its own pixel size.
+    Raster(u32, u32),
     /// Fill the columns and keep the proportions.
     Columns,
     /// Fill the rows and keep the proportions.
@@ -147,11 +152,23 @@ impl Strip {
         }
     }
 
-    pub(crate) fn viewport(image: Arc<Graphic>, area: Rect, bounds: Rect, view: Viewport) -> Self {
+    pub(crate) fn viewport(
+        image: Arc<Graphic>,
+        area: Rect,
+        bounds: Rect,
+        view: Viewport,
+        thumbnail: Arc<Thumbnail>,
+        background: Color,
+    ) -> Self {
         Self {
             image,
             area,
-            layout: Layout::Viewport { bounds, view },
+            layout: Layout::Viewport {
+                bounds,
+                view,
+                thumbnail,
+                background,
+            },
         }
     }
 
@@ -280,6 +297,42 @@ impl Strip {
         screen: Rect,
         cell: (u16, u16),
     ) -> Option<Placement> {
+        // Kitty's c/r stretch to whole cells. For small images even a
+        // single cell can be larger than the requested zoom on both axes.
+        // Bound extra uploads to the size of the UI color sample buffer.
+        let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
+        let scaled = |n| ((f64::from(n) * view.zoom).round() as u32).max(1);
+        let (w, h) = (scaled(view.size.0), scaled(view.size.1));
+        let (room_w, room_h) = (u32::from(bounds.width) * cw, u32::from(bounds.height) * ch);
+        let actual = view.zoom == 1.0 && view.size == (self.image.width, self.image.height);
+        if w <= room_w
+            && h <= room_h
+            && bounds.intersection(screen) == bounds
+            && (actual
+                || (u64::from(w) * u64::from(h) <= 128 * 80
+                    && (!w.is_multiple_of(cw) || !h.is_multiple_of(ch))))
+        {
+            let (left, top) = ((room_w - w) / 2, (room_h - h) / 2);
+            return Some(Placement {
+                cells: Rect::new(
+                    bounds.x + (left / cw) as u16,
+                    bounds.y + (top / ch) as u16,
+                    ((left % cw + w).div_ceil(cw)) as u16,
+                    ((top % ch + h).div_ceil(ch)) as u16,
+                ),
+                x: 0,
+                y: 0,
+                width: self.image.width,
+                height: self.image.height,
+                fit: if actual {
+                    Fit::Actual
+                } else {
+                    Fit::Raster(w, h)
+                },
+                offset: ((left % cw) as u16, (top % ch) as u16),
+                z: 0,
+            });
+        }
         let (x, y) = view.sections((bounds.width, bounds.height), cell);
         let area = Rect::new(bounds.x + x.offset, bounds.y + y.offset, x.cells, y.cells);
         let cells = area.intersection(screen);
@@ -301,11 +354,7 @@ impl Strip {
             width,
             y,
             height,
-            fit: if view.zoom == 1.0 && view.size == (self.image.width, self.image.height) {
-                Fit::Actual
-            } else {
-                Fit::Cells
-            },
+            fit: if actual { Fit::Actual } else { Fit::Cells },
             offset: (0, 0),
             z: 0,
         })
@@ -313,7 +362,7 @@ impl Strip {
 
     fn place(&self, screen: Rect, (cw, ch): (u16, u16)) -> Option<Placement> {
         match &self.layout {
-            Layout::Viewport { bounds, view } => {
+            Layout::Viewport { bounds, view, .. } => {
                 return self.zoomed(*bounds, view, screen, (cw, ch));
             }
             Layout::Embedded { pane, placed } => {
@@ -404,22 +453,32 @@ fn placements<'a>(
         let Some(place) = strip.place(buffer.area, cell) else {
             continue;
         };
-        let key = &strip.image.key;
-        if !wanted.contains_key(key) {
-            if strip.image.data.len() > budget {
+        let (key, bytes) = match place.fit {
+            Fit::Raster(w, h) => (
+                format!("raster:{w}x{h}:{}", strip.image.key),
+                (w * h * 4).div_ceil(3) as usize * 4,
+            ),
+            _ => (strip.image.key.clone(), strip.image.data.len()),
+        };
+        if !wanted.contains_key(&key) {
+            if bytes > budget {
                 continue;
             }
-            budget -= strip.image.data.len();
+            budget -= bytes;
         }
         // Replace the Unicode fallback for this client only. The cells of a
         // program stay, since it can write over or under its images.
         if !matches!(strip.layout, Layout::Embedded { .. }) {
             for pos in strip.area.intersection(buffer.area).positions() {
                 buffer[pos].reset();
+                // The native image may cover only part of a fallback cell.
+                if let Layout::Viewport { background, .. } = strip.layout {
+                    buffer[pos].set_bg(background);
+                }
             }
         }
         wanted
-            .entry(key.clone())
+            .entry(key)
             .or_insert_with(|| (strip, Vec::new()))
             .1
             .push(place);
@@ -446,18 +505,18 @@ pub(super) fn layers(strips: &[Strip], buffer: &mut Buffer, cell: (u16, u16)) ->
         }
         for place in places {
             let cells = place.cells;
-            let (width, height) = if place.fit == Fit::Actual {
-                (place.width, place.height)
-            } else {
-                (u32::from(cells.width) * cw, u32::from(cells.height) * ch)
+            let (width, height) = match place.fit {
+                Fit::Actual => (place.width, place.height),
+                Fit::Raster(w, h) => (w, h),
+                _ => (u32::from(cells.width) * cw, u32::from(cells.height) * ch),
             };
             layers.push(NativeImage {
                 png: image.data.clone(),
                 size: (image.width, image.height),
                 source: [place.x, place.y, place.width, place.height],
                 destination: [
-                    u32::from(cells.x) * cw,
-                    u32::from(cells.y) * ch,
+                    u32::from(cells.x) * cw + u32::from(place.offset.0),
+                    u32::from(cells.y) * ch + u32::from(place.offset.1),
                     width,
                     height,
                 ],
@@ -523,22 +582,42 @@ impl Graphics {
                 self.recent.remove(index).unwrap().1
             } else {
                 self.next = self.next.wrapping_add(1).max(1);
-                transmit(out, self.next, image)?;
+                if let (Fit::Raster(width, height), Layout::Viewport { thumbnail, .. }) =
+                    (places[0].fit, &strip.layout)
+                {
+                    let data = STANDARD.encode(thumbnail.scaled_rgba(width, height));
+                    transmit(
+                        out,
+                        self.next,
+                        &Graphic {
+                            width,
+                            height,
+                            pixels: Pixels::Rgba,
+                            data: data.into(),
+                            ..Default::default()
+                        },
+                    )?;
+                } else {
+                    transmit(out, self.next, image)?;
+                }
                 self.next
             };
             for place in &places {
                 let rect = place.cells;
                 queue!(out, MoveTo(rect.x, rect.y))?;
-                write!(
-                    out,
-                    "\x1b_Ga=p,i={id},q=2,C=1,x={},y={},w={},h={}",
-                    place.x, place.y, place.width, place.height
-                )?;
+                write!(out, "\x1b_Ga=p,i={id},q=2,C=1")?;
+                if !matches!(place.fit, Fit::Raster(..)) {
+                    write!(
+                        out,
+                        ",x={},y={},w={},h={}",
+                        place.x, place.y, place.width, place.height
+                    )?;
+                }
                 match place.fit {
                     Fit::Cells => write!(out, ",c={},r={}", rect.width, rect.height)?,
                     Fit::Columns => write!(out, ",c={}", rect.width)?,
                     Fit::Rows => write!(out, ",r={}", rect.height)?,
-                    Fit::Actual => {}
+                    Fit::Actual | Fit::Raster(..) => {}
                 }
                 if place.offset != (0, 0) {
                     write!(out, ",X={},Y={}", place.offset.0, place.offset.1)?;
@@ -763,6 +842,106 @@ mod tests {
     }
 
     #[test]
+    fn native_viewport_draws_subcell_zoom_at_the_requested_pixel_size() {
+        for (side, cell) in [(16, (20, 40)), (32, (10, 24))] {
+            let mut term = Terminal::new(TerminalOptions::default()).unwrap();
+            term.resize(80, 24, cell.0, cell.1).unwrap();
+            term.set_kitty_image_storage_limit(4 << 20).unwrap();
+            let cell = (cell.0 as u16, cell.1 as u16);
+            let mut state = RenderState::new().unwrap();
+            let mut images = ImageIterator::new().unwrap();
+            let mut graphics = Graphics::new(Some(cell));
+            let bounds = Rect::new(0, 0, 80, 24);
+            let mut buffer = Buffer::empty(bounds);
+            let rgba = STANDARD.encode(vec![255; (side * side * 4) as usize]);
+            let samples = Arc::new(Thumbnail::new(rgba.as_bytes(), side, side, 1, 1).unwrap());
+            let image = Arc::new(Graphic {
+                key: "icon".into(),
+                width: side,
+                height: side,
+                pixels: Pixels::Rgba,
+                data: rgba.into(),
+            });
+            for zoom in [1.0, 0.75, 0.5, 0.25, 0.75, 1.0, 1.1, 1.5, 2.0] {
+                let view = Viewport {
+                    size: (side, side),
+                    zoom,
+                    center: (0.5, 0.5),
+                    cell,
+                };
+                let strips = [Strip::viewport(
+                    image.clone(),
+                    bounds,
+                    bounds,
+                    view,
+                    samples.clone(),
+                    Color::Blue,
+                )];
+                let pixels = (f64::from(side) * zoom).round() as u32;
+                let mut bytes = vec![];
+                graphics
+                    .paint(&strips, &mut buffer, false, &mut bytes)
+                    .unwrap();
+                assert_eq!(buffer[(39, 11)].bg, Color::Blue);
+                term.vt_write(&bytes);
+                let snapshot = state.update(&term).unwrap();
+                let mut iter = images.update(&snapshot).unwrap();
+                let p = iter.next().unwrap().unwrap();
+                assert!(iter.next().is_none());
+                assert_eq!((p.pixel_width, p.pixel_height), (pixels, pixels));
+                let left = p.viewport_col as u32 * u32::from(cell.0) + p.cell_offset_x;
+                let top = p.viewport_row as u32 * u32::from(cell.1) + p.cell_offset_y;
+                assert_eq!(left, (80 * u32::from(cell.0) - pixels) / 2);
+                assert_eq!(top, (24 * u32::from(cell.1) - pixels) / 2);
+                bytes.clear();
+                graphics
+                    .paint(&strips, &mut buffer, false, &mut bytes)
+                    .unwrap();
+                assert!(bytes.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn zooming_a_large_image_reuses_the_terminal_upload() {
+        let bounds = Rect::new(0, 0, 80, 24);
+        let mut buffer = Buffer::empty(bounds);
+        let mut graphics = Graphics::new(Some((10, 24)));
+        let image = Arc::new(Graphic {
+            width: 1600,
+            height: 960,
+            key: "screen".into(),
+            data: "A".repeat(8192).into(),
+            ..Default::default()
+        });
+        let samples = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap());
+        for zoom in [0.5, 0.75, 1.0, 2.0, 0.25] {
+            let view = Viewport {
+                size: (1600, 960),
+                zoom,
+                center: (0.5, 0.5),
+                cell: (10, 24),
+            };
+            let strips = [Strip::viewport(
+                image.clone(),
+                bounds,
+                bounds,
+                view,
+                samples.clone(),
+                Color::Reset,
+            )];
+            let mut bytes = vec![];
+            graphics
+                .paint(&strips, &mut buffer, false, &mut bytes)
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&bytes).contains("a=t,"),
+                zoom == 0.5
+            );
+        }
+    }
+
+    #[test]
     fn a_viewport_crops_the_image_at_the_scale_of_each_client() {
         let graphic = |width, height| {
             Arc::new(Graphic {
@@ -781,7 +960,8 @@ mod tests {
         };
         let bounds = Rect::new(1, 1, 100, 40);
         let place = |image, zoom, screen, cell| {
-            let strip = Strip::viewport(image, bounds, bounds, view(zoom));
+            let thumbnail = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap());
+            let strip = Strip::viewport(image, bounds, bounds, view(zoom), thumbnail, Color::Reset);
             strip.place(screen, cell).unwrap()
         };
         let all = Rect::new(0, 0, 102, 42);
