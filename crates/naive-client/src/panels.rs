@@ -58,6 +58,8 @@ impl Panel {
 #[derive(Default)]
 pub struct ListState {
     pub(crate) shortcuts: Vec<String>,
+    pub document: Option<i64>,
+    pub(crate) visual_keys: Vec<String>,
     pub cursor: Option<ItemId>,
     /// The other end of a visual selection.
     pub anchor: Option<ItemId>,
@@ -313,11 +315,30 @@ impl Panels {
             .filter(|old| !follow_active || old.active == active);
         panel.list = Some(ListState {
             shortcuts,
+            document: None,
+            visual_keys: Vec::new(),
             active,
             follow_active,
             ..previous.unwrap_or_default()
         });
         id
+    }
+
+    pub fn document(
+        &mut self,
+        id: PanelId,
+        generation: i64,
+        visual_keys: Vec<String>,
+        cursor: Option<ItemId>,
+        anchor: Option<ItemId>,
+    ) {
+        if let Some(list) = self.list_mut(id) {
+            list.document = Some(generation);
+            list.visual_keys = visual_keys;
+            list.cursor = cursor;
+            list.anchor = anchor;
+            list.wheel = None;
+        }
     }
 
     pub fn select_draft(&mut self, session: SessionId) {
