@@ -89,7 +89,7 @@ async fn exercise() {
     assert_eq!(info["serverInfo"]["name"], "naive");
     let list = request(2, "tools/list", json!({})).await;
     let tools = list["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 20);
     let delegate = tools.iter().find(|tool| tool["name"] == "delegate_task");
     assert_eq!(
         delegate.unwrap()["inputSchema"]["required"],
