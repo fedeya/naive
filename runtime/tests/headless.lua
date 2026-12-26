@@ -445,10 +445,9 @@ sounds:open("/work/agent")
 sounds:submit("review")
 sounds:open("/work/other")
 sounds:notify("approval", { session = 1, text = "Run tests?" })
-sounds:wait(20)
-assert(sounds:lua("=#played") == "1")
+eventually(sounds, function() return sounds:lua("=#played") == "1" end)
 sounds:notify("reply", { session = 1, text = "Done" })
-sounds:wait(20)
+eventually(sounds, function() return sounds:lua("=#played") == "2" end)
 assert(sounds:lua("=#played == 2 and played[1] ~= played[2]") == "true")
 assert(sounds:screen():find("Agent finished · review", 1, true), sounds:screen())
 sounds:submit("fail")
@@ -478,7 +477,7 @@ lifecycle:lua([[
 lifecycle:open("/work/alpha")
 lifecycle:lua('naive.projects.open("/work/beta")')
 lifecycle:lua('naive.sessions.focus(1)')
-lifecycle:wait(40)
+eventually(lifecycle, function() return lifecycle:lua("=#seen") == "5" end)
 assert(lifecycle:lua('=table.concat(seen, ",")') == '"new alpha,enter 1,new beta,enter 2,enter 1"')
 
 -- A quick return before deferred listeners run must never delete the active session.
@@ -800,6 +799,39 @@ assert(not split:screen():find("Codex") and not split:screen():find("keep this d
 split:feed("<prefix>wz")
 assert(split:screen():find("keep this draft") and split:screen():find("Run tests?"))
 
+-- Repeat divider movements without sending keys to the shell or changing focus.
+do
+  local app = naive.headless.new({ width = 70, height = 30 })
+  app:open("/work/chat")
+  app:feed("<Esc>:resize<CR>")
+  assert(app:screen():find("No visible split"), app:screen())
+  app:feed("<prefix>%")
+  local shell = pane(app, "Terminal")
+  app:feed("<prefix>wr<C-h><C-h>")
+  assert(app:screen():find("Resize"), app:screen())
+  app:feed("<Esc>")
+  assert(pane(app, "Terminal").bounds[3] == shell.bounds[3] + 10)
+  assert(app:inspect().mode == "Terminal" and app:inspect().focused == shell.id)
+  app:feed("<C-h>")
+  assert(app:inspect().focused == pane(app, "Transcript").id)
+  app:feed("<leader>wrl<CR>")
+  assert(pane(app, "Terminal").bounds[3] == shell.bounds[3])
+  app:feed("idraft<prefix>wr<Right><Esc>!")
+  assert(app:lua("=naive.sessions.draft(1)") == '"draft!"')
+  assert(pane(app, "Terminal").bounds[3] == shell.bounds[3] - 10)
+end
+
+do
+  local app = naive.headless.new({ width = 36, height = 24 })
+  app:open("/work/chat")
+  app:feed('<prefix>"')
+  local height = pane(app, "Terminal").bounds[4]
+  app:feed("<prefix>wr<C-k><Esc>")
+  assert(pane(app, "Terminal").bounds[4] == height + 5)
+  app:feed("<prefix>wrjjjj<Esc>")
+  assert(pane(app, "Terminal").bounds[4] == 4)
+end
+
 local below = naive.headless.new({ width = 60, height = 24 })
 below:open("/work/chat")
 below:feed('<prefix>"')
@@ -938,6 +970,42 @@ local function dividers(app)
   end
   return colors
 end
+-- A single shared edge points to the focused side. Dragging preserves focus.
+do
+  local app = naive.headless.new({ width = 60, height = 18 })
+  app:open("/work/chat")
+  app:feed("<prefix>%")
+  local shell = pane(app, "Terminal")
+  local colors = dividers(app)
+  assert(colors["29,8"] == "idle" and colors["29,9"] == "active")
+  app:feed("<prefix>hh")
+  assert(pane(app, "Terminal").bounds[3] == 40)
+  app:feed("l")
+  assert(pane(app, "Terminal").bounds[3] == 30)
+  app:drag(29, 4, 24, 8)
+  assert(pane(app, "Terminal").bounds[3] == 35, app:screen())
+  assert(app:inspect().focused == shell.id and app:inspect().mode == "Terminal")
+  app:feed("<C-h>")
+  colors = dividers(app)
+  assert(colors["24,8"] == "active" and colors["24,9"] == "idle")
+  app:feed("i<prefix><C-h><C-h>xhj")
+  assert(pane(app, "Terminal").bounds[3] == 45)
+  assert(app:lua("=naive.sessions.draft(1)") == '"xhj"')
+end
+
+do
+  local app = naive.headless.new({ width = 60, height = 18 })
+  app:open("/work/chat")
+  app:feed('<prefix>"')
+  local colors = dividers(app)
+  assert(colors["29,8"] == "idle" and colors["30,8"] == "active")
+  app:drag(9, 8, 8, 0)
+  assert(pane(app, "Terminal").bounds[4] == 12)
+  app:feed("<C-k>")
+  colors = dividers(app)
+  assert(colors["29,4"] == "active" and colors["30,4"] == "idle")
+end
+
 -- The lower left window has focus. Its top and right edges are active.
 local focus, marks = pane(views, "Prompt").bounds, dividers(views)
 local edge = focus[1] + focus[3]
@@ -989,8 +1057,7 @@ local alerts = naive.headless.new({ width = 80, height = 20 })
 alerts:open("/work/alpha")
 alerts:submit("Review")
 alerts:notify("reply", { session = 1, text = "Ready" })
-alerts:wait(30)
-assert(alerts:screen():find("✓ Agent finished", 1, true), alerts:screen())
+eventually(alerts, function() return alerts:screen():find("✓ Agent finished", 1, true) end)
 alerts:feed("<Esc>i")
 local focus = alerts:inspect().focused
 alerts:lua([[
@@ -1562,7 +1629,8 @@ end
 -- Open an agent link, navigate a real review panel and exercise the merge
 -- dialog without starting gh or waiting for a wall-clock polling interval.
 local review = naive.headless.new({ width = 116, height = 24 })
-review:lua('naive.group("notifications"):clear()')
+-- The review's process stub only handles gh, including during deferred events.
+review:lua('naive.group("notifications"):clear(); naive.g.sounds = false')
 review:open("/work/project")
 review:submit("Review")
 review:notify("reply", { session = 1, text = "Ready [PR #12](https://github.com/example/repo/pull/12)" })
@@ -1752,7 +1820,7 @@ review:feed("jj<Tab>")
 review:lua('assert(naive.ui.cursor().id == "inline:thread1")')
 assert(not review:screen():find("Question"), review:screen())
 review:lua("poll()")
-review:wait(20)
+eventually(review, function() return review:lua("=reads >= 2") == "true" end)
 review:lua("assert(reads == 2 and files == 1 and stacks == 1)")
 assert(review:screen():find("+new", 1, true), review:screen())
 review:click(77, 3)
