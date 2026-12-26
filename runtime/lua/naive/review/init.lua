@@ -35,6 +35,7 @@ end
 
 local function invalidate(model)
   for _, view in pairs(resources.states(model.resource)) do view.rows = nil end
+  if resources.visible(model.resource) then ui.redraw() end
 end
 
 -- The files endpoint returns a patch per file. Cache it across check updates,
@@ -73,6 +74,7 @@ local function tick(pr)
     for _, view in pairs(resources.states(pr.resource)) do
       if view.tab == "Checks" and active(view) then
         view.rows = nil
+        ui.redraw()
         tick(pr)
       end
     end

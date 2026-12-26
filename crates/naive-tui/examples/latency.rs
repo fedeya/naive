@@ -78,8 +78,8 @@ struct Bench {
 }
 
 impl Bench {
-    fn new() -> Self {
-        let sessions = (0..SESSIONS).map(|n| SavedSession {
+    fn new(count: usize) -> Self {
+        let sessions = (0..count).map(|n| SavedSession {
             directory: format!("/work/project-{n}/app").into(),
             project: None,
             pending: false,
@@ -260,7 +260,33 @@ macro_rules! measure {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let mut b = Bench::new();
+    if let Some(count) = std::env::args().nth(1) {
+        // Exercise workspace size independently of transcript length.
+        let mut b = Bench::new(count.parse().unwrap());
+        b.settle().await;
+        let choices = (0..24)
+            .map(|i| naive_client::OptionChoice {
+                id: i.to_string(),
+                label: format!("Model {i}"),
+                detail: String::new(),
+                options: vec![],
+            })
+            .collect();
+        let catalog = vec![naive_client::OptionSpec {
+            id: "model".into(),
+            name: "Model".into(),
+            default: "0".into(),
+            choices,
+        }];
+        b.runtime
+            .update(&mut b.app, Msg::BackendOptions("claude".into(), catalog));
+        b.app.dispatch(Command::Insert);
+        b.frame();
+        measure!("type in the prompt", 40, b.key(KeyCode::Char('x')).await);
+        assert!(b.app.current().unwrap().draft.ends_with(&"x".repeat(40)));
+        return;
+    }
+    let mut b = Bench::new(SESSIONS);
     b.settle().await;
     b.load(0);
     measure!("open a long conversation", 1, b.frame());

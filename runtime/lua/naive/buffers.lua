@@ -16,11 +16,6 @@ return function(lent, entry_for)
     return value
   end
 
-  local function invalidate()
-    local pending = lent.pending()
-    if pending then pending.redraw = true end
-  end
-
   local function replace(buffer, items)
     local data, snapshot, seen = model(buffer), {}, {}
     for _, item in ipairs(items) do
@@ -40,7 +35,7 @@ return function(lent, entry_for)
       snapshot[#snapshot + 1] = { id = key, lines = lines }
     end
     data.items, data.revision = snapshot, data.revision + 1
-    invalidate()
+    ui.redraw()
     return data.revision
   end
 
@@ -76,7 +71,7 @@ return function(lent, entry_for)
       layer[keys] = callback and { callback = callback, target = opts.target }
       data.map_revision = (data.map_revision or 0) + 1
     end
-    invalidate()
+    ui.redraw()
   end
 
   function ui.document(spec)

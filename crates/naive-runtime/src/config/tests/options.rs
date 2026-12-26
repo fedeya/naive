@@ -538,3 +538,39 @@ fn changed_catalog_rejects_the_whole_selection_before_switch_or_creation() {
         assert_eq!(app.notice(), Some("These options are no longer available"));
     }
 }
+
+#[test]
+fn session_snapshots_keep_independent_options_across_catalog_changes() {
+    let config = parse(
+        r#"
+        naive.keymap.set("n", "P", function()
+          local rows = naive.sessions.list()
+          assert(#rows == 3 and naive.sessions.list({ id = 2, writable = true })[1].cwd == "/b")
+          assert(#naive.sessions.list({ id = 0 }) == 0)
+          assert(#naive.sessions.list({ id = 4 }) == 0)
+          assert(#naive.sessions.list({ id = 2, link_prefix = "pr:" }) == 0)
+          rows[1].options[1].choices[1].label = "edited"
+          assert(rows[1].options[1].choices[1].label == "edited")
+          local copy = {}
+          for key, value in pairs(rows[2]) do copy[key] = value end
+          assert(copy.options[1].choices[1].label == "LARGE")
+          saved = rows[3]
+        end)
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    for path in ["/a", "/b", "/c"] {
+        app.open(path.into());
+    }
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
+    run(&mut rt, &mut app, window_key(&config.keymap, "P"));
+    assert_eq!(app.notice(), None);
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), vec![]));
+    rt.lua
+        .load("assert(saved.options[1].value == 'large')")
+        .exec()
+        .unwrap();
+}

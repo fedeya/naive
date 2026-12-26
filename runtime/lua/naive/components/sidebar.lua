@@ -116,7 +116,7 @@ end
 ---@param ctx Naive.Context
 ---@return Naive.Node
 return function(ctx)
-  local outline = organize.outline(ctx.sessions)
+  local outline = organize.sidebar_outline(ctx)
   local root = outline.root
   local items, open, others = {}, 0, {}
   if outline.rooted then

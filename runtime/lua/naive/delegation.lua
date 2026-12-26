@@ -97,7 +97,7 @@ end
 function M.agents(ctx, args)
   assert(not args.model or args.agent, "Pass the agent that offers this model")
   if args.agent then known(args.agent) end
-  local session = assert(by_id(naive.sessions.list(), ctx.session), "Unknown session")
+  local session = assert(naive.sessions.list({ id = ctx.session })[1], "Unknown session")
   local search = args.search and naive.str.lower(args.search)
   local rows = naive.json.decode("[]")
   for _, agent in ipairs(args.agent and { args.agent } or naive.backends.list()) do
@@ -143,7 +143,7 @@ local function start(ctx, args, prompt, reports)
   known(agent)
   assert(not args.isolation or args.isolation == "worktree" or args.isolation == "none",
     "Expected worktree or none for isolation")
-  local session = assert(by_id(naive.sessions.list(), ctx.session), "Unknown session")
+  local session = assert(naive.sessions.list({ id = ctx.session })[1], "Unknown session")
 
   local chosen = {}
   for id, value in pairs(args.options or {}) do
@@ -271,7 +271,7 @@ function M.send(ctx, args)
   if target.busy then
     reply.status = target.steerable and "added to the running turn" or "queued until its turn ends"
     naive.defer(0, function()
-      local now = by_id(naive.sessions.list({ writable = true }), id)
+      local now = naive.sessions.list({ id = id, writable = true })[1]
       if not now then return end
       relay()
       if now.steerable then
@@ -318,8 +318,9 @@ function M.flush(id)
     if #prompts > 0 then waiting[id] = prompts end
     return true
   end
-  local session = by_id(naive.sessions.list({ writable = true }), id)
-  if #prompts == 0 or not session or session.busy then return false end
+  if #prompts == 0 then return false end
+  local session = naive.sessions.list({ id = id, writable = true })[1]
+  if not session or session.busy then return false end
   if not turn or turn.status ~= "done" then
     naive.notify("Discarded a message for a stopped session")
     return false
@@ -356,7 +357,7 @@ function M.stop(ctx, args)
   -- interrupt one session.
   for _, stopping in ipairs(tasks) do
     naive.defer(0, function()
-      local now = by_id(naive.sessions.list({ writable = true }), stopping.id)
+      local now = naive.sessions.list({ id = stopping.id, writable = true })[1]
       if not now then return end
       if now.busy and not naive.sessions.interrupt(now.id) then
         return naive.notify("Could not stop the delegated task")
@@ -461,7 +462,7 @@ local delivering = {}
 function M.deliver(id)
   if delivering[id] then return end
   local function ready()
-    local parent = by_id(naive.sessions.list({ writable = true }), id)
+    local parent = naive.sessions.list({ id = id, writable = true })[1]
     return parent and parent.status == "done" and not parent.busy and not moves.pending(id) and parent
   end
   local parent = ready()
@@ -499,7 +500,7 @@ group:on("session.finish", function(event)
   local id = event.session.id
   -- A message that arrived during the turn comes before its result.
   if M.flush(id) then return end
-  local session = by_id(naive.sessions.list(), id)
+  local session = naive.sessions.list({ id = id })[1]
   if not session then return end
   if session.parent and session.links[report] == "pending" then M.deliver(session.parent) end
   naive.defer(0, function() M.deliver(id) end, true)

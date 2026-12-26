@@ -12,6 +12,7 @@ local function clear(id)
   local note = notes[id]
   if not note then return end
   notes[id] = nil
+  if note.shown then ui.redraw() end
   for _, stop in ipairs(note.listeners) do stop() end
 end
 
@@ -54,6 +55,7 @@ local function generate(note)
     return clear(id)
   end
   note.shown = note.manual or not away(note)
+  if note.shown then ui.redraw() end
 end
 
 -- A focus change may trigger several independent, suspendable requests.
@@ -67,7 +69,10 @@ local function update(note)
   if notes[note.id] ~= note then return end
   if not note.manual and naive.g.recap == false then return clear(note.id) end
   if not away(note) then
-    if note.text then note.shown = true end
+    if note.text and not note.shown then
+      note.shown = true
+      ui.redraw()
+    end
   elseif note.shown then
     clear(note.id)
   elseif attached and note.ready then

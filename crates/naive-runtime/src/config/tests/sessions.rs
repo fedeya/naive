@@ -1987,3 +1987,40 @@ fn a_tool_can_only_create_a_background_child_of_its_caller() {
         assert_eq!(app.sessions().len(), 2);
     }
 }
+
+#[test]
+fn automatic_pr_checks_only_redraw_when_links_or_conflicts_change() {
+    let (mut runtime, mut app) = worktree();
+    for (mergeable, redraw) in [
+        ("MERGEABLE", true),
+        ("MERGEABLE", false),
+        ("CONFLICTING", true),
+        ("UNKNOWN", false),
+        ("MERGEABLE", true),
+    ] {
+        tick(&mut runtime, &mut app);
+        let listing = format!("feature\t{PR}\tOPEN\t{mergeable}\n");
+        for (i, stdout) in [
+            "git@github.com:Owner/Project.git",
+            "feature",
+            &listing,
+            "feature",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let requests = runtime.process_requests();
+            let [ProcessRequest::Start(id, _)] = &requests[..] else {
+                panic!("{requests:?}")
+            };
+            let exit = ProcessEvent::Exited(ProcessResult {
+                code: Some(0),
+                stdout: stdout.as_bytes().to_vec(),
+                ..Default::default()
+            });
+            let update = runtime.update(&mut app, Msg::Process(*id, exit));
+            assert_eq!(update.redraw, i == 3 && redraw, "{mergeable} step {i}");
+        }
+        tick(&mut runtime, &mut app);
+    }
+}

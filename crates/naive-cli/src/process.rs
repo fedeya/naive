@@ -201,11 +201,17 @@ async fn execute(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", spec.argv[0])))?;
-    let mut group = Group(child.id());
+    // Spawning itself can stall for hundreds of milliseconds under load.
+    // Arm the group on the worker so cancellation during spawn also kills
+    // descendants. Drop the guard before the child can release its PID.
+    let spawned = tokio::task::spawn_blocking(move || {
+        command.spawn().map(|child| (Group(child.id()), child))
+    })
+    .await?
+    .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", spec.argv[0])))?;
 
+    let mut child = spawned.1;
+    let mut group = spawned.0;
     let input = child.stdin.take();
     let write = async move {
         let Some(mut pipe) = input else { return };
@@ -425,6 +431,16 @@ printf '%s\n' "$@"
         spec.stdin = Some(ProcessInput::File(".".into()));
         let (_, result) = finish(&mut processes, spec).await;
         assert!(result.error.unwrap().contains("regular file"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_spawn_reports_the_program_and_releases_the_handle() {
+        let mut processes = Processes::new();
+        let mut spec = shell("");
+        spec.argv = vec!["/missing/naive-test-program".into()];
+        let (_, result) = finish(&mut processes, spec).await;
+        assert!(result.error.unwrap().contains("naive-test-program"));
+        assert_eq!(processes.len(), 0);
     }
 
     #[tokio::test]

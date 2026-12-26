@@ -194,6 +194,7 @@ function Picker:load(items)
     self.detail_width = math.max(self.detail_width, width(entry.detail))
   end
   self:filter()
+  naive.ui.redraw()
   if self.confirm_on_load then self.confirm_on_load() end
 end
 

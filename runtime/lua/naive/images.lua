@@ -52,6 +52,7 @@ function M.resolve(thumbnail)
       end
       entry.done, running = true, running - 1
       remember(key)
+      ui.redraw()
     end)
   end
   if previews[key] then previews[key].used = generation end
@@ -193,6 +194,7 @@ function M.show(images, index)
         local image = naive.image.original(preview)
         if ui.is_open(spec) then
           original, original_index = image, wanted
+          ui.redraw()
         elseif image then
           image.graphic:release()
         end

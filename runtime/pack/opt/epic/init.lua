@@ -561,6 +561,7 @@ local resource = {
       return lines[block]
     end
     local function refresh()
+      local previous, before = text, tasks
       local latest = read(id)
       if latest and latest ~= text then
         text, parts, lines = latest, M.outline(latest), {}
@@ -570,10 +571,20 @@ local resource = {
       for _, session in ipairs(sessions) do
         if session.links[link] == id then tasks = M.tasks(sessions, session.id) end
       end
+      if previous ~= text or #before ~= #tasks then return true end
+      for i, task in ipairs(tasks) do
+        local old, new = before[i].session, task.session
+        if before[i].state ~= task.state or old.id ~= new.id or old.updated_at ~= new.updated_at
+          or old.title ~= new.title or old.provider ~= new.provider or github.label(old) ~= github.label(new) then
+          return true
+        end
+        local a, b = model(old), model(new)
+        if (a and (a.label or a.value)) ~= (b and (b.label or b.value)) then return true end
+      end
     end
     local function poll()
       if not visible then return end
-      refresh()
+      if refresh() then ui.redraw() end
       naive.defer(M.poll_ms, poll)
     end
     refresh()
