@@ -415,7 +415,7 @@ step.copy-ignored.exclude = ["target/"]
 
  Worktrunk hooks run without a terminal, so [approve project hooks](https://worktrunk.dev/hook/) beforehand. Hooks that open tmux sessions or editors run too. Use `opts.env` to tell them to skip that.
 
-Use [worktree cleanup](#worktree-cleanup) to inspect disk usage or run a project's cache cleaner. Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
+Use the optional [Worktrees plugin](#worktrees) to inspect disk usage or run a project’s cache cleaner. Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
 
 `checkouts.worktree(command, opts)` supports any other program that creates a Git worktree for a branch. Naive then asks Git for the path.
 
@@ -451,16 +451,28 @@ naive.commands.add("elsewhere", function()
 end, { desc = "Work in the other checkout" })
 ```
 
-## Worktree cleanup
+## Worktrees
+
+In [`:plugins`](ui.md#optional-plugins), select `worktrees` and press `e` to enable it until restart. To enable inspection on every launch, put this in `init.lua`.
+
+```lua
+naive.pack.add("naive.worktrees")
+```
 
 Open a session grouped under the main Git checkout and run `:worktrees`. The picker lists linked worktrees with the oldest idle ones first. Press Enter to measure one checkout, or use `:worktrees size` to measure them all with `du -sk`. This can take a while. The size includes source and ignored files on disk. Shared caches outside the worktree, including the destination of a symlinked `target`, are excluded. Actual savings depend on what the cleaner removes.
 
-By default the picker only inspects worktrees. Register an executable in your trusted `init.lua` to enable **Run cleanup** for one project. For example, if you use Mr. Boxington for Cargo builds, point this at your installed `mbx` binary.
+### Cleanup
+
+To enable **Run cleanup**, replace the call above with a single call that includes your projects. The [plugin](../runtime/pack/opt/worktrees/init.lua) receives the options through `setup(opts)`. Each key under `cleanup` is the absolute path of a main checkout. For example, if you use Mr. Boxington for Cargo builds, point `command` at your installed `mbx` binary.
 
 ```lua
-require("naive.worktrees").configure("/work/app", {
-  clean = { "/opt/tools/mbx", "clean" },
-  after_days = 7,
+naive.pack.add("naive.worktrees", {
+  cleanup = {
+    ["/work/app"] = {
+      command = { "/opt/tools/mbx", "clean" },
+      after_days = 7,
+    },
+  },
 })
 ```
 

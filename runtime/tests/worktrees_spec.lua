@@ -1,5 +1,9 @@
 local t = require("test")
-local worktrees = require("naive.worktrees")
+local module = "naive.worktrees"
+local function run(text)
+  local item = assert(naive.commands.complete(text or "worktrees")[1])
+  item.run()
+end
 local day = 86400
 local root, path = "/project", "/trees/old branch"
 local function tree(dir, branch, extra)
@@ -71,8 +75,8 @@ local function fixture()
     end
     return { code = 0, stdout = out }
   end
-  function data.configure(days)
-    worktrees.configure(root, { clean = { "/tools/clean", "--cache" }, after_days = days })
+  function data.enable(days)
+    naive.pack.add(module, { cleanup = { [root] = { command = { "/tools/clean", "--cache" }, after_days = days } } })
   end
   return data
 end
@@ -92,14 +96,15 @@ t.it("inspects disk use without a policy and ignores missing worktrees", functio
     end
     t.eq({ "Close" }, items)
   end
-  worktrees.command("size")
+  naive.pack.add(module)
+  run("worktrees size")
   t.eq(2, dialogs)
   t.eq({}, d.calls)
 end)
 
 t.it("manual cleanup requires an explicit choice and checks activity again", function()
   local d = fixture()
-  d.configure()
+  d.enable()
   t.eq(nil, d.timers[60000])
   local choice = "Close"
   naive.ui.select = function(items)
@@ -109,22 +114,22 @@ t.it("manual cleanup requires an explicit choice and checks activity again", fun
     end
     return items[1]
   end
-  worktrees.command()
+  run()
   t.eq({}, d.calls)
   choice = "Run cleanup"
   d.before_check = function()
     d.old.busy = true
   end
-  worktrees.command()
+  run()
   t.eq({}, d.calls)
   d.before_check, d.old.busy = nil, false
-  worktrees.command()
+  run()
   t.eq({ path }, d.calls)
 end)
 
 t.it("cleans once per idle period and uses the newest session in a worktree", function()
   local d = fixture()
-  d.configure(7)
+  d.enable(7)
   local other = d.add(path .. "/src", 1)
   d.add(path .. "-other", 1).busy = true
   d.git = d.git .. tree("/unowned", "unowned") .. tree("/locked", "locked", "\0locked keep")
@@ -139,7 +144,7 @@ end)
 
 t.it("protects sessions, terminals, replacement directories and changed registrations", function()
   local d = fixture()
-  d.configure(7)
+  d.enable(7)
   local sweep = d.timers[60000]
   for _, key in ipairs { "busy", "queued", "active", "has_draft", "send_failed", "background" } do
     local old = d.old[key]
@@ -165,7 +170,7 @@ end)
 
 t.it("fails closed on git errors and retries failed cleaners", function()
   local d = fixture()
-  d.configure(7)
+  d.enable(7)
   local sweep = d.timers[60000]
   d.git_error = true
   sweep()
@@ -180,19 +185,42 @@ end)
 
 t.it("rejects paths resolved through the checkout and invalid inactivity thresholds", function()
   local d = fixture()
-  assert(not pcall(worktrees.configure, root, { clean = { "./clean" } }))
+  assert(not pcall(naive.pack.add, module, { cleanup = { [root] = { command = { "./clean" } } } }))
   for _, days in ipairs { 0, -1, 0.5, "1" } do
-    assert(not pcall(d.configure, days))
+    assert(not pcall(d.enable, days))
   end
   t.eq(nil, next(d.timers))
+  t.eq(0, #naive.commands.complete("worktrees"))
+  d.enable(7)
+  assert(d.timers[60000])
 end)
 
 t.it("skips a checkout when a session resumes during inspection", function()
   local d = fixture()
-  d.configure(7)
+  d.enable(7)
   d.before_check = function()
     d.old.updated_at = os.time() * 1000000
   end
   d.timers[60000]()
   t.eq({}, d.calls)
+end)
+
+t.it("shows the guide without loading worktrees and enables inspection only once", function()
+  local function entry()
+    for _, plugin in ipairs(naive.pack.list()) do
+      if plugin.module == module then
+        return plugin
+      end
+    end
+    error("Missing worktrees plugin")
+  end
+  assert(entry().readme:find(":worktrees size", 1, true))
+  assert(not entry().enabled and not package.loaded[module])
+  t.eq(0, #naive.commands.complete("worktrees"))
+  local d = fixture()
+  require(module).setup()
+  assert(entry().enabled)
+  naive.pack.add(module)
+  t.eq(1, #naive.commands.complete("worktrees"))
+  t.eq(nil, next(d.timers))
 end)

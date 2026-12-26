@@ -35,13 +35,15 @@ Type `:plugins` to open the bundled plugin catalog in a centered floating dialog
 
 These keys also work inside the plugin documentation. Agents already running may need a new conversation to receive new tools and instructions.
 
+Try [Worktrees](projects.md#worktrees) to inspect disk usage across linked Git checkouts. Press `e` for inspection only. Cleanup requires explicit configuration per project.
+
 To enable [Epic](projects.md#coordinate-an-epic) before Naive restores your windows, put this in `init.lua`. Remove the line and restart to turn it off. An existing `require("naive.epic").setup()` still works.
 
 ```lua
 naive.pack.add("naive.epic")
 ```
 
-Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. The catalog shows the short directory name, such as `epic`. Pass the full Lua module name (`naive.epic`) to `naive.pack.add`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle a second plugin, create `runtime/pack/opt/board/init.lua` with this content.
+Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. The catalog shows the short directory name, such as `epic`. Pass the full Lua module name (`naive.epic`) to `naive.pack.add`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle another plugin, create `runtime/pack/opt/board/init.lua` with this content.
 
 ```lua
 -- Share notes across sessions

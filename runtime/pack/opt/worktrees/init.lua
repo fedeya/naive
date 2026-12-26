@@ -1,4 +1,4 @@
--- A project owns its cleanup command. Git owns the list of linked checkouts.
+-- Inspect disk usage and clean idle worktrees
 local idle = require("naive.idle")
 local M = {}
 local policies, running, cleaned = {}, {}, {}
@@ -187,7 +187,7 @@ local function clean(root, row, policy)
   if latest ~= row.latest then
     return false, "Session activity changed"
   end
-  local result = naive.system(policy.clean, { cwd = row.path, timeout = 600000 })
+  local result = naive.system(policy.command, { cwd = row.path, timeout = 600000 })
   if result.error or result.code ~= 0 then
     return false, result.error or result.stderr:match("[^\n]+") or "Cleanup failed"
   end
@@ -221,29 +221,7 @@ local function sweep()
   naive.defer(day * 1000, sweep)
 end
 
----Register a trusted, idempotent program that removes generated files in its cwd.
----@param root string Absolute path of the main checkout.
----@param opts {clean: string[], after_days?: integer} Omit after_days for manual cleanup only.
-function M.configure(root, opts)
-  assert(root:sub(1, 1) == "/" and root:sub(-1) ~= "/", "Expected an absolute project root without trailing slash")
-  assert(
-    type(opts.clean) == "table" and type(opts.clean[1]) == "string" and opts.clean[1]:sub(1, 1) == "/",
-    "Use an absolute cleanup executable"
-  )
-  for _, arg in ipairs(opts.clean) do
-    assert(type(arg) == "string", "Expected cleanup arguments as strings")
-  end
-  assert(
-    opts.after_days == nil or (math.type(opts.after_days) == "integer" and opts.after_days > 0),
-    "Expected a positive number of idle days"
-  )
-  policies[root] = { clean = { table.unpack(opts.clean) }, after_days = opts.after_days }
-  if opts.after_days then
-    naive.defer(60000, sweep)
-  end
-end
-
-function M.command(arg)
+local function command(arg)
   if arg and arg ~= "" and arg ~= "size" then
     return naive.notify("Use :worktrees or :worktrees size")
   end
@@ -305,7 +283,7 @@ function M.command(arg)
     action = "choose",
     format_item = function(item)
       if item == choices[2] then
-        return "Run cleanup · " .. table.concat(policy.clean, " ")
+        return "Run cleanup · " .. table.concat(policy.command, " ")
       end
       return "Close · " .. row.state
     end,
@@ -313,6 +291,68 @@ function M.command(arg)
   if choice == "Run cleanup" then
     local ok, why = clean(root, row, policy)
     naive.notify(ok and "Cleanup completed" or why, { kind = ok and "success" or "error" })
+  end
+end
+
+local enabled = false
+
+function M.is_enabled()
+  return enabled
+end
+
+---@class Naive.WorktreeCleanup
+---@field command string[] Trusted program and arguments. Runs in the linked checkout.
+---@field after_days? integer Omit for manual cleanup only.
+
+local function policy(root, options)
+  assert(
+    type(root) == "string" and root:sub(1, 1) == "/" and root:sub(-1) ~= "/",
+    "Expected an absolute project root without trailing slash"
+  )
+  for key in pairs(options) do
+    assert(key == "command" or key == "after_days", "Unknown cleanup option: " .. tostring(key))
+  end
+  local argv, days = options.command, options.after_days
+  assert(
+    type(argv) == "table" and type(argv[1]) == "string" and argv[1]:sub(1, 1) == "/",
+    "Use an absolute cleanup executable"
+  )
+  local count = 0
+  for index, arg in pairs(argv) do
+    assert(math.type(index) == "integer" and index > 0 and type(arg) == "string", "Expected an argument list")
+    count = count + 1
+  end
+  for i = 1, count do
+    assert(argv[i], "Missing cleanup argument")
+  end
+  assert(days == nil or (math.type(days) == "integer" and days > 0), "Expected a positive number of idle days")
+  return { command = { table.unpack(argv) }, after_days = days }
+end
+
+---Enable inspection. Only projects with an explicit cleanup policy can run a program.
+---@param opts? {cleanup?: table<string, Naive.WorktreeCleanup>}
+function M.setup(opts)
+  if enabled then
+    assert(opts == nil, "Worktrees already enabled")
+    return
+  end
+  opts = opts or {}
+  for key in pairs(opts) do
+    assert(key == "cleanup", "Unknown worktrees option: " .. tostring(key))
+  end
+  -- Validate every project before registering anything so pack can retry a failed setup.
+  local projects, automatic = {}, false
+  for root, options in pairs(opts.cleanup or {}) do
+    projects[root] = policy(root, options)
+    if projects[root].after_days then
+      automatic = true
+    end
+  end
+  naive.commands.add("worktrees", command, { desc = "Inspect linked worktrees [size]", args = "optional" })
+  policies = projects
+  enabled = true
+  if automatic then
+    naive.defer(60000, sweep)
   end
 end
 
