@@ -43,6 +43,7 @@
 ---@field id string
 ---@field name string
 ---@field default? string Defaults to the first choice.
+---@field strict? boolean Forward unsupported values to submit for validation instead of substituting a default.
 ---@field choices Naive.OptionChoice[]
 
 ---@class Naive.RequestAction

@@ -353,9 +353,12 @@ Codex, Claude Code and Antigravity show the percentage left for each reported ac
 
 The composer shows the agent and settings for the next prompt, such as `Codex · GPT-6.2-Sol · high · Edit project`. In normal mode, type `:set model=` to see available models. Choose one with the arrow keys and press `Enter`. You can also type a complete command such as `:set reasoning=high` or `:set permissions=workspace`. The direct shortcuts are `<leader>am`, `<leader>ar` and `<leader>ap`. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your account with each agent.
 
-OpenCode uses its own permission rules. Choose a mode with `:set mode=plan` or `:set mode=build`. Naive shows permission requests from OpenCode during the turn.
+**Upgrade note.** An existing `naive.backends.setup("*", { permissions = "full" })` now enables automatic approvals in Antigravity and OpenCode too. To keep their normal approval prompts, set `permissions = "default"` for each of those backends or select **Agent rules** with `<leader>ap` for one session. Without a configured level, both use **Agent rules**.
 
-Antigravity also handles its own permissions. Use `:set mode=` to choose Default, Plan, Accept edits or Auto. The reasoning picker uses the thinking levels Antigravity reports once a session opens.
+- **Antigravity** skips tool permission prompts with **Full access**. The separate `:set mode=` picker controls Default, Plan, Accept edits or Auto.
+- **OpenCode** grants each request once with **Full access**. Explicit denials remain in force. If the agent offers no one-time approval, you choose how to respond. Use `:set mode=plan` or `:set mode=build` to change its mode.
+
+Both reject unsupported permission levels such as `read-only` and `workspace` before submitting a prompt.
 
 Codex and Claude Code share the same names for permissions.
 

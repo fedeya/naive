@@ -492,3 +492,61 @@ fn a_task_reports_after_its_own_tasks_and_stops_with_them() {
     team.finish(report.run, "Stopped");
     assert_eq!(team.settle(), []);
 }
+
+#[test]
+fn tools_can_answer_background_notifications_only_while_the_completed_run_is_live() {
+    let mut team = Team::new(
+        r#"
+        naive.tools.register("delayed", {
+          description = "Reply on the next tick",
+          run = function() return naive.tools.wait(0, function() return "ok" end) end,
+        })
+    "#,
+    );
+    let run = team.turn;
+    let background = |team: &mut Team, count| {
+        team.rt.update(
+            &mut team.app,
+            Msg::Agent(AgentEvent::Background { run, count }),
+        );
+    };
+    team.finish(run, "Waiting");
+    assert!(team.call(team.lead, "list_sessions", json!({})).is_err());
+    background(&mut team, 1);
+    let reply = team
+        .call(
+            team.lead,
+            "link_pull_request",
+            json!({"url":"https://github.com/example/project/pull/42"}),
+        )
+        .unwrap();
+    assert!(reply.try_recv().unwrap().is_ok());
+    assert!(
+        team.app.sessions()[team.lead.index()]
+            .links
+            .contains_key("https://github.com/example/project/pull/42")
+    );
+    let ready = team.call(team.lead, "delayed", json!({})).unwrap();
+    team.settle();
+    assert_eq!(ready.try_recv().unwrap().unwrap(), "ok");
+    let expired = team.call(team.lead, "delayed", json!({})).unwrap();
+    background(&mut team, 0);
+    team.settle();
+    assert!(expired.try_recv().unwrap().is_err());
+    assert!(team.call(team.lead, "list_sessions", json!({})).is_err());
+    let Effect::Agent(Action::Submit(next)) = team.app.follow_up(team.lead, "Again".into(), None)
+    else {
+        panic!()
+    };
+    team.start(next.run);
+    team.change(next.run, Change::Finished(Outcome::Interrupted));
+    background(&mut team, 1);
+    team.rt.update(
+        &mut team.app,
+        Msg::Agent(AgentEvent::Background {
+            run: next.run,
+            count: 1,
+        }),
+    );
+    assert!(team.call(team.lead, "list_sessions", json!({})).is_err());
+}

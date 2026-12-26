@@ -23,7 +23,7 @@ local function discover(publish)
       end
     end,
     on_exit = function(exit)
-      if exit.code ~= 0 or #models == 0 then return end
+      if exit.code ~= 0 or #models == 0 then return publish({}) end
       publish({
         { id = "model", name = "Model", type = "select", options = models },
         { id = "mode", name = "Mode", type = "select", options = {
@@ -50,6 +50,8 @@ end
 return acp {
   name = "Antigravity",
   program = "agy",
+  full_flag = "--dangerously-skip-permissions",
+  full_detail = "Skip tool permission prompts",
   reasoning = "thought_level",
   discover = discover,
   format_instructions = function(text) return opening .. text .. closing end,

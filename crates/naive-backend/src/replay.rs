@@ -79,7 +79,7 @@ fn setup_delivers_boolean_flags_to_plugins_before_initialization() {
     .unwrap();
     let registry = crate::Registry::finish(&lua).unwrap();
     assert_eq!(
-        registry.options["demo"],
+        registry.options["demo"].values,
         [("model".into(), "small".into())].into()
     );
     assert!(!registry.options.contains_key("codex"));

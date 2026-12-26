@@ -11,6 +11,8 @@ On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code, OpenC
 
 Ask an agent to find a past decision, look up the session for a PR or read another agent's latest reply. These [Lua tools](../runtime/lua/naive/defaults/session_tools.lua) use Naive's session list and the provider's saved history. They leave focus and drafts alone. They do not scan conversations stored outside Naive. To find those, [import them](#import-sessions).
 
+Requests above the page size for `list_sessions` or `read_session` return a capped page. Use the returned `next_offset` to continue.
+
 All three tools default to the calling session's project root, including its separate worktrees. To select another project, pass its exact display name or absolute root as `project`. Use the root when names overlap. To include every project, pass `all_projects = true` instead. Repeat the scope when reading a result or requesting another page.
 
 `list_sessions` and `search_sessions` also accept exact `branch`, `backend` and `status` filters. Naive applies all filters before pagination and history reads. For example, `{"project":"naive","backend":"codex","status":"working"}` lists active Codex work in Naive. The default scope is a filter. If a provider should never receive other sessions' content, remove the tools in `init.lua`.
@@ -63,7 +65,7 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 | `create_session` | Requires `prompt` and accepts the same options as `delegate_task`. Starts an independent session that does not report back. |
 
 - The child sees only the task text. The child can still ask for approval, and you can interrupt it or talk to it.
-- A task never gets broader permissions than its parent. If the agent lacks the parent's level, Naive picks the broadest one below it. An agent that cannot enforce a restriction, such as OpenCode or Antigravity, only accepts tasks from a parent with full access. If the parent's agent has no permissions option, your default for the target agent is the limit.
+- A task never gets broader permissions than its parent. If the agent lacks the parent's level, Naive picks the broadest one below it. OpenCode and Antigravity accept tasks from a full-access parent or a parent using native agent rules. A parent using native rules cannot grant full access. If the parent's agent has no permissions option, your default for the target agent is the limit.
 - A busy parent receives results after its turn. If you interrupt the parent or its turn fails, results wait until a later turn completes. Results that arrive meanwhile share one message.
 - A report says if the task left commands running in the background. It does not wait for them, because some never end.
 - Naive attempts each report once. If the provider refuses it, `read_session` still returns the result.
@@ -277,7 +279,7 @@ naive.tools.register("session_directory", {
 
 The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
 
-Lua callbacks run synchronously on the workspace thread during a live turn. Keep them short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)` and rename its session with `naive.sessions.set_title(ctx.session, title)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
+Lua callbacks run synchronously on the workspace thread. A backend can call tools during a turn and while it reports background work for its latest successfully completed turn. This lets Claude Code answer a task notification between prompts. The session must still be writable and use the same backend. Keep Lua callbacks short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)` and rename its session with `naive.sessions.set_title(ctx.session, title)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
 
 ```lua
 naive.tools.remove("unlink_pull_request") -- Also removes its instructions.
@@ -288,7 +290,7 @@ Disabling MCP leaves independent Lua instructions and GitHub polling available. 
 
 ### Read saved history from a tool
 
-A history search and a session reader both need pages that may still be on disk. Use `naive.sessions.load(id, done)` or `naive.sessions.load_older(id, limit, done)` to let the workspace process input while the provider responds. Return the tool result from the callback or request another page there. The older-page callback receives `changed, has_older`. Check `naive.sessions.turns` after a load because the provider can fail. The host binds each continuation to the original live turn and rejects writes, UI actions and program launches during the read.
+A history search and a session reader both need pages that may still be on disk. Use `naive.sessions.load(id, done)` or `naive.sessions.load_older(id, limit, done)` to let the workspace process input while the provider responds. Return the tool result from the callback or request another page there. The older-page callback receives `changed, has_older`. Check `naive.sessions.turns` after a load because the provider can fail. The host binds each continuation to the original run and rejects writes, UI actions and program launches during the read.
 
 ```lua
 naive.tools.register("recent_turn_count", {
@@ -349,7 +351,7 @@ naive.tools.register("wait_until_idle", {
 })
 ```
 
-A call can take up to 48 seconds in total. It ends early if the calling turn ends. The callback has the same restrictions as the tool.
+A call can take up to 48 seconds in total. It ends early when the calling run stops working or another run replaces it. The callback has the same restrictions as the tool.
 
 ### Register a fixed program
 

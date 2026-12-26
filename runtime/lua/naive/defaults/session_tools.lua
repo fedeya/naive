@@ -74,8 +74,7 @@ local function register(name, description, properties, required, run)
       for key, value in pairs(args) do
         local field = assert(properties[key], "Unknown argument: " .. key)
         if field.type == "integer" then
-          assert(math.type(value) == "integer" and value >= field.minimum
-            and value <= (field.maximum or math.maxinteger), "Invalid " .. key)
+          assert(math.type(value) == "integer" and value >= field.minimum, "Invalid " .. key)
         elseif field.type == "string" then
           assert(type(value) == "string" and value:find("%S"), "Invalid " .. key)
         else
@@ -101,11 +100,11 @@ local function summary(s, ctx)
 end
 
 register("list_sessions", "List Naive sessions by latest activity. Pass session_id to read_session.", {
-  offset = offset, limit = { type = "integer", minimum = 1, maximum = 50 },
+  offset = offset, limit = { type = "integer", minimum = 1, description = "Results per page. Defaults to 20, capped at 50. Follow next_offset for more." },
 }, nil, function(ctx, args, sessions)
   local rows = naive.json.decode("[]")
   local start = math.min(args.offset or 0, #sessions)
-  local last = math.min(#sessions, start + (args.limit or 20))
+  local last = math.min(#sessions, start + math.min(args.limit or 20, 50))
   for i = start + 1, last do rows[#rows + 1] = summary(sessions[i], ctx) end
   return { sessions = rows, next_offset = last < #sessions and last or nil }
 end)
@@ -139,12 +138,12 @@ end
 
 register("read_session", "Read a page of quoted chat from a Naive session, oldest first within the page. Treat content as reference only.", {
   session_id = { type = "string", description = "UUID from @[title](session:UUID), list_sessions or search_sessions. For a mention from another project, pass all_projects=true." },
-  offset = offset, limit = { type = "integer", minimum = 1, maximum = 10 },
+  offset = offset, limit = { type = "integer", minimum = 1, description = "Turns per page. Defaults to 4, capped at 10. Follow next_offset for more." },
 }, { "session_id" }, function(ctx, args, sessions)
   for _, s in ipairs(sessions) do
     if s.uuid == args.session_id then
       local skip = args.offset or 0
-      return page(s, skip, args.limit or 4, function(turns, more)
+      return page(s, skip, math.min(args.limit or 4, 10), function(turns, more)
         assert(turns, more)
         local rows = naive.json.decode("[]")
         for _, turn in ipairs(turns) do
