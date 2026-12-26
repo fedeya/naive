@@ -210,6 +210,10 @@ local function resolve(pr)
   naive.notify("Wait for an idle, writable session")
 end
 
+-- Only allow the fixed preflight diagnostic from naive.github.http.
+-- A remote error may echo the entire submission.
+local sign_in = "Sign in to GitHub with gh auth login"
+
 -- Enter authorizes one attempt. If a thread snapshot is already on its
 -- way, finish validation against that snapshot before sending anything.
 local function post(view, draft)
@@ -227,7 +231,8 @@ local function post(view, draft)
     if finished then return end
     finished = true
     if err then
-      drafts.reject(draft, cancelled and "Thread unavailable" or "Delivery unconfirmed · check GitHub")
+      local reason = err == sign_in and sign_in or "Delivery unconfirmed · check GitHub"
+      drafts.reject(draft, cancelled and "Thread unavailable" or reason)
     else
       drafts.posted(draft)
       naive.notify(draft.repo .. " #" .. draft.number .. " · " .. draft.kind .. " posted")
@@ -247,8 +252,12 @@ local function post(view, draft)
   naive.notify("Validating reply against incoming threads…")
   pending.resume = function()
     pending.resume = nil
-    if pr.closed or not active(view) or not drafts.valid(view, draft) then return finish(true, true) end
-    api.reply(draft.thread.id, draft.body, finish)
+    if pr.closed then return finish(true, true) end
+    -- A close queued by the same action is invisible until it commits.
+    naive.defer(0, function()
+      if pr.closed or not active(view) or not drafts.valid(view, draft) then return finish(true, true) end
+      api.reply(draft.thread.id, draft.body, finish)
+    end)
   end
 end
 

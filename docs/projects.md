@@ -307,9 +307,9 @@ The following shortcuts apply while the review document has focus. Press `?` for
 | `m` | Open merge options for a single PR or the stack picker for a native stack. |
 | `R` / `q` | Refresh or close the panel. |
 
-If a thread refresh is already in progress when you submit a reply, Review waits for that snapshot and checks the original thread, location, revision and permissions before sending. Closing the last window during validation cancels the send. A request already sent to GitHub can still finish after you close the window.
+If a thread refresh is already in progress when you submit a reply, Review waits for that snapshot and checks the original thread, location, revision and permissions before sending. Closing the window where you submitted the reply during validation cancels the send, even if another window shows the same PR. A request already sent to GitHub can still finish after you close the window.
 
-**Recover a comment or reply.** If Review cancels a submission or GitHub fails to confirm it, reopen the same repository and PR. Use `:review` and choose **Recover comment** or **Recover reply**. Text stays in memory across window closes until you discard it, send successfully or exit Naive. A restart loses it. Recovery leaves the session draft alone.
+**Recover a comment or reply.** If Review cancels a submission or GitHub fails to confirm it, reopen the same repository and PR. Owner and repository names are case-insensitive. Use `:review` and choose **Recover comment** or **Recover reply**. Text stays in memory across window closes until you discard it, send successfully or exit Naive. A restart loses it. Recovery leaves the session draft alone.
 
 - Press `y` to copy the complete text, even when the original thread is gone.
 - Press `e` to edit locally. Enter saves edits, clearing the field and pressing Enter discards the entry, and Esc keeps it unchanged.

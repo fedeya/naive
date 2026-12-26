@@ -319,12 +319,12 @@ do
     assert(not text:find("secret"), "notice exposed text")
     notice = text
   end
-  head, line, allowed = "aaa", 1, true
+  head, line, allowed, prID = "aaa", 1, true, "node-3"
   holdRead = true
   api.read = function(_, done)
     function read(err)
       if err then return done(nil, err) end
-      done({ title = "Recovery", headRefName = "feature", baseRefName = "main", headRefOid = head,
+      done({ id = prID, title = "Recovery", headRefName = "feature", baseRefName = "main", headRefOid = head,
         baseRefOid = "b", state = "OPEN", additions = 0, deletions = 0, changedFiles = 0 })
     end
     if not holdRead then read() end
@@ -341,6 +341,7 @@ do
     end
     if not holdThreads then threads() end
   end
+  write, reply = api.write, api.reply
   sends = 0
   api.reply = function(id, body, done)
     assert(id == "original")
@@ -399,12 +400,15 @@ do
   assert(sends == 3)
   threads()
   threads()
-  assert(sends == 4 and sent == "secret pending")
-  finish()
+  assert(sends == 3)
 ]])
   app:wait(30)
+  app:lua('assert(sends == 4 and sent == "secret pending"); finish()')
+  app:wait(30)
   app:feed("rsecret moved<CR>")
-  app:lua("line = 2; threads(); assert(sends == 4 and #menu() == 1)")
+  app:lua("line = 2; threads()")
+  app:wait(30)
+  app:lua("assert(sends == 4 and #menu() == 1)")
   recover("reply")
   app:feed("s")
   app:lua('assert(sends == 4 and notice:find("unavailable"))')
@@ -440,13 +444,19 @@ do
   app:feed("R")
   app:lua("assert(#menu() == 0)")
   app:feed("q")
-  reopen()
+  app:lua('open(3, "Demo/DEMO")')
+  app:feed("Rgcj")
   app:lua("assert(#menu() == 2); stale = menu()[1][2]")
   recover("reply")
   app:feed("e<C-u><CR>")
   app:lua('assert(#menu() == 1); stale(); assert(menu()[1][1]:find("comment"))')
   recover("comment")
   has("secret comment")
+  app:lua('prID = "replacement"; naive.windows.current().state.model.refresh()')
+  app:feed("s")
+  app:lua('assert(sends == 5 and notice:find("unavailable")); prID = "node-3"')
+  app:feed("R")
+  recover("comment")
   app:feed("s<CR>")
   app:lua([[
   assert(sends == 6 and sent == "secret comment")
@@ -458,9 +468,75 @@ do
   app:lua("holdThreads = true")
   app:feed("Rrsecret cancelled<CR>q")
   app:lua("threads(); assert(sends == 6); holdThreads = false")
+  app:wait(30)
   reopen()
   app:lua("assert(#menu() == 1)")
   recover("reply")
   has("secret cancelled")
-  app:feed("<Esc>")
+  app:feed("e<C-u><CR>")
+
+  -- The thread callback can run before the action commits a window close.
+  app:lua("holdThreads = true")
+  app:feed("Rrsecret closing<CR>")
+  app:lua("naive.windows.close(); old = threads; old(); old(); holdThreads = false")
+  app:wait(30)
+  reopen()
+  app:lua("old(); assert(sends == 6 and #menu() == 1)")
+  recover("reply")
+  has("secret closing")
+  app:feed("e<C-u><CR>")
+
+  -- Keep the model alive. Only the submitting reader controls the attempt.
+  app:lua('sibling = naive.windows.current().id; naive.windows.split("down")')
+  app:lua("holdThreads = true")
+  app:feed("Rgcjrsecret split<CR>")
+  app:lua("naive.windows.close(); threads(); threads()")
+  app:wait(30)
+  app:lua([[
+  assert(naive.windows.current().id == sibling)
+  assert(sends == 6 and #menu() == 1 and not naive.windows.current().state.writing)
+  naive.windows.split("down")
+]])
+  app:feed("Rgcj")
+  recover("reply")
+  app:feed("s<CR>")
+  app:lua("naive.windows.close(sibling); old(); threads(); threads(); assert(sends == 6)")
+  app:wait(30)
+  app:lua([[
+  assert(sends == 7 and sent == "secret split")
+  holdThreads = false
+  threads()
+  finish()
+  finish("secret duplicate")
+  assert(#menu() == 0 and not naive.windows.current().state.writing)
+]])
+  app:wait(30)
+
+  -- Exercise both GitHub transports without running gh or contacting GitHub.
+  app:lua([[
+  local api = require("naive.review.api")
+  api.write, api.reply = write, reply
+  auth, requests = 0, 0
+  naive.system = function(argv, _, done)
+    assert(argv[1] == "gh" and argv[2] == "auth" and argv[3] == "token")
+    auth = auth + 1
+    done({code = online and 0 or 1, stdout = "secret-token", stderr = "secret error"})
+  end
+  naive.net.request = function(_, opts, done)
+    requests = requests + 1
+    done({status = 500, body = naive.json.encode({message = "Sign in to GitHub with gh auth login " .. opts.body})})
+  end
+]])
+  for _, key in ipairs { "c", "r" } do
+    app:feed(key .. "secret offline<CR>")
+    app:wait(30)
+    app:lua('assert(requests == 0 and notice:find("Sign in to GitHub with gh auth login", 1, true), notice)')
+  end
+  app:lua("assert(auth == 2 and #menu() == 2); online = true")
+  for _, key in ipairs { "c", "r" } do
+    app:feed(key .. "secret body<CR>")
+    app:wait(30)
+    app:lua('assert(notice:find("Delivery unconfirmed · check GitHub", 1, true), notice)')
+  end
+  app:lua("assert(auth == 4 and requests == 2 and #menu() == 4)")
 end

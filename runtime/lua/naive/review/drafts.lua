@@ -6,7 +6,7 @@ local M = {}
 local saved, serial = {}, 0
 
 local function belongs(view, draft)
-  return view.repo == draft.repo and view.number == draft.number
+  return view.repo:lower() == draft.repo:lower() and view.number == draft.number
 end
 
 local function available(draft)
