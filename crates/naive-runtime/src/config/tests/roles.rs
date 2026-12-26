@@ -748,6 +748,27 @@ fn epic_notes_that_arrive_late_show_their_sections() {
         for _, part in ipairs({ "Move login", "Plan", "Port tokens" }) do
           assert(text:find(part, 1, true), text)
         end
+        local function edit()
+          local function find(node)
+            if type(node) ~= "table" then return end
+            if type(node.keys) == "table" and node.keys.e then return node.keys.e end
+            for _, item in pairs(node) do
+              local key = find(item)
+              if key then return key end
+            end
+          end
+          find(view.render({ id = 1, width = 80, height = 30 }))()
+        end
+        local opened, notices = {}, {}
+        require("naive.editor").open = function(path) opened[#opened + 1] = path return true end
+        naive.notify = function(text) notices[#notices + 1] = text end
+        naive.host.remote = true
+        edit()
+        eq({ "These notes are on another computer · /far/epics/a.md" }, notices)
+        eq(0, #opened)
+        naive.host.remote = false
+        edit()
+        eq({ "/far/epics/a.md" }, opened)
         "#,
     );
 }
@@ -1152,4 +1173,33 @@ fn a_client_never_opens_a_remote_file_in_the_local_editor() {
         eq({ "This file is on another computer · /far/main.rs", "File not found · /far/gone.rs" }, notices)
         "#,
     );
+}
+
+#[test]
+fn a_daemon_controls_its_notices_of_any_kind() {
+    let mut pair = Pair::new("");
+    let shown = |pair: &Pair| notification(&pair.client.runtime);
+    pair.daemon
+        .lua(r#"notice = naive.notify("Paused", { duration = 0 })"#);
+    pair.settle();
+    assert_eq!(shown(&pair).unwrap(), "Paused");
+    pair.daemon
+        .lua(r#"notice:update("Still paused", { duration = 0 })"#);
+    pair.settle();
+    assert_eq!(shown(&pair).unwrap(), "Still paused");
+    pair.daemon.lua("notice:close()");
+    pair.settle();
+    assert_eq!(shown(&pair), None);
+    pair.daemon.lua(r#"notice:update("Again")"#);
+    pair.settle();
+    assert_eq!(shown(&pair), None);
+
+    pair.daemon
+        .lua(r#"notice = naive.notify("Fetching", { kind = "loading" })"#);
+    pair.daemon
+        .lua(r#"notice:update("Fetched", { duration = 0 })"#);
+    pair.settle();
+    pair.daemon.lua("notice:close()");
+    pair.settle();
+    assert_eq!(shown(&pair), None);
 }

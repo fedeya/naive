@@ -67,17 +67,20 @@ local function forward_notices()
   function naive.notify(content, opts)
     last = last + 1
     local id, notice = last, {}
-    function notice:update(text, options)
+    local function send(text, options, update)
       naive.after_action(function()
-        bridge.emit("naive.notify", { id = id, content = text, opts = options })
+        bridge.emit("naive.notify", { id = id, content = text, opts = options, update = update })
       end)
+    end
+    function notice:update(text, options)
+      send(text, options, true)
     end
     function notice:close()
       naive.after_action(function()
         bridge.emit("naive.notify", { id = id, close = true })
       end)
     end
-    notice:update(content, opts)
+    send(content, opts)
     return notice
   end
 end

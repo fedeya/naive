@@ -144,16 +144,20 @@ naive.group("notifications", { role = "client" }):on("terminal.notification", fu
 end, { desc = "Show notifications from terminal programs" })
 
 if naive.role == "client" then
-  local loading = {}
+  local shown = {}
   naive.bridge.on("naive.notify", function(notice)
-    local toast = loading[notice.id]
-    loading[notice.id] = nil
-    if notice.close then
-      if toast then toast:close() end
+    for id, toast in pairs(shown) do
+      if toast.closed then shown[id] = nil end
+    end
+    if not notice.close and not notice.update then
+      shown[notice.id] = naive.notify(notice.content, notice.opts)
       return
     end
-    if toast then toast:update(notice.content, notice.opts) else toast = naive.notify(notice.content, notice.opts) end
-    if notice.opts and notice.opts.kind == "loading" then loading[notice.id] = toast end
+    local toast = shown[notice.id]
+    if not toast then return end
+    if notice.update then return toast:update(notice.content, notice.opts) end
+    shown[notice.id] = nil
+    toast:close()
   end)
 end
 

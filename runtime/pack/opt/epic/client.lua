@@ -206,6 +206,9 @@ local function asked(parts)
 end
 
 local function edit(path)
+  if path and naive.host.remote then
+    return naive.notify("These notes are on another computer · " .. path)
+  end
   if path and not require("naive.editor").open(path) then
     naive.notify("Set $EDITOR to edit " .. path)
   end
