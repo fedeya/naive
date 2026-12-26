@@ -6,7 +6,7 @@
 
 ---A function that calls `done` once with a checkout, or with nil and a reason.
 ---The session is already open. It shows the last step passed to `report`.
----@alias Naive.CheckoutSource fun(path: string, done: fun(checkout?: Naive.Checkout, reason?: string), report: fun(step: string))
+---@alias Naive.CheckoutSource fun(path: string, done: fun(checkout?: Naive.Checkout, reason?: string), report: fun(step: string), session?: Naive.Session)
 
 ---@class Naive.WorktreeOptions
 ---@field base? string Revision where the branch starts. With remote, the name of a branch there.
@@ -16,10 +16,75 @@
 
 local M = {}
 
----A name that nothing else uses yet.
----@return string
-function M.branch()
-  return ("naive/%08x"):format(math.random(0, 0xffffffff))
+local pending = {}
+
+local function random_id() return ("%08x"):format(math.random(0, 0xffffffff)) end
+
+local accents = {
+  ["á"] = "a", ["é"] = "e", ["í"] = "i", ["ó"] = "o", ["ú"] = "u", ["ü"] = "u", ["ñ"] = "n",
+  ["Á"] = "a", ["É"] = "e", ["Í"] = "i", ["Ó"] = "o", ["Ú"] = "u", ["Ü"] = "u", ["Ñ"] = "n",
+}
+
+local function slug(title)
+  local text = title:gsub(utf8.charpattern, accents):lower():gsub("[^a-z0-9]+", "-"):gsub("^-", ""):sub(1, 48):gsub("-$", "")
+  if text ~= "" then return text end
+end
+
+-- Check local and known remote branches without contacting a remote.
+local function available(cwd, name, old)
+  local args = {
+    "git", "for-each-ref", "--format=%(HEAD)%(upstream) %(refname)",
+    "refs/heads/" .. name, "refs/remotes/*/" .. name,
+  }
+  if old then
+    args[#args + 1] = "refs/heads/" .. old
+    args[#args + 1] = "refs/remotes/*/" .. old
+  end
+  local refs = naive.system(args, { cwd = cwd, timeout = 10000 })
+  if refs.error or refs.code ~= 0 then return end
+  local occupied = false
+  local current = false
+  for line in refs.stdout:gmatch("[^\r\n]+") do
+    if old and line == "* refs/heads/" .. old then
+      current = true
+    elseif old and line:sub(-#old - 1) == "/" .. old then
+      -- Already published or no longer checked out here.
+      return
+    else
+      occupied = true
+    end
+  end
+  if old and not current then return end
+  return occupied and name .. "-" .. random_id():sub(1, 4) or name
+end
+
+---Return a fixed branch, or a provisional one for the first title suggestion.
+---@param session? Naive.Session
+---@param root? string
+---@return string branch, boolean? provisional
+function M.branch(session, root)
+  if session and session.title then
+    local name = slug(session.title)
+    if name then return available(root or session.cwd, "naive/" .. name) or "naive/" .. random_id() end
+  end
+  return "naive/" .. random_id(), session ~= nil and not session.title
+end
+
+---Only the first accepted prompt can name a worktree created for this session.
+---@param session Naive.Session
+---@return fun(name: string)? rename
+function M.take_rename(session)
+  local tree = pending[session.id]
+  pending[session.id] = nil
+  if not tree or tree.cwd ~= session.cwd then return end
+  return function(name)
+    if type(name) ~= "string" or #name > 48 or slug(name) ~= name then return end
+    local target = available(tree.cwd, "naive/" .. name, tree.branch)
+    if target and target ~= tree.branch then
+      -- Always name the source explicitly. Never force a destination.
+      naive.system({ "git", "branch", "-m", tree.branch, target }, { cwd = tree.cwd, timeout = 10000 })
+    end
+  end
 end
 
 ---Work in the project itself. Its sessions share their files.
@@ -113,7 +178,7 @@ end
 ---@return Naive.CheckoutSource
 function M.worktree(command, opts)
   opts = opts or {}
-  return function(path, done, report)
+  return function(path, done, report, session)
     -- HEAD:./ exists only if Git tracks this directory. An untracked one can
     -- sit inside an unrelated repository.
     report("Checking repository")
@@ -127,10 +192,10 @@ function M.worktree(command, opts)
     -- From another worktree, the project is still the main one.
     root = common:match("^(.+)/%.git$") or root
     local inside = prefix ~= "" and "/" .. prefix:gsub("/$", "") or ""
-    local branch = M.branch()
 
     local base, reason = resolve_base(root, opts, report)
     if reason then return done(nil, reason) end
+    local branch, provisional = M.branch(session, root)
     report("Creating worktree " .. branch)
     ---@type string[]
     local stderr = {}
@@ -152,7 +217,9 @@ function M.worktree(command, opts)
       return done(nil, worktree and ("%s · kept %s"):format(why, worktree) or why)
     end
     if not worktree then return done(nil, "No worktree for " .. branch) end
-    done({ cwd = worktree .. inside, project = root .. inside })
+    local cwd = worktree .. inside
+    if provisional == true and session then pending[session.id] = { cwd = cwd, branch = branch } end
+    done({ cwd = cwd, project = root .. inside })
   end
 end
 
@@ -213,7 +280,7 @@ function M.prepare(id, path)
   event.source(path, function(checkout, reason)
     if checkout then return naive.sessions.place(id, checkout) end
     naive.sessions.fail(id, reason or "unknown error")
-  end, function(step) naive.sessions.report(id, step) end)
+  end, function(step) naive.sessions.report(id, step) end, session)
 end
 
 ---Stop waiting and use the project itself for the active session.

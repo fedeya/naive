@@ -42,7 +42,8 @@ end
 
 ---Create the worktree at the last commit of the session.
 ---@param job Naive.WorktreeMove
-local function create(job)
+---@param session Naive.Session
+local function create(job, session)
   local function git(args) return naive.system({ "git", table.unpack(args) }, { cwd = job.from, timeout = 10000 }) end
   local head = git({ "rev-parse", "--verify", "HEAD" })
   local base = head.code == 0 and head.stdout:match("^%x+")
@@ -61,7 +62,7 @@ local function create(job)
       job.left = status.code == 0 and select(2, status.stdout:gsub("[^\n]+", "")) or nil
       job.cwd = checkout.cwd
     end
-  end, function() end)
+  end, function() end, session)
 end
 
 ---Tell the agent how its move ended. This starts its next turn.
@@ -118,7 +119,7 @@ function M.request(ctx, args)
   local job = { from = session.cwd }
   jobs[id] = job
   naive.defer(0, function()
-    local ok, reason = pcall(create, job)
+    local ok, reason = pcall(create, job, session)
     if not ok then job.failed = tostring(reason) end
     if jobs[id] == job then naive.defer(0, function() advance(id) end, true) end
   end, true)

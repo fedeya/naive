@@ -9,6 +9,7 @@ M.prompt = [[Write a short sidebar title for a coding session. First set languag
 
 -- Naming the language first keeps the title in it. JSON text preserves the field order.
 M.schema = [[{"type":"object","properties":{"language":{"type":"string"},"title":{"type":"string"}},"required":["language","title"],"additionalProperties":false}]]
+M.branch_schema = [[{"type":"object","properties":{"language":{"type":"string"},"title":{"type":"string"},"branch":{"type":"string"}},"required":["language","title","branch"],"additionalProperties":false}]]
 
 ---A title that a session can store, or nil.
 ---@param text unknown
@@ -27,27 +28,35 @@ local function find(id)
 end
 
 ---@param session Naive.Session Snapshot when its agent accepted the first prompt.
-function M.suggest(session)
+---@param rename? fun(name: string)
+function M.suggest(session, rename)
   local agent, seed, native = session.conversation_provider, session.title, session.native_id
   -- Other agents can name the session themselves with run:title.
   if not seed or not naive.agent.providers[agent] then return end
   local turns = naive.sessions.turns(session.id, { last = 1, items = 0 })
   local prompt = turns and turns[1] and turns[1].prompt
   if not prompt then return end
+  local instruction, schema = M.prompt, M.schema
+  if rename then
+    instruction = instruction .. " Also suggest an English Git branch in lowercase kebab-case, up to 48 ASCII characters, without a prefix. Omit private details and secrets. Use an empty string if unclear."
+    schema = M.branch_schema
+  end
   local answer = naive.agent.ask {
-    agent = agent, prompt = M.prompt, schema = M.schema, timeout = M.timeout,
+    agent = agent, prompt = instruction, schema = schema, timeout = M.timeout,
     input = { project = session.project, first_message = prompt:sub(1, (utf8.offset(prompt, M.prompt_chars + 1) or 0) - 1) },
   }
   local title = answer and M.clean(answer.title)
-  local now = title and title ~= seed and find(session.id)
+  local now = title and find(session.id)
   -- A late answer must never replace a rename or follow a switch to another agent.
   if now and now.title == seed and now.native_id == native and now.conversation_provider == agent then
-    naive.sessions.set_title(session.id, title)
+    if title ~= seed then naive.sessions.set_title(session.id, title) end
+    if rename and now.cwd == session.cwd then rename(answer.branch) end
   end
 end
 
 naive.group("titles", { clear = true }):on("session.start", function(event)
-  if naive.g.titles ~= false and event.untitled then M.suggest(event.session) end
+  local rename = require("naive.checkouts").take_rename(event.session)
+  if naive.g.titles ~= false and event.untitled then M.suggest(event.session, rename) end
 end, { desc = "Ask the agent for a short title" })
 
 return M
