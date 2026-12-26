@@ -537,6 +537,72 @@ fn load_in_original_directory_and_resume_without_replaying_twice() {
 }
 
 #[test]
+fn antigravity_replays_prompts_without_instruction_blocks() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "next".into());
+    let mut submission = ws.submit(id).unwrap();
+    submission.integration = Some(Box::new(json!({"instructions":"Custom rules"})));
+    let new = p.begin(Action::Submit(submission), false, &mut ws);
+    let prompt = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    let blocks = &prompt["params"]["prompt"];
+    assert_eq!(blocks[0]["text"], "next");
+    assert_eq!(blocks[1]["annotations"]["audience"], json!(["assistant"]));
+    let rules = blocks[1]["text"].as_str().unwrap();
+    assert!(rules.contains("Custom rules"));
+
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.restore(
+        "/project".into(),
+        Record {
+            conversation: Some(ConversationRef {
+                provider: "antigravity".into(),
+                native_id: "s".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    let output = p.command(ws.load_history(id).unwrap()).unwrap();
+    let load = p.handshake(&output, false, &mut ws);
+    // agy replays each block separately without annotations or message IDs.
+    let legacy = "You are running in Naive. Naive tools operate on this session.\n\nAfter creating or pushing to a GitHub pull request, immediately call link_pull_request with its full URL.";
+    for (event, text) in [
+        ("user_message_chunk", "first"),
+        ("user_message_chunk", legacy),
+        ("agent_message_chunk", "one"),
+        ("user_message_chunk", "next"),
+        ("user_message_chunk", rules),
+        ("agent_message_chunk", "two"),
+        ("user_message_chunk", legacy),
+        ("user_message_chunk", "Custom rules"),
+    ] {
+        update(
+            &mut p,
+            &mut ws,
+            json!({"sessionUpdate":event,"content":{"type":"text","text":text}}),
+        );
+    }
+    apply(
+        &mut ws,
+        p.receive(json!({"id":load["id"],"result":{}})).unwrap(),
+    );
+    let turns = &ws.get(id).unwrap().turns;
+    assert_eq!(turns.len(), 4);
+    assert_eq!(turns[0].prompt, "first");
+    assert_eq!(turns[0].items[0].text, "one");
+    assert_eq!(turns[1].prompt, "next");
+    assert_eq!(turns[1].items[0].text, "two");
+    assert_eq!(turns[2].prompt, legacy);
+    assert_eq!(turns[3].prompt, "Custom rules");
+}
+
+#[test]
 fn antigravity_loads_over_acp_without_opencode_api() {
     let mut p = Agent::antigravity();
     let mut ws = Workspace::default();
