@@ -112,7 +112,11 @@ pub(crate) struct Scene {
 }
 
 /// Lists on screen by key, with their width. Actions read them between frames.
-pub(crate) struct Lists(pub HashMap<String, (Table, u16)>);
+pub(crate) struct Lists {
+    pub by_key: HashMap<String, (Table, u16)>,
+    // Saved selections keep only this identity, never the callback registry.
+    pub token: Table,
+}
 
 enum TextSource {
     Content(TextSpec),
@@ -221,7 +225,7 @@ impl Scene {
         }
     }
 
-    fn rebuild(&mut self, lua: &Lua, app: &mut App, width: u16, height: u16) -> Result<()> {
+    fn rebuild(&mut self, lua: &Lua, app: &mut App, width: u16, height: u16) -> Result<Table> {
         app.remember_capture();
         self.split_focus = None;
         app.clear_layout_splits();
@@ -520,40 +524,53 @@ impl Scene {
         let visible: HashSet<_> = sources.iter().map(|s| s.id).collect();
         app.panels
             .retain_views(app.current().map(|s| s.id), |id| visible.contains(&id));
-        Self::sync_resources(lua, app, &ui, ctx.get("session")?, Some(&visible))?;
-        let lists = sources
-            .iter()
-            .filter_map(|source| Some((source.list.as_ref()?, source.bounds.width)));
-        let lists = lists.map(|(list, width)| (list.key.clone(), (list.spec.clone(), width)));
-        lua.set_app_data(Lists(lists.collect()));
         self.sources = sources;
-        Ok(())
+        Ok(ctx)
     }
 
-    fn sync_resources(
-        lua: &Lua,
-        app: &App,
-        ui: &Table,
-        session: Option<Table>,
-        visible: Option<&HashSet<PanelId>>,
-    ) -> Result<()> {
+    fn retire(&mut self, lua: &Lua) {
+        lua.remove_app_data::<Lists>();
+        self.sources.clear();
+        self.panes.clear();
+        self.span_actions.clear();
+        self.requests = None;
+    }
+
+    pub(super) fn visible_panels(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.panes
+            .iter()
+            .filter(|pane| pane.bounds.width > 0 && pane.bounds.height > 0)
+            .map(|pane| pane.id)
+    }
+
+    fn sync_resources(&self, lua: &Lua, app: &App, session: Option<Table>) -> Result<()> {
+        let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
         // Include hidden trees in all sessions. A closed view and an exited
         // process are different lifetime events.
         let live = lua.create_table()?;
-        let drafts = lua.create_table()?;
         for (id, panel) in app.panels.iter() {
-            if visible.is_some_and(|v| v.contains(&id)) {
-                let bound = match panel.input {
-                    Some(naive_client::InputBuffer::Draft(s)) => Some(s),
-                    _ if id == app.panels.native_prompt() => app.current().map(|s| s.id),
-                    _ => None,
-                };
-                if let Some(s) = bound {
-                    drafts.raw_set(id.get(), Resource::get(lua, app, ResourceId::Draft(s))?)?;
-                }
-            }
             if let Some(view) = &panel.view {
                 live.raw_set(id.get(), Resource::get(lua, app, view.resource)?)?;
+            }
+        }
+        // The native fallback has panes but no Lua sources. A covered
+        // workspace has neither. Hidden windows stay live in both cases.
+        let drawn = lua.create_table()?;
+        for id in self.visible_panels() {
+            drawn.raw_set(app.panels.owner(id).get(), true)?;
+            let bound = match app.panels.get(id).and_then(|p| p.input.as_ref()) {
+                Some(naive_client::InputBuffer::Draft(s)) => Some(ResourceId::Draft(*s)),
+                _ if id == app.panels.native_prompt() => {
+                    app.current().map(|s| ResourceId::Draft(s.id))
+                }
+                _ if id == app.panels.native_transcript() => {
+                    app.current().map(|s| ResourceId::Conversation(s.id))
+                }
+                _ => None,
+            };
+            if let Some(resource) = bound {
+                live.raw_set(id.get(), Resource::get(lua, app, resource)?)?;
+                drawn.raw_set(id.get(), true)?;
             }
         }
         lua.scope(|scope| {
@@ -561,7 +578,7 @@ impl Scene {
                 Ok(handle.borrow::<Resource>()?.retained(app))
             })?;
             ui.get::<Function>("_finish_windows")?
-                .call::<()>((live, retained, session, drafts))
+                .call::<()>((live, retained, session, drawn))
         })?;
         Ok(())
     }
@@ -617,15 +634,8 @@ impl Workspace for Runtime {
         app.clear_layout_splits();
         self.scene.covered = Some(frame);
         self.scene.refresh();
-        let update = || {
-            let ui = self
-                .lua
-                .globals()
-                .get::<Table>("naive")?
-                .get::<Table>("ui")?;
-            Scene::sync_resources(&self.lua, app, &ui, None, None)
-        };
-        if let Err(error) = update() {
+        self.scene.retire(&self.lua);
+        if let Err(error) = self.scene.sync_resources(&self.lua, app, None) {
             app.notify(format!("Lua · {error}"));
         }
     }
@@ -899,24 +909,39 @@ impl Workspace for Runtime {
         }
         if scene.size != size || (scene.rows_dirty && !scene.sources.is_empty()) {
             let before = app.current().map(|s| s.id);
-            let result = if scene.size != size {
-                scene.rebuild(&self.lua, app, width, height)
-            } else {
-                Ok(())
-            }
-            .and_then(|()| scene.render(&self.lua, app))
-            .and_then(|()| {
+            let lua = &self.lua;
+            let previous = lua.remove_app_data::<Lists>();
+            let result = (|| -> Result<()> {
+                let mut layout = (scene.size != size)
+                    .then(|| scene.rebuild(lua, app, width, height))
+                    .transpose()?;
+                scene.render(lua, app)?;
                 // Revealing a hidden tab can restore focus to a different conversation.
                 // Resolving focus can also move it after the separators marked a window.
                 let focused = app.panels.owner(app.panel());
                 if before != app.current().map(|s| s.id)
                     || scene.split_focus.is_some_and(|seen| seen != focused)
                 {
-                    scene.rebuild(&self.lua, app, width, height)?;
-                    scene.render(&self.lua, app)?;
+                    layout = Some(scene.rebuild(lua, app, width, height)?);
+                    scene.render(lua, app)?;
+                }
+                let token = lua.create_table()?;
+                if let Some(ctx) = layout {
+                    scene.sync_resources(lua, app, ctx.get("session")?)?;
+                    let by_key = scene
+                        .sources
+                        .iter()
+                        .filter_map(|source| {
+                            let list = source.list.as_ref()?;
+                            Some((list.key.clone(), (list.spec.clone(), source.bounds.width)))
+                        })
+                        .collect();
+                    lua.set_app_data(Lists { by_key, token });
+                } else if let Some(lists) = previous {
+                    lua.set_app_data(Lists { token, ..lists });
                 }
                 Ok(())
-            });
+            })();
             scene.rows_dirty = false;
             scene.size = size;
             if let Err(error) = result {
@@ -924,8 +949,7 @@ impl Workspace for Runtime {
                 app.notify(format!("Lua · {error}"));
                 app.panels.retain_views(None, |_| false);
                 app.clear_layout_splits();
-                scene.sources.clear();
-                scene.requests = None;
+                scene.retire(lua);
                 let pane = |id, y, height| Pane {
                     text: None,
                     id,
@@ -954,15 +978,20 @@ impl Workspace for Runtime {
                     .panes
                     .push(pane(app.panels.statusline(), status, height - status));
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
+                // Even a broken root must release closed windows. Keep the
+                // original layout diagnostic if cleanup itself fails.
+                if let Err(cleanup) = scene.sync_resources(lua, app, None) {
+                    app.notify(format!("Lua · {error} (cleanup: {cleanup})"));
+                }
             }
         }
         let vim = scene.modal_input(app.panel());
         for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
             if let Some(spec) = &source.text {
-                let actions = scene.span_actions.entry(source.id).or_default();
+                let mut actions = Vec::new();
                 let result = match spec {
                     TextSource::Content(spec) => {
-                        spec.draw(&self.lua, &self.lent, source.bounds, title, actions)
+                        spec.draw(&self.lua, &self.lent, source.bounds, title, &mut actions)
                     }
                     TextSource::Turn(window, render) => transcript::TurnView {
                         lua: &self.lua,
@@ -976,9 +1005,12 @@ impl Workspace for Runtime {
                         render,
                         source.bounds.width,
                         source.bounds.height,
-                        actions,
+                        &mut actions,
                     ),
                 };
+                if result.is_ok() {
+                    scene.span_actions.insert(source.id, actions);
+                }
                 pane.text = Some(result.unwrap_or_else(|error| {
                     app.notify(format!("Lua · {error}"));
                     Default::default()
