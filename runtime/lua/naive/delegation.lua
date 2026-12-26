@@ -211,7 +211,7 @@ group:on("session.before_prepare", function(event)
     local head = naive.system({ "git", "rev-parse", "--verify", "HEAD" }, { cwd = from, timeout = 10000 })
     local base = head.code == 0 and head.stdout:match("^%x+")
     if not base then return finish(nil, "A worktree needs a Git repository with a commit") end
-    M.checkout(base)(path, finish, step)
+    M.checkout(base)(path, finish, step, event.session)
   end
 end, { desc = "Give delegated sessions their own worktree" })
 

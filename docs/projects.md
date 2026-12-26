@@ -358,7 +358,19 @@ checkouts.create = checkouts.worktrunk({ remote = "origin" })
 
 Naive then fetches the remote's default branch, or the one in `opts.base`, and starts at `origin/<branch>`. Your local branches stay as they are. A repository without that remote uses its local revisions. If the remote cannot be reached, the session shows the reason and waits, so you never start from an old version by accident. Naive cannot answer password prompts, so use a credential helper or an SSH agent.
 
-Uncommitted changes stay in the project. Set `opts.base` to start from another revision, `opts.env` to add variables and `opts.timeout` to wait longer than ten minutes. Each worktree gets a branch such as `naive/4167aabe`. Replace `checkouts.branch` to choose other names. A directory that Git does not track, or a repository without commits, is used as it is.
+Uncommitted changes stay in the project. Set `opts.base` to start from another revision, `opts.env` to add variables and `opts.timeout` to wait longer than ten minutes. A directory that Git does not track, or a repository without commits, is used as it is.
+
+A session with a title such as **Fix sidebar scroll** starts on `naive/fix-sidebar-scroll`. This also applies to delegated tasks and sessions moved to a worktree. A matching local or remote-tracking branch adds a short random suffix.
+
+Without a title, Naive starts immediately on a branch such as `naive/4167aabe`. The [title request](persistence.md#session-titles) for the first prompt also asks for a short English branch name. Naive renames the local branch in place if it is still checked out there and Git knows of no upstream or matching remote branch. The directory keeps its original path. With titles disabled, no supported provider or no usable suggestion, the ID stays. Later title edits leave Git alone.
+
+Replace `checkouts.branch(session, root)` to choose a fixed name. The session is optional for sources invoked directly. Wrappers around a checkout source should forward the fourth argument, the session snapshot, to enable automatic naming.
+
+```lua
+checkouts.branch = function(session, root)
+  return "task/" .. session.uuid
+end
+```
 
 In an agent session, Naive creates the worktree when you send the first nonempty prompt by default. Opening a session, writing a draft or restoring it after a restart leaves Git untouched. To work in the project directory without creating a worktree, run `:here` before sending. This also lets you open a shell there right away.
 
@@ -395,7 +407,7 @@ checkouts.create = checkouts.worktree(function(root, branch, base)
 end, { remote = "origin" })
 ```
 
-A source is a function, so it can also prepare a directory without Git. It receives the chosen path, `done` and `report`. Call `report(step)` to show progress. Call `done` once with `cwd` and an optional absolute `project`, or with `nil` and a reason. The [checkouts module](../runtime/lua/naive/checkouts.lua) contains every rule about worktrees. The rest of Naive only knows that a session belongs to a project and runs in a directory, which may take a while to be ready.
+A source is a function, so it can also prepare a directory without Git. It receives the chosen path, `done`, `report` and the session snapshot. Call `report(step)` to show progress. Call `done` once with `cwd` and an optional absolute `project`, or with `nil` and a reason. The [checkouts module](../runtime/lua/naive/checkouts.lua) contains every rule about worktrees. The rest of Naive only knows that a session belongs to a project and runs in a directory, which may take a while to be ready.
 
 ### When a session moves
 
