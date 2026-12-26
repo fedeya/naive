@@ -1,22 +1,31 @@
 local t = require("test")
 local pack = naive.pack
 
+local function epic_entry()
+  for _, entry in ipairs(pack.list()) do
+    if entry.name == "epic" then return entry end
+  end
+  error("missing bundled epic")
+end
+
 t.it("browses without loading epic and activates it from the picker", function(app)
   app:open("/work")
   local function open()
     app:feed(":")
     app:filter("plugins")
     app:feed("<CR>")
+    app:filter("epic")
   end
   open()
   assert(app:dialog().rows[1]:find("epic  [off]", 1, true))
+  t.eq("Coordinate tasks and share notes", epic_entry().desc)
   assert(not package.loaded["naive.epic"])
   app:close()
-  assert(not pack.list()[1].enabled)
+  assert(not epic_entry().enabled)
   open()
   app:feed("<CR>")
   assert(not app:dialog())
-  assert(pack.list()[1].enabled)
+  assert(epic_entry().enabled)
   assert(require("naive.sessions").decorators.epic)
   local tools = {}
   for _, tool in ipairs(naive.tools.list("/work")) do tools[tool.name] = true end
@@ -27,53 +36,52 @@ end)
 
 t.it("recognizes an existing setup without confusing require with activation", function()
   local epic = require("naive.epic")
-  assert(not pack.list()[1].enabled)
+  assert(not epic_entry().enabled)
   epic.setup({ item_chars = 72 })
-  assert(pack.list()[1].enabled)
-  pack.enable("epic")
+  assert(epic_entry().enabled)
+  pack.add("epic")
   t.eq(72, epic.item_chars)
 end)
 
-t.it("registers a local plugin and passes options once", function()
+t.it("lists optional modules by name and passes options once", function()
+  local catalog = require("naive.pack")({ board = "-- Shared notes\n", other = "return {}" })
   local calls = {}
-  package.preload["my.board"] = function()
+  package.preload["naive.board"] = function()
     return { setup = function(opts) calls[#calls + 1] = opts and opts.title or "default" end }
   end
-  local spec = { module = "my.board", desc = "Shared notes" }
-  pack.register("board", spec)
-  assert(not pcall(pack.register, "board", spec))
-  assert(not pcall(pack.enable, "missing"))
-  local items = pack.list()
-  t.eq({ "board", "epic" }, { items[1].name, items[2].name })
+  assert(not pcall(catalog.add, "missing"))
+  local items = catalog.list()
+  t.eq({ "board", "other" }, { items[1].name, items[2].name })
+  t.eq({ "Shared notes", "" }, { items[1].desc, items[2].desc })
   items[1].enabled = true
-  assert(not package.loaded["my.board"])
-  pack.enable("board", { title = "Work" })
-  pack.enable("board")
-  assert(not pcall(pack.enable, "board", {}))
+  assert(not package.loaded["naive.board"])
+  catalog.add("board", { title = "Work" })
+  catalog.add("board")
+  assert(not pcall(catalog.add, "board", {}))
   t.eq({ "Work" }, calls)
-  assert(pack.list()[1].enabled)
+  assert(catalog.list()[1].enabled)
 end)
 
 t.it("reports a cycle and allows retry after setup fails", function()
+  local catalog = require("naive.pack")({ board = "" })
   local retry = false
-  package.preload.board = function()
-    return { setup = function() if not retry then pack.enable("board") end end }
+  package.preload["naive.board"] = function()
+    return { setup = function() if not retry then catalog.add("board") end end }
   end
-  pack.register("board", { module = "board", desc = "Shared notes" })
-  local ok, err = pcall(pack.enable, "board")
+  local ok, err = pcall(catalog.add, "board")
   assert(not ok and err:find("recursive plugin activation", 1, true))
-  assert(not pack.list()[1].enabled)
+  assert(not catalog.list()[1].enabled)
   retry = true
-  pack.enable("board")
-  assert(pack.list()[1].enabled)
+  catalog.add("board")
+  assert(catalog.list()[1].enabled)
 end)
 
 t.it("keeps epic tools off if another plugin owns the resource", function()
   local remove = naive.resources.register("epic", { open = function() end })
-  assert(not pcall(pack.enable, "epic"))
-  assert(not pack.list()[1].enabled)
+  assert(not pcall(pack.add, "epic"))
+  assert(not epic_entry().enabled)
   for _, tool in ipairs(naive.tools.list("/work")) do assert(tool.name ~= "start_epic") end
   remove()
-  pack.enable("epic")
-  assert(pack.list()[1].enabled)
+  pack.add("epic")
+  assert(epic_entry().enabled)
 end)

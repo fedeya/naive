@@ -61,7 +61,7 @@ The JSON report gives nearest-rank p50, p95, p99 and maximum times in millisecon
 
 ## Iterate
 
-Edit a UI module, then run `scripts/preview reload`. The scripts use the `live-lua` feature to read UI modules under `runtime/lua/naive` from disk. Changes to Rust, embedded host code and bundled backend modules trigger a build. Ordinary builds still embed the UI. Run `scripts/preview replay /tmp/approval.json` to restore a saved case and `start` to reset.
+Edit a UI module, then run `scripts/preview reload`. The scripts use the `live-lua` feature to read UI modules under `runtime/lua/naive` and optional plugins under `runtime/pack/opt` from disk. Changes to Rust, embedded host code and bundled backend modules trigger a build. Ordinary builds still embed the UI. Run `scripts/preview replay /tmp/approval.json` to restore a saved case and `start` to reset.
 
 The [build helper](../scripts/build-dev) uses the common Git directory's `naive-target` cache, or `CARGO_TARGET_DIR` when set. Worktrees share third-party builds. A distinct workspace wrapper path separates local crates. The helper serializes builds and copies the executable into each worktree's private Git directory before releasing the lock. Share the cache only between trusted checkouts.
 

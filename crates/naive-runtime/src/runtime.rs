@@ -110,12 +110,41 @@ pub fn install_modules(lua: &Lua) -> mlua::Result<()> {
     lua.load(include_str!("live.lua"))
         .call::<()>(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/lua"))?;
     #[cfg(not(feature = "live-lua"))]
-    let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
-    #[cfg(not(feature = "live-lua"))]
-    for (name, source) in include!(concat!(env!("OUT_DIR"), "/modules.rs")) {
-        preload.set(name, lua.load(source).set_name(name).into_function()?)?;
+    {
+        let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
+        for (name, source) in include!(concat!(env!("OUT_DIR"), "/modules.rs")) {
+            preload.set(name, lua.load(source).set_name(name).into_function()?)?;
+        }
+        // Defer compilation too. A syntax error in an unused plugin must not
+        // prevent the workspace from starting.
+        const OPTIONAL: &[(&str, &str)] =
+            &include!(concat!(env!("OUT_DIR"), "/optional_modules.rs"));
+        for &(name, source) in OPTIONAL {
+            preload.set(
+                name,
+                lua.create_function(move |lua, args: mlua::MultiValue| {
+                    lua.load(source)
+                        .set_name(name)
+                        .call::<mlua::MultiValue>(args)
+                })?,
+            )?;
+        }
     }
     Ok(())
+}
+
+fn optional_index(lua: &Lua) -> mlua::Result<Table> {
+    #[cfg(feature = "live-lua")]
+    let entries = crate::optional::entries(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../runtime"
+    )))?;
+    #[cfg(not(feature = "live-lua"))]
+    let entries = {
+        const INDEX: &[(&str, &str)] = &include!(concat!(env!("OUT_DIR"), "/optional.rs"));
+        INDEX.iter().copied()
+    };
+    lua.create_table_from(entries)
 }
 
 // Check the live turn before the update consumes the message. Take the
@@ -385,6 +414,7 @@ impl Runtime {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
+        lent.set("optional", optional_index(&lua)?)?;
         lent.set(
             "list",
             lua.create_function(|lua, key: String| {

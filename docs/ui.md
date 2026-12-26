@@ -29,21 +29,28 @@ Type `:plugins` to see the optional plugins in this workspace. Select one and pr
 To enable [Epic](projects.md#coordinate-an-epic) before Naive restores your windows, put this in `init.lua`. Remove the line and restart to turn it off. An existing `require("naive.epic").setup()` still works.
 
 ```lua
-naive.pack.enable("epic")
+naive.pack.add("epic")
 ```
 
-Register a trusted local module the same way Naive registers Epic. For example, put `board.lua` in the `lua/` directory next to `init.lua` or add its [plugin directory](#plugin-directories) first. In `init.lua`, add the following.
+Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. Each directory supplies a module called `naive.<name>`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the picker. For example, to bundle a second plugin, create `runtime/pack/opt/board/init.lua` with this content.
 
 ```lua
-naive.pack.register("board", {
-  module = "board",
-  desc = "Share notes across sessions",
-})
+-- Share notes across sessions
+local M = {}
+
+function M.setup(opts)
+  local title = opts and opts.title or "Board"
+  naive.commands.add("board", function() naive.notify(title) end)
+end
+
+return M
 ```
 
-Registration adds the name to `:plugins` without loading the module. `naive.pack.list()` returns copies of the entries sorted by name, each with `name`, `module`, `desc` and `enabled`. Naive does not download plugins.
+Rebuild Naive or run `scripts/preview reload` to see the new entry in `:plugins`. A sibling `view.lua` is available as `require("naive.board.view")`. The catalog reads the description without running the module. `naive.pack.list()` returns copies of the entries sorted by name, each with `name`, `module`, `desc` and `enabled`.
 
-The picker calls `naive.pack.enable("board")`. This requires the module and calls its `setup(opts)` once. Accept nil for the default options. To pass options, enable it yourself with a call like `naive.pack.enable("board", { title = "Work" })`. Repeating the call without options does nothing. Passing options after activation raises an error. A module that also supports direct setup can expose `is_enabled()` so the picker recognizes it.
+The picker calls `naive.pack.add("board")`. This requires the module and calls its `setup(opts)` once. Accept nil for the default options. To pass options, use `naive.pack.add("board", { title = "Work" })` in `init.lua`. Repeating the call without options does nothing. Passing options after activation raises an error. A module that also supports direct setup can expose `is_enabled()` so the picker recognizes it.
+
+The catalog covers bundled plugins. Use [plugin directories](#plugin-directories) for trusted local modules. Naive does not download plugins.
 
 If setup fails, the manager reports the error and allows a retry. The plugin is responsible for cleaning up any changes it made before the error.
 
@@ -1891,7 +1898,7 @@ require("naive.defaults").setup {
 }
 ```
 
-A plugin can add to the rows of both lists without replacing them. Each entry of `decorators` receives a session and the list of all sessions, and returns an optional `mark` before the title and `detail` at the end of the row. Keep the detail to a few characters, because a narrow row drops it. This example shows the agent of each session. The [epic plugin](../runtime/lua/naive/epic.lua) uses it to count tasks.
+A plugin can add to the rows of both lists without replacing them. Each entry of `decorators` receives a session and the list of all sessions, and returns an optional `mark` before the title and `detail` at the end of the row. Keep the detail to a few characters, because a narrow row drops it. This example shows the agent of each session. The [epic plugin](../runtime/pack/opt/epic/init.lua) uses it to count tasks.
 
 ```lua
 require("naive.sessions").decorators.agent = function(session)

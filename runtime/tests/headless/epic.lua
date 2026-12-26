@@ -1,4 +1,4 @@
--- Runs with naive.pack.enable("epic") as its configuration.
+-- Runs with naive.pack.add("epic") as its configuration.
 local app = naive.headless.new({ width = 130, height = 30 })
 local function shows(text) assert(app:screen():find(text, 1, true), app:screen()) end
 

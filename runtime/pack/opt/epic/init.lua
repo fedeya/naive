@@ -1,4 +1,5 @@
--- Enable with :plugins or naive.pack.enable("epic") in init.lua.
+-- Coordinate tasks and share notes
+-- Enable with :plugins or naive.pack.add("epic") in init.lua.
 -- "Turn this into an epic"      the agent starts one from the current session.
 -- :epic Move login to the API   does the same from a command, or from scratch.
 -- :epics                        shows the tasks and notes, or lists every epic.
