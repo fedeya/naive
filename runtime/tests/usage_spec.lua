@@ -1,7 +1,7 @@
 local t = require("test")
 local calls = {}
 naive.system = function(argv, opts, finish)
-  local process = { opts = opts, finish = finish, killed = false, writes = {} }
+  local process = { argv = argv, opts = opts, finish = finish, killed = false, writes = {} }
   function process:write(text)
     assert(self.opts.stdin == true and not self.closed)
     self.writes[#self.writes + 1] = text
@@ -46,12 +46,22 @@ t.describe("Agent usage", function()
     })
     assert(calls.codex.closed and not calls.codex.killed)
     calls.codex.finish({ code = 0 })
+    t.eq("agy usage --json", table.concat(calls.agy.argv, " "))
+    calls.agy.finish({ code = 0, stdout = [[{"command":{"data":{"groups":[
+      {"name":"Gemini Models","buckets":[
+        {"window":"weekly","remaining_fraction":0.73,"reset_time":"2025-01-02T03:00:00Z"},
+        {"window":"5h","remaining_fraction":0}]},
+      {"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":1}]}
+    ]}}}]] })
     calls.opencode.finish({ code = 0, stdout = [[{
       "tokens":{"input":100,"output":30,"reasoning":5,"cache":{"read":50,"write":1}},"cost":0.1251
     }]] })
     local text = content(app)
     assert(text:find("5h") and text:find("other Weekly") and text:find("23%% left"), text)
     t.eq(1, select(2, text:gsub("66%% left", "")))
+    assert(text:find("Antigravity.-Gemini Models.-Weekly.-73%% left.-5h.- 0%% left"), text)
+    assert(text:find(os.date("%a %H:%M", 1735786800), 1, true), text)
+    assert(text:find("Claude and GPT models.-5h.-100%% left"), text)
     assert(text:find("186 tokens") and text:find("$0.13", 1, true), text)
     assert(not text:find("Loading"))
     app:feed("q")
@@ -65,8 +75,11 @@ t.describe("Agent usage", function()
     calls.claude.opts.on_stdout({
       [[{"type":"control_response","response":{"request_id":"usage","response":{"rate_limits":null}}}]],
     })
+    calls.agy.finish({ code = 0, stdout = [[{"command":{"data":{"groups":[
+      {"name":"private","buckets":[{"window":"weekly","remaining_fraction":null}]}
+    ]}}}]] })
     local text = content(app)
-    t.eq(2, select(2, text:gsub("No limits reported", "")))
+    t.eq(3, select(2, text:gsub("No limits reported", "")))
     assert(not text:find("private"), text)
     app:close()
     assert(calls.opencode.killed)

@@ -345,9 +345,9 @@ naive.g.backend = "opencode"
 
 ### Agent usage
 
-Press `<leader>au` or type `:usage` to check Codex, Claude Code and OpenCode without sending a prompt. Press `r` to refresh and `Esc` or `q` to close. Use `j` and `k` to scroll on short screens.
+Press `<leader>au` or type `:usage` to check Codex, Claude Code, Antigravity and OpenCode without sending a prompt. Press `r` to refresh and `Esc` or `q` to close. Use `j` and `k` to scroll on short screens.
 
-Codex and Claude Code show the percentage left for each reported account limit and the next reset in local time. These limits include activity outside Naive. OpenCode shows today's local token count, including cached tokens, and the cost reported by `opencode stats` across projects. Each CLI runs independently when you open or refresh the dialog. Older CLIs or accounts without usage data may leave a section unavailable.
+Codex, Claude Code and Antigravity show the percentage left for each reported account limit and the next reset in local time when available. Antigravity groups limits by the models that share them. These limits include activity outside Naive. OpenCode shows today's local token count, including cached tokens, and the cost reported by `opencode stats` across projects. Each CLI runs independently when you open or refresh the dialog. Older CLIs or accounts without usage data may leave a section unavailable.
 
 ### Model, reasoning and permissions
 
