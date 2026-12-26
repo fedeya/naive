@@ -7,7 +7,7 @@ use std::{
     env,
     io::{self, Read, Write},
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc as sync},
+    sync::{Arc, Condvar, Mutex, MutexGuard, mpsc as sync},
     thread,
 };
 
@@ -27,14 +27,34 @@ pub struct PtySpec {
     pub control: Option<PathBuf>,
 }
 
+/// Events share one zero-based sequence per PTY. Only output advances the byte offset.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PtyEvent {
     /// Offset of the first byte since spawn.
-    Output { offset: u64, bytes: Vec<u8> },
+    Output {
+        seq: u64,
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+    Resized {
+        seq: u64,
+        size: PtySize,
+    },
     /// The slave closed. No further output will follow.
-    Exited,
+    Exited {
+        seq: u64,
+        status: Option<PtyExitStatus>,
+    },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PtyExitStatus {
+    Code(u32),
+    Signal(String),
+}
+
+/// Historical output only. Discard DA/CPR replies, bells and notifications
+/// while replaying. The size is current, not a history of previous sizes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PtySnapshot {
     pub size: PtySize,
@@ -42,9 +62,13 @@ pub struct PtySnapshot {
     /// a character or escape sequence. This is not a screen checkpoint.
     pub bytes: Vec<u8>,
     pub next_offset: u64,
+    /// First event not covered by this snapshot, including resizes and exit.
+    pub next_seq: u64,
     pub exited: bool,
+    pub status: Option<PtyExitStatus>,
 }
 
+const MAX_PENDING_RESIZES: usize = 256;
 const REPLAY_BYTES: usize = 1024 * 1024;
 
 #[derive(Default)]
@@ -52,10 +76,21 @@ struct Replay {
     size: PtySize,
     bytes: VecDeque<u8>,
     next_offset: u64,
+    next_seq: u64,
     exited: bool,
+    status: Option<PtyExitStatus>,
+    eof: bool,
+    sink: Option<Sink>,
+    pending: VecDeque<PtyEvent>,
 }
 
 impl Replay {
+    fn sequence(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        seq
+    }
+
     fn append(&mut self, bytes: &[u8]) -> u64 {
         let offset = self.next_offset;
         self.next_offset += bytes.len() as u64;
@@ -67,17 +102,57 @@ impl Replay {
     }
 }
 
-type Process = Mutex<Option<Box<dyn Child + Send + Sync>>>;
+struct Process {
+    child: Box<dyn Child + Send + Sync>,
+    status: sync::Sender<portable_pty::ExitStatus>,
+}
+
+type Sink = Box<dyn FnMut(PtyEvent) + Send>;
+
+struct Stream {
+    replay: Mutex<Replay>,
+    idle: Condvar,
+}
+
+impl Stream {
+    // The reader waits for the sink to preserve backpressure. A resize
+    // can come from the UI draining output, so it must never wait for it.
+    fn reader(&self) -> MutexGuard<'_, Replay> {
+        self.idle
+            .wait_while(self.replay.lock().unwrap(), |r| r.sink.is_none())
+            .unwrap()
+    }
+
+    fn publish(&self, mut replay: MutexGuard<'_, Replay>, mut event: PtyEvent) {
+        let Some(mut sink) = replay.sink.take() else {
+            replay.pending.push_back(event);
+            return;
+        };
+        drop(replay);
+        loop {
+            sink(event);
+            let mut replay = self.replay.lock().unwrap();
+            let Some(next) = replay.pending.pop_front() else {
+                if !replay.exited {
+                    replay.sink = Some(sink);
+                    self.idle.notify_one();
+                }
+                return;
+            };
+            event = next;
+        }
+    }
+}
 
 pub struct PtyHost {
-    child: Arc<Process>,
-    foreground: Foreground,
+    child: Arc<Mutex<Option<Process>>>,
+    foreground: Mutex<Foreground>,
     writer: sync::SyncSender<Vec<u8>>,
-    replay: Arc<Mutex<Replay>>,
+    stream: Arc<Stream>,
 }
 
 impl PtyHost {
-    /// The callback runs on the reader thread, outside the replay lock.
+    /// The callback runs serially on the reader or resizing thread, outside the replay lock.
     /// Blocking it applies backpressure to the process.
     pub fn spawn(
         id: PtyId,
@@ -139,16 +214,21 @@ impl PtyHost {
 
         // Neither a long paste nor a busy background command should block the UI.
         let (tx, rx) = sync::sync_channel::<Vec<u8>>(256);
+        let (status, exit) = sync::channel();
         let host = Self {
-            child: Arc::new(Mutex::new(Some(child))),
-            foreground: Foreground::new(pair.master, launched),
+            child: Arc::new(Mutex::new(Some(Process { child, status }))),
+            foreground: Mutex::new(Foreground::new(pair.master, launched)),
             writer: tx,
-            replay: Arc::new(Mutex::new(Replay {
-                size,
-                ..Default::default()
-            })),
+            stream: Arc::new(Stream {
+                idle: Condvar::new(),
+                replay: Mutex::new(Replay {
+                    sink: Some(Box::new(move |event| emit(id, event))),
+                    size,
+                    ..Default::default()
+                }),
+            }),
         };
-        let replay = host.replay.clone();
+        let stream = host.stream.clone();
         let child = host.child.clone();
         thread::Builder::new()
             .name("naive-pty-input".into())
@@ -174,14 +254,26 @@ impl PtyHost {
                         Ok(len) => len,
                     };
                     if len == 0 {
-                        replay.lock().unwrap().exited = true;
-                        let _ = shutdown(&child, false);
-                        emit(id, PtyEvent::Exited);
+                        stream.replay.lock().unwrap().eof = true;
+                        let status = shutdown(&child, false)
+                            .ok()
+                            .and_then(|()| exit.recv().ok())
+                            .map(|status| match status.signal() {
+                                Some(signal) => PtyExitStatus::Signal(signal.to_owned()),
+                                None => PtyExitStatus::Code(status.exit_code()),
+                            });
+                        let mut replay = stream.reader();
+                        replay.exited = true;
+                        replay.status = status.clone();
+                        let seq = replay.sequence();
+                        stream.publish(replay, PtyEvent::Exited { seq, status });
                         break;
                     }
                     let bytes = buffer[..len].to_vec();
-                    let offset = replay.lock().unwrap().append(&bytes);
-                    emit(id, PtyEvent::Output { offset, bytes });
+                    let mut replay = stream.reader();
+                    let offset = replay.append(&bytes);
+                    let seq = replay.sequence();
+                    stream.publish(replay, PtyEvent::Output { seq, offset, bytes });
                 }
             })?;
         Ok(host)
@@ -189,45 +281,63 @@ impl PtyHost {
 
     /// Queue input without waiting for the program to read it.
     pub fn write(&self, bytes: Vec<u8>) -> Result<(), sync::TrySendError<Vec<u8>>> {
-        if self.replay.lock().unwrap().exited {
+        if self.stream.replay.lock().unwrap().eof {
             return Err(sync::TrySendError::Disconnected(bytes));
         }
         self.writer.try_send(bytes)
     }
 
+    /// Returns WouldBlock if a slow callback has filled the resize queue.
+    /// No resize is applied in that case.
     pub fn resize(&self, size: PtySize) -> io::Result<()> {
-        let mut replay = self.replay.lock().unwrap();
+        let mut replay = self.stream.replay.lock().unwrap();
+        if replay.eof {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if replay.pending.len() >= MAX_PENDING_RESIZES {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         self.foreground
+            .lock()
+            .unwrap()
             .master
             .resize(size)
             .map_err(io::Error::other)?;
         replay.size = size;
+        let event = PtyEvent::Resized {
+            seq: replay.sequence(),
+            size,
+        };
+        self.stream.publish(replay, event);
         Ok(())
     }
 
     pub fn foreground_process(&self) -> Option<String> {
-        self.foreground.name()
+        self.foreground.lock().unwrap().name()
     }
 
-    /// Start queuing events before taking this snapshot. Skip output with
-    /// offset below next_offset and ignore a queued exit if exited is set.
+    /// Queue events before attaching, then skip events with seq below next_seq.
+    /// Discard query replies (DA/CPR), bells and notifications from historical
+    /// replay. Stage 2 must designate one live query responder per PTY.
     pub fn snapshot(&self) -> PtySnapshot {
-        let replay = self.replay.lock().unwrap();
+        let replay = self.stream.replay.lock().unwrap();
         PtySnapshot {
             size: replay.size,
             bytes: replay.bytes.iter().copied().collect(),
             next_offset: replay.next_offset,
+            next_seq: replay.next_seq,
             exited: replay.exited,
+            status: replay.status.clone(),
         }
     }
 
     /// Allow the child to handle hangup before forcing termination on Unix.
-    pub fn close(self) -> io::Result<()> {
+    pub fn close(&self) -> io::Result<()> {
         shutdown(&self.child, false)
     }
 
     /// Force termination without the hangup grace period.
-    pub fn kill(self) -> io::Result<()> {
+    pub fn kill(&self) -> io::Result<()> {
         shutdown(&self.child, true)
     }
 }
@@ -239,12 +349,13 @@ impl Drop for PtyHost {
 }
 
 // EOF and explicit shutdown can race. Only one path may signal and reap.
-fn shutdown(process: &Process, force: bool) -> io::Result<()> {
+fn shutdown(process: &Mutex<Option<Process>>, force: bool) -> io::Result<()> {
     let mut guard = process.lock().unwrap();
-    let Some(child) = guard.as_mut() else {
+    let Some(Process { child, status }) = guard.as_mut() else {
         return Ok(());
     };
-    if child.try_wait()?.is_some() {
+    if let Some(result) = child.try_wait()? {
+        let _ = status.send(result);
         guard.take();
         return Ok(());
     }
@@ -265,10 +376,14 @@ fn shutdown(process: &Process, force: bool) -> io::Result<()> {
         child.kill()?;
     }
     // A killed program can wait for its output to drain or the PTY to close.
-    let mut child = guard.take().unwrap();
+    let Process { mut child, status } = guard.take().unwrap();
     thread::Builder::new()
         .name("naive-pty-exit".into())
-        .spawn(move || child.wait())?;
+        .spawn(move || {
+            if let Ok(result) = child.wait() {
+                let _ = status.send(result);
+            }
+        })?;
     Ok(())
 }
 

@@ -8,6 +8,7 @@ use std::{
     cell::RefCell,
     io,
     rc::Rc,
+    sync::mpsc::TrySendError,
     time::{Duration, Instant},
 };
 
@@ -156,7 +157,8 @@ impl Terminal {
         let pty = PtyHost::spawn(id, spec, size, move |id, event| {
             let bytes = match event {
                 PtyEvent::Output { bytes, .. } => bytes,
-                PtyEvent::Exited => Vec::new(),
+                PtyEvent::Resized { .. } => return,
+                PtyEvent::Exited { .. } => Vec::new(),
             };
             let _ = output.blocking_send(TerminalOutput { id, bytes });
         })?;
@@ -302,7 +304,9 @@ impl Terminal {
                 self.alerts.push(alert);
             }
         }
-        if !bytes.is_empty() && self.pty.write(bytes).is_err() {
+        if !bytes.is_empty()
+            && let Err(TrySendError::Full(_)) = self.pty.write(bytes)
+        {
             self.warning = Some("Terminal busy · reply not sent".into());
         }
     }
@@ -311,7 +315,10 @@ impl Terminal {
         if self.size == size {
             return Ok(());
         }
-        self.pty.resize(size)?;
+        match self.pty.resize(size) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            result => result?,
+        }
         let (width, height) = cell(size);
         self.emulator
             .resize(size.cols, size.rows, width, height)
@@ -422,7 +429,7 @@ impl Terminal {
             }
         };
         if let Action::Write(bytes) = action {
-            if self.pty.write(bytes).is_err() {
+            if let Err(TrySendError::Full(_)) = self.pty.write(bytes) {
                 self.warning = Some("Terminal busy · input not sent".into());
                 return Action::Redraw;
             }
@@ -772,6 +779,12 @@ mod tests {
         .await
         .unwrap();
         assert!(text(&terminal.emulator).contains(&format!("cwd={} hello", cwd.display())));
+        // EOF has reached the host but the UI still has the terminal.
+        terminal.resize(size(Size::new(80, 24))).unwrap();
+        terminal.process(b"\x1b[6n", true);
+        assert!(terminal.warning.is_none());
+        terminal.input(&Event::Paste("late input".into()));
+        assert!(terminal.warning.is_none());
         let snapshot = terminal.pty.snapshot();
         let mut attached = emulator(snapshot.size).unwrap();
         attached.vt_write(&snapshot.bytes);
