@@ -59,7 +59,14 @@ impl ToolBody {
             && !text.contains('\x1b')
         {
             let mut out = Writer::default();
-            write(&mut out, &[run(text, 0, TextStyle::default())], 0, width, lang, "");
+            write(
+                &mut out,
+                &[run(text, 0, TextStyle::default())],
+                0,
+                width,
+                lang,
+                "",
+            );
             return out.rows;
         }
         let mut out = Writer::default();
@@ -190,7 +197,9 @@ fn write(
         } else {
             glyphs
                 .get(range.start)
-                .map_or(start + runs.last().map_or(0, |r| r.source.end), |g| g.source)
+                .map_or(start + runs.last().map_or(0, |r| r.source.end), |g| {
+                    g.source
+                })
         };
         let prefix = if first { gutter } else { &indent };
         let join = super::joined(&glyphs, range.start);

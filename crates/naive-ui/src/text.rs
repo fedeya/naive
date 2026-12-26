@@ -161,7 +161,11 @@ impl TextFormat {
         })
     }
 
-    pub fn markdown_tail(text: &str, width: usize, tail: Option<usize>) -> Vec<std::rc::Rc<TextRow>> {
+    pub fn markdown_tail(
+        text: &str,
+        width: usize,
+        tail: Option<usize>,
+    ) -> Vec<std::rc::Rc<TextRow>> {
         markdown::rows_tail(text, width.max(1), tail)
     }
 

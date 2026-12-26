@@ -555,7 +555,12 @@ impl Transcript {
         page: usize,
         position: Option<Anchor>,
         ui: &impl Workspace,
-    ) -> Option<(Rows<'_>, &mut Projection, BTreeSet<Anchor>, &mut SummaryCache)> {
+    ) -> Option<(
+        Rows<'_>,
+        &mut Projection,
+        BTreeSet<Anchor>,
+        &mut SummaryCache,
+    )> {
         if self.history != session.history_revision || self.version != Some(view.version) {
             *self = Self {
                 history: session.history_revision,

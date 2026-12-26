@@ -1089,5 +1089,8 @@ async fn checking_busy_status_does_not_create_lock_files() {
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "lock"))
         .collect();
-    assert!(locks.is_empty(), "read_only check created lock files: {locks:?}");
+    assert!(
+        locks.is_empty(),
+        "read_only check created lock files: {locks:?}"
+    );
 }

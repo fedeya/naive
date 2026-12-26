@@ -30,9 +30,7 @@ pub(super) struct ListSpec {
 }
 
 fn clean(text: String) -> String {
-    if text.bytes().all(|b| (0x20..0x7f).contains(&b))
-        || !text.chars().any(char::is_control)
-    {
+    if text.bytes().all(|b| (0x20..0x7f).contains(&b)) || !text.chars().any(char::is_control) {
         text
     } else {
         text.replace(char::is_control, " ")
