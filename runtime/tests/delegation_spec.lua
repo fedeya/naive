@@ -15,7 +15,10 @@ local function fixture(held, target)
   local parent = { id = 1, uuid = "p", provider = "codex", options = options, links = {}, status = "working", busy = true }
   local sessions = { parent }
   naive.backends.list = function() return { "codex", "claude" } end
-  naive.sessions.list = function() return sessions end
+  naive.sessions.list = function(opts)
+    if opts and opts.id then return { sessions[opts.id] } end
+    return sessions
+  end
   naive.sessions.options = function(_, overrides)
     local list = { option("model", overrides and overrides.model or "opus", { "opus", "haiku" }) }
     if target then list[2] = option("permissions", overrides and overrides.permissions or target[1], target) end

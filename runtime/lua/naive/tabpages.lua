@@ -27,11 +27,13 @@ end
 local function select(set, item)
   if item and set.current ~= item then
     set.previous, set.current = set.current, item
+    naive.ui.redraw()
   end
 end
 
 local function remove(set, index)
   local item = table.remove(set, index)
+  naive.ui.redraw()
   if #set == 0 then set[1] = { name = "" } end
   if set.previous == item then set.previous = nil end
   if set.current == item then set.current = set.previous or set[1] end
@@ -209,12 +211,16 @@ end
 function M.rename(name)
   local id = selected or naive.windows.session()
   naive.after_action(function()
+    naive.ui.redraw()
     state(id).current.name = name:gsub("%c", " "):match("^%s*(.-)%s*$")
   end)
 end
 
 function M.toggle_bar()
-  naive.after_action(function() hidden = not hidden end)
+  naive.after_action(function()
+    hidden = not hidden
+    naive.ui.redraw()
+  end)
 end
 
 function M.visible(id)

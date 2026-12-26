@@ -530,9 +530,21 @@ end, "Rename session")
 
 Use `naive.sessions.list({ link_prefix = "my-plugin:", writable = true })` to check only sessions with at least one link key starting with the literal prefix. The filter runs before the ownership check. Each matching session still includes all its links. Both options are independent.
 
-The session may have changed by the time a background lookup returns. Check `naive.sessions.list({ writable = true })` for the ID again before applying a change. This omits sessions held by another workspace. Each snapshot includes `busy` and `has_draft`.
+The session may have changed by the time a background lookup returns. Read `naive.sessions.list({ id = id, writable = true })[1]` before applying a change. The ID filter selects a single local slot before checking ownership or copying session data. The result is empty if the session is missing, deleted, held by another workspace or excluded by `link_prefix`. Each snapshot includes `busy` and `has_draft`.
 
 `naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
+
+Timer, process and network callbacks run without requesting a frame. This includes event listeners dispatched by a timer and actions resumed after I/O. Naive redraws for changes to sessions, windows and dialogs, for notifications and for callback errors.
+
+When a callback changes Lua state that a component displays, call `naive.ui.redraw()`. This schedules a frame after the action returns. Multiple requests can share a frame. A later callback cannot cancel one. Plugins that relied on automatic redraws after I/O need to request one when their displayed data changes.
+
+```lua
+naive.system({ "git", "branch", "--show-current" }, { cwd = cwd }, function(result)
+  if result.code ~= 0 or result.stdout == branch then return end
+  branch = result.stdout
+  naive.ui.redraw()
+end)
+```
 
 ### Schedules
 
@@ -1395,7 +1407,7 @@ To build a session launcher or agent switcher, call `naive.sessions.connect("cla
 
 Apply the choices with `naive.sessions.create({ cwd = path, backend = "claude", options = { model = id } })` or `naive.sessions.set_backend("claude", { model = id })`. A child that inherits its directory accepts `options` too. They replace the inherited choices. The host checks all supplied choices together against the latest catalog before applying any of them.
 
-`naive.sessions.options()` lists the [options](backends.md#session-options) of the active session with their current values. `ctx.session.options` holds the same list inside a component. `naive.sessions.set_option(id, value)` changes one from a callback, which can set several in order. This mapping switches to a careful setup.
+`naive.sessions.options()` lists the [options](backends.md#session-options) of the active session with their current values. `ctx.session.options` holds the same list inside a component. Workspace and list snapshots materialize each session’s options on first access. Use `session.options` or `pairs(session)` to read them. Raw table operations such as `next` or `rawget` can miss this field until it has been read. `naive.sessions.set_option(id, value)` changes one from a callback, which can set several in order. This mapping switches to a careful setup.
 
 ```lua
 naive.keymap.set("n", "<leader>ac", function()
@@ -1834,7 +1846,7 @@ display(engine:complete(ctx, display))
 
 The first call immediately returns `items`, `range`, `pending` and an optional `hint`. When a pending source refreshes its cache, the engine repeats the query and passes the new result to the callback. A newer query on the same engine supersedes earlier callbacks. Use a fresh context for each edit.
 
-A source waiting on I/O can return `{}, "Loading…", true`. Schedule work with `naive.defer`, store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback. Cache in-flight lookups to avoid starting a process for each frame.
+A source waiting on I/O can return `{}, "Loading…", true`. Schedule work with `naive.defer`, store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback and should call `naive.ui.redraw()` when results arrive. Cache in-flight lookups to avoid starting a process for each frame.
 
 ## Lua workspace
 

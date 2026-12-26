@@ -483,6 +483,10 @@ impl Runtime {
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")
             .call(&lent)?;
+        lua.set_named_registry_value(
+            "naive.option_snapshot",
+            lent.get::<Function>("option_snapshot")?,
+        )?;
         api.get::<Table>("projects")?.set(
             "current",
             lua.create_function(|lua, ()| {
@@ -816,7 +820,12 @@ impl Runtime {
 
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
-        self.scene.invalidate(app, &msg);
+        // Delivering a callback has no visual effect of its own.
+        let background_callback = matches!(msg, Msg::Timer | Msg::Process(..) | Msg::Net(..));
+        let revision = self.scene.revision;
+        if !background_callback {
+            self.scene.invalidate(app, &msg);
+        }
         let version = |app: &App| {
             let current = app.current().map(|s| {
                 (
@@ -881,6 +890,9 @@ impl Runtime {
             _ => None,
         };
         let mut update = app.update(msg);
+        if background_callback {
+            update.redraw = false;
+        }
         if let Some((index, before)) = background
             && app.sessions()[index].background() != before
         {
@@ -964,6 +976,7 @@ impl Runtime {
                 _ => break,
             };
             update.effect = result.unwrap_or_else(|err| {
+                update.redraw = true;
                 if !background {
                     app.close_float();
                 }
@@ -986,6 +999,14 @@ impl Runtime {
         }
         update = self.process_submissions(app, update);
         update.persist |= previous != version(app);
+        if background_callback {
+            update.redraw |= update.persist || update.effect != Effect::None;
+            if self.scene.revision != revision {
+                update.redraw = true;
+            } else if update.redraw {
+                self.scene.refresh();
+            }
+        }
         update
     }
 
@@ -1575,6 +1596,7 @@ impl Runtime {
             .map(parse_net)
             .collect::<mlua::Result<Vec<_>>>()?;
         if let Some(setup) = pending.get::<Option<Table>>("setup")? {
+            self.scene.refresh();
             let id = session_id(app, setup.get("id")?)?;
             match setup.get::<Option<String>>("reason")? {
                 Some(reason) => app.fail_setup(id, reason),
@@ -1621,6 +1643,7 @@ impl Runtime {
         }
         let mut acted = true;
         if pending.contains_key("close")? {
+            self.scene.refresh();
             app.close_float();
         }
         if let Some(opts) = pending.get::<Option<Table>>("restart")? {
@@ -1636,11 +1659,6 @@ impl Runtime {
             return Ok(app.dispatch(Command::Quit));
         }
         let promote = pending.get::<Option<usize>>("promote")?;
-        if let Some(id) = promote
-            && !app.promote(session_id(app, id)?)
-        {
-            return Ok(Effect::None);
-        }
         let organized = promote.is_some()
             || !links.is_empty()
             || !stages.is_empty()
@@ -1648,6 +1666,11 @@ impl Runtime {
             || !titles.is_empty();
         if organized {
             self.scene.refresh();
+        }
+        if let Some(id) = promote
+            && !app.promote(session_id(app, id)?)
+        {
+            return Ok(Effect::None);
         }
         // The rest of the callback assumes that these worked. A refusal has
         // already explained itself.
@@ -1686,12 +1709,14 @@ impl Runtime {
         }
         if let Some(key) = pending.get::<Option<String>>("release")? {
             app.release_window(&key).map_err(mlua::Error::runtime)?;
+            self.scene.refresh();
         }
         // First, so that a split, a zoom or a new terminal uses the new focus.
         if let Some(name) = pending.get::<Option<String>>("panel")?
             && let Some(command) = app.navigate(direction(&name)?)
         {
             app.dispatch(command);
+            self.scene.refresh();
         }
         let effect = if pending.get::<bool>("edit")? {
             app.edit_session()
@@ -2017,7 +2042,7 @@ impl Runtime {
                 app.resolve(open.get("path")?, intent)
             }
         } else {
-            acted = organized || pending.contains_key("commit")?;
+            acted = false;
             Effect::None
         };
         if let Some(cursor) = pending.get::<Option<Table>>("list_cursor")?
@@ -2032,7 +2057,7 @@ impl Runtime {
             app.panels.set_anchor(panel, anchor);
             acted = true;
         }
-        if acted || pending.contains_key("redraw")? {
+        if acted || float.is_some() || pending.contains_key("redraw")? {
             self.scene.refresh();
         }
         if let Some((spec, float)) = float {

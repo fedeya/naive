@@ -2005,6 +2005,34 @@ fn failed_styled_text_drops_partial_clicks_and_keeps_other_panes_interactive() {
 }
 
 #[test]
+fn a_deferred_document_replacement_refreshes_the_same_reader() {
+    let mut runtime = parse(
+        r#"
+        local ui = naive.ui
+        local resource = naive.resources.create { render = function() end }
+        local buffer = naive.buffers.get_or_create(resource, "messages")
+        ui.root(function() return ui.document { key = "inbox", buffer = buffer } end)
+        naive.defer(0, function()
+          naive.after_action(function()
+            buffer:replace { { id = "msg", lines = { { id = "title", text = "Ready" } } } }
+          end)
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let panel = runtime.compose(&mut app, 80, 20)[0].id;
+    assert!(runtime.update(&mut app, Msg::Timer).redraw);
+    let next = &runtime.compose(&mut app, 80, 20)[0];
+    assert_eq!(panel, next.id);
+    assert_eq!(
+        next.list.as_ref().unwrap().rows[0].lines[0].spans[0].text,
+        "Ready"
+    );
+}
+
+#[test]
 fn document_actions_require_the_presented_revision_and_reader() {
     let mut runtime = parse(
         r#"

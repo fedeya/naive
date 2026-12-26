@@ -86,10 +86,12 @@ end
 local function apply(session, states, listed, manual, merges)
   local merged = {}
   for url, state in pairs(states) do
+    local before = conflicts[url:lower()]
     -- GitHub answers UNKNOWN while it works this out. Keep the last answer.
     if state ~= "OPEN" then conflicts[url:lower()] = nil
     elseif merges[url] == "CONFLICTING" then conflicts[url:lower()] = true
     elseif merges[url] == "MERGEABLE" then conflicts[url:lower()] = nil end
+    if before ~= conflicts[url:lower()] then naive.ui.redraw() end
     local old = session.links[url]
     local known = old == "open" or old == "linked"
     local discover = listed[url] and (manual or dedicated(session) and old ~= "unlinked")
@@ -126,10 +128,9 @@ end
 -- Re-read the session after I/O. The user may have sent another prompt,
 -- changed stages or deleted the session while GitHub was responding.
 local function current(snapshot, manual)
-  for _, s in ipairs(naive.sessions.list({ writable = true })) do
-    if s.id == snapshot.id and s.cwd == snapshot.cwd and eligible(s, manual)
-      and s.updated_at == snapshot.updated_at and (not s.busy or snapshot.busy) then return s end
-  end
+  local s = naive.sessions.list({ id = snapshot.id, writable = true })[1]
+  if s and s.cwd == snapshot.cwd and eligible(s, manual)
+    and s.updated_at == snapshot.updated_at and (not s.busy or snapshot.busy) then return s end
 end
 
 naive.group("auto_settle", { clear = true }):on("github.merged", function(event)
@@ -151,9 +152,10 @@ local function check(session, manual, done)
       cwd = session.cwd, timeout = 15000, env = { GH_PROMPT_DISABLED = "1" },
     }, function(result)
       if result.error or result.code ~= 0 then
-        return (fail or done)(result.error or result.stderr:match("[^\r\n]+") or "PR lookup failed")
+        (fail or done)(result.error or result.stderr:match("[^\r\n]+") or "PR lookup failed")
+      else
+        next((result.stdout:gsub("[\r\n]+$", "")))
       end
-      next((result.stdout:gsub("[\r\n]+$", "")))
     end)
   end
   local branch_command = { "git", "branch", "--show-current" }
@@ -221,6 +223,9 @@ local function advance()
   local job = table.remove(queue, 1)
   if job then
     running = true
+    -- Check ownership only when a queued scan reaches this session. Yield
+    -- between stale entries so one scan cannot monopolize the input loop.
+    if job.scan and not current(job.session) then return naive.defer(0, advance, true) end
     return check(job.session, job.manual, function(err, live)
       local id = job.session.id
       failures[id] = err and (failures[id] or 0) + 1 or nil
@@ -236,11 +241,13 @@ local function advance()
   if naive.g.github == false then return end
   local now = os.time()
   local watch, fast = false, false
-  for _, s in ipairs(naive.sessions.list({ writable = true, link_prefix = "https://github.com/" })) do
+  for _, s in ipairs(naive.sessions.list({ link_prefix = "https://github.com/" })) do
     -- A removed worktree or expired login must not keep the daemon up forever.
-    if eligible(s) and tracking(s) and (failures[s.id] or 0) < 3 then
+    local quick = not s.busy and recent(s, now)
+    if (quick or not watch) and eligible(s) and tracking(s) and (failures[s.id] or 0) < 3
+      and naive.sessions.list({ id = s.id, writable = true })[1] then
       watch = true
-      if not s.busy and recent(s, now) then fast = true end
+      if quick then fast = true break end
     end
   end
   -- A manual check or turn completion can change whether the server should
@@ -256,10 +263,12 @@ group:on("github.scan", function()
   local discover = next_check == next_scan or now >= next_scan
   if discover then next_scan = now + 120 end
   next_check = next_scan
-  for _, s in ipairs(naive.sessions.list({ writable = true })) do
+  -- Filter idle worktrees in memory before probing locks on disk.
+  local opts = not discover and { link_prefix = "https://github.com/" } or nil
+  for _, s in ipairs(naive.sessions.list(opts)) do
     local due = discover and s.saved or (discover or recent(s, now)) and tracking(s)
     if due and eligible(s) and not s.busy then
-      queue[#queue + 1] = { session = s }
+      queue[#queue + 1] = { session = s, scan = true }
     end
   end
   if not running then advance() end
@@ -267,18 +276,13 @@ end, { desc = "Check tracked pull requests" })
 
 local function refresh(id)
   local manual = id == nil
-  for _, s in ipairs(naive.sessions.list({ writable = true })) do
-    if s.id == id or manual and s.active then
-      if eligible(s, manual) and (not s.busy or not manual and tracking(s)) then
-        table.insert(queue, 1, { session = s, manual = manual })
-        if not running then advance() end
-        return
-      end
-      if not manual then return end
-      if s.busy then return naive.notify("Wait for the current turn to finish") end
-    end
+  local s = naive.sessions.list({ id = id or naive.windows.session(), writable = true })[1]
+  if s and eligible(s, manual) and (not s.busy or not manual and tracking(s)) then
+    table.insert(queue, 1, { session = s, manual = manual })
+    if not running then advance() end
+  elseif manual then
+    naive.notify(s and s.busy and "Wait for the current turn to finish" or "Open an active, writable session first")
   end
-  if manual then naive.notify("Open an active, writable session first") end
 end
 
 -- Agent links are visible immediately. Only GitHub can promote a link
@@ -318,11 +322,8 @@ function M.refresh() refresh(nil) end
 -- Viewing a link alone never associates that pull request with the session.
 function M.refresh_link(id, url)
   if naive.g.github == false then return end
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.id == id and (session.links[url] == "open" or session.links[url] == "linked") then
-      return refresh(id)
-    end
-  end
+  local session = naive.sessions.list({ id = id })[1]
+  if session and (session.links[url] == "open" or session.links[url] == "linked") then return refresh(id) end
 end
 
 group:on("github.link", function(event)
