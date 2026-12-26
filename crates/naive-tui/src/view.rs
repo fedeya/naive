@@ -454,7 +454,7 @@ fn workspace(
             hits.targets.push((content, Command::NewSession));
         }
     }
-    transcripts.finish_frame();
+    transcripts.finish_frame(app.previous_session());
     for (window, session, at_end) in std::mem::take(&mut hits.settled) {
         // The footer was laid out first and may still offer to jump to the end.
         if app.settle_window(window, session, at_end) {
@@ -1348,11 +1348,20 @@ pub(super) mod tests {
             let cmd = input::command(app, hits, &mut Default::default(), &event).unwrap();
             runtime.update(app, Msg::Command(cmd));
         };
-        // The cursor stays in the middle, so the rows only move after half a page.
-        for _ in 0..12 {
-            mouse(&mut app, &mut runtime, &hits, MouseEventKind::ScrollUp);
-            hits = frame_hits(&mut app, 100, &mut runtime);
-        }
+        // Three queued wheel events can share a frame.
+        let wheel = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 2,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(matches!(
+            hits.wheel(&wheel).unwrap()[2],
+            Command::ScrollList(_, -9)
+        ));
+        // One step moves the session at row 2 from index 12 to 15.
+        mouse(&mut app, &mut runtime, &hits, MouseEventKind::ScrollUp);
+        hits = frame_hits(&mut app, 100, &mut runtime);
         assert_eq!(app.panel(), app.panels.prompt());
         assert_eq!(app.mode(), Mode::Insert);
         mouse(
@@ -1361,7 +1370,7 @@ pub(super) mod tests {
             &hits,
             MouseEventKind::Down(MouseButton::Left),
         );
-        assert_eq!(app.current().unwrap().id.index(), 18);
+        assert_eq!(app.current().unwrap().id.index(), 15);
     }
 
     #[test]

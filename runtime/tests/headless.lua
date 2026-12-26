@@ -1661,13 +1661,16 @@ end
 -- dialog without starting gh or waiting for a wall-clock polling interval.
 local review = naive.headless.new({ width = 116, height = 24 })
 -- The review's process stub only handles gh, including during deferred events.
-review:lua('naive.group("notifications"):clear(); naive.g.sounds = false')
+review:lua([[
+  naive.group("notifications"):clear()
+  naive.g.sounds = false
+  naive.g.statusline_git = false
+]])
 review:open("/work/project")
 review:submit("Review")
 review:notify("reply", { session = 1, text = "Ready [PR #12](https://github.com/example/repo/pull/12)" })
-review:wait(20)
+eventually(review, function() return review:screen():find("PR #12", 1, true) end)
 review:lua([[
-  naive.g.statusline_git = false
   -- Keep notices from obscuring the tabs in the small test window.
   naive.notify = function(text) notice = text end
   local defer = naive.defer
@@ -1824,6 +1827,14 @@ review:feed("gg")
 review:lua('assert(naive.ui.cursor().id == "Overview")')
 review:lua("assert(downloads == 1 and lookups == 1)")
 assert(not review:screen():find("Overview %(gb%)"), review:screen())
+-- Scrolling from the first item moves the page immediately, even on a short split.
+review:resize(116, 10)
+assert(review:screen():find("Preview changes"))
+review:scroll(80, 4, "down")
+assert(not review:screen():find("Preview changes") and review:screen():find("Ready for review"), review:screen())
+review:scroll(80, 4, "up")
+assert(review:screen():find("Preview changes"))
+review:lua('assert(naive.ui.cursor().id == "Overview")')
 review:resize(170, 24)
 assert(review:screen():find("Overview %(gb%)") and review:screen():find("Checks %(gs%)"), review:screen())
 review:resize(116, 24)
@@ -1906,7 +1917,7 @@ assert(review:screen():find("+new", 1, true), review:screen())
 review:click(110, 22)
 assert(review:screen():find("Confirm merge"), review:screen())
 review:lua('pr.headRefOid = string.rep("b", 40); poll()')
-review:wait(20)
+eventually(review, function() return review:lua("=reads") == "3" end)
 review:feed("s<CR>")
 review:lua("assert(reads == 3 and merges == 0)")
 review:feed("?")

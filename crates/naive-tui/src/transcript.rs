@@ -621,8 +621,18 @@ impl Transcript {
 }
 
 impl Transcripts {
-    pub fn finish_frame(&mut self) {
-        self.layouts.retain(|_, transcript| {
+    pub fn finish_frame(&mut self, previous: Option<SessionId>) {
+        // Keep one viewport warm for Alternate. Drop expanded tool output and
+        // let viewport() check the history and Lua versions when it returns.
+        let mut spare = previous;
+        self.layouts.retain(|key, transcript| {
+            if spare == Some(key.session) && !transcript.turns.values().any(|turn| turn.used) {
+                spare = None;
+                for turn in transcript.turns.values_mut() {
+                    turn.bodies.clear();
+                }
+                return true;
+            }
             transcript.turns.retain(|_, layout| {
                 layout
                     .bodies
@@ -1200,7 +1210,7 @@ mod tests {
                             &mut hits,
                             &ui,
                         );
-                        layouts.finish_frame();
+                        layouts.finish_frame(app.previous_session());
                     })
                     .unwrap();
                 let cells = frame.buffer.content();
@@ -1256,7 +1266,7 @@ mod tests {
             terminal
                 .draw(|frame| {
                     layouts.draw(frame, frame.area(), app, window, &mut hits, &ui);
-                    layouts.finish_frame();
+                    layouts.finish_frame(app.previous_session());
                 })
                 .unwrap();
             let cached = &layouts.layouts.values().next().unwrap().turns;
@@ -1332,6 +1342,50 @@ mod tests {
     }
 
     #[test]
+    fn alternating_reuses_the_previous_viewport_and_releases_older_ones() {
+        let mut app = history(100, None);
+        let first = app.current().unwrap().id;
+        let ui = bundled();
+        let mut layouts = Transcripts::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        let mut render = |app: &App, layouts: &mut Transcripts| {
+            terminal
+                .draw(|frame| {
+                    layouts.draw(
+                        frame,
+                        frame.area(),
+                        app,
+                        app.panels.native_transcript(),
+                        &mut Hits::default(),
+                        &ui,
+                    );
+                    layouts.finish_frame(app.previous_session());
+                })
+                .unwrap();
+        };
+        render(&app, &mut layouts);
+        let rows = |layouts: &Transcripts| {
+            layouts
+                .layouts
+                .iter()
+                .find(|(key, _)| key.session == first)
+                .map(|(_, transcript)| transcript.turns[&99].rows.as_ptr())
+        };
+        let cached = rows(&layouts).unwrap();
+        app.open("/b".into());
+        render(&app, &mut layouts);
+        assert_eq!(rows(&layouts), Some(cached));
+        app.dispatch(Command::Alternate);
+        render(&app, &mut layouts);
+        assert_eq!(rows(&layouts), Some(cached));
+        app.dispatch(Command::Alternate);
+        render(&app, &mut layouts);
+        app.open("/c".into());
+        render(&app, &mut layouts);
+        assert!(rows(&layouts).is_none());
+    }
+
+    #[test]
     fn scrolling_stays_anchored_during_streaming_resizing_and_switching() {
         let mut app = App::default();
         let mut layouts = Transcripts::default();
@@ -1370,7 +1424,7 @@ mod tests {
                         &mut Hits::default(),
                         &ui,
                     );
-                    layouts.finish_frame();
+                    layouts.finish_frame(app.previous_session());
                 })
                 .unwrap();
             let first = terminal.backend().buffer()[(2, 0)].symbol().to_owned();

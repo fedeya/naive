@@ -178,6 +178,7 @@ pub enum Command {
     SetField(PanelId, String),
     SelectItem(PanelId, ItemId),
     ClickItem(PanelId, ItemId, u16),
+    ScrollList(PanelId, isize),
     Activate(PanelId, Option<ItemId>),
     ListKey(PanelId, String),
     Input(PanelId, InputAction),
@@ -1255,6 +1256,11 @@ impl App {
         self.workspace.get(self.active?)
     }
 
+    /// The session that Alternate would return to.
+    pub fn previous_session(&self) -> Option<SessionId> {
+        self.previous
+    }
+
     /// A second conversation can be mounted alongside the focused one.
     pub fn window_session(&self, id: PanelId) -> Option<&Session> {
         match self.panels.window(id).map(|view| view.resource) {
@@ -1793,8 +1799,15 @@ impl App {
                 }
             }
             Command::SetField(id, text) => self.panels.edit(id, text),
+            Command::ScrollList(panel, step) => {
+                if let Some(list) = self.panels.list_mut(panel) {
+                    list.wheel = Some(list.wheel.unwrap_or_default().saturating_add(step));
+                }
+            }
             Command::SelectItem(panel, key) => {
-                self.panels.select(panel, Some(key));
+                if let Some(list) = self.panels.list_mut(panel) {
+                    list.cursor = Some(key);
+                }
             }
             Command::TranscriptAction(session, value) => {
                 if self.current().is_some_and(|s| s.id == session) {
