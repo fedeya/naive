@@ -70,6 +70,8 @@ pub struct TranscriptView {
     pub custom: bool,
     /// Changes with the function that finds click targets. Zero without one.
     pub actions: u64,
+    /// Whether that function only depends on the message, not on the window.
+    pub shared_actions: bool,
 }
 
 /// A folded tool can preview the latest result while its turn is active.

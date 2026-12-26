@@ -51,20 +51,15 @@ impl Reader<'_> {
         text: &str,
         ui: &impl Workspace,
     ) -> Rc<Vec<TextAction>> {
-        // Lua can assign another function in the middle of a frame, even from
-        // the one that finds the targets. Share only what the current one says.
         let view = self.view;
-        let current = || ui.transcript_view(view.window) == view.version;
+        let find = || Rc::new(ui.transcript_actions(kind, text));
+        // A function that can depend on the window runs for each one. Lua can
+        // also assign another in the middle of a frame.
+        if !view.version.shared_actions || ui.transcript_view(view.window) != view.version {
+            return find();
+        }
         let key = (self.session, turn, source, view.version);
-        let share = current();
-        if share && let Some(actions) = self.shared.0.get(&key) {
-            return actions.clone();
-        }
-        let actions = Rc::new(ui.transcript_actions(kind, text));
-        if share && current() {
-            self.shared.0.insert(key, actions.clone());
-        }
-        actions
+        self.shared.0.entry(key).or_insert_with(find).clone()
     }
 }
 

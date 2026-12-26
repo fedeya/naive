@@ -68,6 +68,10 @@ function M.actions(kind, text)
   return actions
 end
 
+-- It only reads its arguments, so windows can share what it finds. This holds
+-- for this very function. One that wraps it can depend on the window.
+M._shared = M.actions
+
 -- A user handler registered after the defaults gets first refusal.
 ---@alias Naive.LinkHandler fun(link: string, position: Naive.FilePosition): boolean?
 ---@type Naive.LinkHandler[]

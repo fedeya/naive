@@ -571,7 +571,7 @@ function ui.select(items, opts, choose) end
 ---@field underline? boolean
 
 ---@class Naive.Transcript
----@field actions? fun(kind: "message"|"prompt", text: string): Naive.TranscriptAction[] Windows can share a call, so use only the arguments.
+---@field actions? fun(kind: "message"|"prompt", text: string): Naive.TranscriptAction[]
 ---@field on_click? fun(value: string)
 ---@field footer? Naive.TranscriptFooter Fixed rows and optional delay until the next redraw in milliseconds.
 ---@field render Naive.TranscriptProjection

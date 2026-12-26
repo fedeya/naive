@@ -254,12 +254,17 @@ local function version(fn)
   return versions[fn], fn ~= render
 end
 
+-- Also returns whether the windows of a message can share what it finds.
+local function finder(fn)
+  return (version(fn)), fn == links._shared
+end
+
 local views = require("naive.defaults.verbosity")
 views.full = render
 
 return {
   views = views, actions = links.actions, on_click = on_click,
-  render = render, invalidate = invalidate, _version = version,
+  render = render, invalidate = invalidate, _version = version, _finder = finder,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
   items = items, origins = origins, blocks = blocks, gutter = 2,
   _validate = function()

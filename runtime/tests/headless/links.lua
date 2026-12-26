@@ -3,11 +3,13 @@
 local app = naive.headless.new { width = 130, height = 24 }
 app:open("/work/project")
 app:lua([[
+  -- Count the bundled function without replacing it. It looks for this pattern
+  -- once per text.
   calls = 0
-  local find = naive.transcript.actions
-  naive.transcript.actions = function(kind, text)
-    if kind == "message" then calls = calls + 1 end
-    return find(kind, text)
+  local gmatch = string.gmatch
+  function string.gmatch(text, pattern)
+    if pattern:find("%b()", 1, true) then calls = calls + 1 end
+    return gmatch(text, pattern)
   end
   require("naive.links").register(function(link, position)
     opened = ("%s|%s|%s"):format(link, position.line, position.column)
@@ -90,3 +92,45 @@ assert(click("src/one60.rs", 1) == "nil")
 app:lua("naive.transcript.actions = saved")
 check(60, 1)
 assert(calls() == 1)
+
+-- A plugin can find targets from what its projection saw last. Each window
+-- keeps its own, also when the plugin wraps the bundled function.
+app = naive.headless.new { width = 132, height = 25 }
+app:open("/work/project")
+app:lua([[
+  local render = naive.transcript.render
+  local width
+  naive.transcript.render = function(turn, view)
+    width = view.width
+    local blocks = render(turn, view)
+    table.insert(blocks, 1, naive.ui.text("Panel " .. width, { key = "panel" }))
+    return blocks
+  end
+  local find = naive.transcript.actions
+  function direct(kind)
+    if kind ~= "message" then return {} end
+    return { { first = 1, last = 4, value = tostring(width) } }
+  end
+  function wrapped(kind, text)
+    local found = find(kind, text)
+    for _, range in ipairs(found) do range.value = tostring(width) end
+    return found
+  end
+  naive.transcript.on_click = function(value) opened = value end
+]])
+app:submit("Where?")
+app:feed("<Esc>:vsplit<CR>")
+app:lua("naive.windows.resize(10)")
+app:notify("reply", { session = 1, text = "Here src/a.rs:1" })
+for name, text in pairs { direct = "Here", wrapped = "src/a.rs:1" } do
+  app:lua("naive.transcript.actions = " .. name)
+  local panels = {}
+  for width in app:screen():gmatch("Panel (%d+)") do
+    panels[#panels + 1] = ('"%s"'):format(width)
+  end
+  assert(#panels == 2 and panels[1] ~= panels[2], app:screen())
+  for nth, width in ipairs(panels) do
+    local opened = click(text, nth)
+    assert(opened == width, name .. " " .. width .. " opened " .. opened)
+  end
+end
