@@ -1,4 +1,5 @@
-local request = require("naive.review.http")
+local http = require("naive.github.http")
+local request, graphql = http.request, http.graphql
 local M = {}
 
 -- Both file endpoints use numbered pages. Keep the original API path even
@@ -29,14 +30,6 @@ function M.files(pr, done)
       for _, item in ipairs(page) do items[#items + 1] = item end
     end
     done(items)
-  end)
-end
-
-local function graphql(query, variables, done)
-  request("POST", "graphql", { query = query, variables = variables }, function(result, err)
-    if err then return done(nil, err) end
-    if result.errors or type(result.data) ~= "table" then return done(nil, "GitHub query failed") end
-    done(result.data)
   end)
 end
 

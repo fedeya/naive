@@ -53,4 +53,12 @@ local function request(method, path, payload, done)
   attempt(read)
 end
 
-return request
+local function graphql(query, variables, done)
+  request("POST", "graphql", { query = query, variables = variables }, function(result, err)
+    if err then return done(nil, err) end
+    if result.errors or type(result.data) ~= "table" then return done(nil, "GitHub query failed") end
+    done(result.data)
+  end)
+end
+
+return { request = request, graphql = graphql }

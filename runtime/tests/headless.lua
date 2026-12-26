@@ -1282,8 +1282,17 @@ tasks:lua([[
 tasks:lua([[
   local system = naive.system
   naive.system = function(argv, opts, done)
+    if argv[1] == "git" and argv[2] == "config" then
+      return done({ code = 0, stdout = "remote.origin.url git@github.com:demo/app.git" })
+    end
     if argv[1] ~= "gh" then return system(argv, opts, done) end
-    done({ code = 0, stdout = '[{"number":2,"title":"Add tabs","url":"https://github.com/demo/app/pull/2"}]' })
+    assert(argv[2] == "auth")
+    done({ code = 0, stdout = "test-token" })
+  end
+  naive.net.request = function(url, opts, done)
+    assert(url == "https://api.github.com/graphql" and opts.headers.Authorization == "Bearer test-token")
+    local items = { nodes = { { number = 2, title = "Add tabs", url = "https://github.com/demo/app/pull/2" } } }
+    done({ status = 200, body = naive.json.encode({ data = { repository = { items = items } } }) })
   end
 ]])
 tasks:feed("<Esc>i")

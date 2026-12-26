@@ -144,7 +144,7 @@ Work often depends on a PR that has not merged or on what another session is bui
 | `pull_request` | Once, when the PR merges or closes. One that already ended counts. | Whether it merged or closed without merging. |
 | `session_id` | Once, when that session's turn ends. An idle session counts from its next turn. | The session and whether the turn completed, failed or was interrupted, so it can call `read_session`. |
 
-- Any GitHub PR works, also one that no session has linked. Naive asks your signed-in GitHub CLI about once a minute while it runs, also [detached](server.md#attach-detach-and-stop). The session that tracks the PR hears of a merge at once. After three failed lookups Naive tells you and stops keeping a detached workspace up. `naive.g.github = false` refuses these waits.
+- Any GitHub PR works, also one that no session has linked. Naive queries the GitHub API about once a minute while it runs, also [detached](server.md#attach-detach-and-stop). The session that tracks the PR hears of a merge at once. After three failed lookups Naive tells you and stops keeping a detached workspace up. `naive.g.github = false` refuses these waits.
 - A session whose own PR merges [stays active](projects.md#track-github-pull-requests) if a prompt waited for that merge.
 - Use `@` to [name the other session](#session-references). It can belong to another project. A session that [delegated tasks](#delegate-tasks) counts once it has heard their results. If the session is deleted, the prompt runs and says so.
 - The turn that ends may only have asked a question. The agent reads the result and can wait again.
@@ -199,7 +199,7 @@ When you ask an agent to create or push to a GitHub PR, Naive instructs it to ca
 
 For dependent PRs, the bundled guidance prefers [GitHub native stacks](https://github.com/github/gh-stack). An agent can use `gh stack link` with existing PR URLs in order from the base up, even across separate worktrees. For a locally tracked stack, it can use `gh stack submit` after checking which branches would be pushed. Independent PRs stay separate. When stacks are unavailable, the agent should report that it chained the PRs by base branch. The agent still links each PR it worked on to Naive and waits for an explicit request to merge.
 
-The sidebar shows `linked` immediately. Naive then checks its state with your signed-in GitHub CLI, even if the PR belongs to another branch or repository. Only a PR that Naive has seen open can [settle the session after a merge](projects.md#track-github-pull-requests). A PR merged before the first successful open check cannot settle the session.
+The sidebar shows `linked` immediately. Naive then checks its state through the GitHub API, even if the PR belongs to another branch or repository. Only a PR that Naive has seen open can [settle the session after a merge](projects.md#track-github-pull-requests). A PR merged before the first successful open check cannot settle the session.
 
 If the agent skips the call, Naive can still discover PRs in separate worktrees. Automatic discovery respects an explicit unlink. Run `:pr` to link open PRs for the current branch again.
 
