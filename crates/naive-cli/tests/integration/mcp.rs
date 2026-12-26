@@ -1,6 +1,5 @@
 //! Exercise the installed wire format from a separate stdio client, without
 //! launching a provider or touching a real repository.
-#![cfg(unix)]
 use naive_client::{App, Command, Effect};
 use naive_runtime::config::Source;
 use serde_json::{Value, json};

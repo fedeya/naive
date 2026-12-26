@@ -178,12 +178,11 @@ local codex = [=[<!-- codex-pull-request-review-summary -->
 | 📝 **Code Review** | ✅ **Completed** <relative-time datetime="2026-12-22T21:11:56Z">Dec 22</relative-time> | `abc1234` | Manual request |
 </details>]=]
 
-t.it("summarizes bot tables when space permits and stacks the same fields when narrow", function()
-  local wide = compact("vercel[bot]", vercel, 50)
-  assert(wide:find("demo | ✓ Ready | Preview | 12-22 21:11Z", 1, true), wide)
-  local narrow = compact("vercel", vercel, 32)
-  assert(not narrow:find("|") and narrow:find("Preview") and not narrow:find("https"), narrow)
-  local review = compact("chatgpt-codex-connector", codex:gsub("\n", "\r\n"), 52)
+t.it("produces logical tables for recognized bot reports", function()
+  local summary, links = compact("vercel[bot]", vercel)
+  assert(summary:find("demo | ✓ Ready | Preview | 12-22 21:11Z", 1, true), summary)
+  t.eq("https://example.org/preview", links[3].url)
+  local review = compact("chatgpt-codex-connector", codex:gsub("\n", "\r\n"))
   assert(review:find("Code | ✓ Completed | abc1234 | Manual request", 1, true), review)
   assert(not compact("alice", vercel, 60))
   assert(not compact("vercel", "Deployment failed\n~~~\nquota exceeded\n~~~", 60))
@@ -197,16 +196,21 @@ t.it("restores deployment URLs on expansion", function()
     local lines = {}
     for _, row in ipairs(rows(pr, 70)) do
       if row.id == "report:deploy" then t.eq(row.id, row.fold) end
-      if row.parent == "report:deploy" then
+      if row.parent == "report:deploy:body" then
         for _, part in ipairs(row.line) do lines[#lines + 1] = part.text end
       end
     end
     return table.concat(lines):gsub("%s+", "")
   end
-  -- Only the summary is outside the folded children.
+  local preview = {}
   for _, row in ipairs(rows(pr)) do
-    if row.fold == "report:deploy" then assert(row.line[4].text:find("Preview")) end
+    if row.parent == "report:deploy" then
+      local fields = {}
+      for _, part in ipairs(row.line) do fields[#fields + 1] = part.text end
+      preview[#preview + 1] = table.concat(fields):match("^%s*(.*)$")
+    end
   end
+  t.eq({ "Project: demo", "Deployment: ✓ Ready", "Actions: Preview", "Updated: 12-22 21:11Z" }, preview)
   assert(read():find("example.org/preview", 1, true))
   assert(read():find("Deploymentdetails"))
 end)

@@ -59,18 +59,26 @@ local function message(item, emit, guide, label, report)
   local marker = report and "  ▾ "
   local left = { span(guide or marker or "    ", "muted"), span(author(item.author), "special", true) }
   if label then left[#left + 1] = span("  " .. label, label == "approved" and "accent" or "muted") end
-  if report then left[#left + 1] = span("  " .. report.preview:gsub("%s+", " "), "muted") end
   emit(join(left, { span(date, "muted") }), "author")
   local prefix = guide and "    │  " or "    "
+  local function emit_lines(lines, summary)
+    for i, line in ipairs(lines) do
+      line.indent = prefix
+      table.insert(line, 1, span(prefix, "muted"))
+      emit(line, summary and "summary:" .. i or i)
+    end
+  end
+  if report then
+    emit_lines(ui.markdown(report.preview, nil, { logical = true }), true)
+    emit({}, "body")
+  end
   local lines = body_rows(item)
-  if report and report.links then
-    for _, line in ipairs(ui.markdown(report.links, nil, { logical = true })) do table.insert(lines, line) end
+  if report and report.links and text(item.bodyHTML):find("%S") then
+    for _, link in ipairs(report.links) do
+      lines[#lines + 1] = { span(link.label .. "  ", "muted", true), span(link.url, "info"), url = link.url }
+    end
   end
-  for i, line in ipairs(lines) do
-    line.indent = prefix
-    table.insert(line, 1, span(prefix, "muted"))
-    emit(line, i)
-  end
+  emit_lines(lines)
 end
 
 local function location(thread)
@@ -186,14 +194,18 @@ local function comments(pr, add)
     for index, item in ipairs(conversation) do
       if index > 1 then add("") end
       local label = item.state and item.state:lower():gsub("_", " ")
-      local preview, links = compact(list(item.author).login or "", text(item.body), math.huge)
+      local preview, links = compact(list(item.author).login or "", text(item.body))
       local key = preview and "report:" .. (item.id or item.url or index)
       local report = key and { preview = preview, links = links }
       message(item, function(line, part)
         if not key then add(line, nil, nil, "message:" .. (item.id or item.url or index) .. ":" .. part) return end
-        local header = part == "author"
-        local row = add(line, nil, header and key or nil, header and key or key .. ":" .. part)
-        if not header then row.parent = key end
+        -- Two sibling folds share one toggle. The author owns the summary
+        -- and the separator below it owns the full comment.
+        local id = part == "author" and key or key .. ":" .. part
+        local row = add(line, nil, part == "author" and key or nil, id)
+        row.report, row.url = key, line.url
+        if part == "body" then row.details = true
+        elseif part ~= "author" then row.parent = type(part) == "number" and key .. ":body" or key end
       end, nil, label, report)
     end
   elseif pr.threads and #pr.threads == 0 then add("    No comments", "muted") end

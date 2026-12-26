@@ -1,6 +1,5 @@
 -- Compact only recognized report formats. Keep the source comment available
 -- for deployment URLs, precise timestamps, setup instructions and new fields.
-local width = naive.str.width
 
 local function deployment(row)
   local function label(cell)
@@ -24,11 +23,10 @@ local function review(row)
   return { kind == "Code Review" and "Code" or kind, state, commit, row[4] }
 end
 
-local function report(body, header, labels, parse, cells)
+local function report(body, header, labels, parse)
   local _, at = body:find(header .. "\n", 1, true)
   if not at then return end
-  local data, lengths, links = {}, {}, {}
-  for i, name in ipairs(labels) do lengths[i] = width(name) end
+  local data, links = {}, {}
   while body:sub(at + 1, at + 1) == "|" do
     local line = body:match("^[^\n]+", at + 1)
     at = at + #line + 1
@@ -39,50 +37,34 @@ local function report(body, header, labels, parse, cells)
       if #fields ~= 4 then return end
       local row = parse(fields)
       if not row then return end
-      for i, value in ipairs(row) do lengths[i] = math.max(lengths[i], width(value)) end
       data[#data + 1] = row
-      -- HTML shows link labels. Also expose the deployment URLs on expansion.
-      if parse == deployment then
-        for _, field in ipairs(fields) do
-          for label, url in field:gsub("!%b[]%b()", ""):gmatch("%[([^%]]+)%]%((https?://[^)]+)%)") do
-            links[#links + 1] = "**" .. label .. "**  " .. url
-          end
+      -- Rendered HTML shows link labels. Keep each HTTP destination
+      -- paired with the visible URL in the expanded report.
+      for _, field in ipairs(fields) do
+        for label, target in field:gsub("!%b[]%b()", ""):gmatch("%[([^%]]+)%](%b())") do
+          local url = target:sub(2, -2)
+          if url:match("^https?://[^%s%c]+$") then links[#links + 1] = { label = label, url = url } end
         end
       end
     end
   end
   if #data == 0 then return end
-  local lines, columns, longest = {}, 3 * (#labels - 1), 0
-  for i, name in ipairs(labels) do
-    columns = columns + lengths[i]
-    longest = math.max(longest, width(name))
-  end
-  if columns <= cells then
-    lines = { "| " .. table.concat(labels, " | ") .. " |", "| --- | --- | --- | --- |" }
-    for _, row in ipairs(data) do lines[#lines + 1] = "| " .. table.concat(row, " | ") .. " |" end
-  else
-    for _, row in ipairs(data) do
-      for i, value in ipairs(row) do
-        local pad = string.rep(" ", longest - width(labels[i]) + 2)
-        lines[#lines + 1] = "**" .. labels[i] .. "**" .. pad .. value
-      end
-      lines[#lines + 1] = ""
-    end
-  end
-  return table.concat(lines, "\n"), #links > 0 and table.concat(links, "\n") or nil
+  local lines = { "| " .. table.concat(labels, " | ") .. " |", "| --- | --- | --- | --- |" }
+  for _, row in ipairs(data) do lines[#lines + 1] = "| " .. table.concat(row, " | ") .. " |" end
+  return table.concat(lines, "\n"), links
 end
 
-return function(login, body, cells)
+return function(login, body)
   login = login:gsub("^app/", ""):gsub("%[bot%]$", "")
   if login ~= "vercel" and login ~= "chatgpt-codex-connector" then return end
   body = body:gsub("\r\n", "\n")
   if login == "vercel" then
     local header = "| Project | Deployment | Actions | Updated |"
-    return report(body, header, { "Project", "Deployment", "Actions", "Updated" }, deployment, cells)
+    return report(body, header, { "Project", "Deployment", "Actions", "Updated" }, deployment)
   else
     if body:find("<!-- codex-pull-request-review-summary -->", 1, true) then
       local header = "| Review | Status | Commit | Review trigger |"
-      return report(body, header, { "Review", "Status", "Commit", "Trigger" }, review, cells)
+      return report(body, header, { "Review", "Status", "Commit", "Trigger" }, review)
     end
     local brief = body:gsub("<details>%s*<summary>[^\n]-About Codex in GitHub</summary>.-</details>%s*$", "")
     brief = brief:gsub("\nhttps://github%.com/[^/\n]+/[^/\n]+/blob/%x+/([^\n]+)#L(%d+)([%dL%-]*)\n",

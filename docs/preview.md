@@ -22,7 +22,7 @@ Each action prints the resulting screen. The filter should select beta. After re
 - `click 6 4`, `drag 6 4 20 4` and `scroll 6 4 down` use zero-based columns and rows. `inspect` reports the cursor, mode, session, last copied text and input targets with bounds in x, y, width, height order. A modal dialog takes over input.
 - `wait 400` lets timers run for 400 ms. Delays are recorded and repeated during replay. Keep scenarios short.
 - `screen` prints text. `screen --svg` exports the cell grid with RGB colors, bold, italic and cursor. Add native PNG placements and clipping with `screen --native`. Font metrics and glyphs can vary by viewer.
-- `save` prints the scenario including typed text. Use synthetic data. Keep a useful case with your tests and assert the expected behavior in [Lua](guide.md#lua-tests) or [Rust](../crates/naive-cli/tests/dev.rs).
+- `save` prints the scenario including typed text. Use synthetic data. Keep a useful case with your tests and assert the expected behavior in [Lua](guide.md#lua-tests) or [Rust](../crates/naive-cli/tests/integration/dev.rs).
 
 ## Replay a local session
 
