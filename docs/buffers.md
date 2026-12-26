@@ -1,6 +1,6 @@
 # Shared buffers and windows
 
-**Design proposal · stage 1.** A third-party plugin should be able to put a decision Inbox in a float, move it into a split and use the same motions as a draft. This PR changes documentation only. The Lua below sketches the proposed public contract. Names, signatures and implementation strategies are provisional.
+**Design proposal · stage 2 probes complete, stage 3 next.** A third-party plugin should be able to put a decision Inbox in a float, move it into a split and use the same motions as a draft. This PR changes documentation only. The Lua below sketches the proposed public contract. Names, signatures and implementation strategies are provisional.
 
 ## Start with a plugin
 
@@ -88,7 +88,9 @@ The draft's [Vim implementation](../crates/naive-tui/src/editor/vim.rs) knows gr
 
 For example, mount `ui.document { key = "history", buffer = history }` and `ui.document { key = "draft", buffer = draft }` in one window. Mount `ui.document { key = "sessions", buffer = sessions }` at the root. Even two mounts of one buffer in a host get independent readers under distinct keys. Reject duplicate live keys. Focus by click or keyboard chooses one mount. The client routes mode, pending input and mappings to that reader. `ctx.host`, `ctx.mount`, `ctx.reader` and `ctx.buffer` identify it. `ctx.window` is nil at the root. A window's primary buffer need not be focused.
 
-Moving or hiding a host preserves its readers. A retained slot can restore state on returning to a buffer. Mounted and retained readers pin their buffers and resources. Retiring a slot or closing a window releases its readers and invalidates pending actions. Release unused buffers and callbacks when no owner retains them. Respect last-view cleanup of named Lua documents. Resource disposal retires dependent handles, even if the same URI later reopens. Layout passes only compose nodes.
+Moving or hiding a host preserves its readers. A retained slot can restore state on returning to a buffer. Mounted and retained readers pin their buffers and resources. Retiring a slot or closing a window releases its readers and invalidates pending actions. Release unused buffers and callbacks when no owner retains them. Respect last-view cleanup of named Lua documents. Resource disposal retires dependent handles, even if the same URI later reopens. Dispose a closed resource as soon as its last owner releases it, even if another plugin keeps breaking layout.
+
+**Mount lifetime.** Layout passes only compose nodes. Publish a scene and its callable handles together only after layout and row rendering both succeed. On failure discard staged callbacks and retire handles for mounts dropped from the scene. Reject stale references through every entry point, including public selection calls. Reusing a mount key must not revive a saved handle. Retained reading state grants no right to invoke an unmounted action.
 
 **Projection identity.** Today `ctx.history { render = ... }` overrides the `ui.windows` group's projection, which can override `naive.transcript.render`. Preserve that choice. Give each distinct semantic projection its own document key, e.g. `history/all` and `history/messages` if tools are omitted. Different item sets, order or source semantics require different keys. Refreshes of one projection advance its revision. Width, folding and styled decoration never fork the source. Today changing the renderer switches projections and `naive.transcript.invalidate()` refreshes captured values. Keep both invalidation paths, recompute affected projections and revalidate readers. Function identity alone cannot identify a document.
 
@@ -110,15 +112,17 @@ row 1     │ Used by two     bytes [0,11)
 row 2     │ reports         bytes [12,19)
 ```
 
-Byte 11 is still a space. The gutter and soft wrap contribute no bytes. Each measured row maps text cell spans to source intervals, including tab expansion, wide graphemes and any skipped wrap spaces. Map skipped bytes deterministically to a neighboring cell for display. The same map supports hit testing and selection paint. Lua may supply styled fragments or custom wrapping with explicit source intervals. Never reconstruct source by trimming the screen.
+Byte 11 is still a space. The gutter and soft wrap contribute no bytes. Map each span of display cells to a half-open source byte interval. Both cells of a wide grapheme and every cell of an expanded tab point to the full corresponding interval. Map skipped bytes deterministically to a neighboring cell for display. The same map supports hit testing and selection paint. Lua may supply styled fragments or custom wrapping with explicit source intervals. Never reconstruct source by trimming the screen.
 
 - Skip decorative rules and padding. A genuine blank line has an ID and a stop at byte zero.
-- An actionable image can have a single logical stop and declared alternative text. Its pixel height creates no extra text. A table can expose a tab-separated line with several mapped cell areas.
+- Map the entire area of a navigable image to one stop with declared alternative text. Its height adds no source positions. Give each table cell its own source interval, even when several share a row. Exclude borders.
 - Fold boundaries and parent IDs belong to the document. Each reader chooses which folds are closed. Skip hidden descendants during navigation and return an obscured cursor to the header. Another reader can still traverse the body. Hidden source can stay lazy. Define inclusion of folded bodies explicitly for whole-object exports.
 
 ### Refresh and recovery
 
-Publish coherent revisions. Resolve both selection ends, cursor and top-of-view source anchor independently in every reader. Keep surviving IDs through reorder, prepend and resize. Use edit deltas to translate bytes through insertions and deletions, then clamp to valid boundaries. Appending preserves a reader's position in the old prefix. A streaming change can also reparse a table or close a code fence.
+Keep `:replace` for small snapshots. For large documents let a provider describe inserted, changed, moved and removed IDs relative to a base revision, including their new order where applicable. Reject a stale base. Publish order, ID lookup and source versions together as one coherent revision. Update the index from those changes without rebuilding it on every composition.
+
+Resolve both selection ends, cursor and top-of-view source anchor independently in every reader. Keep surviving IDs through reorder, prepend and resize. Use edit deltas to translate bytes through insertions and deletions, then clamp to valid boundaries. Appending preserves a reader's position in the old prefix. A streaming change can also reparse a table or close a code fence.
 
 Proposed fallback when identity is lost is a provider-supplied successor, then a surviving parent, next neighbor or previous neighbor in old order. An empty document has no cursor. Clear an ambiguous selection and cancel stale operators instead of acting on replacement content. Never reuse an ID for an unrelated request. A nearby position can restore a reading location but cannot authorize a write.
 
@@ -126,7 +130,10 @@ Follow is independent per reader. A following conversation tracks the tail. Scro
 
 ### Motion and cost
 
-The small `:replace` example is shorthand for a snapshot. Large sources need an **on-demand provider**. For a revision, expose first/last loaded positions, neighbors in both directions, order, ID lookup and recovery, item boundaries, line byte lengths and batched text slices. Distinguish unloaded history from end of document and missing IDs. Initially restrict synchronous Lua readers to loaded content. An unavailable slice returns an explicit unloaded result. Cancel the operation without partial data or side effects. The host may request pages separately, then retry only after revalidation. Keep I/O out of layout. The host can provide this interface for an in-memory list. Plugins with large models can supply a provider instead of calling `:replace`.
+An **on-demand provider** exposes loaded endpoints, neighbors, order, ID lookup and recovery, item boundaries and line byte lengths. The host can supply it for in-memory lists. Read source directly, without drawing rows or decoding media.
+
+- Bind synchronous reads to a snapshot. Bound each slice by bytes even within one long line. Return source or an explicit result such as `unloaded` (outside loaded history), `stale` (snapshot unavailable) or `invalid` (bad position). Keep these distinct from end of text.
+- Hold no mutable host borrow across a Lua callback. Revalidate the snapshot before committing. On a failed read cancel without moving the cursor, changing selection, writing registers or clipboard, or emitting events. The host can page separately and retry after revalidation. Keep I/O out of layout and motion readers.
 
 | Operation | Required work |
 |---|---|
@@ -135,9 +142,11 @@ The small `:replace` example is shorthand for a snapshot. Large sources need an 
 | `w`, `iw`, `i(`, search | Read neighboring source chunks until the result is determined. A chunk boundary is never proof of a word or pair boundary. A missing delimiter can require a full scan. |
 | `yG` | Stream the selected range in batches. Work scales with the range and the register still needs the exported bytes. Avoid rendering each item to extract text. |
 
-Reuse the draft's string helpers where possible. Test growing a contiguous slice against a chunk iterator. A few lines can still be megabytes. Bound work per step by bytes as well as lines, preserve grapheme and delimiter context across chunks, and allow cancellation. Backward wrapping on a huge line may require scanning from its start. Try cached wrap checkpoints. Never silently truncate an object or commit a partial yank.
+Share an incremental scanner with drafts. Carry incomplete graphemes, word and delimiter state across chunks. Allow cancellation and fail explicitly at a limit. Never rescan a growing prefix or commit a partial result. Preserve the preferred display column across short lines, tabs and wide text, even when the nearest valid stop falls short.
 
-Cache source by stable identity and content revision. Cache layout separately by projection, width, fold state and rendering inputs. Reuse unchanged blocks across revisions and evict distant layout. Preserve nearby-turn formatting and previous-viewport reuse (#158), Epic's Markdown reuse and the image work avoided during scrolling (#160). Fetching text should never require decoding media.
+Cache source by stable identity and content revision. Key layout by buffer, stable item and line IDs, content revision, width, folds and other rendering inputs. Keep unchanged layout across prepend and reorder, invalidate affected dependencies and evict distant entries. Preserve previous-viewport reuse (#158), Epic's Markdown reuse and media scrolling optimizations (#160).
+
+A first reverse wrap may need a scan from the line start. Save checkpoints with enough parser and wrapping state to resume correctly. For huge Markdown, validate bounded incremental formatting on local moves and streaming edits, including changes that reinterpret earlier text. Splitting at arbitrary byte limits can change the parse. Keep the document's formatting policy intact.
 
 ### Which item does Enter act on?
 
@@ -213,7 +222,7 @@ The hook above assumes access to the handle. Expose `buf.resource` and `buf.key`
 
 For character spans, order the endpoints and include the higher grapheme for inclusive results or exclude it for exclusive results. Line shape uses whole lines with the same rule on the last line. Block shape applies it to the rightmost display column. Default `j/k` are linewise inclusive operator motions. `gj/gk` are characterwise exclusive, even within a line. Mapping `j` in `o` would change what `yj` copies.
 
-Motion and object readers are pure and synchronous. `ctx.document:slice(from, to)` reads half-open source bytes at the captured revision. An issue-number object can expand a slice to word boundaries and use `ctx.document:advance_bytes(from, offset)` to convert zero-based offsets to positions. Subtract one from Lua string start indices. Keep unloaded results distinct from end of text.
+Motion and object readers are pure and synchronous. `ctx.document:slice(from, to)` reads half-open source bytes at the captured revision. An issue-number object can scan bounded slices to word boundaries and use `ctx.document:advance_bytes(from, offset)` to convert zero-based offsets to positions. Subtract one from Lua string start indices. The same read limits and failure rules apply to plugin motions.
 
 Actions can use `ctx.reader:move(pos)`, `:select(range)`, `:reveal(pos)`, `:folded(id)` and `:fold(id, closed)` for validated cursor, selection, viewport and fold access. Retire stale references and recheck deferred actions. Arbitrary plugin-defined document edits are deferred. Draft edits still use the shared engine.
 
@@ -248,16 +257,29 @@ The earlier investigation on `1bb349a` formatted **one** Markdown sample at widt
 
 Useful design precedents are Neovim's [windows](https://github.com/neovim/neovim/blob/master/runtime/doc/windows.txt), [mappings](https://github.com/neovim/neovim/blob/master/runtime/doc/map.txt) and [line versus display motions](https://github.com/neovim/neovim/blob/master/runtime/doc/motion.txt), and [Zed multibuffers](https://zed.dev/docs/multibuffers) for excerpt provenance. The proposed prefix and scrolling rules are Naive choices.
 
-1. **Contract (this PR).** Review resource, buffer, reader, layout and component boundaries against the Inbox sketch. No runtime changes or new experiments.
-2. **Specify and validate the provider.** Fix ID, revision, recovery, rendering and off-screen traversal semantics in disposable prototypes before stabilizing the API. Compare a 10,000-item multi-line list and a long streaming conversation with folds, tables, images and a megabyte line. Measure cold and warm latency, peak memory, bytes copied, layout work and Lua calls for local motion, reverse wrap, distant pairs, refresh and full yank. Compare scrolling with current behavior. Reject whole-document work for ordinary local movement and repeated reformatting of stable history. Verify runtime borrowing and cache invalidation.
-   - Probe synchronous readers at an unloaded slice. Require cancellation without blocking, partial results or implicit I/O before exploring resumable reads.
-   - Trace callback registration, replacement, late overrides, failed mounts, close and disposal. Check stale calls and retained references.
-   - Render a real styled diff row with a virtual gutter, source intervals, file and hunk metadata and a clickable action. Check hit testing and copying through reflow.
-3. **Windows.** Mount one buffer in a float and split. Test two mounts in one window, root focus, independent folds and selections, deferred placement, maximize and close. Check distinct projections and invalidation.
+### Stage 2 findings
+
+Two disposable probes on `b0a159b3` used synthetic data and the real runtime with headless painting. Times are medians from release builds under variable machine load. Cold samples start with empty layout caches and data in memory. Other timings use warm caches. Event timings include update and paint, excluding terminal I/O and display. Provider timings isolate prototype operations. The probes simulated provider motions, unloaded data, action tickets and conversation exports. They did not measure live agents, paging or end-to-end input latency.
+
+**10,000 two-line decisions.** With the cursor at item 9,000, wheel and `j` rendered ten items without calling the root. An off-screen edit reparsed all 10,000. Rebuilding a hash index per composition cut warm wheel time from 72 to 59 µs but raised warm refresh from 1.39 to 1.61 ms and peak process memory by about 3 MiB. Large reorders were unmeasured.
+
+The prototype read one short line for `w`. Across 20,000 lines, keeping the matcher state between reads took 2.0 ms versus 20.9 ms rescanning a growing slice. A full yank took 1.75 ms from source versus 6.28 ms via item renderers (warm, excluding register and clipboard updates). Simulated holes cancelled reads and a revision change during a callback caused the reader to discard the result. Styled diff clicks and copies survived reflow at four widths, but the hit map stored only start bytes.
+
+**Failed mounts.** After a duplicate-ID layout error, a saved window list key still reached the previous `copy` callback through `naive.ui.selection(key).text(items)`. After a row error it reached the replacement that never mounted. Key routing had already stopped. Closing during unrelated composition failures delayed disposal until recovery. These are outstanding lifecycle defects.
+
+**4,098 synthetic turns.** The fixture included folds, tables, images and a 1 MiB line. A Rust prototype read 64 bytes for `w` at its start. Warm wheel time was 23.0 µs versus 22.5 µs via stable IDs, excluding index construction. Prepending one turn reformatted all 15 nearby blocks in the existing layout. Row offsets could not distinguish table cells or describe image stops. The draft helper moved from display column four after `界界` to column two on narrow text.
+
+Appending five bytes to a roughly 1 MiB synthetic message took **77.2 ms** with warm caches. Only one block changed, but formatting it again produced over 10,000 rows. A cold reverse wrap into the huge line took 78.5 ms. Prototype checkpoints matched every ASCII prose row start at 80 and 43 columns. Row two needed one 4 KiB chunk, but reaching the last row still scanned the line (12.3 ms cold). This left wide text and tabs untested. Formatting chunks independently lost bold styling when the closing delimiter fell in a later chunk.
+
+### Delivery gates
+
+1. **Contract.** Review the proposed boundaries against the Inbox sketch.
+2. **Provider probes executed with the limits above.** Test local reads, cross-chunk pairs, stale and unloaded slices, and incremental index updates against a full snapshot. The public API remains provisional.
+3. **Windows (next).** Mount one buffer in a float and split. Test two mounts in one window, root focus, independent folds and selections, deferred placement, maximize and close. Check distinct projections and invalidation. Force both layout and row-render failures on real mounts. Verify saved public selection handles, keys and clicks cannot invoke stale or unpublished callbacks. Close the last owner while another plugin keeps failing and assert disposal and callback release before recovery.
 4. **One engine.** Share modes, operators, mappings and registers. Test `ys` versus `yit`, layer deletion, doubled custom operators, literal arguments, counts, recursive and nonrecursive `yit`, read-only failure, focus changes and dot. Keep draft regression tests passing.
 5. **Epic, Review, then third-party Inbox.** In Epic refresh tasks above a wrapped note, fold a section in one reader and activate the correct task in another. In Review resize a wrapped diff, yank a word without its gutter and a hunk with patch signs, and exercise tab, detail and reading-order shortcuts. Run the Inbox using only public calls in floating and maximized layouts. Verify Enter from either line, the deletion test, rapid navigation and paging without custom input.
-6. **Conversations and editable drafts.** Exercise prepend, streaming reparses, independent follow and folds, shared text objects, named registers, edits and undo across readers.
+6. **Conversations and editable drafts.** Before rollout, measure work on huge Markdown deltas and reverse wraps. Require bounded incremental formatting that matches full layout across emphasis, fences and table reparses, without silently switching to plain text. Verify layout reuse after prepend and cell-to-source intervals for wide text, tabs, tables and image stops through resize. Exercise prepend, streaming reparses, independent follow and folds, shared text objects, named registers, edits and undo across readers.
 7. **Selection, search and copy.** Compare keyboard and mouse ranges over wraps, tabs and wide characters. Search beyond the viewport. Test wheel then operator, release policy, `yit` versus extended `vit` and unchanged registers and clipboard on invalid export. Stream into a different turn and confirm the original export still works.
 8. **Remove old paths.** Delete surface adapters, duplicate navigation and temporary list selection. Migrate remaining lists and panels, configuration examples, types, tests and the UI and resource documentation. Check old data and report breaking API changes.
 
-For implementation stages, put feature behavior in `runtime/tests/`, shared mechanics in Rust and real input checks in synthetic previews. Provider costs, proposed Lua calls, rendering fidelity and migration behavior remain unverified.
+For implementation stages, put feature behavior in `runtime/tests/`, shared mechanics in Rust and real input checks in synthetic previews. Recheck costs and correctness with the integrated engine and Lua providers.
