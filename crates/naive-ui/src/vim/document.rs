@@ -271,6 +271,33 @@ mod tests {
     }
 
     #[test]
+    fn cursor_steps_stop_at_grapheme_edges_but_operators_keep_the_exclusive_end() {
+        fn check(source: &(impl Source + ?Sized)) {
+            let mut c = Cursor::default();
+            for key in ["left", "back", "BACK"] {
+                assert!(source.resolve(&mut c, &command(key)).is_none(), "{key}");
+            }
+            let mut till = command("t");
+            till.argument = Some('界');
+            source.resolve(&mut c, &till).unwrap();
+            assert_eq!(c.at, 0);
+            source.resolve(&mut c, &command("right")).unwrap();
+            assert_eq!(c.at, 3);
+            for key in ["right", "word", "WORD", "end_word", "END_WORD"] {
+                assert!(source.resolve(&mut c, &command(key)).is_none(), "{key}");
+                let mut op = command(key);
+                op.action = Op::Yank;
+                assert_eq!(source.resolve(&mut c, &op).unwrap().span, 3..6, "{key}");
+            }
+        }
+        let text = "e\u{301}界";
+        let mut doc = Document::default();
+        doc.append(text.into(), 10);
+        check(text);
+        check(&doc);
+    }
+
+    #[test]
     fn local_objects_and_jumps_read_bounded_text_in_a_warm_index() {
         let mut doc = Document::default();
         for _ in 0..20_000 {

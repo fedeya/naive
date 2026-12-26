@@ -2,7 +2,7 @@
 //! or indexed by logical line with virtual newlines between adjacent lines.
 pub mod document;
 
-use naive_client::modal::{ModalAction, Shape};
+use naive_client::modal::{ModalAction, Op, Shape};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -131,7 +131,17 @@ pub trait Source {
                 motion(self, i, target, n)?
             }
         };
-        c.at = self.normal(dest);
+        let at = self.normal(dest);
+        // Only relative cursor steps need to advance. Operators still use
+        // the raw endpoint, and an adjacent till can succeed in place.
+        if cmd.action == Op::Move {
+            match target {
+                "left" | "back" | "BACK" if at >= i => return None,
+                "right" | "word" | "WORD" | "end_word" | "END_WORD" if at <= i => return None,
+                _ => {}
+            }
+        }
+        c.at = at;
         let (a, b) = (i.min(dest), i.max(dest));
         Some(if linewise {
             self.visual(a, b, Shape::Line)

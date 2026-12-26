@@ -338,8 +338,11 @@ local clipboard = safe:inspect().clipboard
 assert(clipboard == "abc")
 safe:lua([[
   local map = naive.keymap.set
+  naive.keymap.del("n", "w") -- Exercise the native motion instead of the fixture callback.
+  map("n", "Q", function() landed = true end)
   function pending()
-    assert(naive.requests.list()[1].id == "approval-1")
+    local request = naive.requests.list()[1]
+    assert(request and request.id == "approval-1", "approval is no longer pending")
     assert(naive.sessions.draft(1) == "abc")
     assert(require("naive.objects").get().text == "abc")
     assert(#naive.sessions.turns(1)==1 and naive.sessions.turns(1)[1].status=="working")
@@ -357,6 +360,49 @@ local function failed(rhs)
   safe:lua("pending()")
   assert(safe:inspect().clipboard == clipboard, rhs)
 end
+-- Relative cursor motions must make progress before their suffix is safe.
+-- These checks run against both the draft and a read-only document.
+local function check_edges(adjacent)
+  for _, rhs in ipairs {
+    "hn",
+    "bn",
+    "Bn",
+    "$ln",
+    "G$wn",
+    "G$en",
+    "G$Wn",
+    "G$En",
+    "hx",
+    "bx",
+    "$lx",
+    "hyl",
+    "byl",
+    "$lyh",
+    "G$wyh",
+    "G$eyh",
+    "vhy",
+    "$vly",
+    "vby",
+    "$vEy",
+    "vh<Esc>n",
+    "$vl<Esc>n",
+  } do
+    safe:feed("gg0")
+    failed(rhs)
+    if rhs:find("v") then
+      safe:feed("<Esc>")
+    end
+  end
+  -- Absolute destinations and a successful adjacent till may keep the cursor still.
+  for _, motion in ipairs { "gg0", "0", "^", "$$", "t" .. adjacent, "l", "lh", "9l", "e", "w", "$b" } do
+    safe:feed("gg0")
+    safe:lua(('landed = false; naive.keymap.set("n", "Z", %q, { remap = true })'):format(motion .. "Q"))
+    safe:feed("Z")
+    safe:lua(("assert(landed, %q); pending()"):format(motion))
+  end
+  safe:feed("gg0")
+end
+check_edges("b")
 for _, rhs in ipairs {
   "fzn",
   "di(n",
@@ -391,6 +437,7 @@ safe:lua([[
   doc:replace { {id="row", lines={{id="a", text="one two"}}} }
   naive.windows.open(doc, { split = "right" })
 ]])
+check_edges("n")
 for _, rhs in ipairs { "fzn", "fzyw", "fz<leader>ay", "fz<leader>x", "Hn", "Tn", "J", "vfz<Esc>n" } do
   failed(rhs)
   if rhs:sub(1, 1) == "v" then
@@ -400,6 +447,11 @@ end
 safe:lua([[naive.keymap.set("n","Z","feyiw")]])
 safe:feed("Z")
 safe:lua([[assert(require("naive.objects").get().text == "one")]])
+safe:feed("gg0hyl") -- A manual yank is independent of the blocked step.
+safe:lua([[assert(require("naive.objects").get().text == "o")]])
+safe:lua([[naive.keymap.set("n", "Z", "gg0vly")]])
+safe:feed("Z")
+safe:lua([[assert(require("naive.objects").get().text == "on")]])
 
 -- Dot refreshes successful Lua visual targets but never a replacement binding.
 local repeat_edit = naive.headless.new()
@@ -485,3 +537,22 @@ assert(chat:screen():find("bottom"), chat:screen())
 chat:feed("kkkkkkkk")
 assert(not chat:screen():find("bottom"), chat:screen())
 chat:lua([[assert(not called)]])
+
+-- Operator ranges can reach the exclusive end past the last cursor cell.
+local edge = naive.headless.new()
+edge:open("/work/edge")
+edge:feed("iabc<Esc>")
+for _, rhs in ipairs { "gg0x", "0x", "^x", "tbx" } do
+  edge:lua(('naive.keymap.set("n", "Z", %q)'):format(rhs))
+  edge:feed("gg0Z")
+  edge:lua([[assert(naive.sessions.draft(1) == "bc")]])
+  edge:feed("u")
+end
+for _, rhs in ipairs { "$x", "dl", "dw", "de" } do
+  edge:lua(('naive.keymap.set("n", "Z", %q)'):format(rhs))
+  edge:feed("$Z")
+  edge:lua([[assert(naive.sessions.draft(1) == "ab")]])
+  edge:feed("u")
+end
+edge:feed("gg0hx")
+edge:lua([[assert(naive.sessions.draft(1) == "bc")]])
