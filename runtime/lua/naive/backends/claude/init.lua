@@ -670,6 +670,7 @@ local function connect(_, flags)
     }
     local integration = conversation.integration
     conversation.connected = integration and integration.servers
+    servers.connecting(conversation.run, conversation.connected)
     local servers, env = mcp_servers(integration)
     if servers then
       table.insert(command, "--mcp-config")
@@ -743,8 +744,8 @@ local function connect(_, flags)
     local turn = conversation and conversation.turn
     if not turn or turn.run ~= run then return end
     turn.interrupted = true
-    -- A prompt that is still queued has no turn to interrupt.
-    if turn.sent then control(conversation, { subtype = "interrupt", cancel_queued = true }) end
+    if not turn.sent then return finish(conversation, "interrupted") end
+    control(conversation, { subtype = "interrupt", cancel_queued = true })
   end
 
   ---@param run Naive.Run
@@ -809,9 +810,14 @@ local function connect(_, flags)
         if #revised > 0 then conversation.connected = current end
         return send(conversation)
       end
+      run:signal { kind = "mcp_connect", name = name }
       control(conversation, { subtype = "mcp_reconnect", serverName = name }, function(_, err)
-        if err then
-          -- Older versions can still reconnect by resuming the conversation.
+        if not conversation.turn or conversation.turn.run ~= run then return end
+        local reason = err and err:lower() or ""
+        -- A failed server leaves Claude and its other tools usable. Resume
+        -- only for a CLI that does not implement the control itself.
+        if reason:match("^unknown control") or reason:match("^unsupported control")
+            or reason:match("^unknown request subtype") or reason:match("^unsupported request subtype") then
           conversation.launch = launch
           return conversation.process:kill()
         end
@@ -826,7 +832,11 @@ local function connect(_, flags)
       conversation.launch = launch
       conversation.process:kill()
     elseif conversation.mode ~= launch.mode then
+      -- An interrupt can end this turn before Claude confirms the change.
+      -- The next prompt must then confirm its own permissions.
+      conversation.mode = nil
       control(conversation, { subtype = "set_permission_mode", mode = launch.mode }, function(_, err)
+        if not conversation.turn or conversation.turn.run ~= run then return end
         -- Never run a prompt with other permissions than requested.
         if err then return finish(conversation, "failed", err) end
         conversation.mode = launch.mode

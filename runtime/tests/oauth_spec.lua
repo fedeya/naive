@@ -182,13 +182,40 @@ t.describe("OAuth sign-in", function()
     t.eq("access-2", docs:token())
   end)
 
-  case("rejects a tenant claiming its origin in a challenge", function(world)
+  case("keeps a tenant audience through root discovery and a challenge", function(world)
+    local well = "https://shared.example.com/.well-known/oauth-protected-resource"
+    world.protected.resource = "https://shared.example.com/"
+    world.routes[well], world.routes[well .. "/evil/mcp"] = world.routes[well .. "/evil/mcp"], nil
     local docs = account(world)
-    world.protected.resource = "https://mcp.example.com"
-    world.routes[world.server .. "/meta"] = world.routes["https://mcp.example.com/.well-known/oauth-protected-resource/mcp"]
-    start(world, docs, { challenge = 'Bearer resource_metadata="' .. world.server .. '/meta"' })
+    for _, challenge in ipairs({ "", 'Bearer resource_metadata="' .. well .. '"' }) do
+      start(world, docs, { challenge = challenge })
+      t.eq(world.server, world.asked().resource)
+      world.approve()
+      t.eq(world.server, world.grants[#world.grants].resource)
+      world.advance(3300)
+      t.eq(world.server, world.grants[#world.grants].resource)
+    end
+  end, { server = "https://shared.example.com/evil/mcp" })
+
+  for _, host in ipairs({ "10.0.0.5", "192.168.1.10:8443", "my_host.corp" }) do
+    case("allows the configured resource host " .. host, function(world)
+      local docs = account(world)
+      start(world, docs)
+      world.approve()
+      t.eq("access-1", docs:token())
+    end, { server = "https://" .. host .. "/mcp" })
+  end
+
+  case("allows an internal issuer only when explicitly configured", function(world)
+    local docs = account(world)
+    start(world, docs)
     t.eq(nil, world.opened)
-  end)
+    local pinned = account(world, { issuer = world.issuer })
+    start(world, pinned)
+    world.approve()
+    world.advance(3300)
+    t.eq("access-2", pinned:token())
+  end, { issuer = "https://10.0.0.5" })
 
   local function another(world)
     package.loaded["naive.oauth"] = nil
@@ -519,16 +546,15 @@ t.describe("OAuth sign-in", function()
     t.eq("it offers no sign-in that Naive can use", problem(function() end, function() world.routes[well] = route end))
     t.eq(0, #world.to("https://evil.example"))
     t.eq(0, world.listeners)
-    -- A tenant's document cannot claim the entire origin.
-    t.eq("its sign-in details describe another server", with(protected, "resource", "https://mcp.example.com"))
+
     -- The root document may describe the root.
     world.routes[well] = nil
     world.routes["https://mcp.example.com/.well-known/oauth-protected-resource"] = route
     protected.resource = "https://mcp.example.com"
     start(world, docs)
-    t.eq("https://mcp.example.com", world.asked().resource)
+    t.eq(world.server, world.asked().resource)
     world.approve()
-    t.eq("https://mcp.example.com", world.grants[1].resource)
+    t.eq(world.server, world.grants[1].resource)
   end)
 
   case("follows the challenge of the service and asks for what it names", function(world)

@@ -549,6 +549,80 @@ t.describe("MCP servers", function()
     end)
   end
 
+  signing("uses one registry snapshot for renewal and provider startup", function(world, app)
+    local ctx = context(app, "/work/shop")
+    local session, reads = app:current(), 0
+    naive.mcp.add("docs", function()
+      reads = reads + 1
+      naive.mcp.remove("docs")
+      return { url = world.server, oauth = true }
+    end)
+    world.act(function() naive.dispatch("session.before_submit", { session = session }) end)
+    local _, _, servers = naive.tools.describe(session)
+    assert(servers and servers.docs and not servers.docs.oauth)
+    t.eq(1, reads)
+    t.eq(nil, naive.mcp.prepare(ctx))
+  end)
+
+  signing("uses a wider audience only by explicit choice", function(world, app)
+    local parent = "https://mcp.example.com"
+    world.protected.resource = parent
+    local ctx = context(app, "/work/shop")
+    for _, other in ipairs({ "https://other.example.com", parent .. "/mc", parent .. "/mcp/sub", parent .. "?x" }) do
+      assert(not pcall(naive.mcp.add, "docs", { url = world.server, oauth = { resource = other } }))
+    end
+    naive.mcp.add("docs", { url = world.server, oauth = { resource = parent } })
+    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    t.eq(parent, world.asked().resource)
+    world.approve()
+    naive.mcp.prepare(ctx)
+    world.advance(3300)
+    t.eq(parent, world.grants[1].resource)
+    t.eq(parent, world.grants[2].resource)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    t.eq(nil, naive.mcp.account("docs", ctx):token())
+  end)
+
+  signing("explains invalid_target without accepting broader access", function(world, app)
+    world.protected.resource = "https://mcp.example.com"
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function() naive.mcp.sign_in("docs", ctx) end)
+    world.refuse = "invalid_target"
+    world.approve()
+    local text = inspector(app)
+    assert(text:find("invalid_target", 1, true) and text:find('resource = "https://mcp.example.com"', 1, true), text)
+  end)
+
+  for _, failure in ipairs({ "first", "restart", "outage" }) do
+    signing("tracks provider connection state after " .. failure, function(world, app, opened)
+      naive.mcp.add("docs", { url = world.server, oauth = true })
+      local ctx = context(app, "/work/shop")
+      world.act(function() naive.mcp.sign_in("docs", ctx) end)
+      world.approve()
+      local before = naive.mcp.prepare(ctx).docs.revision
+      if failure == "first" then
+        answer(world, opened[1], 503)
+      else
+        answer(world, opened[1], 200)
+        if failure == "restart" then
+          local session = app:current()
+          world.act(function()
+            naive.dispatch("session.signal", { session = session, data = { kind = "mcp_connect", name = "docs" } })
+          end)
+          answer(world, opened[1], 401)
+        else
+          world.down = true
+          world.advance(3601)
+          world.down = nil
+          world.advance(60)
+        end
+      end
+      local after = naive.mcp.prepare(ctx).docs.revision
+      t.eq(failure == "outage", before == after)
+    end)
+  end
+
   signing("renews an expired grant before the first turn", function(world, app, opened)
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local ctx = context(app, "/work/shop")

@@ -99,6 +99,9 @@ fn apply(ws: &mut Workspace, output: Vec<Output>) -> Vec<Value> {
             Output::Event(AgentEvent::Directory { path, .. }) => {
                 messages.push(json!({"directory": path}));
             }
+            Output::Event(AgentEvent::Signal { data, .. }) => {
+                assert_eq!(data, json!({"kind":"mcp_connect","name":"docs"}))
+            }
             Output::Event(event) => assert!(ws.apply(event)),
             Output::Process(process::Request::Send(_, message)) => messages.push(message),
             // Every turn ends by asking where the session is.

@@ -26,6 +26,7 @@ function M.open(url) require("naive.links").external(url) end
 ---@class Naive.OAuthOptions
 ---@field name string What the account is called, such as the name of a server.
 ---@field resource string The address that the token is for.
+---@field url? string Service URL for discovery when explicitly asking for a parent resource.
 ---@field client_id? string For a sign-in server that does not register clients by itself.
 ---@field client_secret? string Only with `client_id`.
 ---@field issuer? string The only sign-in server to accept. Needed with a secret when it is on another host.
@@ -154,12 +155,28 @@ local function private_host(host)
     or a == 172 and b >= 16 and b <= 31 or a == 192 and b == 168 or a == 100 and b >= 64 and b <= 127
 end
 
--- This checks literal addresses only. A DNS name could still resolve to
--- a private address. Plain HTTP is limited to an explicitly local service.
-local function trusted(url, here)
+-- Match complete path segments. A sibling or a query can't describe the
+-- service. Discovery may name a parent, but cannot select the token audience.
+local function covers(resource, url)
+  local parent, service = parse(resource), parse(url)
+  if not parent or not service or parent.origin ~= service.origin then return false end
+  if resource == url then return true end
+  if resource:find("?", 1, true) then return false end
+  local path = parent.path:gsub("/$", "")
+  return service.path == path or service.path:sub(1, #path + 1) == path .. "/"
+end
+
+local function allowed(url)
   local parts = parse(url)
-  if not parts or not here and private_host(parts.host) then return false end
-  return parts.scheme == "https" or parts.scheme == "http" and here and loopback(parts.host)
+  return parts and (parts.scheme == "https" or parts.scheme == "http" and loopback(parts.host))
+end
+
+-- The plugin can name internal hosts. A remote document cannot introduce
+-- another private literal. A DNS name could still resolve to a private address.
+local function trusted(url, account)
+  if not allowed(url) then return false end
+  local host = parse(url).host
+  return account.hosts[host] or not private_host(host)
 end
 
 ---What a `WWW-Authenticate` header asks for, such as `resource_metadata`,
@@ -219,7 +236,7 @@ end
 ---@field resource string
 ---@field private opts Naive.OAuthOptions
 ---@field private file string
----@field private here boolean
+---@field private hosts table<string, boolean>
 ---@field private record? table
 ---@field private attempt? table
 ---@field private problem? string
@@ -254,7 +271,7 @@ local function read(self)
   if type(record) ~= "table" or record.name ~= self.name or record.resource ~= self.resource then return end
   local app = record.client
   if type(app) ~= "table" or type(app.id) ~= "string" or app.id == "" then return end
-  if not trusted(record.issuer, self.here) or app.issuer ~= record.issuer then return end
+  if not trusted(record.issuer, self) or app.issuer ~= record.issuer then return end
   if self.opts.issuer and self.opts.issuer ~= record.issuer then return end
   if app.method ~= "none" and app.method ~= "client_secret_post" and app.method ~= "client_secret_basic" then return end
   if app.registered ~= nil and type(app.registered) ~= "boolean" then return end
@@ -269,10 +286,11 @@ local function read(self)
   if record.access_token ~= nil and not bearer(record.access_token) then return end
   if record.expires_at ~= nil and math.type(record.expires_at) ~= "integer" then return end
   if record.renewed_at ~= nil and math.type(record.renewed_at) ~= "integer" then return end
-  if record.revocation_endpoint ~= nil and not trusted(record.revocation_endpoint, self.here) then return end
+  if record.revocation_endpoint ~= nil and not trusted(record.revocation_endpoint, self) then return end
   if record.access_token or record.refresh_token then
-    if not trusted(record.token_endpoint, self.here) then return end
-    if record.target ~= self.resource and record.target ~= parse(self.resource).origin then return end
+    if not trusted(record.token_endpoint, self) then return end
+    if record.target ~= self.opts.resource then return end
+    if record.declared and not covers(record.declared, self.resource) then return end
   end
   return record
 end
@@ -312,26 +330,24 @@ local function discover(self, asked)
   local path = target.path:gsub("/+$", "")
   local well = target.origin .. "/.well-known/oauth-protected-resource"
   local described, other
-  -- RFC 9728 §3.3 binds a challenge to the requested resource, and a
-  -- constructed URL to the identifier used to construct that URL.
-  local function look(place, expected)
-    local found = trusted(place, self.here) and document(place)
+  local function look(place)
+    local found = trusted(place, self) and document(place)
     if not found then return end
-    if found.resource == expected and strings(found.authorization_servers) then
+    if covers(found.resource, self.resource) and strings(found.authorization_servers) then
       described = found
     else
       other = true
     end
   end
-  if asked.resource_metadata then look(asked.resource_metadata, self.resource) end
-  if not described and path ~= "" then look(well .. path, self.resource) end
-  if not described and asked.resource_metadata ~= well then look(well, target.origin) end
+  if asked.resource_metadata then look(asked.resource_metadata) end
+  if not described and path ~= "" then look(well .. path) end
+  if not described and asked.resource_metadata ~= well then look(well) end
   if not described and not asked.resource_metadata and not self.opts.issuer then
     local probe = request(self.resource, { method = "GET", timeout = 5000, headers = { accept = "application/json" } })
     local challenge = not probe.error and M.challenge(probe.headers["www-authenticate"])
     if challenge and challenge.resource_metadata then
       asked.scope = asked.scope or challenge.scope
-      look(challenge.resource_metadata, self.resource)
+      look(challenge.resource_metadata)
     end
   end
   if not described and not other and self.opts.issuer then
@@ -347,7 +363,7 @@ local function discover(self, asked)
   end
   if self.opts.issuer and not issuer then fail("it names another sign-in server than the one you set") end
   issuer = issuer or servers[1]
-  if not trusted(issuer, self.here) or issuer:find("?", 1, true) then fail("its sign-in server does not use HTTPS") end
+  if not trusted(issuer, self) or issuer:find("?", 1, true) then fail("its sign-in server does not use HTTPS") end
 
   local at = assert(parse(issuer))
   local tenant = at.path:gsub("/+$", "")
@@ -367,7 +383,7 @@ local function discover(self, asked)
   end
   if not meta then fail("its sign-in server could not be read") end
   for _, name in ipairs({ "authorization_endpoint", "token_endpoint" }) do
-    if not trusted(meta[name], self.here) then fail("its sign-in server does not use HTTPS") end
+    if not trusted(meta[name], self) then fail("its sign-in server does not use HTTPS") end
   end
   local supports_pkce = false
   for _, value in ipairs(strings(meta.code_challenge_methods_supported) or {}) do
@@ -376,9 +392,10 @@ local function discover(self, asked)
   if not supports_pkce then
     fail("its sign-in server does not protect the sign-in with PKCE")
   end
-  if not trusted(meta.registration_endpoint, self.here) then meta.registration_endpoint = nil end
-  if not trusted(meta.revocation_endpoint, self.here) then meta.revocation_endpoint = nil end
-  return { issuer = issuer, meta = meta, resource = described.resource, scopes = strings(described.scopes_supported) }
+  if not trusted(meta.registration_endpoint, self) then meta.registration_endpoint = nil end
+  if not trusted(meta.revocation_endpoint, self) then meta.revocation_endpoint = nil end
+  return { issuer = issuer, meta = meta, resource = self.opts.resource, declared = described.resource,
+    scopes = strings(described.scopes_supported) }
 end
 
 ---How a client with a secret proves itself to the token endpoint.
@@ -474,7 +491,7 @@ end
 -- Revocation is best effort. Never revoke a token adopted by a different
 -- workspace, even if the issuer repeated it in a late response.
 local function revoke(self, endpoint, app, tokens, kept)
-  if not tokens or not trusted(endpoint, self.here) then return end
+  if not tokens or not trusted(endpoint, self) then return end
   local secret = app.secret or app.method ~= "none" and app.id == self.opts.client_id and self.opts.client_secret or nil
   local client = { id = app.id, secret = secret, method = app.method }
   for _, field in ipairs({ "refresh_token", "access_token" }) do
@@ -517,6 +534,14 @@ local function reply(status, body)
   }, "\r\n")
 end
 
+-- Only name a validated parent of the requested audience. Never echo an
+-- issuer's error description into the inspector.
+local function target_hint(code, declared, resource)
+  if code == "invalid_target" and declared ~= resource and covers(declared, resource) then
+    return ('invalid_target · to allow the wider resource set oauth = { resource = %q }'):format(declared)
+  end
+end
+
 ---Read what the browser brought back. Only the request of this sign-in ends
 ---the wait. Anything else gets an answer and changes nothing.
 ---@param self Naive.OAuthAccount
@@ -539,7 +564,7 @@ local function receive(self, attempt, target)
     done(nil, "the answer came from another sign-in server")
   elseif params.error then
     local declined = params.error == "access_denied"
-    done(nil, declined and "the sign-in was declined"
+    done(nil, target_hint(params.error, attempt.found.declared, attempt.found.resource) or declined and "the sign-in was declined"
       or "the sign-in server refused" .. (codes[params.error] and " (" .. params.error .. ")" or ""))
   elseif not params.code or params.code == "" then
     done(nil, "the sign-in did not finish")
@@ -659,11 +684,11 @@ local function sign_in(self, attempt, asked)
     return
   end
   if not tokens then
-    fail(refused and ("the sign-in server refused the answer (%s)"):format(refused)
+    fail(target_hint(refused, found.declared, found.resource) or refused and ("the sign-in server refused the answer (%s)"):format(refused)
       or "the sign-in server did not issue a token")
   end
   local record = {
-    issuer = found.issuer, token_endpoint = found.meta.token_endpoint, target = found.resource,
+    issuer = found.issuer, token_endpoint = found.meta.token_endpoint, target = found.resource, declared = found.declared,
     revocation_endpoint = found.meta.revocation_endpoint,
     -- A secret from the configuration stays there.
     client = app.registered and app or { id = app.id, method = app.method, issuer = app.issuer },
@@ -750,7 +775,7 @@ local function renew(self)
     end
     local app = before.client
     local secret = app.secret or app.method ~= "none" and app.id == self.opts.client_id and self.opts.client_secret or nil
-    if not trusted(before.token_endpoint, self.here) then fail("its sign-in server does not use HTTPS") end
+    if not trusted(before.token_endpoint, self) then fail("its sign-in server does not use HTTPS") end
     local tokens, refused = grant(before.token_endpoint, { id = app.id, secret = secret, method = app.method }, {
       grant_type = "refresh_token", refresh_token = before.refresh_token, resource = before.target,
     })
@@ -770,7 +795,7 @@ local function renew(self)
       write(self)
       fail("the sign-in ended · sign in again")
     else
-      fail(refused and ("the sign-in server refused to renew (%s)"):format(refused) or "could not renew the sign-in")
+      fail(target_hint(refused, before.declared, before.target) or refused and ("the sign-in server refused to renew (%s)"):format(refused) or "could not renew the sign-in")
     end
   end)
   lock:release()
@@ -897,7 +922,10 @@ end
 ---@param opts Naive.OAuthOptions
 function M.check(opts)
   assert(type(opts) == "table" and type(opts.name) == "string" and opts.name ~= "", "expected a name")
-  assert(trusted(opts.resource, true), "resource must be an HTTPS address, or HTTP on this machine")
+  assert(allowed(opts.resource), "resource must be an HTTPS address, or HTTP on this machine")
+  if opts.url then
+    assert(allowed(opts.url) and covers(opts.resource, opts.url), "resource must be the server URL or a parent on the same origin")
+  end
   for _, field in ipairs({ "client_id", "client_secret", "issuer" }) do
     assert(opts[field] == nil or type(opts[field]) == "string" and opts[field] ~= "", field .. " must be text")
   end
@@ -910,20 +938,29 @@ function M.check(opts)
     "port must be a number from 1 to 65535")
 end
 
----Accounts are shared by name, address, pinned issuer and configured client ID.
+---Accounts are shared by name, address, audience, pinned issuer and configured client ID.
 ---@param opts Naive.OAuthOptions
 ---@return Naive.OAuthAccount
 function M.account(opts)
   M.check(opts)
-  local target = assert(parse(opts.resource))
-  local key = naive.json.encode({ opts.resource, opts.name, opts.issuer or "", opts.client_id or "" })
+  local url = opts.url or opts.resource
+  local identity = { url, opts.name, opts.issuer or "", opts.client_id or "" }
+  if opts.resource ~= url then identity[5] = opts.resource end
+  local key = naive.json.encode(identity)
   local account = accounts[key]
   if not account then
     local digest = naive.crypto.sha256(key):sub(1, 16):gsub(".", function(char) return ("%02x"):format(char:byte()) end)
+    local host = parse(url).host
+    local hosts = { [host] = true }
+    if loopback(host) then
+      hosts.localhost, hosts["127.0.0.1"], hosts["[::1]"] = true, true, true
+    end
+    local issuer = parse(opts.issuer)
+    if issuer then hosts[issuer.host] = true end
     account = setmetatable({
-      name = opts.name, resource = opts.resource, opts = opts, watchers = {},
+      name = opts.name, resource = url, opts = opts, watchers = {},
       file = naive.fs.join(naive.paths.data("oauth"), digest .. ".json"),
-      here = target.scheme == "http" or loopback(target.host),
+      hosts = hosts,
     }, Account)
     account.renew = function()
       local record = account.record

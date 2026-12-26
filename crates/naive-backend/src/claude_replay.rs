@@ -56,6 +56,9 @@ impl Agent {
         for item in output {
             match item {
                 Output::Event(AgentEvent::Directory { path, .. }) => self.directories.push(path),
+                Output::Event(AgentEvent::Signal { data, .. }) => {
+                    assert_eq!(data, json!({"kind":"mcp_connect","name":"docs"}))
+                }
                 Output::Event(event) => assert!(self.workspace.apply(event)),
                 Output::Process(Request::Start(id, spec)) => {
                     self.process = id;
@@ -1205,4 +1208,63 @@ fn claude_reconnects_a_revised_server_before_sending_the_prompt() {
     agent.exit(Exit::default());
     assert_eq!(pair(&agent.started[1], "--resume"), Some(CONVERSATION));
     assert_eq!(agent.sent.last().unwrap()["message"]["content"], "four");
+}
+
+fn reconnecting() -> (Agent, Value) {
+    let mut agent = Agent::new();
+    let docs =
+        |revision| json!({"servers":{"docs":{"url":"http://127.0.0.1:9","revision":revision}}});
+    agent.submit_with("one", docs("a"));
+    agent.begin();
+    agent.finish();
+    agent.submit_with("two", docs("b"));
+    let request = agent.sent.last().unwrap()["request_id"].clone();
+    (agent, request)
+}
+
+#[test]
+fn claude_keeps_working_when_a_server_refuses_reconnection() {
+    let (mut agent, request) = reconnecting();
+    agent.receive(json!({"type":"control_response","response":{
+        "subtype":"error","request_id":request,"error":"Failed to reconnect docs: 503"
+    }}));
+    assert!(agent.killed.is_empty());
+    assert_eq!(agent.sent.last().unwrap()["message"]["content"], "two");
+}
+
+#[test]
+fn claude_can_interrupt_a_pending_reconnect() {
+    let (mut agent, request) = reconnecting();
+    agent.act(Action::Interrupt(agent.turn().id));
+    assert_eq!(agent.outcome(), &Outcome::Interrupted);
+    let count = agent.sent.len();
+    agent.receive(json!({"type":"control_response","response":{
+        "subtype":"success","request_id":request
+    }}));
+    assert_eq!(count, agent.sent.len());
+    assert!(agent.killed.is_empty());
+}
+
+#[test]
+fn claude_reconfirms_permissions_after_interrupting_an_unsent_prompt() {
+    let mut agent = Agent::new();
+    agent.submit("one");
+    agent.begin();
+    agent.finish();
+    let session = agent.session;
+    agent
+        .workspace
+        .set_option(session, "permissions".into(), "workspace".into());
+    let turn = agent.submit("two");
+    let id = agent.sent.last().unwrap()["request_id"].clone();
+    agent.act(Action::Interrupt(turn));
+    assert_eq!(agent.outcome(), &Outcome::Interrupted);
+    agent.receive(
+        json!({"type":"control_response","response":{"subtype":"success","request_id":id}}),
+    );
+    agent
+        .workspace
+        .set_option(session, "permissions".into(), "read-only".into());
+    agent.submit("three");
+    assert_eq!(agent.sent.last().unwrap()["request"]["mode"], "manual");
 }

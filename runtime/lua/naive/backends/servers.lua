@@ -47,4 +47,12 @@ function M.changes(before, after)
   return reconnect, false
 end
 
+---Tell the relay owner that the provider is starting a new connection.
+---Only entries with a revision need connection tracking.
+function M.connecting(run, entries)
+  for name, spec in M.ordered(entries) do
+    if spec.revision then run:signal { kind = "mcp_connect", name = name } end
+  end
+end
+
 return M

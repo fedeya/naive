@@ -965,7 +965,7 @@ end, { desc = "Follow the builds channel" })
 
 ### Sign in from a plugin
 
-Use [`naive.oauth`](../runtime/lua/naive/oauth.lua) with an HTTP service offering OAuth authorization server or OpenID Connect discovery. If the service lacks protected resource metadata, pass the trusted authorization server URL as `issuer`. When metadata exists it must list that issuer. For instance, an issue tracker can sign in from a key binding.
+Use [`naive.oauth`](../runtime/lua/naive/oauth.lua) with an HTTP service offering OAuth authorization server or OpenID Connect discovery. If the service lacks protected resource metadata, pass the trusted authorization server URL as `issuer`. When metadata exists it must list that issuer. By default `resource` is both the service URL and the token audience. For a wider audience set `url` to the service URL and `resource` to a parent on the same origin. For instance, an issue tracker can sign in from a key binding.
 
 ```lua
 local account = require("naive.oauth").account({

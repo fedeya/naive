@@ -569,6 +569,7 @@
 ---@field run fun(ctx: Naive.AgentContext, args: table): unknown
 
 ---@class Naive.McpOAuth
+---@field resource? string Token audience. Defaults to the server URL. Only a parent on the same origin may override it.
 ---@field client_id? string Pre-registered client ID.
 ---@field client_secret? string Requires client_id.
 ---@field issuer? string Restrict discovery to this issuer.

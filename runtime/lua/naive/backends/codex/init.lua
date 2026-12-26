@@ -88,9 +88,7 @@
 ---@field edits table<string, string> Titles of patches by item ID.
 
 local worker = naive --[[@as Naive.Worker]]
-local dispatcher = require("naive.rpc")
 local servers = require("naive.backends.servers")
-local command_line = { "codex", "app-server", "--stdio" }
 local activity = require("naive.backends.activity")
 local compaction = require("naive.backends.compaction")
 local survey = require("naive.backends.questions")
@@ -185,28 +183,19 @@ local function connect(rpc, flags)
   local threads, pending, active = {}, {}, {}
   ---@type Naive.CodexConfig
   local config = {}
+  local loaded, resuming = {}, {}
   local api = {}
-  -- Resuming an already loaded thread can reuse its original MCP clients.
-  -- Reloading from disk would affect unrelated threads and miss the overrides.
-  local loaded, isolated = {}, {}
-  local function channel(thread)
-    return isolated[thread] and isolated[thread].rpc or rpc
-  end
 
   ---@param ready fun()
-  local function initialize(connection, ready, fail)
-    connection:request("initialize", {
+  function api.initialize(ready)
+    rpc:request("initialize", {
       capabilities = flags.prompt_suggestions and { experimentalApi = true } or nil, -- Required by thread/sample.
       clientInfo = { name = "naive", title = "Naive", version = worker.version },
     }, function(result, err)
-      if err or not result then return fail(error_message(err, "Failed to start Codex")) end
-      connection:notify("initialized", {})
+      if err or not result then error(error_message(err, "Failed to start Codex")) end
+      rpc:notify("initialized", {})
       ready()
     end)
-  end
-
-  function api.initialize(ready)
-    initialize(rpc, ready, error)
   end
 
   ---@param publish fun(options: Naive.OptionSpec[])
@@ -255,13 +244,12 @@ local function connect(rpc, flags)
   ---@param p Naive.CodexEvent
   ---@param id Naive.RpcId?
   ---@param method string
-  local function notification(p, id, method, source)
-    local rpc = source or rpc
+  local function notification(p, id, method)
     local function unsupported()
       if id ~= nil then rpc:reject(id, -32601, "Request unsupported by Naive") end
     end
     local thread = type(p) == "table" and p.threadId
-    if not thread or channel(thread) ~= rpc then return unsupported() end
+    if not thread then return unsupported() end
     local a = active[thread]
     if not a then return unsupported() end
     if not a.turn then
@@ -409,46 +397,6 @@ local function connect(rpc, flags)
   end
   rpc:on("*", notification)
 
-  -- Keep the shared app-server for all unaffected conversations. Unsubscribing
-  -- has a grace period, so the revised thread needs a different process.
-  local function reopen(thread, opening, ready)
-    local prior = isolated[thread]
-    if prior then
-      if prior.process then prior.process:kill() end
-    else
-      rpc:request("thread/unsubscribe", { threadId = thread }, function() end)
-    end
-    -- Release idle replacement processes. Their next turn resumes from disk.
-    for id, other in pairs(isolated) do
-      if id ~= thread and other.process and not active[id] and not other.opening then
-        other.process:close()
-        isolated[id] = {}
-      end
-    end
-    local slot = { opening = opening }
-    isolated[thread] = slot
-    local connection, receive = dispatcher(function(message) slot.process:send(message) end)
-    slot.rpc = connection
-    connection:on("*", function(p, id, method) notification(p, id, method, connection) end)
-    local function failed(reason)
-      if isolated[thread] ~= slot then return end
-      isolated[thread] = {}
-      local turn = active[thread] or slot.opening
-      if turn then
-        pending[turn.run.session], active[thread] = nil, nil
-        turn.run:finish("failed", private.hide(reason))
-      end
-    end
-    slot.process = worker.spawn(command_line, {
-      on_message = function(message) if isolated[thread] == slot then receive(message) end end,
-      on_exit = function(exit) failed(exit.error or "Codex closed the connection") end,
-    })
-    initialize(connection, function() ready(connection) end, function(reason)
-      slot.process:kill()
-      failed(reason)
-    end)
-  end
-
   ---@param run Naive.Run
   ---@param text string
   ---@param done fun(error?: string)
@@ -456,7 +404,7 @@ local function connect(rpc, flags)
     local thread = threads[run.session]
     local a = active[thread]
     if not a or a.run ~= run or not a.turn then return done("Turn is no longer active") end
-    channel(thread):request("turn/steer", {
+    rpc:request("turn/steer", {
       threadId = thread, expectedTurnId = a.turn, input = { { type = "text", text = text } },
     }, function(result, err)
       if err or type(result) ~= "table" or result.turnId ~= a.turn then
@@ -476,7 +424,7 @@ local function connect(rpc, flags)
     elseif a and a.run == run and not a.turn then
       a.cancelled = true
     elseif a and a.run == run then
-      channel(thread):request("turn/interrupt", { threadId = thread, turnId = a.turn }, function(_, err)
+      rpc:request("turn/interrupt", { threadId = thread, turnId = a.turn }, function(_, err)
         if err then run:notice("Could not interrupt turn · " .. error_message(err, "Unknown error")) end
       end)
     end
@@ -488,7 +436,6 @@ local function connect(rpc, flags)
   ---@param text? string
   function api.respond(run, key, action, text)
     local a = active[threads[run.session]]
-    local rpc = channel(threads[run.session])
     local request = a and a.run == run and a.requests[key]
     if not request then return end
     if request.method == "item/tool/requestUserInput" then
@@ -517,7 +464,7 @@ local function connect(rpc, flags)
     -- The session can move between turns, and the thread stays open.
     params.cwd = cwd
     params.threadId, params.input = thread, { { type = "text", text = text } }
-    channel(thread):request("turn/start", params, function(result, err)
+    rpc:request("turn/start", params, function(result, err)
       local id = type(result) == "table" and type(result.turn) == "table" and result.turn.id
       if type(id) ~= "string" or id == "" then
         active[thread] = nil
@@ -525,7 +472,7 @@ local function connect(rpc, flags)
       end
       a.turn = id
       run:started(thread)
-      for _, m in ipairs(a.early) do notification(m[1], m[2], m[3], channel(thread)) end
+      for _, m in ipairs(a.early) do notification(m[1], m[2], m[3]) end
       a.early = nil
       if a.cancelled then api.interrupt(run) end
     end)
@@ -547,15 +494,14 @@ local function connect(rpc, flags)
       return run:finish("failed", "Codex thread is already active in another session")
     end
     local current = integration and integration.servers or {}
-    local fresh = false
+    local reconnect = false
     if native_id then
-      local slot = isolated[native_id]
-      if slot and slot.opening then return run:finish("failed", "Codex thread is already opening") end
+      if resuming[native_id] then return run:finish("failed", "Codex thread is already opening") end
       if loaded[native_id] then
         local revised, restart = servers.changes(loaded[native_id], current)
-        fresh = restart or #revised > 0 or slot and not slot.process
+        reconnect = restart or #revised > 0
       end
-      if not fresh and threads[session] == native_id then return start_turn(run, native_id, text, chosen, cwd) end
+      if not reconnect and threads[session] == native_id then return start_turn(run, native_id, text, chosen, cwd) end
     end
     threads[session] = nil
     local params = options.thread(chosen)
@@ -584,8 +530,9 @@ local function connect(rpc, flags)
     ---@type Naive.CodexOpening
     local opening = { run = run }
     pending[session] = opening
+    if native_id then resuming[native_id] = true end
     local function opened(result, err)
-      if native_id and isolated[native_id] then isolated[native_id].opening = nil end
+      if native_id then resuming[native_id] = nil end
       pending[session] = nil
       ---@type {id: string, ephemeral?: boolean}?
       local thread = type(result) == "table" and result.thread or nil
@@ -597,16 +544,30 @@ local function connect(rpc, flags)
           or (active[id] and active[id].run.session ~= session) then
         return run:finish("failed", "Codex did not confirm the requested thread")
       end
-      threads[session], loaded[id] = id, current
+      threads[session] = id
+      -- Codex can retain the old clients while a shell command is active.
+      -- In that case keep the previous revision for the next idle turn.
+      if not (reconnect and type(thread.status) == "table" and thread.status.type == "active") then
+        loaded[id] = current
+      end
       if opening.cancelled then return run:finish("interrupted") end
       start_turn(run, id, text, chosen, cwd)
     end
-    local function open(connection)
-      connection:request(native_id and "thread/resume" or "thread/start", params, opened)
+    local function open()
+      servers.connecting(run, current)
+      rpc:request(native_id and "thread/resume" or "thread/start", params, opened)
     end
-    if fresh then return reopen(native_id, opening, open) end
-    if native_id and isolated[native_id] then isolated[native_id].opening = opening end
-    open(channel(native_id))
+    if not reconnect then return open() end
+    -- A loaded thread keeps its MCP clients across resume. Release the
+    -- subscription first, then resume on the connection that owns the writer.
+    rpc:request("thread/unsubscribe", { threadId = native_id }, function(_, err)
+      if opening.cancelled then
+        pending[session], resuming[native_id] = nil, nil
+        return run:finish("interrupted")
+      end
+      if err then return opened(nil, err) end
+      open()
+    end)
   end
   return api
 end
@@ -614,7 +575,7 @@ end
 ---@type Naive.Backend
 local backend = {
   connect = connect,
-  command = command_line,
+  command = { "codex", "app-server", "--stdio" },
   capabilities = { history = true, interrupt = true, steer = true, respond = true },
 }
 

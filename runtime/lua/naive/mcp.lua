@@ -105,8 +105,9 @@ local function check(name, spec)
       end
       local opts = { name = name, resource = spec.url }
       for key, value in pairs(sign == true and {} or sign) do
-        expect(key == "client_id" or key == "client_secret" or key == "issuer" or key == "scopes" or key == "port",
+        expect(key == "resource" or key == "client_id" or key == "client_secret" or key == "issuer" or key == "scopes" or key == "port",
           "unknown field oauth." .. tostring(key))
+        if key == "resource" then opts.url = spec.url end
         opts[key] = value
       end
       local ok, problem = pcall(oauth.check, opts)
@@ -223,16 +224,36 @@ function M.direct(ctx)
   return next(servers) and servers or nil
 end
 
+local group = require("naive.events").group("mcp", { clear = true })
+group:on("session.signal", function(event)
+  local data = event.data
+  if data.kind ~= "mcp_connect" then return end
+  local route = (routes[event.session.id] or {})[data.name]
+  if route then route.connected = nil end
+end)
+
+-- The provider must receive the same registry snapshot that we renewed.
+-- Reading callbacks again could apply their own registry edits mid-turn.
+local snapshots = {}
+local function take(ctx)
+  local snapshot = snapshots[ctx.session]
+  if not snapshot then return read(ctx) end
+  snapshots[ctx.session] = nil
+  return table.unpack(snapshot, 1, snapshot.n)
+end
+
 -- Provider startup is synchronous. Start all missing renewals in the
 -- suspendable submission hook and give them one shared deadline. A slow
 -- renewal can still finish and update the live relay after the turn starts.
-require("naive.events").group("mcp", { clear = true }):on("session.before_submit", function(event)
+group:on("session.before_submit", function(event)
+  snapshots[event.session.id] = nil
   if #entries == 0 then return end
   local model
   for _, option in ipairs(event.session.options or {}) do
     if option.id == "model" then model = option.value end
   end
-  local _, servers = read(naive.tools.context(event.session, model))
+  local snapshot = table.pack(read(naive.tools.context(event.session, model)))
+  local servers = snapshot[2]
   local tasks = {}
   for _, spec in pairs(servers) do
     if spec.oauth then
@@ -251,6 +272,8 @@ require("naive.events").group("mcp", { clear = true }):on("session.before_submit
       function() naive.sleep(5000) end,
     })
   end
+  -- A cancellation while waiting must not leave a snapshot for another turn.
+  snapshots[event.session.id] = snapshot
 end, { desc = "Renew expired MCP sign-ins before the agent connects" })
 
 ---What one answer says about a server. Replace it to word or weigh answers
@@ -335,10 +358,10 @@ local function connect(name, spec, ctx)
     elseif asked and not route.step_up and (result.status == 401 or result.status == 403) then
       route.challenge = asked
     end
+    -- A failed first POST calls for another connection on the next turn.
+    -- Established clients keep their connection through renewal outages.
+    if account and result.method == "POST" and ok == false and not route.connected then route.usable = false end
     if account and (result.status == 401 or result.status == 403) then
-      -- A failed initialize needs a new connection. An established client
-      -- can retry with a rotated credential through its existing relay.
-      if result.status == 401 and not route.connected then route.usable = false end
       ok, problem, hint = M.refused(account, result)
     elseif account and ok and signed[account] then
       if result.method == "POST" then route.connected = true end
@@ -394,10 +417,10 @@ end
 -- a usable credential on schedule leaves the existing connection alone.
 local function availability(route, account, event)
   local usable = account:token() ~= nil
-  if usable and (route.usable == false or event == "signed_in") then
+  if usable and (event == "signed_in" or route.usable == false and not route.connected) then
     route.revision = (route.revision or 0) + 1
   end
-  if not usable or event == "signed_in" then route.connected = nil end
+  if event == "signed_in" then route.connected = nil end
   route.usable = usable
 end
 
@@ -453,7 +476,7 @@ end
 ---that cannot start, so that a removed server does not stay reachable.
 ---@param ctx Naive.AgentContext
 function M.prune(ctx)
-  local _, servers, failed = read(ctx)
+  local _, servers, failed = take(ctx)
   close_removed(ctx.session, servers, failed)
 end
 
@@ -464,7 +487,7 @@ end
 ---@param ctx Naive.AgentContext
 ---@return table<string, Naive.McpServer>? servers
 function M.prepare(ctx)
-  local names, servers, failed, problem = read(ctx)
+  local names, servers, failed, problem = take(ctx)
   local session, opened = ctx.session, {}
   -- This comes first, so that no failure keeps a removed server reachable.
   close_removed(session, servers, failed)
