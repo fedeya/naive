@@ -41,7 +41,7 @@ pub struct TerminalOutput {
 const HOLD: Duration = Duration::from_secs(1);
 const BELL: Duration = Duration::from_millis(250);
 // An animation asks for its next frame no sooner than this.
-const FRAME: Duration = Duration::from_millis(16);
+const FRAME: Duration = Duration::from_millis(7);
 // Protects the workspace from a program that floods it with notifications.
 const ALERTS: usize = 8;
 
