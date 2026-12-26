@@ -13,7 +13,7 @@ end
 
 local function reset()
   pending = {}
-  naive.image.on_missing({})
+  naive.image.on_missing {}
 end
 
 t.it("repairs a visible measured file without relayout and stops on replacement", function()
@@ -47,7 +47,7 @@ t.it("repairs a visible measured file without relayout and stops on replacement"
   t.eq("image:pixels", images.action(images.resolve(placeholder)))
   t.eq(image, images.resolve(image))
   t.eq(0, #pending)
-  naive.image.on_missing({ pixels = true })
+  naive.image.on_missing { pixels = true }
   t.eq(1, calls)
   t.eq(1, #pending)
   finish()
@@ -56,11 +56,11 @@ t.it("repairs a visible measured file without relayout and stops on replacement"
   t.eq(1, invalidations)
 
   present, replaced = false, true
-  naive.image.on_missing({})
-  naive.image.on_missing({ pixels = true })
+  naive.image.on_missing {}
+  naive.image.on_missing { pixels = true }
   finish()
   for _ = 1, 5 do
-    naive.image.on_missing({ pixels = true })
+    naive.image.on_missing { pixels = true }
     t.eq(image, images.resolve(placeholder))
   end
   t.eq(3, calls)
@@ -86,11 +86,11 @@ t.it("does not decode offscreen rows or invalidate the transcript under pressure
     assert(rawequal(item, images.resolve(item)))
   end
   t.eq(0, #pending)
-  naive.image.on_missing({ ["1"] = true })
-  naive.image.on_missing({})
+  naive.image.on_missing { ["1"] = true }
+  naive.image.on_missing {}
   finish()
   t.eq(0, calls)
-  naive.image.on_missing({ ["129"] = true })
+  naive.image.on_missing { ["129"] = true }
   finish()
   t.eq(1, calls)
 end)
@@ -108,7 +108,7 @@ t.it("retries only after leaving the viewport when visible pixels exceed cache c
   end
   local function layout()
     local rows = {}
-    for _, key in ipairs({ "same", "same", "second", "third", "gone" }) do
+    for _, key in ipairs { "same", "same", "second", "third", "gone" } do
       rows[key] = resident ~= key
     end
     naive.image.on_missing(rows)
@@ -126,7 +126,7 @@ t.it("retries only after leaving the viewport when visible pixels exceed cache c
   end
   t.eq(0, #pending)
   t.eq(3, calls)
-  naive.image.on_missing({})
+  naive.image.on_missing {}
   layout()
   t.eq(2, #pending)
   finish()
