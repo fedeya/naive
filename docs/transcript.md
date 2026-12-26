@@ -290,10 +290,13 @@ Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code,
 
 Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to start at the last distinct image in the loaded conversation. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position. The [viewer](../runtime/lua/naive/images.lua) shows identical images only once.
 
-On terminals with native graphics, the viewer loads the pixels of the original file. A large image starts scaled down to fit and a small one at its actual size. The title shows the scale, where 100% maps each image pixel to a pixel of the terminal.
+Opening or browsing to an image fits the whole image to the window, enlarging small images as needed. Resize the window and the image follows it. On text terminals the viewer always fits the image.
 
-- Scroll to zoom toward the pointer, up to 800%. `+` and `-` step through fixed scales.
-- `0` fits the image, `1` shows 100% and `2` shows 200%.
+With native graphics the viewer requests the original pixels and shows the scale in the title. Enlarging a tiny icon can make individual pixels visible.
+
+- Press `1` for 100% (one terminal pixel per source pixel) or `2` for 200%. Manual zoom stays at the chosen scale across resizes, even when there is room to enlarge the image.
+- Scroll to zoom toward the pointer. `+` and `-` step through preset scales and use the wheel factor beyond either end of the list. Zooming out stops when the longer side reaches one pixel or the renderer reaches its minimum scale.
+- Press `0` to center the image and resume automatic fitting.
 - When the image is larger than the view, drag it or use `h`, `j`, `k`, `l` or the arrows to move. Press `0` to browse again.
 
 Set `require("naive.images").presets` to a list of ascending scales or `wheel` to the factor of one scroll step to change them.

@@ -1,4 +1,3 @@
--- The CLI test supplies a synthetic project with two screenshots.
 local function reply(markdown)
   local app = naive.headless.new({ width = 130, height = 80, cwd = "." })
   app:open("screens")
@@ -14,7 +13,6 @@ local top = assert(screen:find("▀", first))
 local second = assert(screen:find("After", top), screen)
 local bottom = assert(screen:find("▀", second), screen)
 assert(screen:find("Done", bottom))
--- A text link and the image below it share the same action dispatcher.
 app:lua([[
   naive.system = function(argv)
     if argv[1] == "uname" then return { code = 0, stdout = "Darwin" } end
@@ -47,10 +45,8 @@ local function assert_centered(width, height)
   assert(math.abs(top - (height - 1 - bottom)) <= 1)
 end
 assert_centered(130, 80)
--- A click can start a drag, so it leaves the viewer open.
 click("▀")
 assert(app:screen():find("Esc close"))
--- There is no scale to change without pixels.
 app:feed("+")
 assert(not app:screen():find("%%") and not app:screen():find("zoom"), app:screen())
 app:feed("<Esc>")
@@ -76,7 +72,6 @@ local skipped = reply([[
 assert(not skipped:screen():find("▀"))
 
 
--- The two files contain identical bytes. The gallery shows them once.
 app:resize(110, 40)
 app:submit("Next")
 app:notify("image", {
@@ -94,7 +89,6 @@ assert(app:screen():find("Image 2/2"), app:screen())
 app:feed("<Esc>")
 assert(app:screen():find("Ready"))
 
--- A terminal with graphics reports its cells, so the viewer knows the scale.
 local zoom = naive.headless.new({ width = 82, height = 32, cell = { 8, 16 } })
 zoom:open("/work/example")
 for _, name in ipairs({ "first", "second" }) do
@@ -111,9 +105,14 @@ zoom:feed(":images<CR>")
 local function status(text)
   assert(zoom:screen():find(text, 1, true), zoom:screen())
 end
--- A small image keeps its size, and nothing overflows until it is much larger.
-status("1×1 · 100%")
+status("1×1 · 48000%")
+zoom:feed("+")
+status("1×1 · 52800%")
 zoom:feed("-")
+status("1×1 · 48000%")
+zoom:scroll(40, 15, "down")
+status("1×1 · 43636%")
+zoom:feed("1")
 status("1×1 · 100%")
 zoom:feed("+")
 status("1×1 · 150%")
@@ -123,20 +122,128 @@ zoom:feed("=")
 status("1×1 · 300%")
 zoom:feed("h")
 status("Image 1/2")
-status("1×2 · 100%")
+status("1×2 · 24000%")
 zoom:scroll(40, 15, "up")
-status("1×2 · 110%")
-zoom:scroll(40, 15, "down")
-zoom:scroll(40, 15, "down")
-status("1×2 · 100%")
+status("1×2 · 26400%")
+status("drag hjkl move")
+zoom:feed("0")
 zoom:resize(40, 20)
+status("1×2 · 14400%")
 status("browse   Esc close")
 assert(not zoom:screen():find("zoom"), zoom:screen())
 zoom:feed("q")
 status("Done")
 
--- Two strips share a line in both text and lists. The click column is local
--- to the list even with a separate pane before it.
+local function viewer(cell, png)
+  local app = naive.headless.new({ width = 122, height = 42, cell = cell })
+  app:open("/work/example")
+  app:submit("Inspect")
+  app:notify("image", { session = 1, name = "example.png", base64 = png })
+  app:notify("reply", { session = 1, text = "Done" })
+  app:feed(":images<CR>")
+  return app
+end
+
+local function layer(app)
+  local _, layers = app:native()
+  return assert(layers[1], app:screen())
+end
+
+for _, case in ipairs({
+  { 16, { 20, 40 }, "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQAQAAAAA3iMLMAAAADElEQVR4nGNgIA0AAAAwAAEWiZrRAAAAAElFTkSuQmCC" },
+  { 32, { 10, 24 }, "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgAQAAAABbAUdZAAAADElEQVR4nGNgGNwAAACgAAGwBmIYAAAAAElFTkSuQmCC" },
+}) do
+  local side, cell, png = table.unpack(case)
+  local icon = viewer(cell, png)
+  local function square(size)
+    local image = layer(icon)
+    local x, y, w, h = table.unpack(image.destination)
+    assert(w == size and h == size, icon:screen())
+    assert(x == (122 * cell[1] - size) // 2 and y == (42 * cell[2] - size) // 2)
+    assert(image.source[3] == side and image.source[4] == side)
+  end
+  local fit = 40 * cell[2]
+  square(fit)
+  icon:feed("1")
+  square(side)
+  for i, quarter in ipairs({ 3, 2, 1, 2, 3, 4 }) do
+    icon:feed(i <= 3 and "-" or "+")
+    square(side * quarter // 4)
+  end
+  icon:scroll(60, 20, "down")
+  square(math.floor(side / 1.1 + 0.5))
+  icon:scroll(60, 20, "up")
+  square(side)
+  icon:scroll(60, 20, "up")
+  square(math.floor(side * 1.1 + 0.5))
+  icon:feed("2")
+  square(side * 2)
+  icon:feed("1" .. string.rep("-", 50))
+  square(1)
+  assert(not icon:screen():find(" · 0%%"))
+  icon:feed("0")
+  square(fit)
+end
+
+for _, cell in ipairs({ { 20, 40 }, { 10, 24 } }) do
+  local app = viewer(cell, "iVBORw0KGgoAAAANSUhEUgAAAyAAAAHgAQAAAAB1fDRYAAAARUlEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAvBr1gAAHGkBofAAAAAElFTkSuQmCC")
+  local function full(percent, width, height)
+    assert(app:screen():find("800×480 · " .. percent .. "%", 1, true), app:screen())
+    local image = layer(app)
+    local x, y, w, h = table.unpack(image.source)
+    assert(x == 0 and y == 0 and w == 800 and h == 480)
+    assert(image.destination[3] == width and image.destination[4] == height)
+  end
+  local width = 120 * cell[1]
+  local percent, height = width * 100 // 800, width * 480 // 800
+  full(percent, width, height)
+  app:feed("1")
+  full(100, 800, 480)
+  app:resize(202, 62)
+  full(100, 800, 480)
+  app:feed("2")
+  full(200, 1600, 960)
+  app:resize(82, 32)
+  assert(app:screen():find("200%%"), app:screen())
+  app:resize(122, 42)
+  app:feed("0")
+  full(percent, width, height)
+
+  app:scroll(90, 20, "up")
+  local crop = layer(app).source
+  assert(math.abs(crop[1] + 89.5 / 120 * (crop[3] - 800)) <= 1)
+  app:drag(90, 20, 20, 20)
+  crop = layer(app).source
+  assert(crop[1] + crop[3] == 800)
+  app:feed("h")
+  assert(layer(app).source[1] == 0)
+  app:scroll(90, 20, "down")
+  full(percent, width, height)
+  app:resize(103, 42)
+  app:feed("0")
+  app:scroll(50, 20, "up")
+  app:scroll(50, 20, "down")
+  assert(not app:screen():find("drag"), app:screen())
+end
+
+local strip = viewer({ 8, 16 }, "iVBORw0KGgoAAAANSUhEUgAAAFAAAA+gAQAAAABFsKbwAAAAQklEQVR4nO3BMQEAAADCoPVPbQ0PoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAODHAKvgAAGoo1vWAAAAAElFTkSuQmCC")
+strip:resize(82, 12)
+assert(strip:screen():find("80×4000 · 4%%"), strip:screen())
+strip:feed("+")
+local preview = layer(strip)
+assert(math.abs(preview.source[4] - preview.size[2] / 1.1) <= 1)
+for _ = 1, 100 do
+  if layer(strip).size[2] == 4000 then break end
+  strip:wait(10)
+end
+assert(layer(strip).source[4] == 3636)
+strip:feed("-")
+assert(layer(strip).source[4] == 4000)
+strip:feed("1j")
+assert(layer(strip).source[2] == 1940)
+strip:feed("0")
+assert(layer(strip).source[2] == 0)
+
 local pair = naive.headless.new({ width = 40, height = 8 })
 pair:open("/work/example")
 pair:lua([[
@@ -165,7 +272,6 @@ assert(pair:lua("=clicked") == "1")
 pair:feed("<CR>")
 assert(pair:lua("=clicked") == "-1")
 
--- Stop between measurement and decode so even a warm cache exercises both frames.
 for _, width in ipairs({ 120, 50 }) do
   local saved = naive.headless.new({ width = width, height = 46, cwd = ".", backend = "restored_images" })
   saved:open("screens")
@@ -179,8 +285,6 @@ for _, width in ipairs({ 120, 50 }) do
     end
   ]])
   saved:feed("<Esc><leader>asDesign<CR>")
-  -- The screenshot is on the older page, which can arrive after the reply.
-  -- Watch the same first pixel for the placeholder and the decoded image.
   local function wait_for_pixel(previous)
     for _ = 1, 100 do
       saved:wait(10)
@@ -203,8 +307,6 @@ for _, width in ipairs({ 120, 50 }) do
   assert(saved:screen():find("Esc close"), saved:screen())
 end
 
--- The fallback and native placement must end on the same row, even when
--- half-block rounding would add a row or the terminal has taller cells.
 for _, height in ipairs({ 0, 18, 24 }) do
   local cell = height > 0 and { 9, height } or nil
   local inline = naive.headless.new({ width = 94, height = 24, cell = cell })

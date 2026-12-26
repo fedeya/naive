@@ -1,4 +1,3 @@
--- The bundled picker. The host only supplies the float, its text field and keys.
 local ui = require("naive.ui")
 local fuzzy = require("naive.ui.fuzzy")
 local width = naive.str.width
@@ -53,7 +52,6 @@ M.actions = {
   preview_up = function(picker) picker:scroll_preview(-math.max(1, picker.preview_page // 2)) end,
 }
 
--- Vim edits the filter with every key that is not listed here.
 ---@type {n: Naive.PickerKeyMap, i: Naive.PickerKeyMap}
 M.keys = {
   i = {
@@ -83,7 +81,6 @@ local function preview_width(columns)
   return math.min(112, ui.cells(0.92, columns))
 end
 
--- Keep room for the conversation even when there are only a few results.
 ---@param ctx Naive.PickerContext
 ---@return Naive.PickerLayout
 local function expanded_layout(ctx)
@@ -93,7 +90,6 @@ local function expanded_layout(ctx)
   if ctx.preview and columns >= 88 then
     placement, size = "right", 0.55
   elseif ctx.preview and height >= 18 then
-    -- Leave whole pairs of lines for the list above the preview.
     local items = math.min(math.max(1, ctx.total), (height - 4) // 4)
     placement, size = "below", height - 4 - items * 2
   end
@@ -103,7 +99,6 @@ local function expanded_layout(ctx)
   }
 end
 
--- Size the dialog for every row, so it holds still while the filter narrows them.
 ---@param ctx Naive.PickerContext
 ---@return Naive.PickerLayout
 function M.layout(ctx)
@@ -186,7 +181,6 @@ end
 
 ---@param items any[]
 function Picker:load(items)
-  -- The list can arrive after another dialog replaced this one.
   if not naive.ui.is_open(self.float) then return end
   self.items, self.entries, self.loading = items, {}, false
   self.label_width, self.detail_width = 0, 0
@@ -238,7 +232,6 @@ function Picker:confirm(action)
   self.confirm_on_load = nil
   local item = self:current()
   if item == nil then
-    -- Preserve the requested action when the list arrives after the key.
     if self.loading then self.confirm_on_load = function() self:confirm(action) end end
     return
   end
@@ -258,7 +251,6 @@ function Picker:mapping(mode, keys)
   return self.bindings[mode][keys]
 end
 
--- Append text to a line, with the matched characters in bold.
 ---@param line Naive.StyledLine
 ---@param text string
 ---@param entry Naive.PickerEntry
@@ -304,10 +296,8 @@ function M.row(entry, selected, columns, label_width, stacked)
   highlight(line, label, entry, 0, "text", selected)
   if shows_detail then
     line[#line + 1] = ui.span(string.rep(" ", label_width - width(label) + 2))
-    -- The end of a path identifies it. Other text reads from its start.
     local from = entry.detail:find("^[~/]") and "start" or "end"
     local detail = naive.str.truncate(entry.detail, room - label_width - 2, from)
-    -- Positions no longer line up once the start is gone.
     local offset = detail:sub(1, 1) == entry.detail:sub(1, 1)
       and entry.label_len + 1 or math.maxinteger // 2
     highlight(line, detail, entry, offset, "muted", false)
@@ -343,7 +333,6 @@ function Picker:footer(editing, columns)
       hints[#hints + 1] = { key, action.desc }
     end
   end
-  -- Shorten control chords before dropping actions on narrow screens.
   local used = 0
   for _, hint in ipairs(hints) do used = used + width(hint[1]) + width(hint[2]) + 3 end
   if used > columns then
@@ -399,7 +388,6 @@ function Picker:render(ctx)
 
   ---@type Naive.Lines
   local rows = {}
-  -- Leave the label whatever a short detail does not need.
   local share = math.max((columns - 3) * 9 // 20, columns - 5 - self.detail_width)
   local label_width = math.min(self.label_width, share)
   for i = self.top, math.min(#self.matches, self.top + self.page - 1) do
@@ -446,8 +434,6 @@ function Picker:render(ctx)
     local inner = math.max(1, (side and size or dialog_width) - 4)
     self.preview_page = math.max(1, (side and dialog_height or size) - 2)
     local lines = item ~= nil and opts.preview and opts.preview(item, { width = inner, height = self.preview_page }) or ""
-    -- Each line takes at least one row. Only measure wrapping if it can
-    -- change the scroll offset or the hint in the expanded footer.
     local overflow = type(lines) == "table" and math.max(0, #lines - self.preview_page) or 0
     if overflow < self.preview_top or (ctx.expanded and overflow <= 0) then
       overflow = M.overflow(lines, inner, self.preview_page)
@@ -515,7 +501,6 @@ end
 ---@param mode "n"|"i"
 ---@return table<string, fun()>
 local function bind(picker, mode)
-  -- The footer and input handlers use the same resolved bindings.
   local keys = picker.bindings[mode]
   for key, action in pairs(M.keys[mode]) do keys[key] = action end
   for _, action in ipairs(picker.opts.actions or {}) do keys[action.key] = action end
@@ -578,7 +563,6 @@ function M.open(items, opts, on_choice)
   end)
 end
 
--- Resume the caller before running an action so it can yield or report errors.
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))
 ---@param opts Naive.SelectOptions<T>?

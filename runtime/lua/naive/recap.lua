@@ -46,7 +46,6 @@ local function generate(note)
     agent = note.agent, prompt = M.prompt,
     input = { chat = conversation.excerpt(turns, 24000) },
   }
-  -- A prompt or a provider switch can invalidate a suspended request.
   if notes[id] ~= note then return end
   if naive.sessions.revision(id) ~= revision then return clear(id) end
   note.text = clean(answer)
@@ -58,7 +57,6 @@ local function generate(note)
   if note.shown then ui.redraw() end
 end
 
--- A focus change may trigger several independent, suspendable requests.
 local function request(note)
   if note.started then return end
   note.started = true
@@ -105,7 +103,6 @@ group:on("session.backend_changed", reset)
 group:on("session.finish", function(event)
   local session = event.session
   clear(session.id)
-  -- Ignore background sessions the user has never opened.
   if event.outcome ~= "completed" or naive.g.recap == false or session.visited == 0 then return end
   if not naive.agent.providers[session.conversation_provider] then return end
   local latest = naive.sessions.turns(session.id, { last = 1, items = 0 })
@@ -118,15 +115,14 @@ group:on("session.finish", function(event)
 end, { desc = "Prepare a recap while the conversation is out of sight" })
 
 function M.command()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then
-      if session.busy then return naive.notify("Wait for this turn to finish") end
-      if not naive.agent.providers[session.conversation_provider] then return naive.notify("No recap agent for this session") end
-      local note = notes[session.id] or track(session)
-      note.manual = true
-      if note.text then note.shown = true return end
-      return request(note)
-    end
+  local session = naive.sessions.list({ active = true })[1]
+  if session then
+    if session.busy then return naive.notify("Wait for this turn to finish") end
+    if not naive.agent.providers[session.conversation_provider] then return naive.notify("No recap agent for this session") end
+    local note = notes[session.id] or track(session)
+    note.manual = true
+    if note.text then note.shown = true return end
+    return request(note)
   end
 end
 
@@ -145,7 +141,6 @@ function M.render(ctx)
       lines[#lines + 1] = { label, ui.span(line) }
       break
     end
-    -- Keep words intact where possible, including after a wide character.
     local prefix = line:gsub("…$", "")
     local part = prefix:match("^(.+) ") or prefix
     lines[#lines + 1] = { label, ui.span(part) }

@@ -158,7 +158,6 @@ impl Backend for Canvas {
 pub(crate) struct Screen {
     terminal: Terminal<Canvas>,
     pictures: watch::Sender<Arc<Picture>>,
-    // The most recently used terminal is last. It sets the size for everyone.
     views: Vec<(ClientId, View)>,
 }
 
@@ -250,7 +249,6 @@ impl Screen {
         if latest {
             return (Some(event), false);
         }
-        // Moving the pointer or the focus across another window is not a sign of using it.
         if matches!(event, Event::FocusGained | Event::FocusLost)
             || matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
         {
@@ -258,14 +256,13 @@ impl Screen {
         }
         self.views[index..].rotate_left(1);
         let resized = self.fit();
-        // The pointer referred to a layout that is about to move.
         let stale = resized && matches!(event, Event::Mouse(_));
         ((!stale).then_some(event), resized)
     }
 
     fn fit(&mut self) -> bool {
         let Some(size) = self.latest().map(|view| view.size) else {
-            return false; // Keep the size of running programs until someone returns.
+            return false;
         };
         let changed = self.size() != size;
         self.terminal.backend_mut().size = size;
@@ -317,6 +314,10 @@ impl Painter {
     }
 
     /// Bytes that turn the current contents into this picture, cropped to `size`.
+    ///
+    /// ED 2 also frees uploaded images in Ghostty and Kitty. With images on
+    /// screen, a resize uses ED 0 from home, which clears the text and leaves
+    /// placements to [`Graphics`](crate::graphics::Graphics).
     pub fn paint(&mut self, picture: &Picture, size: Size) -> io::Result<Vec<u8>> {
         let area = Rect::from((Position::ORIGIN, size));
         let cursor = picture.cursor.filter(|cursor| area.contains(*cursor));
@@ -328,11 +329,15 @@ impl Painter {
             self.shown = Buffer::empty(area);
             self.cursor = None;
             self.decorations.clear();
-            queue!(out, Hide, Clear(Erase::All))?;
+            queue!(out, Hide)?;
+            if self.graphics.visible_images() == 0 {
+                queue!(out, Clear(Erase::All))?;
+            } else {
+                queue!(out, MoveTo(0, 0), Clear(Erase::FromCursorDown))?;
+            }
         }
         let before = out.len();
         let moved = if picture.buffer.area == area && picture.graphics.is_empty() {
-            // Fast path: diff directly against the picture buffer without cloning all cells.
             self.graphics
                 .paint(&picture.graphics, &mut self.scratch, resized, &mut out)?;
             let moved = decoration::paint(
@@ -364,7 +369,6 @@ impl Painter {
                 None => queue!(out, Hide)?,
             }
         }
-        // The shape of a hidden cursor can wait until it is shown again.
         if cursor.is_some() && self.cursor_shape != picture.cursor_shape {
             self.cursor_shape = picture.cursor_shape;
             let shape = self.cursor_shape;
@@ -396,7 +400,6 @@ fn crop_into(source: &Buffer, area: Rect, dest: &mut Buffer) {
     for position in shared.positions() {
         let cell = &source[position];
         dest[position] = cell.clone();
-        // Half of a wide character would wrap onto the next row.
         if usize::from(position.x) + cell.symbol().width() > usize::from(area.width) {
             dest[position].set_symbol(" ");
         }
@@ -460,7 +463,6 @@ mod tests {
         screen.attach(2, view(60, 20));
         assert_eq!(screen.size(), Size::new(60, 20));
 
-        // Looking is not using, and resizing an idle window leaves the others alone.
         assert_eq!(
             screen.accept(1, mouse(MouseEventKind::Moved)),
             (None, false)
@@ -468,7 +470,6 @@ mod tests {
         assert_eq!(screen.accept(1, Event::Resize(90, 30)), (None, false));
         assert_eq!(screen.size(), Size::new(60, 20));
 
-        // Keys keep their meaning. A click pointed at the previous layout.
         assert_eq!(screen.accept(1, key()), (Some(key()), true));
         assert_eq!(screen.size(), Size::new(90, 30));
         let click = mouse(MouseEventKind::Down(MouseButton::Left));
@@ -480,7 +481,6 @@ mod tests {
         assert!(screen.detach(2).is_none());
         assert_eq!(screen.accept(2, key()), (None, false));
 
-        // Programs keep their size while nobody watches.
         screen.detach(1).unwrap();
         assert!(screen.is_empty());
         assert_eq!(screen.size(), Size::new(90, 30));
@@ -551,12 +551,86 @@ mod tests {
         assert!(linked.contains("\x1b[4:3m") && linked.contains("ab"));
         assert!(rest.contains('c') && !rest.contains("4:3"));
         assert_eq!(paint("abc", 3, Some("https://a.b")), "");
-        // Only the decoration changes.
         let bytes = paint("abc", 0, None);
         assert!(bytes.contains("ab") && !bytes.contains("]8;;"));
-        // A dialog covered the first cell.
         let bytes = paint("xbc", 3, None);
         assert_eq!(bytes.matches("4:3").count(), 1);
+    }
+
+    #[test]
+    fn resize_replaces_all_placements_without_losing_pixels_or_leaving_text() {
+        use crate::graphics::{Embedded, Strip};
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use ghostty_vt::{RenderState, render::ImageIterator};
+        use naive_ui::{Graphic, Pixels};
+
+        let mut term = emulator(24, 8);
+        term.set_kitty_image_storage_limit(4 << 20).unwrap();
+        term.vt_write(b"\x1b[?1049h");
+        let mut state = RenderState::new().unwrap();
+        let mut images = ImageIterator::new().unwrap();
+        let pixels = [255, 0, 0, 255].repeat(8 * 16);
+        let image = Arc::new(Graphic {
+            key: "tile".into(),
+            width: 8,
+            height: 16,
+            pixels: Pixels::Rgba,
+            data: STANDARD.encode(&pixels).into(),
+        });
+        let mut painter = Painter::new(Some((8, 16)));
+        for (width, height, right) in [(24, 8, 21), (12, 4, 9), (18, 6, 9), (24, 8, 21)] {
+            term.resize(width, height, 8, 16).unwrap();
+            let area = Rect::new(0, 0, width, height);
+            let mut picture = Picture {
+                buffer: Buffer::empty(area),
+                ..Picture::default()
+            };
+            picture.buffer[(0, 0)].set_symbol("A");
+            if width == 24 {
+                picture.buffer[(3, 0)].set_symbol("B");
+            }
+            for x in [1, right] {
+                let placed = Embedded {
+                    at: (x, 1),
+                    offset: (0, 0),
+                    size: (8, 16),
+                    source: [0, 0, 8, 16],
+                    cell: (8, 16),
+                    z: 0,
+                };
+                picture
+                    .graphics
+                    .push(Strip::embedded(image.clone(), area, placed).unwrap());
+            }
+            let first = painter.visible_images() == 0;
+            let bytes = painter.paint(&picture, area.as_size()).unwrap();
+            let commands = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(commands.contains("a=t,"), first);
+            assert_eq!(commands.matches("a=p,").count(), 2);
+            term.vt_write(&bytes);
+            assert_eq!(text(&term), if width == 24 { "A  B" } else { "A" });
+            let uploaded = term.kitty_graphics().unwrap().image(1).unwrap();
+            assert_eq!(uploaded.data().unwrap(), pixels.as_slice());
+            let snapshot = state.update(&term).unwrap();
+            let mut visible = images.update(&snapshot).unwrap();
+            let mut positions = Vec::new();
+            while let Some(placement) = visible.next() {
+                let p = placement.unwrap();
+                assert_eq!(p.image_id, 1);
+                positions.push((p.viewport_col, p.viewport_row));
+            }
+            positions.sort_unstable();
+            assert_eq!(positions, [(1, 1), (right, 1)]);
+            assert!(painter.paint(&picture, area.as_size()).unwrap().is_empty());
+        }
+        let blank = Picture {
+            buffer: Buffer::empty(Rect::new(0, 0, 24, 8)),
+            ..Picture::default()
+        };
+        term.vt_write(&painter.paint(&blank, Size::new(24, 8)).unwrap());
+        assert!(term.kitty_graphics().unwrap().image(1).is_none());
+        let snapshot = state.update(&term).unwrap();
+        assert!(images.update(&snapshot).unwrap().next().is_none());
     }
 
     #[test]
@@ -584,7 +658,6 @@ mod tests {
         assert_eq!(text(&same.1), "hello world\nsecond\nthird");
         assert!(same.0.paint(&first, Size::new(12, 3)).unwrap().is_empty());
 
-        // One client skips a frame and another attaches late.
         let last = draw("hello 世界x\nsecond", None);
         for (client, size) in [
             (&mut same, Size::new(12, 3)),
@@ -596,7 +669,6 @@ mod tests {
         }
         assert_eq!(text(&same.1), "hello 世界x\nsecond");
         assert_eq!(text(&large.1), "hello 世界x\nsecond");
-        // The wide character does not fit in the last column.
         assert_eq!(text(&small.1), "hello\nsecond");
     }
 }

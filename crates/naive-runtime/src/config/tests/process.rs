@@ -91,7 +91,6 @@ fn a_dialog_can_follow_a_process_and_stop_it() {
         panic!()
     };
     assert_eq!(lines[0].spans[0].text, "one|two|code 0");
-    // Nothing remains to call after the exit.
     runtime.update(&mut app, exit(*id, "", Some("late")));
     assert!(app.notice().is_none());
 }
@@ -223,12 +222,10 @@ fn project_sources_can_be_replaced_from_lua() {
     )
     .unwrap();
     let (mut runtime, mut app) = (config.runtime, App::default());
-    // Nothing asked for the search roots.
     assert_eq!(
         run(&mut runtime, &mut app, Command::NewSession),
         Effect::None
     );
-    // A list that arrives late cannot confirm the choice of another dialog.
     press(&mut runtime, &mut app, "<CR>");
     let old = start(&mut runtime);
     run(&mut runtime, &mut app, Command::NewSession);

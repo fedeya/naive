@@ -3,13 +3,11 @@ local schedules = require("naive.schedules")
 
 local function at(hour, min, day) return os.time({ year = 2026, month = 3, day = day or 2, hour = hour, min = min or 0 }) end
 
--- Monday 2026-03-02 at noon, with timers that only run on demand, and an
--- action that a plugin could register.
 local function fixture()
   local real, now, timers, ran = os.time, at(12), {}, {}
   os.time = function(date) return date and real(date) or now end
   local session = { id = 1, links = {}, stage = "active", busy = false, title = "Work" }
-  naive.sessions.list = function() return { session } end
+  naive.sessions.list = t.session_list({ session })
   naive.sessions.set_link = function(_, key, value) session.links[key] = value end
   naive.defer = function(_, fn) timers[#timers + 1] = fn end
   schedules.register("note", {
@@ -26,7 +24,6 @@ local function fixture()
   })
   return session, ran, function(time)
     now = time or now
-    -- Each pass arms the next one, so only run what is due now.
     for _ = 1, 3 do
       local due = timers
       timers = {}
@@ -76,7 +73,6 @@ t.it("runs an action once per due time, when it is ready and its session is open
   pass()
   t.eq({ 1, "CI", 1 }, { #ran, ran[1].text, ran[1].owner })
   t.eq("2026-03-02 12:20", schedules.describe(schedules.list(session)[1]).next_run)
-  -- A run that could not happen yet stays due without losing its place.
   ran.again = 30
   pass(at(12, 20))
   t.eq(2, #ran)
@@ -87,7 +83,6 @@ t.it("runs an action once per due time, when it is ready and its session is open
   session.stage = "settled"
   pass(at(15))
   t.eq(3, #ran)
-  -- A plugin decides what pauses the schedules of a session.
   local paused = schedules.paused
   schedules.paused = function() return false end
   pass()
@@ -119,10 +114,8 @@ t.it("holds a schedule until a plugin reports what it waits for", function()
   t.eq({ "waits build app +1", "when docs happens" }, {
     schedules.label(session), schedules.describe(schedules.list(session)[2]).when,
   })
-  -- Nothing runs or keeps a timer while it waits.
   t.eq({ 0, 0 }, { pass(at(18)), #ran })
 
-  -- The plugin finds its waits, remembers what it needs and says why one is stuck.
   local waiting = schedules.waiting("build")
   t.eq({ 2, "app", session, 0 }, { #waiting, waiting[1].wait.key, waiting[1].session, #schedules.waiting("other") })
   waiting[1].wait.state, waiting[1].wait.problem = { seen = true }, "The server is down"
@@ -132,7 +125,6 @@ t.it("holds a schedule until a plugin reports what it waits for", function()
   session.stage = "settled"
   t.eq(0, #schedules.waiting("build"))
 
-  -- What happened reaches a settled session too, and its action receives it once the session is open.
   t.eq({ 0, 1 }, { schedules.happened("build", "other"), schedules.happened("build", "app", { result = "passed" }) })
   pass()
   t.eq({ 0, "waits docs" }, { #ran, schedules.label(session) })

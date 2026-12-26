@@ -1,10 +1,6 @@
--- Two windows show one reply at other widths and positions. A click in either
--- delivers the file, line and column under the pointer, and opens nothing.
 local app = naive.headless.new { width = 130, height = 24 }
 app:open("/work/project")
 app:lua([[
-  -- Count the bundled function without replacing it. It looks for this pattern
-  -- once per text.
   calls = 0
   local gmatch = string.gmatch
   function string.gmatch(text, pattern)
@@ -17,14 +13,16 @@ app:lua([[
   end)
 ]])
 
+--- How often the bundled function ran since the last time. It looks for one
+--- pattern once per text, so counting that does not replace it.
 local function calls()
   local count = tonumber(app:lua("=calls"))
   app:lua("calls = 0")
   return count
 end
 
--- Where the first cell of a target is, each time that it shows. A click can
--- move the composer to the other window, so ask again after one.
+--- Where the first cell of a target is, each time that it shows. A click can
+--- move the composer to the other window, so ask again after one.
 local function find(text)
   local found, y = {}, 0
   for line in (app:screen() .. "\n"):gmatch("(.-)\n") do
@@ -72,7 +70,6 @@ assert(#find("src/one60.rs") == 2, app:screen())
 check(60, 1)
 check(60, 2)
 
--- Scroll one window. The other keeps its place.
 app:feed("<C-u><C-u>")
 assert(#find("src/one60.rs") == 1, app:screen())
 local above = 0
@@ -85,7 +82,6 @@ for n = 30, 59 do
 end
 assert(above > 8, app:screen())
 
--- Without the function a click finds nothing, even though no text changed.
 calls()
 app:lua("saved = naive.transcript.actions naive.transcript.actions = nil")
 assert(click("src/one60.rs", 1) == "nil")
@@ -93,8 +89,6 @@ app:lua("naive.transcript.actions = saved")
 check(60, 1)
 assert(calls() == 1)
 
--- A plugin can find targets from what its projection saw last. Each window
--- keeps its own, also when the plugin wraps the bundled function.
 app = naive.headless.new { width = 132, height = 25 }
 app:open("/work/project")
 app:lua([[

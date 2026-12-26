@@ -1,13 +1,10 @@
--- Where the project pickers look for directories. Edit `sources` from init.lua.
-
 ---A function that calls `done` once with absolute paths, best first.
 ---@alias Naive.ProjectSource fun(done: fun(paths: string[]))
 
 local M = {}
 
--- The host resolves symlinks in the data directory before saving the path.
 local prefix = ".naive-scratch-"
-local length = #prefix + 8 -- Random characters from naive.fs.tempdir.
+local length = #prefix + 8
 
 ---@param path string
 ---@return boolean
@@ -42,7 +39,6 @@ end
 ---@param opts? Naive.ProcessOptions
 ---@return Naive.ProjectSource
 function M.command(command, opts)
-  -- The current project may be gone, and a source does not depend on it.
   opts = opts or { cwd = "/", timeout = 2000 }
   return function(done)
     naive.system(command, opts, function(result)
@@ -54,7 +50,6 @@ function M.command(command, opts)
   end
 end
 
--- Directories you visit often, by frequency and recency.
 M.zoxide = M.command({ "zoxide", "query", "--list" })
 
 ---Directories directly under each NAIVE_PROJECTS root, by name.

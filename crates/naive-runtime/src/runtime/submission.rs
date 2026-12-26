@@ -102,7 +102,6 @@ impl Runtime {
     }
 
     pub(super) fn process_submissions(&mut self, app: &mut App, mut update: Update) -> Update {
-        // Disconnecting can finish a turn while a listener is suspended.
         for index in (0..self.submissions.len()).rev() {
             let run = self.submissions[index].submit.run;
             if app.sessions()[run.session.index()]

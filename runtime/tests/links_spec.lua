@@ -89,7 +89,6 @@ t.it("uses open for file links, paths and web links without an editor", function
     opened = argv
     return { code = 0 }
   end
-  -- Each cited line is its own destination.
   local expected = {
     "/tmp/A & B.pdf", "/work/project/src/main.rs", "/work/project/src/main.rs",
     "/tmp/Meeting notes (draft).md", "/work/project/README.md", "/work/project/README.md",

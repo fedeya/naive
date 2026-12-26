@@ -1,5 +1,3 @@
--- Run with: naive --config examples/run.lua
--- Space x asks for a command and follows its output in the same dialog.
 local ui = require("naive.ui")
 
 local function open()

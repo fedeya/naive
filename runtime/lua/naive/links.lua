@@ -2,14 +2,11 @@ local M = {}
 
 local target = require("naive.link_target")
 
--- Rendering can happen outside an action. Resolve the working directory
--- when the user clicks or opens the picker.
 local function resolve(link)
   if link:sub(1, 2) ~= "./" then return link end
   return naive.projects.current():gsub("/$", "") .. link:sub(2)
 end
 
--- A click carries one string. Links never contain control characters.
 local function encode(link, line, column)
   if not line then return link end
   return ("%s\n%d%s"):format(link, line, column and ":" .. column or "")
@@ -22,8 +19,6 @@ local function decode(value)
   return link or value, { line = tonumber(line), column = tonumber(column) }
 end
 
--- Read source text so line wrapping never splits a target. Keep parentheses
--- inside URLs and use the destination even when a label looks like a link.
 local function collect(text, add)
   local from = 1
   local function plain(chunk)
@@ -68,11 +63,11 @@ function M.actions(kind, text)
   return actions
 end
 
--- It only reads its arguments, so windows can share what it finds. This holds
--- for this very function. One that wraps it can depend on the window.
+--- Windows can share what it finds, because it only reads its arguments. This
+--- holds for this very function. One that wraps it can depend on the window.
+---@private
 M._shared = M.actions
 
--- A user handler registered after the defaults gets first refusal.
 ---@alias Naive.LinkHandler fun(link: string, position: Naive.FilePosition): boolean?
 ---@type Naive.LinkHandler[]
 local handlers = {}
@@ -94,7 +89,6 @@ function M.open(link)
   if not link then return end
   local position
   link, position = decode(link)
-  -- A handler can wait for a program while a plugin changes the list.
   for _, handler in ipairs({ table.unpack(handlers) }) do
     if handler(link, position) then return end
   end
