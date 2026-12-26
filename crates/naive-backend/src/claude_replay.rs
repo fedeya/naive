@@ -187,6 +187,49 @@ fn pair<'a>(spec: &'a Spec, flag: &str) -> Option<&'a str> {
 }
 
 #[test]
+fn claude_suggestion_follows_the_result_once() {
+    let mut agent = Agent::new();
+    agent.workspace.set_draft(agent.session, "Review".into());
+    let mut submission = agent.workspace.submit(agent.session).unwrap();
+    let run = submission.run;
+    submission
+        .options
+        .insert("prompt_suggestions".into(), "on".into());
+    agent.act(Action::Submit(submission));
+    assert_eq!(
+        pair(&agent.started[0], "--prompt-suggestions"),
+        Some("true")
+    );
+    agent.begin();
+    let suggestion =
+        json!({"type":"prompt_suggestion","session_id":CONVERSATION,"suggestion":"Fix it"});
+    agent.receive(suggestion.clone());
+    agent.finish();
+    let out = agent
+        .protocol
+        .process(agent.process, Event::Message(suggestion.clone()))
+        .unwrap();
+    assert!(
+        matches!(&out[..], [Output::Event(AgentEvent::Signal {run: id, data})]
+        if *id == run && data == &json!({"kind":"prompt_suggestion","text":"Fix it"}))
+    );
+    agent.receive(suggestion);
+
+    // A follow-up should not kill a background process just to turn suggestions off.
+    agent.receive(json!({"type":"system","subtype":"background_tasks_changed",
+        "tasks":[{"task_id":"server"}]}));
+    let next = agent
+        .workspace
+        .follow_up(agent.session, "Continue".into(), None)
+        .unwrap();
+    agent.act(Action::Submit(next));
+    assert!(agent.killed.is_empty());
+    agent.begin();
+    agent.finish();
+    agent.receive(json!({"type":"prompt_suggestion","suggestion":"Ignore this"}));
+}
+
+#[test]
 fn thinking_is_separate_from_answers_and_skips_signatures_and_hidden_blocks() {
     let mut agent = Agent::new();
     agent.submit("review");

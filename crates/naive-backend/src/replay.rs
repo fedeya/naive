@@ -20,7 +20,8 @@ impl Default for Protocol {
         .unwrap();
         assert!(!conn.ready());
         assert!(
-            matches!(&conn.drain()[..], [Output::Send(req)] if req["method"]=="initialize" && req["id"]==0)
+            matches!(&conn.drain()[..], [Output::Send(req)] if req["method"]=="initialize" && req["id"]==0
+                && req["params"]["capabilities"]["experimentalApi"] == true)
         );
         let init = conn.receive(json!({"id":0, "result":{}})).unwrap();
         assert!(
@@ -142,6 +143,60 @@ fn starting() -> (Protocol, RunId) {
     let (run, _) = submit(&mut ws, id, &mut p);
     p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
     (p, run)
+}
+
+#[test]
+fn sample_only_after_an_opted_in_draft_completes() {
+    for (enabled, draft, status) in [
+        (true, true, "completed"),
+        (false, true, "completed"),
+        (true, false, "completed"),
+        (true, true, "interrupted"),
+    ] {
+        let mut p = Protocol::default();
+        let mut ws = Workspace::default();
+        let id = ws.open("/a".into());
+        ws.set_draft(id, "Review".into()).unwrap();
+        let mut submission = ws.submit(id).unwrap();
+        let run = submission.run;
+        assert!(submission.from_draft);
+        submission.from_draft = draft;
+        if enabled {
+            submission
+                .options
+                .insert("prompt_suggestions".into(), "on".into());
+        }
+        p.command(Action::Submit(submission));
+        p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+        p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+        let out = p.receive(json!({"method":"turn/completed","params":{
+            "threadId":"a","turn":{"id":"current","status":status}
+        }}));
+        assert!(matches!(
+            out.first(),
+            Some(Output::Event(AgentEvent::Turn {
+                change: Change::Finished(_),
+                ..
+            }))
+        ));
+        if !enabled || !draft || status != "completed" {
+            assert_eq!(out.len(), 1);
+            continue;
+        }
+        let Output::Send(req) = &out[1] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(req["method"], "thread/sample");
+        assert_eq!(req["params"]["threadId"], "a");
+        assert_eq!(req["params"]["expectedTurnId"], "current");
+        assert_eq!(req["params"]["effort"], "low");
+        let out =
+            p.receive(json!({"id":req["id"],"result":{"sourceTurnId":"current","text":"Fix it"}}));
+        assert!(
+            matches!(&out[..], [Output::Event(AgentEvent::Signal {run: id, data})]
+            if *id == run && data == &json!({"kind":"prompt_suggestion","text":"Fix it"}))
+        );
+    }
 }
 
 #[test]

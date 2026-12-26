@@ -145,6 +145,20 @@ The [Codex options](../runtime/lua/naive/backends/codex/options.lua) read `confi
 
 Store the run handle with its corresponding remote turn. The host binds the handle to one local session and turn. `run.session` is a numeric local ID. Keep different sessions independent while responses interleave.
 
+`run.from_draft` is true for a submission from the session draft. Use it to skip optional work for background follow-ups. To pass temporary information such as a predicted prompt or a provider quota update to a UI plugin, call `run:signal(data)` with a JSON-compatible table. This works even after `run:finish`. Naive drops signals from superseded runs and deleted sessions. Signals stay out of storage and the transcript.
+
+```lua
+-- In the backend
+run:signal { kind = "quota", label = "20 requests left" }
+
+-- In a UI plugin
+naive.on("session.signal", function(event)
+  if event.data.kind == "quota" then naive.notify(event.data.label) end
+end)
+```
+
+The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "prompt_suggestion", text = "Check the error path" }`. The bundled Codex and Claude adapters request predictions only when configured with `prompt_suggestions = "on"`. Claude Code sets this flag at process startup. While background commands are running, Naive keeps the existing process and its flag. Claude may still generate a prediction for an automated follow-up in that process. Naive discards it.
+
 - While waiting for confirmation, call `run:progress(key)` to report a delivery step for a prompt or follow-up. Use a nonempty string such as `"connecting"`, `"resuming"` or `"working"`, or define your own key. The default is `"sending"`. The [UI maps keys to labels](ui.md#colors-and-message-layout). Progress updates leave the saved draft intact and stop applying once the agent confirms delivery or the turn ends.
 - Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment clears the progress label from the activity row. The editor is already available for the next draft.
 - If the agent generates a title itself, call `run:title(text)` after `run:started` when `run.wants_title` is true. The first valid suggestion can replace the initial local title even after `run:finish`. Otherwise, register a [provider for questions](ui.md#ask-an-agent) under the backend’s name in the UI configuration, and the bundled [titles plugin](persistence.md#session-titles) asks it.

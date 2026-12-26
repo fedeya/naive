@@ -69,6 +69,8 @@
 ---@field text? string Replace output when present, preserve it when omitted.
 
 ---@class Naive.Run
+---@field from_draft boolean Whether the submission came from the session draft.
+---@field signal fun(self: Naive.Run, data: table) Send temporary JSON data to session.signal listeners.
 ---@field wants_title boolean Whether the first prompt can receive a native title.
 ---@field title fun(self: Naive.Run, text: string) Suggest a title after started, even after finish.
 ---@field item fun(self: Naive.Run, snapshot: Naive.ItemSnapshot)

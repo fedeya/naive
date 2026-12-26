@@ -77,6 +77,7 @@
 ---@field params Naive.CodexEvent
 
 ---@class Naive.CodexTurnState: Naive.CodexOpening
+---@field suggest? boolean
 ---@field turn? string
 ---@field cwd string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
@@ -181,6 +182,7 @@ local function connect(rpc)
   ---@param ready fun()
   function api.initialize(ready)
     rpc:request("initialize", {
+      capabilities = { experimentalApi = true }, -- Required by thread/sample.
       clientInfo = { name = "naive", title = "Naive", version = worker.version },
     }, function(result, err)
       if err or not result then error(error_message(err, "Failed to start Codex")) end
@@ -349,6 +351,18 @@ local function connect(rpc)
       active[thread] = nil
       if turn.status == "completed" or turn.status == "interrupted" then
         run:finish(turn.status)
+        if a.suggest and turn.status == "completed" then
+          rpc:request("thread/sample", {
+            threadId = thread, expectedTurnId = a.turn, turnTrigger = "automation", effort = "low",
+            prompt = "Predict what the user would type next in their language and style. "
+              .. "Return only their message in fewer than 20 words, or nothing if there is no clear next step. "
+              .. "Ignore automated messages. Do not use tools.",
+          }, function(result)
+            if type(result) == "table" and result.sourceTurnId == a.turn and type(result.text) == "string" then
+              run:signal { kind = "prompt_suggestion", text = result.text }
+            end
+          end)
+        end
       else
         run:finish("failed", error_message(turn.error, "Turn failed"))
       end
@@ -418,6 +432,7 @@ local function connect(rpc)
   local function start_turn(run, thread, text, chosen, cwd)
     ---@type Naive.CodexTurnState
     local a = { run = run, cwd = cwd, early = {}, requests = {}, edits = {}, thoughts = {} }
+    a.suggest = run.from_draft and chosen.prompt_suggestions == "on"
     active[thread] = a
     local params = options.turn(chosen, config)
     -- The session can move between turns, and the thread stays open.

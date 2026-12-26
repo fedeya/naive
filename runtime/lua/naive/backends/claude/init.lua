@@ -18,6 +18,7 @@
 ---@field lines string[]
 
 ---@class Naive.ClaudeMessage
+---@field suggestion? string
 ---@field type string
 ---@field subtype? string
 ---@field content? unknown
@@ -84,6 +85,7 @@
 ---@field moves table<string, true> Calls that enter or leave a worktree.
 
 ---@class Naive.ClaudeConversation
+---@field suggest? boolean Expect one suggestion after a successful result.
 ---@field integration? Naive.AgentIntegration
 ---@field id? string
 ---@field cwd string Where Naive last asked it to work.
@@ -213,6 +215,7 @@ local function connect()
         if item then turn.run:item(item) end
       end
     end
+    conversation.suggest = conversation.suggest and status == "completed"
     turn.run:finish(status, reason)
     retire()
   end
@@ -538,6 +541,12 @@ local function connect()
         end
       end
       return
+    elseif kind == "prompt_suggestion" then
+      if not turn and conversation.suggest and message.session_id == conversation.id and str(message.suggestion) then
+        conversation.suggest = false
+        conversation.run:signal { kind = "prompt_suggestion", text = message.suggestion }
+      end
+      return
     elseif kind == "result" then
       return result(conversation, message)
     elseif kind == "system" and message.subtype == "background_tasks_changed" then
@@ -546,6 +555,7 @@ local function connect()
     elseif not turn and kind == "system"
         and (message.subtype == "task_notification" or message.subtype == "init") then
       -- The notification precedes the empty task list and the answer.
+      conversation.suggest = false
       conversation.woken = true
       return background(conversation)
     end
@@ -732,7 +742,11 @@ local function connect()
       run = run, text = text, uuid = uuid(), sent = false, begun = false, interrupted = false, spoke = false,
       counts = {}, items = {}, requests = {}, thoughts = {}, moves = {},
     }
-    local launch = options.launch(chosen)
+    local suggest = run.from_draft and chosen.prompt_suggestions == "on"
+    -- Changing this CLI flag restarts Claude. Keep its background commands alive.
+    if conversation.process and #conversation.tasks > 0 then suggest = conversation.launch.suggest end
+    conversation.suggest = run.from_draft and suggest
+    local launch = options.launch(chosen, suggest)
     if not conversation.process then
       start(conversation, launch)
       send(conversation)

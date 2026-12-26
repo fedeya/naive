@@ -582,6 +582,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. Work that it started can go on. |
 | `session.background` | `session` | `session.background` changed. It counts the commands and subagents that the latest turn left running, as far as its [backend reports them](backends.md#turn-events). |
 | `session.directory` | `session`, `cwd` | An agent [reports](backends.md#turn-events) that it works in `cwd` now. The session is still in `session.cwd`. |
+| `session.signal` | `session`, `data` | A backend sent [temporary data](backends.md#turn-events) from the session’s latest run. |
 | `session.moved` | `session`, `from`, `followed` | A session changed its directory from `from` to `session.cwd`. `followed` is true if its agent was already there. |
 | `session.idle` | `session`, `outcome`, `delegated` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back, unless `delegated` is true. In that case the parent session was waiting for the turn. |
 | `github.scan` | Empty table | A scheduled PR check is due. |
@@ -1526,6 +1527,16 @@ Type `/` at the start of a draft to see the [registered commands](#command-line)
 
 Try `/si` followed by `Tab` to start a side question or `/set model=` to browse the active agent's models.
 
+To suggest the next message after a reply, add this to `init.lua` and restart the workspace.
+
+```lua
+naive.backends.setup("*", { prompt_suggestions = "on" })
+```
+
+Replace `"*"` with `"codex"` or `"claude"` to enable just one agent. Suggestions are off by default and can use additional model quota. Codex needs App Server with `thread/sample`. Claude Code needs `--prompt-suggestions`. OpenCode has no built-in predictions.
+
+After a successful turn from the draft, a prediction may appear in gray in the empty input. In insert mode, press `Tab` to make it an editable draft or `Esc` to dismiss it. Typing your own message also dismisses it. Only an accepted suggestion becomes part of the draft. You can undo the insertion with `Esc` then `u`. Press `Enter` to send an edited or accepted draft.
+
 Type `@` after a space or newline, or at the start of the draft, to complete an agent name. Mentions stay in the message as written, including the first word. For example, `@claude Compare this with @codex` goes to the current chat. Use [`/spawn <agent> <task>`](projects.md#delegate-a-task) to start a background task.
 
 | Keys in the default prompt | Action |
@@ -1591,7 +1602,8 @@ require("naive.defaults").setup {
 - A modal input can supply `conceal(text)` to display shorter labels for ranges of the draft, such as session mentions or Markdown links. Return sorted, non-overlapping `{ start, finish, text? }` records. Use zero-based UTF-8 byte offsets with an exclusive end. Omitting `text` hides the range. Return `nil` or an empty list to leave the draft unchanged. Wrapping and cursor placement follow the visible text. By default, moving the cursor into a range reveals its source. See [draft display options](#draft-display-options). Visual mode reveals all ranges so selections, yanks and edits use the original text. Saving and submitting always use the full draft.
 - A draft's `on_submit` can return `"consume"` after handling a local command. This clears the originating draft before applying the command's requests, even when the command opens a picker or switches sessions. A callback error leaves the draft in place.
 - In `init.lua` or an action callback, use `naive.keymap.set("i", "jk", "<Esc>")` to leave insert mode in any modal draft. The action can also be a Lua function, for example `naive.keymap.set("i", ";;", require("naive.pickers").projects)`. Only printable sequences are supported. A partial match waits up to `naive.g.insert_timeout` milliseconds (default 300) for each next key. Unmatched characters become draft text. Pasting bypasses mappings. Remove a mapping with `naive.keymap.del("i", "jk")`. Normal mappings, dialogs, plain fields and terminals are independent.
-- `insert_keys` maps control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. They take precedence over panel navigation while editing. Ctrl-c, Tab and Enter are reserved. The picker and embedded terminals keep their own input handling.
+- `insert_keys` maps `<Tab>`, `<Esc>` and control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. A completion menu handles Tab first. Ctrl-c, Ctrl-i and Enter (Ctrl-m) are reserved. The picker and embedded terminals keep their own input handling.
+- For a suggestion or a draft history entry, use `placeholder` to preview text in an empty input. A modal input wraps it up to `max_rows`. Bind `<Tab>` only while the preview is available. Compare `session.updated_at` with the timestamp you captured earlier to detect intervening edits, even if the draft is empty again. The [suggestions plugin](../runtime/lua/naive/suggestions.lua) provides the placeholder and bindings together through `require("naive.suggestions").for_draft(ctx.session)`.
 - `title` names the panel in the status line and supplies the default placeholder. Set `border = true` for a frame with optional `label`, `badge = ui.span(...)` and right-aligned `hint`. The border adds two rows and four columns. Leave at least one cell for editing after all decorations.
 
 The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix without sending. See [sessions, resources and views](resources.md) for the ownership model.

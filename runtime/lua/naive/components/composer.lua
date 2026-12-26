@@ -2,6 +2,7 @@ local conversation = require("naive.conversation")
 local engine = require("naive.defaults.completion")
 local pickers = require("naive.pickers")
 local side = require("naive.side")
+local suggestions = require("naive.suggestions")
 local ui = require("naive.ui")
 
 ---@param ctx Naive.Context
@@ -11,6 +12,7 @@ return function(ctx)
   if not id then return nil end
   local session = ctx.session
   ---@cast session Naive.ActiveSession
+  local suggestion, keys = suggestions.for_draft(session)
   -- Keep permissions visible when other panes leave little room.
   ---@param width integer
   ---@return Naive.InputFooter
@@ -28,6 +30,12 @@ return function(ctx)
     end
     local first = #fields
     width = width - naive.str.width(fields[first].text)
+    local hint
+    if suggestion then
+      if width >= 26 then hint = "Tab accept   Esc dismiss"
+      elseif width >= 12 then hint = "Tab accept" end
+      if hint then width = width - #hint - 2 end
+    end
     while first > 1 do
       width = width - naive.str.width(fields[first - 1].text) - 3
       if width < 0 then break end
@@ -39,7 +47,8 @@ return function(ctx)
       right[#right + 1] = ui.span(" · ", "muted")
       right[#right + 1] = fields[i]
     end
-    return { right = right }
+    local left = hint and { ui.span(hint, "muted") } or nil
+    return { left = left, right = right }
   end
 
   local suggest = engine:provider({
@@ -56,7 +65,8 @@ return function(ctx)
     key = "composer-" .. id,
     buffer = ctx.draft,
     title = "Prompt",
-    placeholder = "Write a message…",
+    placeholder = suggestion or "Write a message…",
+    insert_keys = keys,
     vim = true,
     height = margin + top + 2,
     padding = 2,
