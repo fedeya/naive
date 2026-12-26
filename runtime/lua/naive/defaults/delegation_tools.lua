@@ -2,6 +2,7 @@ local delegation = require("naive.delegation")
 local prompts = require("naive.scheduled_prompts")
 local pull_request = require("naive.waits.pull_request")
 local turns = require("naive.waits.session")
+local activity = require("naive.waits.activity")
 local moves = require("naive.moves")
 
 local function text(description) return { type = "string", description = description } end
@@ -107,6 +108,11 @@ register("schedule_prompt", "Send a prompt to this session later, repeatedly, or
   session_id = text("Run once when this session finishes a turn. From list_sessions or an @ mention."),
 }, { "prompt" }, schedule,
   [[Use schedule_prompt with every_minutes, time or run_at only when the user asks. When the work cannot continue until a pull request merges or another session finishes, pass pull_request or session_id with what to do next, then end your turn. Naive wakes you with that prompt. Do not poll or sleep.]])
+
+register("watch_pull_request", "Watch an open pull request for this session, and link it. Naive wakes you when its checks fail or pass, somebody comments or reviews, or it conflicts with its base. The watch stays on until the pull request merges or closes. Stop it with cancel_schedule.", {
+  url = text("Full https://github.com/owner/repo/pull/number URL."),
+}, { "url" }, activity.watch,
+  [[When the user wants a pull request seen through, such as until its checks pass or its review is answered, call watch_pull_request after you push and end your turn. Do not poll or sleep. Call it once per pull request, not on each wake.]])
 
 register("list_schedules", "List this session's schedules and the current local time.", {}, nil, prompts.show)
 

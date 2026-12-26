@@ -532,9 +532,9 @@ end)
 
 - `happened(on, match, event)` returns how many schedules it made due. `match` is a key or a function of the schedule and its session. The prompt action puts `event.text` before the prompt and names the transcript row after `event.label`.
 - `waiting(on)` returns the schedules that still wait, each with its `session`, for a plugin that has to ask a server or look after a restart. Paused sessions are left out. Change `entry.wait.state` or `entry.wait.problem` and call `save(entry.session.id, entry)`. The state comes back after a restart, and the problem tells the agent and the user why nobody can tell yet.
-- A plugin that polls runs its own timer with `naive.defer`.
+- A plugin that polls runs its own timer with `naive.defer`. For pull requests, [`naive.waits.poll`](../runtime/lua/naive/waits/poll.lua) asks about each one in turn, reports lookups that keep failing and stops when nothing waits.
 
-The two bundled waits have no other access. [`naive.waits.pull_request`](../runtime/lua/naive/waits/pull_request.lua) offers `wait(url)` and reports `url`, `merged`, `text` and `label`. [`naive.waits.session`](../runtime/lua/naive/waits/session.lua) offers `wait(uuid)` and reports `session_id`, `outcome`, `text` and `label`.
+The bundled waits have no other access. [`naive.waits.pull_request`](../runtime/lua/naive/waits/pull_request.lua) offers `wait(url)` and reports `url`, `merged`, `text` and `label`. [`naive.waits.session`](../runtime/lua/naive/waits/session.lua) offers `wait(uuid)` and reports `session_id`, `outcome`, `text` and `label`. [`naive.waits.activity`](../runtime/lua/naive/waits/activity.lua) is the action behind [`watch_pull_request`](agent-tools.md#watch-a-pull-request). It adds its schedule again after each run to keep watching.
 
 ### Event listeners
 

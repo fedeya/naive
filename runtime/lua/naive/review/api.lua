@@ -37,6 +37,42 @@ local function graphql(query, variables, done)
   end, { query = query, variables = variables })
 end
 
+local activity = [[
+  query PullRequestActivity($owner:String!, $name:String!, $number:Int!) {
+    viewer { login }
+    repository(owner:$owner, name:$name) {
+      pullRequest(number:$number) {
+        state mergeable headRefOid
+        comments(last:30) { nodes { author { login } authorAssociation createdAt body url } }
+        reviews(last:20) { nodes {
+          author { login } authorAssociation submittedAt state body url
+          comments(first:20) { nodes { path line body } }
+        } }
+        commits(last:1) { nodes { commit { oid statusCheckRollup { state
+          contexts(first:100) { totalCount nodes { ...check } } rest: contexts(last:100) { nodes { ...check } }
+        } } } }
+      }
+    }
+  }
+  fragment check on StatusCheckRollupContext {
+    ... on CheckRun { name conclusion url: detailsUrl }
+    ... on StatusContext { name: context conclusion: state url: targetUrl }
+  }
+]]
+
+---The latest checks, comments and reviews in one small request, to ask often.
+---GitHub lists at most 100 checks at once, so take them from both ends. With
+---fewer than 200, `contexts` and `rest` share some.
+function M.activity(pr, done)
+  local owner, name = pr.repo:match("^([^/]+)/(.+)$")
+  graphql(activity, { owner = owner, name = name, number = tonumber(pr.number) }, function(data, err)
+    if err then return done(nil, err) end
+    local pull = type(data.repository) == "table" and data.repository.pullRequest
+    if type(pull) ~= "table" or type(pull.headRefOid) ~= "string" then return done(nil, "Incomplete GitHub response") end
+    done(pull, nil, type(data.viewer) == "table" and data.viewer.login or nil)
+  end)
+end
+
 -- Request GitHub's rendered bodies and retain Markdown for bot reports and fallback.
 local overview = [[
   query ReviewOverview($owner:String!, $name:String!, $number:Int!,
