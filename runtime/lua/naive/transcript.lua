@@ -221,5 +221,8 @@ return {
     connecting = { ui.span("Connecting…", "muted") },
     resuming = { ui.span("Resuming…", "muted") },
     working = { ui.span("Working…", "muted") },
+    reconnecting = { ui.span("Reconnecting…", "muted") },
+    retrying = { ui.span("Retrying…", "muted") },
+    compacting = { ui.span("Compacting…", "muted") },
   },
 }

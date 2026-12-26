@@ -59,6 +59,26 @@ end)
 t.describe("Activity footer", function()
   local activity = require("naive.components.activity")
 
+  t.it("shares the spinner row with temporary activity and gives delivery priority", function()
+    local ctx = { width = 48, height = 8, status = "working", elapsed_ms = 0,
+      interrupt = function() end, vim = true }
+    local idle = activity(ctx)
+    ctx.activity = "reconnecting"
+    t.eq("Reconnecting…", activity(ctx)[2][4].text)
+    ctx.progress = "sending"
+    t.eq("Sending…", activity(ctx)[2][4].text)
+    ctx.progress = nil
+    ctx.activity = "compacting"
+    t.eq("Compacting…", activity(ctx)[2][4].text)
+    ctx.width = 20
+    local narrow = activity(ctx)[2]
+    t.eq(ctx.interrupt, narrow[#narrow].on_click)
+    t.eq(4, #narrow)
+    ctx.width = 48
+    ctx.activity = nil
+    t.eq(idle, activity(ctx))
+  end)
+
   t.it("keeps the gap outside the transcript and yields it in short windows", function()
     local ctx = { width = 48, height = 8, status = "sending", elapsed_ms = 0,
       progress = "sending", interrupt = function() end, vim = true }

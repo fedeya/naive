@@ -55,7 +55,7 @@ local function activity(ctx)
   if ctx.status ~= "sending" and ctx.status ~= "working" then return end
   local config = naive.transcript
   local spinner = not ctx.waiting and config.spinner
-  local progress = config.progress[ctx.progress]
+  local progress = config.progress[ctx.progress or ctx.activity]
   if not (spinner or progress or ctx.interrupt) then return end
 
   local label = ctx.interrupt and interrupt_label(ctx)

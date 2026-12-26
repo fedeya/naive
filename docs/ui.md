@@ -1396,7 +1396,7 @@ naive.transcript.spinner = {
 }
 ```
 
-Set `naive.transcript.progress` entries in `init.lua` to customize the activity row. Each [backend progress key](backends.md#turn-events) can have a string or an array of spans. Keys without an entry have no label. [Custom projections](transcript.md#choosing-which-blocks-to-show) can still read them through `turn.progress`.
+Set `naive.transcript.progress` entries in `init.lua` to customize the activity row. Each [backend progress or activity key](backends.md#turn-events) can have a string or an array of spans. Keys without an entry have no label. [Custom projections](transcript.md#choosing-which-blocks-to-show) can still read delivery progress through `turn.progress` and temporary activity through `turn.activity`. The default footer shows `reconnecting`, `retrying` or `compacting` beside the spinner when no prompt is awaiting delivery.
 
 ```lua
 naive.transcript.progress.resuming = { naive.ui.span("Reopening session…", "info") }
@@ -1416,7 +1416,7 @@ naive.transcript.footer = function(ctx)
 end
 ```
 
-The callback runs on each draw with the latest turn's `status`, `progress`, `error` and `waiting` (pending requests). It also receives `session`, `window`, available `width` and `height`, input `mode` and `vim` (a modal input has focus). `ctx.interrupt` is available when the backend supports interrupting the active turn. It only targets the turn shown when the callback ran.
+The callback runs on each draw with the latest turn's `status`, `progress`, `activity`, `error` and `waiting` (pending requests). It also receives `session`, `window`, available `width` and `height`, input `mode` and `vim` (a modal input has focus). `ctx.interrupt` is available when the backend supports interrupting the active turn. It only targets the turn shown when the callback ran.
 
 When a window is anchored in history, `ctx.follow` is a callback that returns that window to live output. It is absent while the window already follows output or shows its latest row. During rendering, `local turn, id, bytes = ctx.latest_item("message")` returns an opaque token for the latest turn and the ID and text byte count of its last item of that kind. The last two values are `nil` if there is no match. A footer can also use this with `"command"` to track shell output without copying bodies.
 

@@ -186,6 +186,7 @@ pub enum Change {
     /// Attach to an already accepted prompt without consuming a local draft.
     Joined(ConversationRef, String),
     Progress(String),
+    Activity(Option<String>),
     Started(ConversationRef),
     Steered(Result<(), String>),
     Item(ItemSnapshot),
@@ -297,6 +298,8 @@ pub struct Turn {
     pub notice: Option<String>,
     /// A backend-defined key while the initial prompt or follow-up awaits confirmation.
     pub progress: Option<String>,
+    /// Temporary backend activity independent of prompt delivery.
+    pub activity: Option<String>,
     draft_revision: Option<u64>,
     // Draft revision and index of the unacknowledged prompt item.
     /// The draft revision to restore on rejection, if it came from there.
@@ -346,6 +349,7 @@ impl Turn {
             draft_revision,
             steering: None,
             progress: None,
+            activity: None,
         }
     }
 
@@ -402,6 +406,7 @@ impl Turn {
         self.item_index = HashMap::new();
         self.status = Status::Finished(outcome);
         self.progress = None;
+        self.activity = None;
         self.requests.clear();
         self.notice = None;
     }
@@ -593,6 +598,8 @@ impl Session {
         match change {
             Change::Progress(key) if turn.progress.is_some() => turn.progress = Some(key),
             Change::Progress(_) => return false,
+            Change::Activity(key) if turn.status == Status::Running => turn.activity = key,
+            Change::Activity(_) => return false,
             Change::Started(reference) if turn.status == Status::Sending => {
                 if self.title.is_none() {
                     self.title = crate::title_from_prompt(&turn.prompt);

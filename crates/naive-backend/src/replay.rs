@@ -932,6 +932,50 @@ fn item_event(method: &str, item: &Value) -> Value {
 }
 
 #[test]
+fn retry_and_compaction_are_temporary_and_leave_notices_alone() {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let session = ws.open("/app".into());
+    submit(&mut ws, session, &mut p);
+    p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}})),
+    );
+    let error = |retry: bool, message: &str| {
+        json!({"method":"error","params":{"threadId":"a","turnId":"current",
+            "willRetry":retry,"error":{"message":message}}})
+    };
+    fn turn(ws: &Workspace) -> &naive_core::Turn {
+        ws.sessions()[0].active_turn().unwrap()
+    }
+    apply(&mut ws, p.receive(error(false, "Check permissions")));
+    apply(&mut ws, p.receive(error(true, "Waiting for the network")));
+    assert!(p.receive(error(true, "Reconnecting…")).is_empty());
+    assert_eq!(turn(&ws).activity.as_deref(), Some("reconnecting"));
+    assert_eq!(turn(&ws).notice.as_deref(), Some("Check permissions"));
+    let delta = |method: &str, id: &str| {
+        json!({"method":method,"params":{
+            "threadId":"a","turnId":"current","itemId":id,"delta":"ok"
+        }})
+    };
+    apply(
+        &mut ws,
+        p.receive(delta("item/commandExecution/outputDelta", "cmd")),
+    );
+    assert_eq!(turn(&ws).activity.as_deref(), Some("reconnecting"));
+    apply(&mut ws, p.receive(delta("item/agentMessage/delta", "m")));
+    assert_eq!(turn(&ws).activity, None);
+
+    let compact = json!({"type":"contextCompaction","id":"c"});
+    apply(&mut ws, p.receive(item_event("item/started", &compact)));
+    assert_eq!(turn(&ws).activity.as_deref(), Some("compacting"));
+    apply(&mut ws, p.receive(item_event("item/completed", &compact)));
+    assert_eq!(turn(&ws).activity, None);
+    assert_eq!(turn(&ws).notice.as_deref(), Some("Check permissions"));
+}
+
+#[test]
 fn mcp_calls_match_in_live_and_saved_turns() {
     use naive_core::ItemStatus;
 

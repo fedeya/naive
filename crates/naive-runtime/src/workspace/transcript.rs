@@ -64,6 +64,7 @@ pub(super) fn status(spec: &Table, turn: &Turn) -> Result<()> {
     };
     spec.set("status", status)?;
     spec.set("progress", turn.progress.as_deref())?;
+    spec.set("activity", turn.activity.as_deref())?;
     spec.set("error", error)
 }
 
