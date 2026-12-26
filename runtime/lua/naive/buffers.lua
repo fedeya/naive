@@ -65,7 +65,9 @@ return function(lent, entry_for)
     local data = model(opts.buffer)
     assert(not callback or type(callback) == "function", "expected a function")
     assert(not opts.target or opts.target == "item", "expected item target")
-    assert(keys ~= "" and not keys:find("%c"), "expected printable keys")
+    local printable = keys:gsub("<leader>", "")
+    assert(keys ~= "" and not keys:find("%c") and (keys == "<CR>" or not printable:find("<[^>]+>")),
+      "expected printable keys, <leader> or <CR>")
     for _, name in ipairs(type(mode) == "table" and mode or { mode }) do
       local layer = assert(data.maps[name], "expected n or x")
       layer[keys] = callback and { callback = callback, target = opts.target }
@@ -235,7 +237,7 @@ return function(lent, entry_for)
 
   -- Commit only mounts from the last successful pass. A hidden host still
   -- owns its slots, but no action can use its old presentation.
-  local function publish(live, drawn, frames, mounted, visible)
+  local function publish(live, drawn, frames, mounted, visible, composed)
     presented = {}
     for _, frame in ipairs(frames) do
       local key, host = frame.key, frame.host
@@ -247,7 +249,11 @@ return function(lent, entry_for)
     end
     local pins = {}
     for key, slot in pairs(slots) do
-      if not presented[key] and (not slot.host or drawn[slot.host] or live[slot.host] ~= slot.resource) then
+      -- No layout was published during cover or error recovery. Real window
+      -- closure still releases every slot even if the root keeps failing.
+      local closed = slot.host and live[slot.host] ~= slot.resource
+      local removed = composed and (not slot.host or drawn[slot.host]) and not presented[key]
+      if closed or removed then
         slots[key] = nil
       else
         for buffer in pairs(slot.readers) do

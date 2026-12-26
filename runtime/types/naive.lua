@@ -418,7 +418,7 @@
 ---@class Naive.Windows
 ---@field open fun(resource: Naive.WindowResource|Naive.Document, opts?: Naive.OpenWindow)
 ---@field place fun(id: integer, opts: Naive.Placement)
----@field set_resource fun(id: integer, resource: Naive.WindowResource) Rebind a window without changing its ID or taking focus.
+---@field set_resource fun(id: integer, resource: Naive.WindowResource|Naive.Document) Rebind a window without changing its ID or taking focus.
 ---@field list fun(): Naive.Window[] All leaves in this client, including hidden tabs.
 ---@field get fun(id: integer): Naive.Window?
 ---@field find fun(filter: {resource?: Naive.WindowResource, primary?: Naive.Document, uri?: string, group?: string, visible?: boolean}): Naive.Window?

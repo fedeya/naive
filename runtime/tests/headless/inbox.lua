@@ -111,3 +111,164 @@ slots:lua([[assert(last[4] == top); naive.windows.close(win)]])
 slots:click(2, 2)
 slots:feed("X")
 slots:lua([[assert(last[1] == "root" and last[3] == "i3")]])
+
+-- Readers pin a named resource even in another provider's hidden window.
+-- Staged actions and saved selections cannot escape either failure path.
+for _, failure in ipairs { "Duplicate", "bad row" } do
+  local client = naive.headless.new { width = 130, height = 22 }
+  client:open("/work/example")
+  client:feed("<Esc>")
+  client:lua([[
+    local ui = naive.ui
+    disposed, calls, weak = 0, 0, setmetatable({}, { __mode = "v" })
+    function create()
+      return naive.resources.get_or_create {
+        uri = "example://inbox", scope = "client",
+        render = function(win) return ui.document { key = "body", buffer = win.primary } end,
+      }
+    end
+    resource = create()
+    resource:on("dispose", function() disposed = disposed + 1 end)
+    buffer = naive.buffers.get_or_create(resource, "list")
+    buffer:replace { { id = "one", lines = { { id = "title", text = "Decision one" } } } }
+    local function action() calls = calls + 1 end
+    weak.action = action
+    naive.keymap.set("n", "X", action, { buffer = buffer, target = "item" })
+    naive.windows.open(buffer, { split = "right" })
+  ]])
+  client:feed("X")
+  client:lua([[
+    assert(calls == 1)
+    first = naive.windows.current().id
+    holder = naive.resources.create {
+      render = function()
+        local ui = naive.ui
+        return ui.column {
+          ui.document { key = "foreign", buffer = buffer },
+          ui.list {
+            key = failure == "Duplicate" and "foreign" or "footer", height = 1,
+            items = { { id = 1 } }, on_activate = function() end,
+            render = function() assert(not failure, "bad row"); return "Status" end,
+          },
+        }
+      end,
+    }
+    naive.windows.open(holder, { tab = true })
+  ]])
+  client:wait(50)
+  client:lua([[
+    second = naive.windows.current().id
+    assert(not naive.windows.visible(first))
+    naive.windows.close(first)
+  ]])
+  client:wait(25)
+  local function broken(code, expected)
+    local ok, err = pcall(client.lua, client, code)
+    assert(not ok and tostring(err):find(expected or failure, 1, true), tostring(err))
+  end
+  broken(([[
+    assert(disposed == 0 and naive.resources.visible(resource))
+    saved = assert(naive.ui.selection())
+    assert(saved.text(saved.items) == "Decision one")
+    failure = %q
+  ]]):format(failure))
+  pcall(client.feed, client, "X")
+  broken([[
+    assert(not naive.ui.selection(saved.list) and not saved.text(saved.items))
+    assert(calls == 1 and disposed == 0)
+  ]])
+  client:lua("failure = nil")
+  broken([[
+    assert(not saved.text(saved.items))
+    naive.ui.compose = function() error("broken root") end
+  ]], "broken root")
+  broken("naive.windows.close(second)", "broken root")
+  for _ = 1, 4 do pcall(client.wait, client, 10) end
+  broken([[
+    collectgarbage("collect")
+    collectgarbage("collect")
+    assert(disposed == 1 and not weak.action)
+    assert(not pcall(buffer.replace, buffer, {}))
+    assert(create() ~= resource)
+  ]], "broken root")
+end
+
+-- Cover and an unrelated failing plugin both unpublish actions. Neither
+-- removes the two root slots. A successful layout without them does.
+local root = naive.headless.new { width = 100, height = 25 }
+root:open("/work/cover")
+root:feed("<Esc>")
+root:lua([[
+  local ui = naive.ui
+  local spec = { uri = "reports://tests", render = function() error("root only") end }
+  named = naive.resources.get_or_create(spec)
+  anonymous = naive.resources.create(spec)
+  disposed, hits = 0, 0
+  local function document(resource)
+    resource:on("dispose", function() disposed = disposed + 1 end)
+    local b = naive.buffers.get_or_create(resource, "tests")
+    local items = {}
+    for i = 1, 40 do
+      items[i] = { id = "i"..i, lines = { {id="title",text="Title "..i}, {id="body",text="More "..i} } }
+    end
+    b:replace(items)
+    for _, key in ipairs { "<C-x>", "<Tab>", "g<Down>" } do
+      assert(not pcall(naive.keymap.set, "n", key, function() end, {buffer=b}))
+    end
+    naive.keymap.set("n", "<leader>Z", function() hits = hits + 1 end, {buffer=b})
+    return b
+  end
+  a,b = document(named),document(anonymous)
+  local original = ui.root()
+  ui.root(function(ctx)
+    if removed then return original(ctx) end
+    assert(not layout_error, "layout failed")
+    return ui.row {
+      ui.document { key="a",buffer=a }, ui.document { key="b",buffer=b },
+      ui.list { key="unrelated",width=10,items={{id=1}},on_activate=function() end,
+        render=function() assert(not row_error, "row failed"); return "Other" end },
+    }
+  end)
+  function check()
+    assert(disposed == 0)
+    for _, k in ipairs {"a","b"} do
+      local s = assert(ui.selection(k))
+      assert(s.all[s.cursor].item == "i15" and s.all[s.cursor].line == "title")
+      assert(s.all[s.cursor+1].item == "i16")
+    end
+  end
+]])
+for _, x in ipairs { 2, 48 } do
+  root:click(x, 2)
+  root:feed("gg" .. string.rep("j",28) .. "za<leader>Z")
+end
+root:lua("check(); assert(hits == 2)")
+root:resize(20, 6)
+root:lua("assert(not naive.ui.selection('a') and disposed == 0)")
+root:resize(100, 25)
+root:lua("check()")
+for _, flag in ipairs { "layout_error", "row_error" } do
+  local ok, err = pcall(root.lua, root, "saved = naive.ui.selection('a'); "..flag.." = true")
+  assert(not ok and tostring(err):find("failed"), tostring(err))
+  pcall(root.feed, root, "<leader>Z")
+  root:lua("assert(hits == 2 and not naive.ui.selection('b') and not saved.text(saved.items)); "..flag.." = false")
+  root:lua("check(); assert(not saved.text(saved.items))")
+end
+root:lua("removed = true")
+root:wait(50)
+root:lua("assert(disposed == 2 and not pcall(a.replace, a, {}))")
+
+-- A primary change keeps the host and restores the original projection.
+app:feed("q")
+app:lua([[
+  check(first, "d9", "title")
+  assert(not pcall(naive.windows.open, list, { tab = true, float = true }))
+  detail = naive.buffers.get_or_create(list.resource, "detail/d7")
+  naive.windows.set_resource(first, detail)
+]])
+app:lua([[
+  local win = naive.windows.current()
+  assert(win.id == first and win.primary == detail)
+  naive.windows.set_resource(first, list)
+]])
+app:lua([[check(first, "d9", "title")]])

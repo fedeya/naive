@@ -186,11 +186,13 @@ return function(lent, request)
 
   function windows.set_resource(id, resource)
     local win = assert(windows.get(id), "window closed")
-    if resource == win.resource then return end
+    local primary = documents.buffer(resource)
+    if primary then resource = primary.resource end
+    if resource == win.resource and (not primary or primary == win.primary) then return end
     ui._check_window(resource, windows.session())
     request {
       action = "set_resource", id = id, resource = resource,
-      mounted = function() attach(id, resource) end,
+      mounted = function() attach(id, resource).primary = primary end,
     }
   end
 
@@ -210,6 +212,7 @@ return function(lent, request)
     local primary = documents.buffer(resource)
     if primary then resource = primary.resource end
     local place = placement(opts)
+    assert(not (opts.float and (opts.tab or opts.replace)), "a float needs a sibling")
     assert(not opts.float or primary, "expected a buffer for a floating window")
     assert(not (opts.tab and (opts.split or opts.replace)), "choose a tab, a split or a replacement")
     assert(not opts.state or type(opts.state) == "table", "expected initial window state")
@@ -237,7 +240,7 @@ return function(lent, request)
 
   -- Reconcile once after composing the complete frame. Hidden leaves
   -- retain their state. The first and last visible views drive events.
-  function ui._finish_windows(live, retained, session, drawn, frames)
+  function ui._finish_windows(live, retained, session, drawn, frames, composed)
     local visible_resources = {}
     for id, resource in pairs(live) do
       local view = attach(id, resource)
@@ -247,7 +250,7 @@ return function(lent, request)
     for id, view in pairs(views) do
       if not live[id] then detach(id, view) end
     end
-    local pins = documents.publish(live, drawn, frames, mounted, visible_resources)
+    local pins = documents.publish(live, drawn, frames, mounted, visible_resources, composed)
     for resource, entry in pairs(mounted) do
       local visible = visible_resources[resource] == true
       if visible ~= entry.visible then

@@ -634,7 +634,7 @@ impl Scene {
                 Ok(handle.borrow::<Resource>()?.retained(app))
             })?;
             ui.get::<Function>("_finish_windows")?
-                .call::<()>((live, retained, session, drawn, frames))
+                .call::<()>((live, retained, session, drawn, frames, !self.sources.is_empty()))
         })?;
         Ok(())
     }
