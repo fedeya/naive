@@ -2,7 +2,7 @@
 mod item;
 mod live;
 mod options;
-mod path;
+pub mod path;
 mod turn;
 pub use item::*;
 pub use live::*;
@@ -57,8 +57,33 @@ pub enum Setup {
     Failed(String),
 }
 
+/// Per-client editing and reading state. Kept beside the local session slot
+/// so existing submission, recovery and history code can update both atomically.
+/// Never part of a daemon snapshot.
+#[derive(Debug, Default)]
+pub struct SessionLocal {
+    pub draft: String,
+    draft_revision: u64,
+    pub send_failed: bool,
+    /// Number of turns to restore for this client's saved anchor.
+    pub restore_limit: Option<usize>,
+}
+
+// Preserve field reads such as session.draft for existing plugin adapters.
+// Writes go through Workspace so revisions and failed-send recovery agree.
+impl std::ops::Deref for Session {
+    type Target = SessionLocal;
+
+    fn deref(&self) -> &SessionLocal {
+        &self.local
+    }
+}
+
 #[derive(Debug)]
 pub struct Session {
+    pub local: SessionLocal,
+    /// None for local paths. Remote paths belong to this host.
+    pub host: Option<String>,
     pub id: SessionId,
     /// Persistent identity, independent of the local slot and backend.
     pub uuid: Uuid,
@@ -69,15 +94,10 @@ pub struct Session {
     /// Until this is over, `directory` is the project and nothing runs there.
     pub setup: Option<Setup>,
     pub title: Option<String>,
-    pub draft: String,
-    // Only user edits advance this counter. A failed send can restore the
-    // submitted text until the next edit.
-    draft_revision: u64,
     pub turns: Vec<Turn>,
     pub conversation: Option<ConversationRef>,
     pub previous_conversations: Vec<Segment>,
     pub provider_options: std::collections::BTreeMap<String, Settings>,
-    pub send_failed: bool,
     pub history: History,
     pub older: Option<String>,
     // Index of the oldest loaded segment. The active one follows the previous ones.
@@ -92,9 +112,6 @@ pub struct Session {
     pub loading_older: bool,
     /// Wait for manual scrolling before retrying an unavailable page.
     pub older_failed: bool,
-    // A saved anchor is relative to this many most recent turns, or the
-    // entire conversation (zero) for an absolute position.
-    pub restore_limit: Option<usize>,
     /// Finished turns across every client. It tells a client that only displays
     /// this session when the provider has more to read.
     pub activity: usize,
@@ -127,7 +144,7 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(id: SessionId, directory: PathBuf, record: Record) -> Self {
+    fn new(id: SessionId, host: Option<String>, directory: PathBuf, record: Record) -> Self {
         let Record {
             uuid,
             project,
@@ -155,11 +172,14 @@ impl Session {
             setup: pending.then_some(Setup::Deferred),
             directory,
             title,
-            draft,
+            host,
+            local: SessionLocal {
+                draft,
+                ..Default::default()
+            },
             older: None,
             loading_older: false,
             older_failed: false,
-            restore_limit: None,
             history: if conversation.is_some() {
                 History::Unloaded
             } else {
@@ -172,8 +192,6 @@ impl Session {
             previous_conversations,
             provider_options,
             conversation,
-            send_failed: false,
-            draft_revision: 0,
             turns: Vec::new(),
             activity,
             summary,
@@ -211,7 +229,7 @@ impl Session {
 
     /// Track edits made by action callbacks without cloning or comparing draft text.
     pub fn draft_revision(&self) -> u64 {
-        self.draft_revision
+        self.local.draft_revision
     }
 
     pub fn has_older(&self) -> bool {
@@ -341,7 +359,7 @@ impl Session {
     }
 
     fn finish_window(&mut self, history: Vec<Turn>, older: Option<String>) {
-        self.restore_limit = None;
+        self.local.restore_limit = None;
         self.older = older;
         self.history = History::Ready;
         if self.summary.result.is_none()
@@ -463,8 +481,9 @@ impl Workspace {
     /// Open the newest session of this project or in this directory, or create
     /// its first session.
     pub fn open(&mut self, directory: PathBuf) -> SessionId {
-        let matches =
-            |s: &&Session| !s.deleted && (s.project() == directory || s.directory == directory);
+        let matches = |s: &&Session| {
+            !s.deleted && s.host.is_none() && (s.project() == directory || s.directory == directory)
+        };
         if let Some(session) = self.sessions.iter().rfind(matches) {
             return session.id;
         }
@@ -477,10 +496,22 @@ impl Workspace {
 
     /// Restore in durable ID order. No directory lookup or agent request here.
     pub fn restore(&mut self, directory: PathBuf, record: Record) -> SessionId {
+        self.restore_on_host(None, directory, record)
+    }
+
+    /// Location belongs to the connection, independent of the daemon's local
+    /// record. A metadata refresh cannot turn a remote path into a local one.
+    pub fn restore_on_host(
+        &mut self,
+        host: Option<String>,
+        directory: PathBuf,
+        record: Record,
+    ) -> SessionId {
         let id = SessionId(self.sessions.len());
         let mut record = record;
         record.parent = record.parent.filter(|&p| self.get(p).is_some());
-        self.sessions.push(Session::new(id, directory, record));
+        self.sessions
+            .push(Session::new(id, host, directory, record));
         id
     }
 
@@ -493,7 +524,7 @@ impl Workspace {
                 uuid: Some(session.uuid),
                 ..Record::default()
             };
-            *session = Session::new(id, PathBuf::new(), record);
+            *session = Session::new(id, session.host.take(), PathBuf::new(), record);
             for child in &mut self.sessions {
                 if child.parent == Some(id) {
                     child.parent = None;
@@ -612,7 +643,7 @@ impl Workspace {
 
     pub fn restore_queued(&mut self, id: SessionId) {
         if let Some(session) = self.sessions.get_mut(id.0).filter(|s| s.queued()) {
-            session.draft = session.draft_for_save();
+            session.local.draft = session.draft_for_save();
             session.turns.pop();
             session.history_revision += 1;
             session.revision += 1;
@@ -621,6 +652,7 @@ impl Workspace {
 
     /// Adopt what the client that owns this session saved, including where it
     /// ended up. Return whether anything changed. The caller checks ownership.
+    /// Only legacy local SQLite rows carry a recoverable draft.
     pub fn sync(&mut self, id: SessionId, directory: PathBuf, record: Record) -> bool {
         let Record {
             uuid: _,
@@ -650,9 +682,10 @@ impl Workspace {
         let Some(s) = self.sessions.get_mut(id.0) else {
             return false;
         };
+        let restore_draft = s.host.is_none() && s.draft != draft;
         if s.active_turn().is_some()
-            || (&s.draft, &s.conversation, &s.title, &s.options)
-                == (&draft, &conversation, &title, &options)
+            || !restore_draft
+                && (&s.conversation, &s.title, &s.options) == (&conversation, &title, &options)
                 && s.provider_options == provider_options
                 && s.previous_conversations == previous_conversations
                 && s.parent == parent
@@ -664,9 +697,9 @@ impl Workspace {
         {
             return placed;
         }
-        if s.draft != draft {
-            s.draft = draft;
-            s.draft_revision += 1;
+        if restore_draft {
+            s.local.draft = draft;
+            s.local.draft_revision += 1;
         }
         if s.conversation != conversation || s.previous_conversations != previous_conversations {
             s.history = if conversation.is_some() {
@@ -683,7 +716,7 @@ impl Workspace {
             s.older = None;
             s.loading_older = false;
             s.older_failed = false;
-            s.restore_limit = None;
+            s.local.restore_limit = None;
             s.history_revision += 1;
             s.revision += 1;
         }
@@ -706,10 +739,10 @@ impl Workspace {
 
     pub fn set_draft(&mut self, id: SessionId, text: String) -> Option<()> {
         let session = self.sessions.get_mut(id.0)?;
-        session.draft_revision += 1;
+        session.local.draft_revision += 1;
         if session.draft != text {
             session.updated_at = now_micros();
-            session.draft = text;
+            session.local.draft = text;
         }
         Some(())
     }
@@ -744,7 +777,7 @@ impl Workspace {
                 session.options.clear();
                 session.provider_options.clear();
             }
-            session.send_failed = false;
+            session.local.send_failed = false;
             session.backend = Some(backend);
             session.options_revision += 1;
         }
@@ -826,7 +859,7 @@ impl Workspace {
     }
 
     pub fn restore_window(&mut self, id: SessionId, limit: usize) {
-        self.sessions[id.0].restore_limit = Some(limit);
+        self.sessions[id.0].local.restore_limit = Some(limit);
     }
 
     pub fn unload_history(&mut self, id: SessionId, anchored: bool) -> bool {
@@ -834,7 +867,7 @@ impl Workspace {
         if s.busy() || s.loading_older || s.history != History::Ready || s.conversation.is_none() {
             return false;
         }
-        s.restore_limit = anchored.then_some(if s.has_older() { s.turns.len() } else { 0 });
+        s.local.restore_limit = anchored.then_some(if s.has_older() { s.turns.len() } else { 0 });
         s.turns = Vec::new();
         s.history = History::Unloaded;
         s.older = None;
@@ -884,7 +917,7 @@ impl Workspace {
         session.segment_read = 0;
         session.parked.clear();
         session.older = None;
-        session.restore_limit = Some(limit);
+        session.local.restore_limit = Some(limit);
         session.revision += 1;
         session.seen_activity = session.activity;
         session.remaining_history()

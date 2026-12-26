@@ -35,6 +35,33 @@ pub struct LiveTurn {
     pub outcome: Option<Outcome>,
 }
 
+/// A subscriber never owns the sender's draft recovery markers. Strip them
+/// both on construction and on decode, including for pending steering.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(from = "LiveTurn")]
+pub struct SharedLiveTurn(LiveTurn);
+
+impl From<LiveTurn> for SharedLiveTurn {
+    fn from(mut live: LiveTurn) -> Self {
+        live.turn.draft_revision = None;
+        if let Some((revision, _)) = &mut live.turn.steering {
+            *revision = None;
+        }
+        Self(live)
+    }
+}
+
+impl SharedLiveTurn {
+    pub fn live(&self) -> &LiveTurn {
+        &self.0
+    }
+
+    /// Observe a turn without consuming a matching local draft.
+    pub fn adopt(self, workspace: &mut Workspace, id: SessionId) -> Option<RunId> {
+        workspace.sessions.get_mut(id.0)?.adopt(self.0, false)
+    }
+}
+
 impl LiveTurn {
     pub fn submitted(provider: String, submission: &Submission) -> Self {
         let (_, text) = crate::Origin::detach(submission.text.clone());
@@ -193,10 +220,13 @@ impl Session {
         }
     }
 
-    fn adopt(&mut self, live: LiveTurn) -> Option<RunId> {
-        // Nothing else can have started in a session that was just restored.
+    fn adopt(&mut self, live: LiveTurn, recover_draft: bool) -> Option<RunId> {
+        // Recovery starts with an empty slot. Subscribers can already have
+        // completed turns loaded when a new one begins.
         // SQLite may already have committed this turn before the host received Forget.
-        if !self.turns.is_empty()
+        if (recover_draft && !self.turns.is_empty())
+            || self.active_turn().is_some()
+            || self.queued()
             || self.deleted
             || live.activity.is_some_and(|before| self.activity > before)
         {
@@ -204,7 +234,7 @@ impl Session {
         }
         let run = RunId {
             session: self.id,
-            index: 0,
+            index: self.turns.len(),
         };
         let LiveTurn {
             conversation,
@@ -216,19 +246,21 @@ impl Session {
             self.activity = before;
         }
         // Text in transit was saved as a draft in case it never arrived.
-        let steer = turn.steering.map(|(_, index)| &turn.items[index].text);
-        if (turn.draft_revision.is_some() && self.draft == turn.prompt)
-            || steer == Some(&self.draft)
-        {
-            self.draft.clear();
+        if recover_draft {
+            let steer = turn.steering.map(|(_, index)| &turn.items[index].text);
+            if (turn.draft_revision.is_some() && self.draft == turn.prompt)
+                || steer == Some(&self.draft)
+            {
+                self.local.draft.clear();
+            }
         }
         turn.draft_revision = turn
             .draft_revision
             .filter(|_| turn.status == Status::Sending)
-            .map(|_| self.draft_revision);
+            .map(|_| self.local.draft_revision);
         self.background = (Some(run), 0);
         if let Some((revision, _)) = &mut turn.steering {
-            *revision = revision.map(|_| self.draft_revision);
+            *revision = revision.map(|_| self.local.draft_revision);
         }
         let progress = turn.progress.take();
         turn.status = Status::Sending;
@@ -243,7 +275,7 @@ impl Session {
                 self.updated_at = updated_at;
             }
         }
-        self.turns[0].progress = progress;
+        self.turns[run.index].progress = progress;
         Some(run)
     }
 }
@@ -251,7 +283,7 @@ impl Session {
 impl Workspace {
     /// Continue a turn that another process kept running.
     pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
-        self.sessions.get_mut(id.0)?.adopt(live)
+        self.sessions.get_mut(id.0)?.adopt(live, true)
     }
 }
 

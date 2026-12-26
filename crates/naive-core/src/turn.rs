@@ -609,11 +609,13 @@ impl Session {
             };
         }
         if let Some(turn) = self.active_turn() {
-            if turn.status == Status::Sending && turn.draft_revision == Some(self.draft_revision) {
+            if turn.status == Status::Sending
+                && turn.draft_revision == Some(self.local.draft_revision)
+            {
                 return turn.prompt.clone();
             }
             if let Some((revision, index)) = turn.steering
-                && revision == Some(self.draft_revision)
+                && revision == Some(self.local.draft_revision)
             {
                 return turn.items[index].text.clone();
             }
@@ -627,8 +629,8 @@ impl Session {
             index: self.turns.len(),
         };
         // Only a submission from the composer can restore text there on failure.
-        let revision = prompt.is_none().then_some(self.draft_revision);
-        let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.draft));
+        let revision = prompt.is_none().then_some(self.local.draft_revision);
+        let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.local.draft));
         self.turns.push(Turn::new(run, text, revision));
         self.background = (Some(run), 0);
         self.revision += 1;
@@ -686,8 +688,8 @@ impl Session {
             return None;
         }
         // Like a new prompt, only the composer's text can return there.
-        let revision = prompt.is_none().then_some(self.draft_revision);
-        let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.draft));
+        let revision = prompt.is_none().then_some(self.local.draft_revision);
+        let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.local.draft));
         let turn = self.turns.last_mut()?;
         turn.steer(text.clone(), origin.as_ref(), revision);
         self.revision += 1;
@@ -728,7 +730,7 @@ impl Session {
                 if self.title.is_none() {
                     self.title = crate::title_from_prompt(&turn.prompt);
                 }
-                self.send_failed = false;
+                self.local.send_failed = false;
                 self.updated_at = crate::now_micros();
                 if let Some(old) = &self.conversation
                     && old != &reference
@@ -748,15 +750,15 @@ impl Session {
                     return false;
                 };
                 if turn.items[index].info.status == ItemStatus::Failed
-                    && Some(self.draft_revision) == revision
+                    && Some(self.local.draft_revision) == revision
                 {
-                    self.draft.clone_from(&turn.items[index].text);
+                    self.local.draft.clone_from(&turn.items[index].text);
                 }
             }
             Change::Finished(outcome) => {
                 // A turn can end before either send is acknowledged.
                 if turn.status == Status::Sending {
-                    self.send_failed = matches!(outcome, Outcome::Failed(_));
+                    self.local.send_failed = matches!(outcome, Outcome::Failed(_));
                     turn.prompt_status = if matches!(outcome, Outcome::Failed(_)) {
                         ItemStatus::Failed
                     } else {
@@ -764,13 +766,13 @@ impl Session {
                     };
                 }
                 if let Some((revision, index)) = turn.steering.take() {
-                    if revision == Some(self.draft_revision) {
-                        self.draft.clone_from(&turn.items[index].text);
+                    if revision == Some(self.local.draft_revision) {
+                        self.local.draft.clone_from(&turn.items[index].text);
                     }
                 } else if (turn.status == Status::Sending || matches!(outcome, Outcome::Failed(_)))
-                    && Some(self.draft_revision) == turn.draft_revision
+                    && Some(self.local.draft_revision) == turn.draft_revision
                 {
-                    self.draft.clone_from(&turn.prompt);
+                    self.local.draft.clone_from(&turn.prompt);
                 }
                 if turn.status == Status::Running {
                     // The provider has a new turn, which this client already shows.

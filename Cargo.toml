@@ -18,6 +18,7 @@ naive-mcp = { path = "crates/naive-mcp" }
 naive-backend = { path = "crates/naive-backend" }
 naive-store = { path = "crates/naive-store" }
 naive-core = { path = "crates/naive-core" }
+naive-protocol = { path = "crates/naive-protocol" }
 naive-client = { path = "crates/naive-client" }
 naive-runtime = { path = "crates/naive-runtime" }
 naive-ui = { path = "crates/naive-ui" }

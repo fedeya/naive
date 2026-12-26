@@ -118,7 +118,7 @@ impl App {
     }
 
     pub fn terminal_visible(&self, resource: ResourceId) -> bool {
-        self.windows.visible.iter().any(|&id| {
+        self.view.windows.visible.iter().any(|&id| {
             self.panels
                 .window(id)
                 .is_some_and(|v| v.resource == resource)
@@ -126,10 +126,10 @@ impl App {
     }
 
     pub(crate) fn enter_terminal(&mut self, id: WindowId) {
-        if self.windows.visible.contains(&id) && self.window_terminal(id).is_some() {
+        if self.view.windows.visible.contains(&id) && self.window_terminal(id).is_some() {
             self.remember_terminal(id);
             self.focus_panel(id);
-            self.mode = Mode::Terminal;
+            self.view.mode = Mode::Terminal;
         }
     }
 
@@ -181,12 +181,12 @@ impl App {
                 && !(placement.fresh()
                     && self.panels.transcript() == split.target
                     && self.panels.window(self.panel()).is_none()))
-                || !self.windows.visible.contains(&split.target)
+                || !self.view.windows.visible.contains(&split.target)
             {
                 return Err("Focus a window to split");
             }
             let bounds = self.attach_terminal(split, resource)?;
-            self.mode = Mode::Terminal;
+            self.view.mode = Mode::Terminal;
             bounds
         } else {
             if existing.is_none() || !self.resume_window(resource) {
