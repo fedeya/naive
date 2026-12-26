@@ -62,11 +62,13 @@ struct Renderer<'a> {
     /// Depth of open block-level tags, used to record safe streaming checkpoints.
     depth: usize,
     checkpoints: Vec<Checkpoint>,
+    /// The whole message, to tell whether a fence at its end can still grow.
+    /// Without it, code never ends at a checkpoint.
+    source: &'a str,
 }
 
 struct Code<'a> {
     language: String,
-    fenced: bool,
     runs: Vec<Run<'a>>,
 }
 
@@ -115,6 +117,23 @@ fn parse_events<'a>(text: &'a str) -> impl Iterator<Item = (Event<'a>, Range<usi
             };
             (event, range)
         })
+}
+
+/// Whether the last line of a top-level code block closes its fence, by the
+/// rule of the parser. When in doubt it doesn't, which only costs a layout.
+fn closed_fence(block: &str) -> bool {
+    let block = block.trim_start_matches(' ');
+    let Some(marker @ ('`' | '~')) = block.chars().next() else {
+        return false;
+    };
+    let opening = block.len() - block.trim_start_matches(marker).len();
+    let Some((_, line)) = block.rsplit_once('\n') else {
+        return false;
+    };
+    let fence = line.trim_start_matches(' ');
+    let indent = line.len() - fence.len();
+    let fence = fence.trim_end_matches(' ');
+    indent <= 3 && fence.len() >= opening && fence.chars().all(|c| c == marker)
 }
 
 fn actions_before(actions: &[TextAction], cut: usize) -> Option<&[TextAction]> {
@@ -199,6 +218,7 @@ fn rows_shared(
                     rows: Vec::new(),
                     last_offset: prefix_rows.last().map_or(0, |r| r.offset),
                 },
+                source: text,
                 ..Default::default()
             };
             for (event, range) in parse_events(suffix) {
@@ -242,6 +262,7 @@ fn rows_shared(
             actions,
             urls: true,
             width,
+            source: text,
             ..Default::default()
         };
         for (event, range) in parse_events(text) {
@@ -317,14 +338,16 @@ impl<'a> Renderer<'a> {
                 self.start(tag, range);
             }
             Event::End(tag) => {
-                let fenced_code = self.code.as_ref().is_some_and(|code| code.fenced);
                 let safe = self.depth == 1
                     && match tag {
                         TagEnd::Paragraph
                         | TagEnd::Heading(_)
                         | TagEnd::Table
                         | TagEnd::BlockQuote(_) => true,
-                        TagEnd::CodeBlock => fenced_code,
+                        // The parser also ends an open fence, at the end of the text.
+                        TagEnd::CodeBlock => {
+                            self.source.get(range.clone()).is_some_and(closed_fence)
+                        }
                         _ => false,
                     };
                 self.end(tag, range.clone());
@@ -427,15 +450,14 @@ impl<'a> Renderer<'a> {
             Tag::CodeBlock(kind) => {
                 self.flush(range.start);
                 self.separate();
-                let (fenced, language) = match &kind {
+                let language = match &kind {
                     CodeBlockKind::Fenced(info) => {
-                        (true, info.split([' ', ',', '\t']).next().unwrap_or(""))
+                        info.split([' ', ',', '\t']).next().unwrap_or("")
                     }
-                    CodeBlockKind::Indented => (false, ""),
+                    CodeBlockKind::Indented => "",
                 };
                 self.code = Some(Code {
                     language: language.to_ascii_lowercase(),
-                    fenced,
                     runs: vec![],
                 });
             }
@@ -1328,6 +1350,107 @@ mod tests {
             assert_fresh(&table[..end - 9], width, &[]);
             assert_fresh(&table.replacen("one", "two", 1), width, &[]);
         }
+    }
+
+    /// Send a message in two parts, cut at any place, and then the next lines.
+    fn assert_streams(text: &str) {
+        let show = |end: usize, width| {
+            let text = &text[..end];
+            let links: Vec<_> = text
+                .match_indices("src/a.rs")
+                .map(|(at, link)| TextAction {
+                    range: at..at + link.len(),
+                    value: format!("{link}:{at}").into(),
+                    underline: true,
+                })
+                .collect();
+            assert_fresh(text, width, &links);
+        };
+        let ends = |from| (from..=text.len()).filter(|i| text.is_char_boundary(*i));
+        for cut in ends(257) {
+            for width in [60, 13] {
+                PREFIXES.with(|cache| cache.borrow_mut().clear());
+                show(cut, width);
+                for end in ends(cut + 1).step_by(9).take(4) {
+                    show(end, width);
+                }
+                show(text.len(), width);
+            }
+        }
+    }
+
+    #[test]
+    fn blank_lines_keep_an_open_fence_open() {
+        let prose = "See src/a.rs. ".repeat(20);
+        for (open, body, close) in [
+            (
+                "```rust",
+                "fn a() {}\n\n\n    // 界🍊 e\u{301}\n\n# b",
+                "```",
+            ),
+            ("~~~", "one\n\n```\n\ntwo\n\n~~\n\nthree", "~~~~  "),
+            (
+                "````md",
+                "```\n\nsrc/a.rs\n\n```\n\n    ````\n\nend",
+                "  ````",
+            ),
+            ("```", "```\u{a0}\n\n``` x\n\n```\t\n\n/* a\n\n b */", "```"),
+            ("  ~~~", "\n\n~~~ x\n\n~~~`\n\nend", "   ~~~"),
+        ] {
+            let text = format!("{prose}\n\n{open}\n{body}\n{close}\n\nAfter src/a.rs\n\n> end");
+            assert_streams(&text);
+            assert_streams(&text.replace('\n', "\r\n"));
+        }
+    }
+
+    #[test]
+    fn only_a_closing_fence_ends_a_code_block() {
+        for text in [
+            "```\ncode\n```",
+            "```rust\n\n```  ",
+            "~~~\n~~~~~",
+            "  ````\n```\n   ````",
+            "```\r\ncode\r\n```",
+        ] {
+            assert!(closed_fence(text), "{text:?}");
+        }
+        for text in [
+            "",
+            "```",
+            "``````",
+            "```\n",
+            "```\ncode",
+            "```\n``",
+            "```\n~~~",
+            "```\n    ```",
+            "```\n\t```",
+            "```\n``` x",
+            "```\n```\u{a0}",
+            "```\n``` \t",
+            "```\ncode\n```\n",
+            "````\n```\n\n",
+            "    ```\n    code",
+            "code\n```",
+        ] {
+            assert!(!closed_fence(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_closed_fence_is_still_reused() {
+        let text = format!("```\n{}\n```", "code ".repeat(60));
+        rows(&text, 60, &[]);
+        let ends = || {
+            PREFIXES.with(|cache| {
+                let cache = cache.borrow();
+                let cuts = cache.last().unwrap().checkpoints.iter();
+                cuts.map(|cut| cut.byte_end).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(ends(), [text.len()]);
+        let more = text.clone() + "\n\nend";
+        assert_fresh(&more, 60, &[]);
+        assert_eq!(ends(), [text.len(), more.len()]);
     }
 
     #[test]
