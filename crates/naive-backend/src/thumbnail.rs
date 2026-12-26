@@ -461,6 +461,14 @@ pub fn export_image(key: &str) -> Option<ImageTransfer> {
     })
 }
 
+fn is_base64_alphabet(bytes: &[u8]) -> bool {
+    bytes.chunks(4096).all(|block| {
+        block.iter().fold(true, |valid, &b| {
+            valid & (b.is_ascii_alphanumeric() | (b == b'+') | (b == b'/') | (b == b'='))
+        })
+    })
+}
+
 impl ImageHeader {
     pub async fn receive(
         self,
@@ -496,10 +504,7 @@ impl ImageHeader {
     fn install(self, png: &[u8], source: &[u8]) -> std::io::Result<()> {
         use std::io::ErrorKind::InvalidData;
         let png = std::str::from_utf8(png).map_err(|_| InvalidData)?;
-        if !png
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-        {
+        if !is_base64_alphabet(png.as_bytes()) {
             return Err(InvalidData.into());
         }
         if !source.is_empty() {
@@ -768,12 +773,55 @@ mod tests {
         assert!(!reuse_image(&other.key));
     }
 
+    #[test]
+    fn base64_alphabet_matches_the_previous_check_for_every_byte() {
+        for byte in 0..=u8::MAX {
+            let expected = byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=');
+            assert_eq!(is_base64_alphabet(&[byte]), expected, "byte {byte}");
+        }
+    }
+
+    #[test]
+    fn base64_alphabet_checks_every_block_and_tail() {
+        for len in [1, 15, 16, 17, 4095, 4096, 4097, 8192, 8193] {
+            let mut png = vec![b'='; len];
+            assert!(is_base64_alphabet(&png));
+            for i in [0, len / 2, len - 1, 4095, 4096, 4097] {
+                if i < len {
+                    png[i] = b'\x1b';
+                    assert!(!is_base64_alphabet(&png), "index {i} of {len}");
+                    png[i] = b'=';
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn reject_oversized_truncated_or_unsafe_image_transfers() {
         use std::io::ErrorKind::{InvalidData, UnexpectedEof};
         let image = encode(&DynamicImage::new_rgb8(11, 7)).unwrap();
         let entry = preview(&STANDARD.decode(&*image.png).unwrap()).unwrap();
         let header = || export_image(&entry.key).unwrap().header;
+        for len in [0, CACHE_BYTES + 1] {
+            let mut invalid = header();
+            invalid.png = len;
+            assert_eq!(
+                invalid.receive(&mut &[][..]).await.unwrap_err().kind(),
+                InvalidData
+            );
+        }
+        let mut mismatched = header();
+        mismatched.source = 1;
+        let mut payload = image.png.as_bytes().to_vec();
+        payload.push(0);
+        assert_eq!(
+            mismatched
+                .receive(&mut payload.as_slice())
+                .await
+                .unwrap_err()
+                .kind(),
+            InvalidData
+        );
         let mut oversized = header();
         oversized.source = MAX_BYTES as usize + 1;
         assert_eq!(
