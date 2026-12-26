@@ -212,18 +212,6 @@ function M.resolve(ctx)
   return next(servers) and servers or nil
 end
 
----The servers that the provider of a session reaches without Naive. One that
----cannot be read is left out, so the rest stays available.
----@param ctx Naive.AgentContext
----@return table<string, Naive.McpServer>? servers
-function M.direct(ctx)
-  local _, servers = read(ctx)
-  for name, spec in pairs(servers) do
-    if spec.relay then servers[name] = nil end
-  end
-  return next(servers) and servers or nil
-end
-
 local group = require("naive.events").group("mcp", { clear = true })
 group:on("session.signal", function(event)
   local data = event.data

@@ -832,16 +832,18 @@ fn opencode_diagnostics_hide_the_private_values_of_the_servers() {
 }
 
 #[test]
-fn restored_opencode_errors_hide_the_private_values_of_the_servers() {
+fn restored_opencode_errors_hide_the_private_values_of_an_earlier_turn() {
     let (mut ws, id) = saved_session();
     let mut p = connect();
-    let mut load = ws.load_history(id).unwrap();
-    let Action::LoadHistory { integration, .. } = &mut load else {
-        panic!()
-    };
-    *integration = Some(Box::new(json!({"servers":{
+    // Any turn of this worker teaches it the values.
+    let other = ws.create("/app".into());
+    ws.set_draft(other, "work".into());
+    let mut submission = ws.submit(other).unwrap();
+    submission.integration = Some(Box::new(json!({"servers":{
         "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer header-key"}},
     }})));
+    p.command(Action::Submit(submission)).unwrap();
+    let load = ws.load_history(id).unwrap();
     let request = page_request(&p.command(load).unwrap(), "order=desc&limit=3");
     let output = page(
         &mut p,

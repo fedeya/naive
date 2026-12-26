@@ -129,9 +129,6 @@ pub enum Action {
         cursor: Option<String>,
         /// Number of newest turns to read. Zero restores an absolute anchor.
         limit: usize,
-        /// Transient host settings, as in a submission. They let a backend
-        /// recognize private values in what the provider saved.
-        integration: Option<Box<serde_json::Value>>,
     },
     Submit(Submission),
     Steer {

@@ -845,6 +845,44 @@ fn adapters_can_report_their_own_progress_keys() {
 }
 
 #[test]
+fn a_history_request_carries_no_servers() {
+    let (mut protocol, ..) = local_adapter(
+        r#"
+        return { capabilities = { history = true }, connect = function() return {
+          submit = function() end,
+          history = function(...)
+            local kinds, done = {}, select(2, ...)
+            for i = 1, select('#', ...) do kinds[i] = type((select(i, ...))) end
+            done(nil, table.concat(kinds, " "))
+          end,
+        } end }
+        "#,
+    );
+    let mut ws = Workspace::default();
+    let conversation = Some(ConversationRef {
+        provider: "example".into(),
+        native_id: "native".into(),
+    });
+    let session = ws.restore(
+        "/a".into(),
+        Record {
+            conversation,
+            ..Default::default()
+        },
+    );
+    let output = protocol.command(ws.load_history(session).unwrap());
+    let [Output::Event(AgentEvent::History { result, .. })] = &output[..] else {
+        panic!("{output:?}")
+    };
+    // ID, done, cursor, limit, directory and follow. The settings of a server
+    // belong to a turn, and the saved conversation can be of another provider.
+    assert_eq!(
+        result.as_ref().unwrap_err(),
+        "string function nil number string boolean"
+    );
+}
+
+#[test]
 fn malformed_actions_do_not_reserve_ids_and_resolved_ids_cannot_be_reused() {
     let (mut protocol, run, output) = local_adapter(
         r#"
@@ -1451,7 +1489,7 @@ fn codex_diagnostics_hide_the_private_values_of_the_servers() {
 }
 
 #[test]
-fn restored_codex_errors_hide_the_private_values_of_the_servers() {
+fn restored_codex_errors_hide_the_private_values_of_an_earlier_turn() {
     let mut ws = Workspace::default();
     let conversation = Some(ConversationRef {
         provider: "codex".into(),
@@ -1465,17 +1503,18 @@ fn restored_codex_errors_hide_the_private_values_of_the_servers() {
         },
     );
     let mut p = Protocol::default();
-    let mut load = ws.load_history(session).unwrap();
-    let Action::LoadHistory { integration, .. } = &mut load else {
-        panic!()
-    };
-    *integration = Some(Box::new(json!({"servers":{
+    // Any turn of this worker teaches it the values.
+    let other = ws.open("/b".into());
+    ws.set_draft(other, "test".into()).unwrap();
+    let mut submission = ws.submit(other).unwrap();
+    submission.integration = Some(Box::new(json!({"servers":{
         "db":{"command":"db-mcp","env":{"DATABASE_URL":"postgres://app:pw@db"}},
     }})));
-    p.command(load);
+    p.command(Action::Submit(submission));
+    p.command(ws.load_history(session).unwrap());
     apply(
         &mut ws,
-        p.receive(json!({"id":1,"result":{"data":[{"status":"failed",
+        p.receive(json!({"id":2,"result":{"data":[{"status":"failed",
             "error":{"message":"no route to postgres://app:pw@db"},
             "items":[{"type":"agentMessage","id":"m","text":"It is postgres://app:pw@db"}]}]}})),
     );

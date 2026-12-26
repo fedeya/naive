@@ -209,9 +209,7 @@ local function connect(rpc, flags)
   ---@param limit integer
   ---@param cwd? string
   ---@param follow boolean
-  ---@param integration? Naive.AgentIntegration
-  function api.history(thread, done, cursor, limit, cwd, follow, integration)
-    private.learn(integration)
+  function api.history(thread, done, cursor, limit, cwd, follow)
     if not follow then return history.load(rpc, thread, done, cursor, limit, cwd) end
     if active[thread] then return done(nil, "Codex thread is already active") end
     -- Resume subscribes to an existing agent. Never start a turn just to inspect one.

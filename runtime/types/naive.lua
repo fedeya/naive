@@ -535,7 +535,7 @@
 ---@field listen fun(address: Naive.Address, handlers: Naive.ListenOptions): Naive.Listener
 ---@field request fun(url: string, opts?: Naive.RequestOptions, done?: fun(response: Naive.Response)): Naive.Response|Naive.HttpRequest Wait for the response, or return at once with `done`.
 ---@field udp fun(address: Naive.Address, handlers: Naive.UdpOptions): Naive.Datagrams
----@field relay fun(options: Naive.RelayOptions): Naive.Relay?, string? A reason instead of a relay when none can open.
+---@field relay fun(options: Naive.RelayOptions): Naive.Relay?, string? A reason instead of a relay for a wrong option or when none can open.
 
 ---@class Naive.Strings
 ---@field lower fun(text: string): string
