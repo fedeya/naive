@@ -168,12 +168,22 @@ impl Thumbnail {
         self.sample(x.cells.into(), u32::from(y.cells) * 2, options)
     }
 
-    fn sample(&self, width: u32, height: u32, options: ResizeOptions) -> Vec<PixelRow> {
+    /// Resample the already decoded color samples without reading the original PNG.
+    pub fn scaled_rgba(&self, width: u32, height: u32) -> Vec<u8> {
+        self.resize(width, height, ResizeOptions::new()).into_raw()
+    }
+
+    fn resize(&self, width: u32, height: u32, options: ResizeOptions) -> RgbaImage {
         let mut pixels = RgbaImage::new(width, height);
         let options = options.resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom));
         Resizer::new()
             .resize(&self.image, &mut pixels, &options)
             .expect("both images use RGBA8");
+        pixels
+    }
+
+    fn sample(&self, width: u32, height: u32, options: ResizeOptions) -> Vec<PixelRow> {
+        let pixels = self.resize(width, height, options);
         let mut rows = Vec::new();
         for y in (0..pixels.height()).step_by(2) {
             let bottom = (y + 1).min(pixels.height() - 1);

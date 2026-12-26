@@ -279,7 +279,7 @@ fn parse(
             };
             let source = node.get("thumbnail")?;
             let image = FloatNode::Image {
-                thumbnail: crate::workspace::parse_thumbnail(&source, 128, 40)?,
+                thumbnail: crate::workspace::parse_thumbnail(&source, 128, 40)?.into(),
                 viewport: viewport(&node, &source, cell)?,
                 clickable: target.click.is_some(),
                 scrollable: target.scroll.is_some(),
