@@ -123,12 +123,18 @@ t.it("delivers a message that the running turn refused, unless it was stopped", 
   t.eq(nil, sent)
 end)
 
-t.it("only sends messages within the project and the sender's permissions", function()
+t.it("sends by UUID across projects within the sender's permissions", function()
   local _, sessions = fixture("workspace", { "workspace", "full" })
   sessions[1].root = "/work"
   sessions[2] = { id = 2, uuid = "other", provider = "claude", root = "/work", ready = true, saved = true,
     options = { option("permissions", "workspace", { "workspace", "full" }) }, links = {} }
   naive.sessions.turns = function() return { {} } end
+  local delivered = {}
+  naive.defer = function(_, fn) fn() end
+  naive.sessions.follow_up = function(id, text, opts)
+    local sender = opts.origin.data.agents[1]
+    delivered[#delivered + 1] = { id, sender.session, text:sub(sender.first, sender.last) }
+  end
   local function send(id)
     return pcall(delegation.send, { session = 1 }, { session_id = id or "other", message = "Hi" })
   end
@@ -136,13 +142,18 @@ t.it("only sends messages within the project and the sender's permissions", func
   assert(not send("p") and not send("unknown"))
   sessions[2].options[1].value = "full"
   assert(not send())
-  sessions[2].options[1].value, sessions[2].root = "workspace", "/elsewhere"
+  sessions[2].root = "/elsewhere"
   assert(not send())
+  sessions[2].options[1].value = "workspace"
+  assert(send())
+  sessions[2].ready = false
+  assert(not send())
+  t.eq({ { 2, "p", "Hi" }, { 2, "p", "Hi" } }, delivered)
 end)
 
 t.it("rechecks an idle target when two messages arrive before deferred delivery", function()
   local _, sessions = fixture("full", { "full" })
-  local target = { id = 2, uuid = "task", provider = "claude", ready = true, saved = true,
+  local target = { id = 2, uuid = "task", provider = "claude", root = "/elsewhere", ready = true, saved = true,
     options = { option("permissions", "full", { "full" }) }, links = {} }
   sessions[2] = target
   local deferred, sent = {}, {}
