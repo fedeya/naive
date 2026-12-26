@@ -203,6 +203,7 @@ async fn a_request_reaches_the_upstream_with_its_headers_and_without_the_relay_c
         status: Some(200),
         error: None,
         headers: vec![],
+        missed: 0,
     };
     assert_eq!(result(&mut net).await, (7, answered));
 }
@@ -723,6 +724,7 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
                 status: Some(200),
                 error: None,
                 headers: vec![],
+                missed: 0,
             }
         )
     );
@@ -952,6 +954,45 @@ fn results_that_nobody_reads_stay_bounded_and_keep_the_latest() {
     assert_eq!(all[1], (2, NetEvent::Closed(None)));
     assert_eq!(all[EVENTS - 1], (3, result(200)));
     assert_eq!(all[EVENTS], (4, NetEvent::Closed(None)));
+    // The busy one hears once how many it lost, with the next that arrives.
+    let missed = |event: &(u64, NetEvent)| match &event.1 {
+        NetEvent::Relayed(result) => result.missed,
+        _ => 0,
+    };
+    assert_eq!(missed(&all[2]), 5000 - (EVENTS as u64 - 2));
+    assert_eq!(all.iter().map(missed).sum::<u64>(), missed(&all[2]));
+}
+
+#[test]
+fn a_relay_that_lost_its_only_result_hears_so_with_the_next() {
+    let events = Events::default();
+    let result = |status, missed| {
+        NetEvent::Relayed(RelayResult {
+            status: Some(status),
+            missed,
+            ..Default::default()
+        })
+    };
+    // Every relay has one result, so the newest pushes out the oldest.
+    for id in 0..EVENTS as u64 + 2 {
+        events.push(id, result(401, 0));
+    }
+    events.push(0, result(405, 0));
+    let all: Vec<_> = std::iter::from_fn(|| events.pop()).collect();
+    assert_eq!(all.len(), EVENTS);
+    assert_eq!(all[EVENTS - 1], (0, result(405, 1)));
+    // Nothing is left to say about it, or about one that its owner closed.
+    events.push(0, result(200, 0));
+    assert_eq!(events.pop(), Some((0, result(200, 0))));
+    events.push(9, result(200, 0));
+    events.forget(1);
+    events.forget(9);
+    assert_eq!(events.pop(), None);
+    // This one still has to hear about its own.
+    assert_eq!(
+        events.waiting.lock().unwrap().missed,
+        HashMap::from([(2, 1)])
+    );
 }
 
 #[tokio::test]

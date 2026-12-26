@@ -166,6 +166,8 @@ pub struct RelayResult {
     pub error: Option<String>,
     /// The response headers named in `report` that the upstream sent.
     pub headers: Vec<(String, String)>,
+    /// How many results of this relay were dropped since the one before.
+    pub missed: u64,
 }
 
 /// The local HTTP relay of the host. A caller needs the address before it

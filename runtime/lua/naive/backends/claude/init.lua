@@ -713,7 +713,15 @@ local function connect(_, flags)
     options.describe(program, publish)
   end
 
-  api.history = history
+  ---@param id string
+  ---@param done Naive.HistoryDone
+  ---@param cursor? string
+  ---@param limit integer
+  ---@param integration? Naive.AgentIntegration
+  function api.history(id, done, cursor, limit, _, _, integration)
+    private.learn(integration)
+    history(id, done, cursor, limit)
+  end
 
   ---@param run Naive.Run
   ---@param text string

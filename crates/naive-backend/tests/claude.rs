@@ -147,6 +147,48 @@ async fn options_come_from_the_cli_and_the_user_settings() {
 }
 
 #[tokio::test]
+async fn a_restored_error_hides_the_private_values_of_the_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projects/-app");
+    std::fs::create_dir_all(&project).unwrap();
+    let saved = include_str!("fixtures/claude-history.jsonl");
+    let refused = saved.replace("Usage limit reached", "401 for synthetic-key");
+    std::fs::write(project.join(format!("{SAVED}.jsonl")), refused).unwrap();
+    let (mut host, mut events) = start(dir.path());
+    let mut ws = Workspace::default();
+    let conversation = Some(ConversationRef {
+        provider: "claude".into(),
+        native_id: SAVED.into(),
+    });
+    let id = ws.restore(
+        "/app".into(),
+        Record {
+            conversation,
+            ..Default::default()
+        },
+    );
+    ws.restore_window(id, 0);
+    let mut load = ws.load_history(id).unwrap();
+    let Action::LoadHistory { integration, .. } = &mut load else {
+        panic!()
+    };
+    // The worker is new, so this is all that it knows about the servers.
+    *integration = Some(Box::new(serde_json::json!({"servers":{
+        "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer synthetic-key"}},
+    }})));
+    host.send("claude", load).unwrap();
+    let turns = loop {
+        if let Event::Agent(AgentEvent::History { result, .. }) = next(&mut events).await {
+            break result.unwrap();
+        }
+    };
+    assert_eq!(
+        turns[2].outcome,
+        Outcome::Failed("401 for [private]".into())
+    );
+}
+
+#[tokio::test]
 async fn history_reads_what_claude_code_saved() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("projects/-app");

@@ -160,31 +160,55 @@ struct Route {
 }
 
 /// What Lua has not heard yet, in the order of the answers. A request never
-/// waits for Lua, so the oldest results go when there are too many.
+/// waits for Lua, so the oldest results go when there are too many. The next
+/// result of the same relay says how many went.
 #[derive(Default)]
 struct Events {
-    queue: Mutex<VecDeque<(u64, NetEvent)>>,
+    waiting: Mutex<Waiting>,
     ready: Notify,
+}
+
+#[derive(Default)]
+struct Waiting {
+    queue: VecDeque<(u64, NetEvent)>,
+    /// The dropped results of each relay that Lua does not know about.
+    missed: HashMap<u64, u64>,
 }
 
 impl Events {
     fn push(&self, id: u64, event: NetEvent) {
-        let mut queue = self.queue.lock().unwrap();
+        let mut waiting = self.waiting.lock().unwrap();
+        let Waiting { queue, missed } = &mut *waiting;
         if queue.len() >= EVENTS && matches!(event, NetEvent::Relayed(_)) {
             let result = |(_, event): &(u64, NetEvent)| matches!(event, NetEvent::Relayed(_));
             // A busy relay does not push out the last answer of a quiet one.
             let own = queue.iter().position(|item| item.0 == id && result(item));
-            if let Some(oldest) = own.or_else(|| queue.iter().position(result)) {
-                queue.remove(oldest);
+            let oldest = own.or_else(|| queue.iter().position(result));
+            if let Some((dropped, _)) = oldest.and_then(|at| queue.remove(at)) {
+                *missed.entry(dropped).or_default() += 1;
             }
         }
         queue.push_back((id, event));
-        drop(queue);
+        drop(waiting);
         self.ready.notify_one();
     }
 
     fn pop(&self) -> Option<(u64, NetEvent)> {
-        self.queue.lock().unwrap().pop_front()
+        let mut waiting = self.waiting.lock().unwrap();
+        let (id, mut event) = waiting.queue.pop_front()?;
+        // The oldest ones went first, so all of them came before this one.
+        let missed = waiting.missed.remove(&id).unwrap_or_default();
+        if let NetEvent::Relayed(result) = &mut event {
+            result.missed = missed;
+        }
+        Some((id, event))
+    }
+
+    /// The owner closed this relay and hears nothing more about it.
+    fn forget(&self, id: u64) {
+        let mut waiting = self.waiting.lock().unwrap();
+        waiting.queue.retain(|item| item.0 != id);
+        waiting.missed.remove(&id);
     }
 
     async fn report(&self, reports: Reports) {
@@ -299,6 +323,7 @@ impl Relay for Relays {
 
     fn close(&self, id: u64) {
         self.0.routes.lock().unwrap().remove(&id);
+        self.0.events.forget(id);
     }
 }
 
@@ -552,6 +577,7 @@ async fn forward(
             status,
             error,
             headers,
+            missed: 0,
         };
         shared.events.push(id, NetEvent::Relayed(result));
     };

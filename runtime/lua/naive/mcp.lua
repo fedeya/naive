@@ -141,6 +141,7 @@ function M.add(name, source)
   assert(name ~= "naive", "naive is the name of the built-in server")
   -- Claude Code calls a tool mcp__server__tool and OpenCode server_tool.
   assert(not name:find("__", 1, true), "expected a server name without __, which separates it from its tools")
+  assert(not name:find("^_") and not name:find("_$"), "expected a server name that does not start or end with _")
   assert(not name:find("^naive_"), "naive_ is the prefix of the built-in server")
   if type(source) ~= "function" then check(name, source) end
   for _, entry in ipairs(entries) do
@@ -172,11 +173,19 @@ function M.list()
   return names
 end
 
+---Read every server as it is registered now. A function can add and remove
+---servers, which counts from the next call on.
 ---@param ctx Naive.AgentContext
----@return table<string, Naive.McpServer> servers, table<string, true> failed, any problem The first one.
+---@return string[] names In the order of the list, also of the ones without a server.
+---@return table<string, Naive.McpServer> servers
+---@return table<string, true> failed
+---@return any problem The first one.
 local function read(ctx)
-  local servers, failed, problem = {}, {}, nil
-  for _, entry in ipairs(entries) do
+  local snapshot, names, servers, failed, problem = {}, {}, {}, {}, nil
+  for i, entry in ipairs(entries) do
+    snapshot[i], names[i] = { name = entry.name, source = entry.source }, entry.name
+  end
+  for _, entry in ipairs(snapshot) do
     local ok, spec = pcall(function()
       local spec = entry.source
       if type(spec) == "function" then spec = spec(ctx) end
@@ -189,7 +198,7 @@ local function read(ctx)
       problem = problem or spec or "unknown error"
     end
   end
-  return servers, failed, problem
+  return names, servers, failed, problem
 end
 
 ---The servers of a session as you wrote them. `relay` is true for the ones
@@ -197,8 +206,20 @@ end
 ---@param ctx Naive.AgentContext
 ---@return table<string, Naive.McpServer>? servers Nil when the session gets none.
 function M.resolve(ctx)
-  local servers, _, problem = read(ctx)
+  local _, servers, _, problem = read(ctx)
   if problem then error(problem, 0) end
+  return next(servers) and servers or nil
+end
+
+---The servers that the provider of a session reaches without Naive. One that
+---cannot be read is left out, so the rest stays available.
+---@param ctx Naive.AgentContext
+---@return table<string, Naive.McpServer>? servers
+function M.direct(ctx)
+  local _, servers = read(ctx)
+  for name, spec in pairs(servers) do
+    if spec.relay then servers[name] = nil end
+  end
   return next(servers) and servers or nil
 end
 
@@ -211,7 +232,7 @@ require("naive.events").group("mcp", { clear = true }):on("session.before_submit
   for _, option in ipairs(event.session.options or {}) do
     if option.id == "model" then model = option.value end
   end
-  local servers = read(naive.tools.context(event.session, model))
+  local _, servers = read(naive.tools.context(event.session, model))
   local tasks = {}
   for _, spec in pairs(servers) do
     if spec.oauth then
@@ -302,6 +323,8 @@ local function connect(name, spec, ctx)
   local route = { url = spec.url }
   local options = request(name, spec, ctx.session)
   options.on_result = function(result)
+    -- One of the lost answers may have said something else.
+    if result.missed then route.last = nil end
     if route.relay.closed or result.generation and result.generation ~= route.relay.generation then return end
     local account = route.account
     local ok, problem, hint = M.judge(result)
@@ -403,6 +426,37 @@ local function follow(account)
   signed[account] = track
 end
 
+---@param session integer
+---@param name string
+local function close(session, name)
+  local open = routes[session]
+  local route = open[name]
+  open[name] = nil
+  if not next(open) then routes[session] = nil end
+  route.relay:close()
+  stop_unused()
+end
+
+---A server that cannot be read now was not removed. Another address is another
+---server, which has to receive neither the token nor the MCP sessions.
+---@param session integer
+---@param servers table<string, Naive.McpServer>
+---@param failed table<string, true>
+local function close_removed(session, servers, failed)
+  for name, route in pairs(routes[session] or {}) do
+    local spec = servers[name]
+    if not failed[name] and not (spec and spec.relay and spec.url == route.url) then close(session, name) end
+  end
+end
+
+---Close the relays that a session no longer uses and open none. For a turn
+---that cannot start, so that a removed server does not stay reachable.
+---@param ctx Naive.AgentContext
+function M.prune(ctx)
+  local _, servers, failed = read(ctx)
+  close_removed(ctx.session, servers, failed)
+end
+
 ---What the provider of a session receives. A relayed server keeps its name
 ---and points at Naive, which holds the real address and headers. The local
 ---address and its credential stay the same until the session loses the server
@@ -410,54 +464,56 @@ end
 ---@param ctx Naive.AgentContext
 ---@return table<string, Naive.McpServer>? servers
 function M.prepare(ctx)
-  local servers, failed, problem = read(ctx)
-  local open, opened = routes[ctx.session] or {}, {}
-  routes[ctx.session] = open
-  local function close(name)
-    local route = open[name]
-    open[name] = nil
-    route.relay:close()
+  local names, servers, failed, problem = read(ctx)
+  local session, opened = ctx.session, {}
+  -- This comes first, so that no failure keeps a removed server reachable.
+  close_removed(session, servers, failed)
+  if problem then error(problem, 0) end
+  ---@param name string
+  ---@param spec Naive.McpServer
+  ---@return Naive.McpServer
+  local function entry(name, spec)
+    local account = spec.oauth and oauth.account(spec.oauth)
+    if account then account:reload() end
+    local route = (routes[session] or {})[name]
+    if not route or not route.relay:set(request(name, spec, session)) then
+      -- The host may no longer have this one. If it only refused the options,
+      -- this fails too and the agent keeps the relay that works.
+      local fresh = connect(name, spec, ctx)
+      if route then close(session, name) end
+      route = fresh
+      routes[session] = routes[session] or {}
+      routes[session][name] = route
+      opened[#opened + 1] = name
+    end
+    route.spec, route.account = spec, account
+    local revision = spec.revision
+    if account then
+      follow(account)
+      availability(route, account)
+      revision = (revision or "") .. "/" .. (route.revision or 0)
+    end
+    return { url = route.relay.url, headers = { Authorization = "Bearer " .. route.relay.token }, revision = revision }
   end
-  -- This comes first, so that no failure keeps a removed server reachable. A
-  -- server that cannot be read now was not removed. Another address is another
-  -- server, which has to receive neither the token nor the MCP sessions.
-  for name, route in pairs(open) do
-    local spec = servers[name]
-    if not failed[name] and not (spec and spec.relay and spec.url == route.url) then close(name) end
-  end
+  -- Apart from the specs, so that one with real headers can never stay in it.
+  local result = {}
   local ok, reason = pcall(function()
-    if problem then error(problem, 0) end
-    for _, name in ipairs(M.list()) do
+    for _, name in ipairs(names) do
       local spec = servers[name]
       if spec and spec.relay then
-        local account = spec.oauth and oauth.account(spec.oauth)
-        if account then account:reload() end
-        -- Open another if the host no longer has this one.
-        if open[name] and not open[name].relay:set(request(name, spec, ctx.session)) then close(name) end
-        if not open[name] then
-          open[name] = connect(name, spec, ctx)
-          opened[#opened + 1] = name
-        end
-        open[name].spec, open[name].account = spec, account
-        local route, revision = open[name], spec.revision
-        if account then
-          availability(route, account)
-          revision = (revision or "") .. "/" .. (route.revision or 0)
-        end
-        local relay = route.relay
-        servers[name] = { url = relay.url, headers = { Authorization = "Bearer " .. relay.token }, revision = revision }
+        result[name] = entry(name, spec)
+      else
+        result[name] = spec
       end
     end
   end)
-  -- No provider hears about the new ones.
-  if not ok then for _, name in ipairs(opened) do close(name) end end
-  if not next(open) then routes[ctx.session] = nil end
-  for _, route in pairs(open) do
-    if route.account then follow(route.account) end
-  end
   stop_unused()
-  if not ok then error(reason, 0) end
-  return next(servers) and servers or nil
+  if not ok then
+    -- No provider hears about the new ones.
+    for _, name in ipairs(opened) do close(session, name) end
+    error(reason, 0)
+  end
+  return next(result) and result or nil
 end
 
 ---What the relayed servers of a session last answered, by name. A server is
@@ -553,9 +609,11 @@ function M.show()
   local ctx = naive.tools.active()
   if not ctx then return naive.notify("Open a session first") end
   local icons = require("naive.conversation").icons
-  local servers, status, items, accounts = M.resolve(ctx) or {}, M.status(ctx.session), {}, false
-  local pending
-  for _, name in ipairs(M.list()) do
+  local accounts, pending = false, nil
+  local order, servers, _, wrong = read(ctx)
+  if wrong then error(wrong, 0) end
+  local status, open, items = M.status(ctx.session), routes[ctx.session] or {}, {}
+  for _, name in ipairs(order) do
     local spec = servers[name]
     if spec then
       local target = spec.url or table.concat({ spec.command, table.unpack(spec.args or {}) }, " ")
@@ -588,7 +646,7 @@ function M.show()
         end
       end
       if spec.relay and not (sign and sign.state ~= "signed_in") then
-        local last = status[name]
+        local last = open[name] and open[name].url == spec.url and status[name]
         if not sign then
           detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the headers"
         end
@@ -597,7 +655,7 @@ function M.show()
           detail[#detail + 1] = "Not used yet · this session has to start a conversation first"
         elseif last.ok == nil then
           item.state = sign and "signed in" or "no answer yet"
-          detail[#detail + 1] = "No answer yet · the agent has not called it"
+          detail[#detail + 1] = "No answer yet · Naive has not seen one that says how it is"
         elseif last.ok then
           item.state, item.icon = sign and "signed in" or "reachable", icons.done
           detail[#detail + 1] = "Reachable · answered " .. ago(os.time() - last.at)

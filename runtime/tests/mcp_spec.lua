@@ -91,6 +91,10 @@ t.describe("MCP servers", function()
     end
     -- OpenCode uses one.
     assert(problem("naive_docs", { command = "x" }):find("prefix of the built-in server", 1, true))
+    -- One at either end would join the two that separate a tool.
+    for _, name in ipairs({ "app_", "_app", "_" }) do
+      t.eq("expected a server name that does not start or end with _", (problem(name, { command = "x" }):gsub("^.-:%d+: ", "")))
+    end
     assert(problem("my.docs", { command = "x" }):find("letters, digits", 1, true))
     naive.mcp.add("late", function() return { command = "x", args = "y" } end)
     local ok, message = pcall(naive.mcp.resolve, context(app, "/one"))
@@ -245,6 +249,146 @@ t.describe("MCP servers", function()
     t.eq(count + 1, #opened)
     t.eq(opened[1].spec.url, "https://example.com/kept")
     t.eq(opened[1].url, servers.kept.url)
+  end)
+
+  t.it("never returns the real headers when the servers change while it reads them", function(app)
+    local opened = relays()
+    local function server(name)
+      return { url = "https://example.com/" .. name, headers = { Authorization = "Bearer secret-" .. name } }
+    end
+    -- Each change happens inside a function that Naive calls for a server.
+    local changes = {
+      ["removes itself"] = function() naive.mcp.remove("once") end,
+      ["removes an earlier one"] = function() naive.mcp.remove("first") end,
+      ["removes a later one"] = function() naive.mcp.remove("last") end,
+      ["removes all of them"] = function() naive.mcp.clear() end,
+      ["adds and replaces some"] = function()
+        naive.mcp.add("extra", server("extra"))
+        naive.mcp.add("last", server("replaced"))
+      end,
+    }
+    app:open("/work/shop")
+    for name, change in pairs(changes) do
+      naive.mcp.clear()
+      naive.tools.describe(app:current())
+      naive.mcp.add("first", server("first"))
+      naive.mcp.add("once", function()
+        change()
+        return server("once")
+      end)
+      naive.mcp.add("last", server("last"))
+      local before = #opened
+      local _, _, servers = naive.tools.describe(app:current())
+      -- The turn gets the servers of the moment when it started.
+      local got = {}
+      for key, spec in pairs(servers) do
+        got[#got + 1] = key
+        assert(spec.url:find("^http://127%.0%.0%.1") and not spec.headers.Authorization:find("secret", 1, true),
+          name .. " · " .. key .. " · " .. spec.url)
+      end
+      table.sort(got)
+      t.eq({ "first", "last", "once" }, got)
+      local urls = {}
+      for i = before + 1, #opened do urls[#urls + 1] = opened[i].spec.url:match("[^/]+$") end
+      t.eq({ "first", "once", "last" }, urls)
+    end
+  end)
+
+  t.it("closes the relays of removed servers even if the instructions fail", function(app)
+    local opened = relays()
+    local function add(name)
+      naive.mcp.add(name, { url = "https://example.com/" .. name, headers = { ["X-Key"] = "k" } })
+    end
+    app:open("/work/shop")
+    local session = app:current()
+    add("kept")
+    add("removed")
+    naive.tools.describe(session)
+    naive.mcp.remove("removed")
+    add("new")
+    naive.instructions.add("broken", function() error("no rules today", 0) end)
+    local ok, message = pcall(naive.tools.describe, session)
+    t.eq({ false, "no rules today" }, { ok, message })
+    -- Nothing opens for a turn that does not start.
+    t.eq({ 2, nil, true }, { #opened, opened[1].closed, opened[2].closed })
+    t.eq({ kept = {} }, naive.mcp.status(session.id))
+
+    -- The same goes for a server that the failing part removes and for a wrong server.
+    naive.mcp.remove("new")
+    naive.mcp.add("wrong", function() error("no token yet", 0) end)
+    naive.instructions.add("broken", function()
+      naive.mcp.remove("kept")
+      error("no rules today", 0)
+    end)
+    ok, message = pcall(naive.tools.describe, session)
+    t.eq({ false, "no rules today" }, { ok, message })
+    t.eq({ 2, true }, { #opened, opened[1].closed })
+    t.eq({}, naive.mcp.status(session.id))
+  end)
+
+  t.it("keeps a relay that works when its new headers are wrong", function(app)
+    local refused = {}
+    local opened = relays(refused)
+    local function use(value)
+      naive.mcp.add("docs", { url = "https://example.com/docs", headers = { Authorization = value } })
+      return pcall(naive.tools.describe, app:current())
+    end
+    app:open("/work/shop")
+    use("Bearer first")
+    local set = opened[1].set
+    opened[1].set = function() return false, "Invalid header Authorization" end
+    refused["https://example.com/docs"] = "Invalid header Authorization"
+    local ok, message = use("Bearer\nwrong")
+    t.eq({ false, "MCP server docs · could not open its relay · Invalid header Authorization" }, { ok, message })
+    -- The agent goes on with the address that it has.
+    t.eq({ 1, nil }, { #opened, opened[1].closed })
+    opened[1].set, refused["https://example.com/docs"] = set, nil
+    local _, _, _, servers = use("Bearer second")
+    t.eq({ 1, opened[1].url }, { #opened, servers.docs.url })
+  end)
+
+  t.it("forgets the last answer when it missed some", function(app)
+    local opened = relays()
+    naive.mcp.add("docs", { url = "https://example.com/docs", headers = { Authorization = "Bearer secret" } })
+    app:open("/work/shop")
+    local session = app:current()
+    naive.tools.describe(session)
+    local answer = opened[1].spec.on_result
+    answer({ method = "POST", status = 200 })
+    t.eq(true, naive.mcp.status(session.id).docs.ok)
+    -- A 405 for the event stream says nothing, and the lost one may have been a refusal.
+    answer({ method = "GET", status = 405, missed = 1 })
+    t.eq({ docs = {} }, naive.mcp.status(session.id))
+    answer({ method = "POST", status = 401, missed = 3 })
+    t.eq("credentials refused (401)", naive.mcp.status(session.id).docs.problem)
+  end)
+
+  t.it("does not show the answer of the earlier address beside a new one", function(app)
+    local opened = relays()
+    local function use(url)
+      naive.mcp.add("docs", { url = url, headers = { Authorization = "Bearer secret" } })
+    end
+    local function shown()
+      app:feed(":")
+      app:filter("mcp")
+      app:feed("<CR>")
+      local dialog = app:dialog(140, 30)
+      app:feed("<C-c>")
+      return table.concat(dialog.rows, "\n") .. table.concat(dialog.preview, "\n")
+    end
+    app:open("/work/shop")
+    use("https://example.com/v1")
+    naive.tools.describe(app:current())
+    opened[1].spec.on_result({ method = "POST", status = 200 })
+    local text = shown()
+    assert(text:find("reachable · https://example.com/v1", 1, true), text)
+    use("https://example.com/v2")
+    text = shown()
+    assert(text:find("not used yet · https://example.com/v2", 1, true) and not text:find("eachable"), text)
+    -- The relay is still the one of the last turn.
+    use("https://example.com/v1")
+    text = shown()
+    assert(text:find("reachable · https://example.com/v1", 1, true), text)
   end)
 
   t.it("gives each session its own relay and closes the ones no longer used", function(app)

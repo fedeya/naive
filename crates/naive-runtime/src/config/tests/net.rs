@@ -258,7 +258,8 @@ fn a_plugin_relays_http_and_hears_each_result() {
                 assert(result.generation == 0 and relay.generation == 0)
                 local at = result.method .. (result.path or "")
                 local asked = result.headers["www-authenticate"]
-                note(("%s %s %s"):format(at, tostring(result.status), tostring(result.error or asked)))
+                local lost = result.missed and " missed " .. result.missed or ""
+                note(("%s %s %s"):format(at, tostring(result.status), tostring(result.error or asked)) .. lost)
               end,
             }))
             ended = assert(naive.net.relay({
@@ -276,7 +277,24 @@ fn a_plugin_relays_http_and_hears_each_result() {
           function()
             note(tostring(relay:set({ url = "https://example.com/v2" })))
             -- It ends with the session that it was opened for.
-            assert(not pcall(relay.set, relay, { url = "https://example.com/v2", session = 4 }))
+            for reason, wrong in pairs({
+              ["A relay keeps its session"] = { session = 4 },
+              ["expected a table with a url"] = { url = 1 },
+              ["paths must be true or false"] = { paths = "all" },
+              ["headers must map names to text"] = { headers = { Authorization = false } },
+              ["forward must be a list of names"] = { forward = "accept" },
+              ["methods must be a list of names"] = { methods = { 1 } },
+              ["max_bytes must be a size in bytes"] = { max_bytes = "many" },
+              ["timeout must be in milliseconds"] = { timeout = 0 },
+              ["invalid utf-8"] = { headers = { Authorization = "Bearer key\255" } },
+            }) do
+              wrong.url = wrong.url or "https://example.com/v2"
+              local ok, why = relay:set(wrong)
+              -- The host words the last one. The others arrive as they are.
+              assert(ok == false and (why == reason or reason == "invalid utf-8" and why:find(reason, 1, true)), tostring(why))
+              assert(not why:find("key", 1, true) and not why:find("\n", 1, true), why)
+            end
+            assert(select(2, relay:set(nil)) == "expected a table with a url")
             assert(relay:set({ url = "https://example.com/v2", session = 3 }))
             note(table.concat({ relay:set({ url = "file:///etc/passwd" }) }, " ", 2))
             assert(relay.generation == 2)
@@ -356,6 +374,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
             method: "POST".into(),
             status,
             error: error.map(str::to_owned),
+            missed: u64::from(error.is_some()) * 3,
         })
     };
     send(&mut rt, &mut app, 1, answered(Some(401), None));
@@ -366,7 +385,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
     run(&mut rt, &mut app, key);
     assert_eq!(
         notification(&rt).unwrap(),
-        "POST/users 401 Bearer scope=\"read\"\nPOST nil Connection refused\nended\ntrue\n\
+        "POST/users 401 Bearer scope=\"read\"\nPOST nil Connection refused missed 3\nended\ntrue\n\
          The address must start with http:// or https://\nfalse\ntrue false The relay is closed"
     );
     // The defaults pass a JSON request to one address and nothing else.
