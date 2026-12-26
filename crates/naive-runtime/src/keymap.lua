@@ -8,12 +8,21 @@ local settings = { mapleader = leader, default_tab = "agent", prefix = "<C-a>", 
 local startup = {}
 ---@type Naive.Lent
 local host
+local motions, primitive = {}, {}
+for _, name in ipairs({"down","up","row_down","row_up","left","right","word","back","first","last"}) do
+    local function motion() error("pass naive.motions." .. name .. " to naive.keymap.set") end
+    motions[name], primitive[motion] = motion, name
+end
+local version = 0
 ---@param mode Naive.MapMode|Naive.MapMode[]
 ---@param keys string
 ---@param command? Naive.Mapping|"<Esc>"
----@param opts? {desc?: string, scope?: Naive.Scope, expr?: boolean, repeat_ms?: integer}
+---@param opts? Naive.MapOptions
 local function map(mode, keys, command, opts)
-    if opts and opts.buffer then return naive.buffers._map(mode, keys, command, opts) end
+    opts = opts or {}
+    assert(not (opts.buffer and opts.default), "choose buffer or default")
+    assert(not (opts.scope and (opts.buffer or opts.default)), "scope is for legacy mappings only")
+    if opts.buffer then return naive.buffers._map(mode, keys, command, opts, primitive[command]) end
     local batch = startup or assert(host.pending(), "set keymaps in init.lua or an action callback")
     local modes = type(mode) == "table" and mode or { mode }
     assert(#modes > 0, "expected at least one mode")
@@ -23,7 +32,7 @@ local function map(mode, keys, command, opts)
     assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
     local expr = opts and opts.expr == true or false
     assert(not expr or type(command) == "function", "expr mappings require a function")
-    if command == "request.decline" then command = naive.requests.decline end
+
     local repeat_ms = opts and opts.repeat_ms
     if repeat_ms ~= nil then
         assert(mode == "n" and keys:sub(1, 8) == "<prefix>" and utf8.len(keys:sub(9)) == 1, "repeat_ms requires a single key after <prefix>")
@@ -34,13 +43,10 @@ local function map(mode, keys, command, opts)
     for _, name in ipairs(modes) do
         if name == "v" then name = "x" end
         assert(name == "n" or name == "i" or name == "t" or name == "x" or name == "o", "expected n, i, t, v, x or o mode")
-        assert(not expr or name == "t", "expr mappings require terminal mode")
+        assert(not expr or name ~= "i", "insert mode does not support expr")
+        assert(not scope or name == "x" or name == "o", "scope requires a visual or operator mapping")
         if name == "x" or name == "o" then
-            assert(command == nil or type(command) == "function", "visual and operator mappings require a function")
-            assert(not (keys:find("%c") or keys:find("<prefix>") or keys:match("^<[Cc]%-[a-zA-Z]>$")),
-                   "visual and operator mappings require printable keys")
-        else
-            assert(not scope, "scope requires a visual or operator mapping")
+            assert(not (keys:find("%c") or keys:find("<prefix>")), "expected printable keys")
         end
         if name == "i" then
             assert(command == nil or command == "<Esc>" or type(command) == "function",
@@ -50,15 +56,29 @@ local function map(mode, keys, command, opts)
     end
     batch.edits = batch.edits or {}
     for name in pairs(seen) do
-        table.insert(batch.edits, { keys, command, opts and opts.desc, mode = name,
+        local rhs = command
+        if type(rhs) == "string" and name ~= "i" then
+            local action = rhs:match("^<Cmd>(.-)<CR>$")
+            if name == "t" then rhs = action or rhs
+            else
+                assert(action or not rhs:find("<Cmd>", 1, true), "expected <Cmd>command<CR>")
+                if not action and (rhs == "quit" or rhs:match("^[%a_]+%.[%a_]+$")) then
+                    error("command names now require <Cmd>" .. rhs .. "<CR> or a function")
+                end
+                if action == "request.decline" then rhs = naive.requests.decline end
+            end
+        end
+        version = version + 1
+        table.insert(batch.edits, { keys, rhs, opts.desc, mode = name, version = version, default = opts.default,
+            motion = primitive[command], remap = opts.remap,
             expr = expr, repeat_ms = repeat_ms, scope = scope, object = seen.o and (name == "x" or name == "o") })
     end
 end
-naive = { g = settings, keymap = {
+naive = { g = settings, motions = motions, keymap = {
     ---@param mode Naive.MapMode|Naive.MapMode[]
     ---@param keys string
     ---@param command Naive.Mapping|"<Esc>"
-    ---@param opts? {desc?: string, scope?: Naive.Scope, expr?: boolean, repeat_ms?: integer}
+    ---@param opts? Naive.MapOptions
     set = function(mode, keys, command, opts)
         assert(type(command) == "function" or type(command) == "string",
                "expected a function or command name")
@@ -89,6 +109,7 @@ return settings, function(lent)
     host = lent
     host.hints = {}
     host.resolve_keys = resolve
+    if lent.finish_buffers then lent.finish_buffers() end
     local edits = assert(startup).edits or {}
     startup = nil
     resolve(edits)

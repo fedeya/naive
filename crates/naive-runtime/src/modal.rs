@@ -2,6 +2,7 @@
 //! Completed workspace actions run inside the ordinary staged callback boundary.
 mod indexed;
 mod parse;
+mod stream;
 
 use indexed::Indexed;
 use mlua::{AnyUserData, Function, Lua, Result, Table, UserData};
@@ -145,6 +146,10 @@ pub(crate) struct Grammar {
     text: Table,
     reader: Table,
     reader_bindings: Bindings,
+    pub lent: RefCell<Option<Table>>,
+    layers: RefCell<HashMap<(bool, String, String), Table>>,
+    serial: Cell<u64>,
+    deferred: RefCell<Option<(u64, Function)>>,
     pub dispatch: Function,
 }
 
@@ -164,7 +169,7 @@ fn letter(name: &str) -> Result<char> {
     }
 }
 
-fn snapshot(lua: &Lua, value: TextSelection) -> Result<Table> {
+pub(crate) fn snapshot(lua: &Lua, value: TextSelection) -> Result<Table> {
     let table = lua.create_table()?;
     table.set("text", value.text)?;
     table.set("kind", value.kind)?;
@@ -276,6 +281,10 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
         text,
         reader: lua.create_table()?,
         reader_bindings: Bindings::default(),
+        lent: Default::default(),
+        layers: Default::default(),
+        serial: Default::default(),
+        deferred: Default::default(),
         dispatch,
     }))
 }
@@ -296,16 +305,31 @@ impl Grammar {
         .resolve(keys, mode)
     }
 
-    pub fn reader_callback(&self, key: &str) -> Result<Function> {
-        self.reader_bindings.mapping(Scope::Draft, false, key)
-    }
-
     pub fn apply_maps(&self, edits: Table, leader: char) -> Result<()> {
         let mut maps = self.bindings.maps.borrow().clone();
-        let mut reader = self.reader_bindings.maps.borrow().clone();
+        let mut layers = self.layers.borrow().clone();
         for edit in edits.sequence_values::<Table>() {
             let edit = edit?;
-            let operator = match edit.get::<String>("mode")?.as_str() {
+            let mode = edit.get::<String>("mode")?;
+            let scope: Option<String> = edit.get("scope")?;
+            if scope.is_none() && matches!(mode.as_str(), "n" | "x" | "o") {
+                let key = edit
+                    .get::<String>(1)?
+                    .replace("<leader>", &leader.to_string());
+                let default = edit.get::<bool>("default")?;
+                let key = if key == "<CR>" && !default {
+                    "\r".into()
+                } else {
+                    key
+                };
+                let slot = (default, mode.clone(), key);
+                if edit.get::<mlua::Value>(2)?.is_nil() {
+                    layers.remove(&slot);
+                } else {
+                    layers.insert(slot, edit.clone());
+                }
+            }
+            let operator = match mode.as_str() {
                 "x" => false,
                 "o" => true,
                 _ => continue,
@@ -313,7 +337,12 @@ impl Grammar {
             let key = edit
                 .get::<String>(1)?
                 .replace("<leader>", &leader.to_string());
-            let scope: Option<String> = edit.get("scope")?;
+            if edit.get::<mlua::Value>(2)?.is_string()
+                || edit.get::<bool>("expr")?
+                || edit.get::<bool>("motion")?
+            {
+                continue;
+            }
             let entry = edit
                 .get::<Option<Function>>(2)?
                 .map(|run| -> Result<_> {
@@ -332,23 +361,16 @@ impl Grammar {
                     map.remove(&key);
                 }
             };
-            // Reuse the draft parser with only unscoped visual actions.
-            // Draft extensions and custom objects cannot edit reader state.
-            if scope.is_none() && !operator {
-                let map = reader.entry((Scope::Draft, false)).or_default();
-                if entry.as_ref().is_some_and(|m| m.object) {
-                    map.remove(&key);
-                } else {
-                    apply(map);
-                }
-            }
             for target in [Scope::Draft, Scope::Conversation, Scope::List] {
+                if target == Scope::Draft && scope.is_none() {
+                    continue;
+                }
                 if scope.as_deref().is_none_or(|s| s == target.name()) {
                     apply(maps.entry((target, operator)).or_default());
                 }
             }
         }
-        self.reader_bindings.maps.replace(reader);
+        self.layers.replace(layers);
         self.bindings.maps.replace(maps);
         self.bindings.leader.set(leader);
         Ok(())
@@ -447,12 +469,19 @@ impl Grammar {
 }
 
 impl Modal for Grammar {
-    fn parse_reader(
-        &self,
-        keys: &str,
-        mode: Mode,
-    ) -> std::result::Result<Option<ModalAction>, String> {
-        self.reader_command(keys, mode).map_err(|e| e.to_string())
+    fn refresh(
+        self: Rc<Self>,
+        cmd: &ModalAction,
+        text: &str,
+        cursor: usize,
+    ) -> Option<ModalAction> {
+        stream::Stream::new(self)
+            .refresh(cmd, text, cursor)
+            .ok()
+            .flatten()
+    }
+    fn stream(self: Rc<Self>) -> Box<dyn naive_client::modal::TextStream> {
+        Box::new(stream::Stream::new(self))
     }
     fn parse(
         &self,

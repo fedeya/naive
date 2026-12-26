@@ -48,6 +48,15 @@ function M.add(name, run, opts)
   }
 end
 
+-- A command used directly as a shortcut has no command-line arguments.
+-- Passing a context as its first argument could select a different window.
+function M._invoke_key(run, ctx)
+  for _, command in ipairs(commands) do
+    if command.run == run then run(); return end
+  end
+  return run(ctx)
+end
+
 ---Use the first named command as a fallback label for a shortcut.
 ---@param run function
 ---@return string?

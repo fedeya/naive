@@ -1,14 +1,17 @@
 //! Private bridge from an immutable Lua layout to the shared text engine.
 use crate::modal::Grammar;
 use mlua::{AnyUserData, Lua, Result, Table, UserData};
-use naive_client::modal::{Mode, Op, Shape, Target};
+use naive_client::modal::{Mode, Op, Shape};
 use naive_ui::vim::{Cursor, Selection, Source, document::Document};
 use std::rc::Rc;
+
+pub(crate) struct Resolved(pub naive_client::ModalAction);
+impl UserData for Resolved {}
 
 struct Index(Document);
 impl UserData for Index {}
 
-fn name(shape: Shape) -> &'static str {
+pub(crate) fn name(shape: Shape) -> &'static str {
     match shape {
         Shape::Character => "character",
         Shape::Line => "line",
@@ -40,7 +43,7 @@ fn input(
     grammar: &Grammar,
     doc: &Document,
     state: Table,
-    keys: String,
+    keys: mlua::Value,
 ) -> Result<Option<Table>> {
     let Some(at) = endpoint(doc, &state, "cursor")? else {
         return Ok(None);
@@ -48,8 +51,15 @@ fn input(
     let mut anchor = endpoint(doc, &state, "anchor")?;
     let mut shape = selection(doc, &state, at)?.map(|s| s.shape);
     let mode = shape.map_or(Mode::Normal, Mode::Visual);
-    let Some(cmd) = grammar.reader_command(&keys, mode)? else {
-        return Ok(None);
+    let cmd = match keys {
+        mlua::Value::UserData(data) => data.take::<Resolved>()?.0,
+        mlua::Value::String(keys) => {
+            let Some(cmd) = grammar.reader_command(&keys.to_str()?, mode)? else {
+                return Ok(None);
+            };
+            cmd
+        }
+        _ => return Ok(None),
     };
     let mut c = Cursor {
         at,
@@ -65,13 +75,6 @@ fn input(
     let out = lua.create_table()?;
     out.set("register", cmd.register.map(|ch| ch.to_string()))?;
     match cmd.action {
-        Op::Callback => {
-            let Target::Mapping(key) = &cmd.target else {
-                return Ok(None);
-            };
-            out.set("callback", grammar.reader_callback(key)?)?;
-            return Ok(Some(out));
-        }
         Op::Put | Op::Before => {
             out.set("put", cmd.count.max(1))?;
             out.set("before", cmd.action == Op::Before)?;
@@ -90,7 +93,11 @@ fn input(
                 std::mem::swap(other, &mut c.at)
             }
         }
-        Op::Move | Op::Select | Op::Yank => {
+        Op::Move if cmd.target.primitive() == "fold" => {
+            out.set("fold", true)?;
+            return Ok(Some(out));
+        }
+        Op::Move | Op::Select | Op::Yank | Op::Operator => {
             let range = if cmd.action == Op::Yank && shape.is_some() {
                 selection(doc, &state, at)?
             } else {
@@ -109,11 +116,19 @@ fn input(
             if cmd.action == Op::Select {
                 anchor = Some(doc.normal(range.span.start));
                 shape = Some(range.shape);
-            } else if cmd.action == Op::Yank {
+            } else if matches!(cmd.action, Op::Yank | Op::Operator) {
                 if shape.is_none() && range.span.is_empty() && range.shape == Shape::Character {
                     return Ok(None);
                 }
                 out.set("text", doc.copy(&range))?;
+                if cmd.action == Op::Operator {
+                    let span = lua.create_table()?;
+                    span.set("start", range.span.start)?;
+                    span.set("end", range.span.end)?;
+                    out.set("range", span)?;
+                    out.set("count", cmd.count.max(1))?;
+                    out.set("count_given", cmd.count != 0)?;
+                }
                 out.set("kind", name(range.shape))?;
                 c.at = doc.normal(range.span.start);
                 anchor = None;
@@ -171,9 +186,19 @@ pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
         })?,
     )?;
     lent.set(
+        "source_offset",
+        lua.create_function(|_, (index, row, byte): (AnyUserData, usize, usize)| {
+            let source = index.borrow::<Index>()?;
+            source
+                .0
+                .checked_offset(row - 1, byte)
+                .ok_or_else(|| mlua::Error::runtime("invalid grapheme position"))
+        })?,
+    )?;
+    lent.set(
         "source_input",
         lua.create_function(
-            move |lua, (index, state, keys): (AnyUserData, Table, String)| {
+            move |lua, (index, state, keys): (AnyUserData, Table, mlua::Value)| {
                 let Some(grammar) = grammar.upgrade() else {
                     return Ok(None);
                 };

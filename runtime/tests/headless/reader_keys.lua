@@ -50,3 +50,200 @@ expect("w", "local w")
 expect("gx", "local gx")
 expect("gg0ywX", "one:0")
 app:lua([[assert(require("naive.objects").get().text == "one ")]])
+
+-- A higher layer can delay an operator without stealing its suffix.
+app:lua([[
+  local map = naive.keymap.set
+  map("n", "ys", function() hit = "ys" end)
+  local opts = {buffer=words}
+  map({"x","o"}, "it", function(ctx)
+    local a,b = ctx.document:item_bounds(ctx.cursor.item,ctx.count)
+    return ctx:range(a,b,"line","inclusive")
+  end,opts)
+  map({"n","x","o"}, "]d", function(ctx)
+    local p = ctx.document:next_item(ctx.cursor,ctx.count)
+    if not p then return ctx:no_target() end
+    assert(ctx.document:slice(ctx.cursor,p)=="one two\n")
+    return ctx:motion(p,"character","exclusive")
+  end,opts)
+  map("n","Y","yit",{buffer=words,remap=true})
+  map("n","B","yit",opts)
+  map("n","gQ",function(ctx)
+    return ctx:operator(function(value) hit=value.register .. ":" .. value.text end,{default="it"})
+  end,opts)
+  map("n","Q",function(ctx)
+    return ctx:operator(function(value) hit=value.text end)
+  end,opts)
+  function copied(text, name)
+    local got=require("naive.objects").get(name).text
+    assert(got==text,got .. " ~= " .. text)
+  end
+]])
+expect("ys","ys")
+expect("Q<Esc>X","one:0")
+expect("Q<C-c>X","one:0")
+expect("VVX","one:0")
+app:lua([[naive.keymap.del("n", "j", {default=true})]])
+expect("jX","one:0")
+app:lua([[naive.keymap.set("n", "j", naive.motions.down, {default=true})]])
+app:feed("yit")
+app:lua([[copied("one two")]])
+app:feed("yiwB")
+app:lua([[copied("one")]])
+app:feed("Y")
+app:lua([[copied("one two")]])
+app:feed("y]d")
+app:lua([[copied("one two\n")]])
+expect('"agQgQ',"a:one two")
+expect("2QQ","one two\nthree four")
+expect("Qiw","one")
+expect("]dX","two:0")
+app:feed("vity")
+app:lua([[copied("three four")]])
+app:lua([[
+  local map = naive.keymap.set
+  map("n","H",function() hit="default" end,{default=true})
+  map("n","H",function() hit="global" end)
+  bind("n","H","local")
+  map("n","<leader>d","diw",{buffer=words})
+  map("n","a","b",{remap=true})
+  map("n","b","a",{remap=true})
+]])
+expect("H","local")
+app:lua([[naive.keymap.del("n","H",{buffer=words})]])
+expect("H","global")
+app:lua([[naive.keymap.del("n","H")]])
+expect("H","default")
+expect(",dX","two:0")
+app:lua([[copied("three four")]])
+expect("aX","two:0")
+
+local draft = naive.headless.new{width=90,height=25}
+draft:open("/work/draft")
+draft:lua([[
+  local map = naive.keymap.set
+  map({"n","x"},"j",function(ctx)
+    given = ctx.count_given
+    return given and "j" or "gj"
+  end,{expr=true})
+  map("n","X","dw")
+  map("n","w","w")
+  map("n","J","gj")
+  map("n","a","$")
+  map("n","Q",function(ctx)
+    return ctx:operator(function(value) hit=value.text; snapshot=value end)
+  end)
+  function check(text) assert(naive.sessions.draft(1)==text, naive.sessions.draft(1)) end
+]])
+draft:feed("ired green blue<C-n>next<C-n>end<Esc>gg0X.")
+draft:lua([[check("blue\nnext\nend")]])
+draft:feed("uu0dj")
+draft:lua([[check("end")]])
+draft:feed("ugg0j")
+draft:lua([[assert(given==false)]])
+draft:feed("1j")
+draft:lua([[assert(given==true)]])
+draft:feed('gg0"ayiwQQ')
+draft:lua([[assert(hit=="red green blue" and require("naive.objects").get("a").text=="red")]])
+draft:lua([[assert(snapshot.range.start==0 and snapshot.range["end"]==14 and snapshot.source==hit)]])
+draft:feed('0"b2Q2w')
+draft:lua([[assert(snapshot.count==4 and snapshot.count_given and snapshot.register=="b")]])
+draft:feed("gg0ra")
+draft:lua([[check("aed green blue\nnext\nend")]])
+
+-- Post-setup overrides are independent of load order. A returned object
+-- can be selected and yanked across mode transitions inside a single RHS.
+app:lua([[
+  local map = naive.keymap.set
+  local calls = 0
+  local stop = naive.keymap.after_setup(function(b)
+    if b.key == "source" then
+      assert(b == words and b.resource == words.resource)
+      calls = calls+1
+      map("n","M","vity",{buffer=b,remap=true})
+    end
+  end)
+  assert(calls==1)
+  stop()
+  local owner=naive.resources.create{render=function() error("not mounted") end}
+  naive.keymap.after_setup(function(b)
+    if b.key=="pending" then
+      assert(b.revision==1)
+      installed=true
+    end
+  end)
+  naive.buffers.get_or_create(owner,"pending"):replace({})
+  assert(not installed)
+]])
+app:feed("ggM")
+app:lua([[assert(installed); copied("one two")]])
+app:lua([[
+  naive.keymap.set("n","Z","y",{buffer=words})
+  naive.keymap.set("n","W",function() hit="unsafe" end,{buffer=words})
+  naive.keymap.set("o","iW","iw",{buffer=words})
+]])
+app:feed("Z")
+app:lua([[hit=nil; words:replace({{id="new",lines={{id="a",text="new text"}}}})]])
+app:feed("iW")
+app:lua([[assert(not hit); copied("one two")]])
+app:feed("Zi<Esc>W")
+app:lua([[assert(hit=="unsafe")]])
+draft:lua([[
+  naive.keymap.set("n","X",function() error("must not run on dot") end)
+  naive.keymap.set("n","<leader>m","<Cmd>markexample<CR>")
+  naive.commands.add("markexample",function() marked=true end)
+]])
+draft:feed(",m")
+draft:lua([[assert(marked)]])
+
+-- The reader handle operates on the published projection only.
+app:lua([[
+  naive.keymap.set("n","L",function(ctx)
+    local last = ctx.document:advance_bytes(ctx.cursor,3)
+    assert(ctx.document:slice(ctx.cursor,last)=="new")
+    stale = ctx.reader
+    ctx.reader:select(ctx:range(ctx.cursor,last,"character","exclusive"))
+  end,{buffer=words})
+]])
+app:feed("Ly")
+app:lua([[copied("new"); assert(not pcall(stale.folded,stale,"new"))]])
+-- A focus change cancels an operator, including when the same draft returns.
+draft:feed("0d<C-h><C-l><C-j>w")
+draft:lua([[check("aed green blue\nnext\nend")]])
+draft:feed("gg0")
+draft:lua([[
+  naive.keymap.set("n","X","dw")
+]])
+draft:feed("X")
+draft:lua([[
+  naive.keymap.set("n","X",function() error("must not run on dot") end)
+]])
+draft:feed(".")
+draft:lua([[check("blue\nnext\nend")]])
+draft:feed("uu")
+draft:lua([[check("aed green blue\nnext\nend")]])
+
+local wrapped = naive.headless.new{width=58,height=19}
+wrapped:open("/work/wrap")
+wrapped:lua([[
+  naive.keymap.set("n","j","gj")
+  naive.keymap.set("n","Z",function(ctx)
+    byte=ctx.cursor
+  end)
+]])
+wrapped:feed("i" .. ("x"):rep(120) .. "<C-n>short<C-n>last<Esc>gg0jZ")
+wrapped:lua([[assert(byte>1 and byte<120); row=byte]])
+wrapped:feed("gg02jZ")
+wrapped:lua([[assert(byte==2*row-1)]])
+wrapped:feed("gg0dj")
+wrapped:lua([[assert(naive.sessions.draft(1)=="last")]])
+wrapped:feed("u")
+wrapped:lua([[
+  naive.keymap.set({"n","x"},"j",function(ctx)
+    return ctx.count_given and "j" or "gj"
+  end,{expr=true})
+]])
+wrapped:feed("gg0jZ")
+wrapped:lua([[assert(byte==row)]])
+wrapped:feed("gg01jZ")
+wrapped:lua([[assert(byte==122)]])

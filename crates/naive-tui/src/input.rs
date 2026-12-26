@@ -334,12 +334,19 @@ fn key_command(
         pending.clear();
         return pending.push_for(app, '\t', binding);
     }
-    if !pending.prefix().is_empty()
+    if pending.busy()
         && (key.code == Esc
             || (key.code == Enter && app.focused_list().is_some_and(|l| l.document.is_some())))
     {
         pending.clear();
         return None;
+    }
+    if app.mode() == Mode::Normal
+        && key.code == Enter
+        && key.modifiers.is_empty()
+        && app.focused_list().is_some_and(|l| l.document.is_some())
+    {
+        return pending.push_for(app, '\r', binding);
     }
     pending.clear();
     if key.code == Esc {

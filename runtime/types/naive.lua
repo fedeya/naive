@@ -6,7 +6,7 @@
 ---@alias Naive.Split "right"|"down"
 ---@alias Naive.SessionId integer One-based UI session ID.
 ---@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"|"request.decline"
----@alias Naive.Mapping (fun())|Naive.Command
+---@alias Naive.Mapping function|string
 ---Chooses the action for a key before the program receives it. Return nil to pass the key through.
 ---@alias Naive.KeyExpression fun(): Naive.Mapping?
 
@@ -81,9 +81,20 @@
 
 ---@alias Naive.Scope "draft"|"conversation"|"list"
 
+---@class Naive.MapOptions
+---@field desc? string
+---@field buffer? Naive.Document
+---@field default? boolean
+---@field expr? boolean
+---@field remap? boolean
+---@field repeat_ms? integer
+---@field scope? Naive.Scope Legacy adapters only.
+---@field target? "item"
+
 ---@class Naive.Keymap
----@field set (fun(mode: "n"|"x"|("n"|"x")[], keys: string, action: fun(ctx: Naive.DocumentAction), opts: {buffer: Naive.Document, target?: "item", desc?: string}))|(fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string, repeat_ms?: integer}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
----@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: Naive.Scope, buffer?: Naive.Document})
+---@field set fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, action: Naive.Mapping, opts?: Naive.MapOptions)
+---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: Naive.MapOptions)
+---@field after_setup fun(run: fun(buf: Naive.Document)): fun()
 ---@field hint fun(action: Naive.Mapping): string?
 
 ---Directories that hold `lua/`, `doc/` and other plugin files. The directory of init.lua comes first.
@@ -332,7 +343,44 @@
 ---@class Naive.DocumentTarget: Naive.DocumentPosition
 ---@field revision integer
 
+---@class Naive.DocumentReader
+---@field next_item fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, count: integer): Naive.DocumentPosition?
+---@field item_bounds fun(self: Naive.DocumentReader, item: string, count: integer): Naive.DocumentPosition?, Naive.DocumentPosition?
+---@field slice fun(self: Naive.DocumentReader, first: Naive.DocumentPosition, last: Naive.DocumentPosition): string
+---@field advance_bytes fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, bytes: integer): Naive.DocumentPosition?
+
+---@class Naive.ReaderActions
+---@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition)
+---@field select fun(self: Naive.ReaderActions, range: table)
+---@field reveal fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition)
+---@field folded fun(self: Naive.ReaderActions, item: string): boolean
+---@field fold fun(self: Naive.ReaderActions, item: string, closed: boolean)
+
+---@class Naive.OperatorSnapshot
+---@field text string
+---@field source string
+---@field range {start: integer, ["end"]: integer} Zero-based, half-open byte offsets.
+---@field count integer
+---@field count_given boolean
+---@field register? string
+---@field kind "character"|"line"|"block"
+---@field revision integer
+---@field buffer? Naive.Document
+
 ---@class Naive.DocumentAction
+---@field selection? {anchor: Naive.DocumentPosition, head: Naive.DocumentPosition, shape: string}
+---@field reader Naive.ReaderActions
+---@field document Naive.DocumentReader
+---@field revision integer
+---@field count integer
+---@field count_given boolean
+---@field mode "n"|"x"|"o"
+---@field register? string
+---@field motion fun(self: Naive.DocumentAction, to: Naive.DocumentPosition, shape: string, rule: string): table
+---@field range fun(self: Naive.DocumentAction, first: Naive.DocumentPosition, last: Naive.DocumentPosition, shape: string, rule: string): table
+---@field operator string|fun(self: Naive.DocumentAction, run: fun(value: Naive.OperatorSnapshot), opts?: {default?: string}): table
+---@field no_target fun(self: Naive.DocumentAction): table
+---@field handled fun(self: Naive.DocumentAction): table
 ---@field buffer Naive.Document
 ---@field host integer|"root"
 ---@field window? Naive.Window
@@ -706,6 +754,7 @@
 ---@field sleep fun(ms: integer) Suspend this action for a delay.
 ---@field g Naive.Settings
 ---@field keymap Naive.Keymap
+---@field motions table<string, function>
 ---@field modal Naive.Modal
 ---@field commands Naive.Commands
 ---@field tools Naive.Tools

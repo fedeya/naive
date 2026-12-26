@@ -83,10 +83,10 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     fs::write(
         &file,
         r#"
-        naive.keymap.del("n", "<leader>p")
-        naive.keymap.set("n", "<leader>f", "projects.pick")
-        naive.keymap.del("n", "<leader>n")
-        naive.keymap.set("n", "<leader>c", "sessions.new")
+        naive.keymap.del("n", "<leader>p", { default = true })
+        naive.keymap.set("n", "<leader>f", "<Cmd>projects.pick<CR>")
+        naive.keymap.del("n", "<leader>n", { default = true })
+        naive.keymap.set("n", "<leader>c", "<Cmd>sessions.new<CR>")
         naive.g.mapleader = ","
     "#,
     )
@@ -110,9 +110,9 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
 fn prefix_edits_are_independent_and_use_the_final_settings() {
     let map = parse(
         r#"
-        naive.keymap.set("n", "<prefix>n", "projects.pick")
-        naive.keymap.del("n", "<prefix>p")
-        naive.keymap.set("n", "<leader>na", "sessions.new")
+        naive.keymap.set("n", "<prefix>n", "<Cmd>projects.pick<CR>")
+        naive.keymap.del("n", "<prefix>p", { default = true })
+        naive.keymap.set("n", "<leader>na", "<Cmd>sessions.new<CR>")
         naive.g.mapleader = "界"
         naive.g.prefix = "<C-g>"
     "#,
@@ -137,7 +137,7 @@ fn prefix_edits_are_independent_and_use_the_final_settings() {
 
     let disabled = parse(
         r#"
-        naive.keymap.del("n", "<leader>p")
+        naive.keymap.del("n", "<leader>p", { default = true })
         naive.g.prefix = nil
     "#,
     )
@@ -151,8 +151,8 @@ fn prefix_edits_are_independent_and_use_the_final_settings() {
 fn lua_can_use_arbitrary_normal_sequences_without_a_leader() {
     let map = parse(
         r#"
-        naive.keymap.set("n", "gpp", "projects.pick")
-        naive.keymap.set("n", "q", "sessions.alternate")
+        naive.keymap.set("n", "gpp", "<Cmd>projects.pick<CR>")
+        naive.keymap.set("n", "q", "<Cmd>sessions.alternate<CR>")
     "#,
     )
     .unwrap()
@@ -169,9 +169,9 @@ fn lua_can_use_arbitrary_normal_sequences_without_a_leader() {
 fn panel_bindings_accept_control_chords_and_normal_sequences() {
     let map = parse(
         r#"
-        naive.keymap.del("n", "<C-h>")
-        naive.keymap.set("n", "<C-b>", "panels.left")
-        naive.keymap.set("n", "<leader>r", "panels.right")
+        naive.keymap.del("n", "<C-h>", { default = true })
+        naive.keymap.set("n", "<C-b>", "<Cmd>panels.left<CR>")
+        naive.keymap.set("n", "<leader>r", "<Cmd>panels.right<CR>")
     "#,
     )
     .unwrap()
@@ -190,7 +190,7 @@ fn panel_bindings_accept_control_chords_and_normal_sequences() {
 fn terminal_mappings_only_accept_ctrl_chords_and_leave_normal_mode_alone() {
     let map = parse(
         r#"
-        naive.keymap.set({"n", "t"}, "<C-r>", "panels.right")
+        naive.keymap.set({"n", "t"}, "<C-r>", "<Cmd>panels.right<CR>")
         naive.keymap.del("t", "<C-h>")
         naive.keymap.set("t", "<C-b>", "panels.left")
     "#,
@@ -214,7 +214,7 @@ fn evaluated_lua_can_install_and_remove_insert_callbacks() {
     app.keymap = config.keymap;
     for code in [
         r#"naive.keymap.set("i", "jk", function() naive.keymap.del("i", "jk") end)"#,
-        r#"naive.keymap.set("n", "P", "quit")"#,
+        r#"naive.keymap.set("n", "P", "<Cmd>quit<CR>")"#,
     ] {
         runtime
             .run_action(&mut app, "naive.eval", "run", code)
@@ -232,11 +232,11 @@ fn evaluated_lua_can_install_and_remove_insert_callbacks() {
 fn failed_actions_and_invalid_batches_preserve_live_bindings() {
     let config = parse(
         r#"
-        naive.keymap.set("n", "q", "quit")
+        naive.keymap.set("n", "q", "<Cmd>quit<CR>")
         naive.keymap.set("n", "P", function()
           naive.keymap.del("n", "q")
           naive.keymap.set("n", "P", function() end)
-          naive.keymap.set("n", "<C-i>", "quit")
+          naive.keymap.set("n", "<C-i>", "<Cmd>quit<CR>")
         end)
         naive.keymap.set("n", "Y", function()
           naive.keymap.del("n", "q")
@@ -291,10 +291,10 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
         r#"naive.g.prefix = "<C-i>""#,
         r#"naive.g.prefix = "<C-c>""#,
         r#"naive.g.prefix = "<C-m>""#,
-        r#"naive.keymap.set("n", "<prefix>", "quit")"#,
-        r#"naive.keymap.set("n", "a<prefix>b", "quit")"#,
-        r#"naive.keymap.set("n", "<prefix><prefix>", "quit")"#,
-        r#"naive.keymap.set("n", "p", "unknown")"#,
+        r#"naive.keymap.set("n", "<prefix>", "<Cmd>quit<CR>")"#,
+        r#"naive.keymap.set("n", "a<prefix>b", "<Cmd>quit<CR>")"#,
+        r#"naive.keymap.set("n", "<prefix><prefix>", "<Cmd>quit<CR>")"#,
+        r#"naive.keymap.set("n", "p", "unknown.command")"#,
         r#"naive.keymap.set("i", "p", "projects.pick")"#,
         r#"naive.keymap.set("i", "<C-j>", "<Esc>")"#,
         r#"naive.keymap.set("i", "", "<Esc>")"#,

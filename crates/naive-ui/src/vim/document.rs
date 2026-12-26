@@ -41,6 +41,9 @@ pub struct Document {
 }
 
 impl Source for Document {
+    fn column(&self, p: usize) -> usize {
+        self.line(p).col(p)
+    }
     fn destination(&self, c: &mut Cursor, cmd: &ModalAction) -> Option<usize> {
         let i = c.at;
         let target = cmd.target.primitive();
@@ -168,6 +171,11 @@ impl Document {
     }
     pub fn position(&self, p: usize) -> (usize, usize) {
         (self.row(p), p - self.line_start(p))
+    }
+    pub fn checked_offset(&self, row: usize, byte: usize) -> Option<usize> {
+        let l = self.line(self.rows.get(row)?.start);
+        let p = l.base.checked_add(byte)?;
+        (p <= l.end() && l.stops[l.index(p)].0 == p).then_some(p)
     }
     pub fn offset(&self, row: usize, byte: usize) -> Option<usize> {
         let r = self.rows.get(row)?;

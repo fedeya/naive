@@ -2,11 +2,17 @@
 //! workspace shortcut, plugin operator or terminal through replay.
 use super::{Event, KeyCode, KeyEventKind, Vim};
 use crossterm::event::KeyEvent;
+use naive_ui::vim::Source;
+
+pub(super) enum Recorded {
+    Event(bool, Event),
+    Local(naive_client::ModalAction),
+}
 
 #[derive(Default)]
 pub(super) struct Changes {
-    recording: Vec<(bool, Event)>,
-    last: Vec<(bool, Event)>,
+    pub(super) recording: Vec<Recorded>,
+    last: Vec<Recorded>,
     pub(super) edited: bool,
 }
 
@@ -24,11 +30,16 @@ impl Vim {
         if insert && self.changes.recording.is_empty() {
             // Focus may have entered insert mode from outside this editor.
             self.changes.edited = false;
+            self.changes.recording.push(Recorded::Event(
+                false,
+                Event::Key(KeyEvent::from(KeyCode::Char('i'))),
+            ));
+        }
+        if insert || self.session.is_none() {
             self.changes
                 .recording
-                .push((false, Event::Key(KeyEvent::from(KeyCode::Char('i')))));
+                .push(Recorded::Event(insert, event.clone()));
         }
-        self.changes.recording.push((insert, event.clone()));
         let result = self.apply_key(insert, multiline, event);
         if result != Some(true) && !self.busy() {
             if result == Some(false) && self.changes.edited {
@@ -55,14 +66,44 @@ impl Vim {
             ..Vim::default()
         };
         let mut inserting = false;
-        for (expected, event) in &self.changes.last {
-            if *expected != inserting {
-                return;
+        for step in &self.changes.last {
+            match step {
+                Recorded::Event(expected, event) if *expected == inserting => {
+                    let Some(next) = trial.apply_key(inserting, multiline, event) else {
+                        return;
+                    };
+                    inserting = next;
+                }
+                Recorded::Local(cmd) if !inserting => {
+                    use naive_client::modal::{Op, Target};
+                    if matches!(
+                        cmd.action,
+                        Op::Repeat | Op::Operator | Op::Callback | Op::Yank
+                    ) {
+                        return;
+                    }
+                    let mut cmd = cmd.clone();
+                    if matches!(cmd.target, Target::Span { .. }) {
+                        let Some(grammar) = trial.grammar.clone() else {
+                            return;
+                        };
+                        let Some(new) = grammar.refresh(&cmd, &trial.state.text, trial.state.at)
+                        else {
+                            return;
+                        };
+                        cmd = new;
+                    }
+                    trial.copy_register = cmd.register;
+                    let Some(next) = trial.execute(&cmd) else {
+                        return;
+                    };
+                    inserting = next;
+                    if !next {
+                        trial.state.at = trial.state.text.normal(trial.state.at);
+                    }
+                }
+                _ => return,
             }
-            let Some(next) = trial.apply_key(inserting, multiline, event) else {
-                return;
-            };
-            inserting = next;
         }
         if !inserting && !trial.busy() && self.state.text != trial.state.text {
             self.inserting = false;

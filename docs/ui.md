@@ -250,7 +250,7 @@ To experiment on synthetic data, use [preview lua](preview.md#run-lua-in-the-pre
 
 ### Lua commands
 
-Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "<leader>d")` keeps `:settle` working.
+Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "<leader>d", { default = true })` keeps `:settle` working.
 
 ```lua
 local function edit_config()
@@ -283,7 +283,7 @@ Use `naive.sessions.steer(id, text, opts)` to add a message to a running turn wi
 
 After `naive.sessions.load(id, done)`, check the history in `done` before calling `naive.sessions.follow_up(id, text, opts)`. This starts a new turn in a loaded, writable, idle conversation without focusing it or changing its draft. It can continue interrupted work or send a review request to another session. In both calls, `opts.origin` says [what the prompt is](transcript.md#prompts-from-plugins), so that a plugin can draw it in its own way.
 
-To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives a completion function that takes the text after the colon and an optional refresh callback and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
+To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":", { default = true })` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives a completion function that takes the text after the colon and an optional refresh callback and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
 
 ## Lua pickers
 
@@ -1273,8 +1273,8 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - Use `naive.windows.place(id, opts)` to move a live window. Choose one of `float = true`, `maximized = true`, `split = "right"` or `split = "down"`. Maximizing fills the group. Docking uses the parent divider and needs a sibling. A float needs an existing window in the group and cannot open with `tab` or `replace`.
 - One float overlays its group and keeps a place in its split tree. Changing focus leaves it floating. Its border and contents shield the background from clicks and scrolling. Ordinary dialogs still take input priority. Closing a float restores the previous zoom. If the last sibling goes away the float fills the group. Placing another window or splitting the float itself docks it.
 - Click a row to focus it or use panel navigation. Plain `j` and `k` step by logical line. `za` folds an item to its first line in one reader. Wrapped rows carry item, line and zero-based source byte offsets. Reflow resolves cursor, anchor and viewport separately. A missing endpoint cancels selection. The wheel moves the viewport, keeping both visual endpoints even offscreen. In normal mode it brings the cursor into the visible range.
-- Register function mappings with `naive.keymap.set` in normal or visual mode (`n`, `x`). This stage supports printable sequences, `<leader>` and standalone `<CR>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
-- Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Return values are ignored. A plugin scheduling asynchronous work must recheck its own resource and revision.
+- Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
+- Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
 
 **Text commands.** A document inherits the draft’s text commands without a key handler. Its current line stays highlighted until a column motion or visual selection reveals the cursor cell. The reader checks buffer actions for the current mode, then explicit global actions, then its own defaults. For example, a local `gq`, a global `gx` and native `gg` can share a prefix. With `naive.g.mapleader = ","`, a normal mapping for `<leader>g` takes precedence over reverse find. Here is a local visual action.
 
@@ -1294,7 +1294,51 @@ end, { buffer = tests })
 
 **Cost and scope.** Each reader caches its wrapped rows and ID index. Ordinary movement and typing in another pane reuse that layout and render the visible range. Replacing a snapshot copies the entire source. A new revision, width change, fold change or remount rebuilds the affected reader’s layout across the document. Memory scales with source bytes, grapheme boundaries and rows across readers. Motions look up offsets in the current revision and scan only the traversed text. Finding a distant delimiter can traverse the entire projection. A yank materializes its selected bytes. Asking for `ui.selection()` copies all display rows. Use the callback positions for routine navigation.
 
-Lua owns projections, default keys, actions and clipboard policy. The Inbox and a test report both need access to the draft’s grapheme boundaries, measured cells and pending input. Lua cannot derive these reliably from rendered rows. Rust supplies those mechanics through the existing document mount, including the mapping between source and screen. The list layer still handles focus, paging and wheel events. Custom operator mappings, recursive expansions, incremental providers, source-aware mouse drags and persistence across restarts remain outside this API.
+Lua owns projections, default keys, actions and clipboard policy. The Inbox and a test report both need access to the draft’s grapheme boundaries, measured cells and pending input. Lua cannot derive these reliably from rendered rows. Rust supplies those mechanics through the existing document mount, including the mapping between source and screen. The list layer still handles focus, paging and wheel events. Incremental providers, source-aware mouse drags and persistence across restarts remain outside this API.
+
+### Text mappings
+
+Drafts and `ui.document` resolve the current mode in this order. Buffer-local bindings (`{buffer = tests}`) take precedence over global bindings (no options), then Lua defaults (`{default = true}`). Use the same options for `del`. Removing a slot exposes the next layer. A complete match in a layer runs immediately and hides longer sequences there. A partial match waits without a timeout. On a miss the next layer gets the buffered keys. For example a global `ys` delays `y`, then `yi` starts a yank and looks up `i` again in operator mode. Escape cancels pending keys.
+
+```lua
+local map = naive.keymap.set
+map({"n", "x"}, "j", "gj") -- dj still deletes logical lines
+map({"n", "x"}, "k", function(ctx)
+  return ctx.count_given and "k" or "gk"
+end, {expr = true})
+map("n", "<leader>h", "<Cmd>panels.left<CR>")
+```
+
+Strings and synchronous `expr` results expand through defaults only. Set `remap = true` to resolve user and local bindings too. Expansion stops at 64 substitutions or a 4096-key queue. Keep expressions and readers free of side effects. Counts are applied by the engine once. `ctx.count` defaults to one and `ctx.count_given` distinguishes an explicit one. Arguments after `f F t T r` and the register prefix are literal. Terminal expressions retain their [action contract](terminal.md#choose-an-action-when-a-key-is-pressed).
+
+**Migration.** Replace command strings like `"transcript.follow"` with `"<Cmd>transcript.follow<CR>"` or functions. Use `{default = true}` when removing a bundled binding. Indexed lists and conversations still use their existing adapters. Keep `scope` only for legacy callbacks.
+
+```lua
+local opts = {buffer = tests}
+map({"n", "x", "o"}, "]d", function(ctx)
+  if not ctx.cursor then return ctx:no_target() end
+  local to = ctx.document:next_item(ctx.cursor, ctx.count)
+  if not to then return ctx:no_target() end
+  return ctx:motion(to, "character", "exclusive")
+end, opts)
+map({"x", "o"}, "it", function(ctx)
+  if not ctx.cursor then return ctx:no_target() end
+  local first, last = ctx.document:item_bounds(ctx.cursor.item, ctx.count)
+  return ctx:range(first, last, "line", "inclusive")
+end, opts)
+map("n", "<leader>t", "yit", {buffer = tests, remap = true})
+map("n", "gQ", function(ctx)
+  return ctx:operator(function(value) naive.notify(value.text) end, {default = "it"})
+end, opts)
+```
+
+A motion moves the cursor, extends the current selection or supplies an operator target. A range replaces a visual selection or supplies an object. Use `character`, `line` or `block` with `inclusive` or `exclusive` for the higher end. Return `ctx:no_target()` to cancel or `ctx:handled()` to consume an action. Double the entire binding (`gQgQ`) to apply the default object, or counted logical lines without a default. Operators receive the selected source in `text` and `source`, its `kind`, the requested `register`, the combined `count` and a zero-based half-open byte `range` with `start` and `end`.
+
+Document actions can move the active reader with `ctx.reader:move(pos)`, select an object with `:select(ctx:range(...))`, reveal a position with `:reveal(pos)`, and query or set folds with `:folded(item)` and `:fold(item, closed)`. These handles expire with the presented reader. Use `naive.motions.down`, `up`, `row_down` or `row_up` directly as a key destination to bind a primitive.
+
+Document positions use zero-based byte columns. `ctx.document:slice(first, last)` reads a half-open interval up to 64 KiB. `ctx.document:advance_bytes(first, offset)` converts a byte displacement to a position in the same snapshot. Draft readers use one-based byte indices into `ctx.text`. A draft edit resolves its target again for dot replay. User actions and yanks are never repeated.
+
+Use `naive.keymap.after_setup(function(buf) ... end)` to match `buf.key` and `buf.resource` after the owner installs local mappings. It runs once per buffer, including existing ones, and returns an unsubscribe function.
 
 ### Plugin windows
 
@@ -1733,7 +1777,7 @@ naive.keymap.set("x", "gx", function(text, kind)
 end, { scope = "draft" })
 ```
 
-The draft passes `"character"`, `"line"` or `"block"` as the second argument. Set `scope = "conversation"` to work with selected turns through `naive.windows.current()` instead. Omit the scope to include all three surfaces. Conversations and plugin lists call the function without arguments. Remove a draft mapping with `naive.keymap.del("x", "gx", { scope = "draft" })`. A dialog can opt into the same mappings through `view:keys()`. Filter fields and terminals keep their own input handling.
+The draft passes `"character"`, `"line"` or `"block"` as the second argument. Set `scope = "conversation"` to work with selected turns through `naive.windows.current()` instead. Unscoped visual mappings receive the mapping context in drafts and documents. Legacy conversations and plugin lists call the function without arguments. Remove a draft mapping with `naive.keymap.del("x", "gx", { scope = "draft" })`. A dialog can opt into the same mappings through `view:keys()`. Filter fields and terminals keep their own input handling.
 
 For a minimal modal composer, put the following in `init.lua`.
 

@@ -76,6 +76,14 @@ pub enum Target {
     Motion(String),
     Object(String),
     Mapping(String),
+    Span {
+        first: usize,
+        last: usize,
+        shape: Shape,
+        inclusive: bool,
+        motion: bool,
+    },
+    Deferred(u64),
 }
 
 impl Target {
@@ -91,9 +99,13 @@ impl Target {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModalAction {
     pub action: Op,
+    pub pending_operator: Option<Op>,
     pub target: Target,
     pub argument: Option<char>,
     pub operator: Option<char>,
+    pub callback: Option<u64>,
+    pub span: Option<(usize, usize)>,
+    pub reader_key: Option<(String, u64)>,
     pub count: usize,
     pub register: Option<char>,
 }
@@ -132,8 +144,41 @@ pub fn feed<E>(
 }
 
 /// The frontend supplies geometry and text. The runtime supplies the bindings.
+pub enum TextView<'a> {
+    Reader(i64),
+    Draft {
+        text: &'a str,
+        revision: u64,
+        cursor: usize,
+        anchor: Option<usize>,
+    },
+}
+
+pub enum Step {
+    Pending(Mode),
+    Action(ModalAction),
+    Binding(crate::Binding),
+    Pass,
+}
+
+pub trait TextStream {
+    fn key(&mut self, view: TextView, mode: Mode, ch: char) -> Result<Step, String>;
+    fn hint(&self) -> Option<(String, bool)>;
+    /// Some(true) keeps draining, Some(false) consumes, None starts a new command.
+    fn discard(&mut self, generation: i64, ch: char) -> Option<bool>;
+    fn queued(&self) -> Option<char>;
+    fn pending(&self) -> bool;
+    fn take_motion(&mut self) -> Option<ModalAction>;
+}
+
 pub trait Modal {
-    fn parse_reader(&self, keys: &str, mode: Mode) -> Result<Option<ModalAction>, String>;
+    fn refresh(
+        self: std::rc::Rc<Self>,
+        cmd: &ModalAction,
+        text: &str,
+        cursor: usize,
+    ) -> Option<ModalAction>;
+    fn stream(self: std::rc::Rc<Self>) -> Box<dyn TextStream>;
     fn parse(
         &self,
         surface: Surface,

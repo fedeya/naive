@@ -171,11 +171,13 @@ impl Parser<'_> {
                     }
                 }
             }
-            if mapped {
+            if keys.is_empty() {
+                cmd.pending_operator = Some(op);
+                cmd.action = Op::Pending(Mode::OperatorPending);
                 return Ok(Some(cmd));
             }
-            if keys.is_empty() {
-                return Ok(Some(ModalAction::new(Op::Pending(Mode::OperatorPending))));
+            if mapped {
+                return Ok(Some(cmd));
             }
             if keys == head {
                 cmd.target = match plugin.and_then(|op| op.default) {
@@ -232,6 +234,12 @@ impl Parser<'_> {
             if partial(&objects, keys)? {
                 return Ok(Some(ModalAction::new(Op::Pending(waiting))));
             }
+        }
+        if self.scope == Scope::Field
+            && let Some(name) = lookup(self.spec, "field_motions", keys)?
+        {
+            cmd.target = Target::Primitive(name);
+            return Ok(Some(cmd));
         }
         let motions = self.spec.raw_get::<Table>("motions")?;
         if motions.contains_key(keys)? {
