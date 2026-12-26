@@ -180,8 +180,11 @@ impl Agents {
         let (input, output) = stream.into_split();
         let (out, replies) = mpsc::channel(256);
         let (tx, requests) = mpsc::channel(64);
-        tokio::spawn(write(output, replies));
-        tokio::spawn(read(input, tx));
+        // Only the socket writer waits for cache answers. Keep processing
+        // turns, interrupts and shutdown while it waits.
+        let (answers, cached) = mpsc::channel(1);
+        tokio::spawn(write(output, replies, cached));
+        tokio::spawn(read(input, tx, answers));
         self.client = Some(Client { out, requests });
         match self.role {
             Role::Starting => self.role = Role::Current,
@@ -256,7 +259,7 @@ impl Agents {
 
     async fn request(&mut self, request: Request) {
         match request {
-            Request::Stop | Request::StopIfIdle | Request::Attach => {}
+            Request::Stop | Request::StopIfIdle | Request::Attach | Request::CachedImages(_) => {}
             Request::Park => self.role = Role::Parked,
             Request::Retire => self.retire(),
             Request::Open(providers) => self.host.registry = providers.into(),
@@ -404,6 +407,7 @@ async fn hello(listener: &UnixListener) -> io::Result<(UnixStream, Request)> {
 struct Encoded {
     json: Vec<u8>,
     images: Vec<String>,
+    check_cache: bool,
 }
 
 fn encode(reply: &Reply) -> Encoded {
@@ -455,12 +459,46 @@ fn encode(reply: &Reply) -> Encoded {
         _ => {}
     }
     Encoded {
+        check_cache: matches!(reply, Reply::Agent(..)) && !images.is_empty(),
         json: serde_json::to_vec(reply).expect("replies only have string keys"),
         images,
     }
 }
 
-async fn send_reply(out: &mut OwnedWriteHalf, reply: Encoded) -> io::Result<()> {
+// One query in flight per connection. If either direction is backed up,
+// send the pixels directly until the stale answer has been drained.
+struct CacheChecks {
+    answers: mpsc::Receiver<Vec<String>>,
+    pending: bool,
+}
+
+impl CacheChecks {
+    async fn check(
+        &mut self,
+        out: &mut OwnedWriteHalf,
+        images: &mut Vec<String>,
+    ) -> io::Result<()> {
+        if self.pending && self.answers.try_recv().is_err() {
+            return Ok(());
+        }
+        protocol::send(out, &Reply::CheckImages(images.clone())).await?;
+        self.pending = true;
+        if let Ok(Some(keys)) = timeout(Duration::from_millis(250), self.answers.recv()).await {
+            self.pending = false;
+            images.retain(|key| !keys.contains(key));
+        }
+        Ok(())
+    }
+}
+
+async fn send_reply(
+    out: &mut OwnedWriteHalf,
+    mut reply: Encoded,
+    checks: &mut CacheChecks,
+) -> io::Result<()> {
+    if reply.check_cache {
+        checks.check(out, &mut reply.images).await?;
+    }
     for key in reply.images {
         if let Some(image) = naive_backend::export_image(&key) {
             protocol::send(out, &Reply::Image(Box::new(image.header))).await?;
@@ -473,17 +511,31 @@ async fn send_reply(out: &mut OwnedWriteHalf, reply: Encoded) -> io::Result<()> 
     protocol::send_encoded(out, &reply.json).await
 }
 
-async fn write(mut out: OwnedWriteHalf, mut replies: mpsc::Receiver<Encoded>) {
+async fn write(
+    mut out: OwnedWriteHalf,
+    mut replies: mpsc::Receiver<Encoded>,
+    answers: mpsc::Receiver<Vec<String>>,
+) {
+    let mut checks = CacheChecks {
+        answers,
+        pending: false,
+    };
     while let Some(reply) = replies.recv().await {
-        if send_reply(&mut out, reply).await.is_err() {
+        if send_reply(&mut out, reply, &mut checks).await.is_err() {
             return;
         }
     }
 }
 
-async fn read(mut input: OwnedReadHalf, requests: mpsc::Sender<Request>) {
+async fn read(
+    mut input: OwnedReadHalf,
+    requests: mpsc::Sender<Request>,
+    answers: mpsc::Sender<Vec<String>>,
+) {
     while let Ok(Some(request)) = protocol::receive(&mut input, protocol::AGENTS).await {
-        if requests.send(request).await.is_err() {
+        if let Request::CachedImages(keys) = request {
+            let _ = answers.try_send(keys);
+        } else if requests.send(request).await.is_err() {
             return;
         }
     }
@@ -584,8 +636,7 @@ mod tests {
             }
         }
 
-        /// Submit the prompt from a first workspace, up to its approval.
-        async fn begin(&mut self) -> (UnixStream, Value) {
+        async fn submit(&mut self) -> UnixStream {
             let mut client = self.connect().await;
             assert!(matches!(next(&mut client).await, Reply::Ready));
             let path = self.dir.path().join("?.lua");
@@ -594,6 +645,12 @@ mod tests {
             ask(&mut client, Request::Open(providers)).await;
             let submit = self.action.take().unwrap();
             ask(&mut client, self.action(submit)).await;
+            client
+        }
+
+        /// Submit the prompt from a first workspace, up to its approval.
+        async fn begin(&mut self) -> (UnixStream, Value) {
+            let mut client = self.submit().await;
             let mut env = Value::Null;
             loop {
                 match next(&mut client).await {
@@ -647,6 +704,100 @@ mod tests {
 
     async fn ask(client: &mut UnixStream, request: Request) {
         protocol::send(client, &request).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn repeated_images_follow_workspace_hits_and_evictions() {
+        let mut fixture = Fixture::new();
+        let dir = fixture.dir.path();
+        image::RgbImage::new(37, 29)
+            .save(dir.join("chart.png"))
+            .unwrap();
+        std::fs::write(
+            dir.join("sample.lua"),
+            r#"
+            return { connect = function() return {
+                submit = function(run)
+                    run:started("thread")
+                    local image = naive.thumbnail { path = "CHART" }
+                    for i = 1, 3 do
+                        run:item { id = "chart", title = tostring(i), kind = "tool",
+                            status = "completed", data = { thumbnail = image } }
+                    end
+                end,
+            } end }
+            "#
+            .replace("CHART", dir.join("chart.png").to_str().unwrap()),
+        )
+        .unwrap();
+        let mut client = fixture.submit().await;
+        for hit in [false, true, false] {
+            let keys = loop {
+                match next(&mut client).await {
+                    Reply::Capabilities(..)
+                    | Reply::Agent(
+                        _,
+                        AgentEvent::Turn {
+                            change: Change::Started(_),
+                            ..
+                        },
+                    ) => {}
+                    Reply::CheckImages(keys) => break keys,
+                    other => panic!("unexpected {other:?}"),
+                }
+            };
+            assert_eq!(keys.len(), 1);
+            ask(
+                &mut client,
+                Request::CachedImages(if hit { keys } else { vec![] }),
+            )
+            .await;
+            if !hit {
+                let Reply::Image(header) = next(&mut client).await else {
+                    panic!("missing image")
+                };
+                header.receive(&mut client).await.unwrap();
+            }
+            assert!(matches!(
+                next(&mut client).await,
+                Reply::Agent(
+                    _,
+                    AgentEvent::Turn {
+                        change: Change::Item(_),
+                        ..
+                    }
+                )
+            ));
+        }
+        ask(&mut client, Request::Stop).await;
+        fixture.exits().await;
+    }
+
+    #[tokio::test]
+    async fn late_cache_answers_never_suppress_the_next_transfer() {
+        let (sender, mut peer) = UnixStream::pair().unwrap();
+        let (_, mut output) = sender.into_split();
+        let (tx, answers) = mpsc::channel(1);
+        let mut checks = CacheChecks {
+            answers,
+            pending: false,
+        };
+        let mut keys = vec![String::from("a")];
+        checks.check(&mut output, &mut keys).await.unwrap();
+        assert!(matches!(next(&mut peer).await, Reply::CheckImages(_)));
+        assert_eq!(keys, ["a"]);
+        checks.check(&mut output, &mut keys).await.unwrap();
+        tx.send(keys.clone()).await.unwrap();
+        keys.push("b".into());
+        let (result, ()) = tokio::join!(checks.check(&mut output, &mut keys), async {
+            let Reply::CheckImages(offered) = next(&mut peer).await else {
+                panic!()
+            };
+            assert_eq!(offered, ["a", "b"]);
+            tx.send(vec!["b".into()]).await.unwrap();
+        });
+        result.unwrap();
+        assert_eq!(keys, ["a"]);
     }
 
     #[tokio::test]

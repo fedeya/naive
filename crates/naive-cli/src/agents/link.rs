@@ -650,6 +650,13 @@ impl Reader {
                 }
                 Event::Disconnected(name, reason)
             }
+            Reply::CheckImages(mut keys) => {
+                if let Some(out) = self.out.upgrade() {
+                    keys.retain(|key| naive_backend::reuse_image(key));
+                    let _ = out.send(Request::CachedImages(keys));
+                }
+                return;
+            }
             Reply::Agent(session, event) => match self.translate(session, event) {
                 Some(event) => Event::Agent(event),
                 None => return,
@@ -977,8 +984,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hosts_without_image_transfers_can_finish_their_turns_during_the_upgrade() {
-        for version in [3, 4] {
+    async fn hosts_without_cache_checks_can_finish_their_turns_during_the_upgrade() {
+        for version in [3, 4, 5] {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("a-1.agents");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();

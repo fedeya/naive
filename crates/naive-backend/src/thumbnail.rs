@@ -248,9 +248,12 @@ impl UserData for OriginalImage {
 }
 
 fn source(key: &str) -> Option<Arc<[u8]>> {
-    let sources = SOURCES.lock().ok()?;
-    let (_, bytes) = sources.iter().find(|(other, _)| other == key)?;
-    Some(bytes.clone())
+    let mut sources = SOURCES.lock().ok()?;
+    let index = sources.iter().position(|(other, _)| other == key)?;
+    let entry = sources.remove(index)?;
+    let bytes = entry.1.clone();
+    sources.push_back(entry);
+    Some(bytes)
 }
 
 fn original(key: &str) -> Option<(String, Graphic)> {
@@ -388,6 +391,18 @@ pub fn graphic(key: &str) -> Option<Graphic> {
     cache.iter().find(|entry| entry.key == key)?.graphic.clone()
 }
 
+/// Refresh both LRU entries on a hit. A scaled preview alone cannot
+/// satisfy a subsequent request for the original.
+pub fn reuse_image(key: &str) -> bool {
+    let Some(entry) = cached(key) else {
+        return false;
+    };
+    let Some(graphic) = &entry.graphic else {
+        return false;
+    };
+    entry.original == (graphic.width, graphic.height) || source(key).is_some()
+}
+
 /// A cache transfer on the private agent connection. The PNG is already
 /// terminal-ready. Only scaled previews need a second, compressed source.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -447,20 +462,33 @@ impl ImageHeader {
         }
         let mut png = vec![0; self.png];
         input.read_exact(&mut png).await?;
-        let png = std::str::from_utf8(&png).map_err(|_| InvalidData)?;
+        let mut source = vec![0; self.source];
+        input.read_exact(&mut source).await?;
+        // A workspace runs its socket and input handlers on one thread.
+        // Keep large scans and copies off that thread, preserving event order.
+        if png.len() + source.len() >= 256 << 10 {
+            tokio::task::spawn_blocking(move || self.install(&png, &source))
+                .await
+                .map_err(std::io::Error::other)?
+        } else {
+            self.install(&png, &source)
+        }
+    }
+
+    fn install(self, png: &[u8], source: &[u8]) -> std::io::Result<()> {
+        use std::io::ErrorKind::InvalidData;
+        let png = std::str::from_utf8(png).map_err(|_| InvalidData)?;
         if !png
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
         {
             return Err(InvalidData.into());
         }
-        if self.source > 0 {
-            let mut bytes = vec![0; self.source];
-            input.read_exact(&mut bytes).await?;
-            if blake3::hash(&bytes).to_hex().as_str() != self.key {
+        if !source.is_empty() {
+            if blake3::hash(source).to_hex().as_str() != self.key {
                 return Err(InvalidData.into());
             }
-            remember(&self.key, &bytes);
+            remember(&self.key, source);
         }
         cache_preview(Arc::new(Entry {
             key: self.key,
@@ -615,6 +643,25 @@ mod tests {
         let key = replace("first.png");
         std::fs::remove_file(&link).unwrap();
         assert_ne!(key, replace("second.png"));
+    }
+
+    #[test]
+    fn cache_answers_require_both_preview_and_zoom_pixels() {
+        let make = |w| {
+            let image = encode(&DynamicImage::new_rgb8(w, 17)).unwrap();
+            preview(&STANDARD.decode(&*image.png).unwrap()).unwrap()
+        };
+        assert!(reuse_image(&make(77).key));
+        let large = make(1601);
+        assert!(reuse_image(&large.key));
+        SOURCES.lock().unwrap().retain(|(key, _)| key != &large.key);
+        assert!(graphic(&large.key).is_some());
+        assert!(!reuse_image(&large.key));
+
+        let other = make(1602);
+        CACHE.lock().unwrap().retain(|entry| entry.key != other.key);
+        assert!(source(&other.key).is_some());
+        assert!(!reuse_image(&other.key));
     }
 
     #[tokio::test]

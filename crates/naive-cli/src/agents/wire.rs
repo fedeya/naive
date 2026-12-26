@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. Version 5 sends image cache entries before their handles.
-pub const VERSION: u32 = 5;
+/// carry. Version 6 checks the workspace cache before sending live images.
+pub const VERSION: u32 = 6;
 
-/// Older hosts can still finish their turns without sending images.
+/// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 5 && matches!(version, 3 | 4))
+    version == VERSION || (VERSION == 6 && matches!(version, 3..=5))
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -74,6 +74,8 @@ pub enum Request {
         action: Box<Action>,
     },
     ToolResult(u64, Result<Value, String>),
+    /// Subset of the last CheckImages that needs no transfer.
+    CachedImages(Vec<String>),
     /// The workspace has recorded the end of this turn.
     Forget(Uuid, usize),
 }
@@ -87,6 +89,8 @@ pub enum Reply {
     Handoff(Handoff),
     /// Everything that happened so far in a turn nobody has settled.
     Turn(Uuid, Box<LiveTurn>),
+    /// One batch per live event. Replay never waits for a cache check.
+    CheckImages(Vec<String>),
     /// Followed by exactly the PNG and source bytes declared in the header.
     Image(Box<naive_backend::ImageHeader>),
     /// The state is complete. Events follow.
@@ -163,6 +167,7 @@ mod tests {
                 text: None
             })),
             action(Action::Interrupt(run)),
+            Request::CachedImages(vec!["k".into()]),
             Request::Forget(uuid, 0),
             Request::Stop,
             Request::Attach,
@@ -178,6 +183,7 @@ mod tests {
         };
         let received = json!([
             Reply::Welcome(VERSION),
+            Reply::CheckImages(vec!["k".into()]),
             Reply::Image(serde_json::from_value(image()).unwrap()),
             Reply::Handoff(Handoff {
                 executable: Some(Executable(1, 2, 3, 4)),
@@ -206,7 +212,7 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 5);
+        assert_eq!(VERSION, 6);
         assert_eq!(
             sent,
             json!([
@@ -216,6 +222,7 @@ mod tests {
                 } })),
                 act(json!({ "Respond": { "run": at, "request": "r", "action": "a", "text": null } })),
                 act(json!({ "Interrupt": at })),
+                { "CachedImages": ["k"] },
                 { "Forget": [zero, 0] },
                 "Stop", "Attach", "StopIfIdle", "Park", "Retire",
             ])
@@ -223,7 +230,8 @@ mod tests {
         assert_eq!(
             received,
             json!([
-                { "Welcome": 5 },
+                { "Welcome": 6 },
+                { "CheckImages": ["k"] },
                 { "Image": image() },
                 { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },
                 { "Turn": [zero, {
