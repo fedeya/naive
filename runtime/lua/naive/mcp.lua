@@ -20,10 +20,37 @@ M.transport = {
 -- The open relays and what each last heard, by session and server.
 ---@type table<integer, table<string, {relay: Naive.Relay, last?: Naive.McpStatus, spec: Naive.McpServer, account?: Naive.OAuthAccount, challenge?: string}>>
 local routes = {}
--- What each account was doing when it last changed, and how often the server
--- refused its token since it last accepted one.
----@type table<Naive.OAuthAccount, {name: string, state?: string, url?: string, refusals: integer}>
+-- Only accounts used by a live relay renew automatically.
+---@type table<Naive.OAuthAccount, {unwatch: fun(), refusals: integer}>
 local signed = {}
+
+local function stop_unused()
+  local used = {}
+  for _, open in pairs(routes) do
+    for _, route in pairs(open) do
+      if route.account and not route.relay.closed then used[route.account] = true end
+    end
+  end
+  for account, track in pairs(signed) do
+    if not used[account] then
+      track.unwatch()
+      signed[account] = nil
+    end
+  end
+end
+
+-- A removed account must not leave a credential on an unattended relay.
+local function remove_account(name)
+  for session, open in pairs(routes) do
+    local route = open[name]
+    if route and route.account then
+      route.relay:close()
+      open[name] = nil
+      if not next(open) then routes[session] = nil end
+    end
+  end
+  stop_unused()
+end
 
 ---Copy only what an adapter may read. Empty lists stay out so they never
 ---reach a provider as the wrong JSON type.
@@ -107,11 +134,17 @@ end
 
 function M.remove(name)
   for i, entry in ipairs(entries) do
-    if entry.name == name then return table.remove(entries, i) end
+    if entry.name == name then
+      remove_account(name)
+      return table.remove(entries, i)
+    end
   end
 end
 
-function M.clear() entries = {} end
+function M.clear()
+  for _, entry in ipairs(entries) do remove_account(entry.name) end
+  entries = {}
+end
 
 function M.list()
   local names = {}
@@ -209,6 +242,7 @@ local function request(name, spec, session)
     local open = routes[session]
     if open and open[name] and open[name].relay.closed then open[name] = nil end
     if open and not next(open) then routes[session] = nil end
+    stop_unused()
   end
   return options
 end
@@ -239,16 +273,11 @@ function M.refused(account, result)
   return nil
 end
 
----The account of a server that signs in, with its changes followed.
----@param name string
----@param spec Naive.McpServer
----@return Naive.OAuthAccount
-local function follow(name, spec)
-  local account = oauth.account(spec.oauth)
-  if signed[account] then return account end
-  local track = { name = name, refusals = 0, state = account:status().state }
-  signed[account] = track
-  account:watch(function()
+---@param account Naive.OAuthAccount
+local function follow(account)
+  if signed[account] then return end
+  local track = { refusals = 0 }
+  track.unwatch = account:watch(function()
     local status = account:status()
     -- Every relay of this server gets the token that the account has now.
     for session, open in pairs(routes) do
@@ -259,17 +288,9 @@ local function follow(name, spec)
         end
       end
     end
-    if track.state == "signing_in" and status.problem then
-      naive.notify(("Could not sign in to %s · %s"):format(track.name, status.problem))
-    elseif status.url and status.url ~= track.url then
-      naive.notify(("Sign in to %s in the browser · :mcp has the address"):format(track.name))
-    elseif track.state == "signing_in" and status.state == "signed_in" then
-      track.refusals = 0
-      naive.notify("Signed in to " .. track.name)
-    end
-    track.state, track.url = status.state, status.url
+    stop_unused()
   end)
-  return account
+  signed[account] = track
 end
 
 ---What the provider of a session receives. A relayed server keeps its name
@@ -284,7 +305,7 @@ function M.prepare(ctx)
   for name, spec in pairs(servers or {}) do
     if spec.relay then
       local route, reason = open[name], nil
-      local account = spec.oauth and follow(name, spec)
+      local account = spec.oauth and oauth.account(spec.oauth)
       -- Another workspace may have signed in or renewed since the last turn.
       if account then account:reload() end
       -- Open another if the host no longer has this one.
@@ -305,6 +326,10 @@ function M.prepare(ctx)
     if kept[name] ~= route then route.relay:close() end
   end
   routes[ctx.session] = next(kept) and kept or nil
+  for _, route in pairs(kept) do
+    if route.account then follow(route.account) end
+  end
+  stop_unused()
   return servers
 end
 
@@ -330,7 +355,7 @@ function M.account(name, ctx)
   local spec = (M.resolve(ctx) or {})[name]
   if not spec then return nil, ("This session has no MCP server %s"):format(name) end
   if not spec.oauth then return nil, name .. " has no sign-in · add oauth = true to it" end
-  return follow(name, spec)
+  return oauth.account(spec.oauth)
 end
 
 ---Open the browser to sign in to a server.
@@ -339,6 +364,27 @@ end
 function M.sign_in(name, ctx)
   local account, reason = M.account(name, ctx)
   if not account then return naive.notify(reason) end
+  if account:status().state == "signing_in" then return end
+  -- A sign-in can start before the first turn. Only listen for its progress
+  -- until it finishes, even when the browser never returns.
+  local unwatch, url
+  unwatch = account:watch(function()
+    local status = account:status()
+    if status.state == "signing_in" then
+      if status.url and status.url ~= url then
+        url = status.url
+        naive.notify(("Sign in to %s in the browser · :mcp has the address"):format(name))
+      end
+      return
+    end
+    unwatch()
+    if status.problem then
+      naive.notify(("Could not sign in to %s · %s"):format(name, status.problem))
+    elseif status.state == "signed_in" then
+      if signed[account] then signed[account].refusals = 0 end
+      naive.notify("Signed in to " .. name)
+    end
+  end)
   local route = (routes[(ctx or naive.tools.active()).session] or {})[name]
   account:sign_in({ challenge = route and route.account == account and route.challenge or nil })
 end
@@ -390,7 +436,7 @@ function M.show()
       local detail = { target, "" }
       if private then detail[#detail + 1] = ("%s · %s"):format(spec.url and "Headers" or "Environment", private) end
       local item = { name = name, target = target }
-      local sign = spec.oauth and follow(name, spec):status()
+      local sign = spec.oauth and oauth.account(spec.oauth):status()
       if sign then
         accounts, item.oauth = true, true
         detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the sign-in"
