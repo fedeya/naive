@@ -272,14 +272,12 @@ fn visible(glyph: &str) -> &str {
     }
 }
 
-// Wrap whole graphemes without collecting them. Output can be very long.
 fn plain(text: &str, width: usize) -> Vec<TextRow> {
     let mut rows = Vec::new();
     let mut line = String::new();
     let (mut cells, mut offset) = (0, 1);
     let mut join = None;
     let mut tabs = Vec::new();
-    // The source since the last glyph that was not blank.
     let mut blanks = String::new();
     let mut push = |offset, line: &mut String, tabs: &mut Vec<usize>, next| {
         let mut row = TextRow::plain(offset, std::mem::take(line));
@@ -345,7 +343,6 @@ struct Glyph<'a> {
 fn glyphs<'a>(runs: &'a [Run]) -> Vec<Glyph<'a>> {
     runs.iter()
         .flat_map(|run| {
-            // An escape or an entity has another length in the source.
             let exact = run.text.len() == run.source.len();
             run.text.grapheme_indices(true).map(move |(at, text)| {
                 let text = match text {
@@ -431,7 +428,6 @@ fn cell_text(
     let own = |blanks: &[Glyph]| blanks.iter().filter(|g| !g.added).map(blank).collect();
     let mut join = blanks(glyphs, part.start).map(own);
     let mut line = &glyphs[part.clone()];
-    // The next row has the blanks at its break.
     while part.end < glyphs.len()
         && let Some((last, rest)) = line.split_last()
         && is_blank(last)
@@ -532,7 +528,6 @@ mod tests {
 
     /// Scrolling needs every row to have a later position than the previous one.
     pub(super) fn ordered(rows: &[TextRow]) {
-        // A row without text comes before the text at its offset.
         let place = |row: &TextRow| (row.offset, row.filler.is_none(), row.filler);
         assert!(rows.windows(2).all(|w| place(&w[0]) < place(&w[1])));
     }
@@ -562,7 +557,6 @@ mod tests {
             joins(TextFormat::Plain.rows("abc def\ng", 4))[1..],
             [(0, join(" ")), (0, None)]
         );
-        // Only wrapped rows hide the indent of a list. Code never shows its margin.
         let list = joins(TextFormat::Markdown.rows("- one two", 12));
         assert_eq!(list, [(0, None)]);
         let list = joins(TextFormat::Markdown.rows("- one two three", 12));
@@ -573,7 +567,6 @@ mod tests {
         assert_eq!(code, [(1, None), (1, join("  "))]);
         let quote = joins(TextFormat::Markdown.rows("> a\n>\n> - b", 12));
         assert_eq!(quote, [(2, None), (2, None), (2, None)]);
-        // The space moves to the next row unless words stay together.
         let text = "\ta\tb\t c";
         for (rows, blanks, rest) in [
             (TextFormat::Plain.rows(text, 14), "\t", " c"),

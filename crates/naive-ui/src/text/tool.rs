@@ -23,8 +23,6 @@ impl ToolBody {
         }
         if let Self::Illustrated(images) = self {
             let mut rows = TextFormat::Markdown.message_rows_with_actions(text, width, actions);
-            // Search only the original Markdown rows. An image can share a line
-            // with an earlier link.
             let mut end = rows.len();
             for (offset, image) in images.iter().rev() {
                 let mut at = rows[..end].partition_point(|r| r.offset <= *offset);
@@ -32,7 +30,6 @@ impl ToolBody {
                     at -= 1;
                 }
                 end = at;
-                // It can also go above an empty line of the text.
                 let below = rows[at..].iter().find(|row| row.filler.is_none());
                 let place = below.map_or(offset + 1, |row| row.offset.min(offset + 1));
                 let mut image = image.lines("", width);
@@ -41,7 +38,6 @@ impl ToolBody {
                 }
                 rows.splice(at..at, image);
             }
-            // An image goes above the gap before it, which moves below.
             for i in 1..rows.len() {
                 if rows[i].filler.is_some() {
                     let row = std::mem::take(&mut rows[i]);
@@ -90,7 +86,6 @@ impl ToolBody {
                 Self::Code(lang) => lang.as_str(),
                 _ => "",
             };
-            // The parser can be inside a control string across line breaks.
             parsing |= line.contains('\x1b');
             if parsing {
                 let runs = ansi.runs(&mut parser, line, start);
@@ -180,7 +175,6 @@ fn write(
     language: &str,
     gutter: &str,
 ) {
-    // Long, single-style log lines can wrap without a buffer per grapheme.
     if language.is_empty()
         && gutter.is_empty()
         && let [run] = runs
@@ -222,7 +216,6 @@ fn write(
     }
 }
 
-// Only group adjacent path:line:content records. Preserve context and diagnostics.
 fn hit(line: &str) -> Option<(&str, &str, &str)> {
     let (path, rest) = line.split_once(':')?;
     let (number, content) = rest.split_once(':')?;
@@ -251,8 +244,6 @@ fn diagnostic(line: &str) -> TextStyle {
     TextStyle::tone(tone)
 }
 
-// VTE consumes terminal controls. Only printable source ranges and a small
-// subset of SGR styles reach the transcript.
 #[derive(Default)]
 struct Ansi {
     style: TextStyle,
@@ -313,7 +304,6 @@ impl vte::Perform for Ansi {
                         "muted", "removed", "success", "warning", "info", "special", "info", "text",
                     ][(n % 10) as usize];
                 }
-                // Skip extended color arguments as a unit.
                 [38 | 48 | 58] => match params.next() {
                     Some([2]) => {
                         params.nth(2);
@@ -400,7 +390,6 @@ mod tests {
     fn images_between_text_leave_its_offsets_alone() {
         let texts = [
             "Start\n\nSee ![](a.png)![b](b.png) for the rest of this line.\n\n![](c.png)\n\nEnd",
-            // Alone, and after the empty lines of a code block.
             "![](a.png)",
             "![](a.png)![](c.png)",
             "![](a.png)\n\n```\ncode\n\n\n```\n\n![b](b.png)![](c.png)",

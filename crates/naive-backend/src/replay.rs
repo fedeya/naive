@@ -164,7 +164,6 @@ fn replay_interleaved_projects_interrupt_and_followup() {
                 stop,
                 &json!({"id":5,"method":"turn/interrupt","params":{"threadId":"thread0","turnId":"turn2"}})
             );
-            // The recording omits empty acknowledgment bodies.
             p.receive(json!({"id":5,"result":{}}));
             interrupt_sent = true;
         }
@@ -351,7 +350,6 @@ fn approvals_answer_the_original_wire_id_with_exactly_what_was_chosen() {
     .into_iter()
     .enumerate()
     {
-        // JSON-RPC treats these as different IDs.
         let id = if index % 2 == 0 {
             json!(index)
         } else {
@@ -537,7 +535,6 @@ fn an_edit_shows_its_diff_before_asking_and_after_restarting() {
         if r.description == "Edit app/src/main.rs +2 -1 · Outside the sandbox"
             && r.data == json!({"item":"patch"}))
     );
-    // The model can revise a patch while streaming it.
     let changes = json!([{"path":"/a","kind":{"type":"add"},"diff":"one\ntwo\n"},
         {"path":"/b","kind":{"type":"delete"},"diff":"gone\n"}]);
     let (title, text) = item(&p.receive(json!({"method":"item/fileChange/patchUpdated",
@@ -553,7 +550,6 @@ fn an_edit_shows_its_diff_before_asking_and_after_restarting() {
         panic!()
     };
     assert!(ws.apply(event));
-    // An unfinished patch cannot still be running after a restart.
     let item = &ws.get(session).unwrap().turns[0].items[0];
     assert_eq!(item.info.kind, "edit");
     assert_ne!(item.info.status, naive_core::ItemStatus::Running);
@@ -602,7 +598,6 @@ fn options_combine_the_catalog_with_the_users_codex_config() {
     let options = describe(&mut Protocol::default(), config, models);
     expect(&options, "private", "high");
 
-    // Without a catalog Codex picks the model, but permissions still apply.
     let error = json!({"id":2,"error":{"code":1,"message":"offline"}});
     let options = describe(&mut Protocol::default(), Value::Null, error);
     assert_eq!(values(&options).len(), 1);
@@ -636,7 +631,6 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
             run,
             change: Change::Finished(Outcome::Completed),
         });
-        // Later turns work somewhere else, in the same open thread.
         ws.relocate(session, "/trees/one".into());
         request
     };
@@ -660,7 +654,6 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
     assert_eq!(turn["params"]["summary"], "none");
     assert_eq!(turn["params"]["sandboxPolicy"], json!({"type":"readOnly"}));
 
-    // The thread is already open, so only the turn can carry the change.
     let turn = send(&mut p, &[("permissions", "workspace"), ("model", "large")]);
     assert_eq!(turn["method"], "turn/start");
     assert_eq!(turn["params"]["model"], "large");
@@ -1567,7 +1560,6 @@ fn a_thread_can_continue_in_another_session_after_its_turn_ends() {
     );
     apply(&mut ws, out);
 
-    // The first session is deleted and its conversation imported again.
     let second = ws.restore(
         "/app".into(),
         Record {
@@ -1657,7 +1649,6 @@ fn restored_files_reserve_the_same_space_as_live_images() {
 fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo clip.MP4");
-    // Stand in for the converter with a pre-rendered frame on stdin.
     image::RgbImage::new(64, 36)
         .save_with_format(&path, image::ImageFormat::Png)
         .unwrap();
@@ -1700,7 +1691,6 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
         data
     );
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 1);
-    // A timestamp change alone should invalidate a cached frame.
     std::fs::File::options()
         .write(true)
         .open(&path)

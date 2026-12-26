@@ -1,7 +1,9 @@
 [tools]
-rust = { version = "1.99.0", components = "rustfmt,clippy" }
+uv = "0.11.2"
+rust = { version = "1.100.1", components = "rustfmt,clippy" }
 zig = { version = "0.17.1", os = ["linux"] }
-mr-boxington = "2.5.1"
+mr-boxington = "2.6.0"
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154"
 hk = "2.18.0"
 pkl = "0.33.2"
 stylua = "2.7.0"
@@ -15,13 +17,13 @@ run = "scripts/dev"
 
 [tasks.fmt]
 description = "Check Rust formatting and Lua files"
-run = "hk check --all"
+run = ["hk check --all", "scripts/check-policy --test"]
 
 [tasks.lint]
-run = "mbx clippy --locked --workspace --all-targets -- -D warnings"
+run = "mbx clippy --locked --workspace --all-targets -- -D warnings -D clippy::redundant_clone -D clippy::implicit_clone -D clippy::large_types_passed_by_value -D clippy::await_holding_lock -D clippy::await_holding_refcell_ref -D clippy::allow_attributes_without_reason"
 
 [tasks.test]
-run = "mbx test --locked --workspace"
+run = "mbx nextest run --locked --workspace"
 
 [tasks.ci]
 run = [{task = "fmt"}, {task = "lint"}, {task = "test"}]

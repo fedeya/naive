@@ -26,7 +26,6 @@ local function describe(item, sessions)
   local agent = type(item.data) == "table" and item.data.agent
   if type(agent) ~= "table" then return end
   if type(agent.session) == "string" then
-    -- A Naive session rather than a conversation of the provider.
     local entry = { key = "session:" .. agent.session, spawn = agent.spawn, missing = true,
       title = type(agent.title) == "string" and clean(agent.title) or nil, status = item.status }
     for _, child in ipairs((sessions or naive.sessions.list)()) do
@@ -67,7 +66,6 @@ function M.list(parent)
   for _, turn in ipairs(naive.sessions.turns(parent) or {}) do
     for _, item in ipairs(turn.items) do
       local entry = describe(item, sessions)
-      -- Skip deleted sessions and those that only received a message.
       if entry and not entry.missing and (entry.spawn or not entry.session) then append(entry) end
     end
   end
@@ -89,7 +87,6 @@ function M.list(parent)
   return result
 end
 
--- Existing splits in this tab take priority when navigating up.
 local function display(session, direction, origin)
   local windows = naive.windows
   local win = origin and windows.get(origin) or windows.current()
@@ -131,7 +128,6 @@ local function open(parent, entry, direction)
   if not entry.id and not entry.session then
     return naive.notify("This agent did not provide a resumable conversation")
   end
-  -- A picker row can outlive a refresh. Resolve the thread again at open time.
   for _, child in ipairs(naive.sessions.list()) do
     if not entry.id and child.id == entry.session then return show(child, direction) end
     if entry.id and child.conversation_provider == entry.provider and child.native_id == entry.id then

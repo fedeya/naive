@@ -3,8 +3,6 @@ local parts = require("naive.components.conversation")
 
 local function empty() end
 
--- A session has a single draft. Keep it on the last conversation when a
--- terminal takes focus, falling back to the first visible copy after a close.
 local function draft_window(visible, resource, last)
   local first
   for _, win in ipairs(visible) do
@@ -30,8 +28,6 @@ return function(ctx, components, win, visible, status, split)
     session = session, draft = session.draft_resource, window = win, following = win.following,
     owns_draft = win == draft, statusline = not not status,
   }, { __index = ctx })
-  -- Existing setup callbacks size the composer and queue against the full
-  -- workspace outside splits. Requests always use the window dimensions.
   local pane = (split or session ~= ctx.session) and area or ctx
   local function owned(draw, context)
     if win ~= draft or not draw then return empty end
@@ -41,8 +37,6 @@ return function(ctx, components, win, visible, status, split)
   area.requests = owned(components.requests, area)
   area.composer = owned(components.composer, pane)
 
-  -- A hand-built history has no implicit activity row. The caller can put
-  -- live text anywhere in the column, or opt into the auto-sized footer.
   function area.history(opts)
     opts = opts or {}
     local node = win:view()

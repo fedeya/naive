@@ -49,7 +49,6 @@ impl Pair {
     /// The rows of the right window when it has this many columns, and its hits.
     fn rows(&mut self, width: u16) -> (Hits, Vec<String>) {
         let total = 2 * width + 1;
-        // Reaching the end takes effect on the next frame.
         self.screen.render(total);
         let (hits, lines) = self.screen.render(total);
         let mut scrolls = hits.scrolls.iter();
@@ -57,7 +56,6 @@ impl Pair {
         assert_eq!(area.width, width);
         let row = |y: u16| -> String {
             let columns = lines[usize::from(y)].chars();
-            // Every character of these texts takes one column.
             columns.skip(area.x.into()).take(width.into()).collect()
         };
         let rows = (area.y..area.bottom()).map(|y| row(y).trim().to_owned());
@@ -92,7 +90,6 @@ impl Pair {
             let Some(anchor) = self.anchor() else {
                 panic!("scrolling up follows the end")
             };
-            // The first row has nothing above it.
             if seen.last() == Some(&anchor) {
                 break;
             }
@@ -105,7 +102,6 @@ impl Pair {
             assert_eq!(self.anchor(), Some(anchor), "only the user moves it");
             assert!(self.follows());
         }
-        // The same rows in the other direction, until it follows again.
         for expected in seen.iter().rev() {
             assert_eq!(self.anchor().as_ref(), Some(expected));
             self.key(width, KeyCode::Down);
@@ -146,7 +142,6 @@ fn image_tool(id: &str, text: &str, status: naive_client::ItemStatus) -> Change 
 
 #[test]
 fn a_reading_position_keeps_its_word_when_the_window_changes_width() {
-    // A long prompt wraps too, and it shows its text as it is.
     let prompt: String = (0..60).map(|n| format!("w{n:03} ")).collect();
     let mut pair = Pair::new(&prompt);
     pair.say(&numbered(100..300));

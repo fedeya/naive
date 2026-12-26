@@ -96,7 +96,6 @@ async fn each_conversation_runs_in_its_directory_and_recovers_from_a_crash() {
         matches!(status, Status::Finished(Outcome::Failed(reason)) if reason.contains("missing · "))
     );
 
-    // A program that ignores a polite request cannot delay the exit for long.
     ws.set_draft(ids[1], "hang".into());
     host.send("claude", Action::Submit(ws.submit(ids[1]).unwrap()))
         .unwrap();
@@ -170,7 +169,7 @@ async fn history_reads_what_claude_code_saved() {
                 ..Default::default()
             },
         );
-        ws.restore_window(id, 0); // Decode the entire fixture.
+        ws.restore_window(id, 0);
         host.send("claude", ws.load_history(id).unwrap()).unwrap();
         loop {
             if let Event::Agent(AgentEvent::History { result, .. }) = next(&mut events).await {
@@ -222,7 +221,6 @@ async fn history_reads_what_claude_code_saved() {
     );
     assert_eq!(turns[4].items[0].text.as_deref(), Some("## Usage"));
     assert_eq!(turns[5].items[0].info.kind, "thinking");
-    // Neither a missing file nor an ID with shell syntax finds anything.
     for id in ["unknown", "'; echo /etc/hosts; '"] {
         assert!(load(id).await.unwrap_err().contains("no longer has"));
     }
@@ -302,7 +300,6 @@ async fn history_never_waits_for_agents_that_start_meanwhile() {
                 ..Default::default()
             },
         );
-        // Connecting starts a program of its own next to this lookup.
         host.send("claude", ws.load_history(id).unwrap()).unwrap();
         while !matches!(
             next(&mut events).await,

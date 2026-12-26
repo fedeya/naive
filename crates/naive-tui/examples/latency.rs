@@ -46,7 +46,6 @@ fn history(session: usize) -> Vec<HistoricalTurn> {
                 "-old\n+new\n".repeat(40)
             );
             items.push(tool(format!("{n}-edit-{i}"), "edit", diff));
-            // A plugin tool can take a long document as its input.
             let mut plugin = tool(format!("{n}-tool-{i}"), "tool", "done".into());
             plugin.info.data = serde_json::json!({
                 "tool": "mcp__docs__write",
@@ -162,7 +161,6 @@ impl Bench {
     /// Handle everything already queued, like the host does.
     async fn settle(&mut self) {
         loop {
-            // Without yielding, Tokio would eventually report an empty queue.
             let next = tokio::task::unconstrained(self.tui.next_command(&mut self.app));
             match next.now_or_never() {
                 None => return,
@@ -262,7 +260,6 @@ macro_rules! measure {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     if let Some(count) = std::env::args().nth(1) {
-        // Exercise workspace size independently of transcript length.
         let mut b = Bench::new(count.parse().unwrap());
         b.settle().await;
         let choices = (0..24)
@@ -307,7 +304,6 @@ async fn main() {
         b.settle().await
     });
 
-    // Include deferred session.enter listeners in the cost of switching.
     b.load(1);
     let mut target = 0;
     measure!("switch loaded conversations", 10, {
@@ -325,7 +321,6 @@ async fn main() {
         }
     });
 
-    // The picker shows the newest ones first.
     for n in 2..SESSIONS {
         b.load(n);
     }
@@ -364,12 +359,10 @@ async fn main() {
     b.frame();
     measure!("type in the prompt", 20, b.key(KeyCode::Char('x')).await);
 
-    // Typing in the current session moved it to the top of the picker.
     b.app.dispatch(Command::Normal);
     b.key(KeyCode::Char(' ')).await;
     b.key(KeyCode::Char('s')).await;
     assert!(b.app.float().is_some());
     measure!("stream behind its preview", 60, b.turn(run, delta()));
-    // Do not wait for the program in the split.
     std::process::exit(0);
 }

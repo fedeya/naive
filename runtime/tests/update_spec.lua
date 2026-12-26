@@ -18,7 +18,6 @@ end
 t.it("updates the executable checkout once and restarts only after building", function(app)
   app:open("/work/other")
   naive.executable = "/work/naive app/target/release/naive"
-  -- The test finishes each command itself, outside any callback.
   naive.sessions.list = function() return {} end
   local calls, finish, restarted = {}, nil, false
   naive.restart = function(opts) t.eq(false, opts.force) restarted = true end
@@ -126,7 +125,6 @@ t.it("updates around working agents when they survive a restart", function(app)
   naive.notify = function(text) notice = text end
   naive.system = function() return { code = 0, stdout = "## main\n" } end
   update(app)
-  -- The IDs only matter if the new version cannot continue a turn.
   t.eq({ force = false, data = "update:running" }, restart)
 
   restart = nil

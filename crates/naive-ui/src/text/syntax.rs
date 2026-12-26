@@ -33,8 +33,6 @@ fn apply_tokens(glyphs: &mut [Glyph], tokens: &[(u32, TokenKind)]) {
     let mut glyphs = glyphs.iter_mut();
     let mut byte = 0usize;
     for &(end, kind) in tokens {
-        // A token boundary can fall inside a grapheme. Keep the entire
-        // grapheme in the style of its first byte.
         let style = style(kind);
         while byte < end as usize {
             let Some(glyph) = glyphs.next() else { break };

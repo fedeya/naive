@@ -26,7 +26,6 @@ naive.tools.register("list_links", {
     assert(next(args) == nil, "list_links takes no arguments")
     local links = {}
     for key, state in pairs(ctx.links) do
-      -- Bundled plugins keep their own state under naive:.
       if state ~= "unlinked" and key:sub(1, 6) ~= "naive:" then links[key] = state end
     end
     return { links = links }

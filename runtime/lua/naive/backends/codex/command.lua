@@ -1,4 +1,3 @@
--- A pipeline can describe multiple actions. Only label unambiguous commands.
 ---@param item Naive.CodexItem
 ---@return string
 local function title(item)

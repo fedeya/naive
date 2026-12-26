@@ -58,7 +58,6 @@ impl TextSpec {
         })?;
         let mut text = styled_text(rows, bounds.height, actions)?;
         if uses_titles {
-            // Quiet foreground jobs may change titles without producing output.
             text.redraw_after = Some(std::time::Duration::from_secs(1));
         }
         Ok(text)

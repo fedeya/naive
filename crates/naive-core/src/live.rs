@@ -35,6 +35,39 @@ pub struct LiveTurn {
     pub outcome: Option<Outcome>,
 }
 
+/// A subscriber never owns the sender's draft recovery markers. Strip them
+/// both on construction and on decode, including for pending steering.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(from = "LiveTurn")]
+pub struct SharedLiveTurn(LiveTurn);
+
+impl From<LiveTurn> for SharedLiveTurn {
+    fn from(mut live: LiveTurn) -> Self {
+        live.turn.draft_revision = None;
+        if let Some((revision, _)) = &mut live.turn.steering {
+            *revision = None;
+        }
+        Self(live)
+    }
+}
+
+impl SharedLiveTurn {
+    pub fn live(&self) -> &LiveTurn {
+        &self.0
+    }
+
+    /// Observe a turn without consuming a matching local draft.
+    pub fn adopt(mut self, workspace: &mut Workspace, id: SessionId) -> Option<RunId> {
+        let session = workspace.sessions.get_mut(id.0)?;
+        let outcome = self.0.outcome.take();
+        let run = session.adopt(self.0, false)?;
+        if let Some(outcome) = outcome {
+            session.apply(run, Change::Finished(outcome));
+        }
+        Some(run)
+    }
+}
+
 impl LiveTurn {
     pub fn submitted(provider: String, submission: &Submission) -> Self {
         let (_, text) = crate::Origin::detach(submission.text.clone());
@@ -176,7 +209,6 @@ impl Session {
             && self.segment == self.previous_conversations.len()
             && self.segment_read == 0
             && page.last().is_some_and(|last| {
-                // An earlier completed answer can have the exact same prompt.
                 let (origin, prompt) = crate::Origin::detach(last.prompt.clone());
                 live.status == Status::Running
                     && last.outcome == Outcome::Interrupted
@@ -193,10 +225,10 @@ impl Session {
         }
     }
 
-    fn adopt(&mut self, live: LiveTurn) -> Option<RunId> {
-        // Nothing else can have started in a session that was just restored.
-        // SQLite may already have committed this turn before the host received Forget.
-        if !self.turns.is_empty()
+    fn adopt(&mut self, live: LiveTurn, recover_draft: bool) -> Option<RunId> {
+        if (recover_draft && !self.turns.is_empty())
+            || self.active_turn().is_some()
+            || self.queued()
             || self.deleted
             || live.activity.is_some_and(|before| self.activity > before)
         {
@@ -204,7 +236,7 @@ impl Session {
         }
         let run = RunId {
             session: self.id,
-            index: 0,
+            index: self.turns.len(),
         };
         let LiveTurn {
             conversation,
@@ -212,30 +244,31 @@ impl Session {
             ..
         } = live;
         turn.id = run;
+        turn.observed = !recover_draft;
         if let Some(before) = live.activity {
             self.activity = before;
         }
-        // Text in transit was saved as a draft in case it never arrived.
-        let steer = turn.steering.map(|(_, index)| &turn.items[index].text);
-        if (turn.draft_revision.is_some() && self.draft == turn.prompt)
-            || steer == Some(&self.draft)
-        {
-            self.draft.clear();
+        if recover_draft {
+            let steer = turn.steering.map(|(_, index)| &turn.items[index].text);
+            if (turn.draft_revision.is_some() && self.draft == turn.prompt)
+                || steer == Some(&self.draft)
+            {
+                self.local.draft.clear();
+            }
         }
         turn.draft_revision = turn
             .draft_revision
             .filter(|_| turn.status == Status::Sending)
-            .map(|_| self.draft_revision);
+            .map(|_| self.local.draft_revision);
         self.background = (Some(run), 0);
         if let Some((revision, _)) = &mut turn.steering {
-            *revision = revision.map(|_| self.draft_revision);
+            *revision = revision.map(|_| self.local.draft_revision);
         }
         let progress = turn.progress.take();
         turn.status = Status::Sending;
         self.turns.push(turn);
         self.revision += 1;
         if let Some(reference) = conversation {
-            // The previous client may have stopped before saving this.
             let known = self.conversation.as_ref() == Some(&reference);
             let updated_at = self.updated_at;
             self.apply(run, Change::Started(reference));
@@ -243,7 +276,7 @@ impl Session {
                 self.updated_at = updated_at;
             }
         }
-        self.turns[0].progress = progress;
+        self.turns[run.index].progress = progress;
         Some(run)
     }
 }
@@ -251,7 +284,7 @@ impl Session {
 impl Workspace {
     /// Continue a turn that another process kept running.
     pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
-        self.sessions.get_mut(id.0)?.adopt(live)
+        self.sessions.get_mut(id.0)?.adopt(live, true)
     }
 }
 
@@ -320,7 +353,6 @@ mod tests {
         ] {
             live.apply(change);
         }
-        // What reaches the next client crossed a socket.
         let live = serde_json::from_slice(&serde_json::to_vec(&live).unwrap()).unwrap();
         (ws, live)
     }
@@ -347,7 +379,6 @@ mod tests {
             id,
             vec![
                 past("Before", Outcome::Completed),
-                // Providers save a running turn as soon as it starts.
                 past("Fix it", Outcome::Interrupted),
             ],
         );
@@ -463,7 +494,6 @@ mod tests {
         });
         assert_eq!(ws.get(id).unwrap().draft, "Hello");
 
-        // The same applies to a follow-up while the agent works.
         let (_, mut live) = running();
         live.request(&Action::Steer {
             run: live.run(),
@@ -509,7 +539,6 @@ mod tests {
         let turn = ws.get(id).unwrap().active_turn().unwrap();
         assert!(turn.requests[0].responding);
         assert_eq!(turn.items[1].info.status, ItemStatus::Completed);
-        // Item positions survive, so later chunks reach the right one.
         ws.apply(AgentEvent::Turn {
             run,
             change: Change::Delta {

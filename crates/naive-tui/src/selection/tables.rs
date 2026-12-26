@@ -85,7 +85,6 @@ impl Shot {
         press.follow(&event(MouseEventKind::Drag(MouseButton::Left)));
         match press.follow(&event(MouseEventKind::Up(MouseButton::Left))) {
             Follow::Run(Command::SelectText(text)) => text,
-            // Nothing moved, so this was a click.
             _ => self.buffer[from].symbol().into(),
         }
     }
@@ -189,7 +188,6 @@ fn the_same_places_copy_the_same_cells_at_any_width() {
         ("", "Name"),
         ("> ", "Name"),
         ("- ", "Name"),
-        // An image as the name of a column turns the labels of a list off.
         ("", "![](a.png)"),
     ] {
         let mut lines = vec![row(&[header, "Notes", "#"]), row(&["---", ":-:", "--:"])];
@@ -199,7 +197,6 @@ fn the_same_places_copy_the_same_cells_at_any_width() {
         let reply = Reply::new(&table);
         for width in [11, 14, 20, 27, 36, 44, 60, 90] {
             let shot = reply.draw(width);
-            // The bar of the box cannot be the one in the text.
             lists += usize::from(!shot.lines.iter().any(|line| {
                 let y = line.area.y;
                 (0..width).any(|x| shot.buffer[(x, y)].symbol() == "┌")

@@ -180,7 +180,6 @@ impl Keymap {
             return Keys::Enter;
         }
         if let Some(rest) = keys.strip_prefix("<prefix>") {
-            // Keep the preview API's normalized first character in both maps.
             return Keys::Global(format!("{}{}", self.leader, self.expand(rest)));
         }
         Self::control_chord(keys).map_or_else(|| Keys::Text(self.expand(keys)), Keys::Ctrl)
@@ -200,8 +199,6 @@ impl Keymap {
             Keys::Text(_) if self.leader.is_whitespace() => label,
             Keys::Text(_) => self.expand(&label),
         };
-        // The last mapping wins, including conflicts between a single key
-        // and a longer mapping. No delay to disambiguate a complete command.
         self.bindings.retain(|m| !m.keys.conflicts(&keys));
         self.bindings.push(Mapping {
             keys,
@@ -429,8 +426,6 @@ impl PendingKeys {
         binding: impl FnOnce(Binding) -> Option<Command>,
     ) -> Option<Command> {
         let map = &app.keymap;
-        // Local sequences can share a prefix with workspace mappings. A
-        // prefix started on one list must never run on a different panel.
         let panel = app.panel();
         let current = (panel, app.focused_list().and_then(|list| list.document));
         if self.list.is_some_and(|origin| origin != current) {
@@ -438,7 +433,6 @@ impl PendingKeys {
             return None;
         }
         let selecting = app.visual_selection();
-        // Only explicitly visual shortcuts may consume keys during selection.
         if !self.global
             && (self.sequence.is_empty() || self.list.is_some())
             && let Some(list) = app.panels.get(panel).and_then(|p| p.list.as_ref())

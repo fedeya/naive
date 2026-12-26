@@ -9,7 +9,6 @@
 ---@field desc string
 ---@field enabled boolean
 
--- A plugin may already be active through a direct setup() call in init.lua.
 ---@param plugin Naive.Plugin
 ---@return boolean
 local function active(plugin)

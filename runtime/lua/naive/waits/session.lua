@@ -1,4 +1,3 @@
--- Let a schedule wait until another session finishes a turn.
 local schedules = require("naive.schedules")
 local idle = require("naive.idle")
 local M = {}
@@ -9,8 +8,6 @@ local function named(title)
   return title and title:gsub("[%s%c]+", " ") or "Untitled session"
 end
 
--- What happened to a session: its `session_id`, an `outcome`, a sentence in
--- `text` and a short `label`.
 ---@param title? string
 ---@param uuid string
 ---@param what string
@@ -45,10 +42,7 @@ end
 ---@return Naive.ScheduleWait wait
 ---@return string? note For an agent, when the session is not in a turn.
 function M.wait(uuid, owner)
-  local target
-  for _, other in ipairs(naive.sessions.list()) do
-    if other.uuid == uuid then target = other end
-  end
+  local target = uuid and naive.sessions.list({ uuid = uuid })[1]
   assert(target, "Unknown session")
   assert(target.id ~= owner, "Choose another session")
   return {
@@ -86,7 +80,6 @@ function M.check()
   end
 end
 
--- The same group as the schedules, so that clearing it stops all of them.
 local group = naive.group("schedules")
 group:on("session.finish", function(event)
   if naive.g.schedules ~= false then M.finished(event.session, event.outcome) end

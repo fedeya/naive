@@ -27,7 +27,6 @@ pub struct Transcripts {
     layouts: HashMap<LayoutKey, Transcript>,
 }
 
-// Each window opens its own folds, which decide what a layout contains.
 #[derive(Hash, PartialEq, Eq)]
 struct LayoutKey {
     session: SessionId,
@@ -47,7 +46,6 @@ struct Transcript {
     summaries: SummaryCache,
 }
 
-// A queued turn has no active provider run yet, but its rows can still change.
 fn finished(turn: &Turn) -> bool {
     matches!(turn.status, naive_client::Status::Finished(_))
 }
@@ -149,7 +147,6 @@ fn output(at: Anchor, format: ToolBody, text: &str, width: usize, preview: bool)
     rows
 }
 
-// Use source order even when a projection hides or reorders items.
 fn folded_mode(turn: &Turn, source: usize) -> ToolMode {
     if turn.active()
         && source == turn.items.len()
@@ -191,7 +188,6 @@ impl Layout {
             };
             let mode = folded_mode(turn, slot.id);
             let old = self.slots.get(item);
-            // A delta to one source must not reformat earlier Markdown or logs.
             if let Some(old) = old
                 && slot.revision.is_some()
                 && (old.id, old.revision, old.mode, old.gap) == (slot.id, slot.revision, mode, gap)
@@ -230,8 +226,6 @@ fn trailing_gap(rows: &[Row]) -> usize {
         .count()
 }
 
-// Measure and paint with the same insets. On narrow splits, drop the prefix
-// before letting the decorations consume the last content cell.
 struct Geometry {
     margin: u16,
     padding: u16,
@@ -265,6 +259,8 @@ enum Message<'a> {
     Item(&'a Item),
 }
 
+/// Offset zero starts the block. Count gaps even when the previous block
+/// supplies them so prepending history preserves every later position.
 fn message(
     rows: &mut Vec<Row>,
     anchor: Anchor,
@@ -299,10 +295,6 @@ fn message(
         ui.transcript_format(kind)
             .message_rows_with_actions(text, inner, &actions)
     };
-    // Offset zero always starts the block. Text keeps its byte positions so a
-    // resize can find it after wrapping. The rows without text above it share
-    // one count, whoever made them. A gap that the previous block replaces
-    // still counts, so the rows below keep their positions without it.
     let empty = |byte| TextRow::plain(byte, String::new());
     let before = usize::from(style.before);
     let top = before + usize::from(style.top);
@@ -315,7 +307,6 @@ fn message(
         let part = if n < before { Part::Gap } else { Part::Padding };
         rows.push(placed(anchor, line, part));
     }
-    // The text can start with an image or a border.
     let lines = lines.into_iter().map(|mut line| {
         if line.offset == 1 {
             line.filler = line.filler.map(|n| top + n);
@@ -355,7 +346,6 @@ fn message(
 /// Enough of a pending change to judge it without expanding the item.
 const DIFF_PREVIEW: usize = 16;
 
-// Cache a plain fallback and a bounded preview. Lua only styles visible headers.
 fn append_item(
     rows: &mut Vec<Row>,
     anchor: Anchor,
@@ -403,7 +393,6 @@ fn append_item(
         let mut diff: Vec<_> = body(anchor, format.rows(&item.text, width)).collect();
         let hidden = diff.len().saturating_sub(DIFF_PREVIEW);
         if hidden > 1 {
-            // The label stands for the lines it hides.
             let offset = diff[DIFF_PREVIEW].line.offset;
             diff.truncate(DIFF_PREVIEW);
             let label = TextRow::muted(offset, format!("… {hidden} more lines"));
@@ -421,7 +410,6 @@ fn append_item(
             return;
         }
         if item.info.kind == "thinking" {
-            // Follow the last two wrapped rows even in a long paragraph.
             let preview = TextFormat::Plain.rows(tail, width.saturating_sub(2));
             let skip = preview.len().saturating_sub(2);
             for row in preview.into_iter().skip(skip) {
@@ -465,8 +453,6 @@ struct Body {
     rows: Vec<Row>,
 }
 
-// A split borrows slices of the compact layout, substituting expanded bodies
-// for their short previews. Only the splice points are specific to this view.
 #[derive(Default)]
 struct Rows<'a> {
     chunks: Vec<(usize, &'a [Row])>,
@@ -498,7 +484,6 @@ impl<'a> Rows<'a> {
         }
     }
 
-    // Every block has at least one content row after its optional spacing.
     fn first_content(&self, mut index: usize) -> usize {
         while matches!(self.get(index).part, Part::Padding | Part::Gap) {
             index += 1;
@@ -517,7 +502,6 @@ impl<'a> Rows<'a> {
             .partition_point(|(_, rows)| rows[0].anchor <= at);
         let (start, chunk) = self.chunks[index.saturating_sub(1)];
         let mut index = start + chunk.partition_point(|r| r.anchor <= at).saturating_sub(1);
-        // Every block starts with a row at offset zero, which ends the search.
         while index > 0 && at.is_text() && self.get(index).anchor.is_filler() {
             index -= 1;
         }
@@ -605,7 +589,6 @@ impl Transcript {
             ..
         } = self;
         let mut open = BTreeSet::new();
-        // Keep one page of scroll targets on either side of the viewport.
         let mut measure = |index: usize| {
             let turn = &session.turns[index];
             let lead = projection.lead(session, index, view, ui);
@@ -636,8 +619,6 @@ impl Transcript {
         let (height, mut above) = measure(pivot);
         let mut below = height - above;
         let margin = page.max(WHEEL);
-        // A target exactly at the local bottom must not switch to following
-        // output when there are more turns beyond the measured range.
         while end < last_turn && below <= page + margin {
             end += 1;
             below += measure(end).0;
@@ -660,8 +641,6 @@ impl Transcript {
 
 impl Transcripts {
     pub fn finish_frame(&mut self, previous: Option<SessionId>) {
-        // Keep one viewport warm for Alternate. Drop expanded tool output and
-        // let viewport() check the history and Lua versions when it returns.
         let mut spare = previous;
         self.layouts.retain(|key, transcript| {
             if spare == Some(key.session) && !transcript.turns.values().any(|turn| turn.used) {
@@ -694,7 +673,6 @@ impl Transcripts {
         hits: &mut Hits,
         ui: &impl Workspace,
     ) -> Option<Scroll> {
-        // Reserve the gutter inside each split, outside the wrapped text.
         let outer = area;
         let palette = Palette(ui.theme());
         let theme = &palette.0;
@@ -721,8 +699,6 @@ impl Transcripts {
             window,
         };
         let transcript = self.layouts.entry(key).or_default();
-        // Older pages arrive above the visible turns. Leave room there from
-        // the first frame, even if the final page won't fill the window.
         let align_end = transcript.align_end || (position.is_none() && session.has_older());
         let (rows, projection, open, summaries) =
             transcript.viewport(session, view, page, position, ui)?;
@@ -731,8 +707,6 @@ impl Transcripts {
         } else {
             0
         };
-        // Estimate missing turns from wrapped rows. Splits share one request
-        // sized for the largest gap, then remeasure after the page arrives.
         if app.current().is_some_and(|s| s.id == session.id)
             && rows.len < page
             && session.has_older()
@@ -754,8 +728,6 @@ impl Transcripts {
             rows.position(projection.position(p)).min(bottom)
         });
         let has_older = session.has_older();
-        // A position waits for the history it refers to. The first load restores
-        // it and an older page arrives above it.
         if position.is_some()
             && !session.loading_older
             && matches!(session.history, History::Ready | History::Failed(_))
@@ -773,7 +745,6 @@ impl Transcripts {
             .filter(|a| *a >= header(first) && *a <= last)
             .unwrap_or_else(|| header(if position.is_none() { last } else { first }));
         let start = rows.position(selected);
-        // These can be beyond the formatted turns.
         let turns = session.turns.len();
         let first_block = projection
             .first_block(session, 0..turns, view, ui)
@@ -801,14 +772,11 @@ impl Transcripts {
             }
             let start = rows.position(target);
             let focus = rows.first_content(start);
-            // A block can begin on screen while its first text is below it.
             let row = if start < top || focus >= top + page {
                 start.max((focus + 1).saturating_sub(page))
             } else {
                 top
             };
-            // Moving between blocks at the end keeps following. A toggle holds
-            // its place, since an opened body can push the end out of view.
             let hold = toggle || row < bottom || (bottom == 0 && has_older);
             Command::Block {
                 window,
@@ -823,8 +791,6 @@ impl Transcripts {
             session: session.id,
             anchor: (start < bottom).then(|| projection.source(rows.get(start).anchor)),
         };
-        // Even a whole page of short turns can fit on screen. Scrolling up
-        // must still anchor the first row so the client requests older turns.
         let read_up = |distance| {
             if bottom == 0 && has_older {
                 Command::Read {
@@ -897,7 +863,6 @@ impl Transcripts {
             };
             hits.bindings.push((window, binding, command));
         }
-        // Rows of a table follow each other, and their numbers only grow.
         let (mut table, mut table_row) = (0, None);
         for (index, rect) in area.rows().skip(padding).enumerate() {
             if top + index >= rows.len {
@@ -939,7 +904,6 @@ impl Transcripts {
                 }
                 content = band.inner(Margin::new(geometry.padding, 0));
                 if matches!(row.part, Part::First) && geometry.prefix > 0 {
-                    // A trailing space reserves cells without styling the gap.
                     let mut prefix = palette.span(&style.prefix);
                     prefix.content = style.prefix.text.trim_end_matches(' ').into();
                     frame.render_widget(prefix, content);
@@ -1026,7 +990,6 @@ impl Transcripts {
             }
             frame.render_widget(line, content);
             if !matches!(row.part, Part::Padding | Part::Gap) {
-                // An image has no text, only cells that approximate it.
                 let width = if row.line.pixels.is_some() {
                     0
                 } else {
@@ -1055,11 +1018,9 @@ impl Transcripts {
                             left: content.x + left,
                             right: content.x + right,
                         };
-                        // A border is there to be seen, not copied.
                         if cells.columns.is_empty() && cells.text.is_empty() {
                             hits.lines.push(text(0, 0, None, Some(cell(0, (0, 0)))));
                         }
-                        // A cell takes the whole row if the table has no box.
                         let bounds = |column| cells.columns.get(column).map_or((0, width), clip);
                         for part in &cells.text {
                             let bounds = bounds(part.column);
@@ -1245,7 +1206,6 @@ mod tests {
         assert!(tui.hits.fill_history.is_none());
         assert_eq!(app.anchor(session), None);
 
-        // A larger viewport can reveal more space without a scroll event.
         tui.screen
             .accept(1, crossterm::event::Event::Resize(150, 90));
         tui.draw(&mut app, &mut ui);
@@ -1583,7 +1543,7 @@ mod tests {
         let (scroll, _) = render(&app, 20);
         app.dispatch(scroll.wheel_up[0].clone());
         let (_, first) = render(&app, 20);
-        assert_eq!(first, "t"); // two
+        assert_eq!(first, "t");
         app.open("/b".into());
         assert!(!app.update(delta("\nnine\nten".into())).redraw);
         app.dispatch(Command::Alternate);
@@ -1591,7 +1551,7 @@ mod tests {
         assert_eq!(first, restored);
         app.dispatch(scroll.end);
         assert!(app.anchor(session).is_none());
-        assert_eq!(render(&app, 12).1, "s"); // seven
+        assert_eq!(render(&app, 12).1, "s");
     }
 
     #[test]
@@ -1758,7 +1718,6 @@ mod tests {
                     let (first, second) = (rows(0, width), rows(1, width));
                     assert_ordered(&first);
                     assert_ordered(&second);
-                    // Only the first turn has no gap above. Nothing else moves.
                     let hidden = second.len() - first.len();
                     assert_eq!(hidden, before.max(after) - after);
                     for (a, b) in first.iter().zip(&second[hidden..]).skip(1) {
@@ -1809,12 +1768,10 @@ mod tests {
                 ..ItemInfo::message(ItemStatus::Failed)
             },
         };
-        // A plugin can format any tool.
         let config = r#"require("naive.transcript").formats.build = "markdown""#;
         let rows = turns(config, 1, "Build it", item)(0, 40);
         assert_ordered(&rows);
         let tool: Vec<_> = rows.iter().filter(|row| row.anchor.item == 1).collect();
-        // The heading, the last row of the table and its border.
         assert_eq!(tool.len(), 3);
         assert!(tool[2].anchor.is_filler());
     }
@@ -2002,7 +1959,6 @@ mod tests {
         assert_eq!(rows[7], " 1 +line 0");
         assert_eq!(rows[5 + DIFF_PREVIEW], "… 26 more lines");
         assert_eq!(rows[rows.len() - 2..], ["Done", "• one"]);
-        // An accepted change folds into its header.
         app.update(edit(ItemStatus::Completed));
         assert_eq!(texts(&app).len(), 8);
         app.update(event(Change::Finished(naive_client::Outcome::Completed)));

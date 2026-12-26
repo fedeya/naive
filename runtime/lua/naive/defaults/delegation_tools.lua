@@ -29,7 +29,6 @@ local function register(name, description, properties, required, run, instructio
   })
 end
 
--- Share the fields of every tool that starts a session.
 local function target(prompt, description)
   return {
     [prompt] = text(description),
@@ -55,7 +54,7 @@ register("list_agents", "List the agents, models and options available to delega
 
 register("delegate_task", "Start a task in the background with any agent and model. Returns at once. Naive sends you the result in a new message.",
   target("task", "Complete instructions. The task does not see this conversation."), { "task" }, delegation.delegate,
-  [[Use delegate_task to run a task with another agent or model, or several in parallel. Call list_agents first to choose a model. Tasks share your working directory. When two could edit the same files, pass isolation="worktree", ask each to commit, then review and merge its branch yourself. After delegating, finish other work or end your turn. Naive wakes you with each result. Call wait_task only if you need a result to continue this turn.]])
+  [[Use delegate_task to run a task with another agent or model, or several in parallel. Call list_agents first to choose a model. For @[label](model:agent:id), use the specified agent and model ID when delegating. Tasks share your working directory. When two could edit the same files, pass isolation="worktree", ask each to commit, then review and merge its branch yourself. After delegating, finish other work or end your turn. Naive wakes you with each result. Call wait_task only if you need a result to continue this turn.]])
 
 register("wait_task", "Wait for your running tasks and return the first results. Use it only when you cannot continue without them.", {
   session_ids = { type = "array", items = { type = "string" }, description = "Tasks to wait for. Defaults to all." },
@@ -78,8 +77,6 @@ register("move_to_worktree", "Move this session to a new Git branch and worktree
   {}, nil, moves.request,
   [[When the user wants your work isolated in a worktree, call move_to_worktree instead of creating one yourself, so that Naive follows you there. Use delegate_task with isolation="worktree" for a task that another agent runs.]])
 
--- A prompt runs at a time or once something happens. The modules that watch
--- pull requests and sessions say what to wait for, and this tool only chooses.
 local function schedule(ctx, args)
   local count = 0
   for _, name in ipairs({ "every_minutes", "time", "run_at", "pull_request", "session_id" }) do

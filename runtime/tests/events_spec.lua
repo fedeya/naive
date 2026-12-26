@@ -1,6 +1,5 @@
 local t = require("test")
 
--- Drain actions explicitly so we can unsubscribe between emission and delivery.
 local queue = {}
 naive.defer = function(ms, callback)
   t.eq(0, ms)

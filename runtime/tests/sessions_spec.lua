@@ -25,7 +25,6 @@ t.describe("Session navigation", function()
     t.one_project()
     app:restore { {}, {}, { stage = "settled" } }
     t.eq({ 2, 1 }, t.sessions(app))
-    -- The list at the bottom stays folded around the current session.
     t.eq({ "section", 3 }, app:list_ids("settled"))
     app:feed("[s")
     t.eq(1, app:current().id)
@@ -58,7 +57,6 @@ t.describe("Subagents in the sidebar", function()
       state.parent, state.links = 2, spawned
       t.eq({ { 1 }, {}, { 2, 3 } }, lists { {}, { parent = 1, links = delegated }, state })
     end
-    -- Ordinary child sessions and tasks without a parent remain accessible.
     t.eq({ { 1, 2 }, {}, {} }, lists { { links = delegated }, { parent = 1 } })
   end)
 
@@ -79,7 +77,6 @@ t.describe("Projects and sections in the sidebar", function()
   local organize = require("naive.sessions")
   local pr = "https://github.com/acme/app/pull/7"
 
-  -- Read results in project `a`, newest first, unless a session says otherwise.
   local function prepare(sessions)
     for i, session in ipairs(sessions) do
       session.id, session.updated_at, session.links = i, -i, session.links or {}
@@ -95,7 +92,6 @@ t.describe("Projects and sections in the sidebar", function()
     return list
   end
 
-  -- Each project with its fold and the sessions of each section.
   local function shape(sessions)
     local outline = organize.outline(prepare(sessions))
     local projects = {}
@@ -141,7 +137,6 @@ t.describe("Projects and sections in the sidebar", function()
   t.it("keep a session with the tasks below it", function()
     local sessions = { {}, { parent = 1, status = "working" }, { parent = 2 }, {} }
     t.eq({ { "a", true, { "Working", { 1, 2, 3 } }, { "Idle", { 4 } } } }, (shape(sessions)))
-    -- Each one still knows where it would go alone.
     t.eq("Idle", sessions[1].section.name)
     t.eq("Working", sessions[2].section.name)
     sessions[3].status, sessions[3].finished = "needs_input", false
@@ -153,7 +148,6 @@ t.describe("Projects and sections in the sidebar", function()
       { root = "/z" }, { root = "/b", active = true }, { root = "/a", stage = "settled" }, { root = "/b" },
     }
     t.eq({ { "b", false, { "Idle", { 2, 4 } } }, { "z", true, { "Idle", { 1 } } } }, projects)
-    -- A project without open sessions only shows up in the settled list.
     t.eq({ 3 }, settled)
   end)
 
@@ -168,7 +162,6 @@ t.describe("Projects and sections in the sidebar", function()
     t.eq(true, organize.folded(blocked))
     organize.fold(blocked)
     t.eq(false, organize.folded(blocked))
-    -- Without a match the session still has a place.
     organize.sections = { blocked }
     organize.group = function(session) return session.status, session.status end
     t.eq({
@@ -192,7 +185,6 @@ t.describe("Projects and sections in the sidebar", function()
     app:feed("[p")
     t.eq({ one, two, "section:/work/project-2:Idle", 2, three, 3 }, app:list_ids("sessions"))
     t.eq(3, app:current().id)
-    -- Sessions on view are one step away, and the view follows the focus.
     app:feed("]s")
     t.eq(2, app:current().id)
     t.eq({ one, two, "section:/work/project-2:Idle", 2, three }, app:list_ids("sessions"))

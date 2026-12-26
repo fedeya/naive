@@ -19,6 +19,8 @@ Review `git diff origin/main...HEAD` alongside staged and unstaged changes. Inte
 
 Run the applicable review and preview checks on the integrated result. Inspect `git diff --cached` and run `git diff --cached --check` before committing. Use the repository's Conventional Commit format. Verify that the branch contains only intended changes.
 
+For performance claims, compare the actual base and candidate with the same profile, workload and hardware. Verify the requested operation occurred. Report sample counts and distinguish single observations from repeated measurements. Separate gains introduced by upstream changes.
+
 ## Publish once
 
 - Confirm that the active request covers publication. Respect local-only or commit-only instructions. Push the task branch normally. Reuse its open PR or create one against the intended base. Write the description with [visual-pr](../visual-pr/SKILL.md). Keep subsequent changes on the same open PR.

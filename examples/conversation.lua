@@ -1,4 +1,3 @@
--- Keep the editor above the history and approval actions below it.
 local conversation = require("naive.components.conversation")
 local ui = naive.ui
 

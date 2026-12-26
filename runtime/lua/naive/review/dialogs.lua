@@ -32,16 +32,17 @@ end
 function M.merge(pr, reviewed, submit)
   local options = { { "m", "merge", "Create a merge commit" }, { "s", "squash", "Squash and merge" },
     { "r", "rebase", "Rebase and merge" } }
-  local method, title, body
+  local method, title, body, wait, fits
   local spec
   local function send()
-    if not method then return end
+    if not method or not fits then return end
     ui.close()
     local payload = { sha = reviewed.headRefOid, merge_method = method }
     if method ~= "rebase" then payload.commit_title, payload.commit_message = title, body end
-    submit(payload)
+    submit(payload, wait)
   end
   local keys = { q = ui.close, ["<CR>"] = send }
+  keys.w = function() wait = not wait end
   for _, option in ipairs(options) do keys[option[1]] = function() method = option[2] end end
   keys.t = function()
     if method == "rebase" then return end
@@ -69,7 +70,16 @@ function M.merge(pr, reviewed, submit)
         lines[9] = row("b", "Message  " .. (body or "GitHub default"))
       end
       lines[10] = ""
-      lines[11] = method and row("↵", "Confirm " .. method, true) or "  Choose a merge method"
+      lines[11] = row("w", (wait and "[x]" or "[ ]") .. " Wait for checks to pass", wait)
+      lines[12] = wait and "       Keep review open while waiting" or ""
+      local timing = wait and " after checks" or " now"
+      lines[13] = method and row("↵", "Confirm " .. method .. timing, true) or "  Choose a merge method"
+      fits = ctx.height >= #lines + 2 and ctx.width >= 39
+      if not fits then
+        return { width = math.min(46, ctx.width), height = 3, view = ui.frame {
+          footer = " Esc cancel ", ui.text({ " Resize to review before confirming" }),
+        } }
+      end
       return {
         width = math.min(64, ctx.width), height = #lines + 2,
         view = ui.frame {
@@ -79,7 +89,8 @@ function M.merge(pr, reviewed, submit)
             if option then keys[option[1]]()
             elseif i == 8 then keys.t()
             elseif i == 9 then keys.b()
-            elseif i == 11 then send() end
+            elseif i == 11 then keys.w()
+            elseif i == 13 then send() end
           end }),
         },
       }
@@ -194,7 +205,7 @@ function M.help()
     row("gk", "Diff · reading order from an agent"),
     row("[k / ]k", "Previous / next step"),
     row("[c / ]c", "Previous / next hunk"), row("v", "Select rows · y copies"),
-    row("c / r", "Comment / reply to thread…"), row("a / m", "Approve / merge…"),
+    row("c / r", "Comment / reply to thread…"), row("a / m", "Approve / merge or cancel wait"),
     row("u", "Update branch…"), row("f", "Resolve conflicts with agent…"), row("M", "Merge native stack…"),
     row("R / q", "Refresh / close panel"), row(":review", "Action menu"),
   }
