@@ -4,67 +4,68 @@
 
 ## Start with a plugin
 
-Each decision has two lines in the list and a longer explanation in a detail document. The plugin chooses what Enter opens. It never handles a scroll event, calculates a page or forwards a key.
+The Inbox has a two-line entry for each decision and a separate detail document. Build the buffers and register actions once during setup. Only the renderer runs on each layout pass.
 
 ```lua
 local ui = require("naive.ui")
-local decisions = {
-  { id = "d7", title = "Keep the export?", summary = "Used by two reports",
-    detail = "Both reports read the weekly file. Keep it until they migrate." },
-  { id = "d9", title = "Archive the sample?", summary = "No active readers",
-    detail = "The tutorial now generates its own sample." },
-}
-
+local map = naive.keymap.set
 local inbox = naive.resources.create {
   title = "Decisions",
   render = function(win)
+    local doc = ui.document { key = "body", buffer = win.primary }
+    if win.primary.key ~= "list" then return doc end
     return ui.column {
-      ui.text("Decisions", { height = 1 }),
-      win:document(),
+      ui.text("Decisions", { height = 1 }), doc,
       ui.text("Enter opens details", { height = 1 }),
     }
   end,
 }
+
+local function line(id, text) return { id = id, text = text } end
 local list = naive.buffers.get_or_create(inbox, "list")
-local items = {}
-for _, d in ipairs(decisions) do
-  items[#items + 1] = { id = d.id, lines = {
-    { id = "title", text = d.title }, { id = "summary", text = d.summary },
+local items, details = {}, {}
+local function add(id, title, summary, body)
+  items[#items + 1] = { id = id, lines = {
+    line("title", title), line("summary", summary),
   } }
+  local detail = naive.buffers.get_or_create(inbox, "detail/" .. id)
+  detail:replace({ { id = id, lines = { line("title", title), line("body", body) } } })
+  details[id] = detail
 end
+add("d7", "Keep the export?", "Used by two reports", "Keep it until both migrate.")
+add("d9", "Archive the sample?", "No active readers", "The tutorial generates its own.")
 list:replace(items)
 
-naive.keymap.set("n", "<CR>", function(ctx)
-  if not ctx.cursor then return end
-  for _, d in ipairs(decisions) do
-    if d.id == ctx.cursor.item then
-      local detail = naive.buffers.get_or_create(inbox, "detail/" .. d.id)
-      detail:replace({ { id = d.id, lines = {
-        { id = "title", text = d.title }, { id = "body", text = d.detail },
-      } } })
-      naive.windows.open(detail, { split = "right" })
-      return
-    end
-  end
-end, { buffer = list, desc = "Open decision" })
-
-local reader = naive.windows.open(list, { float = true })
+naive.commands.add("decisions", function()
+  naive.windows.open(list, { float = true })
+end)
+map("n", "<CR>", function(ctx)
+  local detail = details[ctx.target.item]
+  if not detail then return ctx:no_target() end
+  naive.windows.open(detail, { split = "right" })
+  return ctx:handled()
+end, { buffer = list, target = "item", desc = "Open decision" })
 ```
 
-Later actions can move the reader or open another one.
+Today [`windows.open(resource, opts)`](../runtime/lua/naive/resources.lua) queues a window action and returns no mounted ID. Keep that timing for the proposed buffer overload. Each action requests **one** window operation. After mounting, an action on the list receives its live host in `ctx.window`. No saved “last opened” ID is needed.
 
 ```lua
-naive.windows.place(reader, { split = "right" })
-naive.windows.place(reader, { maximized = true })  -- same reader throughout
-
-local other = naive.windows.open(list, { float = true })  -- new reader
+local function placement(keys, opts)
+  map({ "n", "x" }, keys, function(ctx)
+    if not ctx.window then return ctx:no_target() end
+    naive.windows.place(ctx.window.id, opts)
+    return ctx:handled()
+  end, { buffer = list })
+end
+placement("<leader>ds", { split = "right" })
+placement("<leader>dm", { maximized = true })
 ```
 
-Move down to the summary, select a word and move the window. The word stays selected through reflow. Open the second reader and move to a different decision. Both readers see the same update when the plugin calls `list:replace` again. Enter acts on the invoking reader's item, regardless of creation order. In production, resolve the ID against the current model and check the request revision before acting on it.
+Run `:decisions`, select a word in the summary, then split and maximize in separate actions. Moving the same window retains the selection through reflow. Leave visual mode and run `:decisions` again for a second window with independent reading state. Both share the list, its mappings and subsequent `list:replace` updates. Enter on either line opens the corresponding detail without list help. No plugin code handles paging, scrolling or input routing.
 
 ## What changes
 
-**Today**, at `main` revision `0303e2d`, Lua already creates resources, opens windows on them and composes widgets. [Plugin windows](ui.md#plugin-windows) have private state. [`ui.buffer()`](../runtime/lua/naive/ui/buffer.lua) is a transient builder. It collects rows, marks, fold choices and keys, then `:view()` returns a list. Rebuilding it can preserve item IDs. It provides neither a shared document handle nor a text cursor. The buffer registry, document mount, placement calls and buffer options above are proposals.
+**Today**, at `main` revision `b0a159b`, Lua already creates resources, opens windows on them and composes widgets. [Plugin windows](ui.md#plugin-windows) have private state. [`ui.buffer()`](../runtime/lua/naive/ui/buffer.lua) is a transient builder. It collects rows, marks, fold choices and keys, then `:view()` returns a list. Rebuilding it can preserve item IDs. It provides neither a shared document handle nor a text cursor. The buffer registry, document mount, placement calls and buffer options above are proposals.
 
 The draft's [Vim implementation](../crates/naive-tui/src/editor/vim.rs) knows graphemes, words, paired objects, visual blocks and undo. Lists select item IDs, conversations navigate blocks and select turns, and plain scroll panels track offsets. They share parts of the parser and registers. [Client routing](../crates/naive-client/src/keymap.rs) and [runtime adapters](../crates/naive-runtime/src/modal.rs) still distinguish surfaces. [Mouse selection](../crates/naive-tui/src/selection.rs) reads text areas from a frame.
 
@@ -76,18 +77,22 @@ The draft's [Vim implementation](../crates/naive-tui/src/editor/vim.rs) knows gr
 
 ### Identity and lifetime
 
-This refines [Sessions, resources and views](resources.md) in three places. A resource can expose several buffers, so reading state uses the narrower window–buffer pair. “Text buffer” there still describes editable data. Here a buffer can also project structured, read-only data. The mapping order below supersedes the tentative window/resource/kind order for focused documents.
+[Sessions, resources and views](resources.md) reserves “text buffer” for editable data. Here a buffer can also project structured read-only data. Refine that document's window/resource state and tentative mapping order for navigable documents as follows.
 
-| Owner | Lifetime and responsibility |
+| Identity | Responsibility |
 |---|---|
-| Resource | Owns the model, durable references, operations and lifecycle. A PR can back a diff, comments and checks. A terminal owns its PTY and emulator. Its interactive input stays with the child under existing host shortcuts. Only a separate scrollback reader would mount a document. |
-| Buffer | One live handle per resource instance and document key. Shares ordered items, revision, source access, capabilities and local mappings. Editable buffers share changes and undo history. A new revision keeps the handle. Default to read-only unless the provider supports edits. A different document gets a different key. |
-| Window | A client-local reader with stable identity. Remember cursor, preferred column, selection, viewport anchor, folds and follow state for each buffer it visits. Lua decides navigation history and which buffer to revisit. The client owns focus, active mode and pending input. |
-| Layout and components | Lua chooses placement and composes a window's contents. Rust measures, routes focus and draws them. Rendering is pure. A layout pass never opens a window or installs mappings. |
+| Resource | Owns the model, durable references, operations and lifecycle. A PR can back diff, comments and checks. Interactive terminal input stays with the child under existing host shortcuts. Only a separate scrollback reader would mount a document. |
+| Buffer = resource instance + document key | Shares ordered items, revision, source, capabilities and local mappings across readers. Editable drafts share changes and undo. Default to read-only. |
+| Host = live window or client root | A window has an ID and a composition. Document windows expose their primary buffer as `win.primary`. Lua chooses placement, components and navigation history. The root can host documents outside the window tree. |
+| Reader = host + stable mount key + buffer | Owns cursor, preferred column, selection, viewport anchor, folds and follow state. Width and decoration are local. A mount key names a slot within a host, independent of position in the layout. |
 
-A mounted or hidden window pins its buffer and resource. Moving, maximizing or hiding preserves the window. Closing releases its reading state. Other readers continue. Release unused buffers and their callbacks when no owner retains them. Respect the resource's existing disposal rules, including last-view cleanup for named Lua documents. Disposing a resource retires dependent handles. Reopening the same URI must never revive stale callbacks. Restoring a durable resource after restart is separate from keeping a live reader.
+For example, mount `ui.document { key = "history", buffer = history }` and `ui.document { key = "draft", buffer = draft }` in one window. Mount `ui.document { key = "sessions", buffer = sessions }` at the root. Even two mounts of one buffer in a host get independent readers under distinct keys. Reject duplicate live keys. Focus by click or keyboard chooses one mount. The client routes mode, pending input and mappings to that reader. `ctx.host`, `ctx.mount`, `ctx.reader` and `ctx.buffer` identify it. `ctx.window` is nil at the root. A window's primary buffer need not be focused.
 
-Keep the composition added in #150 around conversation history and the composer. The sessions sidebar can stay outside the tab tree as in #159 or open in a tab. Neither placement defines a new mode. Lua chooses labels, styles, actions, document structure and exports. The shared Rust work fills gaps Lua cannot bridge today.
+Moving or hiding a host preserves its readers. A retained slot can restore state on returning to a buffer. Mounted and retained readers pin their buffers and resources. Retiring a slot or closing a window releases its readers and invalidates pending actions. Release unused buffers and callbacks when no owner retains them. Respect last-view cleanup of named Lua documents. Resource disposal retires dependent handles, even if the same URI later reopens. Layout passes only compose nodes.
+
+**Projection identity.** Today `ctx.history { render = ... }` overrides the `ui.windows` group's projection, which can override `naive.transcript.render`. Preserve that choice. Give each distinct semantic projection its own document key, e.g. `history/all` and `history/messages` if tools are omitted. Different item sets, order or source semantics require different keys. Refreshes of one projection advance its revision. Width, folding and styled decoration never fork the source. Today changing the renderer switches projections and `naive.transcript.invalidate()` refreshes captured values. Keep both invalidation paths, recompute affected projections and revalidate readers. Function identity alone cannot identify a document.
+
+Keep Lua composition for conversations (#150) and the root sidebar (#159). Lua chooses labels, styles, actions, document structure and exports. The shared Rust work fills gaps Lua cannot bridge today.
 
 - Inbox and Review need stable readers independent of widget lifetime and a way to place a live window.
 - Review and conversation history need the same off-screen measurement and byte-to-cell mapping used for drawing.
@@ -121,13 +126,12 @@ Follow is independent per reader. A following conversation tracks the tail. Scro
 
 ### Motion and cost
 
-The small `:replace` example is shorthand for a snapshot. Large sources need an **on-demand provider**. For a revision, expose first/last loaded positions, neighbors in both directions, order, ID lookup and recovery, item boundaries, line byte lengths and batched text slices. Distinguish unloaded history from end of document and missing IDs. Request pages through the provider and revalidate before continuing. Keep I/O out of layout. The host can provide this interface for an in-memory list. Plugins with large models can supply a provider instead of calling `:replace`.
+The small `:replace` example is shorthand for a snapshot. Large sources need an **on-demand provider**. For a revision, expose first/last loaded positions, neighbors in both directions, order, ID lookup and recovery, item boundaries, line byte lengths and batched text slices. Distinguish unloaded history from end of document and missing IDs. Initially restrict synchronous Lua readers to loaded content. An unavailable slice returns an explicit unloaded result. Cancel the operation without partial data or side effects. The host may request pages separately, then retry only after revalidation. Keep I/O out of layout. The host can provide this interface for an in-memory list. Plugins with large models can supply a provider instead of calling `:replace`.
 
 | Operation | Required work |
 |---|---|
 | `j`, `k`, `gg`, `G` | Move by logical lines in the reader's fold projection or seek an endpoint. Preserve the desired display column on vertical moves. Avoid measuring intervening rows for a direct seek. |
 | `gj`, `gk` | Step by display rows at the current width and preferred screen column. At a viewport edge, measure adjacent content with the drawing layout, including the previous line's final wrap for `gk`. Skip decoration, map back to source, then reveal. Repeat across pages for counts. |
-| Wheel then `yw` | Proposed rule for a normal cursor scrolled out of sight is to resolve the nearest visible text position **before** starting the operator. Use that same origin for its motion. A visual drag or wheel scroll preserves the selection endpoints. Cancel an unfinished operator if scrolling would retarget it. |
 | `w`, `iw`, `i(`, search | Read neighboring source chunks until the result is determined. A chunk boundary is never proof of a word or pair boundary. A missing delimiter can require a full scan. |
 | `yG` | Stream the selected range in batches. Work scales with the range and the register still needs the exported bytes. Avoid rendering each item to extract text. |
 
@@ -135,51 +139,96 @@ Reuse the draft's string helpers where possible. Test growing a contiguous slice
 
 Cache source by stable identity and content revision. Cache layout separately by projection, width, fold state and rendering inputs. Reuse unchanged blocks across revisions and evict distant layout. Preserve nearby-turn formatting and previous-viewport reuse (#158), Epic's Markdown reuse and the image work avoided during scrolling (#160). Fetching text should never require decoding media.
 
+### Which item does Enter act on?
+
+Before **any** cursor command (including Enter, visual entry, motion and operator start), reconcile wheel or follow scrolling with the last presented viewport. If the normal cursor scrolled out, use the nearest visible source position there once per scroll, before taking an origin. Show that effective target as the scroll is presented. With no presented text target, decline activation. Preserve visual endpoints during scrolling. Freeze the operator origin for `yw` and cancel if further scrolling would retarget it.
+
+Allow rapid keyboard motions to chain from the latest logical position without waiting for paint. For an item action (`target = "item"`), capture the presented reader, item ID, source location and relevant content/action revision in `ctx.target`. If a motion or scroll still awaits presentation, defer activation until its intended target is shown unchanged. Check again before dispatch and before any deferred effect. Cancel on a missing, changed or recovered target, a different focus or a retired mount. Recovery only restores reading position. Require fresh input after presenting a replacement.
+
+**Deletion test.** Present d7, queue Enter and delete d7 before dispatch. Even if d9 occupies the same cells, open nothing. Also delete d7 before the key but after paint. Only a new Enter after d9 is shown can open it.
+
 ## Selection, objects and export
 
-Keep one selection representation for keyboard, drag and plugin ranges. It holds anchor, head and shape (character, line or block) on a window–buffer pair. Keep direction for `o` to exchange ends. Normalize to ordered, half-open byte intervals at a revision for reading and editing. Include the final selected grapheme for inclusive motions. Linewise ranges cover whole logical lines. Resolve a block's display columns into grapheme-safe slices per logical line. Paint visible intersections only. A drag maps press and current cell to the same endpoints as `v` plus motions. Pin the source revision during the gesture and reconcile on release.
+One selection per reader holds anchor, head and shape (character, line or block). Keep direction for `o` to exchange ends. Normalize to ordered half-open byte intervals. Resolve block columns to grapheme-safe slices per logical line. Paint visible intersections. A drag uses the same endpoints as `v` plus motions. Pin the source snapshot during the gesture and revalidate on release.
 
 1. **Range.** An object resolves positions over a snapshot. A motion extends a visual selection or supplies an operator target. Search results and mouse hits use the same positions.
-2. **Source.** Read the exact covered text with logical newlines. This is what an edit targets. No inferred padding removal, soft breaks or export formatting.
-3. **Export.** Lua may attach a structured exporter to an object or define whole-line copy policy. It receives the validated range and provenance. A missing object or failed export leaves registers untouched.
+2. **Source.** Ordinary ranges include only covered, unfolded logical text, including fold headers and off-screen lines. Exclude hidden bodies, gutters and soft breaks. Edits use source intervals.
+3. **Export.** Lua may supply a structured object exporter or whole-line policy. Only an explicit object policy can include folded bodies. A full diff line can export its patch sign once while a word exports just that word.
 
-For example, `yit` resolves a turn and immediately runs its exporter. Preserve speaker labels and exclude tool logs and thinking, as in [today's Lua defaults](../runtime/lua/naive/defaults/objects.lua). `vit` selects the same span. An immediate `y` can use that exporter while the exact object and revision remain valid. **`vit`, then `j`, then `y`** extends into the next line and drops the object association. Copy the resulting ordinary text range, including the extension. Never rerun a saved turn reader on an unrelated range. Likewise a whole diff line can export its original patch sign once, while a word within it exports just that word.
+`yit` exports a turn with speaker labels and excludes tool logs and thinking, as in [today's Lua defaults](../runtime/lua/naive/defaults/objects.lua). `vit` selects the same span and retains that policy for `y`. Validate the covered IDs, order, boundaries, content versions and export metadata (including roles and visibility) against the captured snapshot. An unrelated streaming tail can advance the buffer revision without invalidating this copy.
+
+**Fail closed.** A changed or missing object, invalid metadata or failed exporter cancels the copy. Never substitute raw text, update registers or clipboard, or emit a copy event. Invalidate the selection explicitly so a later yank cannot expose newly inserted private text. Apply the same checks to mouse release. Only a deliberate change to a still-valid range, e.g. **`vit`, then `j`, then `y`**, drops the object association and copies the extended ordinary range. Revalidate before extension and commit.
 
 Use one client register bank for documents. A successful yank stores an immutable snapshot in the unnamed and optionally named register, including text, shape or structured kind and relevant provenance. A draft can put a word at the cursor, preserve line and block semantics, or append a structured turn as today. Emit a yank event for Lua clipboard policy (today a named yank leaves the clipboard alone). Keep sensitive filter fields isolated. Dispatch mouse completion through `selection.finish` with the same range and text. Suppress click actions after a drag.
 
 ## One keymap
 
-Today [the mapping API](../crates/naive-runtime/src/keymap.lua) accepts command-name strings in normal mode, restricts `expr` to terminal mode and limits `scope` to certain visual and operator mappings. The proposal removes public `naive.modal`, mutable vocabulary tables and mapping `scope`. Extend `naive.keymap` for user and bundled Lua alike. Configure a specific document from its creation callback or a buffer-created event. A resource kind can inform that callback without becoming a lookup layer.
+Today [the mapping API](../crates/naive-runtime/src/keymap.lua) accepts command-name strings in normal mode, restricts `expr` to terminal mode and limits `scope` to certain visual and operator mappings. The proposal removes public `naive.modal`, mutable vocabulary tables and mapping `scope`. Bundled Lua and third-party plugins use the same public `naive.keymap`. Rust resolves input for the focused reader.
 
-Lua binds default keys to generic motion, operator and mode functions. Rust parses sequences and applies these operations to the focused reader. For each mode, resolve **buffer-local → global → defaults**. Both readers share local mappings. User mappings beat the bundled Lua defaults everywhere they apply. Reserve local mappings for deliberate overrides such as Inbox activation. Deleting an override exposes the next layer.
+### Registration and results
+
+Resolve **buffer-local → global → defaults** separately for normal (`n`), visual (`x`) and operator-pending (`o`) modes. `set` and `del` take the same layer options. Use `{ buffer = list }` for a shared local mapping, no options for global, or `{ default = true }` for the lowest layer. Reject combining layer options. Replacement affects just that slot. Deletion exposes lower layers. At the end of the owner’s setup action, run `after_setup` hooks once for each new buffer before input. Late hooks also run once for existing buffers. Return an unsubscribe function and release buffer-local callbacks on disposal.
 
 ```lua
-local map = naive.keymap.set
-map({ "n", "x", "o" }, "j", "gj")  -- user preference in every document
+-- Lua defaults can bind engine primitives directly.
+local modes = { "n", "x", "o" }
+map(modes, "j", naive.motions.down, { default = true })
+map({ "n", "x" }, "j", "gj")  -- user preference, leaves yj linewise
 map("n", "<leader>j", function(ctx)
   return ctx.count_given and "j" or "gj"
 end, { expr = true })
 
--- The Inbox plugin defines "inner ticket" for a decision in its list.
+-- Plugin mappings on the Inbox.
+map(modes, "]d", function(ctx)
+  if not ctx.cursor then return ctx:no_target() end
+  local next_pos = ctx.document:next_item(ctx.cursor, ctx.count)
+  if not next_pos then return ctx:no_target() end
+  return ctx:motion(next_pos, "character", "exclusive")
+end, { buffer = list, desc = "Next decision" })
 map({ "x", "o" }, "it", function(ctx)
-  if not ctx.cursor then return end
-  return ctx.document:item_range(ctx.cursor.item, ctx.count)
+  if not ctx.cursor then return ctx:no_target() end
+  local first, last = ctx.document:item_bounds(ctx.cursor.item, ctx.count)
+  if not first then return ctx:no_target() end
+  return ctx:range(first, last, "line", "inclusive")
 end, { buffer = list, desc = "Ticket" })
 map("n", "<leader>t", "yit", { buffer = list, remap = true })
+
+-- User override after the owner installs its local bindings.
+naive.keymap.after_setup(function(buf)
+  if buf == list then
+    naive.keymap.del("n", "<leader>t", { buffer = buf })
+    map("n", "<leader>yT", "yit", { buffer = buf, remap = true })
+  end
+end)
 ```
 
-- **Modes.** `n` starts normal actions, `x` operates on an active selection and `o` supplies a pending operator. A range function shared by `x` and `o` selects or returns the target respectively. An ordinary action can consume the selection directly. Keep insert text and terminal input under their own rules.
-- **Functions and keys.** An action runs once. An `expr` function computes keys synchronously without side effects. Strings and expression results are key sequences, nonrecursive by default. They run through the default grammar and actions, bypassing user and local mappings. Thus `j` above cannot recurse. Literal `yit` typed by the user resolves the plugin's `it` in `o`. Without remapping, `"yit"` finds only default targets and fails safely if there is no default `it`. It needs `remap = true` to find that plugin object. Recursive expansion resolves each key in its resulting mode. Bound expansion and reject cycles.
-- **Context.** Supply window, buffer, revision, cursor, selection, count, operator and register. Offer revision-bound neighbors, bounded source slices and byte-to-position conversion to Lua. For example, `ctx.document:slice(from, to)` returns source bytes for a half-open range. An issue-number object can expand this slice until both word boundaries are known, then use `ctx.document:advance_bytes(from, offset)` to return positions. Convert Lua string indices from one-based bytes. Validate ranges before use. Keep readers pure and synchronous. Actions that resume later must recheck origin and revision.
-- **Operators.** Let a normal mapping return an operator request, e.g. `ctx:operator(quote)`. The next motion or object delivers the validated range and source to `quote`. A visual mapping can invoke it on the selection. Doubled operators target lines by default. `"a2y3w` chooses register a and multiplies counts to six. Apply counts once across expansions, bound overflow and distinguish initial `0` from a count digit. After `f`, `t`, `F`, `T`, editable `r` or the register prefix, consume the literal argument without mapping it.
-- **Prefixes.** Proposed deterministic rule within the highest matching layer is exact match immediately, otherwise wait on a proper prefix. Report shadowed longer mappings. On a miss retry the complete sequence below that layer. Local `gd` can coexist with default `gg` and `gk`. Never replay a failed suffix alone. Treat leader and prefix chords as sequences. Show pending choices from this same resolver.
+The hook above assumes access to the handle. Expose `buf.resource` and `buf.key` for outside plugins to match documents. A mapping receives the focused context plus mode, revision, cursor, selection, count (default one), operator and register. The host skips item actions without a validated target.
+
+| Tagged result | Effect |
+|---|---|
+| `ctx:motion(to, shape, end_rule)` | Move in `n`, extend the active shape in `x`, supply the origin-to-target span in `o`. Thus `y]d` stops before the next decision. |
+| `ctx:range(first, last, shape, end_rule)` | Select the specified object in `x` or supply it directly in `o`. |
+| `ctx:operator(quote, { default = "it" })` | Enter `o` from `n`. Deliver a validated snapshot with range, source and register to the Lua action `quote` once a target resolves. |
+| `ctx:no_target()` / `ctx:handled()` | Cancel without mutation / finish a consumed action. Neither retries another mapping. Only actions may cause effects. |
+
+For character spans, order the endpoints and include the higher grapheme for inclusive results or exclude it for exclusive results. Line shape uses whole lines with the same rule on the last line. Block shape applies it to the rightmost display column. Default `j/k` are linewise inclusive operator motions. `gj/gk` are characterwise exclusive, even within a line. Mapping `j` in `o` would change what `yj` copies.
+
+Motion and object readers are pure and synchronous. `ctx.document:slice(from, to)` reads half-open source bytes at the captured revision. An issue-number object can expand a slice to word boundaries and use `ctx.document:advance_bytes(from, offset)` to convert zero-based offsets to positions. Subtract one from Lua string start indices. Keep unloaded results distinct from end of text.
+
+Actions can use `ctx.reader:move(pos)`, `:select(range)`, `:reveal(pos)`, `:folded(id)` and `:fold(id, closed)` for validated cursor, selection, viewport and fold access. Retire stale references and recheck deferred actions. Arbitrary plugin-defined document edits are deferred. Draft edits still use the shared engine.
+
+### Expansion and pending input
+
+- **Functions and keys.** Actions run once. Document `expr` functions compute keys synchronously without side effects. Strings and expression results use defaults only unless `remap = true` enables full resolution at each step. Typed `yit` finds the local ticket object. A nonrecursive `"yit"` bypasses it and fails safely without a default `it`. Bound expansion and reject cycles. Terminal `expr` keeps its existing contract. An action (command name or function) runs in Naive. Only nil passes the key to the child.
+- **Prefixes.** In the highest eligible layer, run an exact match immediately or wait on a proper prefix. Report shadowed longer mappings. On a miss, retry from the first buffered key at the next layer. Once a command consumes a prefix, resolve remaining keys afresh in the resulting mode, retaining each key's remap permission. For example, global `ys` delays typed `y`. On `yi`, defaults consume `y`, then `i` starts local `it` in `o`. Local `gd` similarly leaves default `gg` available. A nonrecursive expansion remains defaults-only across mode transitions. Never replay a failed suffix as an independent command. Derive leader and prefix hints from this resolver.
+- **Operators.** Repeat the entire initiating binding in pending mode to double it (`QQ`, `gQgQ`). Recognize that sequence before other targets, retaining buffered keys for ordinary target lookup on a mismatch. Resolve a declared default object under the same remap rules, cancelling if unavailable. Without one, target the counted logical lines. `"a2y3w` uses register a and count six. Apply counts once, bound overflow and distinguish initial `0` from a count digit. Consume arguments to `f`, `t`, `F`, `T`, editable `r` and the register prefix literally.
 - **Safety.** Cancel pending keys on Escape, focus or mode invalidation, disposal, or an incompatible revision. A failed object, mapping error or rejected edit must never fall through to interrupt, submit or approve. Check edit capability at mutation time even for remapped keys. Reserve `.` for replaying a successful repeatable change with a fresh target and validated context. Preserve draft undo grouping. Never replay arbitrary callbacks, external actions, yanks or failed changes.
 
 ### Migration and open choices
 
-Replace command strings such as `"transcript.follow"` with explicit action functions or a proposed `naive.commands.action("transcript.follow")` wrapper. Keep `naive.commands.add` for named actions. Migrate bundled mappings, hints, examples and user guidance together. Diagnose old command names before interpreting them as keystrokes. Replace indexed `position/select/read` adapters with documents, range functions and exports. Replace modal register helpers with a public register API and copy hooks with events.
+For document mappings, replace command strings such as `"transcript.follow"` with explicit action functions or a proposed `naive.commands.action("transcript.follow")` wrapper. Keep `naive.commands.add` for named actions. Migrate bundled mappings, hints, examples and user guidance together. Diagnose old command names before interpreting them as keystrokes. Replace indexed `position/select/read` adapters with documents, range functions and exports. Replace modal register helpers with a public register API and copy hooks with events.
 
-Move consumers of numeric `win.cursor`, `selection_start`, `anchor_turn`, `anchor_item` and `anchor_key` (including window labels and subagent entry) to positions and item provenance. Replace list-only cursor and selection calls with the same window API. Move Epic's resource-wide expansion table to reader folds. Replace Review's wrapped row IDs with source identities shared across widths. Keep persisted drafts, history references and reading anchors readable. Retire the transient builder or rename it explicitly as a row builder once its callers migrate.
+Move consumers of numeric `win.cursor`, `selection_start`, `anchor_turn`, `anchor_item` and `anchor_key` (including window labels and subagent entry) to positions and item provenance. Replace list-only cursor and selection calls with reader methods. Move Epic's resource-wide expansion table to reader folds. Replace Review's wrapped row IDs with source identities shared across widths. Keep persisted drafts, history references and reading anchors readable. Retire the transient builder or rename it explicitly as a row builder once its callers migrate.
 
 By default `j` and `k` move by logical line, `gj` and `gk` by display row in all three modes. The following **recommendations remain open**.
 
@@ -201,11 +250,14 @@ Useful design precedents are Neovim's [windows](https://github.com/neovim/neovim
 
 1. **Contract (this PR).** Review resource, buffer, reader, layout and component boundaries against the Inbox sketch. No runtime changes or new experiments.
 2. **Specify and validate the provider.** Fix ID, revision, recovery, rendering and off-screen traversal semantics in disposable prototypes before stabilizing the API. Compare a 10,000-item multi-line list and a long streaming conversation with folds, tables, images and a megabyte line. Measure cold and warm latency, peak memory, bytes copied, layout work and Lua calls for local motion, reverse wrap, distant pairs, refresh and full yank. Compare scrolling with current behavior. Reject whole-document work for ordinary local movement and repeated reformatting of stable history. Verify runtime borrowing and cache invalidation.
-3. **Windows.** Mount one buffer in a float and split. Test independent selections, folds and scrolling, preserved state on move and maximize, and stale actions after close.
-4. **One engine.** Share modes, operators, mappings and registers. Test prefix misses, literal arguments, counts, recursive and nonrecursive `yit`, read-only failure, focus changes and dot. Keep draft regression tests passing.
-5. **Epic, Review, then third-party Inbox.** In Epic refresh tasks above a wrapped note, fold a section in one reader and activate the correct task in another. In Review resize a wrapped diff, yank a word without its gutter and a hunk with patch signs, and exercise tab, detail and reading-order shortcuts. Run the Inbox using only public calls in floating and maximized layouts. Verify Enter from either line and paging without custom input.
+   - Probe synchronous readers at an unloaded slice. Require cancellation without blocking, partial results or implicit I/O before exploring resumable reads.
+   - Trace callback registration, replacement, late overrides, failed mounts, close and disposal. Check stale calls and retained references.
+   - Render a real styled diff row with a virtual gutter, source intervals, file and hunk metadata and a clickable action. Check hit testing and copying through reflow.
+3. **Windows.** Mount one buffer in a float and split. Test two mounts in one window, root focus, independent folds and selections, deferred placement, maximize and close. Check distinct projections and invalidation.
+4. **One engine.** Share modes, operators, mappings and registers. Test `ys` versus `yit`, layer deletion, doubled custom operators, literal arguments, counts, recursive and nonrecursive `yit`, read-only failure, focus changes and dot. Keep draft regression tests passing.
+5. **Epic, Review, then third-party Inbox.** In Epic refresh tasks above a wrapped note, fold a section in one reader and activate the correct task in another. In Review resize a wrapped diff, yank a word without its gutter and a hunk with patch signs, and exercise tab, detail and reading-order shortcuts. Run the Inbox using only public calls in floating and maximized layouts. Verify Enter from either line, the deletion test, rapid navigation and paging without custom input.
 6. **Conversations and editable drafts.** Exercise prepend, streaming reparses, independent follow and folds, shared text objects, named registers, edits and undo across readers.
-7. **Selection, search and copy.** Compare keyboard and mouse ranges over wraps, tabs and wide characters. Search beyond the viewport. Test wheel then operator, release policy, `yit` versus extended `vit` and cancellation during refresh.
+7. **Selection, search and copy.** Compare keyboard and mouse ranges over wraps, tabs and wide characters. Search beyond the viewport. Test wheel then operator, release policy, `yit` versus extended `vit` and unchanged registers and clipboard on invalid export. Stream into a different turn and confirm the original export still works.
 8. **Remove old paths.** Delete surface adapters, duplicate navigation and temporary list selection. Migrate remaining lists and panels, configuration examples, types, tests and the UI and resource documentation. Check old data and report breaking API changes.
 
 For implementation stages, put feature behavior in `runtime/tests/`, shared mechanics in Rust and real input checks in synthetic previews. Provider costs, proposed Lua calls, rendering fidelity and migration behavior remain unverified.
