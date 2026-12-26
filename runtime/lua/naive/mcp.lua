@@ -232,7 +232,7 @@ function M.resolve(ctx)
   return next(servers) and servers or nil
 end
 
-local group = require("naive.events").group("mcp", { clear = true })
+local group = naive.group("mcp", { clear = true })
 group:on("session.signal", function(event)
   local data = event.data
   if data.kind ~= "mcp_connect" then

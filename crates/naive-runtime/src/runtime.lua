@@ -198,7 +198,6 @@ end
 
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
-naive.mcp = require("naive.mcp")
 naive.skills = require("naive.skills")
 naive.pack = require("naive.pack")(lent.optional)
 local options = require("naive.options")
@@ -1175,6 +1174,7 @@ naive.group = events.group
 naive.on = events.on
 naive.emit = events.emit
 naive.dispatch = events.dispatch
+naive.mcp = require("naive.mcp")
 
 function hooks.before_submit(event, state)
   state.task = tasks.spawn(function() naive.dispatch("session.before_submit", event) end)
