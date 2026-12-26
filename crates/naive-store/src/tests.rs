@@ -391,6 +391,35 @@ async fn migrations_wait_for_running_clients_and_older_clients_keep_the_database
     assert_eq!(db.load().await.unwrap().sessions[0].draft, "next draft");
 }
 
+#[tokio::test(start_paused = true)]
+async fn changing_journal_mode_requires_the_exclusive_lock_even_on_the_current_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path()).await.unwrap();
+    db.connection.close().await.unwrap();
+    drop(db._lock);
+
+    let mut other = connect(dir.path()).await;
+    sqlx::query("PRAGMA journal_mode = DELETE")
+        .execute(&mut other)
+        .await
+        .unwrap();
+    other.close().await.unwrap();
+
+    let lock = private_file(&dir.path().join("naive.lock")).unwrap();
+    lock.try_lock_shared().unwrap();
+    assert!(
+        matches!(Store::open(dir.path()).await, Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+    );
+    lock.unlock().unwrap();
+
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&mut db.connection)
+        .await
+        .unwrap();
+    assert_eq!(mode, "wal");
+}
+
 #[tokio::test]
 async fn several_clients_can_create_the_database_at_once() {
     let dir = tempfile::tempdir().unwrap();
