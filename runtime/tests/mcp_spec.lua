@@ -592,7 +592,7 @@ t.describe("MCP servers", function()
   end
 
   ---@param relay table
-  ---@param status integer
+  ---@param status? integer
   ---@param asked? string
   local function answer(world, relay, status, asked, generation)
     world.act(function()
@@ -667,6 +667,8 @@ t.describe("MCP servers", function()
       local before = naive.mcp.prepare(ctx).docs.revision
       if failure == "first" then
         answer(world, opened[1], 503)
+        t.eq(before, naive.mcp.prepare(ctx).docs.revision)
+        world.advance(30)
       else
         answer(world, opened[1], 200)
         if failure == "restart" then
@@ -686,6 +688,50 @@ t.describe("MCP servers", function()
       t.eq(failure == "outage", before == after)
     end)
   end
+
+  signing("backs off failed connections until success or sign-in", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    local function sign_in()
+      world.act(function()
+        naive.mcp.sign_in("docs", ctx)
+      end)
+      world.approve()
+    end
+    local function revision()
+      return naive.mcp.prepare(ctx).docs.revision
+    end
+    sign_in()
+    local before = revision()
+    local function retry(status, delay)
+      answer(world, opened[1], status)
+      world.advance(delay - 1)
+      t.eq(before, revision())
+      answer(world, opened[1], status)
+      world.advance(1)
+      local after = revision()
+      assert(after ~= before)
+      t.eq(after, revision())
+      before = after
+    end
+    for _, delay in ipairs { 30, 60, 120, 240, 480, 600, 600 } do
+      retry(503, delay)
+    end
+    answer(world, opened[1], 200)
+    local session = app:current()
+    world.act(function()
+      naive.dispatch("session.signal", { session = session, data = { kind = "mcp_connect", name = "docs" } })
+    end)
+    world.advance(60)
+    t.eq(before, revision())
+    retry(404, 30)
+    retry(500, 60)
+    answer(world, opened[1], 500)
+    sign_in()
+    assert(before ~= revision())
+    before = revision()
+    retry(nil, 30)
+  end)
 
   signing("renews an expired grant before the first turn", function(world, app, opened)
     naive.mcp.add("docs", { url = world.server, oauth = true })

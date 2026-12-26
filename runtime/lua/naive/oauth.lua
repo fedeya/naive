@@ -468,11 +468,15 @@ local function discover(self, asked)
     fail("it names another sign-in server than the one you set")
   end
   issuer = issuer or servers[1]
-  if not trusted(issuer, self) or issuer:find("?", 1, true) then
+  local at = parse(issuer)
+  local permitted = trusted(issuer, self)
+  if at and at.scheme == "https" and not permitted then
+    fail("its sign-in server is at a private address · set oauth.issuer to allow it")
+  end
+  if not at or not permitted or issuer:find("?", 1, true) then
     fail("its sign-in server does not use HTTPS")
   end
 
-  local at = assert(parse(issuer))
   local tenant = at.path:gsub("/+$", "")
   local wells = {
     at.origin .. "/.well-known/oauth-authorization-server" .. tenant,

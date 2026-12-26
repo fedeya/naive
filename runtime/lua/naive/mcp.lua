@@ -29,6 +29,8 @@ M.transport = {
 ---@field usable? boolean
 ---@field connected? boolean A POST succeeded on this connection.
 ---@field revision? integer
+---@field retry_at? integer
+---@field retry_delay? integer
 
 ---@type table<integer, table<string, Naive.McpRoute>>
 local routes = {}
@@ -400,13 +402,19 @@ local function connect(name, spec, ctx)
       route.challenge = asked
     end
     if account and result.method == "POST" and ok == false and not route.connected then
-      route.usable = false
+      if result.status == 401 then
+        route.usable = false
+      elseif route.usable and not route.retry_at then
+        route.retry_delay = route.retry_delay and math.min(route.retry_delay * 2, 600) or 30
+        route.retry_at = oauth.now() + route.retry_delay
+      end
     end
     if account and (result.status == 401 or result.status == 403) then
       ok, problem, hint = M.refused(account, result)
     elseif account and ok and signed[account] then
       if result.method == "POST" then
         route.connected = true
+        route.retry_at, route.retry_delay = nil, nil
       end
       signed[account].refusals = 0
     end
@@ -470,11 +478,14 @@ end
 
 local function availability(route, account, event)
   local usable = account:token() ~= nil
-  if usable and (event == "signed_in" or route.usable == false and not route.connected) then
-    route.revision = (route.revision or 0) + 1
-  end
   if event == "signed_in" then
-    route.connected = nil
+    route.connected, route.retry_at, route.retry_delay = nil, nil, nil
+  end
+  local retry = route.retry_at and oauth.now() >= route.retry_at
+  local restored = route.usable == false and not route.connected and not route.retry_at
+  if usable and (event == "signed_in" or restored or retry) then
+    route.revision = (route.revision or 0) + 1
+    route.retry_at = nil
   end
   route.usable = usable
 end

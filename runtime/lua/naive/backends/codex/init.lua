@@ -71,6 +71,7 @@
 ---@class Naive.CodexOpening
 ---@field run Naive.Run
 ---@field cancelled? boolean
+---@field wake? fun()
 
 ---@class Naive.CodexRequest
 ---@field id Naive.RpcId
@@ -268,6 +269,11 @@ local function connect(rpc, flags)
     end
     local thread = type(p) == "table" and p.threadId
     if not thread then return unsupported() end
+    if method == "thread/closed" then
+      local opening = resuming[thread]
+      if opening and opening.wake then opening.wake() end
+      return
+    end
     local a = active[thread]
     if not a then return unsupported() end
     if not a.turn then
@@ -444,6 +450,7 @@ local function connect(rpc, flags)
     local opening = pending[run.session]
     if opening and opening.run == run then
       opening.cancelled = true
+      if opening.wake then opening.wake() end
     elseif a and a.run == run and not a.turn then
       a.cancelled = true
     elseif a and a.run == run then
@@ -552,7 +559,7 @@ local function connect(rpc, flags)
     ---@type Naive.CodexOpening
     local opening = { run = run }
     pending[session] = opening
-    if native_id then resuming[native_id] = true end
+    if native_id then resuming[native_id] = opening end
     ---@param result table?
     ---@param err Naive.RpcError?
     local function opened(result, err)
@@ -579,38 +586,54 @@ local function connect(rpc, flags)
       end
       start_turn(run, id, text, chosen, cwd)
     end
+    local function interrupted()
+      if not opening.cancelled then return false end
+      pending[session], resuming[native_id] = nil, nil
+      release(native_id)
+      run:finish("interrupted")
+      return true
+    end
+    local function wait_for_close(ready)
+      local timer
+      local function wake(expired)
+        if not timer then return end
+        opening.wake = nil
+        if not expired then timer:kill() end
+        timer = nil
+        if not interrupted() then ready() end
+      end
+      if reconnect then opening.wake = wake end
+      timer = worker.spawn({ "sleep", "0.5" }, {
+        on_line = function() end,
+        on_exit = function() wake(true) end,
+      })
+    end
+    local function resume()
+      rpc:request("thread/resume", params, function(result, err)
+        local message = error_message(err, "")
+        if message ~= "thread " .. native_id .. " already has an active writer"
+            and message ~= "thread " .. native_id .. " is closing; retry thread/resume after the thread is closed" then
+          return opened(result, err)
+        end
+        if interrupted() then return end
+        wait_for_close(function() rpc:request("thread/resume", params, opened) end)
+      end)
+    end
     local function open()
       servers.connecting(run, current)
       if not native_id then return rpc:request("thread/start", params, opened) end
-      rpc:request("thread/resume", params, function(result, err)
-        if error_message(err, "") ~= "thread " .. native_id .. " already has an active writer" then
-          return opened(result, err)
-        end
-        worker.spawn({ "sleep", "0.5" }, {
-          on_line = function() end,
-          on_exit = function()
-            if opening.cancelled then
-              pending[session], resuming[native_id] = nil, nil
-              return run:finish("interrupted")
-            end
-            rpc:request("thread/resume", params, opened)
-          end,
-        })
-      end)
+      resume()
     end
     if not reconnect then return open() end
     subscribed[native_id] = nil
-    rpc:request("thread/unsubscribe", { threadId = native_id }, function(_, err)
+    rpc:request("thread/unsubscribe", { threadId = native_id }, function(result, err)
       if err then subscribed[native_id] = true end
-      if opening.cancelled then
-        pending[session], resuming[native_id] = nil, nil
-        release(native_id)
-        return run:finish("interrupted")
-      end
+      if interrupted() then return end
       if err then
         release(native_id)
         return opened(nil, err)
       end
+      if result and result.status == "unsubscribed" then return wait_for_close(open) end
       open()
     end)
   end
