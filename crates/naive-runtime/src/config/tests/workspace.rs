@@ -1572,6 +1572,15 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
 
 #[test]
 fn plugin_split_survives_the_exit_of_its_terminal_tab_root() {
+    terminal_tab_exit(false);
+}
+
+#[test]
+fn plugin_float_becomes_a_regular_leaf_on_terminal_exit() {
+    terminal_tab_exit(true);
+}
+
+fn terminal_tab_exit(floating: bool) {
     use naive_client::{TerminalPlacement, TerminalSpec};
     let config = parse(include_str!("../../../../../examples/results.lua")).unwrap();
     let mut rt = config.runtime;
@@ -1593,9 +1602,16 @@ fn plugin_split_survives_the_exit_of_its_terminal_tab_root() {
     rt.compose(&mut app, 130, 25);
     let list = app.panel();
     assert!(app.panels.get(list).unwrap().list.is_some());
+    let owner = app.panels.owner(list);
+    if floating {
+        app.place_window(owner.get(), "float").unwrap();
+        rt.compose(&mut app, 131, 25);
+        assert!(app.panels.window(owner).unwrap().floating);
+    }
     assert!(app.terminal_visible(resource));
     app.terminal_exited(resource);
     let panes = rt.compose(&mut app, 130, 25);
+    assert!(!app.panels.window(owner).unwrap().floating);
     assert!(
         panes
             .iter()

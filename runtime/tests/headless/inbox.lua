@@ -309,3 +309,68 @@ wheel:feed("<Esc>gg")
 wheel:scroll(2,2,"down")
 wheel:feed("X<CR>")
 wheel:lua([[assert(top ~= "r1" and cursor == top and normal == top and not anchor)]])
+
+-- The overlay covers the whole rectangle. The lower reader must not
+-- see a press or wheel event through the title, border or footer.
+local layers = naive.headless.new { width = 142, height = 36 }
+layers:open("/work/layers")
+layers:feed("<Esc>")
+layers:lua([[
+  local ui = naive.ui
+  resource = naive.resources.create {
+    render = function(win)
+      return ui.column {
+        ui.text({ { ui.span("Title", "info") } }, { height = 1 }),
+        ui.document { key="body",buffer=win.primary },
+        ui.text({ { ui.span("Footer", "muted") } }, { height = 1 }),
+      }
+    end,
+  }
+  list = naive.buffers.get_or_create(resource, "log")
+  local rows = {}
+  for i=1,100 do rows[i]={id="entry"..i,lines={{id="line",text="Event "..i}}} end
+  list:replace(rows)
+  naive.windows.open(list, {maximized=true})
+]])
+local function bounds()
+  local frame = layers:inspect()
+  for _, w in ipairs(frame.windows) do
+    if w.id == frame.focused then return table.unpack(w.bounds) end
+  end
+  error("missing focused reader")
+end
+local function background(x,y)
+  for col,row,_,_,bg in layers:cells() do
+    if col==x and row==y then return bg end
+  end
+end
+local bx,by = bounds()
+local bg = assert(background(bx+1,by+2))
+layers:lua([[
+  lower = naive.windows.current().id
+  assert(naive.windows.current().zoomed)
+  naive.windows.open(list, {float=true})
+]])
+local x,y,w,h = bounds()
+local upper = layers:inspect().focused
+assert(background(x+1,y+2) == bg)
+for _, at in ipairs { {x,y-2}, {x,y-1}, {x,y+h}, {x,y+h+1}, {x-1,y}, {x+w,y} } do
+  layers:scroll(at[1],at[2],"down")
+  layers:click(at[1],at[2])
+  assert(layers:inspect().focused == upper, layers:screen())
+  layers:lua([[
+    assert(naive.windows.current().floating)
+    assert(naive.ui.selection("@window:"..lower..":body").cursor==1)
+  ]])
+end
+layers:lua([[upper = naive.windows.current().id; naive.windows.focus(lower)]])
+layers:lua([[
+  assert(naive.windows.get(upper).floating)
+  naive.windows.close(upper)
+]])
+layers:lua([[
+  assert(naive.windows.current().id == lower and naive.windows.current().zoomed)
+  naive.windows.open(list, {float=true})
+]])
+layers:lua([[upper = naive.windows.current().id; naive.windows.place(lower, {maximized=true})]])
+layers:lua([[assert(not naive.windows.get(upper).floating and not naive.windows.get(upper).visible)]])

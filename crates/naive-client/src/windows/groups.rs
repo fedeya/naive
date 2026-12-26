@@ -34,7 +34,7 @@ impl App {
                     .is_some_and(|v| v.resource != group.root),
             })
             .map(|(key, group)| {
-                let zoomed = self.panels.window(group.selected).filter(|_| group.zoom);
+                let zoomed = group.zoomed().and_then(|id| self.panels.window(id));
                 (key.as_str(), zoomed.map(|view| view.resource))
             })
     }
@@ -350,6 +350,10 @@ impl App {
         self.panels.retire_children(id);
         *self.panels.window_mut(id).unwrap() = next;
         let tab = self.windows.tab_mut(id).unwrap();
+        if tab.overlay == Some(id) && !matches!(resource, ResourceId::Plugin(..)) {
+            tab.overlay = None;
+            tab.zoom = false;
+        }
         if tab.selected == id {
             tab.resume = None;
         }
@@ -394,6 +398,9 @@ impl App {
                     .filter(|id| self.windows.visible.contains(id))
             })
             .or_else(|| self.windows.visible.first().copied());
+        if placement == Some("float") && (tab || replace.is_some() || target.is_none()) {
+            return Err("A float needs a sibling");
+        }
         let previous = replace
             .map(|old| {
                 self.windows
@@ -494,7 +501,7 @@ impl App {
                     Tree::Split {
                         side_by_side,
                         children,
-                        ..
+                        share,
                     },
                     side,
                 )) = group.tree.parent(id)
@@ -504,7 +511,11 @@ impl App {
                 *side_by_side = placement == "right";
                 if side == 0 {
                     children.swap(0, 1);
+                    share.0 = share.1 - share.0;
                 }
+            }
+            "float" if matches!(group.tree, Tree::Leaf(_)) => {
+                return Err("A float needs a sibling");
             }
             "float"
                 if !matches!(
@@ -519,7 +530,10 @@ impl App {
         }
         group.select(id);
         group.overlay = (placement == "float").then_some(id);
-        group.zoom = placement == "maximized";
+        if placement != "float" {
+            group.zoom = placement == "maximized";
+        }
+        group.sync_placement(&mut self.panels);
         if self.panels.owner(self.panel()) != id {
             self.select_window(id);
         }
@@ -561,7 +575,7 @@ impl App {
         } else {
             return Err("Only one window");
         };
-        group.removed(id, target, &self.panels);
+        group.removed(id, target, &mut self.panels);
         let target = group.selected;
         self.windows.visible.retain(|&visible| visible != id);
         self.windows.last.retain(|_, last| *last != id);
@@ -710,6 +724,51 @@ mod tests {
         app.close_window(id.get()).unwrap();
         assert_eq!(mount(&mut app, 90)[0].0, first);
         assert!(app.place_window(id.get(), "float").is_err());
+    }
+
+    #[test]
+    fn moving_a_leaf_preserves_its_share_and_the_last_leaf_cannot_float() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let root = ResourceId::Conversation(app.current().unwrap().id);
+        let mount = |app: &mut App| {
+            let layout = app
+                .mount_group(
+                    root,
+                    "work".into(),
+                    String::new(),
+                    None,
+                    Bounds {
+                        width: 101,
+                        height: 24,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            app.reconcile_focus(layout.windows.iter().map(|(id, _)| *id));
+            layout.windows
+        };
+        let base = mount(&mut app)[0].0;
+        let plugin = ResourceId::Plugin(2, None);
+        assert!(
+            app.open_window(plugin, true, true, 0, None, Some("float"))
+                .is_err()
+        );
+        let left = app.open_window(plugin, false, true, 0, None, None).unwrap();
+        mount(&mut app);
+        app.window_action(WindowAction::Swap).unwrap();
+        app.window_action(WindowAction::Resize(20)).unwrap();
+        let width = mount(&mut app)[0].1.width;
+        assert_ne!(width, 50);
+        app.place_window(left.get(), "right").unwrap();
+        let moved = mount(&mut app);
+        assert_eq!((moved[1].0, moved[1].1.width), (left, width));
+        app.place_window(left.get(), "float").unwrap();
+        assert_eq!(mount(&mut app).len(), 2);
+        app.close_window(base.get()).unwrap();
+        assert_eq!(mount(&mut app)[0].1.width, 101);
+        assert!(!app.panels.window(left).unwrap().floating);
+        assert!(app.place_window(left.get(), "float").is_err());
     }
 
     #[test]

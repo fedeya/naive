@@ -82,11 +82,19 @@ pub fn render(
                 && area.bottom() < frame.area().bottom()
             {
                 let border = Rect::new(area.x - 1, area.y - 1, area.width + 2, area.height + 2);
-                hits.graphics.retain(|strip| !strip.area.intersects(border));
+                hits.overlays.push(border);
                 frame.render_widget(ratatui::widgets::Clear, border);
                 frame.render_widget(Block::bordered().border_style(palette.fg("info")), border);
+            } else {
+                hits.overlays.push(*area);
             }
         }
+        hits.graphics.retain(|strip| {
+            !hits
+                .overlays
+                .iter()
+                .any(|area| strip.area.intersects(*area))
+        });
         let targets = hits.targets.len();
         let panels = hits.panels.len();
         let mut visual = app.visual_selection().then_some(" VISUAL ");
@@ -111,8 +119,9 @@ pub fn render(
                     &mut visual,
                 );
             }
-            hits.targets.push((area, Command::FocusPanel(pane.id)));
         }
+        hits.overlay_panels = hits.panels.len() - panels;
+        hits.overlay_targets = hits.targets.len() - targets;
         hits.targets.rotate_left(targets);
         hits.panels.rotate_left(panels);
     }
@@ -128,6 +137,7 @@ pub fn render(
             palette,
             frame.buffer_mut(),
             &hits.panels,
+            &hits.overlays,
             &app.panels,
             appearance.inactive_dim,
         );
@@ -215,6 +225,7 @@ fn dim_inactive(
     palette: &Palette,
     buffer: &mut Buffer,
     panels: &[(PanelId, Rect)],
+    overlays: &[Rect],
     registry: &Panels,
     amount: f32,
 ) {
@@ -233,6 +244,9 @@ fn dim_inactive(
             continue;
         }
         for pos in area.positions() {
+            if overlays.iter().any(|overlay| overlay.contains(pos)) {
+                continue;
+            }
             // Text keeps its colors so an unfocused panel stays readable.
             // Highlights with their own background stay distinct too.
             let cell = &mut buffer[pos];
@@ -1181,7 +1195,7 @@ pub(super) mod tests {
             for cell in &mut buffer.content {
                 cell.set_fg(palette.fg("text")).set_bg(palette.bg("base"));
             }
-            dim_inactive(palette, &mut buffer, &panels, &app.panels, 0.4);
+            dim_inactive(palette, &mut buffer, &panels, &[], &app.panels, 0.4);
             for (id, area) in panels {
                 let cell = &buffer[(area.x, area.y)];
                 let bright = (id == notes) == (focus == notes);
@@ -1206,7 +1220,7 @@ pub(super) mod tests {
             .set_symbol("!")
             .set_fg(palette.fg("warning"))
             .set_bg(palette.bg("selected"));
-        dim_inactive(palette, &mut buffer, &panels, &app.panels, 1.0);
+        dim_inactive(palette, &mut buffer, &panels, &[], &app.panels, 1.0);
         assert_eq!(buffer[(0, 0)].fg, palette.fg("warning"));
         assert_eq!(buffer[(0, 0)].bg, palette.bg("selected"));
     }

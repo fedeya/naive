@@ -165,15 +165,36 @@ mod groups;
 impl Tabpage {
     fn select(&mut self, id: WindowId) {
         if self.selected != id {
-            self.overlay = None;
             self.previous = Some(self.selected);
             self.selected = id;
             self.resume = None;
         }
     }
 
-    fn removed(&mut self, id: WindowId, fallback: WindowId, panels: &Panels) {
-        if self.overlay == Some(id) {
+    // A floating leaf may cover an already zoomed tree. Keep the zoom on
+    // its background while focus moves between the two layers.
+    fn zoomed(&self) -> Option<WindowId> {
+        if !self.zoom {
+            None
+        } else if self.overlay == Some(self.selected) {
+            self.previous
+        } else {
+            Some(self.selected)
+        }
+    }
+
+    fn sync_placement(&self, panels: &mut Panels) {
+        let zoomed = self.zoomed();
+        self.tree.visit(&mut |id| {
+            let view = panels.window_mut(id).unwrap();
+            view.floating = self.overlay == Some(id);
+            view.zoomed = zoomed == Some(id);
+        });
+    }
+
+    fn removed(&mut self, id: WindowId, fallback: WindowId, panels: &mut Panels) {
+        let was_overlay = self.overlay == Some(id);
+        if was_overlay {
             self.overlay = None;
         }
         if self.selected == id {
@@ -182,14 +203,16 @@ impl Tabpage {
                 .filter(|&w| self.tree.contains(w))
                 .unwrap_or(fallback);
             self.resume = None;
-            self.zoom = false;
+            self.zoom &= was_overlay;
         }
         if self.previous == Some(id) || self.previous == Some(self.selected) {
             self.previous = None;
         }
         if matches!(self.tree, Tree::Leaf(_)) {
             self.zoom = false;
+            self.overlay = None;
         }
+        self.sync_placement(panels);
         self.repair_root(panels);
     }
 
@@ -221,6 +244,7 @@ impl Tabpage {
     }
 
     fn mount(&mut self, area: Bounds, panels: &mut Panels, title: &str) -> WindowLayout {
+        self.sync_placement(panels);
         self.area = area;
         self.dividers.clear();
         let (width, height) = self.tree.minimum();
@@ -231,7 +255,9 @@ impl Tabpage {
             let mut behind = self.tree.clone();
             if let Some(other) = behind.remove(id) {
                 let (w, h) = behind.minimum();
-                if area.width >= w && area.height >= h {
+                if let Some(zoomed) = self.zoomed().filter(|id| behind.contains(*id)) {
+                    out.windows.push((zoomed, area));
+                } else if area.width >= w && area.height >= h {
                     behind.layout(area, &mut out, &mut Vec::new());
                 } else {
                     out.windows.push((other, area));
@@ -267,8 +293,7 @@ impl Tabpage {
             } else {
                 title
             };
-            panels.show_window(*id, label, self.zoom);
-            panels.window_mut(*id).unwrap().floating = self.overlay == Some(*id);
+            panels.show_window(*id, label, self.zoomed() == Some(*id));
         }
         out
     }
@@ -304,6 +329,9 @@ impl Tabpage {
             return Err("Not enough space to split this window");
         }
         self.zoom = false;
+        if self.overlay == Some(id) {
+            self.overlay = None;
+        }
         let mut layout = WindowLayout::default();
         self.tree.layout(self.area, &mut layout, &mut Vec::new());
         Ok(layout
@@ -687,7 +715,7 @@ impl App {
                     return false;
                 }
                 if let Some(other) = tab.tree.remove(id) {
-                    tab.removed(id, other, &self.panels);
+                    tab.removed(id, other, &mut self.panels);
                     fallback = Some(tab.selected);
                 }
                 true
@@ -924,10 +952,9 @@ impl App {
                 if matches!(group.tree, Tree::Leaf(_)) {
                     return Err("Only one window");
                 }
-                group.overlay = None;
-                group.zoom = !group.zoom;
+                group.zoom = group.overlay.take().is_some() || !group.zoom;
                 // Layout callbacks read the selected window before the next mount.
-                self.panels.window_mut(id).unwrap().zoomed = group.zoom;
+                group.sync_placement(&mut self.panels);
             }
             DragDivider(divider @ Divider::Windows(_, second), x, y) => {
                 let Some((_, area)) = group.dividers.iter().find(|(d, _)| *d == divider) else {
