@@ -472,6 +472,8 @@ end, "Rename session")
 
 `session.links` maps a string key to its last recorded state. In an action callback, call `naive.sessions.set_link(id, key, state)` to add or update a link. Omit the state to remove it. The host saves the strings unchanged. The [GitHub module](../runtime/lua/naive/github.lua) uses PR URLs as keys and `open`, `merged` and `closed` as states. A plugin can use its own keys and states.
 
+Use `naive.sessions.list({ link_prefix = "my-plugin:", writable = true })` to check only sessions with at least one link key starting with the literal prefix. The filter runs before the ownership check. Each matching session still includes all its links. Both options are independent.
+
 The session may have changed by the time a background lookup returns. Check `naive.sessions.list({ writable = true })` for the ID again before applying a change. This omits sessions held by another workspace. Each snapshot includes `busy` and `has_draft`.
 
 `naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.

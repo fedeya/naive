@@ -236,7 +236,7 @@ local function advance()
   if naive.g.github == false then return end
   local now = os.time()
   local watch, fast = false, false
-  for _, s in ipairs(naive.sessions.list({ writable = true })) do
+  for _, s in ipairs(naive.sessions.list({ writable = true, link_prefix = "https://github.com/" })) do
     -- A removed worktree or expired login must not keep the daemon up forever.
     if eligible(s) and tracking(s) and (failures[s.id] or 0) < 3 then
       watch = true

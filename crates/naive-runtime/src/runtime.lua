@@ -10,7 +10,7 @@
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
----@field sessions? fun(writable: boolean): Naive.Session[]
+---@field sessions? fun(writable: boolean, link_prefix?: string): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean, through: integer): Naive.Turn[]?, string?
 ---@field draft? fun(id: integer): string
 ---@field revision? fun(id: integer): integer
@@ -592,11 +592,11 @@ function naive.requests.list()
   return displayed or {}
 end
 
----@param opts? {writable?: boolean}
+---@param opts? {writable?: boolean, link_prefix?: string}
 ---@return Naive.Session[]
 function naive.sessions.list(opts)
   local list = assert(lent.sessions, "sessions are only available while a callback runs")
-  return list(opts and opts.writable or false)
+  return list(opts and opts.writable or false, opts and opts.link_prefix)
 end
 
 ---@param item Naive.Request
