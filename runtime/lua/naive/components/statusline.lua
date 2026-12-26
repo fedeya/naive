@@ -64,7 +64,7 @@ return function(ctx, scope)
   if position then add("activity", { ui.span(position, "normal") }) end
   local status = conversation.status(s)
   if not s.busy and idle.waiting(s, idle.pending(ctx.sessions)) then status = "waiting" end
-  local label = status == "sending" and conversation.switching(s) and "Handing off" or labels[status]
+  local label = labels[status]
   if scope ~= "workspace" and label and not (naive.tabs.key() and s.busy) then
     local icon = conversation.icons[status]
     local action = status == "needs_input" and pickers.requests or pickers.sessions
