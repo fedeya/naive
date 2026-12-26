@@ -2,6 +2,7 @@
 -- the agent that accepted it. Failure leaves that title in place.
 local M = {
   timeout = 45000,
+  branch_wait = 10000,
   prompt_chars = 8000,
 }
 
@@ -27,36 +28,82 @@ local function find(id)
   end
 end
 
----@param session Naive.Session Snapshot when its agent accepted the first prompt.
----@param rename? fun(name: string)
-function M.suggest(session, rename)
-  local agent, seed, native = session.conversation_provider, session.title, session.native_id
-  -- Other agents can name the session themselves with run:title.
-  if not seed or not naive.agent.providers[agent] then return end
-  local turns = naive.sessions.turns(session.id, { last = 1, items = 0 })
+local function first_message(id)
+  local turns = naive.sessions.turns(id, { through = 1, items = 0 })
   local prompt = turns and turns[1] and turns[1].prompt
-  if not prompt then return end
+  if prompt then return prompt:sub(1, (utf8.offset(prompt, M.prompt_chars + 1) or 0) - 1) end
+end
+
+local function ask(agent, project, message, branch)
   local instruction, schema = M.prompt, M.schema
-  if rename then
+  if branch then
     instruction = instruction .. " Also suggest an English Git branch in lowercase kebab-case, up to 48 ASCII characters, without a prefix. Omit private details and secrets. Use an empty string if unclear."
     schema = M.branch_schema
   end
-  local answer = naive.agent.ask {
+  return naive.agent.ask {
     agent = agent, prompt = instruction, schema = schema, timeout = M.timeout,
-    input = { project = session.project, first_message = prompt:sub(1, (utf8.offset(prompt, M.prompt_chars + 1) or 0) - 1) },
+    input = { project = project, first_message = message },
   }
+end
+
+local pending = {}
+
+---Start alongside the fetch. Reuse the same request on retry and on acceptance.
+---@param session Naive.Session
+function M.prepare(session)
+  local agent = session.provider
+  if naive.g.titles == false or not naive.agent.providers[agent] then return end
+  local message = first_message(session.id)
+  if not message then return end
+  local request = pending[session.id]
+  if not request or request.agent ~= agent or request.message ~= message then
+    request = { agent = agent, message = message }
+    pending[session.id] = request
+    request.task = naive.task.spawn(function()
+      local answer = ask(agent, session.project, message, true)
+      request.ready = true
+      return answer
+    end)
+  end
+  return function(report)
+    if not request.ready then report("Naming worktree") end
+    -- Only stop waiting for the branch. A late title can still update the sidebar.
+    local answer = naive.task.race({
+      function() return request.task:join() end,
+      function() naive.sleep(M.branch_wait) end,
+    })
+    return answer and answer.branch
+  end
+end
+
+---@param session Naive.Session Snapshot when its agent accepted the first prompt.
+function M.suggest(session)
+  local request = pending[session.id]
+  pending[session.id] = nil
+  local agent, seed, native = session.conversation_provider, session.title, session.native_id
+  if not seed or not naive.agent.providers[agent] then return end
+  local message = first_message(session.id)
+  if not message then return end
+  local answer
+  if request and request.agent == agent and request.message == message then
+    answer = request.task:join()
+  else
+    answer = ask(agent, session.project, message, false)
+  end
   local title = answer and M.clean(answer.title)
-  local now = title and find(session.id)
+  local now = title and title ~= seed and find(session.id)
   -- A late answer must never replace a rename or follow a switch to another agent.
   if now and now.title == seed and now.native_id == native and now.conversation_provider == agent then
-    if title ~= seed then naive.sessions.set_title(session.id, title) end
-    if rename and now.cwd == session.cwd then rename(answer.branch) end
+    naive.sessions.set_title(session.id, title)
   end
 end
 
 naive.group("titles", { clear = true }):on("session.start", function(event)
-  local rename = require("naive.checkouts").take_rename(event.session)
-  if naive.g.titles ~= false and event.untitled then M.suggest(event.session, rename) end
+  if naive.g.titles ~= false and event.untitled then
+    M.suggest(event.session)
+  else
+    pending[event.session.id] = nil
+  end
 end, { desc = "Ask the agent for a short title" })
 
 return M

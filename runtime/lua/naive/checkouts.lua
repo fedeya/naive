@@ -16,8 +16,6 @@
 
 local M = {}
 
-local pending = {}
-
 local function random_id() return ("%08x"):format(math.random(0, 0xffffffff)) end
 
 local accents = {
@@ -31,61 +29,29 @@ local function slug(title)
 end
 
 -- Check local and known remote branches without contacting a remote.
-local function available(cwd, name, old)
-  local args = {
-    "git", "for-each-ref", "--format=%(HEAD)%(upstream) %(refname)",
+local function available(cwd, name)
+  local refs = naive.system({
+    "git", "for-each-ref", "--count=1", "--format=%(refname)",
     "refs/heads/" .. name, "refs/remotes/*/" .. name,
-  }
-  if old then
-    args[#args + 1] = "refs/heads/" .. old
-    args[#args + 1] = "refs/remotes/*/" .. old
-  end
-  local refs = naive.system(args, { cwd = cwd, timeout = 10000 })
+  }, { cwd = cwd, timeout = 10000 })
   if refs.error or refs.code ~= 0 then return end
-  local occupied = false
-  local current = false
-  for line in refs.stdout:gmatch("[^\r\n]+") do
-    if old and line == "* refs/heads/" .. old then
-      current = true
-    elseif old and line:sub(-#old - 1) == "/" .. old then
-      -- Already published or no longer checked out here.
-      return
-    else
-      occupied = true
-    end
-  end
-  if old and not current then return end
-  return occupied and name .. "-" .. random_id():sub(1, 4) or name
+  return refs.stdout ~= "" and name .. "-" .. random_id():sub(1, 4) or name
 end
 
----Return a fixed branch, or a provisional one for the first title suggestion.
 ---@param session? Naive.Session
 ---@param root? string
----@return string branch, boolean? provisional
-function M.branch(session, root)
-  if session and session.title then
-    local name = slug(session.title)
-    if name then return available(root or session.cwd, "naive/" .. name) or "naive/" .. random_id() end
+---@param suggestion? string
+---@return string branch
+local function default_branch(session, root, suggestion)
+  local name = session and session.title and slug(session.title)
+  if type(suggestion) == "string" and #suggestion <= 48 and slug(suggestion) == suggestion then
+    name = suggestion
   end
-  return "naive/" .. random_id(), session ~= nil and not session.title
+  if name then return available(root or session.cwd, "naive/" .. name) or "naive/" .. random_id() end
+  return "naive/" .. random_id()
 end
 
----Only the first accepted prompt can name a worktree created for this session.
----@param session Naive.Session
----@return fun(name: string)? rename
-function M.take_rename(session)
-  local tree = pending[session.id]
-  pending[session.id] = nil
-  if not tree or tree.cwd ~= session.cwd then return end
-  return function(name)
-    if type(name) ~= "string" or #name > 48 or slug(name) ~= name then return end
-    local target = available(tree.cwd, "naive/" .. name, tree.branch)
-    if target and target ~= tree.branch then
-      -- Always name the source explicitly. Never force a destination.
-      naive.system({ "git", "branch", "-m", tree.branch, target }, { cwd = tree.cwd, timeout = 10000 })
-    end
-  end
-end
+M.branch = default_branch
 
 ---Work in the project itself. Its sessions share their files.
 ---@type Naive.CheckoutSource
@@ -193,9 +159,14 @@ function M.worktree(command, opts)
     root = common:match("^(.+)/%.git$") or root
     local inside = prefix ~= "" and "/" .. prefix:gsub("/$", "") or ""
 
+    -- A custom naming rule needs no model request before checkout.
+    local naming
+    if M.branch == default_branch and session and session.queued and not session.title then
+      naming = require("naive.titles").prepare(session)
+    end
     local base, reason = resolve_base(root, opts, report)
     if reason then return done(nil, reason) end
-    local branch, provisional = M.branch(session, root)
+    local branch = M.branch(session, root, naming and naming(report))
     report("Creating worktree " .. branch)
     ---@type string[]
     local stderr = {}
@@ -217,9 +188,7 @@ function M.worktree(command, opts)
       return done(nil, worktree and ("%s · kept %s"):format(why, worktree) or why)
     end
     if not worktree then return done(nil, "No worktree for " .. branch) end
-    local cwd = worktree .. inside
-    if provisional == true and session then pending[session.id] = { cwd = cwd, branch = branch } end
-    done({ cwd = cwd, project = root .. inside })
+    done({ cwd = worktree .. inside, project = root .. inside })
   end
 end
 
