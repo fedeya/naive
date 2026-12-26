@@ -208,7 +208,7 @@ function M.open_link(link, position)
     naive.notify("File not found · " .. link:gsub("^%./", ""))
     return true
   end
-  if file.error or file.code ~= 0 then return end
+  if file.error or file.code ~= 0 or naive.host.remote then return end
   local text = not file.stdout:find("\0", 1, true)
   return M.accepts(path, position, text) and M.open(path, position)
 end

@@ -1,5 +1,5 @@
 local conversation = require("naive.conversation")
-local group = naive.group("handoff", { clear = true, role = "daemon" })
+local group = naive.group("handoff", { clear = true })
 local M = { max_turns = 32, max_bytes = 48000, resume = true }
 
 group:on("session.before_backend_change", function(event)
@@ -33,7 +33,7 @@ local function recent_turns(session, count)
   end
 end
 
-group:on("session.before_submit", function(event)
+naive.group("handoff", { role = "daemon" }):on("session.before_submit", function(event)
   local session = event.session
   local from = session.conversation_provider
   if not conversation.switching(session) then return end

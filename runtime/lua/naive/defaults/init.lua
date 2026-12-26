@@ -5,6 +5,7 @@ local layout = require("naive.defaults.layout")
 local M = {}
 local remove_hints
 naive.on_daemon(function() require("naive.defaults.daemon") end)
+require("naive.handoff")
 require("naive.moves")
 require("naive.recap")
 require("naive.suggestions")

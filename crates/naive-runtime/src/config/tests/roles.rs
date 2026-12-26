@@ -334,7 +334,7 @@ fn each_role_loads_its_half_of_the_bundled_plugins() {
             let expected = role != Role::Daemon || name == "naive.transcript";
             assert_eq!(has(name), expected, "{name} in {role:?}");
         }
-        for name in ["naive.defaults.tools", "naive.titles", "naive.handoff"] {
+        for name in ["naive.defaults.tools", "naive.titles"] {
             assert_eq!(has(name), role != Role::Client, "{name} in {role:?}");
         }
     };
@@ -1107,4 +1107,49 @@ fn a_third_party_package_loads_one_file_per_role() {
             expected
         );
     }
+}
+
+#[test]
+fn the_side_that_switches_agents_remembers_their_options() {
+    for role in ROLES {
+        let mut side = Side::new("", role);
+        side.lua(
+            r#"
+            local event = naive.dispatch("session.before_backend_change", { session = { saved = true } })
+            eq(true, event.remember)
+            "#,
+        );
+    }
+}
+
+#[test]
+fn a_client_never_opens_a_remote_file_in_the_local_editor() {
+    let mut pair = Pair::new("");
+    pair.daemon.lua(
+        r#"
+        naive.system = function(command)
+          return { code = command[5] == "/far/main.rs" and 0 or 3, stdout = "fn main() {}", stderr = "" }
+        end
+        "#,
+    );
+    pair.client.lua(
+        r#"
+        opened, notices = 0, {}
+        require("naive.editor").open = function() opened = opened + 1 return true end
+        naive.notify = function(text) notices[#notices + 1] = text end
+        naive.host.remote = true
+        naive.defer(0, function()
+          for _, path in ipairs({ "/far/main.rs", "/far/gone.rs" }) do require("naive.links").open(path) end
+          naive.host.remote = false
+          require("naive.links").open("/far/main.rs")
+        end)
+        "#,
+    );
+    pair.wait("return opened > 0");
+    pair.client.lua(
+        r#"
+        eq(1, opened)
+        eq({ "This file is on another computer · /far/main.rs", "File not found · /far/gone.rs" }, notices)
+        "#,
+    );
 }
