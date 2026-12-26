@@ -402,7 +402,7 @@ impl Tui {
                 for view in views {
                     let layer = float::draw(frame, None, &view, &mut self.editors, &palette);
                     self.hits.passive.push(layer.area);
-                    graphics.retain(|strip| !strip.bounds().intersects(layer.area));
+                    graphics.retain(|strip| !strip.area.intersects(layer.area));
                     graphics.extend(layer.graphics);
                 }
             }

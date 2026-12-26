@@ -15,6 +15,7 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 #[derive(Debug)]
 pub(crate) struct Strip {
     image: Arc<Graphic>,
+    /// Bounds a native placement can occupy across attached terminals.
     pub(crate) area: Rect,
     layout: Layout,
 }
@@ -27,7 +28,7 @@ enum Layout {
         cell: (u16, u16),
     },
     Viewport {
-        bounds: Rect,
+        fallback: Rect,
         view: Option<Viewport>,
         thumbnail: Arc<Thumbnail>,
         background: Color,
@@ -141,23 +142,22 @@ struct Placement {
 }
 
 impl Strip {
-    /// Another font can put the native image outside its fallback cells.
-    pub(crate) fn bounds(&self) -> Rect {
+    fn fallback(&self) -> Rect {
         match self.layout {
-            Layout::Viewport { bounds, .. } => bounds,
+            Layout::Viewport { fallback, .. } => fallback,
             _ => self.area,
         }
     }
 
     pub(crate) fn hit_area(&self, cell: (u16, u16)) -> Rect {
-        self.place(self.bounds(), cell)
-            .map_or(self.area, |p| p.cells)
+        self.place(self.area, cell)
+            .map_or_else(|| self.fallback(), |p| p.cells)
     }
 
     pub(crate) fn viewport(
         image: Arc<Graphic>,
+        fallback: Rect,
         area: Rect,
-        bounds: Rect,
         view: Option<Viewport>,
         thumbnail: Arc<Thumbnail>,
         background: Color,
@@ -166,7 +166,7 @@ impl Strip {
             image,
             area,
             layout: Layout::Viewport {
-                bounds,
+                fallback,
                 view,
                 thumbnail,
                 background,
@@ -403,13 +403,10 @@ impl Strip {
     fn place(&self, screen: Rect, (cw, ch): (u16, u16)) -> Option<Placement> {
         let (first, total, (w, h)) = match &self.layout {
             Layout::Viewport {
-                bounds,
-                view,
-                thumbnail,
-                ..
+                view, thumbnail, ..
             } => {
                 let size = view.map_or(thumbnail.size, |v| v.size);
-                return self.viewport_placement(*bounds, *view, size, screen, (cw, ch));
+                return self.viewport_placement(self.area, *view, size, screen, (cw, ch));
             }
             Layout::Embedded { pane, placed } => {
                 return self.clipped(*pane, placed, screen, (cw, ch));
@@ -498,7 +495,7 @@ fn placements<'a>(
         // Replace the Unicode fallback for this client only. The cells of a
         // program stay, since it can write over or under its images.
         if !matches!(strip.layout, Layout::Embedded { .. }) {
-            for pos in strip.area.intersection(buffer.area).positions() {
+            for pos in strip.fallback().intersection(buffer.area).positions() {
                 buffer[pos].reset();
                 // The native image may cover only part of a fallback cell.
                 if let Layout::Viewport { background, .. } = strip.layout {
@@ -906,6 +903,14 @@ mod tests {
         // Even a rounded preview must use the proportions of the original.
         let preview = make(80, 81);
         let original = make(1600, 1601);
+        // Overlays must protect the entire view. Only the shared Unicode
+        // fallback needs clearing when painting a native placement.
+        assert_eq!(preview.area, bounds);
+        let mut buffer = Buffer::empty(bounds);
+        buffer[(13, 1)].set_bg(Color::Red);
+        placements(std::slice::from_ref(&preview), &mut buffer, (10, 24));
+        assert_eq!(buffer[(13, 1)].bg, Color::Red);
+        assert_eq!(buffer[(21, 1)].bg, Color::Blue);
         for (cell, screen, expected) in [
             ((1, 2), bounds, fallback),
             ((20, 40), bounds, fallback),

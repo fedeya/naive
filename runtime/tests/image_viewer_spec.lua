@@ -10,7 +10,9 @@ local started, cancelled, decoded, released = {}, 0, 0, 0
 -- Keep the real dialog key and close dispatch. Supply a graphics-capable
 -- first frame and control when the loader wakes and gets a decoder slot.
 local float = ui.float
+local render
 ui.float = function(spec)
+  render = spec.render
   spec.render { width = 100, height = 30, cell = { width = 9, height = 18 } }
   spec.keys.n.T = function()
     tick()
@@ -94,4 +96,43 @@ t.it("leaves shared thumbnail work alive when closing the viewer", function(app)
   app:feed("S")
   t.eq(first, viewer.resolve(placeholder))
   t.eq({}, started)
+end)
+
+t.it("stays in fit when zooming in cannot enlarge an icon", function(app)
+  images = { { width = 1, height = 1 } }
+  app:feed("P")
+  local ctx = { width = 122, height = 42, cell = { width = 20, height = 40 } }
+  for _, height in ipairs { 42, 27 } do
+    ctx.height = height
+    local frame = render(ctx).view
+    t.eq((" 1×1 · %d%% "):format((height - 2) * 4000), frame.status)
+    app:feed("+")
+    t.eq(nil, render(ctx).view[1].zoom)
+    frame[1].on_scroll(-1, { x = 60, y = 12, width = 120, height = height - 2 })
+    t.eq(nil, render(ctx).view[1].zoom)
+  end
+  app:feed("-")
+  assert(render(ctx).view[1].zoom < 1000)
+end)
+
+t.it("restores manual zoom and its center after a text frame", function(app)
+  images = { { width = 4000, height = 2000 }, second }
+  app:feed("P")
+  local ctx = { width = 122, height = 42, cell = { width = 10, height = 24 } }
+  render(ctx)
+  app:feed("1")
+  render(ctx).view[1].on_drag(-10, 5)
+  local before = render(ctx).view[1]
+  t.eq(1, before.zoom)
+  assert(before.x > 0.5 and before.y < 0.5)
+
+  local text = render { width = 122, height = 42 }
+  t.eq(nil, text.view[1].zoom)
+  t.eq(" 4000×2000 ", text.view.status)
+  t.eq(" ← → browse   Esc close ", text.view.footer)
+  text.view[1].on_drag(3, 4)
+  text.view[1].on_scroll(-1)
+  for _, key in ipairs { "j", "k", "+", "-", "0", "1", "2" } do app:feed(key) end
+  local after = render(ctx).view[1]
+  t.eq({ before.zoom, before.x, before.y }, { after.zoom, after.x, after.y })
 end)
