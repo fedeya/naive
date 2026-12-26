@@ -1,7 +1,6 @@
 local t = require("test")
 local bridge = naive.bridge
 
--- A single process has both sides. The Rust tests connect separate ones.
 t.it("runs what belongs to either side in a single process", function()
   t.eq("combined", naive.role)
   t.eq({ 1, 2 }, {
@@ -105,7 +104,6 @@ t.it("uses the local disk and programs for the host in a single process", functi
   t.eq("git/work", naive.host.system({ "git" }, { cwd = "/work" }).stdout)
   t.eq("text of /a", naive.host.read("/a"))
   assert(not naive.host.remote)
-  -- Streaming cannot cross a connection, so it fails here too.
   assert(not pcall(naive.host.system, { "git" }, { on_stdout = print }))
 end)
 

@@ -1,4 +1,3 @@
--- init.lua can configure the layout in every role. Only a client has one.
 if naive.role == "daemon" then return { setup = function() end } end
 
 local ui = require("naive.ui")

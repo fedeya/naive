@@ -1,5 +1,3 @@
--- Discover PRs only for separate checkouts. Sessions in the project itself
--- can share a branch even when they are working on unrelated tasks.
 local waits = require("naive.waits.pull_request")
 local api = require("naive.github.api")
 local pr = api.pull_url
@@ -8,7 +6,6 @@ local bridge = naive.bridge
 return function(M)
   local group = naive.group("github", { clear = true, role = "daemon" })
 
-  -- Linked PRs that can still change.
   local function tracked(session)
     local urls = {}
     for url, state in pairs(session.links) do
@@ -28,8 +25,6 @@ return function(M)
     return session.ready and session.stage == nil and (manual or dedicated(session) or M.tracking(session))
   end
 
-  -- Ignore already completed work on a reused branch. Only a transition
-  -- from an observed open PR can settle a session, even after a restart.
   ---@param states table<string, string> By URL, as GitHub names them.
   ---@param listed table<string, boolean> URLs of the current branch, which can be new to the session.
   ---@param merges table<string, string> By URL, whether GitHub can merge it into its base.
@@ -39,7 +34,6 @@ return function(M)
       local key = url:lower()
       local before = M.conflicts.get(key)
       local now = before
-      -- GitHub answers UNKNOWN while it works this out. Keep the last answer.
       if state ~= "OPEN" then
         now = nil
       elseif merges[url] == "CONFLICTING" then
@@ -54,7 +48,6 @@ return function(M)
       local known = old == "open" or old == "linked"
       local discover = listed[url] and (manual or dedicated(session) and old ~= "unlinked")
       local terminal = state == "MERGED" or state == "CLOSED"
-      -- During a turn confirm new links, but defer settlement until it ends.
       if state == "OPEN" and (discover or known) or terminal and known and not session.busy then
         state = state:lower()
         if old ~= state then
@@ -71,7 +64,6 @@ return function(M)
     end
   end
 
-  -- PRs of this branch and repository, under the spelling the session already uses.
   local function branch_states(session, repo, branch, pulls)
     local states, listed, merges = {}, {}, {}
     for _, pull in ipairs(pulls) do
@@ -90,8 +82,6 @@ return function(M)
     return states, listed, merges
   end
 
-  -- Re-read the session after I/O. The user may have sent another prompt,
-  -- changed stages or deleted the session while GitHub was responding.
   local function current(snapshot, manual)
     local s = naive.sessions.list({ id = snapshot.id, writable = true })[1]
     if
@@ -113,7 +103,6 @@ return function(M)
     if not live or live.busy or live.has_draft or M.tracking(live) then
       return
     end
-    -- A prompt that waited for the merge still has work to do here.
     for _, url in ipairs(event.urls) do
       if waits.awaits(live, url) then
         return
@@ -169,7 +158,6 @@ return function(M)
               done(problem, live)
             end)
           end
-          -- A session can also link PRs from other branches and repositories.
           local others = {}
           for _, url in ipairs(tracked(linked)) do
             if not states[url] then
@@ -196,7 +184,6 @@ return function(M)
     end)
   end
 
-  -- One lookup at a time, even when several agents finish together.
   local queue, failures, running = {}, {}, false
   local next_scan = os.time() + 1
   local next_check = next_scan
@@ -206,8 +193,6 @@ return function(M)
     end
   end
 
-  -- A merge often follows a turn. Keep idle worktrees and failed lookups
-  -- on the normal discovery schedule.
   local function recent(s, now)
     return not failures[s.id] and now - s.updated_at // 1000000 < 5 * 60
   end
@@ -216,15 +201,12 @@ return function(M)
     local job = table.remove(queue, 1)
     if job then
       running = true
-      -- Check ownership only when a queued scan reaches this session. Yield
-      -- between stale entries so one scan cannot monopolize the input loop.
       if job.scan and not current(job.session) then
         return naive.defer(0, advance, true)
       end
       return check(job.session, job.manual, function(err, live)
         local id = job.session.id
         failures[id] = err and (failures[id] or 0) + 1 or nil
-        -- Apply the writes before checking which links still need a watcher.
         naive.defer(0, advance, true)
         if not job.manual then
           return
@@ -239,7 +221,6 @@ return function(M)
     local now = os.time()
     local watch, fast = false, false
     for _, s in ipairs(naive.sessions.list { link_prefix = "https://github.com/" }) do
-      -- A removed worktree or expired login must not keep the daemon up forever.
       local quick = not s.busy and recent(s, now)
       if
         (quick or not watch)
@@ -255,8 +236,6 @@ return function(M)
         end
       end
     end
-    -- A manual check or turn completion can change whether the server should
-    -- stay up. Keep the deadline for the rest of the workspace.
     next_check = fast and math.min(next_check, now + 15) or next_scan
     local delay = math.max(0, math.min(120, next_check - now))
     naive.defer(delay * 1000, scan, watch)
@@ -272,7 +251,6 @@ return function(M)
       next_scan = now + 120
     end
     next_check = next_scan
-    -- Filter idle worktrees in memory before probing locks on disk.
     local opts = not discover and { link_prefix = "https://github.com/" } or nil
     for _, s in ipairs(naive.sessions.list(opts)) do
       local due = discover and s.saved or (discover or recent(s, now)) and M.tracking(s)
@@ -299,8 +277,6 @@ return function(M)
     end
   end
 
-  -- Agent links are visible immediately. Only GitHub can promote a link
-  -- to open, which is required before a merge can settle the session.
   local function link_url(ctx, args)
     assert(
       type(args.url) == "string" and args.url:match(pr) and #args.url <= 512,
@@ -330,7 +306,6 @@ return function(M)
 
   function M.unlink(ctx, args)
     local url = link_url(ctx, args)
-    -- Remember explicit exclusions so discovery cannot immediately undo them.
     if ctx.links[url] and ctx.links[url] ~= "unlinked" then
       naive.sessions.set_link(ctx.session, url, "unlinked")
     end

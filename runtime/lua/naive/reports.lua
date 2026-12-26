@@ -1,6 +1,3 @@
--- What agents tell each other arrives as a prompt, because that is the only way
--- to wake one. Clients show each result or message as one row, instead of as
--- something that the user said.
 local M = {}
 
 ---@class Naive.TaskReport

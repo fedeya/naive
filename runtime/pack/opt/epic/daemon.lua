@@ -1,5 +1,3 @@
--- Keep the notes of each epic, give them to its tasks and register the tools
--- that agents use.
 local epic = require("naive.epic")
 local conversation = require("naive.conversation")
 local github = require("naive.github")
@@ -18,8 +16,6 @@ local function guide(text, role, cwd)
   end
   return text
 end
-
--- Notes ------------------------------------------------------------------
 
 ---@param id string
 ---@return string?
@@ -79,7 +75,6 @@ local function begin(session, title, items)
   return id
 end
 
--- A session knows what it writes itself.
 ---@param known? string
 ---@param before string
 ---@param after string
@@ -95,7 +90,6 @@ local function learned(known, before, after)
   for _, piece in ipairs(epic.pieces(after)) do
     new[piece.id] = true
   end
-  -- `seen:` has no comma after it, so the pattern skips it.
   known = known:gsub("(%x+),", function(id)
     return old[id] and not new[id] and "" or nil
   end)
@@ -107,9 +101,6 @@ local function learned(known, before, after)
   return known
 end
 
--- Agents -----------------------------------------------------------------
-
--- Only count usage reported while the session belongs to this epic.
 local function usage(event)
   local data, session = event.data, event.session
   if data.kind ~= "token_usage" or type(data.tokens) ~= "number" or data.tokens <= 0 then
@@ -150,8 +141,6 @@ local function shortened(text)
     .. "\n[… truncated, call read_epic with full=true …]"
 end
 
--- A task starts without its parent's conversation, so its first prompt has the
--- notes. Later prompts of the coordinator and its tasks have what changed.
 ---@param event Naive.SubmitEvent
 local function inform(event)
   local session = event.session
@@ -180,8 +169,6 @@ local function inform(event)
   end
 end
 
--- A decision can change what a running task should do, so do not wait for its
--- next turn. Several changes in a row arrive together.
 local decided = {}
 local function announce()
   local epics, sessions = decided, naive.sessions.list { writable = true }
@@ -199,7 +186,6 @@ local function announce()
           message = "The decisions of this epic changed. Check whether they affect your task, and continue.\n"
             .. shortened(changes),
         })
-        -- Otherwise its next prompt has them.
         if sent then
           naive.sessions.set_link(session.id, known_link, now)
         end
@@ -231,8 +217,6 @@ local function known(section)
   error("Expected a section: " .. table.concat(epic.sections, ", "))
 end
 
--- Agents tend to file reports and leftover work as notes. Refuse what does not
--- fit in a glance and say where it belongs.
 ---@param section string
 ---@param text string
 ---@return string
@@ -261,7 +245,6 @@ local function filled(value, label)
   return value
 end
 
--- The options are part of what the tools tell agents, so `setup` adds them again.
 local function register()
   local function add(name, spec)
     naive.tools.remove(name)
@@ -305,7 +288,6 @@ local function register()
       assert(ctx.links["naive:subagent"] ~= "spawn", "A delegated task cannot start an epic")
       local id = assert(begin(ctx.session, args.title, args.items))
       naive.sessions.set_link(ctx.session, known_link, (select(2, epic.changes("", assert(read(id))))))
-      -- A running conversation only gets new instructions when it restarts.
       return {
         notes = read(id),
         instructions = guide(epic.coordinator, "coordinator", ctx.cwd) .. "\n\n" .. epic.staffing(),
@@ -384,7 +366,6 @@ local function register()
       if args.add then
         brief(args.section, args.add)
       end
-      -- Read again on every call. Another task or the user may have edited it.
       local _, id, notes = current(ctx)
       local edited = epic.edit(notes, args.section, args.add, args.remove)
       assert(write(id, edited))
@@ -408,7 +389,6 @@ function M.setup(opts)
   if epic.enabled.daemon then
     return
   end
-  -- The client only knows the ID. The notes can be on another computer.
   bridge.handle("epic.notes", function(id)
     local text = read(id)
     if not text then

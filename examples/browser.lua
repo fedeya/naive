@@ -1,4 +1,3 @@
--- Run with: naive --config examples/browser.lua
 local ui = require("naive.ui")
 local workspace = ui.root()
 local query = ""

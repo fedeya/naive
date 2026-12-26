@@ -1,34 +1,20 @@
 -- Coordinate tasks and share notes
--- Enable with :plugins or naive.pack.add("naive.epic") in init.lua.
--- "Turn this into an epic"      the agent starts one from the current session.
--- :epic Move login to the API   does the same from a command, or from scratch.
--- :epics                        shows the tasks and notes, or lists every epic.
---
--- An epic is work that takes several tasks and days. It is a link on its
--- coordinator, so it survives a restart. Every session delegated below the
--- coordinator belongs to it. The notes are a Markdown file that you and the
--- agents can edit.
---
--- This file has what both halves share. `daemon.lua` keeps the notes and guides
--- the agents. `client.lua` has the commands and the view.
 local github = require("naive.github")
 
 local M = {
   directory = naive.paths.data() .. "/epics",
   sections = { "Plan", "Decisions", "Open questions" },
-  order = { "Open questions", "Plan" }, -- First in the view. The others keep the order of the file.
-  folded = { Decisions = true }, -- Sections that start folded.
-  item_chars = 240, -- Longest item that an agent can write.
+  order = { "Open questions", "Plan" },
+  folded = { Decisions = true },
+  item_chars = 240,
   preferences = nil, ---@type string? How you want tasks delegated, such as the agent and model for each kind of work.
-  context_bytes = 16000, -- Notes sent to each new task.
-  poll_ms = 1000, -- How often a visible epic checks its tasks and file.
+  context_bytes = 16000,
+  poll_ms = 1000,
 }
 
--- What an epic keeps in the links of its sessions. The `naive:` prefix hides a
--- link from the ones that agents list.
 M.links = {
   notes = "epic:notes",
-  known = "naive:epic:known", -- Which notes a session knows.
+  known = "naive:epic:known",
   tokens = "naive:epic:tokens",
   started = "naive:epic:started",
   first_pr = "naive:epic:first_pr",
@@ -36,7 +22,6 @@ M.links = {
 M.questions = "Open questions"
 local link = M.links.notes
 
--- Delegated work, unlike a side chat or a subagent of the provider.
 ---@param session Naive.Session
 ---@return boolean
 function M.delegated(session) return session.links["naive:subagent"] == "spawn" end
@@ -77,18 +62,14 @@ Call start_epic only when the user asks for an epic or accepts your suggestion. 
 M.task = [[
 Own this epic deliverable through verification and any authorized publication and CI fixes. Stay within the prompt. Reuse valid checks and rerun those affected by changes. Record only decisions affecting other tasks with update_epic. Escalate blockers promptly. Give one concise result with evidence, PR and remaining risks. Naive sends note changes automatically.]]
 
--- Added when the workspace has watch_pull_request.
 M.watch = {
   coordinator = "A task that opens a pull request watches it and fixes its checks. You hear when they pass or when the task is stuck.",
   task = "If you open a pull request, call watch_pull_request, so that you fix its checks yourself.",
 }
 
--- Notes ------------------------------------------------------------------
-
 ---@param id string
 ---@return string
 function M.path(id)
-  -- The ID can come from an epic:// URI.
   assert(id:match("^[%w-]+$"), "Invalid epic")
   return M.directory .. "/" .. id .. ".md"
 end
@@ -135,7 +116,6 @@ function M.edit(text, section, add, remove)
     table.remove(lines, found)
     if add then table.insert(lines, found, "- " .. squash(add)) end
   elseif add then
-    -- Leave one blank line after the heading.
     if last == first then
       table.insert(lines, first + 1, "")
       last = first + 1
@@ -170,7 +150,6 @@ function M.outline(text)
       section.items = section.items + 1
       table.insert(section.blocks, block)
     elseif not (i == 1 and line:find("^# ")) then
-      -- What is indented below an item belongs to it.
       if not fence and line:find("^%S") and block and block.item and block.gap then block = nil end
       if block then
         block.text = block.text .. "\n" .. (block.item and line:gsub("^  ", "", 1) or line)
@@ -193,9 +172,7 @@ function M.outline(text)
   return kept
 end
 
--- What each session knows --------------------------------------------------
 
--- A short name for a text, to tell which notes are new.
 ---@param text string
 ---@return string
 local function fingerprint(text)
@@ -240,8 +217,6 @@ function M.changes(known, notes, only)
   return #lines > 0 and table.concat(lines, "\n") or nil, kept
 end
 
--- Sessions ---------------------------------------------------------------
-
 ---The coordinator of a session, which can be the session itself.
 ---@param sessions Naive.Session[]
 ---@param id Naive.SessionId
@@ -267,7 +242,6 @@ local states = {
   preparing = "working", sending = "working", working = "working", loading = "working",
 }
 
--- A turn that ended with an open pull request still needs a review and a merge.
 ---@param session Naive.Session
 ---@return string
 local function status(session)
@@ -382,8 +356,6 @@ function M.metrics(coordinator, tasks)
   return delivery, table.concat(parts, " · ")
 end
 
--- Setup ------------------------------------------------------------------
-
 local options = {
   directory = "string", sections = "table", order = "table", folded = "table",
   item_chars = "number", context_bytes = "number", poll_ms = "number", preferences = "string",
@@ -400,7 +372,6 @@ function M.configure(opts)
   for name, value in pairs(opts or {}) do M[name] = value end
 end
 
--- The halves that are on. Each one sets its own.
 M.enabled = {}
 
 function M.is_enabled()

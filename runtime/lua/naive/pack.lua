@@ -11,13 +11,10 @@
 ---@field bundled? boolean Listed in the catalog.
 ---@field done table<string, true> The halves that are set up.
 
--- The halves of a package. A client that cannot show it should not leave its
--- work running in the daemon, so the client goes first.
 local sides = {}
 if naive.role ~= "daemon" then sides[#sides + 1] = "client" end
 if naive.role ~= "client" then sides[#sides + 1] = "daemon" end
 
--- A plugin may already be active through a direct setup() call in init.lua.
 ---@param plugin Naive.Plugin
 ---@return boolean
 local function active(plugin)
@@ -31,7 +28,6 @@ end
 local function exists(module)
   if package.loaded[module] then return true end
   for _, search in ipairs(package.searchers) do
-    -- A file with a syntax error exists too. Requiring it explains the problem.
     local ok, loader = pcall(search, module)
     if not ok or type(loader) == "function" then return true end
   end
@@ -123,7 +119,6 @@ return function(entries)
     loading[module] = true
     local ok, err = pcall(function()
       for _, entry in ipairs(entries_of(module)) do
-        -- A retry must not repeat the half that worked.
         if not plugin.done[entry.name] then
           entry.run(opts)
           plugin.done[entry.name] = true

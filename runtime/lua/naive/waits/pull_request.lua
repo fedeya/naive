@@ -1,9 +1,7 @@
--- Let a schedule wait until a pull request merges or closes. Any pull request
--- works, also one that no session has linked.
 local api = require("naive.github.api")
 local schedules = require("naive.schedules")
 local M = {
-  poll_seconds = 60, -- Between lookups of the pull requests that schedules wait for.
+  poll_seconds = 60,
 }
 local kind = "pull_request"
 local function number(url) return select(2, url:match(api.pull_url)) end
@@ -52,16 +50,13 @@ function M.wait(url)
   assert(naive.g.github ~= false, "The user has disabled GitHub checks")
   assert(type(url) == "string" and #url <= 512 and number(url),
     "Expected https://github.com/owner/repo/pull/number")
-  poll.soon(0) -- It may have merged already.
+  poll.soon(0)
   return { on = kind, key = url, name = "#" .. number(url), when = "when " .. url .. " merges or closes" }
 end
 
--- The same group as the schedules, so that clearing it stops all of them.
 local group = naive.group("schedules", { role = "daemon" })
--- Also picks up saved waits after a restart and those of a session that was paused.
 group:on("session.enter", function() poll.scan() end, { desc = "Check the pull requests that schedules wait for" })
 group:on("daemon.start", function() poll.scan() end, { desc = "Check the pull requests that schedules wait for" })
--- The session that owns the pull request already knows. Do not wait for a lookup.
 group:on("github.merged", function(event)
   if naive.g.schedules == false then return end
   for _, url in ipairs(event.urls) do M.resolved(url, true) end

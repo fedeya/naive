@@ -27,7 +27,6 @@ function M.complete(ctx)
         label = naive.str.truncate(title, 32), detail = "Session · " .. project,
         insert = mentions.reference(title, "session:" .. session.uuid) .. space,
       }
-      -- Leave room for files on the first page of an unfiltered menu.
       if #items == (query == "" and 2 or 10) then break end
     end
   end

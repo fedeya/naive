@@ -180,7 +180,6 @@ fn one_init_file_loads_in_every_role() {
             Role::Daemon => r#"eq({ "daemon" }, sides)"#,
             Role::Client => r#"eq({ "client" }, sides)"#,
         });
-        // Undoing something that this side ignored is harmless too.
         side.lua("close_float()");
         side.lua("assert(require('naive.epic').is_enabled() and require('naive.worktrees').is_enabled())");
         let hint = side.app.keymap.hint(Binding::Pick);
@@ -200,7 +199,6 @@ fn a_file_loads_for_the_role_that_the_caller_names() {
         assert_eq!(config.runtime.role(), role);
         assert_eq!(config.backends.default, "echo");
     }
-    // Only the side that starts agents can tell that one is missing.
     let missing = r#"naive.g.backend = "nobody""#;
     assert!(parse_config(missing, None, Role::Daemon).is_err());
     let client = load(missing, Role::Client);
@@ -333,7 +331,6 @@ fn each_role_loads_its_half_of_the_bundled_plugins() {
             "naive.moves.client",
             "naive.reports.client",
         ] {
-            // init.lua customizes the transcript, so a daemon loads that one.
             let expected = role != Role::Daemon || name == "naive.transcript";
             assert_eq!(has(name), expected, "{name} in {role:?}");
         }
@@ -425,7 +422,6 @@ fn a_lost_connection_fails_calls_and_a_new_one_reloads_shared_state() {
         naive.bridge._attach(nil)
         "#,
     );
-    // Nobody hears these changes.
     pair.daemon
         .lua(r#"state.set("old", nil) state.set("kept", 2) sent = {}"#);
     pair.settle();
@@ -488,7 +484,6 @@ fn a_client_queues_calls_only_until_its_first_connection() {
     pair.connect();
     pair.client.lua(r#"eq({ "early" }, early)"#);
 
-    // A connection that never opened fails what waited for it.
     pair.client = Side::new("", Role::Client);
     pair.client.lua(ask);
     pair.client.lua("naive.bridge._attach(nil)");
@@ -525,7 +520,6 @@ fn an_earlier_connection_cannot_deliver_or_answer_anything() {
     pair.daemon.lua(
         r#"assert(finish) old({ type = "event", topic = "demo.event", payload = "in flight" })"#,
     );
-    // The new connections replace the old ones without closing them first.
     pair.connect();
     pair.daemon.lua(
         r#"
@@ -673,7 +667,6 @@ fn an_epic_keeps_its_notes_in_the_daemon_and_shows_them_in_the_client() {
         })
         "#,
     );
-    // The host sends the link to its clients.
     let link: String = pair
         .daemon
         .runtime
@@ -748,7 +741,6 @@ fn epic_notes_that_arrive_late_show_their_sections() {
         assert(not shown():find("Port tokens", 1, true))
         "#,
     );
-    // No poll runs, because nothing shows the resource yet.
     pair.settle();
     pair.client.lua(
         r#"
@@ -758,6 +750,54 @@ fn epic_notes_that_arrive_late_show_their_sections() {
         end
         "#,
     );
+}
+
+#[test]
+fn a_hidden_epic_cancels_its_poll() {
+    let mut pair = Pair::with_sessions(
+        r#"
+        naive.on_client(function()
+          local register = naive.resources.register
+          function naive.resources.register(scheme, provider)
+            if scheme == "epic" then epic_view = provider end
+            return register(scheme, provider)
+          end
+        end)
+        naive.pack.add("naive.epic")
+        "#,
+    );
+    pair.daemon
+        .lua(r##"naive.fs.read = function() return "# Move login\n" end"##);
+    pair.client.lua(
+        r#"
+        sessions[1].links["epic:notes"] = "a"
+        armed, on = {}, {}
+        local defer, cancel = naive.defer, naive.cancel_timer
+        function naive.defer(ms, callback, ...)
+          if ms == require("naive.epic").poll_ms then armed[callback] = true end
+          return defer(ms, callback, ...)
+        end
+        function naive.cancel_timer(callback)
+          armed[callback] = nil
+          return cancel(callback)
+        end
+        epic_view.open("epic://a").setup({ on = function(_, name, callback) on[name] = callback end })
+        on.visible()
+        "#,
+    );
+    pair.settle();
+    pair.client.lua(
+        r#"
+        assert(next(armed), "a visible epic polls")
+        on.hidden()
+        assert(not next(armed), "a hidden epic keeps its timer")
+        on.visible()
+        on.dispose()
+        "#,
+    );
+    pair.settle();
+    pair.client
+        .lua(r#"assert(not next(armed), "a late reply armed a closed epic")"#);
 }
 
 #[test]
@@ -938,7 +978,6 @@ fn only_the_daemon_prepares_the_directory_of_a_session() {
             side.runtime
                 .update(&mut side.app, Msg::Resolved(token, Ok("/work".into())));
             side.check();
-            // The prompt waits for the daemon.
             let session = side.app.current().unwrap();
             assert!(session.queued(), "{role:?}");
             let started = matches!(session.setup, Some(naive_client::Setup::Running { .. }));

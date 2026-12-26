@@ -6,7 +6,6 @@ local function slug(name)
   return name:match("^github%.com/([%w_.-]+/[%w_.-]+)$") or name:match("^[%w_.-]+/[%w_.-]+$")
 end
 
--- gh repo set-default records the chosen remote or its parent in Git config.
 local function repository(cwd, done)
   local override = os.getenv("GH_REPO")
   if override and override ~= "" then return done(slug(override)) end

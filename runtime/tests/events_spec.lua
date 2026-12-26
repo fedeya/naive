@@ -1,6 +1,5 @@
 local t = require("test")
 
--- Drain actions explicitly so we can unsubscribe between emission and delivery.
 local queue = {}
 naive.defer = function(ms, callback)
   t.eq(0, ms)
@@ -73,7 +72,6 @@ t.describe("Event listeners", function()
     t.eq({ "daemon", "both", "client" }, heard())
     listen("daemon", true)
     t.eq({ "both", "client", "daemon" }, heard())
-    -- Without a role, the group is everything with its name.
     naive.group("review", { clear = true })
     t.eq({}, heard())
   end)

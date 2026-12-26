@@ -1,4 +1,3 @@
--- The :worktrees command. The daemon answers what it shows.
 local worktrees = require("naive.worktrees")
 local M = {}
 
@@ -23,12 +22,8 @@ local function command(arg)
   if arg and arg ~= "" and arg ~= "size" then
     return naive.notify("Use :worktrees or :worktrees size")
   end
-  local root
-  for _, s in ipairs(naive.sessions.list()) do
-    if s.active then
-      root = s.root
-    end
-  end
+  local active = naive.sessions.list({ active = true })[1]
+  local root = active and active.root
   if not root then
     return naive.notify("Open a project first")
   end

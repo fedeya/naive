@@ -1,4 +1,3 @@
--- Show what other agents wrote as one row for each of them.
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 
@@ -26,12 +25,9 @@ local function summary(room, mark, title, detail, color)
   }
 end
 
--- One row per agent. The keys start with its position, so that opening the row
--- can find the session.
 local function rows(describe)
   return function(item, view)
     local text, blocks = view.text(), {}
-    -- Leave room for the gutters and the fold marker.
     local room = view.width - 2 * naive.transcript.gutter - 2
     for i, agent in ipairs(item.data.origin.data.agents) do
       local mark, title, detail, color, body = describe(agent, text:sub(agent.first, agent.last))

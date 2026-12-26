@@ -114,7 +114,6 @@ impl Viewport {
                 length,
             };
         }
-        // At actual size, the last cell can be partially covered.
         let covered = if self.zoom == 1.0 {
             covered.ceil()
         } else {
@@ -155,7 +154,6 @@ impl Thumbnail {
     /// Samples for the same region that a terminal with graphics shows.
     pub fn view(&self, view: &Viewport, (x, y): (Section, Section)) -> Vec<PixelRow> {
         let (w, h) = self.image.dimensions();
-        // Rounding can push a crop just past the edge, which the resizer rejects.
         let crop = |section: Section, size: u32, samples: u32| {
             let samples = f64::from(samples);
             let scale = samples / f64::from(size.max(1));
@@ -168,12 +166,22 @@ impl Thumbnail {
         self.sample(x.cells.into(), u32::from(y.cells) * 2, options)
     }
 
-    fn sample(&self, width: u32, height: u32, options: ResizeOptions) -> Vec<PixelRow> {
+    /// Resample the already decoded color samples without reading the original PNG.
+    pub fn scaled_rgba(&self, width: u32, height: u32) -> Vec<u8> {
+        self.resize(width, height, ResizeOptions::new()).into_raw()
+    }
+
+    fn resize(&self, width: u32, height: u32, options: ResizeOptions) -> RgbaImage {
         let mut pixels = RgbaImage::new(width, height);
         let options = options.resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom));
         Resizer::new()
             .resize(&self.image, &mut pixels, &options)
             .expect("both images use RGBA8");
+        pixels
+    }
+
+    fn sample(&self, width: u32, height: u32, options: ResizeOptions) -> Vec<PixelRow> {
+        let pixels = self.resize(width, height, options);
         let mut rows = Vec::new();
         for y in (0..pixels.height()).step_by(2) {
             let bottom = (y + 1).min(pixels.height() - 1);
@@ -238,12 +246,10 @@ mod tests {
             length,
         };
         let sections = |view: Viewport| view.sections((50, 30), view.cell);
-        // Actual size overflows the width. The height is centered.
         assert_eq!(
             sections(view(1.0, (0.5, 0.5))),
             (section(0, 50, 250.0, 500.0), section(5, 20, 0.0, 400.0))
         );
-        // The edges of the image stop at the edges of the view.
         assert_eq!(
             sections(view(2.0, (0.0, 1.0))),
             (section(0, 50, 0.0, 250.0), section(0, 30, 100.0, 300.0))
@@ -253,7 +259,6 @@ mod tests {
             (section(12, 25, 0.0, 1000.0), section(12, 5, 0.0, 400.0))
         );
 
-        // Two samples, red on the left and blue on the right.
         let rgba = STANDARD.encode([255, 0, 0, 255, 0, 0, 255, 255]);
         let image = Thumbnail::new(rgba.as_bytes(), 2, 1, 8, 8).unwrap();
         let right = view(4.0, (1.0, 0.5));
@@ -266,7 +271,6 @@ mod tests {
     fn a_whole_image_never_samples_past_its_thumbnail() {
         let rgba = STANDARD.encode(vec![255; 128 * 61 * 4]);
         let image = Thumbnail::new(rgba.as_bytes(), 128, 61, 128, 40).unwrap();
-        // The height of 990x468 scales to slightly more than 61 rows.
         for size in (129..2000).map(|w| (w, w * 61 / 128)).chain([(990, 468)]) {
             for (zoom, center) in [(0.1, 0.5), (3.0, 1.0)] {
                 let view = Viewport {

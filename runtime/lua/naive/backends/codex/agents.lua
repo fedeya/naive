@@ -1,4 +1,3 @@
--- Both app-server representations can occur in a single transcript.
 local states = {
   running = "running", pendingInit = "running", started = "running", interacted = "running",
   completed = "completed", interrupted = "interrupted", errored = "failed",

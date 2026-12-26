@@ -1,5 +1,3 @@
--- A recap for someone returning to a session. The daemon asks the agent. Each
--- client decides when to ask and shows what it got.
 local M = {}
 
 M.prompt = [[Write a one-line recap for someone returning to this coding session. Use the user's language. Say what they were trying to do, where the work stands and the next step if known. Be specific, plain text, preferably under 100 characters and never more than 400. Omit headings and greetings. Do not answer the conversation.]]
@@ -24,7 +22,6 @@ naive.on_daemon(function()
       agent = args.agent, prompt = M.prompt,
       input = { chat = require("naive.conversation").excerpt(turns, 24000) },
     }
-    -- The conversation went on, so the answer is about something old.
     if naive.sessions.revision(id) ~= revision then return { stale = true } end
     local text = clean(answer)
     if not text then return nil, reason end

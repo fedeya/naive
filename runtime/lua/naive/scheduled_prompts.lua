@@ -1,5 +1,3 @@
--- Send a prompt to a session when one of its schedules is due. This is the
--- action that agents schedule with `schedule_prompt`.
 local schedules = require("naive.schedules")
 local M = {}
 
@@ -12,11 +10,8 @@ local M = {}
 function M.send(session, intro, text, label)
   local id = session.id
   if not naive.sessions.turns(id, { last = 1, items = 0 }) then naive.sessions.load(id) end
-  -- Loading takes time. The user may have sent a prompt meanwhile.
-  for _, now in ipairs(naive.sessions.list({ writable = true })) do
-    if now.id == id and now.busy then return 5 end
-  end
-  -- Try again later instead of losing a run to a slow provider.
+  local now = naive.sessions.list({ id = id, writable = true })[1]
+  if now and now.busy then return 5 end
   if not naive.sessions.turns(id, { last = 1, items = 0 }) then return 300 end
   naive.sessions.follow_up(id, intro .. text, {
     origin = { kind = "naive.schedule", data = { first = #intro + 1, label = label } },
@@ -24,11 +19,9 @@ function M.send(session, intro, text, label)
 end
 
 schedules.register("prompt", {
-  -- A prompt needs the turn to be over.
   ready = function(_, session) return not session.busy end,
   describe = function(entry) return entry.args.prompt end,
   run = function(entry, session)
-    -- A prompt that waited says what happened.
     local event = entry.event or {}
     local intro = "Naive: scheduled prompt " .. entry.id .. "." .. (event.text and " " .. event.text or "") .. "\n\n"
     return M.send(session, intro, entry.args.prompt, event.label)
@@ -37,7 +30,6 @@ schedules.register("prompt", {
 
 naive.on_client(function()
   local ui = require("naive.ui")
-  -- Nobody typed this prompt now, so it takes one row, named after what it waited for.
   naive.transcript.origins["naive.schedule"] = function(item, view)
     local data = item.data.origin.data
     local text = view.text():sub(data.first)
@@ -79,10 +71,9 @@ end
 ---@param ctx Naive.AgentContext
 function M.show(ctx)
   local rows = naive.json.decode("[]")
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.id == ctx.session then
-      for _, entry in ipairs(schedules.list(session)) do rows[#rows + 1] = schedules.describe(entry) end
-    end
+  local session = naive.sessions.list({ id = ctx.session })[1]
+  if session then
+    for _, entry in ipairs(schedules.list(session)) do rows[#rows + 1] = schedules.describe(entry) end
   end
   return { schedules = rows, now = os.date("%Y-%m-%d %H:%M, %A") }
 end

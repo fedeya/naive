@@ -1,7 +1,4 @@
 -- Inspect disk usage and clean idle worktrees
---
--- This file has what both halves share. `daemon.lua` looks at the worktrees and
--- cleans them. `client.lua` has the command and its dialogs.
 local M = {}
 
 ---@class Naive.WorktreeCleanup
@@ -33,10 +30,8 @@ local function policy(root, options)
   return { command = { table.unpack(argv) }, after_days = days }
 end
 
--- The projects that can be cleaned, by root.
 ---@type table<string, Naive.WorktreeCleanup>
 M.policies = {}
--- The halves that are on. Each one sets its own.
 M.enabled = {}
 
 function M.is_enabled()

@@ -92,7 +92,6 @@ pub fn lua_for(file: Option<&Path>) -> mlua::Result<Lua> {
 
 fn parse_config(source: &str, file: Option<&Path>, role: Role) -> mlua::Result<Config> {
     let lua = lua_for(file)?;
-    // Expand <leader> after init.lua finishes, including in the defaults.
     let (settings, finish): (Table, Function) = lua.load(include_str!("keymap.lua")).call((
         DEFAULT_LEADER.to_string(),
         Keymap::DEFAULT_INSERT_TIMEOUT_MS,
@@ -166,8 +165,6 @@ fn parse_config(source: &str, file: Option<&Path>, role: Role) -> mlua::Result<C
         }
         appearance.inactive_dim = dim;
     }
-    // A client leaves the user's agents to the daemon, so its registry cannot
-    // check the default one.
     let chosen = settings.get::<mlua::Value>("backend")?;
     if !role.has_daemon() {
         settings.set("backend", bundled)?;

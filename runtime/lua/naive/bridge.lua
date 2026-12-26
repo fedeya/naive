@@ -1,7 +1,3 @@
--- Messages between the halves of a plugin, one in the daemon and one in each
--- client. A single process delivers them at once. Otherwise the host connects
--- both sides, and replies arrive later. Payloads are plain data either way, so a
--- plugin that works in one process also works across a connection.
 local tasks = require("naive.task")
 
 ---@class Naive.Bridge
@@ -22,19 +18,13 @@ local listeners, handlers = {}, {}
 local waiting = {}
 ---@type (fun(message: Naive.BridgeMessage, peer?: unknown))?
 local send
--- What a client sends before its first connection. Without a queue, a message
--- that has no connection fails or gets lost.
 ---@type Naive.BridgeMessage[]?
 local queue = naive.role == "client" and {} or nil
--- Changes with each connection, so that an earlier one cannot do anything.
 local connection = 0
 local requests = 0
--- What a client asks for again whenever it connects.
 ---@type fun()[]
 local mirrors = {}
 
--- What JSON marks as an array stays one, even when it is empty. The mark is
--- protected, so getmetatable only tells that it is there.
 local array = getmetatable(naive.json.decode("[]"))
 
 ---Copy plain data and refuse what could not reach another process.
@@ -89,7 +79,6 @@ end
 ---@param payload unknown
 local function deliver(topic, payload)
   for _, listener in ipairs { table.unpack(listeners[topic] or {}) } do
-    -- Each listener can wait, and one that fails does not stop the others.
     local ok, err = pcall(tasks._invoke, listener, plain(payload))
     if not ok then
       naive.defer(0, function()
@@ -154,7 +143,6 @@ function M.on(topic, fn)
   assert(type(fn) == "function", "expected a listener")
   local list = listeners[topic] or {}
   listeners[topic] = list
-  -- The same function can listen twice, so each entry needs its own identity.
   local function entry(payload)
     return fn(payload)
   end
@@ -202,7 +190,6 @@ function M.call(method, payload, done)
     if not done then
       return run(method, payload)
     end
-    -- The handler waits in a task of its own, not in the caller's.
     tasks._invoke(function()
       done(run(method, payload))
     end)
@@ -262,7 +249,6 @@ function M.shared(name, changed)
       end
     end
     M.on(name, apply)
-    -- Changes are lost without a connection, so each new one starts over.
     local function load()
       M.call(name, nil, function(entries)
         if not entries then
@@ -307,7 +293,6 @@ end
 ---@return fun(message: Naive.BridgeMessage, peer?: unknown)?
 function M._attach(to)
   assert(not combined, "a single process needs no connection")
-  -- Calls made before the first connection still wait for it.
   if send or not to then
     abandon()
   end
@@ -325,7 +310,6 @@ function M._attach(to)
     to(message)
   end
   return function(message, peer)
-    -- Messages arrive outside of an action. Each one gets its own.
     naive.defer(0, function()
       if current ~= connection then
         return
@@ -334,7 +318,6 @@ function M._attach(to)
         deliver(message.topic, message.payload)
       elseif message.type == "request" then
         local result, reason = run(message.method, message.payload)
-        -- The handler can wait. Nobody on a later connection asked for this.
         if current == connection then
           post({ type = "reply", id = message.id, payload = result, error = reason }, peer)
         end

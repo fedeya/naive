@@ -142,6 +142,8 @@ Code that both halves need goes in `init.lua`, which they `require`. The halves 
 
 In a single process the callback of `call` can run before `call` returns. Across a connection it runs later. What a client sends before its first connection waits for it. After that, a call fails with a reason if there is no connection or it ends first, and Naive never sends it again.
 
+A renderer can read shared state with `get(key)`. The other functions need an action, a lifecycle callback or a [loader](#loading-data-for-renderers).
+
 ### Files and programs of the host
 
 `naive.fs` and `naive.system` use the computer where the Lua code runs. A client can be on another one, so use `naive.host` for anything under `session.cwd`.
@@ -624,7 +626,9 @@ Use `naive.sessions.list({ link_prefix = "my-plugin:", writable = true })` to ch
 
 The session may have changed by the time a background lookup returns. Read `naive.sessions.list({ id = id, writable = true })[1]` before applying a change. The ID filter selects a single local slot before checking ownership or copying session data. The result is empty if the session is missing, deleted, held by another workspace or excluded by `link_prefix`. Each snapshot includes `busy` and `has_draft`.
 
-`naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
+Use `naive.sessions.list({ active = true })[1]` for the current session or `naive.sessions.list({ uuid = uuid })[1]` for a persistent session ID. The host filters before copying snapshots. All supplied filters must match. An invalid UUID or a missing active session produces an empty list. Omitting `active` or setting it to false leaves the selection unrestricted by focus.
+
+`naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach. Call `naive.cancel_timer(callback)` with the same function to remove its pending timer. A callback that already started can still finish. Check the owner or request identity before applying late results. Stop subscriptions and cancel timers when the owner is disposed.
 
 Timer, process and network callbacks run without requesting a frame. This includes event listeners dispatched by a timer and actions resumed after I/O. Naive redraws for changes to sessions, windows and dialogs, for notifications and for callback errors.
 
@@ -637,6 +641,30 @@ naive.system({ "git", "branch", "--show-current" }, { cwd = cwd }, function(resu
   naive.ui.redraw()
 end)
 ```
+
+### Loading data for renderers
+
+**Migration for plugins** — Calling `naive.defer`, `naive.ui.redraw`, listener registration, filesystem I/O, image decoding, `naive.system`, network setup or the functions of [`naive.bridge`](#bridge) during rendering now raises a Lua error. This includes workspace and row renderers, floats, previews and transcript components. Use an action or a resource lifecycle callback when you know when to start work. For data discovered while drawing, create a loader during setup and return cached content while it runs.
+
+```lua
+local ui = naive.ui
+local cache = {}
+local request = ui.loader(function(path)
+  if cache[path] then return end
+  cache[path] = naive.fs.read(path) or "Unavailable"
+  ui.redraw()
+end)
+
+local function preview(path)
+  if cache[path] then return cache[path] end
+  request(path)
+  return "Loading…"
+end
+```
+
+`local request, pending = ui.loader(load, limit)` creates a queue for one loader. A successful render callback publishes its requests. If the callback fails, its requests are discarded. Outside rendering, requests enter the queue immediately. Each key schedules a separate action. Calling `request(key, value)` again before that action starts replaces its value. Keys can be strings or integers. The optional positive integer limit drops additional distinct keys when the queue is full. Retry on the next redraw.
+
+`pending(key)` reports queued work until the action starts. It excludes requests still inside the current render and work already running. Track in-flight I/O separately, check that the owner is still live, and request a redraw when the result changes. Scope caches to their owner or bound their size. The render checks cover common APIs and leave ordinary Lua state under plugin control.
 
 ### Schedules
 
@@ -859,6 +887,7 @@ end
   - To put several images on one line, reserve spaces in its text and set `line.graphics = { { column = 0, pixels = left[i].pixels }, { column = 24, pixels = right[i].pixels } }`. These strips draw over the text at zero-based columns. A file browser can show adjacent thumbnails and use the click column to open one.
 - `ui.image { thumbnail = image, on_click = callback }` centers a [thumbnail](transcript.md#image-previews) in the available space, preserving its aspect ratio. A plugin can use it in a full-screen viewer or next to text in a report dialog. The optional callback receives the one-based image row.
   - Set `zoom` to choose the scale in terminal pixels per pixel of the original file. `zoom = 1` shows the actual size. `x` and `y` choose the image point at the center, from 0 to 1. The view stops at the edges of the image and centers a side that fits. Without `ctx.cell` there are no pixels to measure, so the image fits the view.
+  - A small scaled image may need less than one terminal cell. For example, `ui.image { thumbnail = icon, zoom = 0.75 }` draws a 16×16 icon at 12×12 pixels. For a fully visible image that needs fractional cells, the native painter can resample the thumbnail colors and place the result at pixel offsets. It limits each extra raster to 10,240 pixels (the thumbnail sample budget). Larger scaled placements use whole cells and reuse the transmitted graphic. The original at 100% uses its own pixels directly.
   - `on_scroll(step, at)` works as in `ui.text`, also on the margins. `on_drag(columns, rows)` reports the cells moved since the last call with the left button down and continues outside the view. The plugin decides what each gesture does.
 - `ui.field { placeholder = ... }` places the text field. A dialog can have one.
 - `ui.rule()` draws a line that joins the frame around it.
@@ -929,8 +958,9 @@ local branch, status = naive.task.all({
 - With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues bytes exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
 - `opts.binary = true` preserves stdout bytes, including NUL and invalid UTF-8, in the Lua string `result.stdout`. Add `opts.on_stdout` to receive the bytes as they arrive, in one string split anywhere. Protocols such as LSP, whose messages do not end in a newline, need this. Stderr stays text. Use binary capture for Git blobs or screenshots.
-- From a suspendable action or exit callback, `naive.image.decode(bytes)` returns a thumbnail for `ui.image` or `ui.image_rows`. Decoding runs on a worker with the transcript’s [image limits and cache](transcript.md#image-previews). It returns nil for unsupported or oversized data or a full queue. The bytes can come from any source. Pass a [placeholder’s source](transcript.md#image-previews) instead of bytes to read the measured file on the decoder thread.
+- From a suspendable action or exit callback, `naive.image.decode(bytes)` returns a thumbnail for `ui.image` or `ui.image_rows`. Decoding runs on a worker with the transcript’s [image limits and cache](transcript.md#image-previews). If the shared queue is full, the action stays suspended until a slot opens. Unsupported, oversized, missing or changed inputs return nil. The bytes can come from any source. Pass a [placeholder’s source](transcript.md#image-previews) instead of bytes to read the measured file on the decoder thread.
 - `naive.image.original(thumbnail)` waits in the same way and returns a copy of the thumbnail with all the pixels of its source, for `ui.image` with a `zoom`. Show the preview until it is ready. It returns nil if the workspace no longer has the source. Call `image.graphic:release()` when you finish, because the pixels can take up to 24 MiB. See the [viewer](../runtime/lua/naive/images.lua) for an example.
+- Both image calls share one decoder per workspace with four queue slots. Cancelling the calling task stops it from waiting and skips work that has not started. An active decode can finish, but its result is discarded. The viewer cancels its original image request on close and leaves shared thumbnail loads running.
 - The result contains `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Check `result.error` and `result.code` in either form.
 - The callback form returns a process with a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
 
@@ -1874,7 +1904,7 @@ table.insert(require("naive.references").sources, {
 })
 ```
 
-The composer matches a label prefix or text anywhere in the detail. It replaces the last word with the chosen `text` and a space. The `items` callback runs during rendering. Return cached rows and an optional empty-list hint, and use `naive.defer` to schedule any I/O. An optional `enabled()` callback can hide a source.
+The composer matches a label prefix or text anywhere in the detail. It replaces the last word with the chosen `text` and a space. The `items` callback runs during rendering. Return cached rows and an optional empty-list hint, and request missing data with a [loader](#loading-data-for-renderers). An optional `enabled()` callback can hide a source.
 
 ### Search files from Lua
 
@@ -1939,7 +1969,7 @@ display(engine:complete(ctx, display))
 
 The first call immediately returns `items`, `range`, `pending` and an optional `hint`. When a pending source refreshes its cache, the engine repeats the query and passes the new result to the callback. A newer query on the same engine supersedes earlier callbacks. Use a fresh context for each edit.
 
-A source waiting on I/O can return `{}, "Loading…", true`. Schedule work with `naive.defer`, store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback and should call `naive.ui.redraw()` when results arrive. Cache in-flight lookups to avoid starting a process for each frame.
+A source waiting on I/O can return `{}, "Loading…", true`. Request work with a [loader](#loading-data-for-renderers), store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback and should call `naive.ui.redraw()` when results arrive. Cache in-flight lookups to avoid starting a process for each frame.
 
 ## Lua workspace
 

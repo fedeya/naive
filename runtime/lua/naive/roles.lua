@@ -1,7 +1,3 @@
--- One init.lua configures the daemon, which owns sessions and agents, and each
--- client, which draws them. `naive.role` is "daemon", "client" or "combined"
--- when a single process does both. What a file registers for the other side does
--- nothing here. Asking the other side for something is an error.
 local M = {}
 local daemon, client = naive.role ~= "client", naive.role ~= "daemon"
 
@@ -27,7 +23,6 @@ end
 
 local function nothing() end
 
--- Stands for a registration of the other side. Some return a way to undo them.
 local function ignored()
   return nothing
 end
@@ -46,8 +41,6 @@ local function wrong(name)
   end
 end
 
--- Reading a field works, so that init.lua can pass `naive.windows.zoom` to a
--- mapping that this side ignores. Calling it does not.
 ---@param name string
 ---@param registrations? table<string, function>
 local function unavailable(name, registrations)
@@ -69,7 +62,6 @@ local function guard(namespace, name, keys)
   end
 end
 
--- Each client shows what the daemon notifies.
 local function forward_notices()
   local bridge, last = naive.bridge, 0
   function naive.notify(content, opts)
@@ -98,7 +90,6 @@ local function without_client()
 
   local ui = naive.ui
   ui.root, ui.redraw, ui.float, ui.panel = nothing, nothing, ignored, nothing
-  -- Theme values can name anything here, because nobody draws them.
   ui.highlight = setmetatable({}, {
     __index = function()
       return nothing
@@ -107,7 +98,6 @@ local function without_client()
   local input = ui.input
   local ask = wrong("naive.ui.input")
   function ui.input(spec)
-    -- A table describes a field. Text asks the user.
     if type(spec) == "string" then
       return ask()
     end
@@ -127,7 +117,6 @@ local function without_client()
   })
   naive.terminals.on_toggle = nothing
   guard(naive.terminals, "naive.terminals", { "open", "title", "current" })
-  -- Drafts and the focused session belong to each client.
   guard(naive.sessions, "naive.sessions", { "focus", "edit", "draft", "set_draft", "submit", "prefetch" })
   guard(naive.requests, "naive.requests", { "list", "approve", "decline" })
   naive.quit = wrong("naive.quit")
@@ -138,12 +127,9 @@ local function without_daemon()
   naive.tools.register, naive.tools.remove = nothing, nothing
   guard(naive.tools, "naive.tools", { "call", "describe", "wait" })
   naive.instructions.add, naive.instructions.remove, naive.instructions.clear = nothing, nothing, nothing
-  -- A checkout runs programs next to the sessions.
   guard(naive.sessions, "naive.sessions", { "prepare", "place", "report", "fail" })
 end
 
--- Modules that init.lua can also reach without `require`. A daemon loads the
--- transcript only if init.lua customizes it.
 local modules = { transcript = true, defaults = true, checkouts = true, schedules = true }
 
 ---Adapt the API to the role, before any other bundled module or init.lua uses it.
@@ -170,7 +156,6 @@ function M.install_backends()
   end
   local backends, list = naive.backends, naive.backends.list
   local named = {}
-  -- Only the daemon starts them. Pickers still offer what init.lua adds.
   function backends.register(name)
     named[name] = true
   end

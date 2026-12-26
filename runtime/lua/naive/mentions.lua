@@ -5,7 +5,6 @@ function M.reference(title, target)
   return "@[" .. label .. "](" .. target .. ")"
 end
 
--- Scan both kinds together so ranges stay in draft order.
 local mention = "()@%[([^%[%]\r\n]+)%]%(([^()\r\n]+)%)()"
 
 local function display(_, label, target)

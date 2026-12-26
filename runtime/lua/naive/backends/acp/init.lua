@@ -1,5 +1,3 @@
--- One private ACP process per turn or history replay. The caller supplies
--- CLI discovery and any provider-specific history and directory handling.
 local dispatcher = require("naive.rpc")
 local worker = naive --[[@as Naive.Worker]]
 local transcript = require("naive.backends.acp.transcript")
@@ -19,8 +17,6 @@ local function servers(server)
   return { { name = "naive", command = server.command, args = server.args, env = env } }
 end
 
--- Naive publishes choices per backend. Keep the default local to the ACP
--- session so opening a project never selects its model in another project.
 local function options(config, keys, agent)
   local specs = {}
   for _, option in ipairs(config) do
@@ -50,8 +46,6 @@ local function close(state)
   state.process:close()
 end
 
--- An agent can name the first prompt in parallel with the main response. The
--- update can precede the first token or arrive after session/prompt returns.
 local function suggest_title(state, title)
   if not state.title_deadline or os.time() > state.title_deadline then return end
   if type(title) ~= "string" or not title:find("%S") then return end
@@ -66,8 +60,6 @@ local function suggest_title(state, title)
   end
 end
 
--- ACP has no separate acknowledgment for session/prompt. Wait for evidence
--- that the agent accepted the message before binding the local conversation.
 local function accepted(state)
   if state.delivery then
     state.delivery()
@@ -93,7 +85,6 @@ local function permission(state, params, id, name)
   local actions, values = {}, {}
   local shortcuts = { allow_once = "approve", reject_once = "decline" }
   for _, option in ipairs(params.options) do
-    -- Never persist an approval, even if the provider lists "always" first.
     if state.allow_once and option.kind == "allow_once" and type(option.optionId) == "string" then
       return state.rpc:reply(id, { outcome = { outcome = "selected", optionId = option.optionId } })
     end
@@ -194,8 +185,6 @@ local function connect(agent)
           cwd = directory, sessionId = native_id, mcpServers = servers(server),
         }, function(response, failure)
           if failure then
-            -- An agent or another client can move a session to another project.
-            -- OpenCode then rejects the old directory and reports the new one.
             local moved = agent.locate and native_id and type(failure.data) == "table" and failure.data.directory
             if not retried and type(moved) == "string" and moved ~= directory then return open(moved, true) end
             return fail(problem(name, failure))
@@ -254,8 +243,6 @@ local function connect(agent)
     }, function(result, err)
       if state.cancelled then return end
       pending.waiting = false
-      -- Only an explicit promptRequired response permits sending this text
-      -- as a new prompt. Never retry an ambiguous delivery.
       if err or result.outcome ~= "promptRequired" then
         state.pending = nil
         if err then
@@ -341,10 +328,8 @@ local function connect(agent)
           state.delivery = pending.done
           prompt(pending.text)
         end
-        -- The prompt may end before its last steering reply arrives.
         if state.pending and state.pending.waiting then state.ended = advance else advance() end
       end)
-      -- ACP can stay silent until the first token. Keep delivery unconfirmed.
       run:progress("working")
     end
 

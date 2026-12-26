@@ -1,4 +1,3 @@
--- Commands, the view of the tasks and notes, and the marks in the sidebar.
 local epic = require("naive.epic")
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
@@ -38,20 +37,17 @@ local labels = {
 local function row(task, width)
   local session = task.session
   local details, pulls, chosen = {}, github.label(session), epic.model(session)
-  -- The pull request already says that it is open.
   if task.state ~= "done" and task.state ~= "review" then
     details[1] = labels[task.state]
   end
   if pulls ~= "" then
     details[#details + 1] = pulls
   end
-  -- A narrow split cuts the end first.
   if chosen then
     details[#details + 1] = chosen.label or chosen.value
   end
   details[#details + 1] = conversation.agent(session.provider)
   local room = width - 7
-  -- Keep the state on a narrow split. The title can take the rest.
   local detail = naive.str.truncate(table.concat(details, " · "), math.max(0, room * 3 // 5))
   local title =
     naive.str.truncate(epic.squash(conversation.title(session)), math.max(0, room - naive.str.width(detail) - 1))
@@ -113,7 +109,6 @@ local function section(buf, id, label, count, style, children)
   }, children)
 end
 
--- One row per item. Those that need more unfold.
 ---@param buf Naive.Buffer
 ---@param id string
 ---@param lines Naive.Span[][]
@@ -125,7 +120,6 @@ local function item(buf, id, lines)
   end
   local open = buf:open(id)
   table.insert(first, 1, ui.span(open and "    ▾ " or "    ▸ ", "muted"))
-  -- A wrapped line keeps the space where it broke.
   if not open then
     first[#first + 1] = ui.span(first[#first].text:find(" $") and "…" or " …", "muted")
   end
@@ -150,7 +144,6 @@ local function contents(buf, parts, tasks, width, markdown)
     local seen = {}
     for _, block in ipairs(part.blocks) do
       if block.item then
-        -- Follow the text, so a fold stays put when other items change.
         local id = ("item:%s:%s"):format(part.name or "", block.text)
         seen[id] = (seen[id] or 0) + 1
         item(buf, seen[id] > 1 and id .. ":" .. seen[id] or id, markdown(block, 10))
@@ -166,7 +159,6 @@ local function contents(buf, parts, tasks, width, markdown)
     notes(parts[1])
     first = 2
   end
-  -- What waits for the user goes above the tasks.
   if parts[first] and parts[first].name == epic.questions then
     local part = parts[first]
     section(buf, "section:" .. epic.questions, epic.questions, part.items, "warning", function()
@@ -225,7 +217,6 @@ local resource = {
     if not id then
       return
     end
-    -- The notes come from the daemon, so a view can open before they arrive.
     local text, file, failed = "", nil, nil
     local function read(done)
       bridge.call("epic.notes", id, function(latest, reason)
@@ -236,11 +227,8 @@ local resource = {
         done(latest and latest.text)
       end)
     end
-    -- Rendering cannot list sessions or read files, so keep a copy.
     local tasks, visible, expanded = {}, false, {}
     local delivery, tokens = "", ""
-    -- A task update can redraw the panel without changing any of its notes.
-    -- Keep one width per resource. Folds decorate copies of the cached lines.
     local parts, lines, width = epic.outline(text), {}
     local function markdown(block, indent)
       if not lines[block] then
@@ -300,10 +288,15 @@ local resource = {
       end
       read(function(latest)
         update(latest)
-        naive.defer(epic.poll_ms, poll)
+        if visible then
+          naive.defer(epic.poll_ms, poll)
+        end
       end)
     end
-    -- Show the tasks until the notes arrive.
+    local function stop()
+      visible = false
+      naive.cancel_timer(poll)
+    end
     refresh()
     read(update)
     if failed then
@@ -316,12 +309,8 @@ local resource = {
           visible = true
           poll()
         end)
-        resource:on("hidden", function()
-          visible = false
-        end)
-        resource:on("dispose", function()
-          visible = false
-        end)
+        resource:on("hidden", stop)
+        resource:on("dispose", stop)
       end,
       render = function(win)
         local buf = ui.buffer {
@@ -390,15 +379,9 @@ local resource = {
   end,
 }
 
--- Commands ---------------------------------------------------------------
-
 ---@return Naive.Session?
 local function active()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then
-      return session
-    end
-  end
+  return naive.sessions.list({ active = true })[1]
 end
 
 ---@param text string
@@ -410,7 +393,6 @@ local function start(text)
   if epic.find(naive.sessions.list(), session.id) then
     return naive.notify("This session already belongs to an epic · :epics")
   end
-  -- The composer has not cleared a /epic prompt yet.
   local draft = naive.sessions.draft(session.id)
   local empty = not draft:find("%S") or draft:find("^/epic%s") or draft == "/epic"
   local id = session.id
@@ -434,7 +416,6 @@ local function start(text)
     end)
   end
 
-  -- The agent knows the conversation, so let it write the notes.
   if naive.g.mcp == false then
     return naive.notify("Epics need the Naive tools · naive.g.mcp")
   end
@@ -495,8 +476,6 @@ local function show()
   end)
 end
 
--- Mark the coordinator in the sidebar. Finished tasks leave that list, so the
--- count is the only trace of them there. The rows below show what needs you.
 ---@param session Naive.Session
 ---@param sessions Naive.Session[]
 local function decorate(session, sessions)

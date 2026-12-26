@@ -1,4 +1,3 @@
--- Show pull requests and ask the daemon to look again.
 local pr = require("naive.github.api").pull_url
 local bridge = naive.bridge
 
@@ -16,7 +15,6 @@ return function(M)
     return false
   end
 
-  -- A PR with conflicts waits for you. Any other open one waits for somebody else.
   local organize = require("naive.sessions")
   organize.add_section({
     name = "Conflicts",
@@ -32,7 +30,6 @@ return function(M)
     end)
   end
 
-  -- Viewing a link alone never associates that pull request with the session.
   function M.refresh_link(id, url)
     local session = naive.sessions.list({ id = id })[1]
     if session then

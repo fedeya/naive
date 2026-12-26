@@ -29,7 +29,6 @@ local function register(name, description, properties, required, run, instructio
   })
 end
 
--- Share the fields of every tool that starts a session.
 local function target(prompt, description)
   return {
     [prompt] = text(description),
@@ -78,8 +77,6 @@ register("move_to_worktree", "Move this session to a new Git branch and worktree
   {}, nil, moves.request,
   [[When the user wants your work isolated in a worktree, call move_to_worktree instead of creating one yourself, so that Naive follows you there. Use delegate_task with isolation="worktree" for a task that another agent runs.]])
 
--- A prompt runs at a time or once something happens. The modules that watch
--- pull requests and sessions say what to wait for, and this tool only chooses.
 local function schedule(ctx, args)
   local count = 0
   for _, name in ipairs({ "every_minutes", "time", "run_at", "pull_request", "session_id" }) do

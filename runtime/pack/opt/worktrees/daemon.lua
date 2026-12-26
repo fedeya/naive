@@ -1,4 +1,3 @@
--- Inspect and clean worktrees where their sessions run.
 local idle = require("naive.idle")
 local worktrees = require("naive.worktrees")
 local bridge = naive.bridge
@@ -10,7 +9,6 @@ local function inside(path, dir)
   return path == dir or path:sub(1, #dir + 1) == dir .. "/"
 end
 
--- NUL records keep paths separate even when a name contains a newline. The first record is the main checkout.
 local function linked(root)
   local result = naive.system(
     { "git", "worktree", "list", "--porcelain", "-z" },
@@ -154,7 +152,6 @@ local function clean(root, row, policy)
       running[row.path] = nil
     end,
   })
-  -- A stale Git registration can point at a replacement directory or a symlink.
   local git = naive.system(
     { "git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir" },
     { cwd = row.path, timeout = 10000, binary = true }
@@ -162,7 +159,6 @@ local function clean(root, row, policy)
   if git.error or git.code ~= 0 or git.stdout ~= row.path .. "\n" .. root .. "/.git\n" then
     return false, "Checkout changed"
   end
-  -- Recheck after the picker, previous jobs and Git calls have all yielded.
   local rows, reason = linked(root)
   if not rows then
     return false, reason
@@ -264,7 +260,6 @@ local function answer()
     return { rows = views, policy = worktrees.policies[args.root], problem = reason }
   end)
 
-  -- Measure one worktree and check that nobody used it since the list.
   bridge.handle("worktrees.inspect", function(args)
     local row, reason = seen(args)
     if not row then

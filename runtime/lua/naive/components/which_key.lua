@@ -1,7 +1,6 @@
 local ui = require("naive.ui")
 local width = naive.str.width
 
--- The resolver supplies suffixes. Present only the next key at each level.
 ---@type table<string, string>
 local labels = {
   ["prompt.insert"] = "Edit prompt",
@@ -77,7 +76,6 @@ return function(ctx)
     end
   end
   if #entries == 0 then return end
-  -- Keep navigation groups visible when a small terminal clips the preview.
   local function rank(entry)
     if entry.key == " " then return 0 end
     if entry.group then return 1 end
@@ -112,7 +110,6 @@ return function(ctx)
       line[#line + 1] = ui.span(string.rep(" ", label_width - width(previous.label) + 3))
     end
     if i == limit and #entries > limit then
-      -- On very small screens keep the remaining keys discoverable.
       local names = {}
       for j = i, #entries do names[#names + 1] = entries[j].name end
       line[#line + 1] = ui.span("… " .. table.concat(names, " "), "info")

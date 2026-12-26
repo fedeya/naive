@@ -11,6 +11,9 @@ local function clear(id)
     return
   end
   notes[id] = nil
+  if note.expire then
+    naive.cancel_timer(note.expire)
+  end
   if note.shown then
     ui.redraw()
   end
@@ -33,7 +36,6 @@ local function generate(note)
     return
   end
   local recap, reason = naive.bridge.call("recap.generate", { session = note.uuid, agent = note.agent })
-  -- A prompt or a provider switch can invalidate a suspended request.
   if notes[id] ~= note then
     return
   end
@@ -50,7 +52,6 @@ local function generate(note)
   end
 end
 
--- A focus change may trigger several independent, suspendable requests.
 local function request(note)
   if note.started then
     return
@@ -113,7 +114,6 @@ group:on("session.backend_changed", reset)
 group:on("session.finish", function(event)
   local session = event.session
   clear(session.id)
-  -- Ignore background sessions the user has never opened.
   if event.outcome ~= "completed" or naive.g.recap == false or session.visited == 0 then
     return
   end
@@ -125,30 +125,31 @@ group:on("session.finish", function(event)
     return
   end
   local note = track(session)
-  naive.defer(180000, function()
+  function note.expire()
     note.ready = true
     update(note)
-  end)
+  end
+  naive.defer(180000, note.expire)
 end, { desc = "Prepare a recap while the conversation is out of sight" })
 
 function R.command()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then
-      if session.busy then
-        return naive.notify("Wait for this turn to finish")
-      end
-      if not naive.agent.providers[session.conversation_provider] then
-        return naive.notify("No recap agent for this session")
-      end
-      local note = notes[session.id] or track(session)
-      note.manual = true
-      if note.text then
-        note.shown = true
-        return
-      end
-      return request(note)
-    end
+  local session = naive.sessions.list({ active = true })[1]
+  if not session then
+    return
   end
+  if session.busy then
+    return naive.notify("Wait for this turn to finish")
+  end
+  if not naive.agent.providers[session.conversation_provider] then
+    return naive.notify("No recap agent for this session")
+  end
+  local note = notes[session.id] or track(session)
+  note.manual = true
+  if note.text then
+    note.shown = true
+    return
+  end
+  return request(note)
 end
 
 ---@param ctx Naive.ConversationContext
@@ -172,7 +173,6 @@ function R.render(ctx)
       lines[#lines + 1] = { label, ui.span(line) }
       break
     end
-    -- Keep words intact where possible, including after a wide character.
     local prefix = line:gsub("…$", "")
     local part = prefix:match("^(.+) ") or prefix
     lines[#lines + 1] = { label, ui.span(part) }

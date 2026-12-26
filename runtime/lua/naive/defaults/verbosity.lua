@@ -1,4 +1,3 @@
--- Built-in alternatives to the full transcript.
 local ui = require("naive.ui")
 
 local activity = { command = true, tool = true, edit = true, thinking = true }
@@ -11,7 +10,6 @@ local function plural(count, noun)
   return ("%d %s%s"):format(count, noun, count == 1 and "" or "s")
 end
 
--- A live group also names its latest call, so progress stays visible in one row.
 ---@param items Naive.TranscriptItem[]
 ---@param live boolean
 ---@param view {window: integer, width: integer}
@@ -38,7 +36,6 @@ local function summary(items, live, view)
     if count then line[#line + 1] = ui.span((" · %d %s"):format(count, problem[1]), problem[2]) end
   end
   if live then
-    -- Leave room for the gutters and the fold marker.
     local room = view.width - 2 * naive.transcript.gutter - 2
     for _, span in ipairs(line) do room = room - naive.str.width(span.text) end
     local title = "  " .. current.title:gsub("[%s%c]+", " ")
@@ -47,8 +44,6 @@ local function summary(items, live, view)
   return line
 end
 
--- An approval only names the file, so its diff has to stay on screen. Without a
--- link to the item, any unfinished edit could be the one to review.
 ---@param turn Naive.TranscriptTurn
 ---@param item Naive.TranscriptItem
 local function in_review(turn, item)
@@ -62,8 +57,6 @@ local function in_review(turn, item)
   return false
 end
 
--- Group activity from its first item. Regrouping finished calls would make rows
--- appear and then collapse while the agent works.
 ---@type Naive.TranscriptProjection
 local function compact(turn, view)
   local blocks = { ui.item(turn.prompt) }

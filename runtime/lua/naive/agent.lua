@@ -1,9 +1,7 @@
--- Ask an installed agent one question. It has no tools, sees no project and
--- leaves no session behind. Use naive.sessions.create for work that needs them.
 local M = {}
 
 M.defaults = {
-  agent = nil, -- Follow naive.g.backend.
+  agent = nil,
   models = { claude = "haiku", codex = "gpt-6-luna" },
   timeout = 60000,
 }
@@ -27,7 +25,6 @@ local function claude(question)
   local result = run(question, command)
   if result.error then return nil, result.error end
   local reply = naive.json.decode(result.stdout)
-  -- Claude Code prints every event when the user's settings enable `verbose`.
   if type(reply) == "table" and reply[1] then
     local events = reply
     reply = nil
@@ -48,7 +45,6 @@ local function codex(question)
     "-c", 'web_search="disabled"', "-c", 'model_reasoning_effort="low"',
   }
   if question.model then table.move({ "--model", question.model }, 1, 2, #command + 1, command) end
-  -- Codex reads the schema from a file. Closing the variable also covers a cancelled task.
   local path = question.schema and os.tmpname()
   local cleanup <close> = setmetatable({}, { __close = function() if path then os.remove(path) end end })
   if path then
@@ -81,7 +77,6 @@ function M.ask(opts)
   assert(not opts.model or opts.agent, "pass the agent that offers this model")
   local agent = opts.agent or M.default()
   local provider = M.providers[agent]
-  -- Never pick another agent. It would send the input to a different company.
   if not provider then return nil, agent .. " cannot answer questions · set naive.agent.defaults.agent" end
   local text = opts.prompt
   if opts.input ~= nil then

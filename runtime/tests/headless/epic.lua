@@ -1,9 +1,6 @@
--- Runs with naive.pack.add("naive.epic") as its configuration.
 local app = naive.headless.new({ width = 130, height = 30 })
 local function shows(text) assert(app:screen():find(text, 1, true), app:screen()) end
 
--- The command defers submission. On busy machines a single frame can take
--- longer than the delay between setting the draft and submitting it.
 local function wait_turn(client, count)
   for _ = 1, 40 do
     if client:inspect().turns == count then return end
@@ -12,7 +9,6 @@ local function wait_turn(client, count)
   assert(client:inspect().turns == count, client:screen())
 end
 
--- A new session becomes the coordinator, from the command line or the composer.
 for _, keys in ipairs({ "<Esc>:epic Move login<CR>", "i/epic Move login<CR>" }) do
   local new = naive.headless.new()
   new:open("/work/api")
@@ -25,7 +21,6 @@ for _, keys in ipairs({ "<Esc>:epic Move login<CR>", "i/epic Move login<CR>" }) 
   ]])
 end
 
--- In a conversation the agent starts it, because it knows what was settled.
 app:open("/work/api")
 app:submit("Explain the login")
 app:notify("reply", { session = 1, text = "It uses cookies" })
@@ -64,7 +59,6 @@ app:feed("<Esc>:epics<CR>")
 shows("1 of 2 done · 1 working · 1 question")
 local function hides(text) assert(not app:screen():find(text, 1, true), app:screen()) end
 
--- Questions and open tasks are on top. Finished tasks, decisions and long items fold.
 assert(app:screen():find("Open questions  1.*Drop /v1.*Tasks  1.*Test expiry.*▸ 1 done.*Plan  1.*▸ Replace.*▸ Decisions  1"),
   app:screen())
 hides("last")
@@ -73,11 +67,9 @@ app:feed("G<CR>")
 shows("• Opaque tokens")
 app:feed("kk<CR>")
 shows("last")
--- Any row of an open item folds it again.
 app:feed("j<CR>")
 hides("last")
 
--- A visible epic follows its tasks. Enter opens the selected one.
 app:lua([[
   naive.emit("session.signal", { session = naive.sessions.list({ id = 1 })[1], data = { kind = "token_usage", tokens = 1200 } })
   naive.emit("session.signal", { session = naive.sessions.list({ id = 2 })[1], data = { kind = "token_usage", tokens = 5000 } })
@@ -98,7 +90,6 @@ shows("1 of 2 done")
 app:feed("ggjjjjj<CR>")
 assert(app:screen():find("▾ 1 done[^\n]*\n[^\n]*✓ Port tokens"), app:screen())
 
--- The next prompt of a task has what changed in the notes, once.
 local notes = naive.headless.new()
 notes:open("/work/api")
 notes:submit("Explain the login")

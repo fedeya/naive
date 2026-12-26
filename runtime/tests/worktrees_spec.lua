@@ -216,7 +216,6 @@ t.it("confirms what each client saw, whatever others list since", function()
     return { naive.bridge.call("worktrees.clean", { root = root, snapshot = row.snapshot }) }
   end
   local stale = list()
-  -- Somebody works there and stops. Another client lists the result.
   d.old.updated_at = d.old.updated_at - 1000000
   local fresh = list()
   t.eq({ 8, 8 }, { stale.days, fresh.days })
@@ -227,7 +226,6 @@ t.it("confirms what each client saw, whatever others list since", function()
   t.eq({ true }, clean(fresh))
   t.eq({ path }, d.calls)
 
-  -- The same path can hold another branch later.
   d.git = tree(root, "main") .. tree(path, "new")
   t.eq({ nil, "Worktree changed" }, clean(fresh))
   t.eq(

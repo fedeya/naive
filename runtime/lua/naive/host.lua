@@ -1,6 +1,3 @@
--- Files and programs of the computer where the sessions run. A client can be on
--- another one, so its `naive.fs` and `naive.system` see a different disk. In the
--- daemon and in a single process these are the same functions.
 local bridge = naive.bridge
 
 ---@class Naive.HostServices
@@ -9,7 +6,6 @@ local M = { remote = false }
 
 local options = { cwd = true, env = true, stdin = true, timeout = true, binary = true }
 
--- JSON only carries text. Give each byte the code point with its number.
 local function pack(bytes)
   return (bytes:gsub("[\128-\255]", function(byte)
     return utf8.char(byte:byte())
@@ -69,7 +65,6 @@ if naive.role == "daemon" then
     end
     return pack(data)
   end)
-  -- An index watches its directory, so searches share it for a while.
   local indexes = {}
   bridge.handle("naive.host.index", function(args)
     local entry = indexes[args.path]

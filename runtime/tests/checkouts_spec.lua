@@ -14,7 +14,7 @@ local function create(session, opts)
   opts = opts or {}
   local tree = {}
   naive.system = function(args, _, callback)
-    if callback then return end -- Ignore background status checks.
+    if callback then return end
     local out = ""
     if args[2] == "rev-parse" then
       out = "\n/project\n/project/.git\n1234\n"
@@ -123,7 +123,6 @@ t.it("uses one request for Git, the directory and the accepted title", function(
     return { language = "es", title = "Desplazamiento", branch = "fix-scroll" }
   end
   app:turn("Arreglar scroll", "Listo")
-  -- Run setup before the queued session.start listener.
   table.insert(queue, 1, function()
     local tree = create(session)
     t.eq("naive/fix-scroll", tree.branch)

@@ -508,7 +508,6 @@ fn explicit_paths_can_open_before_discovery_and_retry_after_failure() {
         press(&mut runtime, &mut app, "<CR>"),
         Effect::Open(2, "~/pro/app".into())
     );
-    // The list can still arrive. It keeps the path that was typed.
     discovered(&mut runtime, &mut app, 1, "", &["/other"]);
     runtime.update(&mut app, Msg::Resolved(2, Err("missing".into())));
     assert!(app.notice().unwrap().contains("missing"));
@@ -625,7 +624,6 @@ fn assert_editor(spec: &naive_client::TerminalSpec) {
         panic!("{:?}", spec.argv)
     };
     assert_eq!([program, listen, path], ["nvim", "--listen", "."]);
-    // Unix sockets have a limit of about 100 bytes.
     assert!(socket.starts_with('/') && socket.len() < 100, "{socket}");
 }
 

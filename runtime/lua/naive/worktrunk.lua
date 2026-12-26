@@ -1,5 +1,3 @@
--- Worktrunk asks for permission before creating a worktree. Its approval
--- store covers all project commands, including ones unrelated to switch.
 local M = {}
 local manual = "Run wt config approvals add in a terminal to review project commands"
 
@@ -79,8 +77,6 @@ function M.review(argv, root, opts, report, session)
     return argv
   end
 
-  -- Feed both operations the same file bytes. An edit between verification
-  -- and saving cannot give approval to a command the user never saw.
   report("Checking Worktrunk commands")
   local env = {}
   for key, value in pairs(opts.env or {}) do

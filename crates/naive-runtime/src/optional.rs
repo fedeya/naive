@@ -10,7 +10,6 @@ pub fn entries(runtime: &Path) -> io::Result<BTreeMap<String, (String, String)>>
     let mut entries = BTreeMap::new();
     for entry in fs::read_dir(runtime.join("pack/opt"))? {
         let dir = entry?.path();
-        // A package can have one entry point or one for each role.
         let Some(path) = ["init.lua", "client.lua", "daemon.lua"]
             .map(|file| dir.join(file))
             .into_iter()

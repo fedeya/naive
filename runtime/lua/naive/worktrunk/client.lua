@@ -1,10 +1,8 @@
--- Review the commands that Worktrunk wants to run before they are approved.
 local ui = naive.ui
 
 local function review_lines(root, commands, width)
   local lines = {}
   local function append(text, style)
-    -- Literal text, including multiline shell commands and Markdown punctuation.
     for _, line in ipairs(require("naive.ui.questions").lines({ approval = true }, text, width - 6)) do
       for _, span in ipairs(line) do
         span.style = style

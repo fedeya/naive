@@ -57,7 +57,6 @@ async fn both_kinds_of_socket_carry_bytes_and_flush_before_closing() {
         let mut net = Net::new();
         let child = pair(&mut net, address).await;
         net.apply(NetRequest::Write(2, b"\0\xff".to_vec()));
-        // Nothing arrives until the plugin supplies its handlers.
         let early = timeout(Duration::from_millis(50), net.next()).await;
         assert!(early.is_err());
         net.apply(NetRequest::Read(child));
@@ -110,7 +109,6 @@ async fn a_refused_connection_and_a_busy_port_report_the_address() {
         reason.starts_with(&format!("127.0.0.1:{port} · ")),
         "{reason}"
     );
-    // Nothing answers on a privileged port, and no other test can take it.
     let port = 1;
     net.apply(NetRequest::Connect(2, spec(local(port))));
     let (2, NetEvent::Closed(Some(reason))) = next(&mut net).await else {
@@ -127,7 +125,6 @@ async fn a_refused_connection_and_a_busy_port_report_the_address() {
 async fn a_socket_file_is_private_replaces_a_dead_one_and_goes_away() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s");
-    // A crashed process leaves its file behind.
     drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
     let address = NetAddress::Unix(path.clone());
     let mut net = Net::new();
@@ -135,7 +132,6 @@ async fn a_socket_file_is_private_replaces_a_dead_one_and_goes_away() {
     assert_eq!(next(&mut net).await, (1, NetEvent::Opened(address.clone())));
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
-    // Another workspace must not take over a live one.
     let mut other = Net::new();
     other.apply(NetRequest::Listen(1, spec(address.clone())));
     let (_, NetEvent::Closed(Some(_))) = next(&mut other).await else {
@@ -144,7 +140,6 @@ async fn a_socket_file_is_private_replaces_a_dead_one_and_goes_away() {
     net.apply(NetRequest::Close(1));
     drain(&mut net, 1).await;
     assert!(!path.exists());
-    // Nor may it replace something that is not a socket.
     std::fs::write(&path, "notes").unwrap();
     net.apply(NetRequest::Listen(3, spec(address)));
     drain(&mut net, 3).await;
@@ -206,9 +201,7 @@ async fn datagrams_arrive_whole_and_say_who_sent_them() {
     net.apply(NetRequest::Send(1, to(two), b"\0\xff".to_vec()));
     let heard = NetEvent::Datagram(vec![0, 255], "127.0.0.1".into(), one);
     assert_eq!(next(&mut net).await, (2, heard));
-    // macOS refuses datagrams above 9216 bytes by default.
     let large = vec![7; 9000];
-    // A name with both kinds of address must reach this IPv4 socket.
     net.apply(NetRequest::Send(
         2,
         ("localhost".into(), one),
@@ -269,7 +262,6 @@ async fn a_udp_socket_sends_what_is_queued_before_closing() {
         }
     }
     assert_eq!(heard, (0..20).collect::<Vec<u8>>());
-    // The port of a live socket is taken, and the reason names it.
     net.apply(NetRequest::Bind(3, udp(two)));
     let (3, NetEvent::Closed(Some(reason))) = next(&mut net).await else {
         panic!()
@@ -285,7 +277,6 @@ async fn a_udp_socket_sends_what_is_queued_before_closing() {
 
 #[tokio::test]
 async fn tls_refuses_a_server_that_cannot_prove_who_it_is() {
-    // One server answers in plain text and the other never answers.
     let plain = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ports = [
@@ -304,7 +295,6 @@ async fn tls_refuses_a_server_that_cannot_prove_who_it_is() {
         (secure.tls, secure.timeout) = (true, Duration::from_millis(300));
         net.apply(NetRequest::Connect(id, secure));
         net.apply(NetRequest::Write(id, b"secret".to_vec()));
-        // It never opens, so nothing the plugin queued leaves in the clear.
         let (from, NetEvent::Closed(Some(reason))) = next(&mut net).await else {
             panic!("expected a failure")
         };

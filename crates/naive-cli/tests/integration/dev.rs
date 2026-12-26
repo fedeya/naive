@@ -171,8 +171,6 @@ fn lua_runs_once_in_the_ui_and_replay_cannot_execute_code() {
     }
 }
 
-// Give each script its own data directory and test slot so the harness can
-// run them concurrently and report failures by scenario.
 macro_rules! headless {
     ($name:ident, $file:literal) => {
         #[test]

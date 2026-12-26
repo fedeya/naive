@@ -1,10 +1,6 @@
--- Pull requests of each session. The daemon looks them up and records them as
--- links. The clients show them.
 local pr = require("naive.github.api").pull_url
 local M = {}
 
--- Open PRs that GitHub cannot merge into their base, by lowercase URL. The
--- link keeps its `open` state. After a restart the next check fills this again.
 M.conflicts = naive.bridge.shared("github.conflicts", function() naive.ui.redraw() end)
 
 ---@param session Naive.Session

@@ -1,10 +1,8 @@
--- Show moves in the conversation and tell when a session followed its agent.
 local ui = require("naive.ui")
 
 naive.group("moves", { role = "client" }):on("session.moved", function(event)
   if event.followed then
     local cwd = event.session.cwd
-    -- Notices are short. The status line has the whole path.
     local title = not event.session.active and event.session.title
     naive.notify("Moved to " .. (cwd:match("([^/]+)/?$") or cwd) .. (title and " · " .. title or ""))
   end

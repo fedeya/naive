@@ -112,7 +112,6 @@ t.describe("Picker", function()
     app:feed("<C-f>")
     app:dialog(180, 48)
     t.eq(0, calls)
-    -- A short replacement may still wrap enough to fill the preview.
     lines = { ("word "):rep(400) }
     app:dialog(180, 48)
     t.eq(1, calls)
