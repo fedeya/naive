@@ -501,3 +501,51 @@ wrap:feed("gkX")
 wrap:lua([[assert(cursor==120)]])
 wrap:feed("ygj")
 wrap:lua([[assert(require("naive.objects").get().text == ("界"):rep(35))]])
+
+-- Check the composed colors, including the cells immediately outside "the".
+-- A cursor-line background here can mask the theme's text selection.
+local themes = naive.headless.new { width = 136, height = 28 }
+themes:open("/work/colors")
+local schemes = themes:lua([[
+  local names = {}
+  for name in pairs(require("naive.ui.schemes")) do names[#names + 1] = name end
+  return table.concat(names, ",")
+]])
+local function title_cells()
+  local frame = themes:inspect()
+  for _, win in ipairs(frame.windows) do
+    if win.id == frame.focused then
+      local left, top = table.unpack(win.bounds)
+      local cells = {}
+      for x, y, symbol, fg, bg in themes:cells() do
+        if y == top then cells[x - left] = { symbol, fg, bg } end
+      end
+      assert(cells[1][1] == "K" and cells[6][1] == "t", themes:screen())
+      return cells
+    end
+  end
+  error("missing Inbox")
+end
+themes:feed("<Esc>")
+for name in schemes:gmatch("[%w%-]+") do
+  local colors = themes:lua(([[
+    naive.colorscheme(%q)
+    local hl = naive.ui.highlight.get
+    return table.concat({ hl("panel").bg, hl("line").fg, hl("text.selected").bg,
+      hl("visual").fg, hl("accent").fg }, ",")
+  ]]):format(name))
+  local panel, line, selection, cursor, accent = colors:match("(#%x+),(#%x+),(#%x+),(#%x+),(#%x+)")
+  themes:feed("<leader>D")
+  assert(title_cells()[1][3] == line, name)
+  themes:feed("^w")
+  local row = title_cells()
+  assert(row[1][3] == panel and row[6][3] == cursor and row[7][3] == panel, name)
+  themes:feed("viw")
+  row = title_cells()
+  for _, x in ipairs { 1, 5, 9, 10 } do
+    assert(row[x][3] == panel and row[x][2] == accent, name)
+  end
+  assert(row[6][3] == selection and row[7][3] == selection, name)
+  assert(row[8][3] == cursor and row[8][2] == panel, name)
+  themes:feed("<Esc>q")
+end
