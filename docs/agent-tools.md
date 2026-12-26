@@ -237,7 +237,7 @@ end)
 - **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
 - **Secrets.** Put credentials in `env` or `headers`, never in `args` or the URL. Naive keeps those values out of command lines, but the provider and the server receive them. Read them from the environment so they stay out of `init.lua`.
 - **Sign-in.** A server that needs an OAuth sign-in in the browser is not supported yet. Use a token in `headers`, or add that server in the provider.
-- **Failures.** Each provider starts the servers and reports the ones that fail in its own way. A wrong field stops the turn with the name of the server and the field.
+- **Failures.** Each provider starts the servers and reports the ones that fail in its own way. The bundled adapters replace the values of `env` and `headers` with `[private]` in the errors that they show, except values under four characters. A wrong field stops the turn with the name of the server and the field.
 - **Name clashes.** Choose a name that no provider already uses for another server. Codex replaces its own entry for that conversation, and the other providers decide by their own rules.
 
 ## Share skills

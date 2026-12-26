@@ -109,6 +109,7 @@ local worker = naive --[[@as Naive.Worker]]
 local activity = require("naive.backends.activity")
 local compaction = require("naive.backends.compaction")
 local ordered = require("naive.backends.servers")
+local private = require("naive.backends.private")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
@@ -219,7 +220,7 @@ local function connect(_, flags)
       end
     end
     conversation.suggest = conversation.suggest and status == "completed"
-    turn.run:finish(status, reason)
+    turn.run:finish(status, reason and private.hide(reason))
     retire()
   end
 
@@ -631,21 +632,21 @@ local function connect(_, flags)
     if not integration then return nil end
     local servers, env, count = {}, {}, 0
     ---@param values? table<string, string>
-    local function private(values)
-      local references
+    local function references(values)
+      local names
       for key, value in ordered(values) do
         count = count + 1
         local name = "NAIVE_MCP_VALUE_" .. count
-        references = references or {}
-        env[name], references[key] = value, "${" .. name .. "}"
+        names = names or {}
+        env[name], names[key] = value, "${" .. name .. "}"
       end
-      return references
+      return names
     end
     for name, spec in ordered(integration.servers) do
       if spec.url then
-        servers[name] = { type = "http", url = spec.url, headers = private(spec.headers) }
+        servers[name] = { type = "http", url = spec.url, headers = references(spec.headers) }
       else
-        servers[name] = { command = spec.command, args = spec.args, env = private(spec.env) }
+        servers[name] = { command = spec.command, args = spec.args, env = references(spec.env) }
       end
     end
     local server = integration.server
@@ -769,6 +770,7 @@ local function connect(_, flags)
     end
     -- A running process keeps its servers. Any later one starts with these.
     conversation.integration = integration
+    private.learn(integration)
     local moved = cwd ~= conversation.cwd and cwd ~= conversation.located
     if moved then conversation.located = nil end
     conversation.cwd = cwd

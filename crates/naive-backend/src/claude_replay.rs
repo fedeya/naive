@@ -1051,6 +1051,48 @@ fn every_restart_of_claude_uses_the_latest_servers() {
 }
 
 #[test]
+fn claude_diagnostics_hide_the_private_values_of_the_servers() {
+    let mut agent = Agent::new();
+    let integration = |key: &str| {
+        json!({
+            "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":"naive-token"}},
+            "servers":{
+                "docs":{"url":"https://example.com/mcp","headers":{"Authorization":format!("Bearer {key}")}},
+                "db":{"command":"db-mcp","env":{"DATABASE_URL":"postgres://app:pw@db","PORT":"80"}},
+            },
+        })
+    };
+    agent.submit_with("one", integration("first-key"));
+    agent.exit(Exit {
+        code: Some(1),
+        stderr:
+            "docs refused Bearer first-key (first-key) · naive-token · postgres://app:pw@db · 80\n"
+                .into(),
+        error: None,
+    });
+    assert_eq!(
+        agent.outcome(),
+        &Outcome::Failed("docs refused [private] ([private]) · [private] · [private] · 80".into())
+    );
+
+    agent.submit_with("two", integration("first-key"));
+    agent.begin();
+    agent.finish();
+    // The process keeps the first value while the session already has another.
+    agent.submit_with("three", integration("second-key"));
+    agent.begin();
+    let uuid = agent.prompt();
+    agent.receive(
+        json!({"type":"result","subtype":"success","is_error":true,
+            "result":"401 for first-key and second-key","terminal_reason":"api_error","user_message_uuid":uuid}),
+    );
+    assert_eq!(
+        agent.outcome(),
+        &Outcome::Failed("401 for [private] and [private]".into())
+    );
+}
+
+#[test]
 fn read_keeps_an_inline_image_and_text() {
     let mut agent = Agent::new();
     agent.submit("inspect");
