@@ -270,6 +270,8 @@ impl InputView {
 
 #[derive(Clone)]
 pub struct List {
+    /// Published document target for Enter, including the selection mode.
+    pub document: Option<i64>,
     pub heading: Option<String>,
     pub button: Option<String>,
     pub row_height: u16,

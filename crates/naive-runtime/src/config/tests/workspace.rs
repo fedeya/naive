@@ -2034,3 +2034,60 @@ fn document_actions_require_the_presented_revision_and_reader() {
     );
     assert_eq!(notification(&runtime).as_deref(), Some("d9"));
 }
+
+#[test]
+fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() {
+    let mut runtime = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "large")
+        local items = {}
+        for i=1,10000 do
+          items[i] = {id=tostring(i), lines={{id="name",text="Result "..i},{id="status",text="Passed"}}}
+        end
+        b:replace(items)
+        naive.keymap.set("n", "<CR>", function(ctx) naive.notify(ctx.target.item) end, { buffer=b, target="item" })
+        ui.root(function() return ui.row {
+          ui.document {key="a", buffer=b}, ui.document {key="b", buffer=b}
+        } end)
+    "#).unwrap().runtime;
+    runtime
+        .lua
+        .load(
+            r#"
+        local lent = ...
+        local wrap = lent.wrap_source
+        wraps = 0
+        lent.wrap_source = function(...) wraps = wraps + 1; return wrap(...) end
+    "#,
+        )
+        .call::<()>(runtime.lent.clone())
+        .unwrap();
+    let mut app = App::default();
+    let panes = runtime.compose(&mut app, 100, 25);
+    let (a, b) = (panes[0].id, panes[1].id);
+    run(&mut runtime, &mut app, Command::FocusPanel(a));
+    runtime.compose(&mut app, 100, 25);
+    let start = runtime.lua.globals().get::<usize>("wraps").unwrap();
+    assert!(start >= 40000);
+    let key = |app: &App, keys: &str| {
+        Command::ListKey(a, keys.into(), app.focused_list().unwrap().document)
+    };
+    let delayed = key(&app, "<CR>");
+    for _ in 0..20 {
+        let next = key(&app, "j");
+        run(&mut runtime, &mut app, next);
+        runtime.compose(&mut app, 100, 25);
+    }
+    assert_eq!(runtime.lua.globals().get::<usize>("wraps").unwrap(), start);
+    run(&mut runtime, &mut app, delayed);
+    assert_eq!(notification(&runtime), None);
+    let other = key(&app, "<CR>");
+    run(&mut runtime, &mut app, Command::FocusPanel(b));
+    run(&mut runtime, &mut app, other);
+    assert_eq!(notification(&runtime), None);
+    run(&mut runtime, &mut app, Command::FocusPanel(a));
+    runtime.compose(&mut app, 100, 25);
+    let fresh = key(&app, "<CR>");
+    run(&mut runtime, &mut app, fresh);
+    assert_eq!(notification(&runtime).as_deref(), Some("11"));
+}

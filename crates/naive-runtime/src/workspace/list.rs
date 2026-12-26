@@ -1,8 +1,14 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use mlua::{Error, Function, Lua, Result, Table, Value};
 use naive_client::{App, ItemId, PanelId};
 use naive_ui::{Bounds, Line, List, Navigation, Row, Span};
+
+struct Rows {
+    source: Table,
+    keys: Vec<ItemId>,
+    items: HashMap<ItemId, (usize, Table)>,
+}
 
 pub(super) struct ListSpec {
     pub(super) key: String,
@@ -14,12 +20,11 @@ pub(super) struct ListSpec {
     render: Function,
     pub(super) activate: Function,
     row_height: u16,
-    pub(super) cursor_row: Option<usize>,
+    pub(super) top: Option<usize>,
     pub(super) document: Option<Table>,
     pub(super) active: Option<ItemId>,
     pub(super) follow_active: bool,
-    keys: Vec<ItemId>,
-    pub(super) items: HashMap<ItemId, Table>,
+    rows: Rc<Rows>,
     /// What the plugin passed, for actions on the rows it mounted.
     pub(super) spec: Table,
 }
@@ -37,21 +42,44 @@ pub(crate) fn item_key(value: Value) -> Result<ItemId> {
 }
 
 impl ListSpec {
-    pub(super) fn parse(spec: &Table, key: String, title: String) -> Result<Self> {
+    pub(super) fn item(&self, key: &ItemId) -> Option<&Table> {
+        self.rows.items.get(key).map(|(_, row)| row)
+    }
+
+    pub(super) fn parse(
+        spec: &Table,
+        key: String,
+        title: String,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
         let row_height = spec.get::<Option<u16>>("row_height")?.unwrap_or(1);
         if row_height == 0 {
             return Err(Error::runtime("Lists need a positive row height"));
         }
-        let mut items = HashMap::new();
-        let mut keys = Vec::new();
-        for item in spec.get::<Table>("items")?.sequence_values::<Table>() {
-            let item = item?;
-            let id = item_key(item.get("id")?)?;
-            if items.insert(id.clone(), item).is_some() {
-                return Err(Error::runtime("Duplicate list item id"));
+        // Only document layouts provide immutable rows. Re-parse handlers
+        // every scene, but reuse the index while that layout is current.
+        let source = spec.get::<Table>("items")?;
+        let rows = if let Some(old) =
+            previous.filter(|old| old.document.is_some() && old.rows.source == source)
+        {
+            Rc::clone(&old.rows)
+        } else {
+            let mut items = HashMap::new();
+            let mut keys = Vec::new();
+            for item in source.sequence_values::<Table>() {
+                let item = item?;
+                let id = item_key(item.get("id")?)?;
+                if items.insert(id.clone(), (keys.len(), item)).is_some() {
+                    return Err(Error::runtime("Duplicate list item id"));
+                }
+                keys.push(id);
             }
-            keys.push(id);
-        }
+            Rc::new(Rows {
+                source,
+                items,
+                keys,
+            })
+        };
         let mut shortcuts = HashMap::new();
         if let Some(bindings) = spec.get::<Option<Table>>("keys")? {
             for pair in bindings.pairs::<String, Function>() {
@@ -79,10 +107,9 @@ impl ListSpec {
             key,
             button,
             on_button,
-            items,
-            keys,
+            rows,
             row_height,
-            cursor_row: None,
+            top: None,
             document: None,
             render: spec.get("render")?,
             activate: spec.get("on_activate")?,
@@ -107,20 +134,20 @@ impl ListSpec {
             .and_then(|state| {
                 let key = state.cursor.as_ref()?;
                 // Acting on an item can remove it. Stay where it was.
-                let next = || self.keys.get(state.position).or(self.keys.last());
-                let gone = !self.items.contains_key(key);
+                let next = || self.rows.keys.get(state.position).or(self.rows.keys.last());
+                let gone = !self.rows.items.contains_key(key);
                 if gone { next() } else { Some(key) }
             })
             .or(self.active.as_ref());
         let anchor = state.and_then(|state| state.anchor.as_ref());
-        let index = |key: &ItemId| self.keys.iter().position(|k| k == key);
+        let index = |key: &ItemId| self.rows.items.get(key).map(|(i, _)| *i);
         let header = u16::from(self.heading.is_some() || self.button.is_some());
         let capacity = usize::from(bounds.height.saturating_sub(header) / self.row_height);
         let current = selected.and_then(index).unwrap_or(0);
         let step = state.and_then(|list| list.wheel).unwrap_or_default();
         let position = current
             .saturating_add_signed(step)
-            .min(self.keys.len().saturating_sub(1));
+            .min(self.rows.keys.len().saturating_sub(1));
         let row = state.and_then(|list| {
             list.wheel?;
             // Wheel movement keeps the cursor on its screen row. When switching
@@ -138,13 +165,15 @@ impl ListSpec {
             row_height: self.row_height,
             rows: vec![],
             navigation: None,
+            document: state.and_then(|list| list.document),
         };
-        if let Some((nav, range)) =
-            Navigation::window(&self.keys, position, capacity, self.cursor_row.or(row))
-        {
-            let cursor_row = position - range.start;
+        if let Some((nav, range)) = Navigation::window(&self.rows.keys, position, capacity, row) {
+            let range = self.top.map_or(range, |start| {
+                start..(start + capacity).min(self.rows.keys.len())
+            });
+            let cursor_row = position.saturating_sub(range.start);
             for i in range {
-                let key = &self.keys[i];
+                let key = &self.rows.keys[i];
                 let active = self.active.as_ref() == Some(key);
                 let state = lua.create_table()?;
                 state.set("focused", focused)?;
@@ -153,7 +182,7 @@ impl ListSpec {
                 let marked = marked.as_ref().is_some_and(|range| range.contains(&i));
                 state.set("marked", marked)?;
                 state.set("width", bounds.width)?;
-                let value: Value = self.render.call((self.items[key].clone(), state))?;
+                let value: Value = self.render.call((self.rows.items[key].1.clone(), state))?;
                 list.rows.push(Row {
                     key: key.clone(),
                     active,

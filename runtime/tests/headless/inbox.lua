@@ -272,3 +272,40 @@ app:lua([[
   naive.windows.set_resource(first, list)
 ]])
 app:lua([[check(first, "d9", "title")]])
+
+-- Visual Enter never calls the normal action. Wheel input scrolls the
+-- viewport independently of both visual endpoints, even offscreen.
+local wheel = naive.headless.new { width = 80, height = 12 }
+wheel:open("/work/wheel")
+wheel:feed("<Esc>")
+wheel:lua([[
+  local ui = naive.ui
+  local resource = naive.resources.create { render = function() error("root") end }
+  doc = naive.buffers.get_or_create(resource, "wheel")
+  local items = {}
+  for i = 1, 100 do items[i] = { id="r"..i, lines={{id="text",text="Row "..i}} } end
+  doc:replace(items)
+  ui.root(function() return ui.document {key="body", buffer=doc} end)
+  naive.keymap.set("n", "<CR>", function(ctx) normal = ctx.target.item end, {buffer=doc,target="item"})
+  naive.keymap.set({"n","x"}, "X", function(ctx)
+    top, cursor, anchor = ctx.top.item, ctx.cursor.item, ctx.anchor and ctx.anchor.item
+  end, {buffer=doc})
+]])
+wheel:feed("Vjj<CR>X")
+wheel:lua([[
+  assert(not normal and cursor=="r3" and anchor=="r1")
+  naive.keymap.set("x","<CR>",function(ctx) visual=ctx.cursor.item end,{buffer=doc})
+]])
+wheel:feed("<CR>")
+wheel:lua([[assert(not normal and visual=="r3")]])
+for i = 1, 6 do wheel:scroll(2, 2, "down") end
+wheel:feed("X")
+wheel:lua([[
+  assert(tonumber(top:sub(2)) > 3 and cursor=="r3" and anchor=="r1")
+  local s = naive.ui.selection()
+  assert(s.text(s.items) == "Row 1\nRow 2\nRow 3")
+]])
+wheel:feed("<Esc>gg")
+wheel:scroll(2,2,"down")
+wheel:feed("X<CR>")
+wheel:lua([[assert(top ~= "r1" and cursor == top and normal == top and not anchor)]])

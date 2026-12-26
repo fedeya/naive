@@ -87,14 +87,38 @@ return function(lent, entry_for)
     if row then return { item = row.item, line = row.line, byte = row.byte } end
   end
 
-  -- Resolve a source position to the last wrap starting at or before it.
-  local function locate(rows, pos)
-    if not pos then return end
-    local found
-    for i, row in ipairs(rows) do
-      if row.item == pos.item and row.line == pos.line and row.byte <= pos.byte then found = i end
+  -- A layout contains only data. Never retain the renderer or action
+  -- closures of an earlier scene. A fold changes just this reader's layout.
+  local function layout(data, width, folds)
+    local rows, by_id, lines = {}, {}, {}
+    for _, item in ipairs(data.items) do
+      local item_lines = {}
+      lines[item.id] = item_lines
+      for n, line in ipairs(item.lines) do
+        if n > 1 and folds[item.id] then break end
+        local wraps = lent.wrap_source(line.text, width)
+        item_lines[line.id] = wraps
+        for _, row in ipairs(wraps) do
+          serial = serial + 1
+          row.item, row.line, row.style = item.id, line.id, line.style
+          row.id, row.index = serial, #rows + 1
+          rows[row.index], by_id[serial] = row, row
+        end
+      end
     end
-    return found
+    return { revision = data.revision, width = width, rows = rows, by_id = by_id, lines = lines }
+  end
+
+  local function locate(view, pos)
+    local item = pos and view.lines[pos.item]
+    local wraps = item and item[pos.line]
+    if not wraps then return end
+    local lo, hi = 1, #wraps
+    while lo < hi do
+      local mid = (lo + hi + 1) // 2
+      if wraps[mid].byte <= pos.byte then lo = mid else hi = mid - 1 end
+    end
+    return wraps[lo].index
   end
 
   local function copy(rows)
@@ -111,25 +135,19 @@ return function(lent, entry_for)
     local data = model(buffer)
     local slot = slots[key]
     local prior = slot and slot.readers[buffer] or {}
-    local folds, rows, by_id = prior.folds or {}, {}, {}
-    for _, item in ipairs(data.items) do
-      for n, line in ipairs(item.lines) do
-        if n > 1 and folds[item.id] then break end
-        for _, row in ipairs(lent.wrap_source(line.text, width)) do
-          serial = serial + 1
-          row.item, row.line, row.style = item.id, line.id, line.style
-          row.id, row.index = serial, #rows + 1
-          rows[row.index], by_id[serial] = row, row
-        end
-      end
+    local folds, view = prior.folds or {}, prior.layout
+    local active = presented[key]
+    if not active or active.buffer ~= buffer or prior.fold_changed or not view or view.width ~= width or view.revision ~= data.revision then
+      view = layout(data, width, folds)
     end
-    -- Row IDs are frame local. Only adopt movement from the same reader.
+    local rows = view.rows
+    -- Adopt pending motion only from this reader's last published rows.
     local old, mark = prior.cursor, prior.anchor
-    if prior.by_id and prior.by_id[cursor] then
-      if cursor ~= prior.selected then old = prior.by_id[cursor] end
-      if anchor ~= prior.marked then mark = prior.by_id[anchor] end
+    if prior.layout and prior.layout.by_id[cursor] then
+      if cursor ~= prior.selected then old = prior.layout.by_id[cursor] end
+      if anchor ~= prior.marked then mark = prior.layout.by_id[anchor] end
     end
-    local at, start = locate(rows, old), locate(rows, mark)
+    local at, start = locate(view, old), locate(view, mark)
     -- If an edit shortened a line, keep a valid grapheme boundary.
     local function clamp(pos, index)
       if not index then return end
@@ -149,28 +167,35 @@ return function(lent, entry_for)
       at = at or math.min(prior.index or 1, #rows)
       old = rows[at]
     end
-    if wheel and wheel ~= 0 and #rows > 0 then
-      at = math.min(#rows, math.max(1, at + wheel))
+    local last_top = math.max(1, #rows - height + 1)
+    local top = math.min(locate(view, prior.top) or 1, last_top)
+    local scrolling = wheel and wheel ~= 0
+    if scrolling then top = math.max(1, math.min(last_top, top + wheel)) end
+    if start and (scrolling or (prior.scrolled and cursor == prior.selected)) then
+      -- The active end may be offscreen until the next keyboard motion.
+      scrolling = true
+    elseif scrolling and at > 0 then
+      at = math.max(top, math.min(top + height - 1, at))
       old = rows[at]
+    else
+      top = math.max(1, math.min(top, at), at - height + 1)
     end
-    local top = math.min(locate(rows, prior.top) or 1, at, math.max(1, #rows - height + 1))
-    top = math.max(1, top, at - height + 1)
     local reader = {
       cursor = position(old), anchor = start and position(mark), top = position(rows[top]), index = at,
-      selected = rows[at] and rows[at].id, marked = start and rows[start].id, by_id = by_id, folds = folds,
+      selected = rows[at] and rows[at].id, marked = start and rows[start].id, layout = view, folds = folds, scrolled = scrolling and start ~= nil,
     }
-    local active = presented[key]
     serial = serial + 1
     local generation = active and active.buffer == buffer and active.revision == data.revision
       and active.map_revision == data.map_revision
-      and active.generation or serial
+      and active.reader.selected == reader.selected and active.reader.marked == reader.marked
+      and active.reader.layout == view and active.generation or serial
     local frame = {
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
     }
     local spec = {
       generation = generation, items = rows, active = reader.selected, anchor = reader.marked,
-      keys = {}, normal_keys = {}, visual_keys = {}, cursor_row = math.max(0, at - top), document = frame,
+      keys = {}, normal_keys = {}, visual_keys = {}, top = top - 1, document = frame,
     }
     function spec.render(row)
       return { { ui.span(row.text, row.style) } }
@@ -195,12 +220,16 @@ return function(lent, entry_for)
     end
     function spec.on_activate(row, column)
       if not valid() then return end
-      if column then return row.id end
+      if not row then return end
+      if column then ui.set_cursor(key, row.id); return row.id end
       local focused = ui.cursor()
       if focused and focused.list == key and focused.id == row.id and row.id == reader.selected then
-        invoke(data.maps.n["<CR>"], row)
+        if focused.anchor ~= reader.marked then return end
+        invoke(data.maps[reader.marked and "x" or "n"]["<CR>"], row)
       end
     end
+
+    spec.keys["<CR>"] = spec.on_activate
 
     local function move(row, step)
       local i = row.index
@@ -212,7 +241,10 @@ return function(lent, entry_for)
     local defaults = {
       j = function(row) return move(row, 1) end,
       k = function(row) return move(row, -1) end,
-      za = function(row) folds[row.item] = not folds[row.item] end,
+      za = function(row)
+        folds[row.item] = not folds[row.item]
+        reader.fold_changed = true
+      end,
     }
     local bound = {}
     local function bind(keys)

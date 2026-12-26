@@ -206,7 +206,7 @@ impl Scene {
     ) -> Option<(Function, Option<Table>)> {
         let list = self.sources.iter().find(|s| s.id == panel)?.list.as_ref()?;
         let cursor = app.panels.get(panel)?.list.as_ref()?.cursor.as_ref();
-        let item = cursor.and_then(|id| list.items.get(id)).cloned();
+        let item = cursor.and_then(|id| list.item(id)).cloned();
         Some((list.shortcuts.get(keys)?.clone(), item))
     }
 
@@ -230,7 +230,7 @@ impl Scene {
         }
         let list = source.list.as_ref()?;
         match key {
-            Some(key) => Some((list.activate.clone(), Some(list.items.get(key)?.clone()))),
+            Some(key) => Some((list.activate.clone(), Some(list.item(key)?.clone()))),
             None => Some((list.on_button.clone()?, None)),
         }
     }
@@ -440,8 +440,13 @@ impl Scene {
                         old_id(previous.and_then(|l| l.anchor.as_ref())),
                         previous.and_then(|l| l.wheel.map(|step| step as i64)),
                     ))?;
-                    let mut list = ListSpec::parse(&spec, key, title)?;
-                    list.cursor_row = spec.get("cursor_row")?;
+                    let old = self
+                        .sources
+                        .iter()
+                        .filter_map(|source| source.list.as_ref())
+                        .find(|list| list.key == key);
+                    let mut list = ListSpec::parse(&spec, key, title, old)?;
+                    list.top = spec.get("top")?;
                     list.document = Some(spec.get("document")?);
                     let id = app.panels.list(
                         &list.key,
@@ -633,8 +638,14 @@ impl Scene {
             let retained = scope.create_function(|_, handle: AnyUserData| {
                 Ok(handle.borrow::<Resource>()?.retained(app))
             })?;
-            ui.get::<Function>("_finish_windows")?
-                .call::<()>((live, retained, session, drawn, frames, !self.sources.is_empty()))
+            ui.get::<Function>("_finish_windows")?.call::<()>((
+                live,
+                retained,
+                session,
+                drawn,
+                frames,
+                !self.sources.is_empty(),
+            ))
         })?;
         Ok(())
     }
@@ -1950,7 +1961,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                     }
                 }
                 "document" => Leaf::Document(key, title, node.clone()),
-                "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
+                "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title, None)?)),
                 "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title, app)?)),
                 _ => Leaf::Text {
                     key,
