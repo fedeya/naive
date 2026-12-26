@@ -380,11 +380,11 @@ Naive then fetches the remote's default branch, or the one in `opts.base`, and s
 
 Uncommitted changes stay in the project. Set `opts.base` to start from another revision, `opts.env` to add variables and `opts.timeout` to wait longer than ten minutes. A directory that Git does not track, or a repository without commits, is used as it is.
 
-A session with a title such as **Fix sidebar scroll** starts on `naive/fix-sidebar-scroll`. This also applies to delegated tasks and sessions moved to a worktree. A matching local or remote-tracking branch adds a short random suffix.
+Naive asks the selected agent for a short English branch name. With a queued first prompt, the agent suggests the [session title](persistence.md#session-titles) in your language and the branch in one request. If the session already has a title, Naive sends just that title for a branch suggestion and leaves the title alone. This also applies to delegated tasks and sessions moved to a worktree.
 
-For an untitled session with a queued prompt, Naive asks the selected agent for a [title](persistence.md#session-titles) and a short English branch name together. The request starts alongside the fetch, before the worktree exists. When the base is ready, Naive waits up to ten more seconds for a name. It passes the final branch to Git or Worktrunk at creation. For example, `naive/fix-sidebar-scroll` gives a directory named `naive-fix-sidebar-scroll` with the Git source. Worktrunk uses your path template.
+For example, **Reparar sesión** can start on `naive/fix-session` in a directory named `naive-fix-session` with the Git source. Worktrunk uses your path template. A matching local or remote-tracking branch adds a short random suffix.
 
-Naive uses an ID like `naive/4167aabe` if setup starts before the first prompt, titles are disabled, or no usable name arrives in time. A late answer can still update the sidebar. The branch and directory stay as created.
+The request starts alongside the fetch. Once the base is ready, Naive waits up to ten more seconds for a name. It uses an ID like `naive/4167aabe` if there is no title or queued prompt, titles are disabled, or no usable name arrives in time. A late answer can still update an untitled session in the sidebar. The branch and directory stay as created.
 
 Set the maximum extra wait in milliseconds in `init.lua`.
 
