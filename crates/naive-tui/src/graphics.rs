@@ -532,8 +532,6 @@ impl Graphics {
             .unwrap_or_default();
         let mut old = std::mem::take(&mut self.visible);
         if resized || self.cell.is_none() {
-            // Free obsolete uploads before sending replacements. Only IDs
-            // visible across the resize survive, with no extra cache.
             let gone = old
                 .extract_if(.., |key, _| !wanted.contains_key(key))
                 .map(|(_, upload)| upload.id);
@@ -548,8 +546,6 @@ impl Graphics {
                 && u64::from(image.width) * u64::from(image.height) <= MAX_CACHED_PIXELS;
             let id = if let Some(previous) = old.remove(&key) {
                 let id = previous.id;
-                // A resize can move a placement even if our coordinates
-                // stayed the same. Rebuild every placement for the same ID.
                 if !resized && places == previous.places {
                     self.visible.insert(
                         key,
