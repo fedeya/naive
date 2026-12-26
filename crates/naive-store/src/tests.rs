@@ -1064,3 +1064,30 @@ async fn restoring_a_window_across_handovers_reads_each_thread_in_order() {
     );
     assert_eq!(submit.text, "café 🍊");
 }
+
+#[tokio::test]
+async fn checking_busy_status_does_not_create_lock_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Client::open(dir.path()).await;
+    first.app.open("/work/a".into());
+    first.save().await;
+    drop(first);
+
+    // Reopen fresh: session 0 is saved in SQLite and has no lock file on disk.
+    let sessions_dir = dir.path().join("sessions");
+    for entry in std::fs::read_dir(&sessions_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "lock") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let second = Client::open(dir.path()).await;
+    let id = second.app.sessions()[0].id;
+    assert!(!second.app.read_only(id));
+    let locks: Vec<_> = std::fs::read_dir(&sessions_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "lock"))
+        .collect();
+    assert!(locks.is_empty(), "read_only check created lock files: {locks:?}");
+}

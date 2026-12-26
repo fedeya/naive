@@ -32,7 +32,7 @@ fn history(session: usize) -> Vec<HistoricalTurn> {
             kind: kind.into(),
             status: ItemStatus::Completed,
             title: "Shell   cargo test --workspace".into(),
-            data: serde_json::json!({ "command": "cargo test\n".repeat(20) }),
+            data: serde_json::json!({ "command": "cargo test\n".repeat(20) }).into(),
         },
         text: Some(text),
     };
@@ -51,7 +51,8 @@ fn history(session: usize) -> Vec<HistoricalTurn> {
             plugin.info.data = serde_json::json!({
                 "tool": "mcp__docs__write",
                 "input": { "blocks": vec![serde_json::json!({ "text": PROSE }); 40] },
-            });
+            })
+            .into();
             items.push(plugin);
             items.push(ItemSnapshot {
                 id: format!("{n}-message-{i}"),

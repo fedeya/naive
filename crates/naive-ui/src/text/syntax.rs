@@ -1,25 +1,109 @@
 //! Apply token colors before wrapping. The lexer sees the displayed text, so
 //! tabs, control characters and Markdown prefixes cannot shift source anchors.
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    hash::{Hash, Hasher},
+};
+
 use super::{Glyph, Run, TextRow, TextStyle, Writer, glyphs, wrap};
 use limn::TokenKind;
+
+const CACHE_LIMIT: usize = 512;
+
+struct CachedTokens {
+    language: String,
+    text: String,
+    tokens: Vec<(u32, TokenKind)>,
+}
+
+thread_local! {
+    static TOKENS: RefCell<HashMap<(u64, usize), CachedTokens>> = RefCell::new(HashMap::new());
+}
+
+fn hash_key(language: &str, text: &str) -> (u64, usize) {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    language.hash(&mut hasher);
+    0u8.hash(&mut hasher);
+    text.hash(&mut hasher);
+    (hasher.finish(), text.len())
+}
+
+fn apply_tokens(glyphs: &mut [Glyph], tokens: &[(u32, TokenKind)]) {
+    let mut glyphs = glyphs.iter_mut();
+    let mut byte = 0usize;
+    for &(end, kind) in tokens {
+        // A token boundary can fall inside a grapheme. Keep the entire
+        // grapheme in the style of its first byte.
+        let style = style(kind);
+        while byte < end as usize {
+            let Some(glyph) = glyphs.next() else { break };
+            glyph.style = style;
+            byte += glyph.text.len();
+        }
+    }
+}
 
 pub(super) fn highlight(glyphs: &mut [Glyph], language: &str) {
     let registry = limn::lang::all();
     let Some(grammar) = registry.lookup(language) else {
         return;
     };
-    let text: String = glyphs.iter().map(|g| g.text).collect();
-    let mut glyphs = glyphs.iter_mut();
+    highlight_with_grammar(glyphs, language, grammar, registry);
+}
+
+pub(super) fn highlight_with_grammar(
+    glyphs: &mut [Glyph],
+    language: &str,
+    grammar: &limn::Grammar,
+    registry: &limn::Registry,
+) {
+    let mut text = String::with_capacity(glyphs.iter().map(|g| g.text.len()).sum());
+    for g in glyphs.iter() {
+        text.push_str(g.text);
+    }
+    if text.is_empty() {
+        return;
+    }
+    let key = hash_key(language, &text);
+    let hit = TOKENS.with(|cache| {
+        let cache = cache.borrow();
+        let entry = cache.get(&key)?;
+        if entry.language == language && entry.text == text {
+            apply_tokens(glyphs, &entry.tokens);
+            Some(())
+        } else {
+            None
+        }
+    });
+    if hit.is_some() {
+        return;
+    }
+    let mut tokens = Vec::new();
+    let mut iter = glyphs.iter_mut();
     let mut byte = 0;
     limn::each_token(&text, Some(grammar), Some(registry), |token| {
-        // A token boundary can fall inside a grapheme. Keep the entire
-        // grapheme in the style of its first byte.
+        tokens.push((token.end, token.kind));
         let style = style(token.kind);
         while byte < token.end as usize {
-            let Some(glyph) = glyphs.next() else { break };
+            let Some(glyph) = iter.next() else { break };
             glyph.style = style;
             byte += glyph.text.len();
         }
+    });
+    TOKENS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(
+            key,
+            CachedTokens {
+                language: language.to_owned(),
+                text,
+                tokens,
+            },
+        );
     });
 }
 

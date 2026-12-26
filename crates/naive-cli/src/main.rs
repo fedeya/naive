@@ -267,6 +267,13 @@ fn turns(app: &App) -> usize {
     sessions.filter(|s| s.active_turn().is_some()).count()
 }
 
+/// Fast allocation-free check for whether any background work is still active.
+fn is_running(app: &App, processes: usize) -> bool {
+    !app.terminals().is_empty()
+        || processes > 0
+        || app.sessions().iter().any(|s| s.active_turn().is_some())
+}
+
 /// Describe the work in this workspace.
 fn running(app: &App, processes: usize) -> Option<String> {
     describe(app, processes, turns(app))
@@ -494,7 +501,7 @@ async fn event_loop(
                 }
             }
 
-            let idle = running(app, processes.len()).is_none()
+            let idle = !is_running(app, processes.len())
                 && jobs.is_empty()
                 && !runtime.keep_alive()
                 && !sockets.keep_alive();
@@ -568,7 +575,14 @@ async fn event_loop(
                     frames.request(Instant::now(), true);
                 }
                 Some(output) = terminal_rx.recv() => {
-                    if tui.terminal_output(app, output) {
+                    let mut dirty = tui.terminal_output(app, output);
+                    for _ in 0..31 {
+                        let Ok(more) = terminal_rx.try_recv() else {
+                            break;
+                        };
+                        dirty |= tui.terminal_output(app, more);
+                    }
+                    if dirty {
                         frames.request(Instant::now(), false);
                     }
                     let events = tui.terminal_events(app);

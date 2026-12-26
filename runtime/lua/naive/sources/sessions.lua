@@ -13,6 +13,7 @@ local function reference(title, uuid)
 end
 
 function M.conceal(text)
+  if not text:find("@[", 1, true) then return {} end
   local ranges = {}
   for start, label, _, finish in text:gmatch(mention) do
     ranges[#ranges + 1] = { start = start - 1, finish = finish - 1, text = "@" .. label }
