@@ -216,8 +216,9 @@ impl Agents {
             Request::Action {
                 session,
                 provider,
-                mut action,
+                action,
             } => {
+                let mut action = *action;
                 let session = self.slots.id(session);
                 let index = action.run().map_or(0, |run| run.index);
                 let run = RunId { session, index };
@@ -440,7 +441,7 @@ mod tests {
             Request::Action {
                 session: self.session,
                 provider: "sample".into(),
-                action,
+                action: Box::new(action),
             }
         }
 

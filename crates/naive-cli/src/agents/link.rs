@@ -276,7 +276,7 @@ impl Links {
                 let _ = out.send(Request::Action {
                     session: uuid,
                     provider,
-                    action: Action::Interrupt(here),
+                    action: Box::new(Action::Interrupt(here)),
                 });
             }
             return None;
@@ -421,7 +421,7 @@ impl Links {
         let request = Request::Action {
             session: uuid,
             provider,
-            action,
+            action: Box::new(action),
         };
         self.links[index].out.send(request).map_err(|error| {
             let Request::Action { mut action, .. } = error.0 else {
@@ -429,7 +429,7 @@ impl Links {
             };
             action.readdress(run.unwrap_or(RunId::session(session)));
             lock(&self.names).loads.remove(&session);
-            failure(action, LOST.into())
+            failure(*action, LOST.into())
         })
     }
 
@@ -793,11 +793,12 @@ mod tests {
             .send(&f.app, "p".into(), Action::Interrupt(f.run))
             .unwrap();
         let Request::Action {
-            action: Action::Interrupt(run),
-            session,
-            ..
+            action, session, ..
         } = request(&mut f.old).await
         else {
+            panic!("expected an interrupt")
+        };
+        let Action::Interrupt(run) = *action else {
             panic!("expected an interrupt")
         };
         assert_eq!((session, run.index), (f.uuid(), 2));
@@ -824,11 +825,10 @@ mod tests {
 
         let next = submit(&mut f.app, f.parent, "Next");
         f.links.send(&f.app, "p".into(), next).unwrap();
-        let Request::Action {
-            action: Action::Submit(next),
-            ..
-        } = request(&mut f.new).await
-        else {
+        let Request::Action { action, .. } = request(&mut f.new).await else {
+            panic!("expected a prompt")
+        };
+        let Action::Submit(next) = *action else {
             panic!("expected a prompt")
         };
         assert_eq!(next.text, "Next");
@@ -855,10 +855,7 @@ mod tests {
         let follow = request(&mut f.old).await;
         assert!(matches!(
             follow,
-            Request::Action {
-                action: Action::LoadHistory { .. },
-                ..
-            }
+            Request::Action {action,..} if matches!(*action,Action::LoadHistory{..})
         ));
     }
 
@@ -911,10 +908,7 @@ mod tests {
         agents.send(&f.app, Action::Interrupt(f.run)).unwrap();
         assert!(matches!(
             request(&mut f.old).await,
-            Request::Action {
-                action: Action::Interrupt(_),
-                ..
-            }
+            Request::Action {action,..} if matches!(*action,Action::Interrupt(_))
         ));
     }
 

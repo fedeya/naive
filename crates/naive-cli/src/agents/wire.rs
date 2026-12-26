@@ -21,7 +21,7 @@ pub enum Request {
     Action {
         session: Uuid,
         provider: String,
-        action: Action,
+        action: Box<Action>,
     },
     ToolResult(u64, Result<Value, String>),
     /// The workspace has recorded the end of this turn.
@@ -97,7 +97,7 @@ mod tests {
         let action = |action| Request::Action {
             session: uuid,
             provider: "p".into(),
-            action,
+            action: Box::new(action),
         };
         let event = |event| Reply::Agent(uuid, event);
         let sent = json!([
