@@ -1062,6 +1062,25 @@ require("naive.defaults").setup {
 - The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives the visible dividers of one group as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` while focus is outside the group. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (default `accent`) to show focus. With two windows the left window lights the top half of a vertical divider, and the right window lights the bottom half. With stacked windows the upper window lights the left half and the lower window lights the right half. With more windows the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A single visible window has no separator.
 - `title` names the window in the status line. The host leaves headings to the Lua renderer. The default layout only shows a position label when reading earlier output, selecting turns or zooming. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
+A layout can open a plugin window to the left of a group without taking focus. A file browser can use the same mechanism as the bundled sessions list.
+
+```lua
+local hidden = {}
+local files = naive.resources.create {
+  render = function(win) return file_list(win) end,
+  on_dismiss = function(win) hidden[win.group] = true end,
+}
+local function group(key, resource)
+  local left
+  if not hidden[key] then left = { resource = files, width = 30 } end
+  return ui.windows { key = key, resource = resource, left = left }
+end
+```
+
+`left.width` sets the initial width in cells or as a fraction (default half). The new window joins the same split tree, so resizing, swapping, zooming and splitting work across the whole group. Subsequent renders with the same resource preserve the user's layout. Omitting `left` retires the window. Showing it again creates a new window at the initial width. The layout window alone cannot keep a tab open after its last regular window closes.
+
+`naive.windows.list()` includes these windows with `companion = true`. Explicitly closing or replacing one calls its resource's `on_dismiss(win)` so the layout can stop requesting it. Use `on_close(id, state)` for cleanup when any view retires.
+
 Use `ui.windows` for a group where Lua composes each visible split. This example puts the same heading above conversations, terminals and plugin views.
 
 ```lua
@@ -1818,7 +1837,11 @@ The [status line](../runtime/lua/naive/components/statusline.lua) combines nativ
 
 Click the activity indicator to open sessions or pending requests. The composer shows the agent and its options. The default layout uses one global status line for the focused conversation, including in splits. Terminal tabs and zoomed terminals pass `"workspace"` as the second argument. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout.
 
-The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. Its default width is 30 cells. This example keeps its rows and actions, makes it wider and shows the newest sessions first.
+The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. Each tab starts with its own 30-cell window on the shared `sessions://all` resource. The tab bar spans the whole tree and Settled stays at the bottom of the sessions window. Use `<leader>b` to toggle it in the current tab. Set `naive.g.hide_sidebar = true` to hide it globally.
+
+Plugins that count windows should include the extra window per group or filter by resource. List keys are now local to the window. Use `win.state.sessions` and `win.state.settled` to identify the two lists in a cursor snapshot.
+
+This example keeps its rows and actions, makes it wider and shows the newest sessions first.
 
 ```lua
 local sidebar = require("naive.components.sidebar")

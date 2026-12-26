@@ -44,6 +44,7 @@ pub struct WindowLayout {
 pub struct WindowLeaf<'a> {
     pub group: &'a str,
     pub independent: bool,
+    pub companion: bool,
     pub id: WindowId,
     pub visible: bool,
 }
@@ -144,6 +145,8 @@ struct Tabpage {
     previous: Option<WindowId>,
     resume: Option<(WindowId, Mode)>,
     tree: Tree,
+    // A layout-provided leaf participates in the same tree as user splits.
+    companion: Option<WindowId>,
     dividers: Vec<(Divider, Bounds)>,
     area: Bounds,
     selected: WindowId,
@@ -153,6 +156,48 @@ struct Tabpage {
 mod groups;
 
 impl Tabpage {
+    fn content(&self) -> WindowId {
+        if self.companion != Some(self.selected) {
+            return self.selected;
+        }
+        self.previous
+            .filter(|&id| self.tree.contains(id))
+            .or_else(|| self.tree.other(self.selected, None))
+            .expect("a layout window always accompanies a regular window")
+    }
+
+    fn only_content(&self, id: WindowId) -> bool {
+        self.companion != Some(id) && self.tree.other(id, self.companion).is_none()
+    }
+
+    fn sync_companion(
+        &mut self,
+        panels: &mut Panels,
+        left: Option<(ResourceId, u16)>,
+        area: Bounds,
+    ) {
+        if let Some(id) = self.companion {
+            if left.is_some_and(|(resource, _)| panels.window(id).unwrap().resource == resource) {
+                return;
+            }
+            if let Some(other) = self.tree.remove(id) {
+                self.removed(id, other, panels);
+                panels.retire(id);
+            }
+        }
+        if let Some((resource, width)) = left {
+            let id = panels.add_window(String::new(), ViewState::new(resource, None));
+            let previous = std::mem::replace(&mut self.tree, Tree::Leaf(id));
+            let length = area.width.saturating_sub(1).max(1);
+            self.tree = Tree::Split {
+                side_by_side: true,
+                share: Share(width.min(length), length),
+                children: Box::new([Tree::Leaf(id), previous]),
+            };
+            self.companion = Some(id);
+        }
+    }
+
     fn select(&mut self, id: WindowId) {
         if self.selected != id {
             self.previous = Some(self.selected);
@@ -162,6 +207,9 @@ impl Tabpage {
     }
 
     fn removed(&mut self, id: WindowId, fallback: WindowId, panels: &Panels) {
+        if self.companion == Some(id) {
+            self.companion = None;
+        }
         if self.selected == id {
             self.selected = self
                 .previous
@@ -195,7 +243,7 @@ impl Tabpage {
         self.tree
             .visit(&mut |id| found |= panels.window(id).unwrap().resource == self.root);
         if !found {
-            self.root = panels.window(self.selected).unwrap().resource;
+            self.root = panels.window(self.content()).unwrap().resource;
         }
     }
 
@@ -306,6 +354,15 @@ impl Tree {
         match self {
             Self::Leaf(id) => *id,
             Self::Split { children, .. } => children[0].first(),
+        }
+    }
+
+    fn other(&self, id: WindowId, except: Option<WindowId>) -> Option<WindowId> {
+        match self {
+            Self::Leaf(leaf) => (*leaf != id && Some(*leaf) != except).then_some(*leaf),
+            Self::Split { children, .. } => {
+                children.iter().find_map(|child| child.other(id, except))
+            }
         }
     }
 
@@ -534,7 +591,11 @@ impl App {
             let mut fallback = None;
             let mut closed = None;
             self.windows.tabs.retain(|key, tab| {
-                if matches!(tab.tree, Tree::Leaf(leaf) if leaf == id) {
+                if tab.tree.contains(id) && tab.only_content(id) {
+                    if let Some(side) = tab.companion {
+                        self.panels.retire(side);
+                        self.windows.visible.retain(|&visible| visible != side);
+                    }
                     closed = Some(key.clone());
                     return false;
                 }

@@ -375,7 +375,7 @@ fn settled_list(runtime: &mut Runtime, app: &mut App) -> Option<naive_client::Pa
         .iter()
         .find(|pane| {
             pane.list.is_some()
-                && app.panels.get(pane.id).and_then(|p| p.key.as_deref()) == Some("settled")
+                && app.panels.get(pane.id).and_then(|p| p.local_key()) == Some("settled")
         })
         .map(|pane| pane.id)
 }

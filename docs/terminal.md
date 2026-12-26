@@ -37,11 +37,11 @@ This setting applies to empty sessions. Saved conversations, drafts, side chats 
 | `Ctrl-a z` | Zoom or restore the focused pane. |
 | `Ctrl-a ,` | Rename the tab. Submit an empty name for the automatic title. |
 | `Ctrl-a X` | Close a tab. Resume hidden programs with `Ctrl-a o`. Closing the agent tab keeps the conversation and draft. |
-| `Ctrl-a b` / `Ctrl-a B` | Toggle the default sidebar or the tab bar across sessions. |
+| `Ctrl-a b` / `Ctrl-a B` | Toggle the sidebar in this tab or the tab bar across sessions. |
 
 These examples use the default `<prefix>` of `Ctrl-a`. Most [Lua mappings](../README.md#lua-keybindings) also work under `<leader>` in normal mode. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`. With comma as leader, `,,` still switches sessions. Use `:tabrename` or bind another key for renaming.
 
-The bar appears with the second tab. On macOS and Linux the automatic title follows the focused pane's foreground process when available. Each terminal uses its entire pane, including the last row. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
+The bar appears above the entire split tree with the second tab. Each tab has its own sidebar window. Drag its divider to resize it, or focus the sidebar and press `Space w x` in normal mode to swap sides. Zooming a terminal uses the full tab width. On macOS and Linux the automatic title follows the focused pane's foreground process when available. Each terminal uses its entire pane, including the last row. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
 
 Opening a tab or a fresh split from a full-screen program gives the existing program its own tab. `F12` switches between the workspace and the latest terminal. In a session with only shells, it switches to the previous tab.
 

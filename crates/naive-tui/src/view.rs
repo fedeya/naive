@@ -1197,6 +1197,7 @@ pub(super) mod tests {
     fn control_navigation_browses_before_switching_and_preserves_drafts() {
         use crossterm::event::KeyCode::{Char, Enter};
         let mut app = App::default();
+        let mut runtime = one_project();
         app.open("/a".into());
         let first = app.current().unwrap().id;
         app.open("/b".into());
@@ -1206,27 +1207,32 @@ pub(super) mod tests {
             session: second,
             text: "draft".into(),
         });
-        let hits = frame_hits(&mut app, 100, &mut one_project());
-        press(&mut app, &hits, Char('k'), KeyModifiers::CONTROL);
+        let mut press = |app: &mut App, key, modifiers| {
+            let hits = frame_hits(app, 100, &mut runtime);
+            let event = Event::Key(crossterm::event::KeyEvent::new(key, modifiers));
+            let cmd = input::command(app, &hits, &mut Default::default(), &event).unwrap();
+            runtime.update(app, naive_client::Msg::Command(cmd))
+        };
+        press(&mut app, Char('k'), KeyModifiers::CONTROL);
         assert_eq!(
             (app.panel(), app.mode()),
             (app.panels.transcript(), Mode::Normal)
         );
-        press(&mut app, &hits, Char('j'), KeyModifiers::CONTROL);
+        press(&mut app, Char('j'), KeyModifiers::CONTROL);
         assert_eq!(
             (app.panel(), app.mode()),
             (app.panels.prompt(), Mode::Normal)
         );
-        press(&mut app, &hits, Enter, KeyModifiers::NONE);
+        press(&mut app, Enter, KeyModifiers::NONE);
         assert_eq!(app.mode(), Mode::Insert);
-        press(&mut app, &hits, Char('h'), KeyModifiers::CONTROL);
+        press(&mut app, Char('h'), KeyModifiers::CONTROL);
         let sessions = app.panel();
         assert_eq!(
-            app.panels.get(sessions).unwrap().key.as_deref(),
+            app.panels.get(sessions).unwrap().local_key(),
             Some("sessions")
         );
         assert_eq!(app.mode(), Mode::Normal);
-        press(&mut app, &hits, Char('j'), KeyModifiers::NONE);
+        press(&mut app, Char('j'), KeyModifiers::NONE);
         assert_eq!(
             app.panels
                 .get(sessions)
@@ -1239,11 +1245,10 @@ pub(super) mod tests {
             Some(&naive_client::ItemId::Integer(1))
         );
         assert_eq!(app.current().unwrap().id, second);
-        press(&mut app, &hits, Char('l'), KeyModifiers::CONTROL);
+        press(&mut app, Char('l'), KeyModifiers::CONTROL);
         assert_eq!(app.panel(), app.panels.transcript());
         assert_eq!(app.current().unwrap().draft, "draft");
-        let hits = frame_hits(&mut app, 100, &mut one_project());
-        press(&mut app, &hits, Char('h'), KeyModifiers::CONTROL);
+        press(&mut app, Char('h'), KeyModifiers::CONTROL);
         assert_eq!(
             app.panels
                 .get(sessions)
@@ -1255,16 +1260,8 @@ pub(super) mod tests {
                 .as_ref(),
             Some(&naive_client::ItemId::Integer(2))
         );
-        press(&mut app, &hits, Char('j'), KeyModifiers::NONE);
-        let mut runtime = one_project();
-        let hits = frame_hits(&mut app, 100, &mut runtime);
-        let event = Event::Key(crossterm::event::KeyEvent::new(Enter, KeyModifiers::NONE));
-        let cmd = input::command(&app, &hits, &mut Default::default(), &event).unwrap();
-        assert!(
-            runtime
-                .update(&mut app, naive_client::Msg::Command(cmd))
-                .persist
-        );
+        press(&mut app, Char('j'), KeyModifiers::NONE);
+        assert!(press(&mut app, Enter, KeyModifiers::NONE).persist);
         assert_eq!(app.current().unwrap().id, first);
         assert_eq!(app.panel(), app.panels.transcript());
         assert_eq!(app.saved_state().previous, Some(second.index()));

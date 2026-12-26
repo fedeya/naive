@@ -279,6 +279,7 @@ impl Scene {
             let mut input = None;
             let (id, list, actions) = match leaf {
                 Leaf::Windows {
+                    left,
                     resource,
                     key,
                     title,
@@ -293,8 +294,16 @@ impl Scene {
                     if reveal {
                         app.reveal_resource(&key, root).map_err(Error::runtime)?;
                     }
+                    let companion = if let Some(spec) = &left {
+                        let handle = spec.get::<AnyUserData>("resource")?;
+                        ui.get::<Function>("_check_window")?.call::<()>(&handle)?;
+                        let width = node_extent(spec, "width")?.unwrap_or(Extent::Fraction(0.5));
+                        Some((handle.borrow::<Resource>()?.id, width.resolve(bounds.width)))
+                    } else {
+                        None
+                    };
                     let group = app
-                        .mount_group(root, key.clone(), title, follow, bounds)
+                        .mount_with_left(root, key.clone(), title, follow, bounds, companion)
                         .map_err(Error::runtime)?;
                     if !group.separators.is_empty() {
                         let focused = app.panels.owner(app.panel());
@@ -1246,6 +1255,7 @@ pub(super) fn lend<R>(
                     snapshot.set("anchor_key", key)?;
                     snapshot.set("group", leaf.group)?;
                     snapshot.set("independent", leaf.independent)?;
+                    snapshot.set("companion", leaf.companion)?;
                     snapshot.set("visible", leaf.visible)?;
                     snapshot.set("focused", focused == id)?;
                     items.raw_push(snapshot)?;
@@ -1545,6 +1555,7 @@ enum Leaf {
     Mounted(PanelId, WindowView),
     Surface(u64, WindowView),
     Windows {
+        left: Option<Table>,
         resource: AnyUserData,
         key: String,
         title: String,
@@ -1754,6 +1765,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                         } else {
                             title
                         },
+                        left: node.get("left")?,
                         follow: node.get("follow")?,
                         reveal: node.get("reveal")?,
                         render: node.get("render")?,

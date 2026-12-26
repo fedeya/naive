@@ -1,6 +1,22 @@
 -- Named actions let shortcuts and commands share the same function.
 local M = {}
 
+local hidden = {}
+function M.hidden(key) return hidden[key] end
+
+function M.toggle_sidebar()
+  if naive.g.hide_sidebar then naive.g.hide_sidebar = false return end
+  local current = naive.windows.current()
+  if not current then naive.g.hide_sidebar = true return end
+  hidden[current.group] = not hidden[current.group] or nil
+end
+
+function M.dismiss(win)
+  hidden[win.group] = true
+end
+
+naive.on("window.close", function(event) hidden[event.key] = nil end)
+
 ---@param win? Naive.Window
 ---@return string?
 function M.position(win)

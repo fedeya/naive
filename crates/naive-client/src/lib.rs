@@ -1505,7 +1505,7 @@ impl App {
             self.picker_target?
         } else {
             let panel = self.panels.get(self.panel())?;
-            if panel.key.as_deref() != Some("sessions") {
+            if panel.local_key() != Some("sessions") {
                 return None;
             }
             let ItemId::Integer(n) = panel.list.as_ref()?.cursor.as_ref()? else {

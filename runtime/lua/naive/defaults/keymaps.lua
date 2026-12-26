@@ -72,7 +72,7 @@ require("naive.defaults.objects")
 require("naive.defaults.lists")
 
 local tabs = require("naive.tabs")
-shared("b", function() naive.g.hide_sidebar = not naive.g.hide_sidebar end, { desc = "Toggle sidebar" })
+shared("b", windows.toggle_sidebar, { desc = "Toggle sidebar" })
 shared("B", naive.tabs.toggle_bar, { desc = "Toggle tab bar" })
 shared("c", tabs.new, { desc = "New shell tab" })
 map("n", "<prefix>L", naive.tabs.last, { desc = "Last tab" })

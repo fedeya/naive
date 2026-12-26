@@ -41,6 +41,20 @@ pub struct Panel {
     pub list: Option<ListState>,
 }
 
+impl Panel {
+    pub fn local_key(&self) -> Option<&str> {
+        let key = self.key.as_deref()?;
+        if self.owner.is_some()
+            && let Some(local) = key
+                .strip_prefix("@window:")
+                .and_then(|key| key.split_once(':'))
+        {
+            return Some(local.1);
+        }
+        Some(key)
+    }
+}
+
 #[derive(Default)]
 pub struct ListState {
     pub(crate) shortcuts: Vec<String>,

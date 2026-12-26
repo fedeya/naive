@@ -1,5 +1,28 @@
 local ui = require("naive.ui")
 local conversation = require("naive.defaults.conversation")
+local windows = require("naive.windows")
+
+-- The resource is shared. Each tab owns its window and its list cursors.
+local navigator
+local function sessions(win)
+  win.state.sessions = win:key("sessions")
+  win.state.settled = win:key("settled")
+  return navigator()
+end
+
+local navigator_spec = {
+  uri = "sessions://all", scope = "client", title = "Sessions", render = sessions,
+  on_dismiss = windows.dismiss,
+}
+
+local function navigation(ctx, components)
+  local sidebar = components.sidebar and components.sidebar(ctx)
+  if not sidebar then return end
+  local width = sidebar.width
+  sidebar.width = nil
+  local settled = components.settled and components.settled(ctx)
+  return settled and ui.column { sidebar, settled } or sidebar, width
+end
 
 ---@param ctx Naive.Context
 ---@param components Naive.Components
@@ -26,23 +49,23 @@ return function(ctx, components, window)
   ---@type Naive.Node[], Naive.Node[]
   local columns, main = {}, {}
   if content then main[1] = content end
-  local sidebar_width = math.max(72, 30 + 2 * (content and ctx.collapse_below[content.key] or 0))
-  if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= sidebar_width)) then
-    local sidebar = components.sidebar(ctx)
-    if sidebar then
-      -- What is settled stays at the bottom, out of the way.
-      local settled = components.settled and components.settled(ctx)
-      if settled then
-        local width = sidebar.width
-        sidebar.width = nil
-        sidebar = ui.column { sidebar, settled }
-        sidebar.width = width
-      end
-      if #main > 0 then sidebar.width = sidebar.width or 30 end
-      columns[#columns + 1] = sidebar
+  local view, width
+  navigator = function()
+    if not view then view, width = navigation(ctx, components) end
+    return view
+  end
+  local sidebar_width = math.max(72, 31 + 2 * (key and ctx.collapse_below[key] or 0))
+  if not naive.g.hide_sidebar and (not content or (ctx.active and ctx.width >= sidebar_width))
+    and not windows.hidden(key) and navigator() then
+    if key then
+      content.left = { resource = naive.resources.get_or_create(navigator_spec), width = width or 30 }
+      split = true
+    else
+      if content then view.width = width or 30 end
+      columns[#columns + 1] = view
     end
   end
-  if #main > 0 then
+  if content then
     local bar = components.tabs and components.tabs(ctx)
     if bar then table.insert(main, 1, bar) end
     columns[#columns + 1] = ui.column(main)
