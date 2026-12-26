@@ -46,9 +46,9 @@ t.describe("Conversation boundaries", function()
     local view = { width = 60 }
     local blocks = transcript.items.prompt(item, view)
     local line = blocks[1].text[1]
-    t.eq(naive.ui.span("Codex", "info"), line[2])
+    t.eq(naive.ui.span("Codex", "agent.codex"), line[2])
     t.eq(naive.ui.span(" → ", "muted"), line[3])
-    t.eq(naive.ui.span("OpenCode", "accent"), line[4])
+    t.eq(naive.ui.span("OpenCode", "agent.opencode"), line[4])
     for width = 5, 65 do
       local cells = 0
       local row = transcript.items.prompt(item, { width = width })[1].text[1]
@@ -63,6 +63,21 @@ t.describe("Conversation boundaries", function()
     t.eq("Build finished", blocks[2].text)
     data.provider = "codex"
     t.eq(1, #transcript.items.prompt(item, view))
+  end)
+
+  t.it("keeps Claude orange on either side of a handoff", function()
+    local function row(from, to, width)
+      local data = { previous_provider = from, provider = to }
+      return transcript.items.prompt({ status = "completed", data = data }, { width = width })[1].text[1]
+    end
+    local forward, back = row("codex", "claude", 60), row("claude", "codex", 60)
+    t.eq(forward[2], back[4])
+    t.eq(forward[4], back[2])
+    t.eq("agent.claude", row("codex", "claude", 10)[1].style)
+    for scheme, color in pairs { naive = "#f28c55", paper = "#aa4618" } do
+      naive.colorscheme(scheme)
+      t.eq(color, naive.ui.highlight.get(forward[4].style).fg)
+    end
   end)
 end)
 

@@ -228,6 +228,8 @@ The full, compact and minimal views keep two kinds of separators in the conversa
 - **Context compacted** appears where Codex or Claude Code reported a completed compaction. The backend restores the `compaction` item when the saved conversation includes that event. A temporary `compacting` activity alone leaves no marker. Override `naive.transcript.items.compaction` to change its appearance.
 - **Codex → Claude** appears above the first prompt accepted by a different agent. Picking an agent or retrying a failed delivery leaves the history unchanged until acceptance. The prompt keeps its usual formatting, including any plugin origin.
 
+Agent names use the same highlight on either side of a handoff and in the composer when a single agent is shown. Override `agent.claude`, `agent.codex` or `agent.opencode` in your colorscheme, or define `agent.<provider>` for another backend.
+
 When a prompt starts a new native conversation segment after another one, `item.data.previous_provider` and `item.data.provider` identify both providers. They can be the same when an agent starts a fresh thread. A prompt renderer can use them for a separator or to label the first prompt of each thread. They are also available on `turn.prompt_item` from `naive.sessions.turns`. The session restores them from its saved conversation segments.
 
 ### Prompts from plugins

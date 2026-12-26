@@ -195,9 +195,13 @@ function items.prompt(item, view)
       local left = math.max(room // 2, room - naive.str.width(to))
       from = naive.str.truncate(from, left)
       to = naive.str.truncate(to, room - naive.str.width(from))
-      line = { ui.span(from, "info"), ui.span(" → ", "muted"), ui.span(to, "accent") }
+      line = {
+        ui.span(from, "agent." .. data.previous_provider),
+        ui.span(" → ", "muted"),
+        ui.span(to, "agent." .. data.provider),
+      }
     else
-      line = { ui.span(naive.str.truncate(to, width), "accent") }
+      line = { ui.span(naive.str.truncate(to, width), "agent." .. data.provider) }
     end
     local result = { separator("naive.handoff", line, width) }
     blocks = blocks or { ui.item(item) }

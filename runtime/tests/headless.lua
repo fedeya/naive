@@ -388,7 +388,7 @@ assert(chat:lua([[
       return line[4].style
     end
   end
-]]) == '"accent"')
+]]) == '"agent.claude"')
 assert(chat:lua("=calls") == "1")
 assert(chat:lua("=captured"):find("Check unicode 🍊"))
 assert(chat:lua("=captured"):find("Parser is ready"))
