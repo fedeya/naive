@@ -296,6 +296,9 @@ fn describe(app: &App, processes: usize, agents: usize) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" and "))
 }
 
+/// Coalesce bursts of background output without capping high-refresh monitors.
+const FRAME: Duration = Duration::from_millis(7);
+
 #[derive(Default)]
 struct Frames {
     due: Option<Instant>,
@@ -307,7 +310,7 @@ impl Frames {
             self.due = Some(now);
         } else {
             // Further deltas can share this frame but cannot postpone it.
-            self.due.get_or_insert(now + Duration::from_millis(16));
+            self.due.get_or_insert(now + FRAME);
         }
     }
 
@@ -615,6 +618,6 @@ mod tests {
                 paints.push(ms);
             }
         }
-        assert_eq!(paints, [16, 21, 38, 55, 72, 89]);
+        assert_eq!(paints, [7, 15, 21, 29, 37, 45, 53, 61, 69, 77, 85, 93]);
     }
 }

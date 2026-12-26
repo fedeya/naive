@@ -12,7 +12,7 @@ The [first Codex spike](../roadmap.md#phase-1-first-codex-spike) runs one local 
 
 ## Reading while agents run
 
-The host handles input, directory searches, adapter events, and frame deadlines in the same loop. An output update that needs a redraw sets a deadline 16 ms ahead. Further updates can share that frame. Local input can bring the deadline forward. The loop checks the deadline between events, including while the queue is busy. Actual latency also depends on layout, rendering, and terminal throughput.
+The host handles input, directory searches, adapter events, and frame deadlines in the same loop. An output update that needs a redraw sets a deadline 7 ms ahead. Further updates can share that frame. Local input can bring the deadline forward. The loop checks the deadline between events, including while the queue is busy. Actual latency also depends on layout, rendering, and terminal throughput.
 
 A hidden thread's text updates the workspace without redrawing the visible conversation. Status changes and approval requests still update the sidebar. The [transcript renderer](../crates/naive-tui/src/transcript.rs) only plans and wraps the turns near the screen, and keeps finished rows for each [conversation window](ui.md#conversation-windows) and width. Active items carry revisions so a changed command only rebuilds its own rows. The renderer drops unused widths after each workspace frame. Scrolling captures the turn, item, and byte position at the top of the viewport. Switching projects and resizing preserve that anchor. Scroll to the bottom or press `G` in normal mode to follow output again.
 
@@ -38,7 +38,7 @@ Run the offline suite with `cargo test --locked --workspace`. The following opt-
 cargo test --locked -p naive-backend --test live codex -- --ignored --nocapture
 ```
 
-The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw requests spaced 1 ms apart, including immediate input at 21 ms. It draws six times within the interval and leaves one frame pending. Drawing on every request would draw 100 times. The simulation checks deadlines only. Measuring keypress-to-display latency in a real terminal remains open.
+The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw requests spaced 1 ms apart, including immediate input at 21 ms. It draws 12 times within the interval and leaves one frame pending. Drawing on every request would draw 100 times. The simulation checks deadlines only. Measuring keypress-to-display latency in a real terminal remains open.
 
 ## Keeping frames short
 
