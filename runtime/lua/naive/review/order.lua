@@ -118,7 +118,7 @@ function M.status(pr)
   if not guide then return end
   if guide.status == "loading" then
     local seconds = os.time() - guide.started
-    return ("◷ Asking %s for a reading order… %ds · gk cancels"):format(guide.agent, seconds), "muted"
+    return ("◷ Asking %s for a reading order… %ds · gK cancels"):format(guide.agent, seconds), "muted"
   end
   if guide.status == "failed" then return "Reading order · " .. guide.error, "warning" end
 end

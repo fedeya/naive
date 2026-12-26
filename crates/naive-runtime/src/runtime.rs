@@ -295,13 +295,13 @@ impl Runtime {
         )?;
         ui.set(
             "html",
-            lua.create_function(|lua, (html, width): (String, usize)| {
-                let rows = naive_ui::html_rows(&html, width);
-                let lines = crate::workspace::html_lines(lua, rows.rows, width)?;
-                for (index, images) in rows.images {
-                    lines.raw_get::<Table>(index + 1)?.set("images", images)?;
-                }
-                Ok(lines)
+            lua.create_function(|lua, (html, width, opts): (String, usize, Option<Table>)| {
+                let logical = opts.is_some_and(|opts| opts.get("logical").unwrap_or(false));
+                crate::workspace::html_lines(
+                    lua,
+                    naive_ui::html_rows(&html, width),
+                    (!logical).then_some(width),
+                )
             })?,
         )?;
         ui.set(

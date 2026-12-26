@@ -120,6 +120,10 @@ fn input(
                 if shape.is_none() && range.span.is_empty() && range.shape == Shape::Character {
                     return Ok(None);
                 }
+                if range.shape == Shape::Line {
+                    out.set("first_row", doc.position(range.span.start).0 + 1)?;
+                    out.set("last_row", doc.position(range.span.end).0 + 1)?;
+                }
                 out.set("text", doc.copy(&range))?;
                 if cmd.action == Op::Operator {
                     let span = lua.create_table()?;

@@ -50,6 +50,7 @@ impl Grammar {
                     let (key, entry) = pair?;
                     offer(
                         &key.replace("<leader>", &self.bindings.leader.get().to_string())
+                            .replace("<Tab>", "\t")
                             .replace("<CR>", "\r"),
                         &entry,
                     );

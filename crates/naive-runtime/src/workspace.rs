@@ -1194,8 +1194,36 @@ pub(super) fn option_list<'a>(
 
 /// Wrapped lines share one set of cell bounds and image sources. A plugin
 /// can extend the row after its last line even when captions differ in height.
-pub(super) fn html_lines(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) -> Result<Table> {
-    let lines = styled_rows(lua, &rows, width)?;
+pub(super) fn html_lines(
+    lua: &Lua,
+    html: naive_ui::HtmlRows,
+    grid: Option<usize>,
+) -> Result<Table> {
+    let rows = html.rows;
+    let lines = project_rows(lua, &rows, grid)?;
+    // Image annotations use the original display row indices. Remap them
+    // when the logical projection joins soft breaks before a table.
+    let mut number = 0;
+    let indices: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            if grid.is_some() || row.join.is_none() || number == 0 {
+                number += 1;
+            }
+            number
+        })
+        .collect();
+    for (index, images) in html.images {
+        let line: Table = lines.raw_get(indices[index])?;
+        let sources = match line.raw_get::<Option<Table>>("images")? {
+            Some(sources) => sources,
+            None => lua.create_table()?,
+        };
+        for image in images {
+            sources.raw_push(image)?;
+        }
+        line.raw_set("images", sources)?;
+    }
     let mut offset = 0;
     for group in rows.chunk_by(|a, b| a.cells == b.cells) {
         let first = offset;
@@ -1222,10 +1250,8 @@ pub(super) fn html_lines(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) 
             cell.set("images", sources)?;
             cells.raw_push(cell)?;
         }
-        for index in first..offset {
-            lines
-                .raw_get::<Table>(index + 1)?
-                .set("cells", cells.clone())?;
+        for &index in &indices[first..offset] {
+            lines.raw_get::<Table>(index)?.set("cells", cells.clone())?;
         }
     }
     Ok(lines)
@@ -1299,8 +1325,10 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
         if let Some(level) = row.heading {
             line.raw_set("heading", level)?;
         }
-        if let (Some(width), Some(background)) = (grid, row.background) {
+        if let Some(background) = row.background {
             line.raw_set("background", background)?;
+        }
+        if let (Some(width), Some(_)) = (grid, row.background) {
             // Wrapped text only paints behind its characters.
             let space = width.saturating_sub(row.text.width());
             let span = lua.create_table_with_capacity(0, 1)?;

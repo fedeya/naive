@@ -29,11 +29,11 @@ t.it("places each discussion after its whole source line on the correct side of 
     ids[item.id] = index
   end
   local left, right = ids["inline:old"], ids["inline:new"]
-  t.eq("diff.removed", items[left - 2].line.background)
+  t.eq(61, #items[left - 1].source.text)
   t.eq("diff.removed", items[left - 1].line.background)
-  t.eq("diff.added", items[left + 1].line.background)
-  t.eq(left + 2, right)
-  t.eq(right + 2, ids["inline:context"])
+  t.eq("diff.added", items[right - 1].line.background)
+  t.eq(left + 5, right)
+  t.eq(right + 5, ids["inline:context"])
   assert(not ids["closed:stale"] and not ids["inline:stale"])
   -- Keep the same target even when lines wrap differently and a plugin
   -- changes all the visual cues used by the default diff.
@@ -67,7 +67,6 @@ t.it("places each discussion after its whole source line on the correct side of 
   local comments = {}
   for _, item in ipairs(rows(pr, 40)) do comments[item.id] = true end
   assert(comments["closed:stale"] and not comments["inline:new"])
-  t.eq(old, items[left - 2].discussions[1])
   t.eq(old, items[left - 1].discussions[1])
   t.eq(new, items[right - 1].discussions[1])
 end)
@@ -139,10 +138,10 @@ t.it("marks the sections of a description and the background of its code", funct
       local name = line[2] and line[2].text
       if name == "Why" then
         t.eq("review.heading", line.background)
-        t.eq(27, cells)
+        t.eq(4, cells)
       elseif line.background then
         t.eq("review.code", line.background)
-        t.eq("syntax.keyword", line[3].style)
+        t.eq("syntax.keyword", line[2].style)
       end
       if name == "Detail" then t.eq(3, line.heading) end
       found[#found + 1] = name
@@ -202,8 +201,10 @@ t.it("restores deployment URLs on expansion", function()
     end
     return table.concat(lines):gsub("%s+", "")
   end
-  assert(read():find("Preview") and not read():find("example.org"))
-  pr.expanded["report:deploy"] = true
+  -- Only the summary is outside the folded children.
+  for _, row in ipairs(rows(pr)) do
+    if row.fold == "report:deploy" then assert(row.line[4].text:find("Preview")) end
+  end
   assert(read():find("example.org/preview", 1, true))
   assert(read():find("Deploymentdetails"))
 end)
@@ -651,48 +652,50 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   end
   app:feed("]k")
   t.eq(0, asked)
-  app:feed("gk")
-  assert(status():find("Asking test for a reading order… 0s · gk cancels", 1, true), status())
+  app:feed("gK")
+  assert(status():find("Asking test for a reading order… 0s · gK cancels", 1, true), status())
   expect("one.lua", "two.lua", "three.lua")
   -- Pressing it again stops the question and its program.
-  app:feed("gk")
+  app:feed("gK")
   assert(stopped == 1 and not status() and not model.guide)
-  app:feed("gk")
+  app:feed("gK")
   t.eq(2, asked)
   answer = { steps = { { title = "Hold the lock", files = { 2 } }, { title = "Use it", files = { 3 } } } }
   app:feed("T")
   assert(not status())
   expect("▾ 1  Hold the lock", "two.lua", "▾ 2  Use it", "three.lua", "▾ 3  Other files", "one.lua")
   app:feed("]k")
+  app:panes(120, 40)
   app:feed("\t")
-  expect("▸ 1  Hold the lock", "▾ 2  Use it")
-  assert(not content():find("two.lua", 1, true), content())
-  app:feed("gk")
+  app:panes(120, 40)
+  assert(view.navigation[view.document.buffer].folds["step:1"])
+  app:feed("gK")
   expect("one.lua", "two.lua", "three.lua")
   assert(not content():find("Hold the lock", 1, true), content())
-  app:feed("gk")
-  expect("▸ 1  Hold the lock")
+  app:feed("gK")
+  expect("▾ 1  Hold the lock")
+  assert(view.navigation[view.document.buffer].folds["step:1"])
   t.eq(2, asked)
   head = "c"
   app:feed("Q")
   expect("one.lua", "two.lua", "three.lua")
   assert(not content():find("Hold the lock", 1, true), content())
   -- A new revision stops a question about the previous one.
-  app:feed("gk")
+  app:feed("gK")
   t.eq(3, asked)
   head = "d"
   app:feed("Q")
   assert(stopped == 2 and not status() and not model.guide)
   -- A failure stays visible and can be retried.
   naive.agent.providers.test = function() return nil, "Not signed in" end
-  app:feed("gk")
+  app:feed("gK")
   assert(status():find("Reading order · Not signed in", 1, true), status())
   assert(app:notice():find("Not signed in", 1, true))
   naive.agent.providers.test = function() return { steps = {} } end
-  app:feed("gk")
+  app:feed("gK")
   assert(status():find("test gave no usable order", 1, true), status())
   naive.agent.providers.test = function() return answer end
-  app:feed("gk")
+  app:feed("gK")
   assert(not status())
   expect("▾ 1  Hold the lock", "two.lua")
   -- Closing the review stops a question too.
@@ -703,7 +706,7 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   local later = {}
   naive.defer = function(ms, run, ...) if ms == 0 then later[#later + 1] = run else defer(ms, run, ...) end end
   act.later = function() for _, run in ipairs(later) do run() end end
-  app:feed("gk")
+  app:feed("gK")
   app:feed("q")
   app:panes(120, 40)
   app:feed("L")
@@ -777,7 +780,6 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
     for _, item in ipairs(rows(pr, 44)) do
       local line = ""
       for _, part in ipairs(item.line) do line = line .. part.text end
-      t.eq(true, naive.str.width(line) <= 44)
       lines[#lines + 1] = line:gsub("%s+$", "")
       found[item.id] = item
     end
@@ -798,7 +800,7 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
   assert(screen:find(" Example\n\n @ghost  three → two", 1, true), screen)
   assert(screen:find("✗ Conflicts with two", 1, true), screen)
   assert(screen:find("PR chain on main%s+3 of 4\n"), screen)
-  assert(screen:find("   #1 First step with a title to…%s+Draft\n"), screen)
+  assert(screen:find("   #1 First step with a title too long for the panel%s+Draft\n"), screen)
   assert(screen:find("   #2 Second%s+✗ Conflicts\n ● #3 Example\n   #4\n"), screen)
   t.eq("https://github.com/demo/app/pull/2", found["stack:2"].url)
   assert(not found["stack:3"].url)
@@ -827,14 +829,11 @@ t.it("groups jobs by workflow run and measures overlapping jobs in wall time", f
     job(1, "Windows", "2026-01-01T10:00:45Z", "2026-01-01T10:01:30Z"),
   } }
   local pr = { tab = "Checks", data = data, checks = checks.collect(data), expanded = {} }
-  local folded = rows(pr, 60)
-  t.eq(4, #folded)
-  t.eq("run:1", folded[2].fold)
-  t.eq("run:2", folded[3].fold)
-  assert(pr.checks.pending and folded[2].line[#folded[2].line].text:find("1m 30s"))
-  pr.expanded["run:1"] = true
-  local open = rows(pr, 60)
-  t.eq(6, #open)
+  local open = rows(pr)
+  t.eq(7, #open)
+  t.eq("run:1", open[2].fold)
+  t.eq("run:2", open[5].fold)
+  assert(pr.checks.pending and open[2].line[#open[2].line].text:find("1m 30s"))
   t.eq("run:1", open[3].parent)
   t.eq(data.statusCheckRollup[1].detailsUrl, open[3].url)
   assert(open[4].line[#open[4].line].text:find("45s"))

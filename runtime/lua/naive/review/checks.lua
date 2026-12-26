@@ -35,6 +35,7 @@ function M.collect(data)
     elseif result == "failed" then failed = failed + 1
     elseif result == "pending" then pending = pending + 1 end
     local job = {
+      key = "job:" .. (check.id or check.name or check.context or "Check"),
       name = text(check.name, text(check.context, "Check")), status = status,
       start = timestamp(check.startedAt), finish = timestamp(check.completedAt),
       url = text(check.detailsUrl):match("^https://github%.com/[^/]+/[^/]+/actions/runs/%d+/job/%d+.*$"),
@@ -83,17 +84,17 @@ function M.render(checks, buffer, cells)
     local room = cells - naive.str.width(prefix .. icon.text .. duration) - 1
     if naive.str.width(item.name .. status) > room then status = "" end
     local name = naive.str.truncate(item.name:gsub("%c", " "), math.max(1, room - #status))
-    local gap = math.max(1, room - naive.str.width(name .. status) + 1)
+    local gap = 1
     return { span(prefix, "muted"), icon, span(name, "text", item.jobs ~= nil), span(status, "muted"),
       span(string.rep(" ", gap) .. duration, "muted") }
   end
   for _, item in ipairs(checks.items) do
     if item.jobs then
-      local prefix = buffer:open(item.key) and "▾ " or "▸ "
+      local prefix = "▾ "
       buffer:fold(item.key, line(item, prefix), function()
-        for _, job in ipairs(item.jobs) do buffer:line(line(job, "    "), { url = job.url }) end
+        for _, job in ipairs(item.jobs) do buffer:line(line(job, "    "), { id = job.key, url = job.url }) end
       end)
-    else buffer:line(line(item, "  "), { url = item.url }) end
+    else buffer:line(line(item, "  "), { id = item.key, url = item.url }) end
   end
 end
 

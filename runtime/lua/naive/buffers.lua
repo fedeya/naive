@@ -61,7 +61,7 @@ return function(lent, entry_for)
         else
           source = span(line)
         end
-        source.id = name
+        source.id, source.version = name, line.version
         lines[#lines + 1] = source
       end
       assert(#lines > 0, "expected at least one line")
@@ -127,8 +127,8 @@ return function(lent, entry_for)
     assert(not opts.expr or type(callback) == "function", "expr mappings require a function")
     assert(not opts.target or opts.target == "item", "expected item target")
     local printable = keys:gsub("<leader>", "")
-    assert(keys ~= "" and not keys:find("%c") and (keys == "<CR>" or not printable:find("<[^>]+>")),
-      "expected printable keys, <leader> or <CR>")
+    assert(keys ~= "" and not keys:find("%c") and (keys == "<CR>" or keys == "<Tab>" or not printable:find("<[^>]+>")),
+      "expected printable keys, <leader> <Tab> or <CR>")
     local modes = type(mode) == "table" and mode or { mode }
     assert(#modes > 0, "expected at least one mode")
     for _, name in ipairs(modes) do assert(data.maps[name], "expected n, x or o") end
@@ -207,7 +207,7 @@ return function(lent, entry_for)
             if cut then text = text:sub(1, cut.byte) end
           end
         end
-        logical[#logical + 1] = { item = item.id, line = line.id, text = text }
+        logical[#logical + 1] = { item = item.id, line = line.id, text = text, version = line.version }
         local wraps = lent.wrap_source(text, room, source, item.wrap_words)
         if item.preview and #wraps > 1 then foldable = true end
         item_lines[line.id] = wraps
@@ -271,7 +271,7 @@ return function(lent, entry_for)
     if b - a ~= d - c then return false end
     for i = math.min(a, b), math.max(a, b) do
       local old, new = before.logical[i], view.logical[i + c - a]
-      if old.item ~= new.item or old.line ~= new.line or old.text ~= new.text then return false end
+      if old.item ~= new.item or old.line ~= new.line or old.text ~= new.text or old.version ~= new.version then return false end
     end
     return true
   end
@@ -294,6 +294,17 @@ return function(lent, entry_for)
     local slot = slots[key]
     local prior = slot and slot.readers[buffer] or {}
     local folds, view = prior.folds or {}, prior.layout
+    -- A request may target a different projection or a presently hidden
+    -- item. Consume it only when this reader is successfully published.
+    local jump = node.navigate
+    if jump and jump ~= prior.navigation and jump.folds then
+      folds = {}
+      if not jump.reset then
+        for k, v in pairs(prior.folds or {}) do folds[k] = v end
+      end
+      for k, v in pairs(jump.folds) do folds[k] = v end
+      view = nil
+    end
     local active = presented[key]
     if not active or active.buffer ~= buffer or prior.fold_changed or not view or view.width ~= width or view.revision ~= data.revision then
       view = layout(data, width, folds)
@@ -307,6 +318,9 @@ return function(lent, entry_for)
     end
     local motion = prior.motion
     if motion then old, mark = motion.cursor, motion.anchor end
+    if jump and jump ~= prior.navigation and view.starts[jump.item] then
+      old, mark = rows[view.starts[jump.item]], nil
+    end
     local at, start = locate(view, old), locate(view, mark)
     -- If an edit shortened a line, keep a valid grapheme boundary.
     local function clamp(pos, index)
@@ -355,7 +369,7 @@ return function(lent, entry_for)
     local origin = top == previous_top and clamp(prior.top, top) or rows[top]
     local state = motion or prior
     local reader = {
-      shape = start and state.shape, column = state.column or false, find = state.find,
+      navigation = jump, shape = start and state.shape, column = state.column or false, find = state.find,
       goal = state.goal, display = state.display,
       cursor = position(old), anchor = start and position(mark), top = position(origin), index = at,
       selected = rows[at] and rows[at].id, marked = start and rows[start].id, layout = view, folds = folds, scrolled = scrolling and start ~= nil,
@@ -381,6 +395,14 @@ return function(lent, entry_for)
     }
     function spec.render(row, flags)
       local result = { view.rendered[row.index] or { ui.span(row.text, row.style) } }
+      if node.decorate then
+        local style = node.decorate(position(row), width)
+        if style then
+          local line = { table.unpack(result[1]) }
+          line.background, line.graphics, line.pixels = style.background, style.graphics, style.pixels
+          result[1] = line
+        end
+      end
       if reader.anchor or (flags.selected and reader.column) then
         result.cells = lent.source_paint(view.source, reader, row.index, flags.focused)
         for k, x in pairs(result.cells) do result.cells[k] = x + row.indent end
@@ -392,10 +414,20 @@ return function(lent, entry_for)
       return not reader.motion and not reader.fold_changed and presented[key] == frame and frame.revision == data.revision
         and frame.map_revision == data.map_revision and not data.entry.disposed
     end
+    local function export(a, b)
+      local lines = {}
+      for n = math.min(a, b), math.max(a, b) do
+        local line = view.logical[n]
+        lines[#lines + 1] = { item = line.item, line = line.line, text = line.text }
+      end
+      local text = node.export_lines(lines)
+      if valid() and type(text) == "string" then return text end
+    end
     function spec.copy(selected)
       if not valid() then return end
       if reader.anchor and selected[1] and selected[1].index == math.min(at, start)
         and selected[#selected].index == math.max(at, start) then
+        if node.export_lines and reader.shape == "line" then return export(rows[at].number, rows[start].number) end
         return lent.source_copy(view.source, reader)
       end
       return copy(view, selected)
@@ -510,7 +542,7 @@ return function(lent, entry_for)
         ui.set_cursor(key, row.id)
         local mapping = data.maps.n["<CR>"]
         if node.activate_on_click and not reader.marked and mapping and mapping.target then
-          frame.enter(mapping, row)
+          frame.enter(mapping, row, column)
           return
         end
         return row.id
@@ -555,6 +587,10 @@ return function(lent, entry_for)
         point.byte = pos.byte
         return point
       end
+      if result.first_row and node.export_lines then
+        result.text = export(rows[result.first_row].number, rows[result.last_row].number)
+        if not result.text then return end
+      end
       result.cursor, result.anchor = resolve(result.cursor), resolve(result.anchor)
       result.column = reader.column or result.anchor ~= nil or (result.target and not vertical[result.target])
       reader.motion = result
@@ -568,11 +604,12 @@ return function(lent, entry_for)
     end
 
     frame.input = spec.input
-    function frame.enter(mapping, row)
+    function frame.enter(mapping, row, column)
       local cb = mapping[2]
       if type(cb) ~= "function" then return end
       local ctx = frame.context()
       if row then
+        ctx.column = column
         ctx.cursor, ctx.target = position(row), position(row)
         ctx.target.revision = frame.revision
       end

@@ -20,19 +20,13 @@ function M.index(files)
   end
 end
 
-function M.default_open(pr, key)
-  if key:match("^thread:") or key:match("^step:") then return true end
-  if key:match("^file:") then return pr.level >= 3 end
-  if key:match("^hunk:") then return pr.level ~= 3 end
-  return false
-end
-
 function M.level(pr, level)
-  pr.level, pr.rows = level, nil
-  for key in pairs(pr.expanded) do
-    if key:match("^file:") or key:match("^hunk:") or key:match("^inline:") then pr.expanded[key] = nil end
-  end
   pr.expanded.Changes = level > 1
+  for _, file in ipairs(pr.files or {}) do
+    pr.expanded[file.key] = level >= 3
+    for _, hunk in ipairs(file.hunks) do pr.expanded[hunk.key] = level ~= 3 end
+  end
+  for _, thread in ipairs(pr.threads or {}) do pr.expanded[M.thread_key(thread, true)] = false end
   return "Changes"
 end
 
@@ -44,7 +38,7 @@ end
 local function reveal_file(pr, key, position)
   local step = order.step(pr, position)
   if step then pr.expanded[order.key(step)] = true end
-  pr.expanded.Changes, pr.expanded[key], pr.rows = true, true, nil
+  pr.expanded.Changes, pr.expanded[key] = true, true
   return key
 end
 
