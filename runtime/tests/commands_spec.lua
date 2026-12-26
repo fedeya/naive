@@ -90,6 +90,14 @@ t.describe("Command arguments", function()
     t.eq("claude", app:current().provider)
   end)
 
+  t.it("switches the active session to Antigravity", function(app)
+    app:open("/work")
+    app:feed(":")
+    app:filter("agent antigravity")
+    app:feed("<CR>")
+    t.eq("antigravity", app:current().provider)
+  end)
+
   t.it("keeps invalid assignments editable", function(app)
     app:feed(":")
     for _, text in ipairs({ "new agent=missing", "new agent=claude agent=codex", "new bad=x project=/work" }) do

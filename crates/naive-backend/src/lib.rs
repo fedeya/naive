@@ -10,7 +10,9 @@ mod transport;
 pub use fs::fs_api;
 pub use process::file_stdin;
 pub use protocol::InMemory;
-pub use thumbnail::{OriginalImage, decode_image, graphic, original_image};
+pub use thumbnail::{
+    ImageHeader, OriginalImage, decode_image, export_image, graphic, original_image, reuse_image,
+};
 pub use transport::{Event, Host, failure};
 
 use std::{
@@ -327,8 +329,16 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/opencode/history.lua"),
             ),
             (
-                "naive.backends.opencode.transcript",
-                include_str!("../../../runtime/lua/naive/backends/opencode/transcript.lua"),
+                "naive.backends.acp",
+                include_str!("../../../runtime/lua/naive/backends/acp/init.lua"),
+            ),
+            (
+                "naive.backends.acp.transcript",
+                include_str!("../../../runtime/lua/naive/backends/acp/transcript.lua"),
+            ),
+            (
+                "naive.backends.antigravity",
+                include_str!("../../../runtime/lua/naive/backends/antigravity.lua"),
             ),
             (
                 "naive.backends.questions",

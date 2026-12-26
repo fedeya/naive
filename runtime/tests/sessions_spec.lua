@@ -121,7 +121,7 @@ t.describe("Projects and sections in the sidebar", function()
     t.eq({ 7 }, settled)
   end)
 
-  t.it("keep automatic waits in Working even when an intermediate reply is unread", function()
+  t.it("show automatic waits separately even when an intermediate reply is unread", function()
     local wait = { ["naive:schedule:1"] = '{"action":"prompt","wait":{"on":"session","key":"other"}}' }
     local timer = { ["naive:schedule:1"] = '{"action":"prompt","next":1234}' }
     local child = { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" }
@@ -130,7 +130,7 @@ t.describe("Projects and sections in the sidebar", function()
       { links = wait, unread = true }, { background = 1 }, { links = timer },
       { links = wait, status = "needs_input" }, { links = wait, send_failed = true },
     }
-    t.eq({ { "a", true, { "Needs you", { 6, 7 } }, { "Working", { 1, 3, 4 } }, { "Idle", { 5 } } } },
+    t.eq({ { "a", true, { "Needs you", { 6, 7 } }, { "Waiting", { 1, 3, 4 } }, { "Idle", { 5 } } } },
       (shape(sessions)))
     t.eq({ 6, 7, 1, 3, 4, 5, 2 }, ids(organize.ordered(sessions)))
     child["naive:report"] = "sent"

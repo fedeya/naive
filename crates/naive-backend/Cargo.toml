@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+blake3 = "1"
 fast_image_resize.workspace = true
 image.workspace = true
 imagesize.workspace = true

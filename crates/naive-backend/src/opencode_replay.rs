@@ -1,4 +1,4 @@
-//! Replay API and ACP messages from OpenCode without starting the CLI or using an account.
+//! Replay API and ACP messages from OpenCode and Antigravity without starting the CLI or using an account.
 use super::{Output, Protocol};
 use crate::{Provider, process};
 use naive_core::{
@@ -7,9 +7,13 @@ use naive_core::{
 use serde_json::{Value, json};
 
 fn connect() -> Protocol {
+    provider("opencode")
+}
+
+fn provider(name: &str) -> Protocol {
     let p = Protocol::new(&Provider {
-        name: "opencode".into(),
-        module: "naive.backends.opencode".into(),
+        name: name.into(),
+        module: format!("naive.backends.{name}"),
         path: String::new(),
         dirs: Vec::new(),
         flags: Default::default(),
@@ -20,6 +24,7 @@ fn connect() -> Protocol {
 }
 
 struct Agent {
+    program: &'static str,
     protocol: Protocol,
     process: u64,
 }
@@ -27,7 +32,16 @@ struct Agent {
 impl Agent {
     fn new() -> Self {
         Self {
+            program: "opencode",
             protocol: connect(),
+            process: 0,
+        }
+    }
+
+    fn antigravity() -> Self {
+        Self {
+            program: "agy",
+            protocol: provider("antigravity"),
             process: 0,
         }
     }
@@ -59,7 +73,7 @@ impl Agent {
         else {
             panic!("{output:?}")
         };
-        assert_eq!(spec.argv, ["opencode", "acp"]);
+        assert_eq!(spec.argv, [self.program, "acp"]);
         assert!(spec.env.is_empty());
         assert_eq!(id, target);
         self.process = *id;
@@ -154,6 +168,89 @@ fn discover_models_without_opening_a_session() {
     };
     assert_eq!(specs[0].choices.len(), 2);
     assert_eq!(specs[0].choices[1].id, "provider/model");
+}
+
+#[test]
+fn antigravity_uses_base_models_and_acp_thinking_levels() {
+    let mut p = Agent::antigravity();
+    let output = p.protocol.describe().unwrap();
+    let Output::Process(process::Request::Start(id, spec)) = &output[0] else {
+        panic!()
+    };
+    assert_eq!(spec.argv, ["agy", "models"]);
+    p.process = *id;
+    for line in [
+        "Fetching available models...",
+        "m-high\tM (High)",
+        "m-low\tM (Low)",
+        "o-neon\tO (Neon)",
+    ] {
+        p.receive(json!(line)).unwrap();
+    }
+    let catalog = p
+        .protocol
+        .process(
+            *id,
+            process::Event::Exited(process::Exit {
+                code: Some(0),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let [Output::Options(specs)] = &catalog[..] else {
+        panic!("{catalog:?}")
+    };
+    assert_eq!(specs[0].choices.len(), 3);
+    assert_eq!(specs[0].choices[1].id, "m");
+    assert_eq!(specs[0].choices[2].id, "o-neon");
+
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "hello".into());
+    let mut submission = ws.submit(id).unwrap();
+    submission.options.insert("reasoning".into(), "high".into());
+    let new = p.begin(Action::Submit(submission), false, &mut ws);
+    assert_eq!(new["method"], "session/new");
+    let mut config = json!([{"id":"thought_level","name":"Thinking Level","type":"select",
+        "currentValue":"low","options":[{"value":"high","name":"High"}]}]);
+    let output = p
+        .receive(json!({"id":new["id"],"result":{"sessionId":"s","configOptions":config}}))
+        .unwrap();
+    let [
+        Output::Options(specs),
+        Output::Process(process::Request::Send(_, set)),
+    ] = &output[..]
+    else {
+        panic!("{output:?}")
+    };
+    assert_eq!(specs[0].id, "reasoning");
+    assert_eq!(set["method"], "session/set_config_option");
+    assert_eq!(
+        set["params"],
+        json!({"sessionId":"s","configId":"thought_level","value":"high"})
+    );
+    config[0]["currentValue"] = json!("high");
+    let mut output = p
+        .receive(json!({"id":set["id"],"result":{"configOptions":config}}))
+        .unwrap();
+    assert!(matches!(output.remove(0), Output::Options(_)));
+    let prompt = send(&mut ws, output);
+    assert_eq!(prompt["method"], "session/prompt");
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}),
+    );
+    let output = p
+        .receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+        .unwrap();
+    assert!(
+        !output
+            .iter()
+            .any(|o| matches!(o, Output::Process(process::Request::Start(..))))
+    );
+    apply(&mut ws, output);
+    assert_eq!(ws.get(id).unwrap().latest().unwrap().items[0].text, "hello");
 }
 
 #[test]
@@ -436,7 +533,34 @@ fn load_in_original_directory_and_resume_without_replaying_twice() {
             }),
         )
         .unwrap();
-    let load = p.handshake(&fallback, true, &mut ws);
+    check_acp_history(p, ws, id, fallback);
+}
+
+#[test]
+fn antigravity_loads_over_acp_without_opencode_api() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.restore(
+        "/other".into(),
+        Record {
+            conversation: Some(ConversationRef {
+                provider: "antigravity".into(),
+                native_id: "s".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    let output = p.command(ws.load_history(id).unwrap()).unwrap();
+    check_acp_history(p, ws, id, output);
+}
+
+fn check_acp_history(
+    mut p: Agent,
+    mut ws: Workspace,
+    id: naive_core::SessionId,
+    output: Vec<Output>,
+) {
+    let load = p.handshake(&output, false, &mut ws);
     assert_eq!(load["method"], "session/load");
     assert_eq!(
         load["params"],
@@ -503,7 +627,7 @@ fn resume_follows_a_session_that_opencode_moved_to_another_project() {
         let resume = p.begin(Action::Submit(submission), true, &mut ws);
         assert_eq!(resume["params"]["cwd"], "/other");
 
-        // Recorded from OpenCode 2.6.7 after `POST /api/session/s/move`.
+        // Recorded from OpenCode and Antigravity 2.6.7 after `POST /api/session/s/move`.
         let rejection = |request: &Value, directory: &str| {
             let cwd = &request["params"]["cwd"];
             json!({"id":request["id"],"error":{"code":-32602,

@@ -1,5 +1,6 @@
 local ui = require("naive.ui")
 local width = naive.str.width
+local waits = require("naive.components.waits")
 local interrupt = require("naive.sessions").interrupt
 
 ---@param line Naive.Line
@@ -95,6 +96,10 @@ end
 return function(ctx)
   local notice = new_messages(ctx)
   if ctx.height == 0 then return end
+  if ctx.status == "done" and ctx.sessions and not ctx.waiting then
+    local rows = waits(ctx, notice)
+    if rows then return rows end
+  end
   local line, delay = activity(ctx)
   if not line then
     if notice and ctx.height > 1 then return { notice } end

@@ -158,7 +158,8 @@ fn shared_defaults_cover_every_backend_and_its_own_values_win() {
     assert_eq!(value("claude", "permissions"), "plan");
     assert_eq!(value("claude", "reasoning"), "high");
     assert_eq!(value("opencode", "reasoning"), "high");
-    assert_eq!(config.backends.options.len(), 3);
+    assert_eq!(value("antigravity", "reasoning"), "high");
+    assert_eq!(config.backends.options.len(), 4);
 }
 
 #[test]
@@ -309,9 +310,10 @@ fn agent_selection_is_locked_during_a_turn() {
     let agent = window_key(&config.keymap, " ag");
     run(&mut rt, &mut app, agent.clone());
     let rows = shown(&mut rt, &mut app).rows;
-    assert_eq!(rows.len(), 3);
-    assert!(rows[0].contains("Claude") && rows[1].contains("● Codex"));
-    assert!(rows[2].contains("OpenCode"));
+    assert_eq!(rows.len(), 4);
+    assert!(rows[0].contains("Antigravity"));
+    assert!(rows[1].contains("Claude") && rows[2].contains("● Codex"));
+    assert!(rows[3].contains("OpenCode"));
     filter(&mut rt, &mut app, "claude");
     let enter = FloatAction::Key("<CR>".into());
     let command = Command::Float(app.float().unwrap().id(), enter);

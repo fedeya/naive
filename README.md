@@ -6,11 +6,11 @@
 
 A modal terminal workspace for directing coding agents across projects.
 
-Run Codex, Claude Code and OpenCode in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
+Run Codex, Claude Code, OpenCode and Antigravity in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
 
 Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own conversation when you send the first prompt. [Choose the agent](#choose-an-agent) and its [model, reasoning and permissions](#model-reasoning-and-permissions) for each one. The agent keeps the conversation history. Run `:import` to [continue sessions](docs/projects.md#import-sessions) from Codex, Claude Code, OpenCode or T3 Code.
 
-Codex, Claude Code and OpenCode can [use Naive tools and instructions](docs/agent-tools.md) configured in Lua. Ask an agent to [find a previous session or read its replies](docs/agent-tools.md#session-history). Searches default to the current project. Type `:tools` or `:instructions` to inspect the available tools and guidance. Keep [skills](docs/agent-tools.md#share-skills) in one place and every agent can use them.
+Codex, Claude Code, OpenCode and Antigravity can [use Naive tools and instructions](docs/agent-tools.md) configured in Lua. Ask an agent to [find a previous session or read its replies](docs/agent-tools.md#session-history). Searches default to the current project. Type `:tools` or `:instructions` to inspect the available tools and guidance. Keep [skills](docs/agent-tools.md#share-skills) in one place and every agent can use them.
 
 With GitHub CLI signed in, [track pull requests](docs/projects.md#track-github-pull-requests) from the sidebar. Run `:pr` in a session or let Naive find the PR for its worktree. When the last open PR merges, the session moves to **Settled**.
 
@@ -20,7 +20,7 @@ By default, the database is `~/.local/share/naive/naive.db` or `$XDG_DATA_HOME/n
 
 ## Try it
 
-With stable Rust and Cargo installed, run this command from the repository root. To send prompts, install the [Codex CLI](https://developers.openai.com/codex/cli/) and sign in with `codex login`, install [Claude Code](https://code.claude.com/docs/en/setup) and run `claude`, or install [OpenCode](https://opencode.ai/docs/) and configure a provider with `opencode auth login`. Naive finds the agents on your `PATH` and leaves credentials to them. You can open the picker and edit a draft without installing an agent.
+With stable Rust and Cargo installed, run this command from the repository root. To send prompts, install the [Codex CLI](https://developers.openai.com/codex/cli/) and sign in with `codex login`, install [Claude Code](https://code.claude.com/docs/en/setup) and run `claude`, install [OpenCode](https://opencode.ai/docs/) and configure a provider with `opencode auth login`, or install the [Antigravity CLI](docs/backends.md#antigravity) and run `agy login`. Naive finds the agents on your `PATH` and leaves credentials to them. You can open the picker and edit a draft without installing an agent.
 
 ```sh
 cargo run --locked
@@ -61,7 +61,7 @@ To try completions in an existing Zsh session with `compinit` enabled, run `sour
 
 ## Lua backends
 
-[Codex](runtime/lua/naive/backends/codex/init.lua), [Claude Code](runtime/lua/naive/backends/claude/init.lua) and [OpenCode](runtime/lua/naive/backends/opencode/init.lua) are Lua adapters. You can [add a backend](docs/backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
+[Codex](runtime/lua/naive/backends/codex/init.lua), [Claude Code](runtime/lua/naive/backends/claude/init.lua), [OpenCode](runtime/lua/naive/backends/opencode/init.lua) and [Antigravity](runtime/lua/naive/backends/antigravity.lua) are Lua adapters. You can [add a backend](docs/backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
 
 ## Shell and Neovim
 
@@ -190,7 +190,7 @@ You can also ask an agent to [delegate tasks to other agents and models](docs/ag
 
 Codex shows `Thinking…` during reasoning and the elapsed time when available. If Codex shares a summary or Claude Code shares thinking text, the transcript previews the latest two lines. Press `za` on a folded block to read it again. A dot marks activity with no text to expand.
 
-One turn can run per session. While Codex, Claude Code or OpenCode is working, type a follow-up and press `Enter` to steer it. When Naive sends a message, the editor clears immediately. The activity row below the transcript shows delivery progress. [OpenCode](docs/backends.md#opencode) also shows when it connects or resumes a session. If delivery fails, Naive restores the text unless you have already edited the next draft. Claude Code and OpenCode can pick it up during the turn or continue with it after the current answer. The [streaming notes](docs/render.md) cover errors, connection loss, and the tests.
+One turn can run per session. While an agent is working, type a follow-up and press `Enter` to steer it. When Naive sends a message, the editor clears immediately. The activity row below the transcript shows delivery progress. OpenCode and Antigravity also show when they connect or resume a session. If delivery fails, Naive restores the text unless you have already edited the next draft. Claude Code and OpenCode can pick it up during the turn or continue with it after the current answer. Antigravity queues the follow-up until the answer finishes. The [streaming notes](docs/render.md) cover errors, connection loss, and the tests.
 
 Try [interactive requests](docs/backends.md#interactive-requests) locally with `NAIVE_DATA_DIR="$(mktemp -d)" cargo run --locked -- --config examples/requests.lua`. Choose a project, send some text, then click **Lowercase** or press `Esc`, `Space r`, type `lower` and press `Enter`. The [example backend](examples/lua/choices.lua) formats the reply without starting Codex.
 
@@ -331,7 +331,7 @@ naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
 
 ### Choose an agent
 
-New sessions use Codex. Between turns, press `<leader>ag` or type `:agent` to choose Claude Code, [OpenCode](docs/backends.md#opencode) or another registered agent. The status line shows the pending change, for example `Codex → Claude`. When space is tight, the agent moves to the composer. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
+New sessions use Codex. Between turns, press `<leader>ag` or type `:agent` to choose Claude Code, [OpenCode](docs/backends.md#opencode), [Antigravity](docs/backends.md#antigravity) or another registered agent. The status line shows the pending change, for example `Codex → Claude`. When space is tight, the agent moves to the composer. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
 
 Use [command arguments](docs/ui.md#command-arguments) to skip the pickers. For example, `:new agent=claude, project=naive` opens a new session in the named project. In an existing session, type `:agent claude model=` to see Claude's models. Press `Tab` to complete a value or `Enter` to apply the selection.
 
@@ -343,7 +343,7 @@ The draft, title, checkout and transcript stay in place. Each agent remembers th
 
 The [default handoff](docs/backends.md#switching-agents) includes up to 32 accepted turns and 48,000 UTF-8 bytes of user messages and assistant replies, favoring recent messages. It skips reasoning and tool output. The receiving provider can store that context. Use `<leader>n` for a separate session without shared history.
 
-To make OpenCode the default, add this line to `init.lua`. Use `"claude"` for Claude Code.
+To make OpenCode the default, add this line to `init.lua`. Use `"claude"` for Claude Code or `"antigravity"` for Antigravity.
 
 ```lua
 naive.g.backend = "opencode"
@@ -351,7 +351,7 @@ naive.g.backend = "opencode"
 
 ### Agent usage
 
-Press `<leader>au` or type `:usage` to check all three agents without sending a prompt. Press `r` to refresh and `Esc` or `q` to close. Use `j` and `k` to scroll on short screens.
+Press `<leader>au` or type `:usage` to check Codex, Claude Code and OpenCode without sending a prompt. Press `r` to refresh and `Esc` or `q` to close. Use `j` and `k` to scroll on short screens.
 
 Codex and Claude Code show the percentage left for each reported account limit and the next reset in local time. These limits include activity outside Naive. OpenCode shows today's local token count, including cached tokens, and the cost reported by `opencode stats` across projects. Each CLI runs independently when you open or refresh the dialog. Older CLIs or accounts without usage data may leave a section unavailable.
 
@@ -360,6 +360,8 @@ Codex and Claude Code show the percentage left for each reported account limit a
 The composer shows the agent and settings for the next prompt, such as `Codex · GPT-6.2-Sol · high · Edit project`. In normal mode, type `:set model=` to see available models. Choose one with the arrow keys and press `Enter`. You can also type a complete command such as `:set reasoning=high` or `:set permissions=workspace`. The direct shortcuts are `<leader>am`, `<leader>ar` and `<leader>ap`. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your account with each agent.
 
 OpenCode uses its own permission rules. Choose a mode with `:set mode=plan` or `:set mode=build`. Naive shows permission requests from OpenCode during the turn.
+
+Antigravity also handles its own permissions. Use `:set mode=` to choose Default, Plan, Accept edits or Auto. The reasoning picker uses the thinking levels Antigravity reports once a session opens.
 
 Codex and Claude Code share the same names for permissions.
 
@@ -379,6 +381,7 @@ Set your own defaults in `init.lua`. Each entry is optional. `"*"` covers every 
 naive.backends.setup("codex", { model = "gpt-6.2-sol", reasoning = "high", permissions = "workspace" })
 naive.backends.setup("claude", { model = "opus", permissions = "plan" })
 naive.backends.setup("opencode", { mode = "plan" })
+naive.backends.setup("antigravity", { mode = "default" })
 ```
 
 A session follows these defaults until you choose a value for it. Without a default, the model and reasoning come from the configuration of each agent, and so do the permissions for Claude Code. If a model lacks the chosen reasoning level, Naive uses the next valid default. Naive sends these values with every turn, so they take priority over a project's own settings for Codex or Claude Code. [Other backends](docs/backends.md#session-options) can publish their own options.

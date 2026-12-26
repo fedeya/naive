@@ -425,7 +425,7 @@ end
 
 ---@param tasks Epic.Task[]
 ---@return integer
-local function done(tasks)
+function M.done(tasks)
   local count = 0
   for _, task in ipairs(tasks) do
     if task.state == "done" then count = count + 1 end
@@ -438,7 +438,7 @@ end
 ---@return string
 local function progress(tasks, asked)
   local parts = counts(tasks, { "waiting", "failed", "review", "working" })
-  table.insert(parts, 1, #tasks == 0 and "No tasks yet" or ("%d of %d done"):format(done(tasks), #tasks))
+  table.insert(parts, 1, #tasks == 0 and "No tasks yet" or ("%d of %d done"):format(M.done(tasks), #tasks))
   if asked and asked > 0 then parts[#parts + 1] = asked .. (asked == 1 and " question" or " questions") end
   return table.concat(parts, " · ")
 end
@@ -716,7 +716,7 @@ end
 local function decorate(session, sessions)
   if not session.links[link] then return end
   local tasks = M.tasks(sessions, session.id)
-  return { mark = ui.span("◆", "info"), detail = #tasks > 0 and ("%d/%d"):format(done(tasks), #tasks) or nil }
+  return { mark = ui.span("◆", "info"), detail = #tasks > 0 and ("%d/%d"):format(M.done(tasks), #tasks) or nil }
 end
 
 -- Agents -----------------------------------------------------------------

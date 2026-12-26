@@ -536,6 +536,7 @@ function ui.select(items, opts, choose) end
 ---@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
 
 ---@class Naive.TranscriptFooterContext
+---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history.
 ---@field window integer
 ---@field session Naive.SessionId
 ---@field width integer

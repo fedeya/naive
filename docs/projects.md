@@ -151,7 +151,7 @@ An epic covers one project. To try another way of working, pass `naive.pack.add`
 
 ## The sidebar
 
-The sidebar lists every project that has open sessions, by name. The project of the current session starts unfolded. Each of the others takes one row, with a count of the sessions that wait for you (`!`) and of those at work (`●`). The current session is always on the list.
+The sidebar lists every project that has open sessions, by name. The project of the current session starts unfolded. Each of the others takes one row, with a count of the sessions that wait for you (`!`), of those at work (`●`) and of those waiting (`◷`). The current session is always on the list.
 
 Inside a project, each session sits under a heading for what it needs.
 
@@ -159,9 +159,14 @@ Inside a project, each session sits under a heading for what it needs.
 |---|---|
 | **Needs you** | A pending request, a final result that you have not read or a prompt that failed to send. |
 | **Conflicts** | An open PR that GitHub cannot merge into its base. |
-| **Working** | An active turn, checkout setup, background work, pending task reports or a prompt [waiting for a PR or another session](agent-tools.md#wait-for-a-pull-request-or-another-session). |
+| **Working** | An active turn or checkout setup. |
+| **Waiting** | Background work, pending task reports or a prompt [waiting for a PR or another session](agent-tools.md#wait-for-a-pull-request-or-another-session). |
 | **In review** | An open PR that can still change. This section starts folded. |
 | **Idle** | Everything else. |
+
+When a turn ends with work pending, look above the prompt for what the agent is waiting for. Click a task or session to open its conversation, or click a PR to open its review. The footer updates as results arrive and clears when work resumes. A [PR watch](agent-tools.md#watch-a-pull-request) can continue after the agent delivers its result, so it appears in the footer without keeping the session under **Waiting**.
+
+With three or more pending agents, click the summary or press `<leader>as` to search the full list. The footer keeps one request for input visible even when the list is closed. Progress counts direct delegated tasks in the session. For an epic it uses the epic panel’s progress, including nested tasks.
 
 A session and its visible tasks stay together, under the first heading that fits any of them. Children appear under their parent. Creating a session, editing its draft, or starting or finishing a turn moves it to the top among its siblings. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity.
 
@@ -198,7 +203,7 @@ Press `<leader>d` when you are done with a session. It moves to **Settled**, a l
 
 ### Subagents in the sidebar
 
-Subagents, including tasks started with `/spawn`, stay out of the sidebar and its counts. A task appears with its ancestors when you open it, when it needs your input or when its prompt failed to send. While the parent waits for a report, it stays under **Working** even if you have not read its latest message.
+Subagents, including tasks started with `/spawn`, stay out of the sidebar and its counts. A task appears with its ancestors when you open it, when it needs your input or when its prompt failed to send. While the parent waits for a report between turns, it stays under **Waiting** even if you have not read its latest message.
 
 Nothing is deleted. Open it again from its row in the parent's transcript, `<leader>as`, `:children` or `<leader>s`. To show all subagents in the sidebar, replace the rule in `init.lua`.
 
