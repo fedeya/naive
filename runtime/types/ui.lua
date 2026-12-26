@@ -411,6 +411,7 @@
 ---@field title? string
 
 ---@class Naive.UI
+---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
 ---@field parts fun(entries: table[]): Naive.Parts

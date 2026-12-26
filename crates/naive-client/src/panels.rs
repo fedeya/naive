@@ -81,7 +81,6 @@ struct Registry {
 
 impl Registry {
     fn insert(&mut self, title: String, lines: Option<Vec<String>>) -> PanelId {
-        // Never recycle the ID of a closed panel. An event can outlive its frame.
         self.next = self.next.checked_add(1).expect("panel ID space exhausted");
         let id = WindowId(self.next);
         self.entries.insert(
@@ -225,8 +224,6 @@ impl Panels {
         self.registry.insert(title.into(), None)
     }
 
-    // Reuse only a view with the same key and kind. A replaced view gets a
-    // fresh handle so its queued actions cannot reach the replacement.
     fn view(
         &mut self,
         key: &str,
@@ -354,8 +351,6 @@ impl Panels {
 
     pub fn retain_views(&mut self, active: Option<SessionId>, keep: impl Fn(PanelId) -> bool) {
         let was_prompt = self.focused == self.prompt();
-        // Preserve widgets in hidden windows. Retire removed children of a
-        // visible window, just like transient views in the root layout.
         let mounted: std::collections::HashSet<_> = self
             .iter()
             .filter(|(id, _)| keep(*id))
@@ -379,7 +374,6 @@ impl Panels {
         } else {
             self.draft_view = None;
         }
-        // New sessions enter insert mode before Lua has mounted their draft view.
         if was_prompt {
             self.focused = self.prompt();
         }
@@ -421,7 +415,6 @@ impl Panels {
     }
 
     pub fn remove(&mut self, id: PanelId) -> bool {
-        // Conversation windows must also be removed from their split tree.
         if self.window(id).is_some() {
             return false;
         }

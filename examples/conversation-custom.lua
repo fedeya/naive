@@ -1,4 +1,3 @@
--- Build each window independently. The editor and permissions follow the draft.
 local ui = naive.ui
 
 local function header(ctx)
@@ -10,7 +9,6 @@ local function header(ctx)
   } }, { height = 1 })
 end
 
--- Preserve message order and fold the work between consecutive messages.
 local function turn(source)
   local blocks = { ui.item(source.prompt) }
   local work = {}

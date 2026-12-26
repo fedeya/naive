@@ -125,7 +125,6 @@ t.it("renders compact labels at the measured width and routes clicks by identity
   t.eq("  1: Agent ", wide[1].text)
   t.eq("  2: shell ", wide[2].text)
   t.eq("  3: 東京開発 ", wide[3].text)
-  -- The third entry becomes the second before the click arrives.
   app:exit_terminal(first.terminal)
   app:click_span("tabs", 3)
   t.eq(last.terminal, t.tab(app).terminal)

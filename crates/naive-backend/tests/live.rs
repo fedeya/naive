@@ -53,7 +53,6 @@ async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
     drop(stream);
     host.shutdown().await;
 
-    // Drop every live request and turn. Reconnect from durable references alone.
     let mut restored = Workspace::default();
     for old in workspace.sessions() {
         restored.restore(

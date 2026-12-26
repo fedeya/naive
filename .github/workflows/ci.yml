@@ -103,13 +103,13 @@ jobs:
               disabled="rust,zig,mr-boxington,aqua:nextest-rs/nextest/cargo-nextest"
               ;;
             lint)
-              disabled="rust,hk,pkl,stylua,aqua:nextest-rs/nextest/cargo-nextest"
+              disabled="uv,rust,hk,pkl,stylua,aqua:nextest-rs/nextest/cargo-nextest"
               if [ -n "${GHOSTTY_VT_LIB_DIR:-}" ]; then
                 disabled="${disabled},zig"
               fi
               ;;
             test)
-              disabled="rust,hk,pkl,stylua"
+              disabled="uv,rust,hk,pkl,stylua"
               if [ -n "${GHOSTTY_VT_LIB_DIR:-}" ]; then
                 disabled="${disabled},zig"
               fi
@@ -224,6 +224,9 @@ jobs:
         with:
           path: ${{ runner.temp }}/mbx-tests
           key: ${{ steps.restore.outputs.cache-primary-key }}
+      - name: Flag changes to verification for review
+        if: matrix.task == 'fmt' && github.event_name == 'pull_request'
+        run: scripts/check-policy --review HEAD^
       # The first parent of a PR merge is the base branch.
       - run: mise run ${{ matrix.task }}
         # Tests are already compiled. Fail fast if a subprocess hangs.

@@ -19,7 +19,6 @@ for _, sample in ipairs(result.samples) do
 end
 assert(total == result.bytes)
 
--- Percentile ranks, slow frames and repeated no-op input are deterministic here.
 local fake = { begin_frame = function() end }
 local i = 0
 function fake:end_frame()

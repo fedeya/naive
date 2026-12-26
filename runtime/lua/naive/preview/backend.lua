@@ -1,5 +1,3 @@
--- A process-free provider. The controller sends notifications to the same
--- RPC dispatcher used by other adapters. Each client has its own runs.
 return {
   capabilities = { history = true, interrupt = true, respond = true },
   connect = function(rpc)
@@ -16,7 +14,6 @@ return {
         data = { agent = { provider = "codex", id = id, title = params.text, spawn = true } },
       })
     end)
-    -- A Naive session that the agent started with a tool.
     rpc:on("task", function(params)
       current(params):item({
         id = "task-" .. params.id, kind = "agent", title = "Agent   " .. params.text, status = "completed",

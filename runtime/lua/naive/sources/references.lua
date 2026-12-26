@@ -4,7 +4,6 @@
 ---@field enabled? fun(): boolean
 ---@field items fun(session: Naive.Session, refresh?: fun()): Naive.Completion[], string?, boolean?
 
--- A family of named references shares one menu for discovery.
 return function(name, entries)
   return {
     name = name,

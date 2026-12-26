@@ -35,8 +35,6 @@ t.it("places each discussion after its whole source line on the correct side of 
   t.eq(left + 2, right)
   t.eq(right + 2, ids["inline:context"])
   assert(not ids["closed:stale"] and not ids["inline:stale"])
-  -- Keep the same target even when lines wrap differently and a plugin
-  -- changes all the visual cues used by the default diff.
   local render = naive.ui.diff
   naive.ui.diff = function(...)
     local lines = render(...)
@@ -345,9 +343,25 @@ t.it("bounds REST retries and never repeats writes or certificate failures", fun
   t.eq({ timeout, timeout, timeout, message }, errors)
 end)
 
+t.it("requires a successful rollup and a passing check before merging", function()
+  local checks = require("naive.review.checks")
+  local function result(state, ...)
+    return checks.collect({ checkState = state, statusCheckRollup = { ... } })
+  end
+  local pass = { conclusion = "SUCCESS" }
+  local skip = { conclusion = "SKIPPED" }
+  assert(not result("SUCCESS").passed)
+  assert(not result("SUCCESS", skip).passed)
+  assert(not result("PENDING", pass).passed)
+  assert(not result("SUCCESS", pass, { status = "IN_PROGRESS" }).passed)
+  assert(result("FAILURE", pass).failed)
+  assert(result("SUCCESS", pass, { state = "ERROR" }).failed)
+  assert(result("SUCCESS", pass, skip, { state = "SUCCESS" }).passed)
+end)
+
 t.it("rejects an incomplete or mixed revision instead of publishing a partial overview", function()
   local api = require("naive.review.api")
-  local second = "b"
+  local second, wrong_tip = "b", false
   sign_in()
   naive.net.request = function(_, opts, done)
     local vars = naive.json.decode(opts.body).variables
@@ -355,7 +369,9 @@ t.it("rejects an incomplete or mixed revision instead of publishing a partial ov
     if not vars.reviews then
       pull.comments = { nodes = {}, pageInfo = { hasNextPage = false } }
       pull.reviews = { nodes = {}, pageInfo = { hasNextPage = true, endCursor = "next" } }
-      pull.commits = { nodes = { { commit = { statusCheckRollup = naive.json.null } } } }
+      pull.commits = { nodes = { { commit = {
+        oid = "old", statusCheckRollup = wrong_tip and { state = "SUCCESS" } or naive.json.null,
+      } } } }
     else
       assert(vars.reviews == "next" and not vars.withComments and not vars.withChecks)
     end
@@ -372,6 +388,8 @@ t.it("rejects an incomplete or mixed revision instead of publishing a partial ov
   t.eq("PR changed · refresh", read())
   second = "a"
   t.eq("Incomplete GitHub response", read())
+  wrong_tip = true
+  t.eq("PR changed · refresh", read())
 end)
 
 t.it("limits image requests to GitHub assets and rejects untrusted redirects", function()
@@ -486,7 +504,7 @@ t.it("keeps each table preview under its own heading even when the captions wrap
           local caption = items[i - 1]
           columns = caption.line.cells
           t.eq(2, #strips)
-          t.eq(8, columns[1].width) -- As wide as "Expanded", even in the wide view.
+          t.eq(8, columns[1].width)
           assert(columns[2].width > columns[1].width)
           caption.open_image(strips[2].column)
           t.eq(2, opened)
@@ -569,7 +587,6 @@ t.it("moves by step and by hunk in the order on screen", function()
   t.eq(hunk(2, 1).key, diff.jump(pr, at(1, 2), 1))
 end)
 
--- Keymaps belong to the startup configuration. Each case supplies the actions.
 local act = {}
 for key, name in pairs({ P = "open", T = "answer", Q = "refresh", Z = "find", L = "later" }) do
   naive.keymap.set("n", key, function() act[name]() end)
@@ -634,7 +651,6 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   app:panes(120, 40)
   app:feed("gd")
   assert(content():find("two.lua", 1, true), content())
-  -- The line pinned below the list, outside its rows.
   local function status()
     for _, pane in ipairs(app:panes(120, 40)) do
       local text = ""
@@ -654,7 +670,6 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   app:feed("gk")
   assert(status():find("Asking test for a reading order… 0s · gk cancels", 1, true), status())
   expect("one.lua", "two.lua", "three.lua")
-  -- Pressing it again stops the question and its program.
   app:feed("gk")
   assert(stopped == 1 and not status() and not model.guide)
   app:feed("gk")
@@ -677,13 +692,11 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   app:feed("Q")
   expect("one.lua", "two.lua", "three.lua")
   assert(not content():find("Hold the lock", 1, true), content())
-  -- A new revision stops a question about the previous one.
   app:feed("gk")
   t.eq(3, asked)
   head = "d"
   app:feed("Q")
   assert(stopped == 2 and not status() and not model.guide)
-  -- A failure stays visible and can be retried.
   naive.agent.providers.test = function() return nil, "Not signed in" end
   app:feed("gk")
   assert(status():find("Reading order · Not signed in", 1, true), status())
@@ -695,7 +708,6 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   app:feed("gk")
   assert(not status())
   expect("▾ 1  Hold the lock", "two.lua")
-  -- Closing the review stops a question too.
   head = "e"
   app:feed("Q")
   naive.agent.providers.test = waiting
@@ -719,9 +731,7 @@ t.it("walks a stack through its branches, from the base up to the pull requests 
   end
   local open = {
     pull(3, "one", "main"), pull(4, "two", "one", { mergeable = "CONFLICTING" }), pull(10, "four", "three"),
-    -- A fork's branch shares a name with the base, and another fork builds on the last branch.
     pull(2, "two", "main", { isCrossRepository = true }), pull(11, "four", "four", { isCrossRepository = true }),
-    -- The default branch has a pull request of its own, and everything else targets it.
     pull(12, "main", "release"), pull(5, "unrelated", "main"),
   }
   local requests = {}
@@ -753,7 +763,6 @@ t.it("walks a stack through its branches, from the base up to the pull requests 
   t.eq("CONFLICTING", stack.entries[2].mergeable)
   t.eq({ "two three", "one four" }, requests)
 
-  -- Alone on the default branch, it takes one request and no pull request joins it.
   requests = {}
   t.eq("*9", read({ headRefName = "solo", baseRefName = "main" }))
   t.eq({ "main solo" }, requests)
@@ -804,7 +813,6 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
   assert(not found["stack:3"].url)
   pr.stack.more = true
   assert(read():find("3 of 4+", 1, true) and read():find("More on GitHub"))
-  -- A merged pull request no longer has conflicts to report.
   pr.data.state, pr.stack = "MERGED", nil
   assert(not read():find("onflicts"))
 end)

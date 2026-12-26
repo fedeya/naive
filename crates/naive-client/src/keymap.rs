@@ -175,7 +175,6 @@ impl Keymap {
             return Keys::Enter;
         }
         if let Some(rest) = keys.strip_prefix("<prefix>") {
-            // Keep the preview API's normalized first character in both maps.
             return Keys::Global(format!("{}{}", self.leader, self.expand(rest)));
         }
         Self::control_chord(keys).map_or_else(|| Keys::Text(self.expand(keys)), Keys::Ctrl)
@@ -496,8 +495,6 @@ impl PendingKeys {
         binding: impl FnOnce(Binding) -> Option<Command>,
     ) -> Option<Command> {
         let map = &app.keymap;
-        // Local sequences can share a prefix with workspace mappings. A
-        // prefix started on one list must never run on a different panel.
         let panel = app.panel();
         let current = (panel, app.focused_list().and_then(|list| list.document));
         if self.sequence.is_empty() && self.stream.as_ref().is_some_and(|s| !s.pending()) {
@@ -507,8 +504,6 @@ impl PendingKeys {
             && origin != current
             && !(origin.0 == panel && current.1.is_some() && self.queued().is_some())
         {
-            // Drain just the unfinished operator's grammar after a refresh.
-            // Never dispatch its suffix (e.g. the w of yiw) on the new frame.
             if origin.0 == panel
                 && let Some(generation) = current.1
                 && let Some(stream) = self.stream.as_mut()
@@ -565,7 +560,6 @@ impl PendingKeys {
                 }
             }
         }
-        // Only explicitly visual shortcuts may consume keys during selection.
         if !self.global
             && (self.sequence.is_empty() || self.list.is_some())
             && let Some(list) = app.panels.get(panel).and_then(|p| p.list.as_ref())

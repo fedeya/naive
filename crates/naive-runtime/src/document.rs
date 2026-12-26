@@ -104,7 +104,6 @@ fn input(
                 doc.resolve(&mut c, &cmd)
             };
             let Some(range) = range else {
-                // A failed find still becomes the target of ; and ,.
                 if cmd.argument.is_some()
                     && let Some((dir, arg)) = c.find
                 {

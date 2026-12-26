@@ -1,4 +1,3 @@
--- Run with: naive --config examples/windows.lua
 local ui = require("naive.ui")
 local transcript = require("naive.components.transcript")
 

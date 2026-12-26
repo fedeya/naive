@@ -36,6 +36,8 @@ t.it("puts Git next to the mode, activity on the right and the agent in the comp
   t.eq({ 1, links, 2, activity }, layout())
   session.links = {}
   t.eq({ 2, activity }, layout())
+  session.conversation_provider, session.status = "claude", "sending"
+  t.eq("  ◌ Sending · ↗ 1 running  ", layout()[2][3])
   ctx.width = 45
   t.eq("surface", statusline(ctx).kind)
 
@@ -55,7 +57,6 @@ t.it("puts Git next to the mode, activity on the right and the agent in the comp
   t.eq("Codex · Large · High · Workspace", footer(60))
   t.eq({ "agent", "model", "reasoning", "permissions" }, opened)
   t.eq("High · Workspace", footer(20))
-  -- The pickers act on the focused session, so another split only takes focus.
   session.active, opened = false, {}
   footer(60)
   t.eq({}, opened)
@@ -78,10 +79,12 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   calls[2].done({ code = 0, stdout = "feature\n" })
   t.eq("diff", calls[3].cmd)
   t.eq("/new", calls[3].cwd)
-  t.eq(0, redraws) -- Launches, stale output and the branch lookup are quiet.
+  t.eq(0, redraws)
   calls[3].done({ code = 0, stdout = "4\t1\ta\n-\t-\tb\n3\t5\tc\n" })
   t.eq(1, redraws)
+  timers[0] = nil
   local repo = git("/new")
+  t.eq(nil, timers[0])
   t.eq({ "feature", 7, 6 }, { repo.branch, repo.added, repo.removed })
   t.eq("for-each-ref", calls[4].cmd)
   calls[4].done({ code = 0, stdout = "refs/remotes/origin/main\n" })
@@ -95,9 +98,8 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   calls[7].done({ code = 0, stdout = "7\t6\ta\n" })
   calls[8].done({ code = 0, stdout = "refs/remotes/origin/main\n" })
   calls[9].done({ code = 0, stdout = "2\n" })
-  t.eq(2, redraws) -- An unchanged poll needs no frame.
+  t.eq(2, redraws)
 
-  -- Without remotes there is nothing to push, and a failure clears the segment.
   local function refresh()
     timers[5000]()
     return #calls
@@ -111,6 +113,7 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   calls[refresh()].done({ code = 128 })
   t.eq(nil, git("/new").branch)
   git(nil)
+  timers[0]()
   local last = #calls
   timers[30000]()
   t.eq(last, #calls)
@@ -147,7 +150,6 @@ t.it("shows unpushed commits and context use while they fit", function()
   local wide = sections(120)
   t.eq({ "  ⎇ feature +42 -7 ↑2  " }, wide["status-git"])
   t.eq({ "  ✓ Done · ctx 42%  ", "muted" }, wide["status-activity"])
-  -- The unpushed commits outlast the line counts.
   t.eq({ " ⎇ feature ↑2 " }, sections(56)["status-git"])
   session.context.used = 160000
   t.eq({ "  ✓ Done · ctx 80%  ", "warning" }, sections(120)["status-activity"])

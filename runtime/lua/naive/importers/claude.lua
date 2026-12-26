@@ -1,5 +1,3 @@
--- Claude Code has no command that lists sessions. Its files can be very large,
--- so read the first prompt and the end, where it repeats the current title.
 local json = naive.json
 local timestamp = require("naive.timestamp")
 
@@ -42,7 +40,6 @@ return {
         for _, line in ipairs(lines) do
           local id = line:match("^session\t(.+)$")
           if id then
-            -- Naive can only read files named after a session ID.
             item = id:find("^[%w-]+$") and { backend = "claude", id = id } or nil
             items[#items + 1] = item
           elseif item and line:find("^time\t") then
@@ -51,7 +48,6 @@ return {
             local entry = json.decode(line)
             if type(entry) == "table" and entry.type == "user" then
               item.cwd = entry.cwd
-              -- Scripts and other hosts run these. Nobody typed in them.
               item.hidden = type(entry.entrypoint) == "string" and entry.entrypoint:find("^sdk") ~= nil
               if not entry.isMeta then item.title = prompt(entry.message) end
             elseif type(entry) == "table" then

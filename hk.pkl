@@ -1,6 +1,9 @@
 amends "hk:/Config.pkl"
 
 steps {
+    ["policy"] {
+        check = "scripts/check-policy"
+    }
     ["rustfmt"] {
         glob = "crates/**/*.rs"
         check = "cargo fmt --all --check"

@@ -1,4 +1,3 @@
--- Named actions let shortcuts and commands share the same function.
 local M = {}
 
 ---@param win? Naive.Window
@@ -86,7 +85,6 @@ end
 
 ---@param base? string
 function M.diff_right(base)
-  -- Check separately because --exit-code disables Git's pager.
   local diff = [[
     empty="No unstaged changes."
     if [ "$#" -gt 0 ]; then

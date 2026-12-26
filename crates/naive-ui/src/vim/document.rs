@@ -9,7 +9,6 @@ use unicode_width::UnicodeWidthStr;
 struct Line {
     base: usize,
     text: String,
-    // Grapheme starts plus one end sentinel, in source bytes and display cells.
     stops: Vec<(usize, usize)>,
 }
 
