@@ -1258,12 +1258,6 @@ impl App {
         let backend = self.backend(id);
         let defaults = self.option_defaults.get(backend);
         let mut settings = defaults.map(|d| d.values.clone()).unwrap_or_default();
-        if self.options.contains_key(backend)
-            && let Some(defaults) = defaults
-        {
-            // Only resolved wildcard choices belong in a published catalog.
-            settings.retain(|id, _| !defaults.inherited.contains(id));
-        }
         if let Some(session) = self.workspace.get(id) {
             settings.extend(session.options.clone());
         }

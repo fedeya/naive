@@ -163,24 +163,28 @@ fn shared_defaults_cover_every_backend_and_its_own_values_win() {
 }
 
 #[test]
-fn wildcard_options_follow_each_catalog_but_explicit_mistakes_still_warn() {
+fn unlisted_wildcard_restrictions_reach_the_backend_without_catalog_warnings() {
     for provider in ["antigravity", "opencode"] {
-        let config =
-            parse(r#"naive.backends.setup("*", { permissions = "full", reasoning = "high" })"#)
-                .unwrap();
-        let mut app = App::default();
-        app.default_backend = provider.into();
-        app.option_defaults = config.backends.options;
-        app.open("/a".into());
-        let id = app.current().unwrap().id;
-        assert_eq!(app.settings(id)["permissions"], "full");
-        let mut specs = catalog();
-        specs.pop();
-        app.update(Msg::BackendOptions(provider.into(), specs));
-        assert_eq!(app.notice(), None);
-        assert!(!app.settings(id).contains_key("permissions"));
-        app.update(Msg::BackendOptions(provider.into(), catalog()));
-        assert_eq!(app.settings(id)["permissions"], "full");
+        for permission in ["full", "read-only"] {
+            let mut config = parse(&format!(
+                r#"naive.backends.setup("*", {{ permissions = "{permission}", reasoning = "high" }})"#
+            )).unwrap();
+            let mut app = App::default();
+            app.default_backend = provider.into();
+            app.option_defaults = config.backends.options;
+            app.open("/a".into());
+            let id = app.current().unwrap().id;
+            assert_eq!(app.settings(id)["permissions"], permission);
+            let mut specs = catalog();
+            specs.pop();
+            app.update(Msg::BackendOptions(provider.into(), specs));
+            assert_eq!(app.notice(), None);
+            // ACP must still be able to reject restrictions it cannot enforce.
+            assert_eq!(
+                submit(&mut config.runtime, &mut app)["permissions"],
+                permission
+            );
+        }
     }
     let config = parse(
         r#"

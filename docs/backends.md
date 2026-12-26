@@ -145,7 +145,7 @@ For each option, Naive uses the first value the backend offers from this list.
 4. The option's `default`.
 5. The first choice.
 
-After the backend publishes its choices, Naive skips wildcard defaults for options it does not offer. A setting for a named backend still warns about unknown options. Both forms warn about unsupported values for an offered option.
+Naive suppresses warnings for wildcard options missing from a backend’s catalog. The backend still receives those settings so it can reject restrictions it cannot enforce. A setting for a named backend still warns about unknown options. Both forms warn about unsupported values for an offered option.
 
 Reuse the IDs of the bundled adapters where the meaning matches, so that a default for every backend also reaches yours. All four use `model` and `reasoning`. Codex and Claude Code also use `permissions` with the levels `read-only`, `workspace` and `full`.
 

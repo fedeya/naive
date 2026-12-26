@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 /// Chosen values by option ID.
 pub type Settings = BTreeMap<String, String>;
 
-/// Resolved configuration for one provider. Only wildcard choices are optional
-/// when the provider publishes a catalog without that option.
+/// Resolved configuration for one provider. Track wildcard choices separately
+/// so missing options can skip the warning without changing submission.
 #[derive(Clone, Default)]
 pub struct OptionDefaults {
     pub values: Settings,
