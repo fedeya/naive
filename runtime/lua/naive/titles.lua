@@ -34,10 +34,13 @@ local function first_message(id)
   if prompt then return prompt:sub(1, (utf8.offset(prompt, M.prompt_chars + 1) or 0) - 1) end
 end
 
+local branch_prompt = [[Suggest a Git branch name in English. Translate the task into English even when the title or message is in another language. Use lowercase kebab-case, up to 48 ASCII characters, without a prefix. Omit private details and secrets. Use an empty string if unclear.]]
+local branch_only = [[{"type":"object","properties":{"branch":{"type":"string"}},"required":["branch"],"additionalProperties":false}]]
+
 local function ask(agent, project, message, branch)
   local instruction, schema = M.prompt, M.schema
   if branch then
-    instruction = instruction .. " Also suggest an English Git branch in lowercase kebab-case, up to 48 ASCII characters, without a prefix. Omit private details and secrets. Use an empty string if unclear."
+    instruction = instruction .. " " .. branch_prompt
     schema = M.branch_schema
   end
   return naive.agent.ask {
@@ -53,14 +56,24 @@ local pending = {}
 function M.prepare(session)
   local agent = session.provider
   if naive.g.titles == false or not naive.agent.providers[agent] then return end
-  local message = first_message(session.id)
-  if not message then return end
-  local request = pending[session.id]
+  local title = session.title
+  local message = not title and first_message(session.id)
+  if not title and not message then return end
+  -- Only a new conversation needs the answer again when the agent accepts it.
+  local request = not title and pending[session.id]
   if not request or request.agent ~= agent or request.message ~= message then
     request = { agent = agent, message = message }
-    pending[session.id] = request
+    if not title then pending[session.id] = request end
     request.task = naive.task.spawn(function()
-      local answer = ask(agent, session.project, message, true)
+      local answer
+      if title then
+        answer = naive.agent.ask {
+          agent = agent, prompt = branch_prompt, schema = branch_only, timeout = M.timeout,
+          input = { title = title },
+        }
+      else
+        answer = ask(agent, session.project, message, true)
+      end
       request.ready = true
       return answer
     end)
