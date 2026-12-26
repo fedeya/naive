@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use naive_client::{
-    Anchor, ConversationRef, LastResult, SavedSession, SavedState, SessionLocks, Summary, Uuid,
+    Anchor, ContextWindow, ConversationRef, LastResult, SavedSession, SavedState, SessionLocks,
+    Summary, Uuid,
 };
 use sqlx::{Connection, SqliteConnection};
 
@@ -36,6 +37,8 @@ struct SessionRow {
     backend: Option<String>,
     stage: Option<String>,
     links: String,
+    context_used: Option<i64>,
+    context_limit: Option<i64>,
     deleted: bool,
 }
 
@@ -103,6 +106,14 @@ impl SessionRow {
             backend: self.backend,
             stage: self.stage,
             links: serde_json::from_str(&self.links).map_err(|e| sqlx::Error::Decode(e.into()))?,
+            context: match (self.context_used, self.context_limit) {
+                (None, None) => None,
+                (Some(used), Some(limit)) => Some(ContextWindow {
+                    used: used.try_into().map_err(decode)?,
+                    limit: limit.try_into().map_err(decode)?,
+                }),
+                _ => return Err(sqlx::Error::Decode("Incomplete context use".into())),
+            },
             deleted: self.deleted,
         })
     }
@@ -151,7 +162,7 @@ impl Store {
                        FROM conversation_segments p JOIN conversations t ON p.conversation_id=t.id
                        WHERE p.session_id=s.id) AS previous,
                     s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
-                    s.stage, s.links, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
+                    s.stage, s.links, s.context_used, s.context_limit, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
              FROM sessions s LEFT JOIN conversations c
                ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
         )
@@ -273,6 +284,19 @@ impl Store {
                         .execute(&mut *tx)
                         .await?;
                 }
+                if old.and_then(|o| o.context) != record.context {
+                    let tokens = |value: u64| {
+                        i64::try_from(value).map_err(|e| sqlx::Error::Encode(e.into()))
+                    };
+                    sqlx::query(
+                        "UPDATE sessions SET context_used=?2, context_limit=?3 WHERE id=?1",
+                    )
+                    .bind(id)
+                    .bind(record.context.map(|c| tokens(c.used)).transpose()?)
+                    .bind(record.context.map(|c| tokens(c.limit)).transpose()?)
+                    .execute(&mut *tx)
+                    .await?;
+                }
                 if old.map(|s| &s.provider_options) != Some(&record.provider_options) {
                     let options = serde_json::to_string(&record.provider_options)
                         .map_err(|e| sqlx::Error::Encode(e.into()))?;
@@ -301,7 +325,7 @@ impl Store {
                         let thread = &segment.conversation;
                         ensure_conversation(&mut tx, id, thread).await?;
                         sqlx::query("INSERT INTO conversation_segments(session_id, position, conversation_id, end_activity)
-                            VALUES (?1,?2,(SELECT id FROM conversations WHERE provider=?3 AND native_id=?4),?5)")
+                            SELECT ?1,?2,id,?5 FROM conversations WHERE session_id=?1 AND provider=?3 AND native_id=?4")
                             .bind(id).bind(integer(i)?).bind(&thread.provider).bind(&thread.native_id)
                             .bind(integer(segment.end)?).execute(&mut *tx).await?;
                     }
@@ -377,7 +401,7 @@ async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> 
         "UPDATE sessions SET deleted=1, parent_uuid=NULL, directory=x'', project=NULL, pending=0, title=NULL,
            draft='', active_conversation_id=NULL, anchor_turn=NULL, anchor_item=NULL,
            anchor_offset=NULL, anchor_item_id=NULL, activity=0, updated_at=0, options='{}',
-           backend=NULL, provider_options='{}', stage=NULL, links='{}', last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",
+           backend=NULL, provider_options='{}', stage=NULL, links='{}', context_used=NULL, context_limit=NULL, last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",
         "DELETE FROM conversation_segments WHERE session_id=?1",
         "DELETE FROM conversations WHERE session_id=?1",
     ] {
@@ -414,11 +438,11 @@ async fn set_conversation(
     if let Some(reference) = reference {
         ensure_conversation(connection, id, reference).await?;
     }
-    // A missing reference clears the link. The composite FK rejects a link
-    // owned by another session.
+    // A missing reference clears the link, and so does one that another client
+    // saved first. Failing instead would stop every later save of this client.
     sqlx::query(
         "UPDATE sessions SET active_conversation_id =
-         (SELECT id FROM conversations WHERE provider=?2 AND native_id=?3) WHERE id=?1",
+         (SELECT id FROM conversations WHERE session_id=?1 AND provider=?2 AND native_id=?3) WHERE id=?1",
     )
     .bind(id)
     .bind(reference.map(|r| &r.provider))
@@ -429,7 +453,11 @@ async fn set_conversation(
 }
 
 fn index(value: i64) -> sqlx::Result<usize> {
-    usize::try_from(value).map_err(|e| sqlx::Error::Decode(e.into()))
+    usize::try_from(value).map_err(decode)
+}
+
+fn decode(error: std::num::TryFromIntError) -> sqlx::Error {
+    sqlx::Error::Decode(error.into())
 }
 
 fn integer(value: usize) -> sqlx::Result<i64> {

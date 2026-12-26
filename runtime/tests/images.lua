@@ -18,6 +18,7 @@ assert(screen:find("Done", bottom))
 app:lua([[
   naive.system = function(argv)
     if argv[1] == "uname" then return { code = 0, stdout = "Darwin" } end
+    if argv[1] == "sh" then return { code = 0, stdout = "\137PNG\0" } end
     opened = argv[2]
     return { code = 0 }
   end
@@ -133,3 +134,37 @@ status("browse   Esc close")
 assert(not zoom:screen():find("zoom"), zoom:screen())
 zoom:feed("q")
 status("Done")
+
+-- Stop between measurement and decode so even a warm cache exercises both frames.
+for _, width in ipairs({ 120, 50 }) do
+  local saved = naive.headless.new({ width = width, height = 46, cwd = ".", backend = "restored_images" })
+  saved:open("screens")
+  saved:submit("Review exports")
+  saved:notify("agent", { session = 1, text = "Design" })
+  saved:lua([[
+    local decode = naive.image.decode
+    naive.image.decode = function(source)
+      while not ready do naive.sleep(5) end
+      return decode(source)
+    end
+  ]])
+  saved:feed("<Esc><leader>asDesign<CR>")
+  saved:wait(50)
+  local function first_pixel()
+    for x, y, symbol, fg in saved:cells() do
+      if symbol == "▀" then return fg, x, y end
+    end
+    error(saved:screen())
+  end
+  local pending = saved:screen()
+  local fill, x, y = first_pixel()
+  assert(pending:find("Both versions") and pending:find("Design"), pending)
+  saved:lua("ready = true")
+  for _ = 1, 100 do
+    saved:wait(10)
+    if first_pixel() ~= fill then break end
+  end
+  assert(first_pixel() ~= fill and saved:screen() == pending, saved:screen())
+  saved:click(x, y)
+  assert(saved:screen():find("Esc close"), saved:screen())
+end

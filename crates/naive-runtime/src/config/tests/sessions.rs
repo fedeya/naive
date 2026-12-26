@@ -4,9 +4,12 @@ use naive_client::{
     ItemStatus, Outcome, Request, RunId, SavedSession, SavedState,
 };
 
+/// Group every session together, so that the sidebar lists them all.
+const ONE_PROJECT: &str = "require('naive.sessions').group = function() return 'work', 'work' end";
+
 /// Saved sessions called "task 1" and so on. The last one has focus.
 fn restored(count: usize) -> (Runtime, App, Command) {
-    let config = parse("").unwrap();
+    let config = parse(ONE_PROJECT).unwrap();
     let key = leader_callback(&config.keymap, 's');
     let sessions = (1..=count).map(|n| SavedSession {
         directory: format!("/work/project-{n}").into(),
@@ -29,6 +32,7 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         parent_uuid: None,
         stage: None,
         links: Default::default(),
+        context: None,
         deleted: false,
     });
     let (mut app, first) = App::restore(SavedState {
@@ -60,7 +64,7 @@ fn loading(effect: Effect) -> usize {
     session.index() + 1
 }
 
-fn message(id: &str, text: &str) -> ItemSnapshot {
+pub(super) fn message(id: &str, text: &str) -> ItemSnapshot {
     ItemSnapshot {
         id: id.into(),
         info: ItemInfo::message(ItemStatus::Completed),
@@ -190,10 +194,12 @@ fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
     let order = |runtime: &mut Runtime, app: &mut App| {
         let panes = runtime.compose(app, 100, 20);
         let sidebar = panes[0].list.as_ref().unwrap();
+        // Leave out the headings of the project and its sections.
         sidebar
             .rows
             .iter()
             .map(|row| row.key.clone())
+            .filter(|key| matches!(key, Integer(_)))
             .collect::<Vec<_>>()
     };
     let (mut runtime, mut app, _) = restored(3);
@@ -214,7 +220,7 @@ fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
     assert_eq!(order(&mut runtime, &mut app), [1, 3, 2].map(Integer));
     let (mut reopened, _) = App::restore(app.saved_state());
     assert_eq!(
-        order(&mut parse("").unwrap().runtime, &mut reopened),
+        order(&mut parse(ONE_PROJECT).unwrap().runtime, &mut reopened),
         [1, 3, 2].map(Integer)
     );
 }
@@ -362,23 +368,42 @@ fn turns_leave_out_tool_output_unless_requested() {
     );
 }
 
-fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
+/// The list of settled sessions at the bottom of the sidebar, when there is one.
+fn settled_list(runtime: &mut Runtime, app: &mut App) -> Option<naive_client::PanelId> {
     let panes = runtime.compose(app, 100, 24);
-    let rows = &panes[0].list.as_ref().unwrap().rows;
+    panes
+        .iter()
+        .find(|pane| {
+            pane.list.is_some()
+                && app.panels.get(pane.id).and_then(|p| p.key.as_deref()) == Some("settled")
+        })
+        .map(|pane| pane.id)
+}
+
+/// The session rows from the top, without the headings of projects and
+/// sections. The heading of the settled list has the ID 0.
+fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
+    let bottom = settled_list(runtime, app);
+    let panes = runtime.compose(app, 100, 24);
     let text = |line: &naive_ui::Line| {
         line.spans
             .iter()
             .map(|s| s.text.as_str())
             .collect::<String>()
     };
-    rows.iter()
-        .map(|row| {
-            let naive_client::ItemId::Integer(id) = row.key else {
-                panic!("{:?}", row.key)
+    let lists = [Some(panes[0].id), bottom];
+    let mut rows = vec![];
+    for pane in panes.iter().filter(|pane| lists.contains(&Some(pane.id))) {
+        for row in &pane.list.as_ref().unwrap().rows {
+            let id = match &row.key {
+                naive_client::ItemId::Integer(id) => *id,
+                naive_client::ItemId::Text(key) if key == "section" => 0,
+                _ => continue,
             };
-            (id, row.lines.iter().map(text).collect::<String>())
-        })
-        .collect()
+            rows.push((id, row.lines.iter().map(text).collect::<String>()));
+        }
+    }
+    rows
 }
 
 fn ids(runtime: &mut Runtime, app: &mut App) -> Vec<i64> {
@@ -423,19 +448,18 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     run(&mut runtime, &mut app, next);
     assert_eq!(active(&app), 3);
     history(&mut runtime, &mut app, 3, "hello", "hi");
-    runtime.compose(&mut app, 100, 24);
-    let list = runtime.compose(&mut app, 100, 24)[0].id;
-    let row = |id| Command::Activate(list, Some(naive_client::ItemId::Integer(id)));
-    run(&mut runtime, &mut app, row(0));
+    let list = settled_list(&mut runtime, &mut app).unwrap();
+    let heading = Command::Activate(list, Some(naive_client::ItemId::Text("section".into())));
+    run(&mut runtime, &mut app, heading.clone());
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0, 2]);
-    run(&mut runtime, &mut app, row(0));
+    run(&mut runtime, &mut app, heading);
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0]);
 
     // Reading it changes nothing, not even after a restart.
     let second = app.sessions()[1].id;
     run(&mut runtime, &mut app, Command::Focus(second));
     let (mut reopened, _) = App::restore(app.saved_state());
-    let mut fresh = parse("").unwrap().runtime;
+    let mut fresh = parse(ONE_PROJECT).unwrap().runtime;
     assert_eq!(ids(&mut fresh, &mut reopened), [4, 3, 1, 0, 2]);
 
     // The same key brings it back, and so does a prompt, but not a draft.
@@ -545,9 +569,14 @@ fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
     }
     let (mut app, first) = App::restore(state);
     run(&mut runtime, &mut app, first);
-    let rows = sidebar(&mut runtime, &mut app);
-    assert!(rows[1].1.contains('!'));
-    assert!(rows[2].1.contains('✓'));
+    // Unread results wait under their own heading, above the current session.
+    let row = |runtime: &mut Runtime, app: &mut App, id: i64| {
+        let rows = sidebar(runtime, app);
+        rows.into_iter().find(|row| row.0 == id).unwrap().1
+    };
+    assert_eq!(ids(&mut runtime, &mut app), [2, 1, 3]);
+    assert!(row(&mut runtime, &mut app, 2).contains('!'));
+    assert!(row(&mut runtime, &mut app, 1).contains('✓'));
     let list = runtime.compose(&mut app, 100, 24)[0].id;
     run(&mut runtime, &mut app, Command::FocusPanel(list));
     run(
@@ -571,9 +600,9 @@ fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
         2
     );
     history(&mut runtime, &mut app, 2, "question", "reply");
-    assert!(sidebar(&mut runtime, &mut app)[1].1.contains('!'));
+    assert!(row(&mut runtime, &mut app, 2).contains('!'));
     run(&mut runtime, &mut app, Command::Focus(target));
-    assert!(!sidebar(&mut runtime, &mut app)[1].1.contains('!'));
+    assert!(!row(&mut runtime, &mut app, 2).contains('!'));
 }
 
 #[test]
@@ -675,7 +704,7 @@ fn prepending_keeps_the_reading_position_and_the_live_run() {
     assert!(!s.summary.unread());
 }
 
-fn composer(rt: &mut Runtime, app: &mut App, text: &str) -> Effect {
+pub(super) fn composer(rt: &mut Runtime, app: &mut App, text: &str) -> Effect {
     let session = app.current().unwrap().id;
     rt.compose(app, 100, 24);
     run(rt, app, Command::Insert);
@@ -713,7 +742,6 @@ fn interrupt_command_observes_the_current_run_and_provider_capabilities() {
                 naive_client::Capabilities {
                     interrupt,
                     history: true,
-                    title_job: false,
                     steer: false,
                     respond: false,
                 },
@@ -862,6 +890,68 @@ fn switching_agents_preserves_the_session_and_quotes_chat_once() {
     };
     assert_eq!(follow.conversation, Some(next));
     assert_eq!(follow.text, "more");
+
+    let source = r#"require("naive.import").sources = { { name = "Test", list = function(done)
+        previous = naive.sessions.list()[1].previous_conversations[1].native_id
+        done({})
+    end } }"#;
+    rt.lua.load(source).exec().unwrap();
+    command_line(&mut rt, &mut app, "import");
+    let previous: String = rt.lua.globals().get("previous").unwrap();
+    assert_eq!(previous, "1");
+}
+
+#[test]
+fn attaching_by_directory_reports_each_result_and_chains_from_its_callback() {
+    let config = parse(
+        r#"
+        results = {}
+        local function attach(id, background, done)
+          naive.sessions.create({
+            cwd = "/work/tree", project = "/work/repo", backend = "claude", native_id = id,
+            title = "Imported " .. id, background = background,
+          }, function(session, reason)
+            results[#results + 1] = session and session.title .. " " .. session.root or reason
+            if done then done() end
+          end)
+        end
+        naive.keymap.set("n", "<leader>1", function()
+          attach("a", true, function() attach("a", true, function() attach("b") end) end)
+        end)
+        "#,
+    )
+    .unwrap();
+    let key = leader_callback(&config.keymap, '1');
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    let Effect::Open(token, path) = run(&mut rt, &mut app, key) else {
+        panic!()
+    };
+    // The duplicate is refused at once, so its callback asks for the next one.
+    let update = rt.update(&mut app, Msg::Resolved(token, Ok(path)));
+    assert!(update.persist);
+    assert_eq!(
+        app.current().unwrap().directory,
+        std::path::PathBuf::from("/work")
+    );
+    let Effect::Open(token, path) = update.effect else {
+        panic!()
+    };
+    let update = rt.update(&mut app, Msg::Resolved(token, Ok(path)));
+    assert_eq!(loading(update.effect), 3);
+    let current = app.current().unwrap();
+    assert_eq!(current.title.as_deref(), Some("Imported b"));
+    assert_eq!(app.backend(current.id), "claude");
+    let results: Vec<String> = rt.lua.globals().get("results").unwrap();
+    assert_eq!(
+        results,
+        [
+            "Imported a /work/repo",
+            "Conversation already belongs to a session",
+            "Imported b /work/repo",
+        ]
+    );
 }
 
 #[test]
@@ -930,18 +1020,35 @@ fn lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &str) -> b
 }
 
 fn finish_lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &str) -> bool {
+    finish_lookup_with(runtime, app, output, &[], branch)
+}
+
+/// Also answer for each linked PR that the branch does not list.
+fn finish_lookup_with(
+    runtime: &mut Runtime,
+    app: &mut App,
+    output: &str,
+    others: &[(&str, Option<&str>)],
+    branch: &str,
+) -> bool {
     let mut persisted = false;
-    for (program, text) in [
-        ("git", "git@github.com:Owner/Project.git\n"),
-        ("git", "feature\n"),
-        ("gh", output),
-        ("git", branch),
-    ] {
+    let mut steps = vec![
+        ("git", Some("git@github.com:Owner/Project.git\n")),
+        ("git", Some("feature\n")),
+        ("gh", Some(output)),
+    ];
+    steps.extend(others.iter().map(|(url, state)| (*url, *state)));
+    steps.push(("git", Some(branch)));
+    for (program, text) in steps {
         let requests = runtime.process_requests();
         let [ProcessRequest::Start(id, spec)] = &requests[..] else {
             panic!("{requests:?} {:?}", app.notice());
         };
-        assert_eq!(spec.argv[0], program);
+        if program.starts_with("https:") {
+            assert_eq!(&spec.argv[..4], ["gh", "pr", "view", program]);
+        } else {
+            assert_eq!(spec.argv[0], program);
+        }
         assert_eq!(spec.cwd.as_deref(), Some(Path::new("/work/project-1")));
         if program == "gh" {
             assert_eq!(
@@ -962,8 +1069,8 @@ fn finish_lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &st
             );
         }
         let exit = ProcessEvent::Exited(ProcessResult {
-            code: Some(0),
-            stdout: text.into(),
+            code: Some(i32::from(text.is_none())),
+            stdout: text.unwrap_or_default().into(),
             ..Default::default()
         });
         persisted |= runtime.update(app, Msg::Process(*id, exit)).persist;
@@ -1012,7 +1119,7 @@ fn worktree_pr_links_follow_merges_across_restarts_without_resettling() {
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(runtime.keep_alive());
     assert_eq!(app.sessions()[0].links[PR], "open");
-    assert!(sidebar(&mut runtime, &mut app)[0].1.contains("#42 open"));
+    assert!(sidebar(&mut runtime, &mut app)[0].1.contains("#42"));
     let (mut app, first) = App::restore(app.saved_state());
     let mut runtime = parse("").unwrap().runtime;
     run(&mut runtime, &mut app, first);
@@ -1026,6 +1133,26 @@ fn worktree_pr_links_follow_merges_across_restarts_without_resettling() {
 }
 
 #[test]
+fn a_prompt_that_waits_for_the_merge_keeps_its_session_open() {
+    let (mut runtime, mut app) = worktree();
+    let open = format!("feature\t{PR}\tOPEN\n");
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    let id = app.sessions()[0].id;
+    let wait = format!(
+        r#"{{"action":"prompt","args":{{"prompt":"Deploy"}},"wait":{{"on":"pull_request","key":"{PR}"}}}}"#
+    );
+    app.set_link(id, "naive:schedule:1".into(), Some(wait));
+    let merged = open.replace("OPEN", "MERGED");
+    assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
+    let session = &app.sessions()[0];
+    assert_eq!(session.links[PR], "merged");
+    assert!(session.stage.is_none());
+    // The merge is recorded for the prompt without another lookup.
+    assert!(session.links["naive:schedule:1"].contains("was merged."));
+    assert!(runtime.process_requests().is_empty());
+}
+
+#[test]
 fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
     let (mut runtime, mut app) = worktree();
     let open = format!("feature\t{PR}\tOPEN\n");
@@ -1035,7 +1162,15 @@ fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
     assert!(!lookup(&mut runtime, &mut app, &unrelated, "feature"));
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(!lookup(&mut runtime, &mut app, &merged, "different"));
-    assert!(!lookup(&mut runtime, &mut app, "", "feature"));
+    tick(&mut runtime, &mut app);
+    let unchanged = [(PR, Some("OPEN\n"))];
+    assert!(!finish_lookup_with(
+        &mut runtime,
+        &mut app,
+        "",
+        &unchanged,
+        "feature"
+    ));
     assert!(lookup(
         &mut runtime,
         &mut app,
@@ -1128,7 +1263,15 @@ fn shared_checkout_requires_an_explicit_pr_command() {
     assert_eq!(notification(&runtime).as_deref(), Some("#42 open"));
     assert!(runtime.keep_alive());
     let other = open.replace("/42", "/43");
-    assert!(!lookup(&mut runtime, &mut app, &other, "feature"));
+    tick(&mut runtime, &mut app);
+    let unchanged = [(PR, Some("OPEN\n"))];
+    assert!(!finish_lookup_with(
+        &mut runtime,
+        &mut app,
+        &other,
+        &unchanged,
+        "feature"
+    ));
     assert_eq!(app.sessions()[0].links.len(), 1);
     assert!(lookup(
         &mut runtime,
@@ -1137,6 +1280,70 @@ fn shared_checkout_requires_an_explicit_pr_command() {
         "feature"
     ));
     assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
+}
+
+#[test]
+fn linked_prs_from_other_branches_and_repositories_follow_their_state() {
+    const FIX: &str = "https://github.com/owner/project/pull/43";
+    const OTHER: &str = "https://github.com/team/library/pull/7";
+    let (mut runtime, mut app) = worktree();
+    let session = app.sessions()[0].id;
+    for url in [PR, FIX, OTHER] {
+        app.set_link(session, url.into(), Some("linked".into()));
+    }
+    let open = format!("feature\t{PR}\tOPEN\n");
+    let merged = open.replace("OPEN", "MERGED");
+    let mut check = |output: &str, others: &[(&str, Option<&str>)]| {
+        tick(&mut runtime, &mut app);
+        finish_lookup_with(&mut runtime, &mut app, output, others, "feature");
+        let session = &app.sessions()[0];
+        let states = [PR, FIX, OTHER].map(|url| session.links[url].clone());
+        (states.join(" "), session.stage.is_some())
+    };
+    let seen = check(&open, &[(FIX, Some("OPEN\n")), (OTHER, Some("OPEN\n"))]);
+    assert_eq!(seen, ("open open open".into(), false));
+    // One failed lookup neither hides the others nor settles the session.
+    let seen = check(&merged, &[(FIX, Some("MERGED\n")), (OTHER, None)]);
+    assert_eq!(seen, ("merged merged open".into(), false));
+    let seen = check(&merged, &[(OTHER, Some("MERGED\n"))]);
+    assert_eq!(seen, ("merged merged merged".into(), true));
+    assert!(!runtime.keep_alive());
+}
+
+#[test]
+fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
+    const OTHER: &str = "https://github.com/team/library/pull/7";
+    let (mut runtime, mut app) = worktree();
+    let session = app.sessions()[0].id;
+    app.set_link(session, OTHER.into(), Some("linked".into()));
+    let open = format!("feature\t{PR}\tOPEN\tCONFLICTING\n");
+    let mut check = |output: &str, other: &str| {
+        tick(&mut runtime, &mut app);
+        let others = [(OTHER, Some(other))];
+        finish_lookup_with(&mut runtime, &mut app, output, &others, "feature");
+        // The section of the session, then its row.
+        let rows = &runtime.compose(&mut app, 100, 24)[0]
+            .list
+            .as_ref()
+            .unwrap()
+            .rows;
+        let naive_client::ItemId::Text(section) = rows[1].key.clone() else {
+            panic!("{:?}", rows[1].key)
+        };
+        let section = section.rsplit(':').next().unwrap().to_owned();
+        (section, sidebar(&mut runtime, &mut app)[0].1.clone())
+    };
+    let (section, row) = check(&open, "OPEN\tMERGEABLE\n");
+    assert!(section == "Conflicts" && row.ends_with("#42! #7"), "{row}");
+    // GitHub answers UNKNOWN while it recomputes after a push.
+    let unknown = open.replace("CONFLICTING", "UNKNOWN");
+    let (section, row) = check(&unknown, "OPEN\tCONFLICTING\n");
+    assert!(section == "Conflicts" && row.ends_with("#42! #7!"), "{row}");
+    // A PR that can still change waits for somebody else. The merged one is gone.
+    let clean = open.replace("CONFLICTING", "MERGEABLE");
+    let (section, row) = check(&clean, "MERGED\tUNKNOWN\n");
+    assert!(section == "In review" && row.ends_with("#42"), "{row}");
+    assert_eq!(app.sessions()[0].links[PR], "open");
 }
 
 #[test]
@@ -1228,6 +1435,29 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     runtime
         .call_tool(&mut app, session, "unlink_pull_request", args)
         .unwrap();
+    // An agent can rename only its own session, with a title Naive can store.
+    let rename = |runtime: &mut Runtime, app: &mut App, args| {
+        runtime.call_tool(app, session, "rename_session", args)
+    };
+    let reply = rename(
+        &mut runtime,
+        &mut app,
+        serde_json::json!({"title":"  Parser rewrite "}),
+    );
+    assert_eq!(
+        reply.unwrap(),
+        crate::ToolReply::Value(serde_json::json!({"title":"Parser rewrite"}))
+    );
+    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"title":"Two\nlines"}),
+        serde_json::json!({"title":"x".repeat(81)}),
+        serde_json::json!({"title":"Other","session":2}),
+    ] {
+        assert!(rename(&mut runtime, &mut app, bad).is_err());
+    }
+    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
     runtime.update(&mut app, turn(Change::Finished(Outcome::Completed)));
     assert!(!lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(!runtime.keep_alive());
@@ -1481,14 +1711,14 @@ fn a_tool_can_read_cold_and_older_history_without_focusing_the_target() {
     });
     assert!(matches!(app.dispatch(Command::Submit), Effect::Agent(_)));
     let args = serde_json::json!({"session_id":uuid,"all_projects":true,"offset":1,"limit":1});
-    let crate::ToolReply::History(read) = rt
+    let crate::ToolReply::Later(read) = rt
         .call_tool(&mut app, caller, "read_session", args)
         .unwrap()
     else {
         panic!("expected a history request");
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    rt.wait_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
     assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
     let next = rt.update(
         &mut app,
@@ -1525,14 +1755,14 @@ fn pending_history_tools_expire_with_their_callers_turn() {
         panic!()
     };
     let args = serde_json::json!({"query":"old prompt","all_projects":true});
-    let crate::ToolReply::History(read) = rt
+    let crate::ToolReply::Later(read) = rt
         .call_tool(&mut app, caller, "search_sessions", args)
         .unwrap()
     else {
         panic!("expected a history request");
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    rt.wait_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
     assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
     rt.update(
         &mut app,
@@ -1543,4 +1773,214 @@ fn pending_history_tools_expire_with_their_callers_turn() {
     );
     assert!(rx.try_recv().unwrap().is_err());
     history(&mut rt, &mut app, 1, "old prompt", "late response");
+}
+
+/// Run the timers that are due, collecting what they ask the host to do.
+pub(super) fn settle(rt: &mut Runtime, app: &mut App) -> Vec<Effect> {
+    let mut effects = vec![];
+    for _ in 0..12 {
+        let effect = rt.update(app, Msg::Timer).effect;
+        if effect != Effect::None {
+            effects.push(effect);
+        }
+    }
+    effects
+}
+
+pub(super) fn catalog(models: &[&str], permissions: &[&str]) -> Vec<naive_client::OptionSpec> {
+    let spec = |id: &str, choices: &[&str]| naive_client::OptionSpec {
+        id: id.into(),
+        name: id.into(),
+        default: choices[0].into(),
+        choices: choices
+            .iter()
+            .map(|id| naive_client::OptionChoice {
+                id: (*id).into(),
+                label: (*id).into(),
+                detail: String::new(),
+                options: vec![],
+            })
+            .collect(),
+    };
+    vec![spec("model", models), spec("permissions", permissions)]
+}
+
+#[test]
+fn an_agent_delegates_to_another_model_and_hears_back() {
+    let config = parse("naive.g.github = false; naive.g.statusline_git = false").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    app.open("/work".into());
+    for (name, models) in [("codex", ["gpt", "mini"]), ("claude", ["sonnet", "opus"])] {
+        let levels = ["workspace", "read-only", "full"];
+        let msg = Msg::BackendOptions(name.into(), catalog(&models, &levels));
+        rt.update(&mut app, msg);
+    }
+    let parent = app.current().unwrap().id;
+    let Effect::Agent(Action::Submit(work)) = composer(&mut rt, &mut app, "delegate this") else {
+        panic!()
+    };
+    let turn = |run, change| Msg::Agent(AgentEvent::Turn { run, change });
+    let thread = |provider: &str, id: &str| ConversationRef {
+        provider: provider.into(),
+        native_id: id.into(),
+    };
+    rt.update(
+        &mut app,
+        turn(work.run, Change::Started(thread("codex", "p"))),
+    );
+    // The user moves on. Nothing below may take the focus or this draft.
+    app.open("/other".into());
+    let elsewhere = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session: elsewhere,
+        text: "unfinished".into(),
+    });
+
+    let args = |extra: serde_json::Value| {
+        let mut args = serde_json::json!({"task":"Review it","agent":"claude","model":"opus"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        args
+    };
+    for bad in [
+        serde_json::json!({"model":"gpt"}),
+        serde_json::json!({"agent":"nobody"}),
+        serde_json::json!({"options":{"permissions":"full"}}),
+    ] {
+        assert!(
+            rt.call_tool(&mut app, parent, "delegate_task", args(bad))
+                .is_err()
+        );
+    }
+    let good = args(serde_json::json!({}));
+    let crate::ToolReply::Later(child) = rt
+        .call_tool(&mut app, parent, "delegate_task", good)
+        .unwrap()
+    else {
+        panic!("expected a child")
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.finish_tool(&mut app, child, move |reply| tx.send(reply).unwrap());
+    let Effect::Agent(Action::Submit(task)) = rt.update(&mut app, Msg::Wake).effect else {
+        panic!("expected the child's first prompt")
+    };
+    let reply = rx.try_recv().unwrap().unwrap();
+    let session = &app.sessions()[task.run.session.index()];
+    assert_eq!(reply["session_id"], session.uuid.to_string());
+    assert_eq!(reply["model"], "opus");
+    assert_eq!(session.parent, Some(parent));
+    assert_eq!(app.backend(session.id), "claude");
+    assert_eq!(task.text, "Review it");
+    assert_eq!(task.options["model"], "opus");
+    assert_eq!(task.options["permissions"], "workspace");
+
+    rt.update(
+        &mut app,
+        turn(task.run, Change::Started(thread("claude", "c"))),
+    );
+    let answer = message("answer", "Two bugs\nin main.rs");
+    rt.update(&mut app, turn(task.run, Change::Item(answer)));
+    rt.update(
+        &mut app,
+        turn(task.run, Change::Finished(Outcome::Completed)),
+    );
+    assert_eq!(settle(&mut rt, &mut app), [], "the parent is still working");
+    rt.update(
+        &mut app,
+        turn(work.run, Change::Finished(Outcome::Completed)),
+    );
+    let effects = settle(&mut rt, &mut app);
+    let [Effect::Agent(Action::Submit(wake))] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(wake.run.session, parent);
+    assert!(
+        wake.text.contains("> Two bugs\n> in main.rs"),
+        "{}",
+        wake.text
+    );
+
+    // One report per result, even if the parent answers before any timer runs.
+    rt.update(
+        &mut app,
+        turn(wake.run, Change::Started(thread("codex", "p"))),
+    );
+    rt.update(
+        &mut app,
+        turn(wake.run, Change::Finished(Outcome::Completed)),
+    );
+    assert_eq!(settle(&mut rt, &mut app), []);
+    let effect = app.follow_up(parent, "and then?".into(), None);
+    let Effect::Agent(Action::Submit(wake)) = effect else {
+        panic!()
+    };
+    rt.update(
+        &mut app,
+        turn(wake.run, Change::Started(thread("codex", "p"))),
+    );
+
+    // None for a task that the parent stopped.
+    let id = serde_json::json!({"session_id":reply["session_id"],"message":"Fix them"});
+    rt.call_tool(&mut app, parent, "send_message", id).unwrap();
+    let effects = settle(&mut rt, &mut app);
+    let [Effect::Agent(Action::Submit(again))] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(again.run.session, task.run.session);
+    assert!(again.text.ends_with("</naive-origin>\n\nFix them"));
+    rt.update(
+        &mut app,
+        turn(again.run, Change::Started(thread("claude", "c"))),
+    );
+    let id = serde_json::json!({"session_id":reply["session_id"]});
+    rt.call_tool(&mut app, parent, "stop_task", id).unwrap();
+    assert_eq!(
+        settle(&mut rt, &mut app),
+        [Effect::Agent(Action::Interrupt(again.run))]
+    );
+    rt.update(
+        &mut app,
+        turn(again.run, Change::Finished(Outcome::Interrupted)),
+    );
+    rt.update(
+        &mut app,
+        turn(wake.run, Change::Finished(Outcome::Completed)),
+    );
+    assert_eq!(settle(&mut rt, &mut app), []);
+    assert_eq!(app.current().unwrap().id, elsewhere);
+    assert_eq!(app.current().unwrap().draft, "unfinished");
+}
+
+#[test]
+fn a_tool_can_only_create_a_background_child_of_its_caller() {
+    for opts in [
+        "parent = 1, prompt = 'x', background = true",
+        "parent = 2, prompt = 'x'",
+        "parent = 2, prompt = 'x', background = true, consume = 'work'",
+        "parent = 2, native_id = 'thread', background = true",
+        "cwd = '/elsewhere'",
+        "cwd = '/elsewhere', prompt = 'x', background = true",
+    ] {
+        let mut rt = parse(&format!(
+            "naive.tools.register('bad', {{ description = 'x', run = function()
+               naive.sessions.create({{ {opts} }}, function() end) end }})"
+        ))
+        .unwrap()
+        .runtime;
+        let mut app = App::default();
+        app.open("/one".into());
+        app.open("/two".into());
+        let session = app.current().unwrap().id;
+        app.dispatch(Command::SetDraft {
+            session,
+            text: "work".into(),
+        });
+        app.dispatch(Command::Submit);
+        let result = rt.call_tool(&mut app, session, "bad", serde_json::json!({}));
+        assert!(result.is_err(), "{opts}");
+        assert_eq!(app.sessions().len(), 2);
+    }
 }

@@ -73,15 +73,14 @@ Set `event.resume = true` to reuse this session's most recent thread for the sel
 
 ## Module contract
 
-Each provider gets a separate worker thread and Lua state on first use. Sessions on the same provider share its connection. The worker loads the module, calls `connect(rpc)` once, and dispatches actions to the returned functions. UI globals, picker callbacks and user configuration variables stay in the UI state. Import shared settings from a separate module when needed.
+Each provider gets a separate worker thread and Lua state on first use. Sessions on the same provider share its connection. The worker loads the module, calls `connect(rpc, flags)` once, and dispatches actions to the returned functions. UI globals, picker callbacks and user configuration variables stay in the UI state. Import shared settings from a separate module when needed. The worker finds modules in the same [plugin directories](ui.md#plugin-directories) as the UI.
 
 | Module field | Meaning |
 |---|---|
 | `command` | Optional array of program and arguments. Rust launches it directly, without a shell. |
 | `program` | Optional executable for `naive doctor` to look for when there is no `command`. |
 | `capabilities` | Set `history`, `steer`, `interrupt` or `respond` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
-| `connect(rpc)` | Return a table of handlers. Register incoming notifications here. |
-| `title(model, project, prompt)` | Optional job specification for [AI titles](persistence.md#session-titles). Runs in a fresh Lua state by default. Set `output` to a JSON filename or omit it for JSON on stdout. See the [Codex example](../runtime/lua/naive/backends/codex/title.lua). |
+| `connect(rpc, flags)` | Return a table of handlers. Register incoming notifications here. `flags` contains the boolean settings from [backend setup](#session-options). |
 
 | Handler | Responsibility |
 |---|---|
@@ -93,13 +92,15 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id, text)` | Deliver the selected action and optional text to the original request and call `run:resolved(request_id)` when settled. |
 
-On Unix the optional sixth argument to `submit` carries the [agent integration](agent-tools.md). When present, `integration.server` gives the MCP command, args and private environment for this session. `integration.instructions` holds additional prompt text. Both fields are optional. Pass them only to the conversation they belong to. Never log or persist the server credential. Existing backends can ignore the extra argument.
+On Unix the optional sixth argument to `submit` carries the [agent integration](agent-tools.md). When present, `integration.server` gives the MCP command, args and private environment for this session. `integration.instructions` holds additional prompt text, including the list of [shared skills](agent-tools.md#share-skills). Both fields are optional. Pass them only to the conversation they belong to. Never log or persist the server credential. Existing backends can ignore the extra argument.
 
 The first request has a nil cursor. Return the newest `limit` turns in chronological order, plus an opaque string cursor for the preceding page. Omit the cursor at the beginning of the conversation. A zero limit requests all turns to restore an absolute reading position. Backends that return their entire conversation can ignore the extra arguments and call `done(turns)`.
 
 A plugin can attach a provider thread to a new child or request a fresh snapshot with `naive.sessions.focus(id, { follow = true })`. For a single eligible thread, the host sets `follow` when it holds the write lock. A backend can subscribe and return `done(completed_turns, nil, nil, join, active_prompt)`. The host calls `join(run)` once for the current turn. Publish its snapshots and subsequent events through that run. Do not submit the prompt again. Ordinary history reads and picker prefetches never subscribe. This also lets a plugin reconnect to a task started by an external worker.
 
 The bundled subagent picker reads `data.agent = { provider = "codex", id = thread, title = task, spawn = true }` on transcript items. Use your backend's registered name and a resumable native conversation ID. Omit the ID and provider for a summary. Later status updates can reference the same thread without `spawn`.
+
+To open a session that a [Naive tool](agent-tools.md#create-a-child-from-a-tool) returned, use `data.agent = { session = uuid, title = task, spawn = true }` instead. Pass the finished item and its arguments to [`naive.backends.session`](../runtime/lua/naive/backends/session.lua) to add it.
 
 History is an ordered list of `{ prompt, items, status, error }` records. Each entry in `items` is a [snapshot](#transcript-items). Message-only backends can still supply `messages` with `{ id, text }` entries in place of `items`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
 
@@ -108,6 +109,15 @@ History is an ordered list of `{ prompt, items, status, error }` records. Each e
 `naive.backends.list()` returns the registered IDs. `naive.sessions.create({ cwd = path, backend = "claude" })` starts a session with one of them, and `naive.sessions.set_backend("claude")` changes the active session. Both keep the choice in SQLite. It is final once a prompt is accepted, because the conversation lives in that agent. Changing it earlier clears the session's options.
 
 ### Session options
+
+In `init.lua`, pass strings for session choice IDs and booleans for connection flags. A backend-specific setting overrides the shared value, including an explicit `false`.
+
+```lua
+naive.backends.setup("*", { prompt_suggestions = true })
+naive.backends.setup("claude", { prompt_suggestions = false, permissions = "plan" })
+```
+
+A plugin can read `flags.prompt_suggestions` in `connect(rpc, flags)` before the handshake. Unset flags are nil. Flags stay out of the session picker and saved choices. Use a string such as `"off"` when it is the ID of a choice the backend publishes.
 
 A backend can offer settings such as a model or a permission level. Naive shows them in the composer and the pickers, saves the choices and sends them with each prompt. It gives no option ID a special meaning.
 
@@ -144,14 +154,32 @@ The [Codex options](../runtime/lua/naive/backends/codex/options.lua) read `confi
 
 Store the run handle with its corresponding remote turn. The host binds the handle to one local session and turn. `run.session` is a numeric local ID. Keep different sessions independent while responses interleave.
 
+`run.from_draft` is true for a submission from the session draft. Use it to skip optional work for background follow-ups. To pass temporary information such as a predicted prompt or a provider quota update to a UI plugin, call `run:signal(data)` with a JSON-compatible table. This works even after `run:finish`. Naive drops signals from superseded runs and deleted sessions. Signals stay out of storage and the transcript.
+
+```lua
+-- In the backend
+run:signal { kind = "quota", label = "20 requests left" }
+
+-- In a UI plugin
+naive.on("session.signal", function(event)
+  if event.data.kind == "quota" then naive.notify(event.data.label) end
+end)
+```
+
+The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "prompt_suggestion", text = "Check the error path" }`. The bundled Codex and Claude adapters request predictions only when configured with `prompt_suggestions = true`. Claude Code sets this flag at process startup. While background commands are running, Naive keeps the existing process and its flag. Claude may still generate a prediction for an automated follow-up in that process. Naive discards it.
+
 - While waiting for confirmation, call `run:progress(key)` to report a delivery step for a prompt or follow-up. Use a nonempty string such as `"connecting"`, `"resuming"` or `"working"`, or define your own key. The default is `"sending"`. The [UI maps keys to labels](ui.md#colors-and-message-layout). Progress updates leave the saved draft intact and stop applying once the agent confirms delivery or the turn ends.
 - Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment clears the progress label from the activity row. The editor is already available for the next draft.
-- If the agent generates a title itself, omit the module’s `title` job. When `run.wants_title` is true, call `run:title(text)` after `run:started`. The first valid suggestion can replace the initial local title even after `run:finish`.
+- If the agent generates a title itself, call `run:title(text)` after `run:started` when `run.wants_title` is true. The first valid suggestion can replace the initial local title even after `run:finish`. Otherwise, register a [provider for questions](ui.md#ask-an-agent) under the backend’s name in the UI configuration, and the bundled [titles plugin](persistence.md#session-titles) asks it.
 - Stream text with `run:delta(item_id, text)`. Use `run:final(item_id, text)` to replace partial text with the complete message.
 - Publish a [transcript item](#transcript-items) with `run:item(snapshot)`.
 - Use [interactive requests](#interactive-requests) to offer a choice during a turn.
-- Use `run:notice(message)` for a nonfatal issue.
+- During a running turn, call `run:activity("compacting")` to set a temporary activity key and `run:activity(nil)` when it ends. The key can be any nonempty string. The [activity row](ui.md#colors-and-message-layout) gives prompt delivery priority while a follow-up is pending. Finishing the turn clears the activity.
+- Use `run:notice(message)` for a nonfatal issue that should remain visible when activity changes.
 - End the turn once with `run:finish("completed")`, `run:finish("interrupted")` or `run:finish("failed", reason)`. Failures preserve the draft unless the user has edited it since submission.
+- If the agent starts to work in another directory, call `run:directory(path)` with the absolute path, even after `run:finish`. Naive [follows it](projects.md#when-a-session-moves) from the next turn on. Reports from earlier runs are ignored. The `cwd` of a later prompt can also differ from the one where the conversation started, because Naive can move a session too.
+- If the agent can leave commands or subagents running, call `run:background(count)` whenever their number changes, even after `run:finish`. Report it before finishing so that `session.finish` carries the right count. Include the answer that follows a finished task, and return to zero when nothing is left. A later prompt starts from zero and ignores reports from earlier runs.
+- Call `run:context(used, limit)` when the agent reports how full the conversation is. Both are token counts and `limit` is the window of the model. The status line shows the percentage and plugins read `session.context`. Naive saves the last report with the session and clears it when the agent confirms a different conversation. Report again after the agent compacts its context.
 
 ### Transcript items
 
@@ -251,7 +279,7 @@ end
 
 ### File metadata
 
-Backend plugins can call `naive.fs.stat(path)` to inspect a file or directory. It follows symlinks and returns `nil` if the metadata lookup fails. The result contains `type` (`"file"`, `"directory"` or `"other"`), `size` in bytes and `mtime` in nanoseconds since the Unix epoch. The timestamp is absent when unavailable or outside the range of a Lua integer.
+Backend plugins have the same [`naive.fs` functions](ui.md#files-and-directories) as UI plugins, except for `index`. `naive.fs.stat(path)` follows symlinks and returns `nil`, a message and a code if the lookup fails. The result contains `type` (`"file"`, `"directory"` or `"other"`), `size` in bytes, octal `mode` and `mtime` in nanoseconds since the Unix epoch. The timestamp is absent when unavailable or outside the range of a Lua integer.
 
 A file picker can use `type` to distinguish directories from files. The video plugin compares `size` and `mtime` for the same path before reusing a frame. It skips caching when the timestamp is unavailable.
 
@@ -275,7 +303,7 @@ The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.
 - **Questions and plans.** Each question is a request with its options. A plan appears as a message with three choices.
 - **History.** The CLI has no command for this, so the [reader](../runtime/lua/naive/backends/claude/history.lua) opens the file under `~/.claude/projects`. Its format is undocumented and can change with a release.
 
-**Not yet available.** You cannot choose several options for one question. MCP forms are declined. When a background command wakes Claude between turns, its reply appears after the history reloads, and it cannot ask for permission. The work of subagents shows as one item.
+**Not yet available.** You cannot choose several options for one question. MCP forms are declined. When a background command wakes Claude between turns, its reply appears after the history reloads, and it cannot ask for permission. The completion sound waits for that reply. A command that never ends, such as a development server, silences the turn that started it but not later ones. The work of subagents shows as one item.
 
 ## OpenCode
 
@@ -286,6 +314,7 @@ Select **OpenCode** in `:agent` before sending a prompt. The [adapter](../runtim
 - **Permissions.** OpenCode decides when to ask. Choose an action in Naive, or use `y` to allow once and `n` to reject when offered. Configure `permissions` defaults separately for Codex and Claude Code. A shared `full` default leaves OpenCode’s own checks in place. Other shared permission levels block submission because the adapter cannot enforce those restrictions.
 - **Titles.** Naive saves OpenCode’s [background title](persistence.md#session-titles) for new conversations. OpenCode selects the model using its own settings.
 - **History.** The [history reader](../runtime/lua/naive/backends/opencode/history.lua) runs `opencode api GET` with `--standalone` in the original project directory. It reads the newest messages first and joins pages at user prompts so a turn keeps its thinking, tools and replies together. If the first request cannot use the v2 API, Naive falls back to a full ACP replay. A failure while scrolling leaves the current turns in place for a retry.
+- **Moved sessions.** OpenCode keeps its own directory for each session. Its agent can change it with `session.move`, and so can another client. Naive asks for it after each turn and [follows the session](projects.md#when-a-session-moves). If OpenCode rejects the old directory on the next prompt, Naive resumes in the one that OpenCode reports. When Naive moves a session itself, the [`opencode_moves` listeners](../runtime/lua/naive/opencode_moves.lua) move it in OpenCode before the next prompt. If that fails, the prompt stays in the composer.
 - **Follow-ups.** Press `Enter` while OpenCode is working. Naive uses `_session/steering` when OpenCode advertises it. If the turn has already ended and OpenCode asks for a new prompt, or if the CLI lacks steering, Naive sends the follow-up after the current answer. It never resubmits an acknowledged message.
 - **Tools and instructions.** Each turn starts a private [ACP process](https://opencode.ai/docs/acp/) with the session’s [Naive MCP server](agent-tools.md). This isolates tools even when several conversations share a directory. Naive supplies instructions as assistant-only context. History reads use a separate process without Naive tools or instructions.
 

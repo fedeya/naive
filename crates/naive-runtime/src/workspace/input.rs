@@ -20,6 +20,8 @@ pub(super) struct InputSpec {
 pub(super) struct InputActions {
     pub submit: Function,
     pub controls: BTreeMap<char, Function>,
+    /// Click actions by footer span, the left side first.
+    pub footer: Vec<Option<Function>>,
 }
 
 fn text(node: &Table, key: &str, default: &str) -> Result<String> {
@@ -124,11 +126,18 @@ impl InputSpec {
         if let Some(keys) = node.get::<Option<Table>>("insert_keys")? {
             for pair in keys.pairs::<String, Function>() {
                 let (key, callback) = pair?;
-                let ch = Keymap::control_chord(&key)
-                    .ok_or_else(|| Error::runtime("Input shortcuts must use <C-letter>"))?;
-                if matches!(ch, 'c' | 'i' | 'm') {
-                    return Err(Error::runtime("Ctrl-c, Tab and Enter are reserved"));
-                }
+                let ch = match key.as_str() {
+                    "<Tab>" => '\t',
+                    "<Esc>" => '\x1b',
+                    _ => match Keymap::control_chord(&key) {
+                        Some('c' | 'i' | 'm') | None => {
+                            return Err(Error::runtime(
+                                "Use <Tab>, <Esc> or a control chord other than Ctrl-c, Ctrl-i or Ctrl-m",
+                            ));
+                        }
+                        Some(ch) => ch,
+                    },
+                };
                 if controls.insert(ch, callback).is_some() {
                     return Err(Error::runtime("Duplicate input shortcut"));
                 }
@@ -164,6 +173,7 @@ impl InputSpec {
             actions: InputActions {
                 submit: node.get("on_submit")?,
                 controls,
+                footer: Vec::new(),
             },
         })
     }
@@ -206,17 +216,21 @@ impl InputSpec {
         }
         if let Some(render) = &self.footer {
             let result = render.call::<Table>(width)?;
-            let side = |key: &str| -> Result<Vec<Span>> {
-                Ok(result
-                    .get::<Option<mlua::Value>>(key)?
-                    .map(super::line)
-                    .transpose()?
-                    .unwrap_or_default())
+            let mut actions = Vec::new();
+            let mut side = |key: &str| -> Result<Vec<Span>> {
+                let Some(value) = result.get::<Option<mlua::Value>>(key)? else {
+                    return Ok(Vec::new());
+                };
+                super::text::span_actions(&value, &mut actions)?;
+                super::line(value)
             };
+            let (left, right) = (side("left")?, side("right")?);
             self.view.footer = Some(Footer {
-                left: side("left")?,
-                right: side("right")?,
+                left,
+                right,
+                clickable: actions.iter().map(Option::is_some).collect(),
             });
+            self.actions.footer = actions;
         }
         Ok(())
     }

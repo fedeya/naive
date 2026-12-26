@@ -20,6 +20,7 @@ pub enum WindowAction {
     Swap,
     Resize(i8),
     ResizeCells(Direction, u16),
+    DragDivider(Divider, u16, u16),
     Zoom,
     PreviousTurn,
     NextTurn,
@@ -29,6 +30,10 @@ pub enum WindowAction {
         selection: Option<usize>,
     },
 }
+
+/// One leaf on each side identifies a split even when focus is elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Divider(WindowId, WindowId);
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct WindowLayout {
@@ -49,6 +54,10 @@ pub struct ViewState {
     pub(crate) child: Option<WindowId>,
     pub(crate) collapse_below: u16,
     pub anchor: Option<Anchor>,
+    /// Opened at the first turn. Stay there until the user moves.
+    pub(crate) pinned: bool,
+    /// The last frame showed the newest row.
+    pub(crate) at_end: bool,
     pub cursor: Option<usize>,
     pub selection: Option<usize>,
     pub block: Option<Anchor>,
@@ -63,6 +72,8 @@ impl ViewState {
             child: None,
             collapse_below: 0,
             anchor,
+            pinned: false,
+            at_end: false,
             cursor: None,
             selection: None,
             block: None,
@@ -102,11 +113,18 @@ impl ViewState {
             _ => unreachable!(),
         };
         self.cursor = Some(turn);
-        self.anchor = Some(Anchor {
+        self.move_to(Some(Anchor {
             turn,
             item: 0,
             offset: 0,
-        });
+        }));
+    }
+
+    /// The user chose this position. None follows new output.
+    pub(crate) fn move_to(&mut self, anchor: Option<Anchor>) {
+        self.anchor = anchor;
+        self.pinned = false;
+        self.at_end = false;
     }
 }
 
@@ -126,6 +144,7 @@ struct Tabpage {
     previous: Option<WindowId>,
     resume: Option<(WindowId, Mode)>,
     tree: Tree,
+    dividers: Vec<(Divider, Bounds)>,
     area: Bounds,
     selected: WindowId,
     zoom: bool,
@@ -189,6 +208,7 @@ impl Tabpage {
 
     fn mount(&mut self, area: Bounds, panels: &mut Panels, title: &str) -> WindowLayout {
         self.area = area;
+        self.dividers.clear();
         let (width, height) = self.tree.minimum();
         let mut out = WindowLayout::default();
         if self.zoom
@@ -198,7 +218,7 @@ impl Tabpage {
         {
             out.windows.push((self.selected, area));
         } else {
-            self.tree.layout(area, &mut out);
+            self.tree.layout(area, &mut out, &mut self.dividers);
         }
         for (id, _) in &out.windows {
             let label = if matches!(self.root, ResourceId::Conversation(_))
@@ -236,7 +256,7 @@ impl Tabpage {
         }
         self.zoom = false;
         let mut layout = WindowLayout::default();
-        self.tree.layout(self.area, &mut layout);
+        self.tree.layout(self.area, &mut layout, &mut Vec::new());
         Ok(layout
             .windows
             .into_iter()
@@ -253,6 +273,13 @@ impl Share {
     fn of(self, length: u16) -> u16 {
         (u32::from(length) * u32::from(self.0) / u32::from(self.1)) as u16
     }
+}
+
+#[derive(Clone, Copy)]
+enum ResizeTarget {
+    By(i32),
+    // Position relative to the subtree, with one leaf across the divider.
+    To(WindowId, u16),
 }
 
 enum Tree {
@@ -348,7 +375,7 @@ impl Tree {
         id: WindowId,
         horizontal: bool,
         length: u16,
-        delta: i32,
+        target: ResizeTarget,
     ) -> Option<bool> {
         let Self::Split {
             side_by_side,
@@ -360,16 +387,34 @@ impl Tree {
         };
         let side = usize::from(!children[0].contains(id));
         if *side_by_side != horizontal {
-            return children[side].resize_cells(id, horizontal, length, delta);
+            return children[side].resize_cells(id, horizontal, length, target);
         }
         let length = length - 1;
         let (min, max) = Self::limits(children, horizontal, length);
         let cut = share.of(length).clamp(min, max);
         let child_length = if side == 0 { cut } else { length - cut };
-        if let Some(changed) = children[side].resize_cells(id, horizontal, child_length, delta) {
-            return Some(changed);
-        }
-        let next = (i32::from(cut) + delta).clamp(i32::from(min), i32::from(max)) as u16;
+        let next = match target {
+            ResizeTarget::By(delta) => {
+                if let Some(changed) =
+                    children[side].resize_cells(id, horizontal, child_length, target)
+                {
+                    return Some(changed);
+                }
+                (i32::from(cut) + delta).clamp(i32::from(min), i32::from(max)) as u16
+            }
+            // The mouse targets the common ancestor of the two leaves.
+            // Absolute positions stay accurate across queued drag events.
+            ResizeTarget::To(other, cell) if children[side].contains(other) => {
+                let offset = if side == 0 { 0 } else { cut + 1 };
+                return children[side].resize_cells(
+                    id,
+                    horizontal,
+                    child_length,
+                    ResizeTarget::To(other, cell.saturating_sub(offset)),
+                );
+            }
+            ResizeTarget::To(_, cell) => cell.clamp(min, max),
+        };
         if next == cut {
             return Some(false);
         }
@@ -385,7 +430,7 @@ impl Tree {
         )
     }
 
-    fn layout(&self, area: Bounds, out: &mut WindowLayout) {
+    fn layout(&self, area: Bounds, out: &mut WindowLayout, dividers: &mut Vec<(Divider, Bounds)>) {
         match self {
             Self::Leaf(id) => out.windows.push((*id, area)),
             Self::Split {
@@ -415,8 +460,9 @@ impl Tree {
                     b.height = length - cut;
                 }
                 out.separators.push(divider);
-                children[0].layout(a, out);
-                children[1].layout(b, out);
+                dividers.push((Divider(children[0].first(), children[1].first()), divider));
+                children[0].layout(a, out, dividers);
+                children[1].layout(b, out, dividers);
             }
         }
     }
@@ -553,16 +599,63 @@ impl App {
             && let Some(view) = self.panels.window_mut(window)
             && view.resource == ResourceId::Conversation(session)
         {
-            view.anchor = anchor;
+            view.move_to(anchor);
             view.block = None;
             view.cursor = None;
             view.selection = None;
+            if anchor.is_none() {
+                self.anchors.remove(&session);
+            }
         }
+    }
+
+    /// The renderer reports whether a window with a reading position shows the
+    /// newest row. Only layout knows, since folding, resizing or a shorter
+    /// footer can reach the end without a scroll. Resume following there, but
+    /// keep the selected block. Return whether the frame is now out of date.
+    pub fn settle_window(&mut self, window: WindowId, session: SessionId, at_end: bool) -> bool {
+        let Some(view) = self.panels.window_mut(window) else {
+            return at_end && self.anchors.remove(&session).is_some();
+        };
+        if view.resource != ResourceId::Conversation(session) {
+            return false;
+        }
+        let changed = std::mem::replace(&mut view.at_end, at_end) != at_end;
+        if !at_end || view.pinned {
+            return changed;
+        }
+        self.anchors.remove(&session);
+        view.anchor.take().is_some()
+    }
+
+    /// Whether newer output can be out of sight in this window.
+    pub fn reading(&self, window: WindowId, session: SessionId) -> bool {
+        self.view_anchor(window, session).is_some()
+            && self.panels.window(window).is_none_or(|view| !view.at_end)
+    }
+
+    pub fn divider_at(&self, x: u16, y: u16) -> Option<Divider> {
+        self.windows
+            .tabs
+            .values()
+            .filter(|tab| !tab.zoom && self.windows.visible.contains(&tab.selected))
+            .flat_map(|tab| &tab.dividers)
+            .find(|(_, r)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+            .map(|&(divider, _)| divider)
     }
 
     pub fn window_action(&mut self, action: WindowAction) -> Result<(), &'static str> {
         use WindowAction::*;
-        let id = self.panels.owner(self.panel());
+        let id = match action {
+            DragDivider(Divider(first, second), ..) => {
+                if !self.windows.visible.contains(&first) || !self.windows.visible.contains(&second)
+                {
+                    return Ok(());
+                }
+                first
+            }
+            _ => self.panels.owner(self.panel()),
+        };
         let group = self.windows.tab_mut(id).ok_or("Focus a window first")?;
         let terminal = matches!(group.root, ResourceId::Terminal(_));
         let resource = self.panels.window(id).unwrap().resource;
@@ -616,6 +709,21 @@ impl App {
                 // Layout callbacks read the selected window before the next mount.
                 self.panels.window_mut(id).unwrap().zoomed = group.zoom;
             }
+            DragDivider(divider, x, y) => {
+                let Some((_, area)) = group.dividers.iter().find(|(d, _)| *d == divider) else {
+                    return Ok(());
+                };
+                let horizontal = area.width == 1;
+                let (length, cell) = if horizontal {
+                    (group.area.width, x.saturating_sub(group.area.x))
+                } else {
+                    (group.area.height, y.saturating_sub(group.area.y))
+                };
+                group
+                    .tree
+                    .resize_cells(id, horizontal, length, ResizeTarget::To(divider.1, cell));
+                return Ok(());
+            }
             ResizeCells(direction, cells) => {
                 let (width, height) = group.tree.minimum();
                 if group.zoom || group.area.width < width || group.area.height < height {
@@ -631,8 +739,12 @@ impl App {
                     Direction::Up | Direction::Left => -i32::from(cells),
                     Direction::Down | Direction::Right => i32::from(cells),
                 };
-                match group.tree.resize_cells(id, horizontal, length, delta) {
-                    Some(true) => {}
+                match group
+                    .tree
+                    .resize_cells(id, horizontal, length, ResizeTarget::By(delta))
+                {
+                    // Moving a divider leaves the focused input and its mode intact.
+                    Some(true) => return Ok(()),
                     Some(false) => return Err("Split reached its minimum size"),
                     None => return Err("No divider on that axis"),
                 }

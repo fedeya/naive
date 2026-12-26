@@ -1,4 +1,5 @@
 local ui = require("naive.ui")
+local idle = require("naive.idle")
 local conversation = require("naive.conversation")
 local github = require("naive.github")
 local git = require("naive.components.status_git")
@@ -35,21 +36,17 @@ return function(ctx, scope)
   for _, other in ipairs(ctx.sessions) do
     if not other.active then
       if other.status == "needs_input" then pending = pending + 1
-      elseif other.busy then running = running + 1 end
+      elseif other.busy and not idle.subagent(other) then running = running + 1 end
     end
   end
-  local budget = ctx.width - 29 - (pending > 0 and 19 or 0) - (#ctx.terminals > 0 and 16 or 0)
+  local budget = ctx.width - 31 - (pending > 0 and 19 or 0) - (#ctx.terminals > 0 and 16 or 0)
   local icons = naive.g.statusline_icons ~= false
   local padding = ctx.width >= 100 and "  " or " "
   local sections = {}
-  local gap = ""
   local function add(name, spans)
     local section = sections[name]
     local size = section and 3 or 2 * #padding
-    if icons and not section then
-      if name == "git" then size = size + 2 end
-      if name == "agent" then size = size + 1 end
-    end
+    if icons and name == "git" and not section then size = size + 1 end
     for _, span in ipairs(spans) do size = size + naive.str.width(span.text) end
     if size > budget then return false end
     budget = budget - size
@@ -64,9 +61,11 @@ return function(ctx, scope)
   end
 
   if position then add("activity", { ui.span(position, "normal") }) end
-  local label = labels[s.status]
+  local status = s.status
+  if not s.busy and idle.waiting(s, idle.pending(ctx.sessions)) then status = "working" end
+  local label = labels[status]
   if scope ~= "workspace" and label and not (naive.tabs.key() and s.busy) then
-    local icon = conversation.icons[s.status]
+    local icon = conversation.icons[status]
     local action = s.status == "needs_input" and pickers.requests or pickers.sessions
     add("activity", { link(icon.text .. " " .. label, icon.style, action) })
   end
@@ -74,58 +73,51 @@ return function(ctx, scope)
     add("activity", { link("↗ " .. running .. " running", "info", pickers.sessions) })
   end
 
-  local agent = { link(conversation.agent_label(s), "statusline.agent", pickers.agent) }
-  agent[1].bold = true
-  for _, option in ipairs(s.options) do
-    if option.id == "model" or option.id == "reasoning" then
-      agent[#agent + 1] = ui.span("  ")
-      agent[#agent + 1] = link(option.label or option.value, "statusline.agent", function() pickers.options(option.id) end)
-    end
-  end
-  local shows_agent = scope ~= "workspace" and s.provider ~= "" and add("agent", agent)
-  if shows_agent and not sections.activity then
-    gap = padding
-    budget = budget - #gap
-  end
-  local branch_width = budget - 2 * #padding - (icons and 4 or 2)
+  local branch_width = budget - 2 * #padding - (icons and 3 or 2)
   if s.ready and branch_width >= 3 and naive.g.statusline_git ~= false then
     local repo = git(s.cwd)
     if repo.branch then
       local branch = naive.str.truncate(repo.branch, math.min(24, branch_width), "start")
       local spans = { link((icons and " " or "⎇ ") .. branch, "statusline.git", windows.diff_right) }
+      local ahead = (repo.ahead or 0) > 0 and ui.span(" ↑" .. repo.ahead, "info") or nil
+      local short = { spans[1], ahead }
       if repo.added and repo.added + repo.removed > 0 then
         spans[2] = link(" +" .. repo.added, "success", windows.diff_right)
         spans[3] = link(" -" .. repo.removed, "removed", windows.diff_right)
       end
-      if not add("git", spans) then add("git", { spans[1] }) end
+      spans[#spans + 1] = ahead
+      if not add("git", spans) and not add("git", short) then add("git", { spans[1] }) end
     end
   end
+  if scope ~= "workspace" and s.context and s.context.used > 0 then
+    local percent = math.min(100, math.floor(100 * s.context.used / s.context.limit + 0.5))
+    add("activity", { ui.span("ctx " .. percent .. "%", percent >= 80 and "warning" or "muted") })
+  end
   for _, entry in ipairs(github.pull_requests(s)) do
-    add("git", { link(entry.label, "special", function() require("naive.links").open(entry.url) end) })
+    local style = entry.conflicting and "warning" or "special"
+    add("git", { link(entry.label, style, function() require("naive.links").open(entry.url) end) })
   end
   if not next(sections) then return native end
 
-  -- The two edges face the center and sit on the panel background.
-  local middle = sections.activity or {}
-  if icons and sections.git then
-    table.insert(sections.git, 1, ui.span("", "panel.edge"))
-    table.insert(middle, 1, ui.span("", "statusline.git.edge"))
-  end
-  if sections.activity then middle[#middle + 1] = ui.span(padding)
-  elseif sections.git and gap ~= "" then middle[#middle + 1] = ui.span(gap) end
-  if icons and sections.agent then middle[#middle + 1] = ui.span("", "statusline.agent.edge") end
-
-  local row = { height = 1, shows_agent = shows_agent, native }
+  -- Location starts on the left, next to the mode. Activity stays on the right.
+  local row = { height = 1 }
   local function append(name, line, background)
-    if not line or #line == 0 then return end
     line.background = background
-    if line ~= middle then line[#line + 1] = ui.span(padding) end
     local width = 0
     for _, span in ipairs(line) do width = width + naive.str.width(span.text) end
     row[#row + 1] = ui.text({ line }, { key = "status-" .. name, width = width })
   end
-  append("git", sections.git, "statusline.git")
-  append("activity", middle, "panel")
-  append("agent", sections.agent, "statusline.agent")
+  if sections.git then
+    -- Fit the longest mode label so the sections stay in place.
+    row[1] = ui.surface(ctx.surfaces.mode, { width = 10 })
+    table.insert(sections.git, ui.span(padding))
+    append("git", sections.git, "statusline.git")
+    if icons then append("edge", { ui.span("", "statusline.git.edge") }, "panel") end
+  end
+  row[#row + 1] = native
+  if sections.activity then
+    table.insert(sections.activity, ui.span(padding))
+    append("activity", sections.activity, "panel")
+  end
   return ui.row(row)
 end

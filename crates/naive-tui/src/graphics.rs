@@ -1,5 +1,6 @@
-//! Native images belong to the outer terminal. Only encoded, worker-generated
-//! PNGs reach this writer. A child PTY cannot supply terminal commands here.
+//! Native images belong to the outer terminal. Only pixels reach this writer,
+//! from a worker or from the image store of an embedded terminal. A child PTY
+//! cannot supply terminal commands here.
 use std::{
     collections::BTreeMap,
     io::{self, Write},
@@ -7,7 +8,7 @@ use std::{
 };
 
 use crossterm::{cursor::MoveTo, queue};
-use naive_ui::{Graphic, PixelRow, Section, Viewport};
+use naive_ui::{Graphic, PixelRow, Pixels, Section, Viewport};
 use ratatui::{buffer::Buffer, layout::Rect};
 
 #[derive(Debug)]
@@ -22,6 +23,36 @@ enum Layout {
     Inline { first: u16, total: u16 },
     Centered { bounds: Rect },
     Viewport { bounds: Rect, view: Viewport },
+    Embedded { pane: Rect, placed: Embedded },
+}
+
+/// Where an embedded program put an image, measured in the pixels of its cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Embedded {
+    /// The top-left cell, counted from the corner of the pane. It can be outside.
+    pub at: (i32, i32),
+    /// Pixels from the corner of that cell to the image.
+    pub offset: (u32, u32),
+    /// The size to draw at.
+    pub size: (u32, u32),
+    /// The part of the image to draw, as x, y, width and height.
+    pub source: [u32; 4],
+    /// The cell size the program measured with.
+    pub cell: (u16, u16),
+    pub z: i32,
+}
+
+/// How the outer terminal sizes a placement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Fit {
+    /// Stretch over the columns and rows.
+    Cells,
+    /// Skip scaling, so image pixels land on terminal pixels.
+    Actual,
+    /// Fill the columns and keep the proportions.
+    Columns,
+    /// Fill the rows and keep the proportions.
+    Rows,
 }
 
 pub(crate) fn line(
@@ -65,8 +96,10 @@ struct Placement {
     width: u32,
     y: u32,
     height: u32,
-    /// Skip scaling, so image pixels land on terminal pixels.
-    actual: bool,
+    fit: Fit,
+    /// Pixels from the corner of the first cell.
+    offset: (u16, u16),
+    z: i32,
 }
 
 impl Strip {
@@ -84,6 +117,123 @@ impl Strip {
             area,
             layout: Layout::Viewport { bounds, view },
         }
+    }
+
+    /// An image of the program in `pane`. None when the pane shows none of it.
+    pub(crate) fn embedded(image: Arc<Graphic>, pane: Rect, placed: Embedded) -> Option<Self> {
+        let (cw, ch) = (i64::from(placed.cell.0), i64::from(placed.cell.1));
+        if cw == 0 || ch == 0 {
+            return None;
+        }
+        let cells = |at: i32, offset: u32, size: u32, cell: i64, limit: u16| {
+            let end = i64::from(at) + ceil(i64::from(offset) + i64::from(size), cell);
+            let start = (i64::from(at) + i64::from(offset) / cell).clamp(0, i64::from(limit));
+            (
+                start as u16,
+                (end.clamp(start, i64::from(limit)) - start) as u16,
+            )
+        };
+        let (x, width) = cells(placed.at.0, placed.offset.0, placed.size.0, cw, pane.width);
+        let (y, height) = cells(placed.at.1, placed.offset.1, placed.size.1, ch, pane.height);
+        let area = Rect::new(pane.x + x, pane.y + y, width, height);
+        (!area.is_empty()).then_some(Self {
+            image,
+            area,
+            layout: Layout::Embedded { pane, placed },
+        })
+    }
+
+    /// Cut the image at the edges of the pane. A client with the cells of the
+    /// program shows its pixels unscaled. Another one fills the same cells.
+    fn clipped(
+        &self,
+        pane: Rect,
+        placed: &Embedded,
+        screen: Rect,
+        cell: (u16, u16),
+    ) -> Option<Placement> {
+        let visible = pane.intersection(screen);
+        let [sx, sy, sw, sh] = placed.source;
+        if visible.is_empty() || sw == 0 || sh == 0 {
+            return None;
+        }
+        // One axis in the pixels of the program, counted from the corner of the
+        // pane: what the image skips, what remains and where that starts.
+        let axis = |at: i32, offset: u32, size: u32, cell: u16, from: u16, to: u16| {
+            let cell = i64::from(cell);
+            let start = i64::from(at) * cell + i64::from(offset);
+            let low = start.max(i64::from(from) * cell);
+            let high = (start + i64::from(size)).min(i64::from(to) * cell);
+            (low < high).then_some((low - start, high - low, low, cell))
+        };
+        let (from, to) = (visible.x - pane.x, visible.right() - pane.x);
+        let (skip_x, width, left, cw) = axis(
+            placed.at.0,
+            placed.offset.0,
+            placed.size.0,
+            placed.cell.0,
+            from,
+            to,
+        )?;
+        let (from, to) = (visible.y - pane.y, visible.bottom() - pane.y);
+        let (skip_y, height, top, ch) = axis(
+            placed.at.1,
+            placed.offset.1,
+            placed.size.1,
+            placed.cell.1,
+            from,
+            to,
+        )?;
+        let (columns, rows) = (
+            ceil(left + width, cw) - left / cw,
+            ceil(top + height, ch) - top / ch,
+        );
+        let cells = Rect::new(
+            pane.x + (left / cw) as u16,
+            pane.y + (top / ch) as u16,
+            columns as u16,
+            rows as u16,
+        );
+        if placed.size == (sw, sh) && cell == placed.cell {
+            return Some(Placement {
+                cells,
+                x: sx + skip_x as u32,
+                width: width as u32,
+                y: sy + skip_y as u32,
+                height: height as u32,
+                fit: Fit::Actual,
+                offset: ((left % cw) as u16, (top % ch) as u16),
+                z: placed.z,
+            });
+        }
+        let crop = |skip: i64, length: i64, size: u32, source: u32| {
+            let scale = f64::from(source) / f64::from(size);
+            let start = ((skip as f64 * scale).round() as u32).min(source - 1);
+            let length = (length as f64 * scale).round() as u32;
+            (start, length.clamp(1, source - start))
+        };
+        let (x, source_width) = crop(skip_x, width, placed.size.0, sw);
+        let (y, source_height) = crop(skip_y, height, placed.size.1, sh);
+        // The protocol only scales to whole cells. An image that ends inside a
+        // cell fills the side closer to its edge and keeps its proportions.
+        let whole = |start: i64, length: i64, cell: i64| start % cell == 0 && length % cell == 0;
+        let fit = if whole(left, width, cw) && whole(top, height, ch) {
+            Fit::Cells
+        } else if columns * cw * height <= rows * ch * width {
+            Fit::Columns
+        } else {
+            Fit::Rows
+        };
+        Some(Placement {
+            cells,
+            x: sx + x,
+            width: source_width,
+            y: sy + y,
+            height: source_height,
+            fit,
+            offset: (0, 0),
+            z: placed.z,
+        })
     }
 
     /// Keep the scale on clients with other fonts. They show more or less of the image.
@@ -115,13 +265,25 @@ impl Strip {
             width,
             y,
             height,
-            actual: view.zoom == 1.0 && view.size == (self.image.width, self.image.height),
+            fit: if view.zoom == 1.0 && view.size == (self.image.width, self.image.height) {
+                Fit::Actual
+            } else {
+                Fit::Cells
+            },
+            offset: (0, 0),
+            z: 0,
         })
     }
 
     fn place(&self, screen: Rect, (cw, ch): (u16, u16)) -> Option<Placement> {
-        if let Layout::Viewport { bounds, view } = &self.layout {
-            return self.zoomed(*bounds, view, screen, (cw, ch));
+        match &self.layout {
+            Layout::Viewport { bounds, view } => {
+                return self.zoomed(*bounds, view, screen, (cw, ch));
+            }
+            Layout::Embedded { pane, placed } => {
+                return self.clipped(*pane, placed, screen, (cw, ch));
+            }
+            _ => {}
         }
         // Fit within the shared cell layout even when clients use different fonts.
         let (first, total) = match self.layout {
@@ -136,7 +298,7 @@ impl Strip {
         // Center once against the original bounds to avoid accumulating rounding
         // errors. Keep the placement inside the shared click and fallback area.
         let mut cells = match self.layout {
-            Layout::Inline { .. } | Layout::Viewport { .. } => self.area,
+            Layout::Inline { .. } | Layout::Viewport { .. } | Layout::Embedded { .. } => self.area,
             Layout::Centered { bounds } => Rect::new(
                 bounds.x + (bounds.width - columns) / 2,
                 bounds.y + (bounds.height - rows) / 2,
@@ -155,12 +317,19 @@ impl Strip {
         Some(Placement {
             cells,
             x: 0,
-            actual: false,
+            fit: Fit::Cells,
+            offset: (0, 0),
+            z: 0,
             y,
             height: (bottom - y).max(1),
             width: (u32::from(cells.width) * self.image.width / u32::from(columns)).max(1),
         })
     }
+}
+
+/// Divide two lengths, rounding up.
+fn ceil(length: i64, by: i64) -> i64 {
+    (length + by - 1) / by
 }
 
 #[derive(Default)]
@@ -197,14 +366,17 @@ impl Graphics {
             };
             let key = &strip.image.key;
             if !wanted.contains_key(key) {
-                if strip.image.png.len() > budget {
+                if strip.image.data.len() > budget {
                     continue;
                 }
-                budget -= strip.image.png.len();
+                budget -= strip.image.data.len();
             }
-            // Replace the Unicode fallback for this client only.
-            for pos in strip.area.intersection(buffer.area).positions() {
-                buffer[pos].reset();
+            // Replace the Unicode fallback for this client only. The cells of a
+            // program stay, since it can write over or under its images.
+            if !matches!(strip.layout, Layout::Embedded { .. }) {
+                for pos in strip.area.intersection(buffer.area).positions() {
+                    buffer[pos].reset();
+                }
             }
             wanted
                 .entry(key.clone())
@@ -229,7 +401,7 @@ impl Graphics {
                 id
             } else {
                 self.next = self.next.wrapping_add(1).max(1);
-                transmit(out, self.next, &image.png)?;
+                transmit(out, self.next, image)?;
                 self.next
             };
             for place in &places {
@@ -240,8 +412,17 @@ impl Graphics {
                     "\x1b_Ga=p,i={id},q=2,C=1,x={},y={},w={},h={}",
                     place.x, place.y, place.width, place.height
                 )?;
-                if !place.actual {
-                    write!(out, ",c={},r={}", rect.width, rect.height)?;
+                match place.fit {
+                    Fit::Cells => write!(out, ",c={},r={}", rect.width, rect.height)?,
+                    Fit::Columns => write!(out, ",c={}", rect.width)?,
+                    Fit::Rows => write!(out, ",r={}", rect.height)?,
+                    Fit::Actual => {}
+                }
+                if place.offset != (0, 0) {
+                    write!(out, ",X={},Y={}", place.offset.0, place.offset.1)?;
+                }
+                if place.z != 0 {
+                    write!(out, ",z={}", place.z)?;
                 }
                 write!(out, "\x1b\\")?;
             }
@@ -255,13 +436,19 @@ impl Graphics {
     }
 }
 
-fn transmit(out: &mut Vec<u8>, id: u32, png: &str) -> io::Result<()> {
-    let mut chunks = png.as_bytes().chunks(4096).peekable();
+fn transmit(out: &mut Vec<u8>, id: u32, image: &Graphic) -> io::Result<()> {
+    let mut chunks = image.data.as_bytes().chunks(4096).peekable();
     let mut first = true;
     while let Some(chunk) = chunks.next() {
         write!(out, "\x1b_G")?;
         if first {
-            write!(out, "a=t,t=d,f=100,i={id},")?;
+            let (width, height) = (image.width, image.height);
+            match image.pixels {
+                Pixels::Png => write!(out, "a=t,t=d,f=100,")?,
+                Pixels::Rgb => write!(out, "a=t,t=d,f=24,s={width},v={height},")?,
+                Pixels::Rgba => write!(out, "a=t,t=d,f=32,s={width},v={height},")?,
+            }
+            write!(out, "i={id},")?;
             first = false;
         }
         write!(out, "q=2,m={};", u8::from(chunks.peek().is_some()))?;
@@ -286,8 +473,8 @@ mod tests {
         let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
         let mut strip = Strip {
             image: Arc::new(Graphic {
-                key:"sample".into(), width:1,height:2,
-                png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==".into(),
+                key:"sample".into(), width:1,height:2, pixels: Pixels::Png,
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==".into(),
             }),
             area: Rect::new(5,2,8,8), layout: Layout::Inline { first:0, total:8 },
         };
@@ -318,7 +505,6 @@ mod tests {
         }
         term.vt_write(&paint(&[]));
         assert!(term.kitty_graphics().unwrap().image(1).is_none());
-        set_png_decoder(None).unwrap();
     }
 
     #[test]
@@ -327,7 +513,8 @@ mod tests {
             key: "sample".into(),
             width: 400,
             height: 400,
-            png: "".into(),
+            pixels: Pixels::Png,
+            data: "".into(),
         });
         let bounds = Rect::new(3, 4, 101, 40);
         let strip = Strip::centered(image, Rect::new(13, 4, 80, 40), bounds);
@@ -352,7 +539,8 @@ mod tests {
                 key: "sample".into(),
                 width,
                 height,
-                png: "".into(),
+                pixels: Pixels::Png,
+                data: "".into(),
             })
         };
         let view = |zoom| Viewport {
@@ -373,14 +561,16 @@ mod tests {
             width: 1000,
             y: 100,
             height: 800,
-            actual: true,
+            fit: Fit::Actual,
+            offset: (0, 0),
+            z: 0,
         };
         assert_eq!(place(graphic(2000, 1000), 1.0, all, (10, 20)), expected);
         // A preview with half the pixels shows the same region.
         let preview = place(graphic(1000, 500), 1.0, all, (10, 20));
         assert_eq!((preview.x, preview.width), (250, 500));
         assert_eq!((preview.y, preview.height), (50, 400));
-        assert!(!preview.actual);
+        assert_eq!(preview.fit, Fit::Cells);
         // Smaller cells show less of the image. A smaller window cuts the rest.
         let other = place(graphic(2000, 1000), 1.0, all, (5, 10));
         assert_eq!((other.x, other.width, other.height), (750, 500, 400));
@@ -397,7 +587,8 @@ mod tests {
                 key: "sample".into(),
                 width: 160,
                 height: 100,
-                png: "A".repeat(4100).into(),
+                pixels: Pixels::Png,
+                data: "A".repeat(4100).into(),
             }),
             area: Rect::new(5, 0, 16, 3),
             layout: Layout::Inline { first: 2, total: 5 },

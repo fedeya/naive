@@ -21,6 +21,7 @@
 
 ---@class Naive.StyledLine
 ---@field images? string[] Image source URLs reported by ui.html.
+---@field heading? integer Level of the Markdown or HTML heading on this row, from 1 to 6.
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background
@@ -62,7 +63,6 @@
 
 ---@class Naive.Node: Naive.Size
 ---@field resource? Naive.WindowResource
----@field shows_agent? boolean Status line already shows the agent, model and reasoning level.
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
 ---@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
@@ -76,8 +76,12 @@
 ---@field active? integer
 
 ---@class Naive.TextOptions: Naive.Size
+---@field context? "turn" Draw with the current conversation turn inside a window.
 ---@field key? string
 ---@field title? string
+---@field format? Naive.TextFormat|"shell"|"search"|"code" Transcripts only. Plain text by default.
+---@field language? string With `code`, a language or file extension.
+---@field guide? Naive.Style Transcripts only. Draw a line of this color beside the text.
 ---@field scroll? boolean
 ---@field wrap? boolean Floats only.
 ---@field offset? integer Rows hidden above the view. Floats only.
@@ -161,6 +165,7 @@
 
 ---@class Naive.RowState
 ---@field selected boolean
+---@field marked boolean Inside the visual selection.
 ---@field active boolean
 ---@field focused boolean
 ---@field width integer
@@ -182,6 +187,15 @@
 ---@field render fun(item: T, state: Naive.RowState): Naive.Lines|Naive.ListRows
 ---@field on_activate fun(item: T): Naive.Id? Return an item ID to focus the list and select that row.
 ---@field keys? table<string, fun(item: T?): Naive.Id?> Focused list actions may return a cursor target.
+---@field copy? fun(items: T[]): string? Text for a yank. Defaults to the rendered rows.
+
+---@class Naive.ListSelection
+---@field list string
+---@field cursor integer Position of the cursor in `all`.
+---@field anchor? integer Position of the other end while selecting.
+---@field items table[] Selected items in display order, or the item under the cursor.
+---@field all table[]
+---@field text fun(items: table[]): string? What a yank of these items copies.
 
 ---@class Naive.BufferItem
 ---@field id Naive.Id
@@ -219,7 +233,7 @@
 ---@field selected table<string, Naive.WindowResource> Selected resource in each tree.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
 ---@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
----@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
+---@field surfaces {header: integer, mode: integer, statusline: integer, transcript: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
 ---@field visual boolean
@@ -229,14 +243,27 @@
 ---@field width integer
 ---@field height integer
 
+---@class Naive.ConversationContext: Naive.Context
+---@field window Naive.WindowLeaf
+---@field session Naive.Session
+---@field owns_draft boolean True in one visible copy of this session.
+---@field statusline boolean Whether the workspace has a status line.
+---@field history fun(opts?: {render?: Naive.TranscriptProjection, footer?: Naive.TranscriptFooter}): Naive.Node
+---@field activity fun(opts?: {render?: Naive.TranscriptFooter, height?: integer}): Naive.Node?
+---@field queued fun(): Naive.Node?
+---@field requests fun(): Naive.Node?
+---@field composer fun(): Naive.Node?
+
 ---@class Naive.Components
+---@field conversation? fun(ctx: Naive.ConversationContext, parts: Naive.Parts): Naive.Node
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
+---@field settled? Naive.Component|false Sessions that are settled, below the sidebar.
 ---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
 ---@field queued? Naive.Component|false
 ---@field requests? Naive.Component|false
----@field composer? (fun(ctx: Naive.Context, status?: Naive.Node): Naive.Node?)|false
+---@field composer? Naive.Component|false
 ---@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"): Naive.Node?)|false
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false
@@ -366,6 +393,7 @@
 ---@field focusable? boolean
 
 ---@class Naive.UI
+---@field parts fun(entries: table[]): Naive.Parts
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root
 ---@field window_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
@@ -377,7 +405,7 @@
 ---@field column fun(spec: Naive.Children): Naive.Node
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
----@field text fun(text: Naive.Lines|Naive.TextRenderer, opts?: Naive.TextOptions): Naive.Node
+---@field text fun(text: Naive.Lines|Naive.TextRenderer|Naive.TranscriptFooter, opts?: Naive.TextOptions): Naive.Node
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer): Naive.StyledLine[] Sized image for workspace text and lists.
 ---@field html fun(html: string, width: integer): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
@@ -389,7 +417,7 @@
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
----@field window_separators fun(rects: Naive.WindowSeparator[]): Naive.Line[][]
+---@field window_separators fun(rects: Naive.WindowSeparator[], focused: Naive.WindowSeparator?): Naive.Line[][] `focused` is the rectangle of the focused window, when it is in the group.
 ---@field windows fun(spec: Naive.WindowsSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.
@@ -408,13 +436,19 @@ function ui.list(spec) end
 
 ---The cursor of the named list or the focused list.
 ---@param list? string
----@return {list: string, id?: Naive.Id}?
+---@return {list: string, id?: Naive.Id, anchor?: Naive.Id}?
 function ui.cursor(list) end
 
 ---Focus a mounted list and select an item on the next draw.
 ---@param list string
 ---@param id Naive.Id
-function ui.set_cursor(list, id) end
+---@param anchor? Naive.Id Select from this item. Omit it to end a selection.
+function ui.set_cursor(list, id, anchor) end
+
+---The selection in the named list or the focused list.
+---@param list? string
+---@return Naive.ListSelection?
+function ui.selection(list) end
 
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))
@@ -429,7 +463,7 @@ function ui.select(items, opts, choose) end
 ---@field kind string
 ---@field title string
 ---@field status Naive.ItemStatus
----@field data? table
+---@field data? table Prompt metadata can include origin, previous_provider and provider at a conversation boundary.
 
 ---@class Naive.TranscriptView
 ---@field live_preview boolean True for the folded tool at the end of an active turn.
@@ -448,6 +482,14 @@ function ui.select(items, opts, choose) end
 ---@field language? string For code, a language or file extension.
 
 ---@alias Naive.BodyRenderer fun(item: Naive.TranscriptItem, view: Naive.TranscriptView): Naive.ToolBody?
+
+---@class Naive.ItemView
+---@field width integer
+---@field session Naive.SessionId
+---@field text fun(): string Copy the text of the item.
+
+---Blocks that take the place of an item. `nil` draws it as usual.
+---@alias Naive.ItemRenderer fun(item: Naive.TranscriptItem, view: Naive.ItemView): Naive.Node[]?
 
 ---@class Naive.MessageStyle
 ---@field background? Naive.Background
@@ -476,6 +518,7 @@ function ui.select(items, opts, choose) end
 ---@field requests? Naive.Request[] Only for a turn in progress.
 ---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string Delivery progress key until the agent confirms the prompt or follow-up.
+---@field activity? string Temporary activity key during a running turn.
 ---@field error? string
 
 ---@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
@@ -484,12 +527,13 @@ function ui.select(items, opts, choose) end
 ---@field window integer
 ---@field session Naive.SessionId
 ---@field width integer
----@field height integer Available rows below the window heading and notices.
+---@field height integer Available rows in the history footer or live text area.
 ---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string
+---@field activity? string
 ---@field error? string
 ---@field waiting boolean The turn has pending requests.
----@field follow? fun() Return this window to live output. Only available while anchored.
+---@field follow? fun() Return this window to live output. Absent while the latest row is visible.
 ---@field latest_item fun(kind: string): integer, string?, integer? During draw, get the latest turn token, last matching item ID and text byte count.
 ---@field interrupt? fun() Interrupt the displayed turn if it is still active.
 ---@field mode "normal"|"insert"|"terminal"
@@ -517,5 +561,7 @@ function ui.select(items, opts, choose) end
 ---@field gutter integer Columns on each side of tools and thinking blocks.
 ---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?
 ---@field renderers table<string, Naive.TranscriptRenderer>
+---@field items table<string, Naive.ItemRenderer> Compose the items of a kind from blocks.
+---@field origins table<string, Naive.ItemRenderer> Compose the prompts that plugins send, by the kind of their origin.
 ---@field bodies table<string, Naive.BodyRenderer> Select a tool body format by kind.
 ---@field formats table<string, Naive.TextFormat> By kind. Prompts use `prompt`.

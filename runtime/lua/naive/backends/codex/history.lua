@@ -1,5 +1,6 @@
 local worker = naive --[[@as Naive.Worker]]
 local agents = require("naive.backends.codex.agents")
+local compaction = require("naive.backends.compaction")
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
 local image = require("naive.backends.codex.image")
@@ -29,6 +30,8 @@ local function decode(turn, cwd, live)
           id = item.id or ("naive:steer:" .. index), kind = "prompt", status = "completed", text = text,
         }
       end
+    elseif item.type == "contextCompaction" and type(item.id) == "string" and item.id:find("%S") then
+      items[#items + 1] = compaction(item.id)
     elseif item.type == "agentMessage" and type(item.id) == "string" and type(item.text) == "string" then
       items[#items + 1] = { id = item.id, kind = "message", status = live and index == #turn.items and "running" or "completed", text = item.text }
     elseif item.type == "collabAgentToolCall" or item.type == "subAgentActivity" then
@@ -40,7 +43,7 @@ local function decode(turn, cwd, live)
       local snapshot = command(item)
       if snapshot then items[#items + 1] = snapshot end
     elseif item.type == "imageView" then
-      local snapshot = image(item, cwd, true)
+      local snapshot = image(item, cwd, true, true)
       if snapshot then items[#items + 1] = snapshot end
     elseif item.type == "mcpToolCall" then
       local snapshot = mcp(item)

@@ -441,8 +441,13 @@ function Picker:render(ctx)
     local inner = math.max(1, (side and size or dialog_width) - 4)
     self.preview_page = math.max(1, (side and dialog_height or size) - 2)
     local lines = item ~= nil and opts.preview and opts.preview(item, { width = inner, height = self.preview_page }) or ""
-    local overflow = M.overflow(lines, inner, self.preview_page)
-    self.preview_top = math.min(self.preview_top, overflow)
+    -- Each line takes at least one row. Only measure wrapping if it can
+    -- change the scroll offset or the hint in the expanded footer.
+    local overflow = type(lines) == "table" and math.max(0, #lines - self.preview_page) or 0
+    if overflow < self.preview_top or (ctx.expanded and overflow <= 0) then
+      overflow = M.overflow(lines, inner, self.preview_page)
+      self.preview_top = math.min(self.preview_top, overflow)
+    end
     local heading = "Preview"
     local scroll_hint
     if ctx.expanded and item ~= nil then

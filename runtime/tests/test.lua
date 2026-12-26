@@ -48,7 +48,7 @@ local prefix = ""
 ---@field draft fun(self: TestApp, text: string)
 ---@field submit fun(self: TestApp): "quit"? Invoke the composer without starting a worker.
 ---@field panes fun(self: TestApp, width: integer, height: integer): TestPane[]
----@field select fun(self: TestApp, key: string, id: integer)
+---@field select fun(self: TestApp, key: string, id: integer|string)
 ---@field focused fun(self: TestApp): string?
 ---@field list_ids fun(self: TestApp, key: string): (integer|string)[]
 
@@ -101,6 +101,23 @@ local function mismatch(expected, actual, path)
   for key in pairs(actual) do
     if expected[key] == nil then return path .. ": unexpected key " .. tostring(key) end
   end
+end
+
+---The sessions that a list shows, without its headings.
+---@param app TestApp
+---@param key? string
+---@return integer[]
+function M.sessions(app, key)
+  local ids = {}
+  for _, id in ipairs(app:list_ids(key or "sessions")) do
+    if type(id) == "number" then ids[#ids + 1] = id end
+  end
+  return ids
+end
+
+---Put every session in one project, so that the sidebar lists them all.
+function M.one_project()
+  require("naive.sessions").group = function() return "work", "work" end
 end
 
 function M.eq(expected, actual)

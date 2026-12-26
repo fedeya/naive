@@ -26,6 +26,7 @@ impl Slots {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LiveTurn {
+    activity: Option<usize>,
     pub provider: String,
     /// Known once the provider accepts the prompt.
     conversation: Option<ConversationRef>,
@@ -36,11 +37,15 @@ pub struct LiveTurn {
 
 impl LiveTurn {
     pub fn submitted(provider: String, submission: &Submission) -> Self {
-        let prompt = original_prompt(&submission.text).unwrap_or(&submission.text);
+        let (_, text) = crate::Origin::detach(submission.text.clone());
+        let prompt = original_prompt(&text).unwrap_or(&text);
         let mut turn = Turn::new(submission.run, prompt.into(), None);
+        turn.origin = submission.origin.clone();
+        turn.draft_revision = submission.from_draft.then_some(0);
         turn.status = Status::Sending;
         turn.progress = Some("sending".into());
         Self {
+            activity: Some(submission.activity),
             provider,
             conversation: None,
             turn,
@@ -50,9 +55,12 @@ impl LiveTurn {
 
     /// A turn that was already running when a client asked to follow it.
     pub fn joined(run: RunId, conversation: ConversationRef, prompt: String) -> Self {
+        let (origin, prompt) = crate::Origin::detach(prompt);
         let mut turn = Turn::new(run, prompt, None);
+        turn.origin = origin;
         turn.accept();
         Self {
+            activity: None,
             provider: conversation.provider.clone(),
             conversation: Some(conversation),
             turn,
@@ -67,7 +75,11 @@ impl LiveTurn {
     /// Record what a client asked of this turn.
     pub fn request(&mut self, action: &Action) {
         match action {
-            Action::Steer { text, .. } => self.turn.steer(text.clone(), 0),
+            Action::Steer { text, .. } => {
+                let (origin, text) = crate::Origin::detach(text.clone());
+                self.turn
+                    .steer(text, origin.as_ref(), origin.is_none().then_some(0));
+            }
             Action::Respond(response) => {
                 for request in &mut self.turn.requests {
                     request.responding |= request.id == response.request;
@@ -121,14 +133,22 @@ impl AgentEvent {
     pub fn session(&self) -> SessionId {
         match self {
             Self::Title { session, .. } | Self::History { session, .. } => *session,
-            Self::Turn { run, .. } => run.session,
+            Self::Background { run, .. }
+            | Self::Signal { run, .. }
+            | Self::Context { run, .. }
+            | Self::Directory { run, .. }
+            | Self::Turn { run, .. } => run.session,
         }
     }
 
     pub fn readdress(&mut self, to: RunId) {
         match self {
             Self::Title { session, .. } | Self::History { session, .. } => *session = to.session,
-            Self::Turn { run, .. } => *run = to,
+            Self::Background { run, .. }
+            | Self::Signal { run, .. }
+            | Self::Context { run, .. }
+            | Self::Directory { run, .. }
+            | Self::Turn { run, .. } => *run = to,
         }
     }
 }
@@ -147,7 +167,17 @@ impl Session {
             && self.segment == self.previous_conversations.len()
             && self.segment_read == 0
             && page.last().is_some_and(|last| {
-                original_prompt(&last.prompt).unwrap_or(&last.prompt).trim() == live.prompt.trim()
+                // An earlier completed answer can have the exact same prompt.
+                let (origin, prompt) = crate::Origin::detach(last.prompt.clone());
+                live.status == Status::Running
+                    && last.outcome == Outcome::Interrupted
+                    && (self.summary.result != Some(crate::LastResult::Interrupted)
+                        || last
+                            .items
+                            .iter()
+                            .any(|item| live.item_index.contains_key(&item.id)))
+                    && origin == live.origin
+                    && original_prompt(&prompt).unwrap_or(&prompt) == live.prompt
             })
         {
             page.pop();
@@ -156,7 +186,11 @@ impl Session {
 
     fn adopt(&mut self, live: LiveTurn) -> Option<RunId> {
         // Nothing else can have started in a session that was just restored.
-        if !self.turns.is_empty() || self.deleted {
+        // SQLite may already have committed this turn before the host received Forget.
+        if !self.turns.is_empty()
+            || self.deleted
+            || live.activity.is_some_and(|before| self.activity > before)
+        {
             return None;
         }
         let run = RunId {
@@ -169,14 +203,23 @@ impl Session {
             ..
         } = live;
         turn.id = run;
+        if let Some(before) = live.activity {
+            self.activity = before;
+        }
         // Text in transit was saved as a draft in case it never arrived.
         let steer = turn.steering.map(|(_, index)| &turn.items[index].text);
-        if self.draft == turn.prompt || steer == Some(&self.draft) {
+        if (turn.draft_revision.is_some() && self.draft == turn.prompt)
+            || steer == Some(&self.draft)
+        {
             self.draft.clear();
         }
-        turn.draft_revision = (turn.status == Status::Sending).then_some(self.draft_revision);
+        turn.draft_revision = turn
+            .draft_revision
+            .filter(|_| turn.status == Status::Sending)
+            .map(|_| self.draft_revision);
+        self.background = (Some(run), 0);
         if let Some((revision, _)) = &mut turn.steering {
-            *revision = self.draft_revision;
+            *revision = revision.map(|_| self.draft_revision);
         }
         let progress = turn.progress.take();
         turn.status = Status::Sending;
@@ -327,6 +370,34 @@ mod tests {
         let session = ws.get(id).unwrap();
         assert_eq!(session.turns[1].items[0].text, "Looking again");
         assert!(session.summary.unread() && !session.outdated());
+    }
+
+    #[test]
+    fn a_committed_turn_is_not_counted_again_after_a_lost_acknowledgement() {
+        let (_, mut live) = running();
+        live.apply(Change::Finished(Outcome::Completed));
+        let mut ws = Workspace::default();
+        let id = ws.restore(
+            "/work".into(),
+            Record {
+                activity: 1,
+                conversation: Some(reference()),
+                ..Record::new()
+            },
+        );
+        assert!(ws.adopt(id, live).is_none());
+        assert_eq!(ws.get(id).unwrap().activity, 1);
+    }
+
+    #[test]
+    fn a_repeated_prompt_keeps_the_previous_answer() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("", Some(reference()));
+        ws.adopt(id, live).unwrap();
+        history(&mut ws, id, vec![past("Fix it", Outcome::Completed)]);
+        let turns = &ws.get(id).unwrap().turns;
+        assert_eq!(turns.len(), 2);
+        assert!(turns[1].active());
     }
 
     #[test]

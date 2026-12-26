@@ -148,20 +148,23 @@ end
 ---@class Naive.ClaudeLaunch
 ---@field args string[]
 ---@field key string A running process with another key cannot take the turn.
+---@field suggest boolean Whether this process generates prompt suggestions.
 ---@field mode string The permission mode of the CLI.
 
 ---@param options table<string, string>
+---@param suggest boolean
 ---@return Naive.ClaudeLaunch
-function M.launch(options)
+function M.launch(options, suggest)
   local mode = assert(find("id", options.permissions or M.default_permission)).mode
   local args = { "--permission-mode", mode }
   local effort = options.reasoning ~= "default" and options.reasoning or nil
   if options.model then table.move({ "--model", options.model }, 1, 2, #args + 1, args) end
   if effort then table.move({ "--effort", effort }, 1, 2, #args + 1, args) end
+  if suggest then table.move({ "--prompt-suggestions", "true" }, 1, 2, #args + 1, args) end
   local full = mode == "bypassPermissions" and "full" or ""
   return {
-    args = args, mode = mode,
-    key = table.concat({ options.model or "", effort or "", full }, "\n"),
+    args = args, mode = mode, suggest = suggest,
+    key = table.concat({ options.model or "", effort or "", full, tostring(suggest) }, "\n"),
   }
 end
 

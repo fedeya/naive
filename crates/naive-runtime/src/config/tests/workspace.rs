@@ -186,10 +186,10 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         runtime.compose(&mut app, 100, 14);
     }
     assert_eq!(runtime.lua.globals().get::<usize>("builds").unwrap(), 1);
-    // The heading and button share a row, leaving twelve rows for six sessions.
-    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 6);
+    // The heading and button share a row, leaving twelve rows.
+    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 12);
     runtime.compose(&mut app, 100, 16);
-    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 13);
+    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 26);
 }
 
 #[test]
@@ -335,13 +335,7 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
     let mut app = App::default();
     let open = app.resolve(
         "/project".into(),
-        naive_client::OpenIntent::Create {
-            parent: None,
-            project: None,
-            backend: None,
-            options: Default::default(),
-            prepare: false,
-        },
+        naive_client::OpenIntent::Create(Default::default()),
     );
     let Effect::Open(token, _) = open else {
         panic!()
@@ -693,7 +687,7 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
     else {
         panic!()
     };
-    assert_eq!(editor.argv, ["nvim", "."]);
+    assert_editor(&editor);
     assert_eq!(split.target, transcript);
     assert!(split.side_by_side);
     let size = app
@@ -730,12 +724,12 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
         run(&mut rt, &mut app, open()),
         Effect::Terminal(
             editor.clone(),
-            naive_client::TerminalPlacement::Split(split)
+            naive_client::TerminalPlacement::Resume(resource, Some(split))
         )
     );
     app.show_terminal(
         editor.clone(),
-        naive_client::TerminalPlacement::Split(split),
+        naive_client::TerminalPlacement::Resume(resource, Some(split)),
     )
     .unwrap();
     let reopened = app.panel();
@@ -906,6 +900,24 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
     app.terminal_exited(first);
     assert_eq!(rt.compose(&mut app, 100, 24)[0].id, right);
     assert_eq!(app.notice(), None);
+}
+
+#[test]
+fn moving_a_divider_preserves_draft_input() {
+    use naive_client::{Direction, WindowAction};
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/project".into());
+    rt.compose(&mut app, 80, 24);
+    rt.try_window_action(&mut app, WindowAction::SplitRight)
+        .unwrap();
+    rt.compose(&mut app, 80, 24);
+    run(&mut rt, &mut app, Command::Insert);
+    let prompt = app.panel();
+    rt.try_window_action(&mut app, WindowAction::ResizeCells(Direction::Left, 5))
+        .unwrap();
+    rt.compose(&mut app, 80, 24);
+    assert_eq!((app.panel(), app.mode()), (prompt, Mode::Insert));
 }
 
 #[test]
@@ -1322,7 +1334,7 @@ fn shell_first_respects_saved_drafts_and_side_chats() {
     });
     assert!(matches!(app.open("/work".into()), Effect::Connect(_)));
     assert!(matches!(
-        app.create_child(session, Default::default()),
+        app.create_child(session, Default::default()).unwrap().1,
         Effect::Connect(_)
     ));
     assert_eq!(app.mode(), Mode::Insert);
@@ -1383,8 +1395,9 @@ fn passive_views_fit_the_screen_without_opening_an_editor() {
 
 #[test]
 fn list_keys_are_local_and_can_move_the_cursor_by_id() {
-    let mut runtime = parse(
+    let config = parse(
         r#"
+        naive.keymap.set("n", "q", "quit")
         local ui = naive.ui
         ui.root(function(ctx)
           return ui.row { ui.surface(ctx.surfaces.transcript), ui.list {
@@ -1400,9 +1413,10 @@ fn list_keys_are_local_and_can_move_the_cursor_by_id() {
         end)
     "#,
     )
-    .unwrap()
-    .runtime;
+    .unwrap();
+    let mut runtime = config.runtime;
     let mut app = App::default();
+    app.keymap = config.keymap;
     app.open("/a".into());
     let panes = runtime.compose(&mut app, 100, 16);
     let (chat, panel) = (panes[0].id, panes[1].id);

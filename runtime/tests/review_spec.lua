@@ -21,7 +21,7 @@ t.it("places each discussion after its whole source line on the correct side of 
       patch = "@@ -12,2 +45,2 @@\n-" .. string.rep("x", 60) .. "\n+local result = 42\n return result" } },
     threads = { old, new, context, stale }, tab = "Diff", level = 4, expanded = { Changes = true },
   }
-  pr.changes = diff.index(pr.files)
+  diff.index(pr.files)
   local items = rows(pr, 40)
   local ids = {}
   for index, item in ipairs(items) do
@@ -117,17 +117,43 @@ t.it("renders GitHub HTML in comments and reviews without leaking tags or hidden
   assert(not rendered:find("instructions") and not rendered:find("ignore") and not rendered:find("fallback"), rendered)
 end)
 
-t.it("falls back to Markdown when HTML is missing or fails to render", function()
+t.it("falls back to Markdown when HTML is missing", function()
   local item = { body = "Use **Vec** and `<br>`" }
   local data = { comments = { item } }
   local expected = conversation(data)
   assert(expected:find("Use Vec and <br>", 1, true), expected)
-  item.bodyHTML = "<p>unavailable</p>"
-  local render = naive.ui.html
-  naive.ui.html = function() error("too narrow") end
-  local result = conversation(data)
-  naive.ui.html = render
-  t.eq(expected, result)
+  item.bodyHTML = "<p>Use <strong>Vec</strong> and <code>&lt;br&gt;</code></p>"
+  t.eq(expected, conversation(data))
+end)
+
+t.it("marks the sections of a description and the background of its code", function()
+  local data = {
+    title = "Example", headRefName = "feature", baseRefName = "main", headRefOid = "abc",
+    additions = 1, deletions = 0, changedFiles = 1, body = "## Why\n\nText\n\n### Detail\n\n```lua\nreturn 1\n```",
+  }
+  local function read()
+    local found = {}
+    for _, item in ipairs(rows({ tab = "Overview", data = data }, 30)) do
+      local line, cells = item.line, 0
+      for _, part in ipairs(line) do cells = cells + naive.str.width(part.text) end
+      local name = line[2] and line[2].text
+      if name == "Why" then
+        t.eq("review.heading", line.background)
+        t.eq(27, cells)
+      elseif line.background then
+        t.eq("review.code", line.background)
+        t.eq("syntax.keyword", line[3].style)
+      end
+      if name == "Detail" then t.eq(3, line.heading) end
+      found[#found + 1] = name
+    end
+    return table.concat(found, "\n")
+  end
+  local markdown = read()
+  assert(markdown:find("Why") and markdown:find("Detail") and not markdown:find("#"), markdown)
+  data.bodyHTML = [[<h2>Why</h2><p>Text</p><h3>Detail</h3>
+    <div class="highlight highlight-source-lua"><pre>return 1</pre></div>]]
+  t.eq(markdown, read())
 end)
 
 t.it("handles PR descriptions containing only template instructions", function()
@@ -222,10 +248,10 @@ t.it("limits image requests to GitHub assets and rejects untrusted redirects", f
   local gallery = require("naive.review.images").new(function() end)
   local calls = 0
   naive.defer = function(_, run) run() end
-  naive.system = function(args, opts, done)
+  naive.net.request = function(_, opts, done)
     calls = calls + 1
-    assert(not opts.binary and args[1] == "curl")
-    done({ code = 0, stdout = "https://127.0.0.1/private.png" })
+    assert(opts.method == "HEAD" and opts.redirect == false)
+    done({ status = 302, headers = { location = "https://127.0.0.1/private.png" }, body = "" })
   end
   local item = { line = { images = {
     "file:///etc/passwd", "https://github.com.evil.test/user-attachments/assets/123",
@@ -243,10 +269,10 @@ t.it("bounds concurrent previews, cancels on close and ignores late downloads", 
   local calls, stopped = {}, 0
   local gallery = require("naive.review.images").new(function() error("closed gallery changed") end)
   naive.defer = function(_, run) run() end
-  naive.system = function(_, opts, done)
-    assert(opts.binary)
+  naive.net.request = function(_, opts, done)
+    assert(opts.method == "GET" and opts.redirect == false)
     calls[#calls + 1] = done
-    return { kill = function() stopped = stopped + 1 end }
+    return { cancel = function() stopped = stopped + 1 end }
   end
   local item = { line = { images = {
     "https://private-user-images.githubusercontent.com/1/demo.png?jwt=one",
@@ -258,7 +284,7 @@ t.it("bounds concurrent previews, cancels on close and ignores late downloads", 
   t.eq(2, #calls)
   gallery.close()
   t.eq(2, stopped)
-  for _, done in ipairs(calls) do done({ code = 0, stdout = "unused" }) end
+  for _, done in ipairs(calls) do done({ status = 200, body = "unused" }) end
   t.eq(1, #gallery.insert({ item }, 54))
 end)
 
@@ -270,7 +296,7 @@ t.it("places previews after wrapped captions and browses images in document orde
   local pending = {}
   naive.image.decode = function(bytes) return { columns = 1, rows = 2, width = tonumber(bytes), height = 2, rgba = "/wAA/wAA//8=" } end
   naive.defer = function(_, run) run() end
-  naive.system = function(_, _, done) table.insert(pending, done) end
+  naive.net.request = function(_, _, done) table.insert(pending, done) end
   local pr = {
     gallery = gallery, threads = {}, tab = "Comments",
     data = { comments = { {
@@ -283,7 +309,7 @@ t.it("places previews after wrapped captions and browses images in document orde
   end
   t.eq(2, #pending)
   for i = 2, 1, -1 do
-    pending[i]({ code = 0, stdout = tostring(i) })
+    pending[i]({ status = 200, body = tostring(i) })
   end
   local items = rows(pr, 32)
   local count = 0
@@ -299,4 +325,304 @@ t.it("places previews after wrapped captions and browses images in document orde
     end
   end
   t.eq(2, count)
+end)
+
+local order = require("naive.review.order")
+
+t.it("limits the diff in a question without splitting characters", function()
+  local pr = { data = { title = "Test", body = "Why", changedFiles = 3 }, files = {
+    { filename = "a.lua", patch = string.rep("ñ", order.patch_bytes) .. "\n+x" },
+    { filename = "b.png" }, { filename = "c.lua", patch = "+one" },
+  } }
+  local input, partial = order.input(pr)
+  local patch = input.files[1].patch
+  assert(partial and #patch <= order.patch_bytes and #patch > order.patch_bytes - 4 and utf8.len(patch))
+  assert(input.files[2].path == "b.png" and not input.files[2].patch)
+  assert(input.files[3].patch == "+one" and input.files[3].id == 3 and input.description == "Why")
+  pr.files[1].patch, pr.data.body = "+short", naive.json.null
+  input, partial = order.input(pr)
+  assert(not partial and not input.description)
+  pr.data.changedFiles = 4
+  t.eq(true, select(2, order.input(pr)))
+end)
+
+t.it("shows every file exactly once whatever the agent answers", function()
+  local pr = { files = { {}, {}, {}, {} } }
+  local steps = order.parse(pr, { steps = {
+    { title = "First\n\27[31m step", files = { 3, 3, 99, "junk", 1.5 } }, "junk", { title = " ", files = { 1 } },
+    { title = "Second", files = { 3, 2.0 } }, { title = "Empty", files = { 3 } },
+  } })
+  t.eq(3, #steps)
+  t.eq("First [31m step", steps[1].title)
+  t.eq("3", table.concat(steps[1].files, ","))
+  t.eq("2", table.concat(steps[2].files, ","))
+  t.eq(order.other, steps[3].title)
+  t.eq("1,4", table.concat(steps[3].files, ","))
+  t.eq(nil, order.parse(pr, { steps = {} }))
+  t.eq(nil, order.parse(pr, {}))
+end)
+
+t.it("moves by step and by hunk in the order on screen", function()
+  local pr = { level = 2, expanded = {}, files = {} }
+  for i, name in ipairs({ "a", "b", "c" }) do
+    pr.files[i] = { filename = name, patch = "@@ -1,0 +1 @@\n+x\n@@ -9,0 +9 @@\n+y" }
+  end
+  diff.index(pr.files)
+  pr.guide = { steps = { { title = "One", files = { 3, 1 } }, { title = "Two", files = { 2 } } } }
+  local function hunk(file, n) return pr.files[file].hunks[n] end
+  local function at(file, n) return { file = file, hunk = n and hunk(file, n).key } end
+  t.eq(hunk(3, 1).key, diff.jump(pr, nil, 1))
+  t.eq(hunk(1, 1).key, diff.jump(pr, at(3, 2), 1))
+  t.eq(hunk(3, 2).key, diff.jump(pr, at(1, 1), -1))
+  t.eq(hunk(1, 2).key, diff.jump(pr, at(2), -1))
+  t.eq(hunk(3, 1).key, diff.jump(pr, at(2, 2), 1))
+  pr.expanded["step:2"] = false
+  t.eq(hunk(2, 1).key, diff.jump(pr, at(1, 2), 1))
+  t.eq(true, pr.expanded["step:2"])
+  t.eq("step:1", order.jump(pr, nil, 1))
+  t.eq("step:2", order.jump(pr, nil, -1))
+  t.eq("step:1", order.jump(pr, at(1, 1), -1))
+  t.eq("step:2", order.jump(pr, at(1, 1), 1))
+  t.eq("step:2", order.jump(pr, { step = 1, file = 3 }, -1))
+  t.eq("step:1", order.jump(pr, { step = 2, file = 2 }, 1))
+  pr.patch_order = true
+  t.eq(hunk(2, 1).key, diff.jump(pr, at(1, 2), 1))
+end)
+
+-- Keymaps belong to the startup configuration. Each case supplies the actions.
+local act = {}
+for key, name in pairs({ P = "open", T = "answer", Q = "refresh", Z = "find", L = "later" }) do
+  naive.keymap.set("n", key, function() act[name]() end)
+end
+
+t.it("asks for a reading order once, switches back to the patch and drops it with the revision", function(app)
+  local head, answers, asked = "a", {}, 0
+  local files = {}
+  for i, name in ipairs({ "one.lua", "two.lua", "three.lua" }) do
+    files[i] = { filename = name, additions = 1, deletions = 0, patch = "@@ -1,0 +1 @@\n+local x = " .. i }
+  end
+  local function connection(nodes) return { pageInfo = { hasNextPage = false }, nodes = nodes } end
+  naive.agent.defaults.agent = "test"
+  local stopped = 0
+  local function waiting()
+    asked = asked + 1
+    return naive.task.wait(function(done)
+      answers[#answers + 1] = done
+      return function() stopped = stopped + 1 end
+    end)
+  end
+  naive.agent.providers.test = waiting
+  naive.system = function(argv, opts, done)
+    local reply = { files }
+    if argv[3] == "graphql" then
+      local threads = naive.json.decode(opts.stdin).query:find("reviewThreads", 1, true)
+      local empty = naive.json.decode("[]")
+      reply = { data = { repository = { pullRequest = threads
+        and { headRefOid = head, reviewThreads = connection(empty) }
+        or { title = "Test", state = "OPEN", isDraft = false, headRefOid = head, baseRefOid = "b",
+          headRefName = "test", baseRefName = "main", additions = 3, deletions = 0, changedFiles = 3,
+          comments = connection(empty), reviews = connection(empty), commits = { nodes = empty } } } } }
+    end
+    if done then done({ code = 0, stdout = naive.json.encode(reply), stderr = "" }) end
+  end
+  app:open("/work/demo")
+  local review = require("naive.review")
+  local answer, model
+  act.open = function() review.open("https://github.com/demo/app/pull/1") end
+  act.answer = function() table.remove(answers)(answer) end
+  act.refresh = function() model.refresh() end
+  app:feed("P")
+  app:panes(120, 40)
+  local view
+  act.find = function()
+    for _, win in ipairs(naive.windows.list()) do
+      if win.state and win.state.model then view, model = win.state, win.state.model end
+    end
+  end
+  app:feed("Z")
+  local function content()
+    app:panes(120, 40)
+    local lines = {}
+    for i, row in ipairs(view.rows) do
+      lines[i] = ""
+      for _, part in ipairs(row.line) do lines[i] = lines[i] .. part.text end
+    end
+    return table.concat(lines, "\n")
+  end
+  app:feed("Q")
+  app:panes(120, 40)
+  app:feed("gd")
+  assert(content():find("two.lua", 1, true), content())
+  -- The line pinned below the list, outside its rows.
+  local function status()
+    for _, pane in ipairs(app:panes(120, 40)) do
+      local text = ""
+      for _, part in ipairs(pane.spans or {}) do text = text .. part.text end
+      if text:find("Asking", 1, true) or text:find("Reading order ·", 1, true) then return text end
+    end
+  end
+  local function expect(...)
+    local text, from = content(), 1
+    for _, value in ipairs({ ... }) do
+      local _, last = text:find(value, from, true)
+      from = assert(last, value .. "\n" .. text)
+    end
+  end
+  app:feed("]k")
+  t.eq(0, asked)
+  app:feed("gk")
+  assert(status():find("Asking test for a reading order… 0s · gk cancels", 1, true), status())
+  expect("one.lua", "two.lua", "three.lua")
+  -- Pressing it again stops the question and its program.
+  app:feed("gk")
+  assert(stopped == 1 and not status() and not model.guide)
+  app:feed("gk")
+  t.eq(2, asked)
+  answer = { steps = { { title = "Hold the lock", files = { 2 } }, { title = "Use it", files = { 3 } } } }
+  app:feed("T")
+  assert(not status())
+  expect("▾ 1  Hold the lock", "two.lua", "▾ 2  Use it", "three.lua", "▾ 3  Other files", "one.lua")
+  app:feed("]k")
+  app:feed("\t")
+  expect("▸ 1  Hold the lock", "▾ 2  Use it")
+  assert(not content():find("two.lua", 1, true), content())
+  app:feed("gk")
+  expect("one.lua", "two.lua", "three.lua")
+  assert(not content():find("Hold the lock", 1, true), content())
+  app:feed("gk")
+  expect("▸ 1  Hold the lock")
+  t.eq(2, asked)
+  head = "c"
+  app:feed("Q")
+  expect("one.lua", "two.lua", "three.lua")
+  assert(not content():find("Hold the lock", 1, true), content())
+  -- A new revision stops a question about the previous one.
+  app:feed("gk")
+  t.eq(3, asked)
+  head = "d"
+  app:feed("Q")
+  assert(stopped == 2 and not status() and not model.guide)
+  -- A failure stays visible and can be retried.
+  naive.agent.providers.test = function() return nil, "Not signed in" end
+  app:feed("gk")
+  assert(status():find("Reading order · Not signed in", 1, true), status())
+  assert(app:notice():find("Not signed in", 1, true))
+  naive.agent.providers.test = function() return { steps = {} } end
+  app:feed("gk")
+  assert(status():find("test gave no usable order", 1, true), status())
+  naive.agent.providers.test = function() return answer end
+  app:feed("gk")
+  assert(not status())
+  expect("▾ 1  Hold the lock", "two.lua")
+  -- Closing the review stops a question too.
+  head = "e"
+  app:feed("Q")
+  naive.agent.providers.test = waiting
+  local defer = naive.defer
+  local later = {}
+  naive.defer = function(ms, run, ...) if ms == 0 then later[#later + 1] = run else defer(ms, run, ...) end end
+  act.later = function() for _, run in ipairs(later) do run() end end
+  app:feed("gk")
+  app:feed("q")
+  app:panes(120, 40)
+  app:feed("L")
+  t.eq(3, stopped)
+end)
+
+t.it("walks a stack through its branches, from the base up to the pull requests that depend on it", function()
+  local api = require("naive.review.api")
+  local function pull(number, head, base, extra)
+    local item = { number = number, title = "PR " .. number, headRefName = head, baseRefName = base }
+    for key, value in pairs(extra or {}) do item[key] = value end
+    return item
+  end
+  local open = {
+    pull(3, "one", "main"), pull(4, "two", "one", { mergeable = "CONFLICTING" }), pull(10, "four", "three"),
+    -- A fork's branch shares a name with the base, and another fork builds on the last branch.
+    pull(2, "two", "main", { isCrossRepository = true }), pull(11, "four", "four", { isCrossRepository = true }),
+    -- The default branch has a pull request of its own, and everything else targets it.
+    pull(12, "main", "release"), pull(5, "unrelated", "main"),
+  }
+  local requests = {}
+  naive.system = function(_, opts, done)
+    local vars = naive.json.decode(opts.stdin).variables
+    requests[#requests + 1] = (vars.down and vars.below or "-") .. " " .. (vars.up and vars.above or "-")
+    local below, above = {}, {}
+    for _, item in ipairs(open) do
+      if vars.down and item.headRefName == vars.below then below[#below + 1] = item end
+      if vars.up and item.baseRefName == vars.above then table.insert(above, 1, item) end
+    end
+    done({ code = 0, stdout = naive.json.encode({ data = { repository = {
+      defaultBranchRef = { name = "main" }, below = { nodes = below }, above = { nodes = above },
+    } } }) })
+  end
+  local function read(data)
+    local result
+    api.stack({ repo = "demo/app", number = "9", data = data }, function(stack, err) result = stack or err end)
+    local numbers = {}
+    for _, entry in ipairs(result.entries) do
+      numbers[#numbers + 1] = (entry.current and "*" or "") .. entry.number
+    end
+    return table.concat(numbers, " "), result
+  end
+  local order, stack = read({ title = "PR 9", headRefName = "three", baseRefName = "two", mergeable = "MERGEABLE" })
+  t.eq("3 4 *9 10 11", order)
+  t.eq("main", stack.base)
+  t.eq("CONFLICTING", stack.entries[2].mergeable)
+  t.eq({ "two three", "one four" }, requests)
+
+  -- Alone on the default branch, it takes one request and no pull request joins it.
+  requests = {}
+  t.eq("*9", read({ headRefName = "solo", baseRefName = "main" }))
+  t.eq({ "main solo" }, requests)
+  t.eq("*9", read({ headRefName = "main", baseRefName = "release" }))
+  t.eq("*9", read({ headRefName = "one", baseRefName = "main", isCrossRepository = true }))
+
+  open = {}
+  for number = 10, 40 do open[#open + 1] = pull(number, "b" .. number, "three") end
+  order, stack = read({ headRefName = "three", baseRefName = "main" })
+  t.eq(12, #stack.entries)
+  assert(stack.more and order:find("^%*9 10 11 "), order)
+end)
+
+t.it("shows conflicts with the base and opens the other pull requests of a stack", function()
+  local pr = { repo = "demo/app", number = "3", tab = "Overview", data = {
+    title = "Example", headRefName = "three", baseRefName = "two", headRefOid = "abc", state = "OPEN",
+    additions = 1, deletions = 0, changedFiles = 1, body = "Text",
+  } }
+  local function read()
+    local lines, found = {}, {}
+    for _, item in ipairs(rows(pr, 44)) do
+      local line = ""
+      for _, part in ipairs(item.line) do line = line .. part.text end
+      t.eq(true, naive.str.width(line) <= 44)
+      lines[#lines + 1] = line:gsub("%s+$", "")
+      found[item.id] = item
+    end
+    return table.concat(lines, "\n"), found
+  end
+  assert(not read():find("onflicts"))
+  pr.data.mergeable = "UNKNOWN"
+  assert(read():find("◷ Checking conflicts with two", 1, true))
+  pr.data.mergeable = "MERGEABLE"
+  assert(read():find("✓ No conflicts with two", 1, true) and not read():find("Stack"))
+  pr.data.mergeable = "CONFLICTING"
+  pr.stack = { base = "main", entries = {
+    { number = 1, title = "First\nstep with a title too long for the panel", isDraft = true },
+    { number = 2, title = "Second", mergeable = "CONFLICTING" },
+    { number = 3, title = "Example", current = true }, { number = 4, title = naive.json.null },
+  } }
+  local screen, found = read()
+  assert(screen:find(" Example\n\n @ghost  three → two", 1, true), screen)
+  assert(screen:find("✗ Conflicts with two", 1, true), screen)
+  assert(screen:find("Stack on main%s+3 of 4\n"), screen)
+  assert(screen:find("   #1 First step with a title to…%s+Draft\n"), screen)
+  assert(screen:find("   #2 Second%s+✗ Conflicts\n ● #3 Example\n   #4\n"), screen)
+  t.eq("https://github.com/demo/app/pull/2", found["stack:2"].url)
+  assert(not found["stack:3"].url)
+  pr.stack.more = true
+  assert(read():find("3 of 4+", 1, true) and read():find("More on GitHub"))
+  -- A merged pull request no longer has conflicts to report.
+  pr.data.state, pr.stack = "MERGED", nil
+  assert(not read():find("onflicts"))
 end)

@@ -606,7 +606,6 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
     screen.app.update(Msg::BackendCapabilities(
         "codex".into(),
         naive_client::Capabilities {
-            title_job: true,
             history: true,
             interrupt: true,
             steer: true,
@@ -648,6 +647,37 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
         .update(&mut screen.app, event(Change::Steered(Ok(()))));
     let (_, lines) = screen.render(60);
     assert!(!lines.join("").contains("Sending…"));
+}
+
+#[test]
+fn projections_can_mix_preformatted_spans_with_wrapped_text() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        naive.transcript.render = function(turn)
+          return {
+            ui.item(turn.prompt),
+            ui.text({
+              { ui.span("Tests ", "muted"), ui.span("passed", "accent", true) },
+              string.rep("x", 100) .. "clipped",
+            }, { key = "results" }),
+            ui.text("Next step", { key = "next" }),
+          }
+        end
+        "#,
+    );
+    let run = screen.start("Review");
+    screen.confirm(run);
+    for width in [60, 28] {
+        let (_, rows) = screen.render(width);
+        let i = rows
+            .iter()
+            .position(|row| row.trim() == "Tests passed")
+            .unwrap();
+        assert!(rows[i + 1].trim().starts_with("xxxx"));
+        assert_eq!(rows[i + 2].trim(), "Next step");
+        assert!(!rows.join("").contains("clipped"));
+    }
 }
 
 #[test]
@@ -743,6 +773,60 @@ fn spinner_shares_the_interrupt_row_and_keeps_the_draft_clear() {
         assert!(prefix.ends_with(' '));
         assert!(row.trim_end().ends_with(label), "{row}");
         assert!(!lines.join("").contains("working"));
+    }
+}
+
+#[test]
+fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.column { ui.surface(ctx.surfaces.transcript), ui.input {
+            key = "draft", buffer = ctx.draft, vim = true, height = 2, on_submit = function() end,
+            footer = function()
+              return {
+                left = { { text = "ab", on_click = function() naive.notify("left " .. ctx.width) end } },
+                right = {
+                  { text = "long long long ", on_click = function() naive.notify("long " .. ctx.width) end },
+                  { text = "plain " },
+                  { text = "界", on_click = function() naive.notify("wide " .. ctx.width) end },
+                },
+              }
+            end,
+          }, ui.row { height = 1, ui.surface(ctx.surfaces.statusline), ui.surface(ctx.surfaces.mode, { width = 12 }) } }
+        end)
+    "#,
+    );
+    // The right side ends at the edge and loses its start in a narrow input.
+    for (width, cases) in [
+        (40, [(1, "left"), (17, "long"), (31, "long"), (39, "wide")]),
+        (24, [(1, "left"), (2, "long"), (15, "long"), (22, "wide")]),
+    ] {
+        let (hits, lines) = screen.render(width);
+        assert!(lines.last().unwrap().ends_with("   NORMAL   "), "{lines:?}");
+        assert!(!lines.last().unwrap().starts_with(" NORMAL"));
+        let y = lines.len() as u16 - 2;
+        let at = |x| {
+            hits.targets
+                .iter()
+                .find(|(rect, _)| rect.contains((x, y).into()))
+                .map(|(_, cmd)| cmd.clone())
+        };
+        assert!(matches!(at(width - 4), Some(Command::EditField(_))));
+        for (x, notice) in cases {
+            screen.event(
+                &hits,
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: x,
+                    row: y,
+                    modifiers: KeyModifiers::NONE,
+                }),
+            );
+            let text = super::tests::passive_text(&screen.runtime, &mut screen.app);
+            assert!(text.contains(&format!("{notice} {width}")), "{x}: {text}");
+        }
     }
 }
 
@@ -1289,7 +1373,8 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
     assert_ne!(left, right);
     assert_eq!(lines.join("").matches("body-alpha").count(), 1);
     assert!(screen.app.view_anchor(left, run.session).is_none());
-    assert!(screen.app.view_anchor(right, run.session).is_some());
+    let block = |screen: &Screen, id| screen.app.panels.window(id).unwrap().block;
+    assert!(block(&screen, left).is_none() && block(&screen, right).is_some());
     let (rect, _) = hits
         .targets
         .iter()
@@ -1383,6 +1468,106 @@ fn add_call(screen: &mut Screen, run: naive_client::RunId, id: &str) {
         &mut screen.app,
         Msg::Agent(AgentEvent::Turn { run, change }),
     );
+}
+
+#[test]
+fn an_item_composed_by_lua_works_in_every_view_until_its_delivery_fails() {
+    use naive_client::{Origin, Outcome};
+    // Two rows from one prompt, the way a plugin outside the runtime adds them.
+    let source = "
+        naive.transcript.origins.build = function(item, view)
+          local ui, blocks = naive.ui, {}
+          for name, log in view.text():gmatch('(%w+)=([^;]+)') do
+            blocks[#blocks + 1] = ui.fold {
+              key = name, summary = 'built ' .. name,
+              children = { ui.text(log, { key = name .. ':log', guide = 'accent' }) },
+            }
+          end
+          return blocks
+        end
+        naive.transcript.origins.broken = function() error('no renderer today') end
+    ";
+    let send = |screen: &mut Screen, kind: &str, text: &str| {
+        let session = screen.app.current().unwrap().id;
+        let origin = Origin(serde_json::json!({ "kind": kind }));
+        let effect = screen.app.follow_up(session, text.into(), Some(origin));
+        let Effect::Agent(Action::Submit(submission)) = effect else {
+            panic!("expected a prompt");
+        };
+        submission.run
+    };
+    for view in ["full", "compact", "minimal"] {
+        let mut screen = projected_screen(&format!(
+            "{source}\nnaive.transcript.render = naive.transcript.views.{view}"
+        ));
+        let finish = |screen: &mut Screen, run, outcome| {
+            let change = Change::Finished(outcome);
+            screen.runtime.update(
+                &mut screen.app,
+                Msg::Agent(AgentEvent::Turn { run, change }),
+            );
+        };
+        let text = |screen: &mut Screen| screen.render(120).1.join("\n");
+        let first = screen.start("Ordinary prompt");
+        screen.confirm(first);
+        finish(&mut screen, first, Outcome::Completed);
+        let run = send(&mut screen, "build", "app=one\ntwo;docs=three");
+        let folded = text(&mut screen);
+        assert!(folded.contains("› Ordinary prompt"), "{folded}");
+        assert!(folded.contains("▸ built app") && folded.contains("▸ built docs"));
+        assert!(!folded.contains("app=") && !folded.contains("three"));
+
+        // Each row is a stop and opens by itself.
+        screen.keys("G");
+        screen.keys("k");
+        screen.keys("za");
+        let open = text(&mut screen);
+        assert!(open.contains(" │ one") && open.contains(" ╰ two"), "{open}");
+        assert!(open.contains("▾ built app") && !open.contains("three"));
+
+        // A prompt that never arrived must show what was lost.
+        finish(&mut screen, run, Outcome::Failed("offline".into()));
+        let failed = text(&mut screen);
+        assert!(failed.contains("› app=one"), "{failed}");
+        assert!(failed.contains("two;docs=three") && failed.contains("Send failed"));
+
+        send(&mut screen, "broken", "Still readable");
+        let broken = text(&mut screen);
+        assert!(broken.contains("no renderer today"), "{broken}");
+        assert!(broken.contains("› Still readable"), "{broken}");
+    }
+}
+
+#[test]
+fn the_previous_tool_can_be_far_above_the_formatted_turns() {
+    for view in ["full", "compact"] {
+        let mut screen = projected_screen(&format!(
+            "naive.transcript.render = naive.transcript.views.{view}"
+        ));
+        for turn in 0..60 {
+            let run = screen.start(&format!("Prompt {turn}"));
+            screen.confirm(run);
+            if turn == 1 {
+                add_call(&mut screen, run, "far");
+            }
+            let change = Change::Finished(naive_client::Outcome::Completed);
+            screen.runtime.update(
+                &mut screen.app,
+                Msg::Agent(AgentEvent::Turn { run, change }),
+            );
+        }
+        screen.keys("G");
+        screen.keys("[i");
+        let text = screen.render(120).1.join("\n");
+        assert!(text.contains("› Prompt 2 "), "{text}");
+        let row = if view == "full" {
+            "▸ Read far"
+        } else {
+            "▸ 1 tool call"
+        };
+        assert!(text.contains(row), "{text}");
+        assert!(!text.contains("Prompt 59"), "{text}");
+    }
 }
 
 #[test]
@@ -1511,6 +1696,71 @@ fn compact_shows_a_pending_diff_until_the_request_is_resolved() {
         text.contains("▸ 1 edit") && !text.contains("after"),
         "{text}"
     );
+}
+
+#[test]
+fn custom_conversations_bind_projection_and_live_actions_to_each_split() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        local function outline(turn)
+          return { ui.text("Summary", {key = "label"}), ui.item(turn.prompt) }
+        end
+        local function live(turn)
+          local _, _, bytes = turn.latest_item("message")
+          return { { { text = "Stop " .. (bytes or 0), on_click = turn.interrupt } } }, 100
+        end
+        require("naive.defaults").setup {
+          sidebar = false,
+          conversation = function(ctx)
+            return ui.column {
+              ctx.owns_draft and ctx.activity { render = live } or nil,
+              ctx.history { render = not ctx.owns_draft and outline or nil },
+              ctx.requests(),
+              ctx.composer(),
+            }
+          end,
+        }
+        "#,
+    );
+    let run = screen.start("Inspect");
+    screen.confirm(run);
+    add_call(&mut screen, run, "alpha");
+    screen.keys(" wv");
+    let (hits, lines) = screen.render(120);
+    let text = lines.join("\n");
+    assert!(hits.redraw_at.is_some());
+    assert_eq!(text.matches("Summary").count(), 1, "{text}");
+    assert_eq!(text.matches("Inspect").count(), 2, "{text}");
+    assert_eq!(text.matches("Read alpha").count(), 1, "{text}");
+    assert!(!text.contains("interrupt"), "{text}");
+    assert!(lines[0].contains("Stop 0"), "{text}");
+
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Delta {
+                item: "reply".into(),
+                text: "sí".into(),
+            },
+        }),
+    );
+    let (hits, lines) = screen.render(120);
+    let column = lines[0]
+        .split_once("Stop 3")
+        .map(|(left, _)| left.chars().count())
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(column >= 60);
+    let event = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: column as u16,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    });
+    let click = input::command(&screen.app, &hits, &mut PendingKeys::default(), &event).unwrap();
+    let update = screen.runtime.update(&mut screen.app, Msg::Command(click));
+    assert_eq!(update.effect, Effect::Agent(Action::Interrupt(run)));
 }
 
 #[test]
@@ -1684,6 +1934,47 @@ fn scrolling_to_a_display_key_survives_expansion_and_updates_to_a_later_turn() {
 }
 
 #[tokio::test]
+async fn draft_placeholder_wraps_and_local_insert_keys_leave_the_draft_editable() {
+    use futures_util::FutureExt;
+    let source = r#"
+        require("naive.defaults").setup {
+          composer = function(ctx)
+            if not ctx.active then return end
+            local sample = "A long entry from the history of this conversation"
+            return naive.ui.input {
+              key = "history", buffer = ctx.draft, vim = true, max_rows = 3,
+              placeholder = sample, on_submit = function() end,
+              insert_keys = {
+                ["<Tab>"] = function(text)
+                  naive.sessions.set_draft(ctx.active, text .. sample, { undo = true })
+                end,
+                ["<Esc>"] = function() naive.notify("dismissed") end,
+              },
+            }
+          end,
+        }
+    "#;
+    let mut screen = projected_screen(source);
+    let (_, lines) = screen.render(30);
+    assert!(lines.join("").contains("conversation"), "{lines:?}");
+    let (mut app, _, mut tui, send) = scrolling_tui(24).await;
+    let runtime = &mut screen.runtime;
+    tui.draw(&mut app, runtime);
+    let panel = app.panels.prompt();
+    runtime.update(&mut app, Msg::Command(Command::EditField(panel)));
+    tui.draw(&mut app, runtime);
+    for key in [KeyCode::Esc, KeyCode::Tab] {
+        send(Event::Key(KeyEvent::from(key)));
+        let cmd = tui.next_command(&mut app).now_or_never().unwrap().unwrap();
+        assert!(matches!(cmd, Command::Input(..)));
+        runtime.update(&mut app, Msg::Command(cmd));
+        assert_eq!(app.mode(), Mode::Insert);
+        tui.draw(&mut app, runtime);
+    }
+    assert!(app.current().unwrap().draft.ends_with("conversation"));
+}
+
+#[tokio::test]
 async fn slash_menu_completes_the_draft_before_running_a_command() {
     use KeyCode::*;
     use futures_util::FutureExt;
@@ -1821,4 +2112,102 @@ async fn passive_views_block_covered_clicks_and_keep_the_keyboard_focus() {
     send(Event::Key(KeyEvent::from(KeyCode::Char('i'))));
     assert_eq!(tui.next_command(&mut app).await, Some(Command::Insert));
     assert_eq!(app.panel(), focus);
+}
+
+fn say(screen: &mut Screen, run: naive_client::RunId, text: String) {
+    let change = Change::Delta {
+        item: "answer".into(),
+        text,
+    };
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn { run, change }),
+    );
+}
+
+#[test]
+fn moving_between_visible_blocks_keeps_following_the_end() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    say(&mut screen, run, "line\n".repeat(40));
+    add_call(&mut screen, run, "alpha");
+    add_call(&mut screen, run, "beta");
+    screen.render(120);
+    let panel = screen.app.panel();
+    for key in ["k", "j", "k"] {
+        screen.keys(key);
+        // Output can arrive before the next frame.
+        assert_eq!(screen.app.view_anchor(panel, run.session), None, "{key}");
+        add_call(&mut screen, run, &format!("later-{key}"));
+    }
+    let selected = screen.app.panels.window(panel).unwrap().block;
+    assert!(selected.is_some());
+    add_call(&mut screen, run, "gamma");
+    let text = screen.render(120).1.join("");
+    assert!(text.contains("Read gamma"), "{text}");
+    assert!(!text.contains("New messages"), "{text}");
+    assert_eq!(screen.app.panels.window(panel).unwrap().block, selected);
+}
+
+#[test]
+fn reaching_the_end_without_scrolling_resumes_following() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    say(&mut screen, run, "Short reply\n".into());
+    add_call(&mut screen, run, "alpha");
+    screen.render(120);
+    let panel = screen.app.panel();
+    let anchor = |screen: &Screen| screen.app.view_anchor(panel, run.session);
+
+    // Everything fits, so there is nothing to miss after opening a body.
+    screen.keys("za");
+    assert!(screen.render(120).1.join("").contains("body-alpha"));
+    assert_eq!(anchor(&screen), None);
+    say(&mut screen, run, "More\n".into());
+    assert!(!screen.render(120).1.join("").contains("New messages"));
+
+    // Text that wraps in a narrow terminal can fit in a wide one.
+    say(&mut screen, run, "word ".repeat(150));
+    screen.render(40);
+    let (hits, _) = screen.render(40);
+    let scroll = &hits.scrolls.iter().find(|(id, _)| *id == panel).unwrap().1;
+    screen
+        .runtime
+        .update(&mut screen.app, Msg::Command(scroll.wheel_up[0].clone()));
+    say(&mut screen, run, "unread ".into());
+    screen.render(40);
+    say(&mut screen, run, "unread ".into());
+    assert!(screen.render(40).1.join("").contains("New messages"));
+    assert!(anchor(&screen).is_some());
+    let (hits, _) = screen.render(160);
+    assert_eq!(anchor(&screen), None);
+    // The footer goes first, so the stale notice needs another frame.
+    assert!(hits.redraw_at.is_some());
+    assert!(!screen.render(160).1.join("").contains("New messages"));
+}
+
+#[test]
+fn a_window_opened_at_the_first_turn_stays_there_until_the_user_moves() {
+    let mut screen = projected_screen(
+        r#"
+        naive.transcript.footer = require("naive.components.activity")
+        naive.ui.root(function(ctx)
+          return naive.ui.windows { key = "plan", resource = ctx.session.conversation, follow = false }
+        end)
+    "#,
+    );
+    let run = screen.start("First prompt");
+    say(&mut screen, run, "Short\n".into());
+    for _ in 0..2 {
+        say(&mut screen, run, "More\n".into());
+        let text = screen.render(120).1.join("");
+        assert!(!text.contains("New messages"), "{text}");
+    }
+    say(&mut screen, run, "line\n".repeat(60));
+    screen.render(120);
+    say(&mut screen, run, "Last line".into());
+    screen.render(120);
+    let text = screen.render(120).1.join("");
+    assert!(text.contains("First prompt"), "{text}");
+    assert!(!text.contains("Last line"), "{text}");
 }

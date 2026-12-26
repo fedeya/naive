@@ -27,10 +27,7 @@ M.tones = {
   },
 }
 
-local function exists(path)
-  local file <close> = io.open(path, "rb")
-  return file ~= nil
-end
+local function exists(path) return naive.fs.stat(path) ~= nil end
 
 local mac = exists("/usr/bin/afplay")
 
@@ -50,54 +47,55 @@ local fallbacks = {
 }
 local files = {}
 
--- Write each tone on first use. Renaming keeps another workspace from playing
--- a partial file.
+-- Write each tone on first use.
 local function render(name)
   local tone = assert(M.tones[name], "Unknown sound: " .. name)
   local saved = files[name]
   if saved and saved.tone == tone and exists(saved.path) then return saved.path end
   local path = require("naive.paths").data() .. "/sound-" .. name:gsub("[^%w_-]", "_") .. ".wav"
-  local partial = path .. "." .. tostring(tone):match("%w+$")
-  local file = io.open(partial, "wb")
-  if not file then return end
-  local written = file:write(require("naive.synth").wav(tone))
-  local closed = file:close()
-  if not (written and closed and os.rename(partial, path)) then
-    os.remove(partial)
-    return
-  end
+  if not naive.fs.write(path, require("naive.synth").wav(tone)) then return end
   files[name] = { tone = tone, path = path }
   return path
 end
 
-local function play(sound, fallback)
-  if naive.g.sounds == false or not sound then return end
+-- Several agents can finish together. Players that overlap only get louder, and
+-- a runaway plugin could queue hundreds of them.
+local playing = {}
+
+---@param kind string
+local function play(kind, sound)
+  if naive.g.sounds == false or not sound or playing[kind] then return end
   if type(sound) == "string" then
     local path = render(sound)
     if not path then
-      sound = fallback
+      sound = fallbacks[kind]
     elseif mac then
       sound = { "/usr/bin/afplay", path }
     else
       sound = { "canberra-gtk-play", "-f", path }
     end
   end
-  naive.system(sound, { cwd = "/", timeout = 3000 }, function() end)
+  playing[kind] = true
+  local ok, err = pcall(naive.system, sound, { cwd = "/", timeout = 3000 }, function() playing[kind] = nil end)
+  if not ok then
+    playing[kind] = nil
+    error(err, 0)
+  end
 end
 
 local group = naive.group("sounds", { clear = true })
 group:on("session.request", function()
-  play(M.request, fallbacks.request)
+  play("request", M.request)
 end, { desc = "Play input alert" })
 
-group:on("session.finish", function(event)
-  if event.outcome == "completed" then play(M.completed, fallbacks.completed) end
+group:on("session.idle", function(event)
+  if event.announce then play("completed", M.completed) end
 end, { desc = "Play completion alert" })
 
 -- Shells ring on every failed completion. Only a program that the user is not
 -- typing in needs a sound to be noticed.
 group:on("terminal.bell", function(event)
-  if not event.terminal.focused then play(M.bell, fallbacks.bell) end
+  if not event.terminal.focused then play("bell", M.bell) end
 end, { desc = "Play terminal bell" })
 
 function M.toggle()
@@ -117,7 +115,7 @@ function M.command(name)
   end
   M.completed = name
   naive.g.sounds = true
-  play(name, fallbacks.completed)
+  play("completed", name)
   naive.notify("Completion sound: " .. name)
 end
 

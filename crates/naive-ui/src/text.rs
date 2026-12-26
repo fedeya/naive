@@ -14,7 +14,7 @@ mod tool;
 pub use diff::{DiffLine, parse_diff};
 pub use html::{HtmlRows, html_rows};
 pub use syntax::highlight_rows;
-pub use thumbnail::{Graphic, PixelRow, Section, Thumbnail, Viewport};
+pub use thumbnail::{Graphic, PixelRow, Pixels, Section, Thumbnail, Viewport};
 pub use tool::ToolBody;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,6 +64,8 @@ pub struct TextRow {
     /// Upper and lower RGBA samples per cell for raster rows.
     pub pixels: Option<Box<PixelRow>>,
     pub background: Option<&'static str>,
+    /// The level of the heading this row belongs to.
+    pub heading: Option<u8>,
     /// Leading columns added by the layout, such as line numbers.
     pub inset: usize,
     /// Columns where a tab of the source became `TAB`.
@@ -71,6 +73,19 @@ pub struct TextRow {
     /// Blanks where wrapping broke the line before this row. None starts a line
     /// of the source.
     pub join: Option<String>,
+    /// Where this row draws the cells of a table.
+    pub cells: Option<Cells>,
+}
+
+/// The cells that a row of a table shows on one row of the screen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cells {
+    /// The row of the table. A row that wraps keeps its number on every line,
+    /// and a border has the number of the row before it.
+    pub row: usize,
+    /// The columns of each cell without its border and margins. A border has
+    /// none.
+    pub columns: Vec<Range<usize>>,
 }
 
 impl TextRow {

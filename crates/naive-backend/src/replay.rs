@@ -11,15 +11,24 @@ struct Protocol(Connection);
 
 impl Default for Protocol {
     fn default() -> Self {
+        Self::with_suggestions(false)
+    }
+}
+
+impl Protocol {
+    fn with_suggestions(enabled: bool) -> Self {
         let mut conn = Connection::new(&Provider {
             name: "codex".into(),
+            flags: [("prompt_suggestions".into(), enabled)].into(),
             module: "naive.backends.codex".into(),
             path: String::new(),
+            dirs: Vec::new(),
         })
         .unwrap();
         assert!(!conn.ready());
         assert!(
-            matches!(&conn.drain()[..], [Output::Send(req)] if req["method"]=="initialize" && req["id"]==0)
+            matches!(&conn.drain()[..], [Output::Send(req)] if req["method"]=="initialize" && req["id"]==0
+                && req["params"]["capabilities"]["experimentalApi"].as_bool().unwrap_or(false) == enabled)
         );
         let init = conn.receive(json!({"id":0, "result":{}})).unwrap();
         assert!(
@@ -28,15 +37,60 @@ impl Default for Protocol {
         assert!(conn.ready());
         Self(conn)
     }
-}
 
-impl Protocol {
     fn command(&mut self, action: Action) -> Vec<Output> {
         self.0.command(action).unwrap()
     }
     fn receive(&mut self, message: Value) -> Vec<Output> {
         self.0.receive(message).unwrap()
     }
+}
+
+#[test]
+fn setup_delivers_boolean_flags_to_plugins_before_initialization() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("demo.lua"),
+        r#"
+        return { connect = function(rpc, flags)
+            assert(flags.streaming == true and flags.prompt_suggestions == false)
+            assert(flags.model == nil and flags.unset == nil)
+            return { submit = function() end }
+        end }
+    "#,
+    )
+    .unwrap();
+    let lua = mlua::Lua::new();
+    lua.load("naive = { g = {} }").exec().unwrap();
+    crate::Registry::install(&lua).unwrap();
+    lua.globals()
+        .get::<mlua::Table>("package")
+        .unwrap()
+        .set("path", dir.path().join("?.lua"))
+        .unwrap();
+    lua.load(
+        r#"
+        naive.backends.register("demo", "demo")
+        naive.backends.setup("demo", { prompt_suggestions = false, model = "small" })
+        naive.backends.setup("*", { prompt_suggestions = true, streaming = true })
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let registry = crate::Registry::finish(&lua).unwrap();
+    assert_eq!(
+        registry.options["demo"],
+        [("model".into(), "small".into())].into()
+    );
+    assert!(!registry.options.contains_key("codex"));
+    assert!(
+        Connection::new(registry.get("demo").unwrap())
+            .unwrap()
+            .ready()
+    );
+    let mut codex = Connection::new(registry.get("codex").unwrap()).unwrap();
+    assert!(matches!(&codex.drain()[..], [Output::Send(req)]
+        if req["params"]["capabilities"]["experimentalApi"] == true));
 }
 
 fn submit(ws: &mut Workspace, session: SessionId, protocol: &mut Protocol) -> (RunId, Value) {
@@ -144,6 +198,55 @@ fn starting() -> (Protocol, RunId) {
 }
 
 #[test]
+fn sample_only_after_an_opted_in_draft_completes() {
+    for (enabled, draft, status) in [
+        (true, true, "completed"),
+        (false, true, "completed"),
+        (true, false, "completed"),
+        (true, true, "interrupted"),
+    ] {
+        let mut p = Protocol::with_suggestions(enabled);
+        let mut ws = Workspace::default();
+        let id = ws.open("/a".into());
+        ws.set_draft(id, "Review".into()).unwrap();
+        let mut submission = ws.submit(id).unwrap();
+        let run = submission.run;
+        assert!(submission.from_draft);
+        submission.from_draft = draft;
+        p.command(Action::Submit(submission));
+        p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+        p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+        let out = p.receive(json!({"method":"turn/completed","params":{
+            "threadId":"a","turn":{"id":"current","status":status}
+        }}));
+        assert!(matches!(
+            out.first(),
+            Some(Output::Event(AgentEvent::Turn {
+                change: Change::Finished(_),
+                ..
+            }))
+        ));
+        if !enabled || !draft || status != "completed" {
+            assert_eq!(out.len(), 1);
+            continue;
+        }
+        let Output::Send(req) = &out[1] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(req["method"], "thread/sample");
+        assert_eq!(req["params"]["threadId"], "a");
+        assert_eq!(req["params"]["expectedTurnId"], "current");
+        assert_eq!(req["params"]["effort"], "low");
+        let out =
+            p.receive(json!({"id":req["id"],"result":{"sourceTurnId":"current","text":"Fix it"}}));
+        assert!(
+            matches!(&out[..], [Output::Event(AgentEvent::Signal {run: id, data})]
+            if *id == run && data == &json!({"kind":"prompt_suggestion","text":"Fix it"}))
+        );
+    }
+}
+
+#[test]
 fn early_events_wait_for_the_matching_turn_and_final_text_replaces_deltas() {
     let (mut p, run) = starting();
     for turn in ["stale", "current"] {
@@ -164,6 +267,25 @@ fn early_events_wait_for_the_matching_turn_and_final_text_replaces_deltas() {
     assert!(
         matches!(&out[..],[Output::Event(AgentEvent::Turn{change:Change::Final{text,..},..})] if text=="final")
     );
+}
+
+#[test]
+fn token_usage_reports_the_latest_request_against_a_known_window() {
+    let (mut p, run) = starting();
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    let mut usage = |turn: &str, window: Value| {
+        p.receive(
+            json!({"method":"thread/tokenUsage/updated","params":{"threadId":"a","turnId":turn,
+            "tokenUsage":{"total":{"totalTokens":900},"last":{"totalTokens":120},"modelContextWindow":window}}}),
+        )
+    };
+    assert!(usage("current", Value::Null).is_empty());
+    assert!(usage("stale", json!(400)).is_empty());
+    let output = usage("current", json!(400));
+    let [Output::Event(AgentEvent::Context { run: id, context })] = &output[..] else {
+        panic!("{output:?}")
+    };
+    assert_eq!((*id, context.used, context.limit), (run, 120, 400));
 }
 
 #[test]
@@ -496,6 +618,8 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
             run,
             change: Change::Finished(Outcome::Completed),
         });
+        // Later turns work somewhere else, in the same open thread.
+        ws.relocate(session, "/trees/one".into());
         request
     };
     let start = send(
@@ -527,6 +651,7 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
         json!({"type":"workspaceWrite","networkAccess":true,"writableRoots":["/cache"],
             "excludeSlashTmp":false,"excludeTmpdirEnvVar":false})
     );
+    assert_eq!(turn["params"]["cwd"], "/trees/one");
     let turn = send(&mut p, &[("permissions", "full")]);
     assert_eq!(turn["params"]["sandboxPolicy"]["type"], "dangerFullAccess");
     assert_eq!(turn["params"]["approvalPolicy"], "never");
@@ -686,8 +811,10 @@ fn local_adapter(source: &str) -> (Protocol, RunId, Vec<Output>) {
     let mut protocol = Protocol(
         Connection::new(&Provider {
             name: "example".into(),
+            flags: Default::default(),
             module: "example".into(),
             path: dir.path().join("?.lua").to_str().unwrap().into(),
+            dirs: Vec::new(),
         })
         .unwrap(),
     );
@@ -908,6 +1035,70 @@ fn item_event(method: &str, item: &Value) -> Value {
 }
 
 #[test]
+fn retry_and_compaction_are_temporary_and_leave_notices_alone() {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let session = ws.open("/app".into());
+    submit(&mut ws, session, &mut p);
+    p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}})),
+    );
+    let error = |retry: bool, message: &str| {
+        json!({"method":"error","params":{"threadId":"a","turnId":"current",
+            "willRetry":retry,"error":{"message":message}}})
+    };
+    fn turn(ws: &Workspace) -> &naive_core::Turn {
+        ws.sessions()[0].active_turn().unwrap()
+    }
+    apply(&mut ws, p.receive(error(false, "Check permissions")));
+    apply(&mut ws, p.receive(error(true, "Waiting for the network")));
+    assert!(p.receive(error(true, "Reconnecting…")).is_empty());
+    assert_eq!(turn(&ws).activity.as_deref(), Some("reconnecting"));
+    assert_eq!(turn(&ws).notice.as_deref(), Some("Check permissions"));
+    let delta = |method: &str, id: &str| {
+        json!({"method":method,"params":{
+            "threadId":"a","turnId":"current","itemId":id,"delta":"ok"
+        }})
+    };
+    apply(
+        &mut ws,
+        p.receive(delta("item/commandExecution/outputDelta", "cmd")),
+    );
+    assert_eq!(turn(&ws).activity.as_deref(), Some("reconnecting"));
+    apply(&mut ws, p.receive(delta("item/agentMessage/delta", "m")));
+    assert_eq!(turn(&ws).activity, None);
+
+    let compact = json!({"type":"contextCompaction","id":"c"});
+    apply(&mut ws, p.receive(item_event("item/started", &compact)));
+    assert_eq!(turn(&ws).activity.as_deref(), Some("compacting"));
+    assert_eq!(turn(&ws).items.len(), 2);
+    apply(&mut ws, p.receive(item_event("item/completed", &compact)));
+    apply(&mut ws, p.receive(item_event("item/completed", &compact)));
+    assert_eq!(turn(&ws).activity, None);
+    assert_eq!(turn(&ws).notice.as_deref(), Some("Check permissions"));
+    assert_eq!(turn(&ws).items.len(), 3);
+    let marker = &turn(&ws).items[2];
+    assert_eq!(marker.info.kind, "compaction");
+
+    let (mut saved, id, mut p) = restored();
+    apply(
+        &mut saved,
+        p.receive(
+            json!({"id":1,"result":{"data":[{"status":"completed","items":[
+                {"type":"agentMessage","id":"before","text":"before"},compact,
+                {"type":"agentMessage","id":"after","text":"after"}
+            ]}]}}),
+        ),
+    );
+    let items = &saved.get(id).unwrap().turns[0].items;
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[1].info, marker.info);
+    assert_eq!(items[1].id, marker.id);
+}
+
+#[test]
 fn mcp_calls_match_in_live_and_saved_turns() {
     use naive_core::ItemStatus;
 
@@ -935,11 +1126,23 @@ fn mcp_calls_match_in_live_and_saved_turns() {
         "status":"failed","error":{"message":"Unavailable"},"result":null});
     let structured = json!({"type":"mcpToolCall","id":"links","server":"naive","tool":"list_links",
         "status":"completed","result":{"content":[],"structuredContent":{"links":{}}}});
-    for item in [&link, &failed, &structured] {
+    let task = json!({"type":"mcpToolCall","id":"task","server":"naive","tool":"delegate_task",
+        "arguments":{"task":"Review the\nparser"},"status":"completed","result":{"content":[],
+        "structuredContent":{"session_id":"0a-1","agent":"claude","model":"opus"}}});
+    for item in [&link, &failed, &structured, &task] {
         apply(&mut ws, p.receive(item_event("item/completed", item)));
     }
     let live = &ws.get(session).unwrap().latest().unwrap().items;
-    assert_eq!(live.len(), 3);
+    assert_eq!(live.len(), 4);
+    assert_eq!(live[3].info.kind, "agent");
+    assert_eq!(
+        live[3].info.title,
+        "Agent   Review the parser · claude opus"
+    );
+    assert_eq!(
+        live[3].info.data["agent"],
+        json!({"session":"0a-1","title":"Review the parser","spawn":true})
+    );
     assert_eq!(live[0].info.kind, "tool");
     assert_eq!(live[0].info.status, ItemStatus::Completed);
     assert_eq!(live[0].info.data["input"]["url"], url);
@@ -952,7 +1155,7 @@ fn mcp_calls_match_in_live_and_saved_turns() {
     apply(
         &mut saved,
         p.receive(json!({"id":1,"result":{"data":[{"status":"completed",
-            "items":[link,failed,structured]}]}})),
+            "items":[link,failed,structured,task]}]}})),
     );
     let items = &saved.get(id).unwrap().turns[0].items;
     assert_eq!(items.len(), live.len());
@@ -1190,11 +1393,11 @@ fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
     };
     accept(&mut ws, run, "codex");
     assert!(ws.set_backend(id, "claude".into(), true));
-    let other = ws.follow_up(id, "continue".into()).unwrap();
+    let other = ws.follow_up(id, "continue".into(), None).unwrap();
     assert_eq!(other.conversation, None);
     accept(&mut ws, other.run, "claude");
     assert!(ws.set_backend(id, "codex".into(), true));
-    let mut returning = ws.follow_up(id, "test".into()).unwrap();
+    let mut returning = ws.follow_up(id, "test".into(), None).unwrap();
     returning.conversation = Some(
         ws.get(id)
             .unwrap()
@@ -1211,7 +1414,43 @@ fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
 }
 
 #[test]
-fn image_previews_match_in_live_and_saved_turns() {
+fn a_thread_can_continue_in_another_session_after_its_turn_ends() {
+    let mut p = Protocol::default();
+    let mut ws = Workspace::default();
+    let first = ws.open("/app".into());
+    let (_, _) = submit(&mut ws, first, &mut p);
+    let started = p.receive(json!({"id":1,"result":{"thread":{"id":"native"}}}));
+    assert!(matches!(&started[..], [Output::Send(r)] if r["method"]=="turn/start"));
+    let out = p.receive(json!({"id":2,"result":{"turn":{"id":"turn"}}}));
+    apply(&mut ws, out);
+    let out = p.receive(
+        json!({"method":"turn/completed","params":{"threadId":"native",
+        "turn":{"id":"turn","status":"completed","items":[]}}}),
+    );
+    apply(&mut ws, out);
+
+    // The first session is deleted and its conversation imported again.
+    let second = ws.restore(
+        "/app".into(),
+        Record {
+            conversation: Some(ConversationRef {
+                provider: "codex".into(),
+                native_id: "native".into(),
+            }),
+            ..Record::new()
+        },
+    );
+    p.command(ws.load_history(second).unwrap());
+    let out = p.receive(json!({"id":3,"result":{"data":[]}}));
+    apply(&mut ws, out);
+    let (_, resume) = submit(&mut ws, second, &mut p);
+    assert_eq!(resume["method"], "thread/resume");
+    let out = p.receive(json!({"id":4,"result":{"thread":{"id":"native"}}}));
+    assert!(matches!(&out[..], [Output::Send(r)] if r["method"]=="turn/start"));
+}
+
+#[test]
+fn restored_files_reserve_the_same_space_as_live_images() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.png");
@@ -1262,8 +1501,16 @@ fn image_previews_match_in_live_and_saved_turns() {
     let items = &saved.get(id).unwrap().turns[0].items;
     assert_eq!(items.len(), live.len());
     for (a, b) in items.iter().zip(live) {
-        assert_eq!(a.info, b.info);
         assert_eq!(a.text, b.text);
+    }
+    assert_eq!(items[1].info, live[1].info);
+    assert_eq!(items[2].info, live[2].info);
+    let pending = &items[0].info.data["thumbnail"];
+    assert_eq!(items[3].info.data["images"][0]["thumbnail"], *pending);
+    assert_eq!(pending["source"]["path"], path.to_str().unwrap());
+    assert!(pending["graphic"].is_null());
+    for key in ["width", "height", "columns", "rows"] {
+        assert_eq!(pending[key], thumb[key]);
     }
 }
 
@@ -1296,15 +1543,15 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
     let text = format!(
         "{link} {link} [bad](missing.webm) ![web](https://example.org/a.mov) `[code](clip.mkv)`"
     );
-    let data = super::message_data(lua, &text, dir.path().to_str()).unwrap();
+    let data = super::message_data(lua, &text, dir.path().to_str(), false).unwrap();
     assert_eq!(data["images"].as_array().unwrap().len(), 1);
     let entry = &data["images"][0];
     assert_eq!(entry["offset"], link.len());
     assert_eq!(entry["video"], json!(path));
     assert_eq!(entry["thumbnail"]["width"], 64);
-    assert!(super::message_data(lua, link, None).is_none());
+    assert!(super::message_data(lua, link, None, false).is_none());
     assert_eq!(
-        super::message_data(lua, link, dir.path().to_str()).unwrap(),
+        super::message_data(lua, link, dir.path().to_str(), false).unwrap(),
         data
     );
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 1);
@@ -1316,12 +1563,12 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
         .unwrap();
     assert_eq!(
-        super::message_data(lua, link, dir.path().to_str()).unwrap(),
+        super::message_data(lua, link, dir.path().to_str(), false).unwrap(),
         data
     );
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 2);
     std::fs::write(path, b"invalid frame").unwrap();
-    assert!(super::message_data(lua, link, dir.path().to_str()).is_none());
+    assert!(super::message_data(lua, link, dir.path().to_str(), false).is_none());
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 3);
 }
 

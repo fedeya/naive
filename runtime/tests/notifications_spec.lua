@@ -52,6 +52,9 @@ end)
 
 t.it("identifies completed background turns and ignores interruptions", function()
   naive.group("github"):clear()
+  naive.sessions.list = function() return {} end
+  naive.group("delegation"):clear()
+  naive.group("schedules"):clear()
   naive.group("sounds"):clear()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local session = { id = 1, title = "Review parser", active = false }
@@ -61,6 +64,50 @@ t.it("identifies completed background turns and ignores interruptions", function
   local views = render()
   t.eq(1, #views)
   t.eq("Agent finished · Review parser", views[1].view[2].text)
+end)
+
+t.it("waits silently for background work to finish", function()
+  naive.sessions.list = function() return {} end
+  naive.group("delegation"):clear()
+  naive.group("schedules"):clear()
+  naive.group("github"):clear()
+  naive.group("sounds"):clear()
+  naive.defer = function(ms, callback) if ms == 0 then callback() end end
+  local session = { id = 1, title = "Review parser", active = false, background = 1 }
+  naive.emit("session.finish", { session = session, outcome = "completed" })
+  t.eq(nil, render())
+  session.background = 0
+  naive.emit("session.background", { session = session })
+  t.eq("Agent finished · Review parser", render()[1].view[2].text)
+end)
+
+t.it("keeps subagent results silent even after a report", function()
+  naive.sessions.list = function() return {} end
+  naive.group("delegation"):clear()
+  naive.group("schedules"):clear()
+  naive.group("github"):clear()
+  naive.group("sounds"):clear()
+  naive.defer = function(ms, callback) if ms == 0 then callback() end end
+  local delegated = {}
+  naive.group("spec"):on("session.idle", function(event) delegated[#delegated + 1] = event.delegated end)
+  local session = { id = 1, title = "Review parser", active = false, background = 0, links = { ["naive:report"] = "pending" } }
+  local function finish() naive.emit("session.finish", { session = session, outcome = "completed" }) end
+  finish()
+  -- Work that ends after the report does not call the user either.
+  session.background = 1
+  finish()
+  session.links["naive:report"], session.background = "sent", 0
+  naive.emit("session.background", { session = session })
+  t.eq(nil, render())
+  -- A subagent stays silent even after its first report.
+  session.parent, session.links["naive:subagent"] = 2, "spawn"
+  finish()
+  t.eq(nil, render())
+  session.parent, session.links = nil, {}
+  finish()
+  t.eq("Agent finished · Review parser", render()[1].view[2].text)
+  -- Other listeners hear about every turn.
+  t.eq({ true, true, false, false }, delegated)
 end)
 
 t.it("starts expiry on display and brings updated work to the front", function()
@@ -88,6 +135,9 @@ end)
 
 t.it("uses the installed provider for commands and agent completions", function(app)
   naive.group("github"):clear()
+  naive.sessions.list = function() return {} end
+  naive.group("delegation"):clear()
+  naive.group("schedules"):clear()
   naive.group("sounds"):clear()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local seen = {}
@@ -97,7 +147,7 @@ t.it("uses the installed provider for commands and agent completions", function(
   app:feed(":")
   app:filter("sounds")
   app:feed("<CR>")
-  naive.emit("session.finish", { session = { active = true }, outcome = "completed" })
+  naive.emit("session.finish", { session = { id = 1, active = true }, outcome = "completed" })
   t.eq({ { "Agent sounds off" }, { "Agent finished", "success" } }, seen)
   t.eq(nil, render())
 end)

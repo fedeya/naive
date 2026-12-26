@@ -20,14 +20,21 @@ struct Agent {
     sent: Vec<Value>,
     started: Vec<Spec>,
     killed: Vec<u64>,
+    directories: Vec<String>,
 }
 
 impl Agent {
     fn new() -> Self {
+        Self::with_suggestions(false)
+    }
+
+    fn with_suggestions(enabled: bool) -> Self {
         let protocol = Protocol::new(&Provider {
             name: "claude".into(),
             module: "naive.backends.claude".into(),
             path: String::new(),
+            dirs: Vec::new(),
+            flags: [("prompt_suggestions".into(), enabled)].into(),
         })
         .unwrap();
         assert!(protocol.ready() && protocol.command.is_none());
@@ -41,12 +48,14 @@ impl Agent {
             sent: vec![],
             started: vec![],
             killed: vec![],
+            directories: vec![],
         }
     }
 
     fn apply(&mut self, output: Vec<Output>) {
         for item in output {
             match item {
+                Output::Event(AgentEvent::Directory { path, .. }) => self.directories.push(path),
                 Output::Event(event) => assert!(self.workspace.apply(event)),
                 Output::Process(Request::Start(id, spec)) => {
                     self.process = id;
@@ -91,7 +100,7 @@ impl Agent {
 
     fn steer(&mut self, text: &str) -> String {
         self.workspace.set_draft(self.session, text.into());
-        let action = self.workspace.steer(self.session).unwrap();
+        let action = self.workspace.steer(self.session, None, None).unwrap();
         self.act(action);
         assert_eq!(self.sent.last().unwrap()["message"]["content"], text);
         self.prompt()
@@ -180,6 +189,76 @@ impl Agent {
 fn pair<'a>(spec: &'a Spec, flag: &str) -> Option<&'a str> {
     let at = spec.argv.iter().position(|arg| arg == flag)?;
     spec.argv.get(at + 1).map(String::as_str)
+}
+
+#[test]
+fn claude_suggestion_follows_the_result_once() {
+    let mut agent = Agent::with_suggestions(true);
+    let run = agent.submit("Review");
+    assert_eq!(
+        pair(&agent.started[0], "--prompt-suggestions"),
+        Some("true")
+    );
+    agent.begin();
+    let suggestion =
+        json!({"type":"prompt_suggestion","session_id":CONVERSATION,"suggestion":"Fix it"});
+    agent.receive(suggestion.clone());
+    agent.finish();
+    let out = agent
+        .protocol
+        .process(agent.process, Event::Message(suggestion.clone()))
+        .unwrap();
+    assert!(
+        matches!(&out[..], [Output::Event(AgentEvent::Signal {run: id, data})]
+        if *id == run && data == &json!({"kind":"prompt_suggestion","text":"Fix it"}))
+    );
+    agent.receive(suggestion);
+
+    // A follow-up should not kill a background process just to turn suggestions off.
+    agent.receive(json!({"type":"system","subtype":"background_tasks_changed",
+        "tasks":[{"task_id":"server"}]}));
+    let next = agent
+        .workspace
+        .follow_up(agent.session, "Continue".into(), None)
+        .unwrap();
+    agent.act(Action::Submit(next));
+    assert!(agent.killed.is_empty());
+    agent.begin();
+    agent.finish();
+    agent.receive(json!({"type":"prompt_suggestion","suggestion":"Ignore this"}));
+}
+
+#[test]
+fn temporary_activity_clears_before_the_turn_ends() {
+    let mut agent = Agent::new();
+    agent.submit("review");
+    agent.begin();
+    let compact = json!({"type":"system","subtype":"status","status":"compacting"});
+    agent.receive(compact.clone());
+    assert_eq!(agent.turn().activity.as_deref(), Some("compacting"));
+    assert!(agent.turn().notice.is_none());
+    agent.receive(json!({"type":"system","subtype":"status","status":null}));
+    assert_eq!(agent.turn().activity, None);
+    assert!(agent.turn().items.is_empty());
+    agent.receive(compact);
+    agent.receive(json!({"type":"system","subtype":"compact_boundary"}));
+    assert_eq!(agent.turn().activity, None);
+    assert_eq!(agent.turn().items.len(), 1);
+    assert_eq!(agent.turn().items[0].info.kind, "compaction");
+
+    agent.receive(json!({"type":"system","subtype":"api_retry","attempt":1,"max_retries":3}));
+    agent.receive(json!({"type":"stream_event","event":{"type":"ping"}}));
+    assert_eq!(agent.turn().activity.as_deref(), Some("retrying"));
+    agent.receive(
+        json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}),
+    );
+    assert_eq!(agent.turn().activity, None);
+    assert!(agent.turn().notice.is_none());
+    assert_eq!(agent.turn().status, Status::Running);
+
+    agent.receive(json!({"type":"system","subtype":"api_retry","attempt":2,"max_retries":3}));
+    agent.finish();
+    assert_eq!(agent.turn().activity, None);
 }
 
 #[test]
@@ -284,9 +363,22 @@ fn a_turn_streams_text_and_tools_and_ignores_other_turns() {
     agent.tool("mcp", "mcp__linear__get_issue", &json!({"id":"NAI-1"}));
     assert_eq!(agent.turn().items[3].info.title, "linear · get_issue");
     agent.output("mcp", "found", false, Value::Null);
+    // A message opens the session that received it, but did not start it.
+    let input = json!({"session_id":"0a-1","message":"Hi"});
+    for (id, server) in [("send", "naive"), ("other", "linear")] {
+        agent.tool(id, &format!("mcp__{server}__send_message"), &input);
+        agent.output(id, r#"{"session_id":"0a-1"}"#, false, Value::Null);
+    }
+    let items = &agent.turn().items;
+    assert_eq!(items[4].info.kind, "tool");
+    assert_eq!(
+        items[4].info.data["agent"],
+        json!({"session":"0a-1","spawn":false})
+    );
+    assert_eq!(items[5].info.data.get("agent"), None);
     agent.finish();
     assert_eq!(agent.outcome(), &Outcome::Completed);
-    assert_eq!(agent.turn().items.len(), 4);
+    assert_eq!(agent.turn().items.len(), 6);
 }
 
 #[test]
@@ -518,6 +610,60 @@ fn new_options_apply_before_the_prompt_or_fail_the_turn() {
 }
 
 #[test]
+fn worktrees_move_the_session_but_shell_directories_do_not() {
+    let mut agent = Agent::new();
+    let init =
+        |cwd: &str| json!({"type":"system","subtype":"init","cwd":cwd,"permissionMode":"default"});
+    agent.submit("one");
+    agent.begin();
+    agent.receive(init("/app"));
+    agent.finish();
+    agent.submit("two");
+    agent.begin();
+    // The shell ran `cd web` in the previous turn.
+    agent.receive(init("/app/web"));
+    assert!(agent.directories.is_empty());
+
+    agent.tool("enter", "EnterWorktree", &json!({"name":"fix"}));
+    agent.output(
+        "enter",
+        "Created",
+        false,
+        json!({"worktreePath":"/trees/fix","message":"Created"}),
+    );
+    assert_eq!(agent.directories, ["/trees/fix"]);
+    agent.finish();
+    // Following it keeps the process and what it runs in the background.
+    agent.workspace.relocate(agent.session, "/trees/fix".into());
+    agent.submit("three");
+    assert!(agent.killed.is_empty());
+    agent.begin();
+    agent.tool("exit", "ExitWorktree", &json!({"action":"keep"}));
+    agent.output(
+        "exit",
+        "Exited",
+        false,
+        json!({"worktreePath":"/trees/fix","originalCwd":"/app","restoredCwd":"/app"}),
+    );
+    assert_eq!(agent.directories, ["/trees/fix", "/app"]);
+    agent.finish();
+    agent.workspace.relocate(agent.session, "/app".into());
+
+    // Naive moved this one, so another process has to resume there.
+    agent.workspace.relocate(agent.session, "/trees/own".into());
+    agent.submit("four");
+    assert_eq!(agent.killed.len(), 1);
+    agent.exit(Exit::default());
+    let spec = agent.started.last().unwrap();
+    assert_eq!(spec.cwd.as_deref(), Some("/trees/own"));
+    assert_eq!(pair(spec, "--resume"), Some(CONVERSATION));
+    agent.begin();
+    // Claude can resume in a worktree that Naive has not heard of.
+    agent.receive(init("/trees/other"));
+    assert_eq!(agent.directories.last().unwrap(), "/trees/other");
+}
+
+#[test]
 fn failures_explain_themselves_and_the_next_prompt_starts_again() {
     let mut agent = Agent::new();
     agent.submit("one");
@@ -562,6 +708,113 @@ fn failures_explain_themselves_and_the_next_prompt_starts_again() {
 }
 
 #[test]
+fn context_use_combines_the_window_of_the_model_with_the_last_message() {
+    let mut agent = Agent::new();
+    let context = |agent: &Agent| {
+        let session = agent.workspace.get(agent.session).unwrap();
+        session.context.map(|c| (c.used, c.limit))
+    };
+    let usage = |agent: &mut Agent, parent: Value, cached: u64| {
+        agent.receive(json!({"type":"stream_event","parent_tool_use_id":parent,"event":{
+            "type":"message_delta","delta":{},"usage":{"input_tokens":2,"cache_creation_input_tokens":30,
+            "cache_read_input_tokens":cached,"output_tokens":8}}}));
+    };
+    let asked = |agent: &Agent| {
+        let asks = |m: &&Value| m["request"]["subtype"] == "get_context_usage";
+        agent.sent.iter().filter(asks).cloned().collect::<Vec<_>>()
+    };
+    agent.submit("one");
+    agent.begin();
+    usage(&mut agent, Value::Null, 60);
+    assert_eq!(context(&agent), None);
+    let request = asked(&agent).remove(0);
+    agent.receive(
+        json!({"type":"control_response","response":{"subtype":"success",
+        "request_id":request["request_id"],"response":{"totalTokens":5,"maxTokens":200}}}),
+    );
+    assert_eq!(context(&agent), Some((100, 200)));
+    // A subagent has a window of its own.
+    usage(&mut agent, "task".into(), 1000);
+    assert_eq!(context(&agent), Some((100, 200)));
+    agent.finish();
+    agent.submit("two");
+    agent.begin();
+    usage(&mut agent, Value::Null, 80);
+    assert_eq!(context(&agent), Some((120, 200)));
+    assert_eq!(asked(&agent).len(), 1);
+    // The totals count the shared context again for each model that answered.
+    agent.receive(json!({"type":"stream_event","parent_tool_use_id":null,"event":{
+        "type":"message_delta","delta":{},"usage":{"input_tokens":290,"output_tokens":9,"iterations":[
+            {"type":"message","input_tokens":140,"output_tokens":4},
+            {"type":"advisor_message","input_tokens":140,"output_tokens":4},
+            {"type":"message","input_tokens":150,"output_tokens":5}]}}}));
+    assert_eq!(context(&agent), Some((155, 200)));
+    agent.receive(json!({"type":"system","subtype":"compact_boundary",
+        "compact_metadata":{"trigger":"auto","pre_tokens":155,"post_tokens":20}}));
+    assert_eq!(context(&agent), Some((20, 200)));
+    // Claude can close a compaction with an empty message.
+    agent.receive(
+        json!({"type":"stream_event","parent_tool_use_id":null,"event":{
+        "type":"message_delta","delta":{},"usage":{"input_tokens":0,"output_tokens":0}}}),
+    );
+    assert_eq!(context(&agent), Some((20, 200)));
+    agent.finish();
+}
+
+#[test]
+fn background_work_lasts_until_claude_answers_its_last_task() {
+    let mut agent = Agent::new();
+    let count = |agent: &Agent| agent.workspace.get(agent.session).unwrap().background();
+    let tasks = |agent: &mut Agent, ids: &[&str]| {
+        let tasks: Vec<_> = ids.iter().map(|id| json!({"task_id":id})).collect();
+        agent.receive(json!({"type":"system","subtype":"background_tasks_changed","tasks":tasks}));
+    };
+    let notify = |agent: &mut Agent, id: &str| {
+        agent.receive(json!({"type":"system","subtype":"task_notification",
+            "task_id":id,"status":"completed"}));
+    };
+    let answer = |agent: &mut Agent| {
+        agent.receive(json!({"type":"system","subtype":"init"}));
+        agent.assistant(json!({"type":"text","text":"checked"}));
+        agent.receive(json!({"type":"result","subtype":"success","is_error":false,
+            "result":"checked","origin":{"kind":"task-notification"}}));
+    };
+
+    agent.submit("review");
+    agent.begin();
+    tasks(&mut agent, &["a", "b"]);
+    agent.finish();
+    assert_eq!(agent.outcome(), &Outcome::Completed);
+    assert_eq!(count(&agent), 2);
+
+    notify(&mut agent, "a");
+    tasks(&mut agent, &["b"]);
+    answer(&mut agent);
+    assert_eq!(count(&agent), 1);
+    // The list is empty before Claude starts to answer.
+    notify(&mut agent, "b");
+    tasks(&mut agent, &[]);
+    assert_eq!(count(&agent), 1);
+    answer(&mut agent);
+    assert_eq!(count(&agent), 0);
+
+    // A server from an earlier prompt says nothing about the next ones.
+    agent.submit("serve");
+    agent.begin();
+    tasks(&mut agent, &["server"]);
+    agent.finish();
+    assert_eq!(count(&agent), 1);
+    agent.submit("test");
+    assert_eq!(count(&agent), 0);
+    agent.begin();
+    tasks(&mut agent, &["server", "test"]);
+    agent.finish();
+    assert_eq!(count(&agent), 1);
+    agent.exit(Exit::default());
+    assert_eq!(count(&agent), 0);
+}
+
+#[test]
 fn only_a_few_idle_conversations_keep_their_process() {
     let mut agent = Agent::new();
     let mut closed = vec![];
@@ -592,7 +845,7 @@ fn only_a_few_idle_conversations_keep_their_process() {
         for item in agent.protocol.process(agent.process, end).unwrap() {
             match item {
                 Output::Process(Request::Close(id)) => closed.push(id),
-                Output::Event(event @ AgentEvent::Turn { .. }) => {
+                Output::Event(event) => {
                     assert!(agent.workspace.apply(event))
                 }
                 other => panic!("{other:?}"),

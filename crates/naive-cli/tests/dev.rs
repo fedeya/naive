@@ -60,16 +60,30 @@ fn input_resize_click_and_replay_share_the_rendered_frame() {
 }
 
 #[test]
-fn simulations_never_start_providers_or_plugin_processes() {
+fn simulations_never_start_providers_processes_or_connections() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| dev(dir.path(), args);
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let port = server.local_addr().unwrap().port().to_string();
     fs::write(
         dir.path().join("config.lua"),
         r#"
         naive.keymap.set("n", "X", function()
           naive.system({"touch", "leaked"}, {cwd="."}, function(r) naive.notify(r.error) end)
         end)
-    "#,
+        naive.keymap.set("n", "Y", function()
+          local address = "127.0.0.1:" .. PORT
+          naive.net.request("http://" .. address, {}, function(r) naive.notify("Request. " .. r.error) end)
+        end)
+        naive.keymap.set("n", "Z", function()
+          naive.net.connect({ port = PORT }, { on_close = function(e) naive.notify("Socket. " .. e) end })
+        end)
+        naive.keymap.set("n", "U", function()
+          naive.net.udp({ port = 0 }, { on_close = function(e) naive.notify("Datagrams. " .. e) end })
+        end)
+    "#
+        .replace("PORT", &port),
     )
     .unwrap();
     let scenario = include_str!("../../../examples/preview.json");
@@ -78,6 +92,12 @@ fn simulations_never_start_providers_or_plugin_processes() {
     let output = run(&["--config", "config.lua", "keys", "X"]);
     assert!(output.contains("Processes are disabled"), "{output}");
     assert!(!dir.path().join("leaked").exists());
+    for (key, kind) in [("Y", "Request."), ("Z", "Socket."), ("U", "Datagrams.")] {
+        let output = run(&["--config", "config.lua", "keys", key]);
+        let notice = format!("{kind} The network is disabled in previews");
+        assert!(output.contains(&notice), "{output}");
+    }
+    assert!(server.accept().is_err());
     run(&["fixture", scenario]);
     let requests = run(&["keys", "<prefix>sbeta<CR><leader>r"]);
     assert!(requests.contains("Approve") && requests.contains("Decline"));
@@ -157,12 +177,33 @@ fn scripts_drive_independent_clients_without_saving() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [
         "runtime/tests/headless.lua",
+        "runtime/tests/headless/activity.lua",
         "runtime/tests/headless/selection.lua",
+        "runtime/tests/headless/sidebar.lua",
         "examples/headless.lua",
     ] {
         dev(dir.path(), &["run", root.join(file).to_str().unwrap()]);
     }
     assert!(!dir.path().join("data/previews").exists());
+}
+
+#[test]
+fn epics_follow_their_tasks_and_share_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let config = dir.path().join("epic.lua");
+    fs::write(&config, "require('naive.epic').setup()").unwrap();
+    dev(
+        dir.path(),
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "run",
+            root.join("runtime/tests/headless/epic.lua")
+                .to_str()
+                .unwrap(),
+        ],
+    );
 }
 
 #[test]
@@ -256,4 +297,9 @@ fn modal_plugins_share_operators_and_registers_across_surfaces() {
 #[test]
 fn shared_visual_and_operator_mappings_resolve_ranges_on_the_focused_surface() {
     modal_scenario("ranges");
+}
+
+#[test]
+fn any_list_can_be_selected_and_copied_without_plugin_code() {
+    modal_scenario("lists");
 }

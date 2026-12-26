@@ -75,9 +75,8 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
         Some('g')
     );
     assert_eq!(parse("naive.g.prefix = nil").unwrap().keymap.prefix, None);
-    assert_eq!(defaults.title_model.as_deref(), Some("gpt-6-luna"));
-    let local = parse("naive.g.title_model = nil").unwrap();
-    assert!(local.title_model.is_none());
+    assert!(defaults.titles);
+    assert!(!parse("naive.g.titles = false").unwrap().titles);
     let defaults = defaults.keymap;
     assert_eq!(pending.push(&defaults, ' '), None);
     assert_eq!(pending.push(&defaults, 'p'), Some(Binding::Pick));
@@ -89,12 +88,10 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
         naive.keymap.del("n", "<leader>n")
         naive.keymap.set("n", "<leader>c", "sessions.new")
         naive.g.mapleader = ","
-        naive.g.title_model = "example-model"
     "#,
     )
     .unwrap();
     let config = load_file(&file).unwrap();
-    assert_eq!(config.title_model.as_deref(), Some("example-model"));
     let map = config.keymap;
     assert_eq!(map.hint(Binding::Pick), Some(",f"));
     assert_eq!(map.hint(Binding::NewSession), Some(",c"));
@@ -235,10 +232,11 @@ fn evaluated_lua_can_install_and_remove_insert_callbacks() {
 fn failed_actions_and_invalid_batches_preserve_live_bindings() {
     let config = parse(
         r#"
+        naive.keymap.set("n", "q", "quit")
         naive.keymap.set("n", "P", function()
           naive.keymap.del("n", "q")
           naive.keymap.set("n", "P", function() end)
-          naive.keymap.set("n", "<C-c>", "quit")
+          naive.keymap.set("n", "<C-i>", "quit")
         end)
         naive.keymap.set("n", "Y", function()
           naive.keymap.del("n", "q")
@@ -301,7 +299,7 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
         r#"naive.keymap.set("i", "<C-j>", "<Esc>")"#,
         r#"naive.keymap.set("i", "", "<Esc>")"#,
         r#"naive.g.insert_timeout = -1"#,
-        r#"naive.g.title_model = "" "#,
+        r#"naive.g.titles = "yes""#,
         r#"naive.ui.panel { title = "Bad\ntitle", text = "" }"#,
         r#"naive.ui.panel { title = "Missing text" }"#,
         "not valid lua",
@@ -618,6 +616,16 @@ fn leader_callback(map: &Keymap, ch: char) -> Command {
     Command::Callback(id)
 }
 
+/// The project's Neovim listens on a private socket, so links can reach it.
+fn assert_editor(spec: &naive_client::TerminalSpec) {
+    let [program, listen, socket, path] = &spec.argv[..] else {
+        panic!("{:?}", spec.argv)
+    };
+    assert_eq!([program, listen, path], ["nvim", "--listen", "."]);
+    // Unix sockets have a limit of about 100 bytes.
+    assert!(socket.starts_with('/') && socket.len() < 100, "{socket}");
+}
+
 #[test]
 fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
     let mut config = parse("").unwrap();
@@ -630,7 +638,7 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
     });
     app.dispatch(Command::Normal);
     let state = app.saved_state();
-    for (id, key, argv) in [(1, 't', vec![]), (2, 'e', vec!["nvim", "."])] {
+    for (id, key) in [(1, 't'), (2, 'e')] {
         let action = leader_callback(&config.keymap, key);
         assert_eq!(
             run(&mut config.runtime, &mut app, action),
@@ -644,7 +652,11 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
         else {
             panic!()
         };
-        assert_eq!(spec.argv, argv);
+        if key == 't' {
+            assert!(spec.argv.is_empty());
+        } else {
+            assert_editor(&spec);
+        }
         app.show_terminal(spec, naive_client::TerminalPlacement::Fullscreen)
             .unwrap();
         app.dispatch(Command::ToggleTerminal);
@@ -688,7 +700,7 @@ fn open_folder_in_neovim_without_creating_an_agent_session() {
     let Effect::Terminal(spec, naive_client::TerminalPlacement::Fullscreen) = update.effect else {
         panic!()
     };
-    assert_eq!(spec.argv, ["nvim", "."]);
+    assert_editor(&spec);
     app.show_terminal(spec, naive_client::TerminalPlacement::Fullscreen)
         .unwrap();
     assert!(app.saved_state().sessions.is_empty());
@@ -831,11 +843,15 @@ fn window_key(map: &Keymap, keys: &str) -> Command {
 }
 
 mod checkouts;
+mod delegation;
 mod lua;
+mod moves;
+mod net;
 mod options;
 mod picker;
 mod process;
 mod requests;
+mod runtimepath;
 mod sessions;
 mod workspace;
 

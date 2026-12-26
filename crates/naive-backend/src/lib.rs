@@ -1,16 +1,21 @@
 //! Backend modules run in their own Lua states. Only module names, paths and
 //! ordinary Rust messages cross the boundary with the configuration VM.
+mod fs;
 mod process;
 mod protocol;
+pub mod runtimepath;
 mod thumbnail;
-mod title;
 mod transport;
 
+pub use fs::fs_api;
 pub use protocol::InMemory;
 pub use thumbnail::{OriginalImage, decode_image, graphic, original_image};
 pub use transport::{Event, Host, failure};
 
-use std::collections::HashMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value};
 use naive_core::Settings;
@@ -20,9 +25,10 @@ pub struct Provider {
     pub name: String,
     module: String,
     path: String,
+    dirs: Vec<PathBuf>,
+    flags: BTreeMap<String, bool>,
 }
 
-#[derive(Clone)]
 pub struct Registry {
     pub default: String,
     /// Option values from init.lua, by backend.
@@ -36,7 +42,13 @@ const EVERY: &str = "*";
 
 /// Values passed to `naive.backends.setup` while init.lua runs.
 #[derive(Default)]
-struct Defaults(HashMap<String, Settings>);
+struct Defaults(HashMap<String, BTreeMap<String, Setting>>);
+
+#[derive(Clone)]
+enum Setting {
+    Choice(String),
+    Flag(bool),
+}
 
 /// Every registered ID, once init.lua has run.
 struct Names(Vec<String>);
@@ -87,12 +99,21 @@ impl Registry {
             "setup",
             lua.create_function(|lua, (name, options): (String, Table)| {
                 let options = options
-                    .pairs::<String, mlua::LuaString>()
-                    .map(|pair| pair.and_then(|(id, value)| Ok((id, value.to_str()?.to_owned()))))
-                    .collect::<Result<Settings>>()
-                    .map_err(|_| {
-                        mlua::Error::runtime("Expected a table of option names and string values")
-                    })?;
+                    .pairs::<String, Value>()
+                    .map(|pair| {
+                        let (id, value) = pair?;
+                        let setting = match value {
+                            Value::String(text) => Setting::Choice(text.to_str()?.to_owned()),
+                            Value::Boolean(flag) => Setting::Flag(flag),
+                            _ => {
+                                return Err(mlua::Error::runtime(format!(
+                                    "Expected a string or boolean for backend setting {id}"
+                                )));
+                            }
+                        };
+                        Ok((id, setting))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 lua.app_data_mut::<Defaults>()
                     .ok_or_else(|| mlua::Error::runtime("Set up backends in init.lua"))?
                     .0
@@ -120,7 +141,8 @@ impl Registry {
             .globals()
             .get::<Table>("package")?
             .get::<String>("path")?;
-        let providers = lua
+        let dirs = runtimepath::dirs(lua);
+        let mut providers = lua
             .remove_app_data::<HashMap<String, String>>()
             .ok_or_else(|| mlua::Error::runtime("Missing backend registry"))?
             .into_iter()
@@ -131,6 +153,8 @@ impl Registry {
                         name,
                         module,
                         path: path.clone(),
+                        dirs: dirs.clone(),
+                        flags: BTreeMap::new(),
                     },
                 )
             })
@@ -143,16 +167,25 @@ impl Registry {
         let mut names: Vec<_> = providers.keys().cloned().collect();
         names.sort();
         lua.set_app_data(Names(names));
-        let mut options = lua.remove_app_data::<Defaults>().unwrap_or_default().0;
-        let shared = options.remove(EVERY).unwrap_or_default();
-        if let Some(name) = options.keys().find(|name| !providers.contains_key(*name)) {
+        let mut defaults = lua.remove_app_data::<Defaults>().unwrap_or_default().0;
+        let shared = defaults.remove(EVERY).unwrap_or_default();
+        if let Some(name) = defaults.keys().find(|name| !providers.contains_key(*name)) {
             return Err(mlua::Error::runtime(format!("Unknown backend · {name}")));
         }
-        // A backend's own values win, whichever call came first.
-        for name in providers.keys().filter(|_| !shared.is_empty()) {
-            let own = options.entry(name.clone()).or_default();
-            for (id, value) in &shared {
-                own.entry(id.clone()).or_insert_with(|| value.clone());
+        let mut options = HashMap::<String, Settings>::new();
+        for (name, provider) in &mut providers {
+            // Resolve precedence before separating connection flags from session choices.
+            let mut settings = shared.clone();
+            settings.extend(defaults.remove(name).unwrap_or_default());
+            for (id, setting) in settings {
+                match setting {
+                    Setting::Choice(value) => {
+                        options.entry(name.clone()).or_default().insert(id, value);
+                    }
+                    Setting::Flag(value) => {
+                        provider.flags.insert(id, value);
+                    }
+                }
             }
         }
         Ok(Self {
@@ -208,6 +241,12 @@ impl Provider {
             .transpose()
     }
 
+    /// Bundled backend modules that a file in the runtimepath replaces.
+    pub fn replacements(&self) -> Result<BTreeMap<String, runtimepath::Replacement>> {
+        let (lua, _) = self.load()?;
+        runtimepath::replacements(&lua)
+    }
+
     fn load(&self) -> Result<(Lua, Table)> {
         self.load_in(Lua::new())
     }
@@ -215,6 +254,7 @@ impl Provider {
     fn load_in(&self, lua: Lua) -> Result<(Lua, Table)> {
         let package = lua.globals().get::<Table>("package")?;
         package.set("path", self.path.clone())?;
+        runtimepath::install(&lua, self.dirs.clone())?;
         let preload = package.get::<Table>("preload")?;
         for (name, source) in [
             (
@@ -258,12 +298,8 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/codex/history.lua"),
             ),
             (
-                "naive.backends.title",
-                include_str!("../../../runtime/lua/naive/backends/title.lua"),
-            ),
-            (
-                "naive.backends.codex.title",
-                include_str!("../../../runtime/lua/naive/backends/codex/title.lua"),
+                "naive.backends.session",
+                include_str!("../../../runtime/lua/naive/backends/session.lua"),
             ),
             (
                 "naive.backends.claude",
@@ -298,8 +334,20 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/questions.lua"),
             ),
             (
+                "naive.backends.compaction",
+                include_str!("../../../runtime/lua/naive/backends/compaction.lua"),
+            ),
+            (
+                "naive.backends.activity",
+                include_str!("../../../runtime/lua/naive/backends/activity.lua"),
+            ),
+            (
                 "naive.backends.thinking",
                 include_str!("../../../runtime/lua/naive/backends/thinking.lua"),
+            ),
+            (
+                "naive.backends.images",
+                include_str!("../../../runtime/lua/naive/backends/images.lua"),
             ),
             (
                 "naive.backends.diff",
@@ -310,9 +358,7 @@ impl Provider {
         }
         let api = lua.create_table()?;
         api.set("json", json_api(&lua)?)?;
-        let fs = lua.create_table()?;
-        fs.set("stat", lua.create_function(stat)?)?;
-        api.set("fs", fs)?;
+        api.set("fs", fs_api(&lua)?)?;
         api.set("thumbnail", lua.create_function(thumbnail::thumbnail)?)?;
         api.set(
             "markdown_links",
@@ -320,43 +366,12 @@ impl Provider {
         )?;
         api.set("version", env!("CARGO_PKG_VERSION"))?;
         lua.globals().set("naive", &api)?;
-        let images = lua
-            .load(include_str!(
-                "../../../runtime/lua/naive/backends/images.lua"
-            ))
-            .set_name("naive.backends.images")
-            .eval::<mlua::Function>()?;
-        api.set("message_data", images)?;
-        let module = lua
-            .globals()
-            .get::<mlua::Function>("require")?
-            .call::<Table>(self.module.clone())?;
+        let require = lua.globals().get::<mlua::Function>("require")?;
+        let images = require.call::<Table>("naive.backends.images")?;
+        api.set("message_data", images.get::<mlua::Function>("message")?)?;
+        let module = require.call::<Table>(self.module.clone())?;
         Ok((lua, module))
     }
-}
-
-fn stat(lua: &Lua, path: String) -> Result<Option<Table>> {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return Ok(None);
-    };
-    let kind = if meta.is_file() {
-        "file"
-    } else if meta.is_dir() {
-        "directory"
-    } else {
-        "other"
-    };
-    let stat = lua.create_table()?;
-    stat.set("type", kind)?;
-    stat.set("size", meta.len())?;
-    if let Ok(time) = meta.modified() {
-        let nanos = match time.duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => d.as_nanos() as i128,
-            Err(e) => -(e.duration().as_nanos() as i128),
-        };
-        stat.set("mtime", i64::try_from(nanos).ok())?;
-    }
-    Ok(Some(stat))
 }
 
 /// Shared JSON conversion for worker and controller scripts.

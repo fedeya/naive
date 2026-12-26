@@ -224,8 +224,7 @@ impl Vim {
                     || app
                         .keymap
                         .control(c)
-                        .is_some_and(|action| !insert || matches!(action, Binding::Panel(_)))
-                    || c == 'c')
+                        .is_some_and(|action| !insert || matches!(action, Binding::Panel(_))))
             {
                 self.cancel();
                 return None;
@@ -902,7 +901,9 @@ impl Vim {
             .min(lines.len().saturating_sub(h))
             .max((cursor.0 + 1).saturating_sub(h));
         if self.state.text.is_empty() {
-            frame.render_widget(hint.fg(palette.fg("muted")), area);
+            for ((_, line), row) in naive_ui::draft_rows(hint, area.width).zip(area.rows()) {
+                frame.render_widget(line.fg(palette.fg("muted")), row);
+            }
         }
         let selection = self.selection(at);
         let block = self
@@ -928,7 +929,7 @@ impl Vim {
                     continue;
                 };
                 for col in columns {
-                    frame.buffer_mut()[(row.x + col as u16, row.y)].set_bg(palette.bg("selected"));
+                    palette.select(&mut frame.buffer_mut()[(row.x + col as u16, row.y)]);
                 }
             }
         }
@@ -985,6 +986,7 @@ mod tests {
             hits.panels.push((id, Rect::new(0, 10, 50, 4)));
             hits.panels
                 .push((app.panels.transcript(), Rect::new(0, 0, 50, 10)));
+            hits.report(&mut app);
             Self {
                 app,
                 vim: Vim::default(),
@@ -1205,7 +1207,7 @@ mod tests {
         editor.event(Event::Paste("first\n\nthird".into()));
         editor.keys("\x1bVk");
         let mut theme = naive_ui::Theme::default();
-        theme.styles.entry("selected".into()).or_default().bg = Some([1, 2, 3]);
+        theme.styles.entry("text.selected".into()).or_default().bg = Some([1, 2, 3]);
         let palette = Palette(theme.into());
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 3)).unwrap();
         term.draw(|frame| {
@@ -1215,9 +1217,9 @@ mod tests {
         })
         .unwrap();
         let buffer = term.backend().buffer();
-        assert_ne!(buffer[(8, 0)].bg, palette.bg("selected"));
-        assert_eq!(buffer[(8, 1)].bg, palette.bg("selected"));
-        assert_eq!(buffer[(8, 2)].bg, palette.bg("selected"));
+        assert_ne!(buffer[(8, 0)].bg, palette.bg("text.selected"));
+        assert_eq!(buffer[(8, 1)].bg, palette.bg("text.selected"));
+        assert_eq!(buffer[(8, 2)].bg, palette.bg("text.selected"));
     }
 
     #[test]

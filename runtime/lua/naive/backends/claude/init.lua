@@ -18,6 +18,7 @@
 ---@field lines string[]
 
 ---@class Naive.ClaudeMessage
+---@field suggestion? string
 ---@field type string
 ---@field subtype? string
 ---@field content? unknown
@@ -44,10 +45,8 @@
 ---@field user_message_uuid? string
 ---@field command_uuid? string
 ---@field state? string
----@field tasks? table[]
+---@field tasks? {task_id?: string}[]
 ---@field permissionMode? string
----@field attempt? integer
----@field max_retries? integer
 ---@field status? string
 ---@field request_id? string
 ---@field request? Naive.ClaudeRequest
@@ -73,6 +72,7 @@
 ---@field sent boolean
 ---@field steering? {uuid: string, done: fun(error?: string), previous?: Naive.ClaudeMessage}
 ---@field begun boolean
+---@field activity? string
 ---@field interrupted boolean
 ---@field spoke boolean
 ---@field message? string The message that is arriving.
@@ -81,22 +81,33 @@
 ---@field counts table<string, {streamed: integer, final: integer}> Text and thinking blocks counted separately per message.
 ---@field items table<string, Naive.ItemSnapshot> Tools without a result.
 ---@field requests table<string, Naive.ClaudePending>
+---@field moves table<string, true> Calls that enter or leave a worktree.
 
 ---@class Naive.ClaudeConversation
+---@field suggest? boolean Expect one suggestion after a successful result.
 ---@field integration? Naive.AgentIntegration
 ---@field id? string
----@field cwd string
+---@field cwd string Where Naive last asked it to work.
+---@field located? string Where Claude went by itself. It returns there when resumed.
 ---@field process? Naive.WorkerProcess
 ---@field launch? Naive.ClaudeLaunch
 ---@field mode? string
 ---@field turn? Naive.ClaudeTurn
 ---@field fresh? boolean Whether the process has not reported its settings yet.
 ---@field failure? string
----@field tasks integer Commands still running in the background.
+---@field run? Naive.Run The latest one, which also reports work that outlives it.
+---@field tasks table[] Commands and agents still running in the background.
+---@field earlier table<string, true> Tasks from before the latest prompt, such as a development server.
+---@field woken boolean Claude is answering a finished task without a prompt.
+---@field background integer What the latest run reported.
 ---@field used integer
+---@field tokens? integer Tokens that the last message left in the conversation.
+---@field window? integer Tokens that fit in the model of this process.
 ---@field controls table<string, fun(reply: table?, err: string?)>
 
 local worker = naive --[[@as Naive.Worker]]
+local activity = require("naive.backends.activity")
+local compaction = require("naive.backends.compaction")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
@@ -136,8 +147,9 @@ local function session_rules(request)
   return #modes > 0 and modes or nil
 end
 
+---@param flags table<string, boolean>
 ---@return Naive.Handlers
-local function connect()
+local function connect(_, flags)
   ---@type table<integer, Naive.ClaudeConversation>, integer
   local conversations, clock = {}, 0
   local program = assert(backend.program)
@@ -167,7 +179,8 @@ local function connect()
     ---@type Naive.ClaudeConversation[]
     local idle = {}
     for _, conversation in pairs(conversations) do
-      if conversation.process and not conversation.turn and conversation.tasks == 0 then
+      if conversation.process and not conversation.turn and #conversation.tasks == 0
+          and not conversation.woken then
         idle[#idle + 1] = conversation
       end
     end
@@ -176,6 +189,18 @@ local function connect()
       idle[i].process:close()
       idle[i].process = nil
     end
+  end
+
+  -- A finished task wakes Claude, so the work goes on until that answer ends.
+  ---@param conversation Naive.ClaudeConversation
+  local function background(conversation)
+    local count = conversation.woken and 1 or 0
+    for _, task in ipairs(conversation.tasks) do
+      if not conversation.earlier[task.task_id or ""] then count = count + 1 end
+    end
+    if count == conversation.background then return end
+    conversation.background = count
+    conversation.run:background(count)
   end
 
   ---@param conversation Naive.ClaudeConversation
@@ -192,8 +217,18 @@ local function connect()
         if item then turn.run:item(item) end
       end
     end
+    conversation.suggest = conversation.suggest and status == "completed"
     turn.run:finish(status, reason)
     retire()
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param tokens? integer
+  local function context(conversation, tokens)
+    conversation.tokens = tokens or conversation.tokens
+    if conversation.tokens and conversation.window then
+      conversation.run:context(conversation.tokens, conversation.window)
+    end
   end
 
   ---@param conversation Naive.ClaudeConversation
@@ -208,6 +243,15 @@ local function connect()
     end
     conversation.id, turn.begun = id, true
     turn.run:started(id)
+    if conversation.window then return end
+    -- Messages count tokens but never name the window of the model.
+    local process = conversation.process
+    control(conversation, { subtype = "get_context_usage" }, function(usage)
+      local window = type(usage) == "table" and usage.maxTokens
+      if conversation.process ~= process or type(window) ~= "number" or window <= 0 then return end
+      conversation.window = window
+      context(conversation)
+    end)
   end
 
   ---@param conversation Naive.ClaudeConversation
@@ -240,10 +284,21 @@ local function connect()
     return id .. ":" .. count[kind]
   end
 
-  ---@param turn Naive.ClaudeTurn
+  ---@param conversation Naive.ClaudeConversation
   ---@param event table
-  local function stream(turn, event)
-    if event.type == "message_start" then
+  local function stream(conversation, event)
+    local turn = assert(conversation.turn)
+    if event.type == "message_delta" then
+      local usage = type(event.usage) == "table" and event.usage or {}
+      -- The totals of a message that consulted another model repeat its context.
+      for _, step in ipairs(worker.json.is_array(usage.iterations) and usage.iterations or {}) do
+        if step.type == "message" then usage = step end
+      end
+      local function count(key) return type(usage[key]) == "number" and usage[key] or 0 end
+      local input = count("input_tokens") + count("cache_creation_input_tokens") + count("cache_read_input_tokens")
+      -- Without input this is a placeholder.
+      if input > 0 then context(conversation, input + count("output_tokens")) end
+    elseif event.type == "message_start" then
       turn.message = event.message.id
     elseif event.type == "content_block_start" then
       local block = event.content_block
@@ -292,19 +347,34 @@ local function connect()
       elseif block.type == "tool_use" and block.name ~= "ExitPlanMode" then
         local item = tools.start(block.id, block.name, block.input, true)
         turn.items[block.id] = item
+        if block.name == "EnterWorktree" or block.name == "ExitWorktree" then turn.moves[block.id] = true end
         turn.run:item(item)
       end
     end
   end
 
+  ---@param conversation Naive.ClaudeConversation
+  ---@param cwd? string
+  local function locate(conversation, cwd)
+    if not cwd or cwd == (conversation.located or conversation.cwd) then return end
+    conversation.located = cwd
+    conversation.run:directory(cwd)
+  end
+
+  ---@param conversation Naive.ClaudeConversation
   ---@param turn Naive.ClaudeTurn
   ---@param message Naive.ClaudeMessage
-  local function results(turn, message)
+  local function results(conversation, turn, message)
     local content = message.message.content
     for _, block in ipairs(type(content) == "table" and content or {}) do
       local item = block.type == "tool_result" and turn.items[block.tool_use_id]
       if item then
         turn.items[block.tool_use_id] = nil
+        local detail = message.tool_use_result
+        if turn.moves[block.tool_use_id] and type(detail) == "table" then
+          -- Leaving a worktree also names the one it left.
+          locate(conversation, str(detail.restoredCwd) or str(detail.originalCwd) or str(detail.worktreePath))
+        end
         local done = tools.finish(item, block, message.tool_use_result)
         if done.status == "declined" and turn.interrupted then done.status = "interrupted" end
         turn.run:item(done)
@@ -321,7 +391,8 @@ local function connect()
     if not turn or not turn.begun then
       -- A failure to start arrives before the prompt is accepted.
       if message.is_error then conversation.failure = reason end
-      return
+      conversation.woken = false
+      return background(conversation)
     end
     local prompt = str(message.user_message_uuid)
     if prompt and prompt ~= turn.uuid then return end
@@ -472,11 +543,23 @@ local function connect()
         end
       end
       return
+    elseif kind == "prompt_suggestion" then
+      if not turn and conversation.suggest and message.session_id == conversation.id and str(message.suggestion) then
+        conversation.suggest = false
+        conversation.run:signal { kind = "prompt_suggestion", text = message.suggestion }
+      end
+      return
     elseif kind == "result" then
       return result(conversation, message)
     elseif kind == "system" and message.subtype == "background_tasks_changed" then
-      conversation.tasks = #message.tasks
-      return
+      conversation.tasks = message.tasks
+      return background(conversation)
+    elseif not turn and kind == "system"
+        and (message.subtype == "task_notification" or message.subtype == "init") then
+      -- The notification precedes the empty task list and the answer.
+      conversation.suggest = false
+      conversation.woken = true
+      return background(conversation)
     end
     if not turn then return end
     local pending = turn.steering
@@ -508,21 +591,34 @@ local function connect()
       -- Another turn, or a subagent that has its own item.
       return
     elseif kind == "stream_event" then
-      stream(turn, message.event)
+      if message.event.type ~= "ping" then activity(turn, nil) end
+      stream(conversation, message.event)
     elseif kind == "assistant" then
+      activity(turn, nil)
       assistant(turn, message)
     elseif kind == "user" then
-      results(turn, message)
+      results(conversation, turn, message)
     elseif kind == "system" and message.subtype == "init" and conversation.fresh then
       -- An organization can forbid a mode. Approvals change it later on purpose.
       conversation.fresh = false
+      -- Later in the process, this follows every cd in a shell command.
+      locate(conversation, str(message.cwd))
       if options.mode(message.permissionMode) ~= conversation.mode then
         turn.run:notice("Claude Code is using other permissions · " .. tostring(message.permissionMode))
       end
     elseif kind == "system" and message.subtype == "api_retry" then
-      turn.run:notice(("Claude is not responding · retry %d of %d"):format(message.attempt, message.max_retries))
-    elseif kind == "system" and message.subtype == "status" and message.status == "compacting" then
-      turn.run:notice("Compacting the conversation")
+      activity(turn, "retrying")
+    elseif kind == "system" and message.subtype == "status" then
+      if message.status == "compacting" then
+        activity(turn, "compacting")
+      elseif turn.activity == "compacting" then
+        activity(turn, nil)
+      end
+    elseif kind == "system" and message.subtype == "compact_boundary" then
+      activity(turn, nil)
+      turn.run:item(compaction(str(message.uuid) or uuid()))
+      local tokens = type(message.compact_metadata) == "table" and message.compact_metadata.post_tokens
+      if type(tokens) == "number" then context(conversation, tokens) end
     end
   end
 
@@ -552,7 +648,8 @@ local function connect()
     table.move(launch.args, 1, #launch.args, #command + 1, command)
     if conversation.id then table.move({ "--resume", conversation.id }, 1, 2, #command + 1, command) end
     conversation.launch, conversation.mode, conversation.fresh = launch, launch.mode, true
-    conversation.controls, conversation.tasks, conversation.failure = {}, 0, nil
+    conversation.controls, conversation.tasks, conversation.failure = {}, {}, nil
+    conversation.window = nil
     ---@type Naive.WorkerProcess
     local process
     process = worker.spawn(command, {
@@ -563,6 +660,8 @@ local function connect()
       on_exit = function(exit)
         if conversation.process ~= process then return end
         conversation.process = nil
+        conversation.tasks, conversation.woken = {}, false
+        background(conversation)
         if conversation.launch ~= launch then
           -- It only stopped to apply other options.
           start(conversation, conversation.launch)
@@ -635,21 +734,34 @@ local function connect()
     local conversation = conversations[run.session]
     if not conversation or conversation.id ~= native_id then
       if conversation and conversation.process then conversation.process:kill() end
-      conversation = { id = native_id, cwd = cwd, tasks = 0, used = 0, controls = {} }
+      conversation = { id = native_id, cwd = cwd, tasks = {}, used = 0, controls = {} }
       conversation.integration = integration
       conversations[run.session] = conversation
     end
+    local moved = cwd ~= conversation.cwd and cwd ~= conversation.located
+    if moved then conversation.located = nil end
+    conversation.cwd = cwd
     clock = clock + 1
     conversation.used = clock
+    conversation.run, conversation.background, conversation.woken = run, 0, false
+    conversation.earlier = {}
+    for _, task in ipairs(conversation.tasks) do
+      if task.task_id then conversation.earlier[task.task_id] = true end
+    end
     conversation.turn = {
       run = run, text = text, uuid = uuid(), sent = false, begun = false, interrupted = false, spoke = false,
-      counts = {}, items = {}, requests = {}, thoughts = {},
+      counts = {}, items = {}, requests = {}, thoughts = {}, moves = {},
     }
-    local launch = options.launch(chosen)
+    local suggest = run.from_draft and flags.prompt_suggestions == true
+    -- Changing this CLI flag restarts Claude. Keep its background commands alive.
+    if conversation.process and #conversation.tasks > 0 then suggest = conversation.launch.suggest end
+    conversation.suggest = run.from_draft and suggest
+    local launch = options.launch(chosen, suggest)
     if not conversation.process then
       start(conversation, launch)
       send(conversation)
-    elseif conversation.launch.key ~= launch.key then
+    elseif moved or conversation.launch.key ~= launch.key then
+      -- A process cannot change its directory. Another one resumes there.
       conversation.launch = launch
       conversation.process:kill()
     elseif conversation.mode ~= launch.mode then
@@ -670,16 +782,6 @@ end
 backend = {
   connect = connect,
   program = "claude",
-  title = function(_, project, prompt)
-    local title = require("naive.backends.title")
-    return {
-      command = {
-        "claude", "--print", "--safe-mode", "--no-session-persistence", "--tools", "",
-        "--model", "haiku", "--output-format", "json", "--json-schema", title.schema,
-      },
-      stdin = title.input(project, prompt),
-    }
-  end,
   capabilities = { history = true, interrupt = true, steer = true, respond = true },
 }
 

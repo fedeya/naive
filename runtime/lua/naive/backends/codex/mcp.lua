@@ -1,4 +1,5 @@
 local worker = naive --[[@as Naive.Worker]]
+local session = require("naive.backends.session")
 
 ---@type table<string, Naive.ItemStatus>
 local statuses = { inProgress = "running", completed = "completed", failed = "failed" }
@@ -41,8 +42,9 @@ return function(item)
   local status = statuses[item.status]
   if not status then return nil end
   local data = { server = item.server, tool = item.tool, input = item.arguments, duration_ms = item.durationMs }
-  return {
+  local snapshot = {
     id = item.id, kind = "tool", status = status, title = item.server .. " · " .. item.tool,
     text = output(item, data), data = data,
   }
+  return item.server == "naive" and session(snapshot, item.arguments) or snapshot
 end

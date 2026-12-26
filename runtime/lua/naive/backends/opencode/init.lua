@@ -105,6 +105,23 @@ local function permission(state, params, id)
   })
 end
 
+-- OpenCode only mentions a move to another project, and only on the next prompt.
+-- Ask after each turn, because the agent can also move within the project.
+local function locate(state)
+  if not state.started then return end
+  local session
+  worker.spawn({ "opencode", "api", "GET", "/api/session/" .. state.id, "--standalone" }, {
+    cwd = os.getenv("HOME"),
+    on_message = function(message) session = message.data end,
+    on_exit = function()
+      -- Older versions have no such request.
+      local location = type(session) == "table" and session.location
+      local directory = type(location) == "table" and location.directory
+      if type(directory) == "string" and directory ~= state.directory then state.run:directory(directory) end
+    end,
+  }):close()
+end
+
 local function connect()
   local api, runs = {}, {}
   local publish, described
@@ -160,6 +177,11 @@ local function connect()
       local event = update.sessionUpdate
       if event == "session_info_update" then
         suggest_title(state, update.title)
+      elseif event == "usage_update" then
+        local used, limit = update.used, update.size
+        if state.run and type(used) == "number" and type(limit) == "number" and limit > 0 then
+          state.run:context(used, limit)
+        end
       elseif state.finished then
         return
       elseif event == "config_option_update" then
@@ -185,18 +207,28 @@ local function connect()
         if not state.turns then state.run:progress("resuming") end
         method = not state.turns and capabilities.resume and "session/resume" or "session/load"
       end
-      rpc:request(method, {
-        cwd = cwd, sessionId = native_id, mcpServers = servers(server),
-      }, function(response, failure)
-        if failure then return fail(problem(failure)) end
-        local id = response.sessionId or native_id
-        if type(id) ~= "string" or id == "" or (native_id and native_id ~= id) then
-          return fail("OpenCode returned an invalid session ID")
-        end
-        state.id = id
-        configure(state, response.configOptions)
-        ready()
-      end)
+      local function open(directory, retried)
+        rpc:request(method, {
+          cwd = directory, sessionId = native_id, mcpServers = servers(server),
+        }, function(response, failure)
+          if failure then
+            -- An agent or another client can move a session to another project.
+            -- OpenCode then rejects the old directory and reports the new one.
+            local moved = native_id and type(failure.data) == "table" and failure.data.directory
+            if not retried and type(moved) == "string" and moved ~= directory then return open(moved, true) end
+            return fail(problem(failure))
+          end
+          local id = response.sessionId or native_id
+          if type(id) ~= "string" or id == "" or (native_id and native_id ~= id) then
+            return fail("OpenCode returned an invalid session ID")
+          end
+          state.id, state.directory = id, directory
+          if retried and state.run then state.run:directory(directory) end
+          configure(state, response.configOptions)
+          ready()
+        end)
+      end
+      open(cwd)
     end)
   end
 
@@ -294,6 +326,7 @@ local function connect()
       else
         close(state)
       end
+      locate(state)
     end
 
     state.finish = finish

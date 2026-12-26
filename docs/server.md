@@ -8,13 +8,13 @@ The first `naive` starts a background process and attaches to it. Later ones att
 
 | Action | Result |
 |---|---|
-| `q`, `Ctrl-C` or closing the window | Detach this terminal. Agents, shells and other terminals continue. |
+| `Ctrl-a d`, `:quit`, `:qa` or closing the window | Detach this terminal. Agents, shells and other terminals continue. |
 | `naive` | Attach again. Splits, folds and unsaved Neovim buffers are where you left them. |
 | `naive stop` | Stop the background process. It refuses while an agent, terminal or [program started from Lua](ui.md#run-programs) is running and tells you which. |
 | `naive stop --force` | Stop it anyway, including agents that outlived a crash. **Unsaved edits in embedded editors are lost.** |
 | `naive --standalone` | Open an independent workspace that ends with this terminal. |
 
-The background process exits by itself when the last terminal leaves and nothing is running. The next `naive` starts a fresh one with your current `init.lua` and executable. An open shell, an editor or a [tracked open PR](projects.md#track-github-pull-requests) keeps the old process alive. You can stop the workspace between PR checks. The next launch reads the saved links. If you rebuilt Naive in the meantime, attaching shows a notice.
+The background process exits by itself when the last terminal leaves and nothing is running. The next `naive` starts a fresh one with your current `init.lua` and executable. An open shell, an editor or a [tracked open PR](projects.md#track-github-pull-requests) keeps the old process alive. So does a [socket](ui.md#connect-to-other-programs) opened with `keep_alive = true`. You can stop the workspace between PR checks. The next launch reads the saved links. If you rebuilt Naive in the meantime, attaching shows a notice.
 
 Processes inherit the environment of the terminal that started the workspace. Relative paths and new shells without a session start where you ran the `naive` you are typing in.
 
@@ -34,6 +34,8 @@ Agents run in a [process of their own](#how-it-works), so none of these commands
 - A tool from Naive's [MCP server](agent-tools.md) that an agent calls during the restart waits for the new workspace. A call that was already running returns an error asking the agent to check its effect.
 - Commands an agent left in the background after its turn end with the restart.
 - If the new version can't talk to the old agent process, its turns end. For acknowledged, working sessions Naive then sends one follow-up asking the agent to check its work and continue, which can use agent quota. An interrupted command cannot resume mid-execution. Check sessions that were waiting for an answer yourself.
+
+If the server crashes, reopen Naive with the same configuration to reconnect and answer pending approvals. Other workspaces, including `--standalone`, can only read the saved history of those sessions while the agent holds them. A provider can show the last prompt as interrupted in that history even while the agent is running. If `naive stop` cannot recognize the agent protocol it refuses to stop the process without `--force`.
 
 With `--standalone`, agents belong to the terminal. `:update` and `:restart` refuse to run while a turn is active. `:update!` interrupts it and sends the same follow-up.
 

@@ -40,10 +40,14 @@ const RESULTS: Duration = Duration::from_secs(10 * 60);
 pub async fn serve(socket: PathBuf) -> io::Result<()> {
     // Closing the terminal that started the workspace must not reach agents.
     let _ = rustix::process::setsid();
-    host(&socket, crate::signals()?).await
+    host(&socket, naive_store::data_dir()?, crate::signals()?).await
 }
 
-async fn host(socket: &Path, shutdown: impl Future<Output = io::Result<()>>) -> io::Result<()> {
+async fn host(
+    socket: &Path,
+    data: PathBuf,
+    shutdown: impl Future<Output = io::Result<()>>,
+) -> io::Result<()> {
     let listener = UnixListener::bind(socket)?;
     let _socket = Socket(socket);
     let dir = tempfile::Builder::new()
@@ -55,6 +59,8 @@ async fn host(socket: &Path, shutdown: impl Future<Output = io::Result<()>>) -> 
         host,
         mcp,
         slots: Slots::default(),
+        data,
+        reservations: HashMap::new(),
         live: HashMap::new(),
         capabilities: HashMap::new(),
         options: HashMap::new(),
@@ -91,6 +97,8 @@ struct Agents {
     host: Host,
     mcp: naive_mcp::Server,
     slots: Slots,
+    data: PathBuf,
+    reservations: HashMap<RunId, std::fs::File>,
     live: HashMap<RunId, LiveTurn>,
     capabilities: HashMap<String, Capabilities>,
     options: HashMap<String, Vec<OptionSpec>>,
@@ -217,6 +225,16 @@ impl Agents {
                 if let Action::Submit(submission) = &action {
                     let turn = LiveTurn::submitted(provider.clone(), submission);
                     self.live.insert(run, turn);
+                    match naive_store::reserve_turn(&self.data, self.slots.uuid(session)) {
+                        Ok(file) => {
+                            self.reservations.insert(run, file);
+                        }
+                        Err(error) => {
+                            self.agent(*naive_backend::failure(action, error.to_string()))
+                                .await;
+                            return;
+                        }
+                    }
                 } else if let Some(turn) = self.live.get_mut(&run) {
                     turn.request(&action);
                 }
@@ -235,7 +253,9 @@ impl Agents {
             }
             Request::Forget(session, index) => {
                 let session = self.slots.id(session);
-                self.live.remove(&RunId { session, index });
+                let run = RunId { session, index };
+                self.live.remove(&run);
+                self.reservations.remove(&run);
             }
         }
     }
@@ -382,7 +402,9 @@ mod tests {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             std::fs::write(dir.path().join("sample.lua"), ADAPTER).unwrap();
             let socket = dir.path().join("test.agents");
-            let task = tokio::spawn(async move { host(&socket, pending()).await });
+            let data = dir.path().to_owned();
+            std::fs::create_dir(data.join("sessions")).unwrap();
+            let task = tokio::spawn(async move { host(&socket, data, pending()).await });
             let mut ws = Workspace::default();
             let id = ws.create("/work".into());
             ws.set_draft(id, "Go".into());
@@ -427,7 +449,7 @@ mod tests {
             let mut client = self.connect().await;
             assert!(matches!(next(&mut client).await, Reply::Ready));
             let path = self.dir.path().join("?.lua");
-            let provider = json!({ "name": "sample", "module": "sample", "path": path });
+            let provider = json!({ "name": "sample", "module": "sample", "path": path, "dirs": [], "flags": {} });
             let providers = vec![serde_json::from_value(provider).unwrap()];
             ask(&mut client, Request::Open(providers)).await;
             let submit = self.action.take().unwrap();

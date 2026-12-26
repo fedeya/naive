@@ -85,6 +85,41 @@ fn doctor_uses_the_selected_configuration_and_its_lua_directory() {
 }
 
 #[test]
+fn doctor_lists_bundled_modules_that_a_plugin_directory_replaces() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "naive/init.lua",
+        &format!("naive.runtimepath.add({:?})", dir.join("plugin")),
+    );
+    assert!(naive(dir, &["doctor"], 1).contains("Plugin directory not found"));
+    write("plugin/lua/naive/paths.lua", "return {}");
+    write("plugin/lua/naive/tools.lua", "return {}");
+    write(
+        "plugin/lua/naive/backends/claude/init.lua",
+        "return { connect = function() end }",
+    );
+    write("plugin/lua/naive/unrelated.lua", "return {}");
+    let report = naive(dir, &["doctor"], 0);
+    assert!(report.contains("Backend claude · Lua only"), "{report}");
+    assert!(
+        report.contains("Module naive.backends.claude · replaced by"),
+        "{report}"
+    );
+    assert!(
+        report.contains("Module naive.tools · already loaded"),
+        "{report}"
+    );
+    assert!(!report.contains("unrelated"), "{report}");
+    assert!(!naive(dir, &["doctor", "--clean"], 0).contains("Module naive."));
+}
+
+#[test]
 fn invalid_arguments_fail_before_entering_the_workspace() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -278,9 +313,26 @@ exec /bin/sh -c "$4"
             terminal.wait("after");
             terminal.send("\x03");
             terminal.wait("NORMAL");
-            terminal.send("\x03");
+            terminal.send(":quit\r");
             assert!(terminal.child.wait().unwrap().success());
         }
+    }
+
+    #[test]
+    fn standalone_confirms_quit_through_the_command_line_with_a_live_shell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut terminal = Terminal::with_args(tmp.path(), 100, &["--clean", "--standalone"]);
+        terminal.wait("INSERT");
+        terminal.send("\x03");
+        terminal.wait("NORMAL");
+        terminal.send(" t");
+        terminal.wait("F12");
+        terminal.send("\x1b[24~");
+        terminal.wait("NORMAL");
+        terminal.send(":quit\r");
+        terminal.wait("again");
+        terminal.send(":qa\r");
+        assert!(terminal.child.wait().unwrap().success());
     }
 
     #[test]
@@ -317,7 +369,7 @@ exec /bin/sh -c "$4"
         terminal.wait("INSERT");
         terminal.send("\x03");
         terminal.wait("NORMAL");
-        terminal.send("\x03");
+        terminal.send(":qa\r");
         assert!(terminal.child.wait().unwrap().success());
     }
 
@@ -507,6 +559,16 @@ exec /bin/sh -c "$4"
         assert!(agent.stop(false).contains("--force"));
         assert!(Agent::alive(&pid));
 
+        // The row lock died with the workspace, but the turn still owns its session.
+        let mut standalone = Terminal::with_args(
+            agent.dir(),
+            100,
+            &["--config", "config.lua", "--standalone"],
+        );
+        standalone.wait("read only");
+        standalone.send(":quit\r");
+        standalone.child.wait().unwrap();
+
         let mut terminal = agent.open();
         terminal.wait("first-reply");
         terminal.send(" ay");
@@ -601,7 +663,7 @@ exec /bin/sh -c "$4"
         second.wait("NORMAL");
         second.send(":restart\r");
         second.wait("Cannot");
-        second.send("q");
+        second.send("\x01d");
         second.wait("1 terminal still running");
         assert!(second.child.wait().unwrap().success());
         assert!(workspace.stop(false).contains("--force"));
@@ -618,7 +680,7 @@ exec /bin/sh -c "$4"
         last.wait("INSERT");
         last.send("\x03");
         last.wait("NORMAL");
-        last.send("\x03");
+        last.send("\x01d");
         assert!(last.child.wait().unwrap().success());
         let deadline = Instant::now() + Duration::from_secs(10);
         while !workspace.stop(false).contains("not running") {

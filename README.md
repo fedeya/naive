@@ -8,9 +8,9 @@ A modal terminal workspace for directing coding agents across projects.
 
 Run Codex, Claude Code and OpenCode in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
 
-Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own conversation when you send the first prompt. [Choose the agent](#choose-an-agent) and its [model, reasoning and permissions](#model-reasoning-and-permissions) for each one. The agent keeps the conversation history.
+Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own conversation when you send the first prompt. [Choose the agent](#choose-an-agent) and its [model, reasoning and permissions](#model-reasoning-and-permissions) for each one. The agent keeps the conversation history. Run `:import` to [continue sessions](docs/projects.md#import-sessions) from Codex, Claude Code, OpenCode or T3 Code.
 
-Codex, Claude Code and OpenCode can [use Naive tools and instructions](docs/agent-tools.md) configured in Lua. Ask an agent to [find a previous session or read its replies](docs/agent-tools.md#session-history). Searches default to the current project. Type `:tools` or `:instructions` to inspect the available tools and guidance.
+Codex, Claude Code and OpenCode can [use Naive tools and instructions](docs/agent-tools.md) configured in Lua. Ask an agent to [find a previous session or read its replies](docs/agent-tools.md#session-history). Searches default to the current project. Type `:tools` or `:instructions` to inspect the available tools and guidance. Keep [skills](docs/agent-tools.md#share-skills) in one place and every agent can use them.
 
 With GitHub CLI signed in, [track pull requests](docs/projects.md#track-github-pull-requests) from the sidebar. Run `:pr` in a session or let Naive find the PR for its worktree. When the last open PR merges, the session moves to **Settled**.
 
@@ -51,8 +51,8 @@ Run `naive` to open the workspace or attach to the one already running. When wor
 | `naive --standalone` | Open an independent workspace that ends with this terminal. |
 | `naive --help` or `naive --version` | Print help or the installed version without loading Lua. |
 | `naive --clean` | Skip user configuration and use bundled defaults. Saved sessions still load from the usual database. |
-| `naive --config ./test.lua` | Load a specific file and search its neighboring `lua/` directory for modules. The file must exist. |
-| `naive doctor` | Load the selected configuration and every backend module, check executable availability and project roots, and report the data directory. |
+| `naive --config ./test.lua` | Load a specific file and search its neighboring `lua/` directory for modules. The file must exist. To load plugins from other places, [add their directories](docs/ui.md#plugin-directories). |
+| `naive doctor` | Load the selected configuration and every backend module, check executable availability and project roots, and report the data directory. Warn about [bundled modules that you replaced](docs/ui.md#replace-a-bundled-module). |
 | `naive completions zsh` | Write a completion script to stdout. Supported shells are Bash, Elvish, Fish, PowerShell and Zsh. |
 
 Use `naive doctor --clean` to troubleshoot a broken configuration or `naive doctor --config ./test.lua` to check a replacement. Choose one of the two options. Doctor works without a TTY and leaves the session database and agent connections untouched. Missing executables and unavailable project roots produce warnings. Configuration and module errors return a nonzero exit status.
@@ -65,7 +65,7 @@ To try completions in an existing Zsh session with `compinit` enabled, run `sour
 
 ## Shell and Neovim
 
-Press **`Ctrl-a c`** while writing a prompt to start a new shell tab in the current worktree. Run a command, then press **`Ctrl-a l`** to resume typing where you left off. Repeat `Ctrl-a c` for an independent shell, even when another shell is busy. Each session remembers its own tabs and splits while the workspace runs.
+Press **`Ctrl-a c`** while writing a prompt to start a new shell tab in the current worktree. Run a command, then press **`Ctrl-a L`** to resume typing where you left off. Repeat `Ctrl-a c` for an independent shell, even when another shell is busy. Each session remembers its own tabs and splits while the workspace runs.
 
 The [tab shortcuts](docs/terminal.md#work-in-tabs) also work inside Neovim and the shell. Press `Ctrl-a 1` through `Ctrl-a 9` to select a tab by number, or click a tab. Use `Ctrl-a %` to split right and `Ctrl-a "` to split down. Toggle the sidebar with `Ctrl-a b` and the tab bar with `Ctrl-a B`.
 
@@ -76,7 +76,7 @@ For a shell outside any session, press `Ctrl-a c` at the initial project picker 
 | Keys | Action |
 |---|---|
 | `Space t` | Open or resume an interactive shell in the current project. |
-| `Space e` | Open or resume `nvim .` in the current project. |
+| `Space e` | Open or resume Neovim in the current project. |
 | `Space o` | Switch to a running terminal or choose a directory to open in Neovim. Try typing `~/.config`. |
 | `F12` | Toggle between Naive and the most recent terminal. |
 | `Ctrl-\` then `Ctrl-n` | Return to Naive from a terminal. In a full-screen overlay you can also click the bottom bar. |
@@ -85,7 +85,7 @@ The [Lua shortcuts](runtime/lua/naive/defaults/keymaps.lua) use your configured 
 
 To navigate through internal Neovim splits before moving to the agent, configure the optional [smart-splits.nvim integration](docs/terminal.md#navigate-between-neovim-and-naive). With the editor on the right, `Ctrl-h` moves through Neovim splits first and then into Naive. `Ctrl-l` moves back and transfers the keyboard to the editor.
 
-Switching views preserves unsaved edits and running processes. Quitting Naive detaches and leaves them running. **`naive stop --force` ends them**, so save your work first. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
+Programs in a terminal can [show images](docs/terminal.md#show-images-in-a-terminal) on Kitty, Ghostty and WezTerm. Switching views preserves unsaved edits and running processes. Quitting Naive detaches and leaves them running. **`naive stop --force` ends them**, so save your work first. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
 
 ## First walkthrough
 
@@ -93,13 +93,13 @@ Switching views preserves unsaved edits and running processes. Quitting Naive de
 2. The prompt is ready. Ask “Suggest two names for a function that lists projects.” Press `Enter` to send. This starts the local Codex App Server and uses your Codex account.
 3. Press `Esc`, then `Space n`. Choose the same project or another one. Send a second prompt. The sidebar shows both sessions and their activity.
 4. Press `Esc`, then `Space Space` to return. Press `i` and ask “Which name do you prefer?” to continue the first conversation.
-5. Leave an unsent draft. Leave with `q` in normal mode or `Ctrl-C` anywhere. Run `naive` again to check the draft, conversation, and previous session.
+5. Leave an unsent draft. Press `Ctrl-a d` to detach or run `:quit` in normal mode. Run `naive` again to check the draft, conversation, and previous session.
 
 Ask Codex to read a file in your project. The [transcript](docs/transcript.md) shows what ran and whether it succeeded. Failed commands include a short output preview. Reopening the session loads the command records retained by Codex.
 
 ## Agent sounds
 
-Naive plays a sound when an agent asks for approval or input and a different one when a turn succeeds. Both work across sessions. Failed and interrupted turns stay quiet.
+Naive plays a sound when an agent asks for approval or input and a different one when the main session finishes successfully. Subagent results stay silent. The main session waits for background work, delegated results and [prompts that depend on a PR or another session](docs/agent-tools.md#wait-for-a-pull-request-or-another-session). Failed and interrupted turns stay quiet.
 
 Completions play two soft rising notes. Requests play two falling ones. Try another completion sound with `:sounds tap`, `:sounds marimba`, `:sounds rise` or `:sounds bowl`. The command plays it, turns sounds on and uses it until the workspace stops. Keep your choice in `~/.config/naive/init.lua`:
 
@@ -138,7 +138,7 @@ Run `:events` to inspect [event listeners and groups](docs/ui.md#event-listeners
 
 `Space` is the default `<leader>`. In normal mode, press it and pause for 300 ms to see the available next keys. Press `w` to narrow the list to windows, then `v` to split right. Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus. The [Lua key preview](docs/ui.md#key-preview) works with any prefix, including `[` and `]`.
 
-**Use `<prefix>` (default `Ctrl-a`) from any mode**, including a prompt, picker, shell or Neovim. The bundled shortcuts use the same suffixes after `<prefix>` and `<leader>`. Try `Ctrl-a s` to find a session, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
+**Use `<prefix>` (default `Ctrl-a`) from any mode**, including a prompt, picker, shell or Neovim. Most shortcuts share a suffix. `Ctrl-a d` detaches this terminal while `Space d` settles a session. Try `Ctrl-a s` to find a session, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
 
 Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and `Ctrl-p`. `Esc` switches to normal mode, where `j`, `k` and [Vim edits](docs/ui.md#move-and-edit-in-the-picker) work. Press `Esc` again or click outside the dialog to dismiss it and return to the same panel.
 
@@ -146,13 +146,15 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 
 In insert mode, start a prompt with `/` to browse Naive commands. Type to filter, move with `Ctrl-n` / `Ctrl-p` or `↓` / `↑`, and press `Tab` to complete. Press `Enter` on a complete command to run it. Try `/side` or `/set model=`.
 
+You can also ask an agent to [delegate tasks to other agents and models](docs/agent-tools.md#delegate-tasks). Try "have Claude Opus review this diff" from a Codex session. The result comes back to the same chat, and `Enter` on the task's row opens its session. An agent can also give a task its own worktree, message other sessions and [schedule prompts](docs/agent-tools.md#scheduled-prompts). When work depends on a PR or on another session, tell the agent to [wait for it](docs/agent-tools.md#wait-for-a-pull-request-or-another-session). Naive wakes it when the PR merges or the other turn ends.
+
 | Normal mode | Action |
 |---|---|
 | `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options or [`:lua =naive.windows.current()`](docs/ui.md#run-lua) to inspect the focused window. `Tab` completes, `Enter` runs and `Esc` cancels. |
 | `/side <question>` | Ask in a [side chat](docs/projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
-| `/spawn <agent> <task>` | [Start a background task](docs/projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
+| `/spawn <agent[:model]> <task>` | [Start a background task](docs/projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
 | `<leader>as`, `:subagents` | Find [subagents](docs/projects.md#subagents), running tasks first. Use `Enter` in place, `Ctrl-v` on the right, `Ctrl-s` below or `Ctrl-t` in a new tab. |
-| `Enter` on an agent | Open its thread. Use `<leader>wv` or `<leader>ws` on the transcript row to keep the parent visible. |
+| `Enter` on an agent | Open its thread or delegated task. Use `<leader>wv` or `<leader>ws` on the transcript row to keep the parent visible. |
 | `<leader>ab`, `:parent` | Go up one conversation without stopping the child. |
 | `:children`, `:promote` | Pick a child or make the current session independent. |
 | `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+** in the Sessions heading. |
@@ -161,7 +163,8 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
 | `<leader>d` | [Settle the session](docs/projects.md#clean-up-the-sidebar) and open the next one. In **Sessions**, it applies to the highlighted row. Press it on a settled session to reopen it. |
 | `<leader>D` | Delete the session after confirming. |
-| `[s` / `]s` | Move to the previous or next session in sidebar order, skipping settled ones. |
+| `[s` / `]s` | Move to the previous or next session row of the [sidebar](docs/projects.md#the-sidebar), skipping what is folded. |
+| `[p` / `]p` | Unfold the previous or next project in the sidebar without leaving the session. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline when the completion menu is closed and `Esc` keeps focus in the prompt in normal mode. |
 | `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft or session list, move by line or session. |
 | `Ctrl-u` / `Ctrl-d` | Move up or down a quarter page in the transcript or half a page in the session list. |
@@ -173,13 +176,14 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `za` | Toggle the highlighted tool output or thinking block. Clicking its header does the same. Each split keeps its own folds. |
 | `gg` | Jump to the first transcript block or the first list item. |
 | `G` or `End` | Follow new output in the transcript or jump to the last list item. |
+| `Ctrl-C` | Cancel editing, a selection or a partial shortcut first. In normal mode, interrupt the active turn. An embedded terminal receives the chord directly. |
 | `Ctrl-a x`, `<leader>x`, `:interrupt` | Interrupt the current turn. Use `Ctrl-a x` while typing to keep editing your draft. |
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
 | `n` | Decline the first pending request. |
 | `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
 | `<leader>r` | Review pending approvals and answer questions in the current session. |
 | `:images` | Browse [session images](docs/transcript.md#image-previews) full screen. Click a preview to open it and press `Esc` to return. |
-| `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. |
+| `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. Code opens in `$EDITOR` at the cited line. |
 | `<leader>ag` | Choose or switch agents between turns. |
 | `<leader>au` | Show [agent usage](#agent-usage). |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
@@ -194,7 +198,7 @@ Try [interactive requests](docs/backends.md#interactive-requests) locally with `
 
 Scroll back to a plan and press `Space w v` in normal mode. The left window stays where you were reading. The new window on the right follows the same agent. Use `Ctrl-h/j/k/l` or click to focus a window. The mouse wheel scrolls the window under the pointer without moving focus.
 
-To edit next to the agent, focus the transcript and press `Space w e`. Neovim receives the keyboard immediately. Press `Ctrl-h` to focus the agent and `Ctrl-l` to resume typing in the editor. To stay on the terminal in normal mode, press `Ctrl-\` then `Ctrl-n`. Closing its split keeps the program running. Repeating the shortcut brings it back.
+To edit next to the agent, focus the transcript and press `Space w e`. Neovim receives the keyboard immediately. Press `Ctrl-h` to focus the agent and `Ctrl-l` to resume typing in the editor. To stay on the terminal in normal mode, press `Ctrl-\` then `Ctrl-n`. Closing its split keeps the program running. Repeating the shortcut brings it back. Clicking a file in a reply opens it in that same Neovim.
 
 | Default keys | Action in a window group |
 |---|---|
@@ -202,9 +206,12 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `<leader>gd` | [View unstaged changes](docs/terminal.md#review-a-git-diff) on the right. Press `q` to close. |
 | `<leader>wv` / `<leader>ws` | Open a live conversation view to the right or below. |
 | `<leader>wx` | Swap the focused window with its sibling. |
+| `<prefix>h/j/k/l` | Move the divider left, down, up or right. Repeat within 500 ms without the prefix, or drag the divider with the mouse. |
+| `<leader>wr`, `<prefix>wr`, `:resize` | Move the divider repeatedly with `h/j/k/l` (with or without Ctrl) or the arrow keys. Finish with `Esc` or `Enter`. |
 | `<leader>w+` / `<leader>w-` | Grow or shrink the focused window along its nearest split. |
 | `<leader>wz` | Zoom the focused window inside its group or restore the split tree. |
-| `<leader>wc` | Close the focused split. The last window stays open. |
+| `<prefix>d`, `:quit`, `:qa` | [Detach this terminal](docs/server.md). In standalone mode these exit Naive. |
+| `<leader>wc`, `:q`, `:close` | Close the focused split. The last window stays open. |
 | `[t` / `]t` | Move the turn cursor backward or forward. |
 | `v` / `V` | Select turns. Extend with `j`, `k`, `gg` or `G`, swap ends with `o`, copy with `y` or cancel with `Esc`. |
 | `yy` / `yit`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](docs/ui.md#conversation-objects) and the [clipboard](docs/ui.md#copy-text). |
@@ -298,11 +305,15 @@ Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace.
 cargo run --locked -- --config examples/browser.lua
 cargo run --locked -- --config examples/board.lua
 cargo run --locked -- --config examples/run.lua
+cargo run --locked -- --config examples/net.lua
+cargo run --locked -- --config examples/websocket.lua
 ```
+
+Naive also has optional plugins that you turn on in `init.lua`. `require("naive.epic").setup()` lets you turn a session into the [coordinator of a larger piece of work](docs/projects.md#coordinate-an-epic). It delegates the work and keeps shared notes. Tell the agent to turn the conversation into an epic, or type `:epic` and what you want done in a new session.
 
 ### Panel focus
 
-The prompt and the current transcript both keep their full colors when either has focus. In the default layout, the cursor shows when the prompt has focus. Naive dims the other panels, including [Lua panels](docs/ui.md#text-panels-available-today). Errors and requests for input stay bright.
+Naive darkens the background of panels without focus, including [Lua panels](docs/ui.md#text-panels-available-today). Text keeps its colors, so you can keep reading a panel without focusing it. The prompt and the current transcript keep their background together when either has focus. In the default layout, the cursor shows when the prompt has focus. Between [split windows](docs/ui.md#conversation-windows), the separator around the focused window uses the accent color.
 
 Set `naive.g.inactive_dim` in `init.lua` to a number from `0` (off) to `1` (strongest). The default is `0.4`. For a subtler effect, try this setting.
 
@@ -380,12 +391,18 @@ Naive saves a local title from the first accepted prompt and replaces it when th
 - Claude Code uses Haiku even when the conversation uses Opus.
 - OpenCode generates its own title in the background. Configure `small_model` in OpenCode to choose a lightweight model. Naive uses the title OpenCode sends over ACP without making a second title request.
 
-Each new Codex or Claude Code conversation makes an [extra request](docs/persistence.md#session-titles) with the project name and up to 8,000 characters of the first prompt. This can consume account quota. Codex skips user configuration, including custom provider settings.
+Each new Codex or Claude Code conversation [asks its agent](docs/ui.md#ask-an-agent) once, with the project name and up to 8,000 characters of the first prompt. This can consume account quota. Codex skips user configuration, including custom provider settings.
 
-To change the Codex title model, set `naive.g.title_model` to a model ID in `init.lua`. To keep the local titles in Naive for all agents, use this setting. OpenCode can still generate its own titles and consume quota.
+The [titles plugin](runtime/lua/naive/titles.lua) holds the prompt. The models are the ones for every question to an agent. Change them in `init.lua`.
 
 ```lua
-naive.g.title_model = nil
+naive.agent.defaults.models.codex = "another-model"
+```
+
+To keep the local titles in Naive for all agents, turn titles off. OpenCode can still generate its own titles and consume quota.
+
+```lua
+naive.g.titles = false
 ```
 
 ## Development
@@ -477,7 +494,7 @@ naive.commands.add("dev", dev, { desc = "Try this worktree" })
 naive.keymap.set("n", "<leader>d", dev)
 ```
 
-After a change, quit the inner Naive with `q` and press `<leader>d` again to rebuild. If an agent or shell is still running there, stop it first to get the new build.
+After a change, quit the inner Naive with `:quit` and press `<leader>d` again to rebuild. If an agent or shell is still running there, stop it first to get the new build.
 
 ### How the monorepo grows
 

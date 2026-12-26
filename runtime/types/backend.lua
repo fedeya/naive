@@ -69,11 +69,14 @@
 ---@field text? string Replace output when present, preserve it when omitted.
 
 ---@class Naive.Run
+---@field from_draft boolean Whether the submission came from the session draft.
+---@field signal fun(self: Naive.Run, data: table) Send temporary JSON data to session.signal listeners.
 ---@field wants_title boolean Whether the first prompt can receive a native title.
 ---@field title fun(self: Naive.Run, text: string) Suggest a title after started, even after finish.
 ---@field item fun(self: Naive.Run, snapshot: Naive.ItemSnapshot)
 ---@field session integer Zero-based worker session index.
 ---@field progress fun(self: Naive.Run, key: string) Report progress without confirming delivery.
+---@field activity fun(self: Naive.Run, key: string?) Set or clear temporary activity during a running turn.
 ---@field started fun(self: Naive.Run, native_id: string)
 ---@field delta fun(self: Naive.Run, item: string, text: string)
 ---@field final fun(self: Naive.Run, item: string, text: string)
@@ -82,6 +85,9 @@
 ---@field requested fun(self: Naive.Run, id: string, description: string) Legacy decline-only adapter.
 ---@field resolved fun(self: Naive.Run, id: string)
 ---@field finish fun(self: Naive.Run, status: Naive.Outcome, reason?: string)
+---@field directory fun(self: Naive.Run, path: string) Report the absolute directory where the agent works now, even after finish.
+---@field background fun(self: Naive.Run, count: integer) Report work that outlives the turn, even after finish.
+---@field context fun(self: Naive.Run, used: integer, limit: integer) Report the tokens in the conversation and in the model's window.
 
 ---@class Naive.HistoricalTurn
 ---@field prompt string
@@ -103,12 +109,6 @@
 ---@field interrupt? fun(run: Naive.Run)
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string, text?: string)
 ---@field decline? fun(run: Naive.Run, request_id: string)
-
----@class Naive.TitleJob
----@field command string[]
----@field files? table<string, string>
----@field stdin string
----@field output? string JSON file name. Omit to read JSON from stdout.
 
 ---@class Naive.WorkerExit
 ---@field code? integer Absent when a signal ended the program or it never started.
@@ -132,5 +132,4 @@
 ---@field program? string What `naive doctor` looks for. Defaults to the first word of `command`.
 ---@field command? string[]
 ---@field capabilities? {history?: boolean, interrupt?: boolean, steer?: boolean, respond?: boolean, decline?: boolean}
----@field connect fun(rpc: Naive.Rpc): Naive.Handlers
----@field title? fun(model: string, project: string, prompt: string): Naive.TitleJob
+---@field connect fun(rpc: Naive.Rpc, flags: table<string, boolean>): Naive.Handlers

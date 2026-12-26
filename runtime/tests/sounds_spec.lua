@@ -11,10 +11,16 @@ local function finish()
 end
 
 local function record()
+  naive.sessions.list = function() return {} end
   naive.group("github"):clear()
+  naive.group("delegation"):clear()
+  naive.group("schedules"):clear()
   naive.group("notifications"):clear()
   local commands, notices = {}, {}
-  naive.system = function(command) commands[#commands + 1] = command end
+  naive.system = function(command, _, done)
+    commands[#commands + 1] = command
+    done()
+  end
   naive.notify = function(text) notices[#notices + 1] = text end
   return commands, notices
 end
@@ -60,6 +66,68 @@ t.describe("Agent sounds", function()
     t.eq(2, rendered)
     os.remove(path)
     os.remove(temporary)
+  end)
+
+  t.it("only plays the final result after delegation and a scheduled wait", function()
+    local commands = record()
+    sounds.completed = { "player", "done.wav" }
+    local parent = { id = 1, links = {} }
+    local child = { id = 2, parent = 1, links = { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" } }
+    naive.sessions.list = function() return { parent, child } end
+    local function complete(session)
+      naive.emit("session.finish", { session = session, outcome = "completed" })
+      while #queue > 0 do table.remove(queue, 1)() end
+    end
+    complete(parent)
+    complete(child)
+    child.links["naive:report"] = "sent"
+    complete(child)
+    child.links["naive:report"] = nil
+    complete(child)
+    parent.links["naive:schedule:1"] = '{"action":"prompt","wait":{"on":"pull_request","key":"pr"}}'
+    complete(parent)
+    t.eq(0, #commands)
+    parent.links = {}
+    complete(parent)
+    t.eq({ { "player", "done.wav" } }, commands)
+  end)
+
+  t.it("waits for background work and stays quiet when a new prompt replaces it", function()
+    local commands = record()
+    paths.data = function() return "/dev/null" end
+    local function emit(name, background, busy)
+      naive.emit(name, {
+        session = { id = 7, title = "Review", background = background, busy = busy }, outcome = "completed",
+      })
+      while #queue > 0 do table.remove(queue, 1)() end
+    end
+    emit("session.finish", 2)
+    emit("session.background", 1)
+    t.eq(0, #commands)
+    emit("session.background", 0)
+    t.eq(1, #commands)
+    emit("session.background", 0)
+    t.eq(1, #commands)
+    emit("session.finish", 1)
+    emit("session.background", 0, true)
+    t.eq(1, #commands)
+    emit("session.finish", 0)
+    t.eq(2, #commands)
+  end)
+
+  t.it("plays a sound once while many agents finish", function()
+    record()
+    paths.data = function() return "/dev/null" end
+    local exits = {}
+    naive.system = function(_, _, done) exits[#exits + 1] = done end
+    for _ = 1, 50 do finish() end
+    t.eq(1, #exits)
+    naive.emit("session.request", { session = { id = 1 }, request_id = "approve" })
+    while #queue > 0 do table.remove(queue, 1)() end
+    t.eq(2, #exits)
+    exits[1]()
+    finish()
+    t.eq(3, #exits)
   end)
 
   t.it("falls back to a system sound when the data directory is not writable", function()

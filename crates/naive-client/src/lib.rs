@@ -2,6 +2,8 @@
 mod float;
 mod keymap;
 pub mod modal;
+mod navigation;
+mod net;
 mod panels;
 mod process;
 mod state;
@@ -10,23 +12,24 @@ mod windows;
 pub use float::{
     Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
 };
-pub use keymap::{Binding, DEFAULT_LEADER, InsertAction, Keymap, PendingKeys};
+pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
+pub use net::{HttpHead, HttpResult, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec, UdpSpec};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
 pub use terminals::{
-    LiveTerminal, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalScroll, TerminalSpec,
-    TerminalSplit,
+    Foreground, LiveTerminal, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalScroll,
+    TerminalSpec, TerminalSplit,
 };
 use windows::Windows;
-pub use windows::{Bounds, ViewState, WindowAction, WindowLayout, WindowLeaf};
+pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
-    ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn, OptionChoice, OptionSpec, Outcome,
-    Request, RequestAction, ResourceId, Response, RunId, Segment, Session, SessionId, Settings,
-    Setup, Status, Submission, Summary, Turn, Uuid,
+    Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
+    History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn, OptionChoice,
+    OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment,
+    Session, SessionId, Settings, Setup, Status, Submission, Summary, Turn, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -37,8 +40,33 @@ pub struct ChildOptions {
     pub title: Option<String>,
     pub links: std::collections::BTreeMap<String, String>,
     pub backend: Option<String>,
+    /// Choices that replace the inherited ones.
+    pub options: Settings,
     pub prompt: Option<String>,
     pub consume: Option<String>,
+    pub background: bool,
+    /// Wait for Lua to choose a directory instead of sharing the parent's.
+    pub prepare: bool,
+    /// Take the parent's directory and options without staying linked to it.
+    pub detached: bool,
+}
+
+/// A session with a directory of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewSession {
+    /// One that an agent already has, to continue here.
+    pub conversation: Option<ConversationRef>,
+    pub title: Option<String>,
+    pub links: std::collections::BTreeMap<String, String>,
+    pub parent: Option<SessionId>,
+    /// What the session belongs to, when it runs somewhere else.
+    pub project: Option<PathBuf>,
+    /// Use the default backend unless another one is named.
+    pub backend: Option<String>,
+    pub options: Settings,
+    pub prompt: Option<String>,
+    /// Leave the working directory for Lua to assign.
+    pub prepare: bool,
     pub background: bool,
 }
 
@@ -178,7 +206,8 @@ pub enum Command {
         window: WindowId,
         session: SessionId,
         target: Anchor,
-        top: Anchor,
+        /// The first visible row, or None to follow new output.
+        top: Option<Anchor>,
         toggle: bool,
     },
     Read {
@@ -186,13 +215,6 @@ pub enum Command {
         session: SessionId,
         anchor: Option<Anchor>,
     },
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct TitleTarget {
-    pub session: SessionId,
-    pub conversation: ConversationRef,
-    pub seed: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -209,7 +231,16 @@ pub enum UiEvent {
     Float(FloatAction),
     Discovered(Vec<PathBuf>),
     Process(u64, ProcessEvent),
+    Net(u64, NetEvent),
     Timer,
+}
+
+/// A session that now works in another directory.
+pub struct Move {
+    pub session: SessionId,
+    pub from: PathBuf,
+    /// Its agent was already there.
+    pub followed: bool,
 }
 
 /// Events for sessions still waiting for a working directory.
@@ -221,16 +252,7 @@ pub enum SetupEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenIntent {
     Resume,
-    Create {
-        parent: Option<SessionId>,
-        /// What the session belongs to, when it runs somewhere else.
-        project: Option<PathBuf>,
-        /// Use the default backend unless another one is named.
-        backend: Option<String>,
-        options: Settings,
-        /// Leave the working directory for Lua to assign.
-        prepare: bool,
-    },
+    Create(NewSession),
     Terminal(Vec<String>, TerminalPlacement),
 }
 
@@ -248,12 +270,6 @@ pub enum Effect {
     Discover(u64),
     Open(u64, PathBuf),
     Terminal(TerminalSpec, TerminalPlacement),
-    GenerateTitle {
-        target: TitleTarget,
-        model: String,
-        project: String,
-        prompt: String,
-    },
     Agent(Action),
 }
 
@@ -264,11 +280,12 @@ pub enum Msg {
     Discovered(u64, Vec<PathBuf>),
     /// From a process that Lua started.
     Process(u64, ProcessEvent),
+    /// From a socket that Lua opened.
+    Net(u64, NetEvent),
     Timer,
     /// Programs asked for attention.
     Terminal(Vec<TerminalEvent>),
     Resolved(u64, Result<PathBuf, String>),
-    TitleGenerated(TitleTarget, Option<String>),
     Agent(AgentEvent),
     BackendCapabilities(String, Capabilities),
     BackendOptions(String, Vec<OptionSpec>),
@@ -303,7 +320,8 @@ impl DraftEdits {
 pub struct App {
     draft_edits: RefCell<HashMap<SessionId, DraftEdits>>,
     pub keymap: Keymap,
-    pub title_model: Option<String>,
+    /// Whether an agent may replace the title taken from the first prompt.
+    pub titles: bool,
     mode: Mode,
     pub panels: Panels,
     float: Option<Float>,
@@ -325,6 +343,12 @@ pub struct App {
     setup_events: Vec<SetupEvent>,
     /// Finished setups whose directory the host is resolving.
     placing: HashMap<u64, (SessionId, Option<PathBuf>)>,
+    /// Sessions waiting for their directory. Input does not cancel them.
+    launching: HashMap<u64, NewSession>,
+    launched: Vec<(u64, Result<SessionId, String>)>,
+    /// Moves whose directory the host is resolving.
+    moving: HashMap<u64, (SessionId, bool)>,
+    moves: Vec<(u64, Result<Option<Move>, String>)>,
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
     terminal_fullscreen: bool,
@@ -341,6 +365,8 @@ pub struct App {
     /// Absent when no other client can reach these sessions.
     pub locks: Option<Box<dyn SessionLocks>>,
     windows: Windows,
+    /// Focus targets in the last frame.
+    displayed: Vec<(PanelId, Bounds)>,
     // Last durable reading position, also used by the legacy transcript surface.
     anchors: HashMap<SessionId, Anchor>,
     pending_anchor_ids: HashMap<SessionId, String>,
@@ -354,9 +380,17 @@ impl App {
     }
 
     pub fn visual_selection(&self) -> bool {
-        self.panels
-            .window(self.panel())
-            .is_some_and(|view| view.selection.is_some())
+        match self.focused_list() {
+            Some(list) => list.anchor.is_some(),
+            None => self
+                .panels
+                .window(self.panel())
+                .is_some_and(|view| view.selection.is_some()),
+        }
+    }
+
+    pub fn focused_list(&self) -> Option<&ListState> {
+        self.panels.get(self.panel())?.list.as_ref()
     }
 
     pub fn panel(&self) -> PanelId {
@@ -539,6 +573,7 @@ impl App {
             Msg::Wake | Msg::Terminal(_) => Effect::None,
             Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
+            Msg::Net(id, event) => Effect::Ui(UiEvent::Net(id, event)),
             Msg::Resolved(id, result) if self.placing.contains_key(&id) => {
                 let (session, project) = self.placing.remove(&id).unwrap();
                 match result {
@@ -556,6 +591,31 @@ impl App {
                     }
                 }
             }
+            Msg::Resolved(id, result) if self.launching.contains_key(&id) => {
+                let new = self.launching.remove(&id).unwrap();
+                let result = result
+                    .map_err(|reason| format!("Could not open directory · {reason}"))
+                    .and_then(|directory| self.create_at(directory, new));
+                let (result, effect) = match result {
+                    Ok((session, effect)) => (Ok(session), effect),
+                    Err(reason) => (Err(reason), Effect::None),
+                };
+                self.launched.push((id, result));
+                effect
+            }
+            Msg::Resolved(id, result) if self.moving.contains_key(&id) => {
+                let (session, followed) = self.moving.remove(&id).unwrap();
+                let result = result.map(|directory| {
+                    let from = self.workspace.relocate(session, directory)?;
+                    Some(Move {
+                        session,
+                        from,
+                        followed,
+                    })
+                });
+                self.moves.push((id, result));
+                Effect::None
+            }
             Msg::Resolved(id, result)
                 if self
                     .opening
@@ -571,44 +631,13 @@ impl App {
                             redraw: true,
                         };
                     }
-                    (
-                        Ok(path),
-                        OpenIntent::Create {
-                            parent,
-                            project,
-                            backend,
-                            options,
-                            prepare,
-                        },
-                    ) => {
-                        if !self.valid_options(
-                            backend.as_deref().unwrap_or(&self.default_backend),
-                            None,
-                            &options,
-                        ) {
-                            self.notice = Some("These options are no longer available".into());
-                            return Update {
-                                effect: Effect::None,
-                                persist: false,
-                                redraw: true,
-                            };
+                    (Ok(path), OpenIntent::Create(new)) => match self.create_at(path, new) {
+                        Ok((_, effect)) => effect,
+                        Err(reason) => {
+                            self.notice = Some(reason);
+                            Effect::None
                         }
-                        let session = self.workspace.restore(
-                            path,
-                            Record {
-                                parent,
-                                project,
-                                backend,
-                                options,
-                                pending: prepare,
-                                ..Record::new()
-                            },
-                        );
-                        if prepare {
-                            self.setup_events.push(SetupEvent::Created(session));
-                        }
-                        self.focus_new(session)
-                    }
+                    },
                     (Ok(path), OpenIntent::Resume) => self.open(path),
                     (Err(reason), _) => {
                         self.notice = Some(format!("Could not open directory · {reason}"));
@@ -616,29 +645,30 @@ impl App {
                     }
                 }
             }
-            Msg::TitleGenerated(target, suggestion) => {
-                let changed = suggestion.is_some_and(|title| {
-                    self.workspace.replace_title(
-                        target.session,
-                        &target.conversation,
-                        &target.seed,
-                        title,
-                    )
-                });
-                return Update {
-                    effect: Effect::None,
-                    redraw: changed,
-                    persist: changed,
-                };
-            }
             Msg::Agent(event) => {
                 let (session, content) = match &event {
                     AgentEvent::Title { .. } => {
-                        let changed = self.title_model.is_some() && self.workspace.apply(event);
+                        let changed = self.titles && self.workspace.apply(event);
                         return Update {
                             effect: Effect::None,
                             redraw: changed,
                             persist: changed,
+                        };
+                    }
+                    AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => {
+                        return Update {
+                            effect: Effect::None,
+                            redraw: false,
+                            persist: false,
+                        };
+                    }
+                    AgentEvent::Background { .. } | AgentEvent::Context { .. } => {
+                        let saved = matches!(event, AgentEvent::Context { .. });
+                        let changed = self.workspace.apply(event);
+                        return Update {
+                            effect: Effect::None,
+                            redraw: changed,
+                            persist: changed && saved,
                         };
                     }
                     AgentEvent::Turn { run, change } => (
@@ -658,14 +688,6 @@ impl App {
                         .visible
                         .iter()
                         .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
-                let initial = matches!(
-                    &event,
-                    AgentEvent::Turn {
-                        change: Change::Started(_),
-                        ..
-                    }
-                ) && self.needs_title(session)
-                    && self.capabilities(session).is_none_or(|caps| caps.title_job);
                 let older = self.workspace.get(session).is_some_and(|s| s.loading_older);
                 let before = self.workspace.get(session).map_or(0, |s| s.turns.len());
                 // An adopted turn can be here before the first page.
@@ -738,9 +760,7 @@ impl App {
                     self.touch_history(session);
                 }
                 redraw = applied && (visible || !content);
-                if initial && applied {
-                    self.title_request(session).unwrap_or(Effect::None)
-                } else if applied && loaded {
+                if applied && loaded {
                     // Another client may have finished a turn during the request.
                     self.refresh_history()
                 } else {
@@ -808,31 +828,17 @@ impl App {
     }
 
     fn needs_title(&self, id: SessionId) -> bool {
-        self.title_model.is_some()
+        self.titles
             && self
                 .workspace
                 .get(id)
                 .is_some_and(|s| s.conversation.is_none() && s.title.is_none())
     }
 
-    fn title_request(&self, id: SessionId) -> Option<Effect> {
-        let session = self.workspace.get(id)?;
-        Some(Effect::GenerateTitle {
-            target: TitleTarget {
-                session: id,
-                conversation: session.conversation.clone()?,
-                seed: session.title.clone()?,
-            },
-            model: self.title_model.clone()?,
-            project: project_name(session.project()).into_owned(),
-            prompt: session.active_turn()?.prompt.chars().take(8_000).collect(),
-        })
-    }
-
     /// Continue a turn that kept running while no client was attached.
     pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
         // Nothing else resumes this conversation while its agent works.
-        if !self.claim(id) {
+        if !self.claim_row(id) {
             return None;
         }
         self.workspace.adopt(id, live)
@@ -854,15 +860,119 @@ impl App {
         effect
     }
 
+    /// A thread belongs to one session, even after a backend switch.
+    fn unowned(&self, reference: &ConversationRef) -> Result<(), String> {
+        let id = &reference.native_id;
+        if id.trim().is_empty() || id.contains(char::is_control) {
+            return Err("Expected a conversation ID".into());
+        }
+        let owned = self.live_sessions().any(|s| {
+            s.conversation.as_ref() == Some(reference)
+                || s.previous_conversations
+                    .iter()
+                    .any(|old| &old.conversation == reference)
+        });
+        if owned {
+            return Err("Conversation already belongs to a session".into());
+        }
+        Ok(())
+    }
+
+    /// Create a session that further input cannot cancel. The result arrives
+    /// through `take_launched` under the returned token.
+    pub fn launch(&mut self, path: PathBuf, new: NewSession) -> Result<(u64, Effect), String> {
+        if let Some(reference) = &new.conversation {
+            self.unowned(reference)?;
+        }
+        self.serial += 1;
+        self.launching.insert(self.serial, new);
+        Ok((self.serial, Effect::Open(self.serial, path)))
+    }
+
+    pub fn take_launched(&mut self) -> Vec<(u64, Result<SessionId, String>)> {
+        std::mem::take(&mut self.launched)
+    }
+
+    fn create_at(
+        &mut self,
+        directory: PathBuf,
+        new: NewSession,
+    ) -> Result<(SessionId, Effect), String> {
+        // Another session can take the conversation while the path resolves.
+        if let Some(reference) = &new.conversation {
+            self.unowned(reference)?;
+        }
+        let backend = new.backend.as_deref().unwrap_or(&self.default_backend);
+        if !self.valid_options(backend, None, &new.options) {
+            return Err("These options are no longer available".into());
+        }
+        let draft = new.prompt.unwrap_or_default();
+        if !draft.trim().is_empty()
+            && let Some(reason) = self.offline.get(backend)
+        {
+            return Err(reason.clone());
+        }
+        let existing_thread = new.conversation.is_some();
+        let id = self.workspace.restore(
+            directory.clone(),
+            Record {
+                conversation: new.conversation,
+                title: new.title,
+                links: new.links,
+                parent: new.parent,
+                project: new.project.filter(|project| *project != directory),
+                backend: new.backend,
+                options: new.options,
+                pending: new.prepare,
+                draft,
+                ..Record::new()
+            },
+        );
+        if new.prepare {
+            self.setup_events.push(SetupEvent::Created(id));
+        }
+        let effect = match (existing_thread, new.background) {
+            (true, true) => Effect::None,
+            (true, false) => self.focus(id),
+            (false, background) => self.start(id, background),
+        };
+        Ok((id, effect))
+    }
+
+    /// Show a new session unless it belongs in the background, and send its prompt.
+    fn start(&mut self, id: SessionId, background: bool) -> Effect {
+        let session = &self.workspace.sessions()[id.index()];
+        let (send, prepare) = (!session.draft.trim().is_empty(), session.setup.is_some());
+        if !background {
+            let effect = self.focus_new(id);
+            return if send {
+                self.dispatch(Command::SubmitDraft(id))
+            } else {
+                effect
+            };
+        }
+        if !send || !self.claim(id) {
+            return Effect::None;
+        }
+        if !prepare {
+            return self.send(id);
+        }
+        if self.workspace.queue(id) {
+            self.setup_events.push(SetupEvent::Submitted(id));
+        }
+        Effect::None
+    }
+
     /// Reuse a resolved checkout. Only consume the exact draft that invoked
     /// the action, and only once creation is certain to succeed.
-    pub fn create_child(&mut self, parent: SessionId, opts: ChildOptions) -> Effect {
-        let Some(source) = self.workspace.get(parent) else {
-            return Effect::None;
-        };
+    pub fn create_child(
+        &mut self,
+        parent: SessionId,
+        opts: ChildOptions,
+    ) -> Result<(SessionId, Effect), String> {
+        let source = self.workspace.get(parent).ok_or("Unknown session")?;
         if source.setup.is_some() {
-            self.notify("Prepare the working directory first or use :here".into());
-            return Effect::None;
+            return Err("Prepare the working directory first or use :here".into());
         }
         let backend = opts
             .backend
@@ -873,77 +983,73 @@ impl App {
             native_id,
         });
         if let Some(reference) = &conversation {
-            if reference.native_id.trim().is_empty()
-                || opts.prompt.is_some()
-                || opts.consume.is_some()
-            {
-                self.notify("Open an existing conversation without a new prompt".into());
-                return Effect::None;
+            if opts.prompt.is_some() || opts.consume.is_some() || opts.prepare {
+                return Err("Open an existing conversation without a new prompt".into());
             }
-            // A thread belongs to one session, even after a backend switch.
-            if self.live_sessions().any(|s| {
-                s.conversation.as_ref() == Some(reference)
-                    || s.previous_conversations
-                        .iter()
-                        .any(|old| &old.conversation == reference)
-            }) {
-                self.notify("Conversation already belongs to a session".into());
-                return Effect::None;
-            }
+            self.unowned(reference)?;
         }
         let draft = opts.prompt.unwrap_or_default();
-        let send = !draft.trim().is_empty();
-        if send && let Some(reason) = self.offline.get(backend) {
-            self.notify(reason.clone());
-            return Effect::None;
+        if !draft.trim().is_empty()
+            && let Some(reason) = self.offline.get(backend)
+        {
+            return Err(reason.clone());
         }
-        let directory = source.directory.clone();
+        let mut options = if backend == self.backend(parent) {
+            source.options.clone()
+        } else {
+            Settings::default()
+        };
+        options.extend(opts.options.clone());
+        // Validate only the new choices. An inherited one can be outdated.
+        let resolved = self.preview_options(backend, None, &options);
+        if opts.options.iter().any(|(key, value)| {
+            !resolved
+                .iter()
+                .any(|(spec, choice)| &spec.id == key && &choice.id == value)
+        }) {
+            return Err("These options are no longer available".into());
+        }
+        let (directory, project) = if opts.prepare {
+            (source.project().to_owned(), None)
+        } else {
+            (source.directory.clone(), source.project.clone())
+        };
         let existing_thread = conversation.is_some();
         let record = Record {
             conversation,
             title: opts.title,
             links: opts.links,
-            parent: Some(parent),
-            project: source.project.clone(),
+            parent: (!opts.detached).then_some(parent),
+            project,
+            pending: opts.prepare,
             backend: Some(backend.to_owned()),
-            options: if backend == self.backend(parent) {
-                source.options.clone()
-            } else {
-                Settings::default()
-            },
+            options,
             draft,
             ..Record::new()
         };
         if let Some(text) = opts.consume {
             if self.active != Some(parent) || source.draft != text {
-                self.notify("Session changed · draft preserved".into());
-                return Effect::None;
+                return Err("Session changed · draft preserved".into());
             }
             if !self.claim(parent) {
-                return Effect::None;
+                return Err(self.notice.clone().unwrap_or_default());
             }
             self.workspace.set_draft(parent, String::new());
         }
         let child = self.workspace.restore(directory, record);
+        if opts.prepare {
+            self.setup_events.push(SetupEvent::Created(child));
+        }
         if existing_thread {
-            return if opts.background {
+            let effect = if opts.background {
                 self.follow_history(child)
             } else {
                 self.focus_live(child)
             };
+            return Ok((child, effect));
         }
-        if opts.background {
-            return if send && self.claim(child) {
-                self.send(child)
-            } else {
-                Effect::None
-            };
-        }
-        let effect = self.focus_new(child);
-        if send {
-            return self.dispatch(Command::SubmitDraft(child));
-        }
-        effect
+        let effect = self.start(child, opts.background);
+        Ok((child, effect))
     }
 
     /// A live snapshot can replace only the history of a single writable thread.
@@ -994,9 +1100,11 @@ impl App {
     }
 
     pub fn read_only(&self, id: SessionId) -> bool {
-        self.locks
-            .as_ref()
-            .is_some_and(|locks| locks.busy(id.index()))
+        self.reserved(id)
+            || self
+                .locks
+                .as_ref()
+                .is_some_and(|locks| locks.busy(id.index()))
     }
 
     pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) -> bool {
@@ -1014,6 +1122,16 @@ impl App {
             return false;
         }
         self.workspace.set_stage(id, stage);
+        self.organized += 1;
+        true
+    }
+
+    /// Rename a session. The caller checks the title first.
+    pub fn set_title(&mut self, id: SessionId, title: String) -> bool {
+        if self.workspace.get(id).is_none() || !self.claim(id) {
+            return false;
+        }
+        self.workspace.set_title(id, title);
         self.organized += 1;
         true
     }
@@ -1073,7 +1191,12 @@ impl App {
 
     /// The active turn available to interrupt through a key or a click.
     pub fn interrupt_target(&self) -> Option<RunId> {
-        let run = self.current()?.active_turn()?.id;
+        self.interruptible(self.active?)
+    }
+
+    /// The active turn of any session, unless its provider cannot stop it.
+    pub fn interruptible(&self, id: SessionId) -> Option<RunId> {
+        let run = self.workspace.get(id)?.active_turn()?.id;
         self.capabilities(run.session)
             .is_none_or(|c| c.interrupt)
             .then_some(run)
@@ -1259,6 +1382,35 @@ impl App {
         Effect::Open(self.serial, path)
     }
 
+    /// Move a session that is already working somewhere. A running turn keeps
+    /// the directory it started in. The result arrives in `take_moves` under
+    /// the returned token.
+    pub fn relocate(
+        &mut self,
+        id: SessionId,
+        path: PathBuf,
+        followed: bool,
+    ) -> Result<(u64, Effect), String> {
+        if self
+            .workspace
+            .get(id)
+            .is_none_or(|s| s.deleted || s.setup.is_some())
+        {
+            return Err("This session has no directory yet".into());
+        }
+        if !self.claim(id) {
+            return Err("This session is in use elsewhere".into());
+        }
+        self.serial += 1;
+        self.moving.insert(self.serial, (id, followed));
+        Ok((self.serial, Effect::Open(self.serial, path)))
+    }
+
+    /// Finished moves. A session that was already there has nothing to tell.
+    pub fn take_moves(&mut self) -> Vec<(u64, Result<Option<Move>, String>)> {
+        std::mem::take(&mut self.moves)
+    }
+
     fn send_queued(&mut self, id: SessionId) -> Effect {
         if !self.workspace.get(id).is_some_and(Session::queued) {
             return Effect::None;
@@ -1272,7 +1424,7 @@ impl App {
     }
 
     /// Send to an existing conversation without focusing it or consuming its draft.
-    pub fn follow_up(&mut self, id: SessionId, text: String) -> Effect {
+    pub fn follow_up(&mut self, id: SessionId, text: String, origin: Option<Origin>) -> Effect {
         if self.workspace.get(id).is_none_or(|s| {
             s.deleted || s.conversation.is_none() || s.busy() || s.history != History::Ready
         }) || self.offline.contains_key(self.backend(id))
@@ -1280,11 +1432,30 @@ impl App {
         {
             return Effect::None;
         }
-        let Some(mut submission) = self.workspace.follow_up(id, text) else {
+        let Some(mut submission) = self.workspace.follow_up(id, text, origin) else {
             return Effect::None;
         };
         submission.options = self.settings(id);
         Effect::Agent(Action::Submit(submission))
+    }
+
+    /// Whether another message can join this session's running turn.
+    pub fn steerable(&self, id: SessionId) -> bool {
+        // Building the Lua session list checks every session. Leave the
+        // filesystem lock probe until a turn can actually accept input.
+        self.workspace.get(id).is_some_and(Session::steerable)
+            && self.capabilities(id).is_some_and(|c| c.steer)
+            && !self.read_only(id)
+    }
+
+    /// Add to a running turn without focusing it or consuming its draft.
+    pub fn steer(&mut self, id: SessionId, text: String, origin: Option<Origin>) -> Effect {
+        if !self.steerable(id) {
+            return Effect::None;
+        }
+        self.workspace
+            .steer(id, Some(text), origin)
+            .map_or(Effect::None, Effect::Agent)
     }
 
     pub fn load_older(&mut self, id: SessionId, limit: usize) -> Effect {
@@ -1295,7 +1466,7 @@ impl App {
 
     fn send(&mut self, id: SessionId) -> Effect {
         if self.capabilities(id).is_some_and(|c| c.steer)
-            && let Some(action) = self.workspace.steer(id)
+            && let Some(action) = self.workspace.steer(id, None, None)
         {
             return Effect::Agent(action);
         }
@@ -1303,7 +1474,7 @@ impl App {
             return Effect::None;
         };
         // The first prompt can leave before the backend describes its capabilities.
-        if self.needs_title(id) && self.capabilities(id).is_none_or(|caps| !caps.title_job) {
+        if self.needs_title(id) {
             submission.title_seed = naive_core::title_from_prompt(&submission.text);
         }
         submission.options = self.settings(id);
@@ -1461,7 +1632,11 @@ impl App {
         self.panels.set_transcript(None);
         self.focus_panel(self.panels.native_transcript());
         self.mode = Mode::Normal;
-        self.notice = self.read_only(id).then(|| state::IN_USE.into());
+        self.notice = if self.reserved(id) {
+            Some("Agent in shared workspace · read only".into())
+        } else {
+            self.read_only(id).then(|| state::IN_USE.into())
+        };
         let start = self
             .on_enter
             .as_ref()
@@ -1610,6 +1785,10 @@ impl App {
             {
                 self.mode = Mode::Normal
             }
+            // Leaving a selection keeps the list focused, as in an editor.
+            Command::Normal if self.focused_list().is_some() && self.visual_selection() => {
+                self.panels.set_anchor(self.panel(), None);
+            }
             Command::Normal => {
                 if let Some(view) = self.panels.window_mut(self.panel()) {
                     view.cursor = None;
@@ -1647,7 +1826,10 @@ impl App {
                     return Effect::Ui(UiEvent::ListKey(panel, keys));
                 }
             }
-            Command::Activate(panel, key) => return Effect::Ui(UiEvent::Activate(panel, key)),
+            Command::Activate(panel, key) => {
+                self.panels.set_anchor(panel, None);
+                return Effect::Ui(UiEvent::Activate(panel, key));
+            }
             Command::Float(id, action) => {
                 let Some(float) = self.float.as_mut().filter(|float| float.id == id) else {
                     return Effect::None;
@@ -1833,10 +2015,13 @@ impl App {
                 }
             }
             Command::Interrupt(run) => {
+                // The run names its session, so focus can move before this arrives.
                 if self
-                    .current()
+                    .workspace
+                    .get(run.session)
                     .and_then(Session::active_turn)
                     .is_some_and(|t| t.id == run)
+                    && !self.read_only(run.session)
                 {
                     return Effect::Agent(Action::Interrupt(run));
                 }
@@ -1898,7 +2083,7 @@ impl App {
                     && view.resource == ResourceId::Conversation(session)
                 {
                     view.block = Some(target);
-                    view.anchor = Some(top);
+                    view.move_to(top);
                     view.cursor = None;
                     view.selection = None;
                     if toggle && !view.expanded.remove(&target) {
@@ -1906,7 +2091,7 @@ impl App {
                     }
                     self.focus_panel(window);
                     if !toggle {
-                        return self.earlier(session, Some(top));
+                        return self.earlier(session, top);
                     }
                 }
             }
@@ -2054,13 +2239,125 @@ mod async_tests {
             ..Default::default()
         };
         assert!(matches!(
-            app.create_child(parent, create()),
+            app.create_child(parent, create()).unwrap().1,
             Effect::Agent(Action::LoadHistory { follow: true, .. })
         ));
         app.dispatch(Command::Focus(parent));
-        assert_eq!(app.create_child(parent, create()), Effect::None);
+        assert!(app.create_child(parent, create()).is_err());
         assert_eq!(app.current().unwrap().id, parent);
         assert_eq!(app.sessions().len(), 2);
+    }
+
+    #[test]
+    fn attaching_survives_input_and_never_shares_a_thread() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let current = app.current().unwrap().id;
+        let attach = |background| NewSession {
+            conversation: Some(ConversationRef {
+                provider: "other".into(),
+                native_id: "thread".into(),
+            }),
+            backend: Some("other".into()),
+            title: Some("Imported".into()),
+            project: Some("/repo".into()),
+            background,
+            ..Default::default()
+        };
+        let (first, effect) = app.launch("/tree".into(), attach(true)).unwrap();
+        assert_eq!(effect, Effect::Open(first, "/tree".into()));
+        let (second, _) = app.launch("/tree".into(), attach(false)).unwrap();
+        let (missing, _) = app.launch("/gone".into(), attach(false)).unwrap();
+        app.dispatch(Command::Insert);
+        app.update(Msg::Resolved(missing, Err("missing".into())));
+        assert!(app.take_launched()[0].1.is_err());
+
+        assert!(app.update(Msg::Resolved(first, Ok("/tree".into()))).persist);
+        let (token, result) = app.take_launched().pop().unwrap();
+        let session = &app.sessions()[result.unwrap().index()];
+        assert_eq!(token, first);
+        assert_eq!(session.directory, PathBuf::from("/tree"));
+        assert_eq!(session.project(), PathBuf::from("/repo"));
+        assert_eq!(app.backend(session.id), "other");
+        assert_eq!(app.current().unwrap().id, current);
+
+        app.update(Msg::Resolved(second, Ok("/tree".into())));
+        assert!(app.take_launched()[0].1.is_err());
+        assert!(app.launch("/tree".into(), attach(false)).is_err());
+        for id in [" ", "\0thread"] {
+            let mut invalid = attach(false);
+            invalid.conversation.as_mut().unwrap().native_id = id.into();
+            assert!(app.launch("/tree".into(), invalid).is_err());
+        }
+        assert_eq!(app.sessions().len(), 2);
+    }
+
+    #[test]
+    fn a_launched_session_works_in_the_background_whatever_the_user_does() {
+        let mut app = App::default();
+        app.open("/work".into());
+        edit(&mut app, "unfinished");
+        let current = app.current().unwrap().id;
+        let task = |backend: &str, prepare| NewSession {
+            backend: Some(backend.into()),
+            prompt: Some("fix it".into()),
+            title: Some("Fix".into()),
+            prepare,
+            background: true,
+            ..Default::default()
+        };
+        let (now, _) = app.launch("/a".into(), task("agent", false)).unwrap();
+        let (later, _) = app.launch("/b".into(), task("agent", true)).unwrap();
+        app.dispatch(Command::Insert);
+        edit(&mut app, "still typing");
+        let Effect::Agent(Action::Submit(sent)) =
+            app.update(Msg::Resolved(now, Ok("/a".into()))).effect
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (sent.text.as_str(), &sent.directory),
+            ("fix it", &"/a".into())
+        );
+        assert_eq!(app.backend(sent.run.session), "agent");
+        assert_eq!(app.take_launched(), [(now, Ok(sent.run.session))]);
+
+        // The prompt waits for the directory that Lua chooses.
+        let update = app.update(Msg::Resolved(later, Ok("/b".into())));
+        assert_eq!(update.effect, Effect::None);
+        let queued = app.take_launched()[0].1.clone().unwrap();
+        assert!(app.sessions()[queued.index()].queued());
+        assert_eq!(app.take_setup_events().len(), 2);
+        assert!(app.begin_setup(queued));
+        let Effect::Open(place, _) = app.place(queued, "/tree".into(), None) else {
+            panic!()
+        };
+        let Effect::Agent(Action::Submit(sent)) =
+            app.update(Msg::Resolved(place, Ok("/tree".into()))).effect
+        else {
+            panic!()
+        };
+        assert_eq!(sent.directory, PathBuf::from("/tree"));
+
+        // A refusal creates nothing and says why.
+        app.update(Msg::Disconnected("gone".into(), "not installed".into()));
+        let mut outdated = task("agent", false);
+        outdated.options.insert("model".into(), "old".into());
+        for (new, reason) in [(task("gone", false), "installed"), (outdated, "options")] {
+            let (token, _) = app.launch("/a".into(), new).unwrap();
+            let update = app.update(Msg::Resolved(token, Ok("/a".into())));
+            assert_eq!(update.effect, Effect::None);
+            assert!(
+                app.take_launched()[0]
+                    .1
+                    .as_ref()
+                    .unwrap_err()
+                    .contains(reason)
+            );
+        }
+        assert_eq!(app.sessions().len(), 3);
+        assert_eq!(app.current().unwrap().id, current);
+        assert_eq!(app.current().unwrap().draft, "still typing");
     }
 
     #[test]
@@ -2083,10 +2380,10 @@ mod async_tests {
                 },
             )
         };
-        assert_eq!(launch(&mut app, "stale"), Effect::None);
+        assert!(launch(&mut app, "stale").is_err());
         assert_eq!(app.sessions().len(), 1);
         assert_eq!(app.current().unwrap().draft, "new draft");
-        let Effect::Agent(Action::Submit(child)) = launch(&mut app, "new draft") else {
+        let Ok((_, Effect::Agent(Action::Submit(child)))) = launch(&mut app, "new draft") else {
             panic!()
         };
         assert_eq!(child.text, "child task");
@@ -2119,7 +2416,6 @@ mod async_tests {
         app.update(Msg::BackendCapabilities(
             provider,
             Capabilities {
-                title_job: true,
                 history: true,
                 interrupt: true,
                 respond: true,
@@ -2166,45 +2462,24 @@ mod async_tests {
     }
 
     #[test]
-    fn generate_once_for_the_original_session_even_if_focus_or_draft_changes() {
-        let mut app = App {
-            title_model: Some("small".into()),
-            ..App::default()
-        };
+    fn a_rename_is_saved_and_survives_later_prompts() {
+        let mut app = App::default();
         app.open("/src/app".into());
         let run = send(&mut app, "Keep the title after restart");
         edit(&mut app, "next draft");
         app.open("/other".into());
-        let started = |run| {
-            Msg::Agent(AgentEvent::Turn {
-                run,
-                change: Change::Started(ConversationRef {
-                    provider: "codex".into(),
-                    native_id: "one".into(),
-                }),
-            })
-        };
-        let update = app.update(started(run));
-        assert!(update.persist);
-        let Effect::GenerateTitle {
-            target,
-            model,
-            project,
-            prompt,
-        } = update.effect
-        else {
-            panic!("missing title request");
-        };
-        assert_eq!(model, "small");
-        assert_eq!(project, "app");
-        assert_eq!(prompt, "Keep the title after restart");
-        assert_eq!(app.update(started(run)).effect, Effect::None);
+        event(
+            &mut app,
+            run,
+            Change::Started(ConversationRef {
+                provider: "codex".into(),
+                native_id: "one".into(),
+            }),
+        );
         event(&mut app, run, Change::Finished(Outcome::Completed));
-        let update = app.update(Msg::TitleGenerated(
-            target,
-            Some("Persistent session titles".into()),
-        ));
-        assert!(update.redraw && update.persist);
+        let before = app.organized();
+        assert!(app.set_title(run.session, "Persistent session titles".into()));
+        assert_eq!(app.organized(), before + 1);
         assert_eq!(
             app.saved_state().sessions[0].title.as_deref(),
             Some("Persistent session titles")
@@ -2213,14 +2488,18 @@ mod async_tests {
         assert_eq!(app.current().unwrap().title, None);
         app.dispatch(Command::Alternate);
         let followup = send(&mut app, "Another question");
-        assert_eq!(app.update(started(followup)).effect, Effect::None);
+        event(&mut app, followup, Change::Finished(Outcome::Completed));
+        assert_eq!(
+            app.sessions()[0].title.as_deref(),
+            Some("Persistent session titles")
+        );
     }
 
     #[test]
     fn native_titles_follow_the_setting_and_preserve_manual_renames() {
         for enabled in [true, false] {
             let mut app = App {
-                title_model: enabled.then(|| "small".into()),
+                titles: enabled,
                 default_backend: "opencode".into(),
                 ..App::default()
             };
@@ -2241,18 +2520,16 @@ mod async_tests {
             app.update(Msg::BackendCapabilities(
                 "opencode".into(),
                 Capabilities {
-                    title_job: false,
                     history: true,
                     steer: true,
                     interrupt: true,
                     respond: true,
                 },
             ));
-            let started = app.update(Msg::Agent(AgentEvent::Turn {
+            app.update(Msg::Agent(AgentEvent::Turn {
                 run,
                 change: Change::Started(conversation.clone()),
             }));
-            assert_eq!(started.effect, Effect::None);
             event(&mut app, run, Change::Finished(Outcome::Completed));
             app.open("/b".into());
             let suggest = || {
@@ -2286,42 +2563,6 @@ mod async_tests {
             };
             assert!(next.title_seed.is_none());
         }
-    }
-
-    #[test]
-    fn failed_or_stale_suggestions_leave_the_current_title_alone() {
-        let mut app = App {
-            title_model: Some("small".into()),
-            ..App::default()
-        };
-        app.open("/app".into());
-        let run = send(&mut app, "Original");
-        let conversation = ConversationRef {
-            provider: "codex".into(),
-            native_id: "one".into(),
-        };
-        let update = app.update(Msg::Agent(AgentEvent::Turn {
-            run,
-            change: Change::Started(conversation.clone()),
-        }));
-        let Effect::GenerateTitle { target, .. } = update.effect else {
-            panic!()
-        };
-        let failure = app.update(Msg::TitleGenerated(target, None));
-        assert!(!failure.redraw && !failure.persist);
-        assert_eq!(app.current().unwrap().title.as_deref(), Some("Original"));
-        let Effect::GenerateTitle { target, .. } = app.title_request(run.session).unwrap() else {
-            panic!()
-        };
-        assert!(app.workspace.replace_title(
-            run.session,
-            &conversation,
-            "Original",
-            "Manual".into()
-        ));
-        let stale = app.update(Msg::TitleGenerated(target, Some("Too late".into())));
-        assert!(!stale.redraw && !stale.persist);
-        assert_eq!(app.current().unwrap().title.as_deref(), Some("Manual"));
     }
 
     #[test]
@@ -2443,13 +2684,7 @@ mod async_tests {
         assert_eq!(
             app.resolve(
                 "/work/app".into(),
-                OpenIntent::Create {
-                    parent: None,
-                    project: None,
-                    backend: None,
-                    options: Settings::new(),
-                    prepare: false,
-                }
+                OpenIntent::Create(NewSession::default())
             ),
             Effect::Open(2, "/work/app".into())
         );
@@ -2485,16 +2720,7 @@ mod async_tests {
         dialog(&mut app);
         app.discover();
         assert_eq!(
-            app.resolve(
-                "/a".into(),
-                OpenIntent::Create {
-                    parent: None,
-                    project: None,
-                    backend: None,
-                    options: Settings::new(),
-                    prepare: false,
-                }
-            ),
+            app.resolve("/a".into(), OpenIntent::Create(NewSession::default())),
             Effect::Open(2, "/a".into())
         );
         dismiss(&mut app);

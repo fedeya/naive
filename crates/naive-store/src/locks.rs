@@ -9,7 +9,15 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use naive_client::SessionLocks;
+use naive_client::{SessionLocks, Uuid};
+
+/// A running agent can outlive the workspace holding the row lock. Use the
+/// UUID because the agent can start before the row gets its database ID.
+pub fn reserve_turn(data: &Path, uuid: Uuid) -> io::Result<File> {
+    let file = crate::private_file(&data.join("sessions").join(format!("{uuid}.turn")))?;
+    file.lock_shared()?;
+    Ok(file)
+}
 
 /// Shared by the UI thread and the writer. Lock calls never wait.
 #[derive(Clone)]
@@ -77,6 +85,14 @@ impl Locks {
 }
 
 impl SessionLocks for Locks {
+    fn reserved(&self, uuid: Uuid) -> bool {
+        let path = self.inner().dir.join(format!("{uuid}.turn"));
+        match File::options().read(true).write(true).open(path) {
+            Ok(file) => file.try_lock().is_err(),
+            Err(err) => err.kind() != io::ErrorKind::NotFound,
+        }
+    }
+
     fn acquire(&self, session: usize) -> bool {
         let mut inner = self.inner();
         // No other client knows about a session that has not been saved yet.

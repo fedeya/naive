@@ -3,6 +3,10 @@ local layout = require("naive.defaults.layout")
 local M = {}
 local remove_hints
 require("naive.handoff")
+require("naive.idle")
+require("naive.moves")
+require("naive.opencode_moves")
+require("naive.titles")
 require("naive.notifications")
 require("naive.clipboard")
 
@@ -11,7 +15,7 @@ function M.setup(opts)
   opts = opts or {}
   ---@type Naive.Components
   local components = {}
-  for _, name in ipairs({ "header", "sidebar", "tabs", "transcript", "queued", "requests", "composer", "statusline", "which_key", "activity" }) do
+  for _, name in ipairs({ "header", "sidebar", "settled", "tabs", "transcript", "queued", "requests", "composer", "statusline", "which_key", "activity" }) do
     local component = opts[name]
     if component == nil and name == "header" then component = false end
     if component == nil then component = require("naive.components." .. name) end
@@ -19,6 +23,8 @@ function M.setup(opts)
       name .. " must be a function or false")
     components[name] = component
   end
+  assert(opts.conversation == nil or type(opts.conversation) == "function", "conversation must be a function")
+  components.conversation = opts.conversation
   naive.transcript.footer = components.activity or nil
   if remove_hints then remove_hints() remove_hints = nil end
   local hints = components.which_key

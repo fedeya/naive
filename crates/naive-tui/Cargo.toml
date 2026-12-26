@@ -15,14 +15,16 @@ tui-input.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 portable-pty.workspace = true
-ghostty-vt.workspace = true
+ghostty-vt = { workspace = true, features = ["png"] }
 tokio.workspace = true
 
 [dev-dependencies]
-ghostty-vt = { workspace = true, features = ["png"] }
 naive-runtime.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

@@ -3,7 +3,8 @@ use std::rc::Rc;
 
 use naive_ui::{Span, TextStyle, Theme};
 use ratatui::{
-    style::{Color, Stylize},
+    buffer::Cell,
+    style::{Color, Modifier, Stylize},
     text::Line,
 };
 
@@ -42,6 +43,16 @@ impl Palette {
             .get(name)
             .and_then(|paint| paint.bg)
             .map_or(Color::Reset, rgb)
+    }
+
+    /// Shade selected text. Themes without a color for it reverse the cell.
+    pub fn select(&self, cell: &mut Cell) {
+        let color = self.bg("text.selected");
+        if color == Color::Reset || cell.modifier.contains(Modifier::REVERSED) {
+            cell.modifier.toggle(Modifier::REVERSED);
+        } else {
+            cell.bg = color;
+        }
     }
 
     pub fn line<'a>(&self, spans: &'a [Span]) -> Line<'a> {

@@ -21,6 +21,66 @@ t.describe("Delivery progress", function()
   end)
 end)
 
+t.describe("Conversation boundaries", function()
+  t.it("keeps compaction between messages in every view", function()
+    local prompt = { kind = "prompt" }
+    local before, after = { kind = "message" }, { kind = "message" }
+    local marker = { kind = "compaction", title = "Context compacted", status = "completed" }
+    local turn = { prompt = prompt, items = { before, marker, after }, status = "done" }
+    for _, name in ipairs { "full", "compact", "minimal" } do
+      local blocks = transcript.views[name](turn, { width = 50 })
+      t.eq(before, blocks[2].source)
+      t.eq(marker, blocks[3].source)
+      t.eq(after, blocks[4].source)
+    end
+    local line = transcript.items.compaction(marker, { width = 50 })[1].text[1]
+    t.eq("border", line[1].style)
+    t.eq(naive.ui.span("Context compacted", "special"), line[2])
+    t.eq(46, naive.str.width(line[1].text .. line[2].text .. line[3].text))
+    t.eq("Context compacted", transcript.items.compaction(marker, { width = 22 })[1].text[1][1].text)
+  end)
+
+  t.it("keeps the original prompt or its plugin renderer after a provider change", function()
+    local data = { previous_provider = "codex", provider = "opencode" }
+    local item = { kind = "prompt", status = "completed", data = data }
+    local view = { width = 60 }
+    local blocks = transcript.items.prompt(item, view)
+    local line = blocks[1].text[1]
+    t.eq(naive.ui.span("Codex", "agent.codex"), line[2])
+    t.eq(naive.ui.span(" → ", "muted"), line[3])
+    t.eq(naive.ui.span("OpenCode", "agent.opencode"), line[4])
+    for width = 5, 65 do
+      local cells = 0
+      local row = transcript.items.prompt(item, { width = width })[1].text[1]
+      for _, part in ipairs(row) do cells = cells + naive.str.width(part.text) end
+      assert(cells > 0 and cells <= width - 4)
+      if width >= 24 then t.eq(width - 4, cells) end
+    end
+    t.eq(naive.ui.item(item), blocks[2])
+    data.origin = { kind = "build" }
+    transcript.origins.build = function() return { naive.ui.text("Build finished", { key = "build" }) } end
+    blocks = transcript.items.prompt(item, view)
+    t.eq("Build finished", blocks[2].text)
+    data.provider = "codex"
+    t.eq(1, #transcript.items.prompt(item, view))
+  end)
+
+  t.it("keeps Claude orange on either side of a handoff", function()
+    local function row(from, to, width)
+      local data = { previous_provider = from, provider = to }
+      return transcript.items.prompt({ status = "completed", data = data }, { width = width })[1].text[1]
+    end
+    local forward, back = row("codex", "claude", 60), row("claude", "codex", 60)
+    t.eq(forward[2], back[4])
+    t.eq(forward[4], back[2])
+    t.eq("agent.claude", row("codex", "claude", 10)[1].style)
+    for scheme, color in pairs { naive = "#f28c55", paper = "#aa4618" } do
+      naive.colorscheme(scheme)
+      t.eq(color, naive.ui.highlight.get(forward[4].style).fg)
+    end
+  end)
+end)
+
 t.describe("Tool output", function()
   t.it("chooses a formatter from command and provider metadata", function()
     local bodies = transcript.bodies
@@ -58,6 +118,26 @@ end)
 
 t.describe("Activity footer", function()
   local activity = require("naive.components.activity")
+
+  t.it("shares the spinner row with temporary activity and gives delivery priority", function()
+    local ctx = { width = 48, height = 8, status = "working", elapsed_ms = 0,
+      interrupt = function() end, vim = true }
+    local idle = activity(ctx)
+    ctx.activity = "reconnecting"
+    t.eq("Reconnecting…", activity(ctx)[2][4].text)
+    ctx.progress = "sending"
+    t.eq("Sending…", activity(ctx)[2][4].text)
+    ctx.progress = nil
+    ctx.activity = "compacting"
+    t.eq("Compacting…", activity(ctx)[2][4].text)
+    ctx.width = 20
+    local narrow = activity(ctx)[2]
+    t.eq(ctx.interrupt, narrow[#narrow].on_click)
+    t.eq(4, #narrow)
+    ctx.width = 48
+    ctx.activity = nil
+    t.eq(idle, activity(ctx))
+  end)
 
   t.it("keeps the gap outside the transcript and yields it in short windows", function()
     local ctx = { width = 48, height = 8, status = "sending", elapsed_ms = 0,
@@ -133,6 +213,37 @@ t.describe("Activity footer", function()
 end)
 
 t.describe("Image previews", function()
+  t.it("shares a pending file between Markdown and a tool and only activates decoded pixels", function()
+    local pending, loaded = {}, { width = 640, height = 480, graphic = "abc" }
+    local thumbnail = { width = 640, height = 480, source = { key = "file" } }
+    local item = { data = { images = { { offset = 6, thumbnail = thumbnail } } } }
+    local tool = { data = { thumbnail = thumbnail }, status = "completed" }
+    naive.defer = function(_, run) pending[#pending + 1] = run end
+    naive.image.decode = function(source)
+      t.eq("file", source.key)
+      return loaded
+    end
+    local function message() return transcript.bodies.message(item).images[1] end
+    t.eq({ offset = 6, thumbnail = thumbnail }, message())
+    t.eq(thumbnail, transcript.bodies.tool(tool, { expanded = true }).thumbnail)
+    t.eq(1, #pending)
+    pending[1]()
+    t.eq({ offset = 6, thumbnail = loaded, value = "image:abc" }, message())
+    t.eq(loaded, transcript.bodies.tool(tool, { expanded = true }).thumbnail)
+    t.eq(1, #pending)
+  end)
+
+  t.it("keeps the text when the file disappears after measurement", function()
+    local thumbnail = { source = { key = "gone" } }
+    local item = { data = { images = { { offset = 6, thumbnail = thumbnail } } } }
+    local start
+    naive.defer = function(_, run) start = run end
+    naive.image.decode = function() return nil end
+    t.eq(thumbnail, transcript.bodies.message(item).images[1].thumbnail)
+    start()
+    t.eq({}, transcript.bodies.message(item).images)
+  end)
+
   t.it("opens video posters in the system player and skips them in :images", function(app)
     app:open("/work/project")
     local path = "/work/project/demo clip.mp4"
@@ -146,6 +257,7 @@ t.describe("Image previews", function()
     local opened
     naive.system = function(argv)
       if argv[1] == "uname" then return { code = 0, stdout = "Darwin" } end
+      if argv[1] == "sh" then return { code = 0, stdout = "\0\0\0 ftypmp42" } end
       opened = argv
       return { code = 0 }
     end

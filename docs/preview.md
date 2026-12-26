@@ -32,7 +32,7 @@ The [build helper](../scripts/build-dev) uses the common Git directory's `naive-
 
 Each command recreates the client, Lua runtime and TUI, feeds input through the same event handler as an attached terminal and reads the finished Ratatui frame. A file lock and atomic replacement protect the saved scenario. Each successful step replays all earlier steps with the current code. A changed mapping may therefore produce a different result. The script uses one scenario per worktree, shared by all callers. Direct `naive dev` commands use a separate scenario per current directory under the selected Naive data directory.
 
-The preview skips personal configuration by default. Pass `--config /path/to/init.lua` on each invocation to try a trusted plugin. The preview host starts no SQLite workspace, external provider, shell or plugin process. Paths are synthetic, terminal layouts have no running child and process callbacks receive an error. Lua code is trusted and can still access the filesystem. To check the outer terminal protocol separately, run `scripts/preview smoke` with tmux installed.
+The preview skips personal configuration by default. Pass `--config /path/to/init.lua` on each invocation to try a trusted plugin. The preview host starts no SQLite workspace, external provider, shell or plugin process. Paths are synthetic, terminal layouts have no running child and process and network callbacks receive an error. Lua code is trusted and can still access the filesystem. To check the outer terminal protocol separately, run `scripts/preview smoke` with tmux installed.
 
 ## Run Lua in the preview
 
@@ -65,6 +65,8 @@ The controller has access to `naive.headless` and `naive.json`. Each client has 
 - `app:submit(text)` submits a draft. `app:notify(method, params)` dispatches an RPC notification to the backend. The [default backend](../runtime/lua/naive/preview/backend.lua) accepts `reply`, `error` and `approval` with a one-based session number and text. Use `request` with `session` and a [request spec](backends.md#interactive-requests) in `request` to exercise custom choices. Use the `image` notification with `session`, `name` and `base64` to simulate an image result.
 - `app:lua(code)` runs trusted code inside this client's UI state and returns its prints and formatted results as a string. Use `app:lua("=naive.windows.current()")` for inspection. Changes remain available to later calls on this client, including `app:feed` and `app:screen`. Each client has its own globals. A standalone `run` script can also drive `:lua` with real input.
 - `app:screen()` returns plain text. `app:inspect()` returns the same fields as the CLI. Use `for x, y, symbol, fg, bg, bold, italic in app:cells() do ... end` to check styles or export a frame. Colors are RGB hex strings or nil. Wide glyphs use an empty symbol for continuation cells. The iterator keeps its captured frame across redraws.
+
+Terminals open without running anything. `naive.terminals.current().process` reports the name of the program that would have started, or `sh` for a shell.
 
 ## Extend the preview
 

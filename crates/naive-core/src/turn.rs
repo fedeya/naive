@@ -43,11 +43,15 @@ pub struct HistoricalTurn {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submission {
+    /// Durable count before the turn, for replay after a lost acknowledgement.
+    pub(crate) activity: usize,
     pub conversation: Option<ConversationRef>,
     pub run: RunId,
     #[serde(with = "crate::path")]
     pub directory: PathBuf,
     pub text: String,
+    pub origin: Option<Origin>,
+    pub from_draft: bool,
     pub options: Settings,
     /// The local title a native suggestion may replace on a new conversation.
     pub title_seed: Option<String>,
@@ -68,17 +72,51 @@ impl Submission {
 }
 
 pub(crate) fn original_prompt(text: &str) -> Option<&str> {
+    Some(unframe(text, "context")?.1)
+}
+
+/// Split a frame that starts the text from what follows it.
+fn unframe<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     let (length, body) = text
-        .strip_prefix("<naive-context bytes=")?
+        .strip_prefix("<naive-")?
+        .strip_prefix(name)?
+        .strip_prefix(" bytes=")?
         .split_once(">\n")?;
-    body.get(length.parse::<usize>().ok()?..)?
-        .strip_prefix("\n</naive-context>\n\n")
+    let (inner, rest) = body.split_at_checked(length.parse().ok()?)?;
+    let end = rest.strip_prefix("\n</naive-")?.strip_prefix(name)?;
+    Some((inner, end.strip_prefix(">\n\n")?))
+}
+
+/// What a plugin says about a prompt that it wrote. Naive gives it no meaning.
+/// The provider owns the history, so it travels with the prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin(pub serde_json::Value);
+
+impl Origin {
+    pub fn attach(&self, text: &str) -> String {
+        let origin = self.0.to_string();
+        let bytes = origin.len();
+        format!("<naive-origin bytes={bytes}>\n{origin}\n</naive-origin>\n\n{text}")
+    }
+
+    fn item_data(&self) -> serde_json::Value {
+        serde_json::json!({ "origin": self.0 })
+    }
+
+    /// Recover the original prompt. Anything malformed is part of the prompt.
+    pub(crate) fn detach(text: String) -> (Option<Self>, String) {
+        let Some((origin, prompt)) = unframe(&text, "origin") else {
+            return (None, text);
+        };
+        match serde_json::from_str::<serde_json::Value>(origin) {
+            Ok(value) if value.is_object() => (Some(Self(value)), prompt.to_owned()),
+            _ => (None, text),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
-    /// The provider defines a separate background job for session titles.
-    pub title_job: bool,
     pub history: bool,
     pub interrupt: bool,
     pub steer: bool,
@@ -106,6 +144,13 @@ pub enum Action {
     Respond(Response),
 }
 
+/// Both in tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextWindow {
+    pub used: u64,
+    pub limit: u64,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentEvent {
     /// Native title generation can finish after the turn that requested it.
@@ -118,6 +163,26 @@ pub enum AgentEvent {
     Turn {
         run: RunId,
         change: Change,
+    },
+    /// Work that outlives the turn that started it, such as a shell command.
+    Background {
+        run: RunId,
+        count: usize,
+    },
+    /// Ephemeral backend data for plugins. Never part of the transcript.
+    Signal {
+        run: RunId,
+        data: serde_json::Value,
+    },
+    /// Where the agent of this run works now, as the backend reports it.
+    Directory {
+        run: RunId,
+        path: String,
+    },
+    /// How much of the model's window the conversation fills, even after its turn.
+    Context {
+        run: RunId,
+        context: ContextWindow,
     },
     History {
         session: SessionId,
@@ -132,6 +197,7 @@ pub enum Change {
     /// Attach to an already accepted prompt without consuming a local draft.
     Joined(ConversationRef, String),
     Progress(String),
+    Activity(Option<String>),
     Started(ConversationRef),
     Steered(Result<(), String>),
     Item(ItemSnapshot),
@@ -233,18 +299,24 @@ pub enum Status {
 pub struct Turn {
     pub id: RunId,
     pub prompt: String,
+    /// Providers on either side of a native conversation boundary.
+    pub provider_change: Option<(String, String)>,
+    pub origin: Option<Origin>,
     pub prompt_status: ItemStatus,
     pub status: Status,
     pub items: Vec<Item>,
     // Only active turns need a lookup table for interleaved updates.
-    item_index: HashMap<String, usize>,
+    pub(crate) item_index: HashMap<String, usize>,
     pub requests: Vec<Request>,
     pub notice: Option<String>,
     /// A backend-defined key while the initial prompt or follow-up awaits confirmation.
     pub progress: Option<String>,
+    /// Temporary backend activity independent of prompt delivery.
+    pub activity: Option<String>,
     pub(crate) draft_revision: Option<u64>,
     // Draft revision and index of the unacknowledged prompt item.
-    pub(crate) steering: Option<(u64, usize)>,
+    /// The draft revision to restore on rejection, if it came from there.
+    pub(crate) steering: Option<(Option<u64>, usize)>,
 }
 
 impl Turn {
@@ -253,12 +325,23 @@ impl Turn {
     }
 
     pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
-        let prompt = original_prompt(&source.prompt)
+        let (origin, prompt) = Origin::detach(source.prompt);
+        let prompt = original_prompt(&prompt)
             .map(str::to_owned)
-            .unwrap_or(source.prompt);
+            .unwrap_or(prompt);
         let mut turn = Self::new(id, prompt, None);
+        turn.origin = origin;
         turn.prompt_status = ItemStatus::Completed;
-        for snapshot in source.items {
+        for mut snapshot in source.items {
+            if snapshot.info.kind == "prompt"
+                && let Some(text) = snapshot.text.take()
+            {
+                let (origin, text) = Origin::detach(text);
+                snapshot.text = Some(text);
+                if let Some(origin) = origin {
+                    snapshot.info.data = origin.item_data();
+                }
+            }
             turn.snapshot(snapshot);
         }
         turn.finish(source.outcome);
@@ -269,6 +352,8 @@ impl Turn {
         Self {
             id,
             prompt,
+            provider_change: None,
+            origin: None,
             prompt_status: ItemStatus::Running,
             status: Status::Queued,
             items: Vec::new(),
@@ -278,6 +363,7 @@ impl Turn {
             draft_revision,
             steering: None,
             progress: None,
+            activity: None,
         }
     }
 
@@ -325,6 +411,8 @@ impl Turn {
         match change {
             Change::Progress(key) if self.progress.is_some() => self.progress = Some(key),
             Change::Progress(_) => return Ok(false),
+            Change::Activity(key) if self.status == Status::Running => self.activity = key,
+            Change::Activity(_) => return Ok(false),
             Change::Item(snapshot) => self.snapshot(snapshot),
             Change::Delta { item, text } => self.write(item, text, false),
             Change::Final { item, text } => self.write(item, text, true),
@@ -357,12 +445,18 @@ impl Turn {
         self.prompt_status = ItemStatus::Completed;
     }
 
-    pub(crate) fn steer(&mut self, text: String, draft_revision: u64) {
+    pub(crate) fn steer(
+        &mut self,
+        text: String,
+        origin: Option<&Origin>,
+        draft_revision: Option<u64>,
+    ) {
         let index = self.items.len();
         self.items.push(Item {
             id: format!("naive:steer:{index}"),
             info: ItemInfo {
                 kind: "prompt".into(),
+                data: origin.map(Origin::item_data).unwrap_or_default(),
                 ..ItemInfo::message(ItemStatus::Running)
             },
             text,
@@ -373,7 +467,10 @@ impl Turn {
         self.notice = None;
     }
 
-    pub(crate) fn settle_steer(&mut self, result: Result<(), String>) -> Option<(u64, usize)> {
+    pub(crate) fn settle_steer(
+        &mut self,
+        result: Result<(), String>,
+    ) -> Option<(Option<u64>, usize)> {
         let steering = self.steering.take()?;
         self.progress = None;
         let item = &mut self.items[steering.1];
@@ -402,6 +499,7 @@ impl Turn {
         self.item_index = HashMap::new();
         self.status = Status::Finished(outcome);
         self.progress = None;
+        self.activity = None;
         self.requests.clear();
         self.notice = None;
     }
@@ -451,6 +549,16 @@ impl Session {
         self.latest().filter(|t| t.active())
     }
 
+    /// Whether this is the latest run, which can still report after its turn.
+    pub fn is_latest_run(&self, run: RunId) -> bool {
+        self.background.0 == Some(run)
+    }
+
+    /// Unfinished work that the latest local run left behind. It can outlive the turn.
+    pub fn background(&self) -> usize {
+        self.background.1
+    }
+
     /// Keep unacknowledged input recoverable across restarts until the user edits again.
     pub fn draft_for_save(&self) -> String {
         // There is one recoverable draft per session. Keep both unsent texts.
@@ -466,7 +574,7 @@ impl Session {
                 return turn.prompt.clone();
             }
             if let Some((revision, index)) = turn.steering
-                && revision == self.draft_revision
+                && revision == Some(self.draft_revision)
             {
                 return turn.items[index].text.clone();
             }
@@ -483,6 +591,7 @@ impl Session {
         let revision = prompt.is_none().then_some(self.draft_revision);
         let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.draft));
         self.turns.push(Turn::new(run, text, revision));
+        self.background = (Some(run), 0);
         self.revision += 1;
     }
 
@@ -510,25 +619,40 @@ impl Session {
         turn.status = Status::Sending;
         turn.progress = Some("sending".into());
         Some(Submission {
+            activity: self.activity,
             conversation,
             run: turn.id,
             directory: self.directory.clone(),
             text: turn.prompt.clone(),
+            origin: turn.origin.clone(),
+            from_draft: turn.draft_revision.is_some(),
             options: self.options.clone(),
             title_seed: None,
             integration: None,
         })
     }
 
-    pub(crate) fn steer(&mut self) -> Option<Action> {
-        let turn = self.turns.last_mut()?;
-        if turn.status != Status::Running || turn.steering.is_some() || self.draft.trim().is_empty()
-        {
+    /// Whether another message can join the running turn.
+    pub fn steerable(&self) -> bool {
+        self.latest()
+            .is_some_and(|turn| turn.status == Status::Running && turn.steering.is_none())
+    }
+
+    pub(crate) fn steer(
+        &mut self,
+        prompt: Option<String>,
+        origin: Option<Origin>,
+    ) -> Option<Action> {
+        if !self.steerable() || prompt.as_ref().unwrap_or(&self.draft).trim().is_empty() {
             return None;
         }
-        let text = std::mem::take(&mut self.draft);
-        turn.steer(text.clone(), self.draft_revision);
+        // Like a new prompt, only the composer's text can return there.
+        let revision = prompt.is_none().then_some(self.draft_revision);
+        let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.draft));
+        let turn = self.turns.last_mut()?;
+        turn.steer(text.clone(), origin.as_ref(), revision);
         self.revision += 1;
+        let text = origin.map_or(text.clone(), |origin| origin.attach(&text));
         Some(Action::Steer { run: turn.id, text })
     }
 
@@ -542,8 +666,10 @@ impl Session {
             {
                 return false;
             }
+            let (origin, prompt) = Origin::detach(prompt);
             self.push_prompt(Some(prompt));
             let turn = self.turns.last_mut().unwrap();
+            turn.origin = origin;
             turn.status = Status::Running;
             turn.prompt_status = ItemStatus::Completed;
             return true;
@@ -565,14 +691,17 @@ impl Session {
                 }
                 self.send_failed = false;
                 self.updated_at = crate::now_micros();
-                if let Some(old) = self.conversation.replace(reference)
-                    && self.conversation.as_ref() != Some(&old)
+                if let Some(old) = &self.conversation
+                    && old != &reference
                 {
+                    turn.provider_change = Some((old.provider.clone(), reference.provider.clone()));
                     self.previous_conversations.push(Segment {
-                        conversation: old,
+                        conversation: old.clone(),
                         end: self.activity,
                     });
+                    self.context = None;
                 }
+                self.conversation = Some(reference);
                 turn.accept();
             }
             Change::Steered(result) => {
@@ -580,7 +709,7 @@ impl Session {
                     return false;
                 };
                 if turn.items[index].info.status == ItemStatus::Failed
-                    && self.draft_revision == revision
+                    && Some(self.draft_revision) == revision
                 {
                     self.draft.clone_from(&turn.items[index].text);
                 }
@@ -596,7 +725,7 @@ impl Session {
                     };
                 }
                 if let Some((revision, index)) = turn.steering.take() {
-                    if self.draft_revision == revision {
+                    if revision == Some(self.draft_revision) {
                         self.draft.clone_from(&turn.items[index].text);
                     }
                 } else if (turn.status == Status::Sending || matches!(outcome, Outcome::Failed(_)))

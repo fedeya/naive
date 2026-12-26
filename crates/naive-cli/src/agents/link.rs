@@ -43,6 +43,8 @@ struct Names {
     /// Which link runs a turn, and its index over there.
     runs: HashMap<RunId, (usize, usize)>,
     loads: HashMap<SessionId, (usize, ConversationRef)>,
+    // Background work and context reports can outlast the turn.
+    latest: HashMap<SessionId, (usize, usize, RunId)>,
 }
 
 type Shared = Arc<Mutex<Names>>;
@@ -61,6 +63,7 @@ pub struct Links {
     names: Shared,
     /// The last one hosts new turns.
     links: Vec<Link>,
+    pending: Vec<(u64, RunId)>,
     providers: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -79,6 +82,7 @@ struct Found {
     stream: UnixStream,
     turns: Vec<(Uuid, LiveTurn)>,
     described: Vec<Msg>,
+    incompatible: bool,
 }
 
 /// The sockets of every process that hosts agents for one workspace.
@@ -103,39 +107,57 @@ fn sockets(prefix: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// Return None if nothing there can continue.
-async fn find(path: &Path) -> Option<Found> {
-    let Ok(mut stream) = UnixStream::connect(path).await else {
-        // Left by a crash. Only the owner of the workspace gets here.
-        let _ = std::fs::remove_file(path);
-        return None;
+/// Only a forced stop or a workspace upgrade can retire an incompatible host.
+async fn find(path: &Path, retire: bool) -> io::Result<Option<Found>> {
+    let mut stream = match UnixStream::connect(path).await {
+        Ok(stream) => stream,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+            ) =>
+        {
+            let _ = std::fs::remove_file(path);
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
     };
+    let Reply::Welcome(version) = timeout(STATE, receive(&mut stream)).await?? else {
+        return Err(io::Error::other("Missing agent greeting"));
+    };
+    if version != VERSION {
+        if !retire {
+            return Err(io::Error::other(
+                "Unknown agent version · use `naive stop --force` to end its work",
+            ));
+        }
+        return Ok(Some(Found {
+            stream,
+            turns: vec![],
+            described: vec![],
+            incompatible: true,
+        }));
+    }
     let mut turns = Vec::new();
     let mut described = Vec::new();
     let state = async {
-        if !matches!(receive(&mut stream).await?, Reply::Welcome(VERSION)) {
-            return Err(io::Error::other("Other version"));
-        }
         loop {
             match receive(&mut stream).await? {
                 Reply::Turn(session, turn) => turns.push((session, *turn)),
                 Reply::Capabilities(name, c) => described.push(Msg::BackendCapabilities(name, c)),
                 Reply::Options(name, o) => described.push(Msg::BackendOptions(name, o)),
-                Reply::Ready => return Ok(()),
+                Reply::Ready => return Ok::<_, io::Error>(()),
                 _ => {}
             }
         }
     };
-    if matches!(timeout(STATE, state).await, Ok(Ok(()))) {
-        return Some(Found {
-            stream,
-            turns,
-            described,
-        });
-    }
-    // Its turns end here. The provider keeps what they did so far.
-    let _ = protocol::send(&mut stream, &Request::Stop).await;
-    None
+    timeout(STATE, state).await??;
+    Ok(Some(Found {
+        stream,
+        turns,
+        described,
+        incompatible: false,
+    }))
 }
 
 async fn receive(stream: &mut UnixStream) -> io::Result<Reply> {
@@ -185,13 +207,20 @@ impl Links {
         let mut links = Self {
             names: Shared::default(),
             links: Vec::new(),
+            pending: Vec::new(),
             providers: Arc::default(),
         };
         let mut finished = Vec::new();
-        for path in sockets(prefix) {
-            let Some(found) = find(&path).await else {
+        // A new turn can start while an older result still awaits its save.
+        // Prefer the latest host and run when both describe the same session.
+        for path in sockets(prefix).into_iter().rev() {
+            let Some(mut found) = find(&path, true).await? else {
                 continue;
             };
+            if found.incompatible {
+                protocol::send(&mut found.stream, &Request::Stop).await?;
+                continue;
+            }
             for msg in found.described {
                 // Valid until this workspace's own connection replaces it.
                 if let Msg::BackendCapabilities(name, _) = &msg {
@@ -200,6 +229,9 @@ impl Links {
                 app.update(msg);
             }
             let (out, requests) = mpsc::unbounded_channel();
+            found
+                .turns
+                .sort_by_key(|(_, turn)| std::cmp::Reverse(turn.run().index));
             for (uuid, turn) in found.turns {
                 finished.extend(links.adopt(app, uuid, turn, &out));
             }
@@ -252,6 +284,9 @@ impl Links {
         let mut names = lock(&self.names);
         names.sessions.insert(uuid, run.session);
         names.runs.insert(run, (self.links.len(), there));
+        names
+            .latest
+            .insert(run.session, (self.links.len(), there, run));
         outcome.map(|outcome| AgentEvent::Turn {
             run,
             change: Change::Finished(outcome),
@@ -372,6 +407,7 @@ impl Links {
             match &action {
                 Action::Submit(s) => {
                     names.runs.insert(s.run, (index, s.run.index));
+                    names.latest.insert(session, (index, s.run.index, s.run));
                 }
                 Action::LoadHistory { conversation, .. } => {
                     names.loads.insert(session, (index, conversation.clone()));
@@ -397,15 +433,27 @@ impl Links {
         })
     }
 
-    pub fn settle(&mut self, app: &App, run: RunId) {
+    pub fn settle(&mut self, app: &App, run: RunId, revision: u64) {
         let session = &app.sessions()[run.session.index()];
         if session.active_turn().is_some_and(|turn| turn.id == run) {
             return;
         }
-        if let Some((index, there)) = lock(&self.names).runs.remove(&run) {
-            let forget = Request::Forget(session.uuid, there);
-            let _ = self.links[index].out.send(forget);
-        }
+        self.pending.push((revision, run));
+    }
+
+    /// A coalesced save also covers all preceding snapshots.
+    pub fn committed(&mut self, app: &App, revision: u64) {
+        let mut names = lock(&self.names);
+        self.pending.retain(|&(at, run)| {
+            if at > revision {
+                return true;
+            }
+            if let Some((index, there)) = names.runs.remove(&run) {
+                let uuid = app.sessions()[run.session.index()].uuid;
+                let _ = self.links[index].out.send(Request::Forget(uuid, there));
+            }
+            false
+        });
     }
 
     pub async fn close(self, keep: bool) {
@@ -431,7 +479,7 @@ impl Links {
 pub async fn stop(prefix: &Path, force: bool) -> io::Result<bool> {
     let mut stopped = false;
     for path in sockets(prefix) {
-        let Some(mut found) = find(&path).await else {
+        let Some(mut found) = find(&path, force).await? else {
             continue;
         };
         let running = found.turns.iter().any(|(_, turn)| turn.outcome.is_none());
@@ -480,8 +528,15 @@ impl Reader {
                 Event::Capabilities(name, capabilities)
             }
             Reply::Options(name, options) if current => Event::Options(name, options),
-            // The turns of an earlier process report their own end.
-            Reply::Disconnected(name, reason) if current => Event::Disconnected(name, reason),
+            Reply::Disconnected(name, reason) => {
+                for event in self.failed_reads(Some(&name), &reason) {
+                    let _ = self.events.send(event).await;
+                }
+                if !current {
+                    return;
+                }
+                Event::Disconnected(name, reason)
+            }
             Reply::Agent(session, event) => match self.translate(session, event) {
                 Some(event) => Event::Agent(event),
                 None => return,
@@ -524,14 +579,32 @@ impl Reader {
                 }
                 return None;
             };
-            names.runs.insert(run, (self.index, there));
+            if known.is_none() {
+                names.latest.insert(run.session, (self.index, there, run));
+                names.runs.insert(run, (self.index, there));
+            }
             event.readdress(run);
         } else {
             let session = session?;
-            if matches!(event, AgentEvent::History { .. }) {
-                names.loads.remove(&session);
-            }
-            event.readdress(RunId::session(session));
+            let run = match &event {
+                AgentEvent::History { .. } => {
+                    names.loads.remove(&session);
+                    RunId::session(session)
+                }
+                AgentEvent::Title { .. } => RunId::session(session),
+                AgentEvent::Signal { run, .. }
+                | AgentEvent::Background { run, .. }
+                | AgentEvent::Directory { run, .. }
+                | AgentEvent::Context { run, .. } => {
+                    let &(index, there, here) = names.latest.get(&session)?;
+                    if (index, there) != (self.index, run.index) {
+                        return None;
+                    }
+                    here
+                }
+                AgentEvent::Turn { .. } => unreachable!(),
+            };
+            event.readdress(run);
         }
         Some(event)
     }
@@ -561,11 +634,29 @@ impl Reader {
         });
     }
 
+    fn failed_reads(&self, provider: Option<&str>, reason: &str) -> Vec<Event> {
+        let mut events = Vec::new();
+        let mut names = lock(&self.names);
+        names.loads.retain(|session, (index, conversation)| {
+            if *index != self.index || provider.is_some_and(|name| name != conversation.provider) {
+                return true;
+            }
+            events.push(Event::Agent(AgentEvent::History {
+                session: *session,
+                conversation: conversation.clone(),
+                older: None,
+                result: Err(reason.into()),
+            }));
+            false
+        });
+        events
+    }
+
     /// Nothing else will arrive for the work of this process.
     async fn lost(self, reason: &str) {
         let mut events = Vec::new();
         {
-            let mut names = lock(&self.names);
+            let names = lock(&self.names);
             for (run, (index, _)) in &names.runs {
                 if *index == self.index {
                     events.push(Event::Agent(AgentEvent::Turn {
@@ -574,19 +665,8 @@ impl Reader {
                     }));
                 }
             }
-            names.loads.retain(|session, (index, conversation)| {
-                if *index != self.index {
-                    return true;
-                }
-                events.push(Event::Agent(AgentEvent::History {
-                    session: *session,
-                    conversation: conversation.clone(),
-                    older: None,
-                    result: Err(reason.into()),
-                }));
-                false
-            });
         }
+        events.extend(self.failed_reads(None, reason));
         if let Some(providers) = &self.providers {
             for name in lock(providers).iter() {
                 events.push(Event::Disconnected(name.clone(), reason.into()));
@@ -646,6 +726,7 @@ mod tests {
             let mut links = Links {
                 names: Shared::default(),
                 links: Vec::new(),
+                pending: Vec::new(),
                 providers: Arc::default(),
             };
             let (events, received) = mpsc::channel(16);
@@ -733,8 +814,11 @@ mod tests {
             let event = f.event().await;
             assert!(matches!(event, AgentEvent::Turn { run, .. } if run == f.run));
             f.app.update(Msg::Agent(event));
-            f.links.settle(&f.app, f.run);
+            f.links.settle(&f.app, f.run, 4);
         }
+        f.links.committed(&f.app, 3);
+        assert!(lock(&f.links.names).runs.contains_key(&f.run));
+        f.links.committed(&f.app, 5);
         let forget = request(&mut f.old).await;
         assert!(matches!(forget, Request::Forget(uuid, 2) if uuid == f.uuid()));
 
@@ -753,14 +837,17 @@ mod tests {
     #[tokio::test]
     async fn a_subagent_is_followed_where_its_parent_runs() {
         let mut f = Fixture::new();
-        let effect = f.app.create_child(
-            f.parent,
-            ChildOptions {
-                native_id: Some("child".into()),
-                background: true,
-                ..ChildOptions::default()
-            },
-        );
+        let (_, effect) = f
+            .app
+            .create_child(
+                f.parent,
+                ChildOptions {
+                    native_id: Some("child".into()),
+                    background: true,
+                    ..ChildOptions::default()
+                },
+            )
+            .unwrap();
         let Effect::Agent(follow @ Action::LoadHistory { follow: true, .. }) = effect else {
             panic!("{effect:?}")
         };
@@ -770,6 +857,62 @@ mod tests {
             follow,
             Request::Action {
                 action: Action::LoadHistory { .. },
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn ordinary_stop_never_stops_an_unknown_version() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = tokio::net::UnixListener::bind(dir.path().join("a-1.agents")).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = socket.accept().await.unwrap();
+            protocol::send(&mut stream, &Reply::Welcome(VERSION + 1))
+                .await
+                .unwrap();
+            assert!(
+                protocol::receive::<Request>(&mut stream, protocol::AGENTS)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        });
+        assert!(
+            stop(&dir.path().join("a"), false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("--force")
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn losing_the_new_process_keeps_the_old_provider_usable() {
+        let mut f = Fixture::new();
+        f.links.connect("p");
+        drop(f.new);
+        let agents = crate::Agents {
+            place: crate::agents::Place::Shared(f.links),
+        };
+        let event = timeout(Duration::from_secs(5), f.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, Event::Disconnected(..)));
+        let message = agents.message(&mut f.app, event);
+        f.app.update(message);
+        assert_eq!(
+            f.app.sessions()[f.parent.index()].active_turn().unwrap().id,
+            f.run
+        );
+        let mut agents = agents;
+        agents.send(&f.app, Action::Interrupt(f.run)).unwrap();
+        assert!(matches!(
+            request(&mut f.old).await,
+            Request::Action {
+                action: Action::Interrupt(_),
                 ..
             }
         ));

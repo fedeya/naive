@@ -14,7 +14,7 @@ The [first Codex spike](../roadmap.md#phase-1-first-codex-spike) runs one local 
 
 The host handles input, directory searches, adapter events, and frame deadlines in the same loop. An output update that needs a redraw sets a deadline 16 ms ahead. Further updates can share that frame. Local input can bring the deadline forward. The loop checks the deadline between events, including while the queue is busy. Actual latency also depends on layout, rendering, and terminal throughput.
 
-A hidden thread's text updates the workspace without redrawing the visible conversation. Status changes and approval requests still update the sidebar. The [transcript renderer](../crates/naive-tui/src/transcript.rs) shares finished rows between [conversation windows](ui.md#conversation-windows) of the same session and width. Each visible width gets its own wrapping cache. Active items carry revisions so a changed command only rebuilds its own rows. The renderer drops unused widths after each workspace frame. Scrolling captures the turn, item, and byte position at the top of the viewport. Switching projects and resizing preserve that anchor. Scroll to the bottom or press `G` in normal mode to follow output again.
+A hidden thread's text updates the workspace without redrawing the visible conversation. Status changes and approval requests still update the sidebar. The [transcript renderer](../crates/naive-tui/src/transcript.rs) only plans and wraps the turns near the screen, and keeps finished rows for each [conversation window](ui.md#conversation-windows) and width. Active items carry revisions so a changed command only rebuilds its own rows. The renderer drops unused widths after each workspace frame. Scrolling captures the turn, item, and byte position at the top of the viewport. Switching projects and resizing preserve that anchor. Scroll to the bottom or press `G` in normal mode to follow output again.
 
 The [tool call design note](transcript.md) compares four clients and records what Codex returns during execution and after a restart.
 
@@ -42,13 +42,14 @@ The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw reque
 
 ## Keeping frames short
 
-Every command draws a frame, so a slow frame makes input wait in line. Three rules keep that line short.
+Every command draws a frame, so a slow frame makes input wait in line. These rules keep that line short.
 
+- **Session entry skips unrelated locks.** Steering only checks ownership for a running turn that accepts input. Schedule listeners use [a link prefix](ui.md#session-links-and-timers) to filter sessions before checking ownership.
 - **Wheel events share a frame.** The [TUI](../crates/naive-tui/src/lib.rs) takes the steps that are already waiting and moves up to a page at once.
 - **The session picker formats a conversation once.** It reads the turns again when their [revision](ui.md#lua-pickers) changes. While an agent writes, only the reply that changed is formatted again.
 - **Development builds optimize what runs in every frame.** The [workspace manifest](../Cargo.toml) lists those dependencies. Add a new one there if it takes part in drawing.
 
-The [latency benchmark](../crates/naive-tui/examples/latency.rs) times scrolling, the session picker and streaming with 20 long synthetic conversations. It does not start an agent.
+The [latency benchmark](../crates/naive-tui/examples/latency.rs) times scrolling, switching between loaded conversations, the session picker and streaming with 20 synthetic conversations. Switching includes deferred session entry callbacks. The benchmark runs without a session store, filesystem locks or a live agent.
 
 ```sh
 cargo run --locked -p naive-tui --example latency

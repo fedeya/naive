@@ -88,7 +88,7 @@ pub struct Session {
     // backends have no cursor, so remember how many newest turns to skip.
     parked: std::collections::HashMap<usize, (Option<String>, usize)>,
     // Hold newer pages until the entire saved reading window is available.
-    newer: Vec<HistoricalTurn>,
+    newer: Vec<Turn>,
     pub loading_older: bool,
     /// Wait for manual scrolling before retrying an unavailable page.
     pub older_failed: bool,
@@ -101,6 +101,11 @@ pub struct Session {
     pub summary: Summary,
     /// Last session activity in Unix microseconds, or zero for legacy sessions.
     pub updated_at: i64,
+    // The latest local run and its unfinished background work.
+    background: (Option<RunId>, usize),
+    /// The last report about the active conversation, which can belong to another
+    /// provider than the selected one until the next submission.
+    pub context: Option<ContextWindow>,
     // Activity covered by the current turns, or by the request in flight.
     seen_activity: usize,
     /// Advances when historical turns change or leave the cache.
@@ -140,6 +145,7 @@ impl Session {
             stage,
             parent,
             links,
+            context,
             deleted,
         } = record;
         Self {
@@ -171,6 +177,8 @@ impl Session {
             turns: Vec::new(),
             activity,
             summary,
+            background: (None, 0),
+            context,
             updated_at,
             seen_activity: activity,
             history_revision: 0,
@@ -263,9 +271,9 @@ impl Session {
     fn take_page(
         &mut self,
         index: usize,
-        page: &mut Vec<HistoricalTurn>,
+        mut page: Vec<HistoricalTurn>,
         older: &mut Option<String>,
-    ) {
+    ) -> Vec<Turn> {
         if index != self.segment {
             self.segment = index;
             self.segment_read = 0;
@@ -281,6 +289,28 @@ impl Session {
             }
         }
         self.segment_read += page.len();
+        // Prepending history must keep the IDs of already visible runs stable.
+        let mut turns: Vec<_> = page
+            .into_iter()
+            .enumerate()
+            .map(|(i, source)| {
+                let id = RunId {
+                    session: self.id,
+                    index: self.turns.len() + i,
+                };
+                Turn::historical(id, source)
+            })
+            .collect();
+        // Only the oldest page of a segment starts a new conversation.
+        if older.is_none()
+            && index > 0
+            && let Some(first) = turns.first_mut()
+            && let Some(current) = self.segment_ref(index)
+        {
+            let previous = &self.previous_conversations[index - 1].conversation;
+            first.provider_change = Some((previous.provider.clone(), current.provider.clone()));
+        }
+        turns
     }
 
     /// Finish restoring a reading window that spans several native threads.
@@ -310,30 +340,23 @@ impl Session {
         }
     }
 
-    fn finish_window(&mut self, history: Vec<HistoricalTurn>, older: Option<String>) {
-        let session = self.id;
+    fn finish_window(&mut self, history: Vec<Turn>, older: Option<String>) {
         self.restore_limit = None;
         self.older = older;
         self.history = History::Ready;
         if self.summary.result.is_none()
             && self.seen_activity == self.activity
-            && let Some(last) = history.last()
+            && let Some(Status::Finished(outcome)) = history.last().map(|turn| &turn.status)
         {
             // Legacy sessions have no reliable unread marker.
-            self.summary.result = Some((&last.outcome).into());
+            self.summary.result = Some(outcome.into());
         }
-        // An adopted turn is already here and keeps its ID.
         let live = self.turns.pop().filter(Turn::active);
-        let base = usize::from(live.is_some());
-        self.turns = history
-            .into_iter()
-            .enumerate()
-            .map(|(i, turn)| {
-                let index = base + i;
-                Turn::historical(RunId { session, index }, turn)
-            })
-            .chain(live)
-            .collect();
+        self.turns = history;
+        for (index, turn) in self.turns.iter_mut().enumerate() {
+            turn.id.index = index + usize::from(live.is_some());
+        }
+        self.turns.extend(live);
         if self.title.is_none() && !self.has_older() {
             self.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
         }
@@ -371,6 +394,15 @@ pub fn title_from_prompt(prompt: &str) -> Option<String> {
     (!title.is_empty()).then(|| title.to_owned())
 }
 
+/// What a plugin or an agent may store as a title.
+pub fn valid_title(title: &str) -> Option<String> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) {
+        return None;
+    }
+    Some(title.to_owned())
+}
+
 /// What survives a restart, apart from the directory.
 #[derive(Debug, Default)]
 pub struct Record {
@@ -392,6 +424,7 @@ pub struct Record {
     pub stage: Option<String>,
     pub parent: Option<SessionId>,
     pub links: std::collections::BTreeMap<String, String>,
+    pub context: Option<ContextWindow>,
     pub deleted: bool,
 }
 
@@ -482,6 +515,12 @@ impl Workspace {
         }
     }
 
+    pub fn set_title(&mut self, id: SessionId, title: String) {
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            session.title = Some(title);
+        }
+    }
+
     pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) {
         if let Some(session) = self.sessions.get_mut(id.0) {
             if let Some(state) = state {
@@ -533,8 +572,8 @@ impl Workspace {
         self.sessions.get_mut(id.0)?.setup.as_mut()
     }
 
-    /// Finish the setup. A session never moves after that. It stays in the
-    /// project where it was created unless another one is named.
+    /// Finish the setup. The session stays in the project where it was created
+    /// unless another one is named.
     pub fn place(&mut self, id: SessionId, directory: PathBuf, project: Option<PathBuf>) -> bool {
         let Some(session) = self.sessions.get_mut(id.0).filter(|s| s.setup.is_some()) else {
             return false;
@@ -544,6 +583,31 @@ impl Workspace {
         session.directory = directory;
         session.setup = None;
         true
+    }
+
+    /// Change where a session works from its next turn on. It still belongs to
+    /// the same project. Returns the previous directory if it changed.
+    pub fn relocate(&mut self, id: SessionId, directory: PathBuf) -> Option<PathBuf> {
+        let session = self.sessions.get(id.0)?;
+        let project = session.project().to_owned();
+        self.set_directory(id, directory, project)
+    }
+
+    fn set_directory(
+        &mut self,
+        id: SessionId,
+        directory: PathBuf,
+        project: PathBuf,
+    ) -> Option<PathBuf> {
+        let session = self
+            .sessions
+            .get_mut(id.0)
+            .filter(|s| s.setup.is_none() && !s.deleted)?;
+        if session.directory == directory && session.project() == project {
+            return None;
+        }
+        session.project = Some(project).filter(|project| *project != directory);
+        Some(std::mem::replace(&mut session.directory, directory))
     }
 
     pub fn restore_queued(&mut self, id: SessionId) {
@@ -575,9 +639,14 @@ impl Workspace {
             stage,
             parent,
             links,
+            context,
             deleted: _,
         } = record;
-        let placed = !pending && self.place(id, directory, project);
+        let placed = !pending
+            && (self.place(id, directory.clone(), project.clone()) || {
+                let project = project.unwrap_or_else(|| directory.clone());
+                self.set_directory(id, directory, project).is_some()
+            });
         let Some(s) = self.sessions.get_mut(id.0) else {
             return false;
         };
@@ -589,6 +658,7 @@ impl Workspace {
                 && s.parent == parent
                 && s.summary == summary
                 && s.links == links
+                && s.context == context
                 && (s.activity, s.updated_at, &s.backend, &s.stage)
                     == (activity, updated_at, &backend, &stage)
         {
@@ -630,6 +700,7 @@ impl Workspace {
         s.parent = parent;
         s.stage = stage;
         s.links = links;
+        s.context = context;
         true
     }
 
@@ -706,12 +777,27 @@ impl Workspace {
         self.sessions.get_mut(id.0)?.submit(None)
     }
 
-    pub fn follow_up(&mut self, id: SessionId, text: String) -> Option<Submission> {
-        self.sessions.get_mut(id.0)?.submit(Some(text))
+    pub fn follow_up(
+        &mut self,
+        id: SessionId,
+        text: String,
+        origin: Option<Origin>,
+    ) -> Option<Submission> {
+        let session = self.sessions.get_mut(id.0)?;
+        let mut submission = session.submit(Some(text))?;
+        session.turns.last_mut()?.origin.clone_from(&origin);
+        submission.origin = origin;
+        Some(submission)
     }
 
-    pub fn steer(&mut self, id: SessionId) -> Option<Action> {
-        self.sessions.get_mut(id.0)?.steer()
+    /// Send the draft, or a prompt that leaves it alone, to the running turn.
+    pub fn steer(
+        &mut self,
+        id: SessionId,
+        prompt: Option<String>,
+        origin: Option<Origin>,
+    ) -> Option<Action> {
+        self.sessions.get_mut(id.0)?.steer(prompt, origin)
     }
 
     /// Reserve a single reply until the provider resolves it or dispatch fails.
@@ -816,6 +902,20 @@ impl Workspace {
                 .sessions
                 .get_mut(run.session.0)
                 .is_some_and(|s| s.apply(run, change)),
+            // Lua decides whether the session follows its agent.
+            AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => false,
+            AgentEvent::Background { run, count } => self
+                .sessions
+                .get_mut(run.session.0)
+                .filter(|s| s.background.0 == Some(run) && s.background.1 != count)
+                .map(|s| s.background.1 = count)
+                .is_some(),
+            AgentEvent::Context { run, context } => self
+                .sessions
+                .get_mut(run.session.0)
+                .filter(|s| s.background.0 == Some(run) && s.context != Some(context))
+                .map(|s| s.context = Some(context))
+                .is_some(),
             AgentEvent::History {
                 session,
                 conversation,
@@ -834,22 +934,9 @@ impl Workspace {
                     }
                     s.loading_older = false;
                     s.older_failed = result.is_err();
-                    if let Ok(mut history) = result {
-                        s.take_page(index, &mut history, &mut older);
-                        let base = s.turns.len();
-                        // A running turn keeps its ID when earlier turns arrive.
-                        s.turns.splice(
-                            ..0,
-                            history.into_iter().enumerate().map(|(i, turn)| {
-                                Turn::historical(
-                                    RunId {
-                                        session,
-                                        index: base + i,
-                                    },
-                                    turn,
-                                )
-                            }),
-                        );
+                    if let Ok(history) = result {
+                        let turns = s.take_page(index, history, &mut older);
+                        s.turns.splice(..0, turns);
                         s.older = older;
                         if !s.has_older() && s.title.is_none() {
                             s.title = s.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
@@ -866,7 +953,7 @@ impl Workspace {
                 match result {
                     Ok(mut history) => {
                         s.drop_live(&mut history);
-                        s.take_page(s.segment, &mut history, &mut older);
+                        let mut history = s.take_page(s.segment, history, &mut older);
                         history.append(&mut s.newer);
                         if older.is_none()
                             && s.segment > 0
@@ -920,6 +1007,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn accept_only_short_single_line_titles() {
+        assert_eq!(
+            valid_title("  SQLite session titles ").as_deref(),
+            Some("SQLite session titles")
+        );
+        assert_eq!(valid_title(&"ñ".repeat(80)), Some("ñ".repeat(80)));
+        for invalid in ["", "   ", "Title\nMore", "a\x1b[0m", &"x".repeat(81)] {
+            assert_eq!(valid_title(invalid), None);
+        }
+    }
+
+    #[test]
     fn an_unavailable_previous_thread_can_be_retried_without_losing_the_new_one() {
         let mut ws = Workspace::default();
         let previous = ConversationRef {
@@ -958,6 +1057,10 @@ mod tests {
         let s = ws.get(session).unwrap();
         assert_eq!(s.history, History::Ready);
         assert_eq!(s.turns[0].prompt, "new");
+        assert_eq!(
+            s.turns[0].provider_change,
+            Some(("codex".into(), "claude".into()))
+        );
         assert!(s.older_failed);
         assert!(
             matches!(ws.load_older(session), Some(Action::LoadHistory { conversation, cursor: None, .. }) if conversation == previous)
@@ -968,15 +1071,63 @@ mod tests {
             Ok(vec![turn("old")]),
         ));
         assert_eq!(ws.get(session).unwrap().turns[0].prompt, "old");
+        assert_eq!(ws.get(session).unwrap().turns[0].provider_change, None);
         assert!(
             matches!(ws.load_older(session), Some(Action::LoadHistory { conversation, cursor: Some(token), .. }) if conversation == previous && token == "more")
         );
         assert_eq!(
-            ws.follow_up(session, "continue".into())
+            ws.follow_up(session, "continue".into(), None)
                 .unwrap()
                 .conversation,
             Some(current)
         );
+    }
+
+    #[test]
+    fn a_provider_change_belongs_only_to_the_first_prompt_across_pages() {
+        let mut ws = Workspace::default();
+        let current = ConversationRef {
+            provider: "claude".into(),
+            native_id: "two".into(),
+        };
+        let session = ws.restore(
+            "/work".into(),
+            Record {
+                conversation: Some(current.clone()),
+                previous_conversations: vec![Segment {
+                    conversation: ConversationRef {
+                        provider: "codex".into(),
+                        native_id: "one".into(),
+                    },
+                    end: 1,
+                }],
+                ..Record::default()
+            },
+        );
+        let page = |prompt: &str, older| AgentEvent::History {
+            session,
+            conversation: current.clone(),
+            older,
+            result: Ok(vec![HistoricalTurn {
+                prompt: prompt.into(),
+                items: vec![],
+                outcome: Outcome::Completed,
+            }]),
+        };
+        ws.load_history(session).unwrap();
+        assert!(ws.apply(page("second", Some("older".into()))));
+        let latest = ws.get(session).unwrap().latest().unwrap();
+        assert_eq!(latest.provider_change, None);
+        let id = latest.id;
+        ws.load_older(session).unwrap();
+        assert!(ws.apply(page("first", None)));
+        let turns = &ws.get(session).unwrap().turns;
+        assert_eq!(
+            turns[0].provider_change,
+            Some(("codex".into(), "claude".into()))
+        );
+        assert_eq!(turns[1].provider_change, None);
+        assert_eq!(turns[1].id, id);
     }
 
     #[test]
@@ -1038,6 +1189,90 @@ mod tests {
             turns.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(),
             ["1", "2", "3", "4", "5"]
         );
+        let ab = Some(("a".to_owned(), "b".to_owned()));
+        let ba = Some(("b".to_owned(), "a".to_owned()));
+        assert_eq!(
+            turns.iter().map(|t| &t.provider_change).collect::<Vec<_>>(),
+            [&None, &ab, &ba, &ab, &ba]
+        );
+    }
+
+    #[test]
+    fn an_origin_travels_with_its_prompt_and_comes_back_from_history() {
+        let conversation = ConversationRef {
+            provider: "a".into(),
+            native_id: "1".into(),
+        };
+        let load = |prompt: String, items| {
+            let mut ws = Workspace::default();
+            let record = Record {
+                conversation: Some(conversation.clone()),
+                ..Record::default()
+            };
+            let session = ws.restore("/work".into(), record);
+            ws.load_recent(session, 1).unwrap();
+            ws.apply(AgentEvent::History {
+                session,
+                conversation: conversation.clone(),
+                older: None,
+                result: Ok(vec![HistoricalTurn {
+                    prompt,
+                    items,
+                    outcome: Outcome::Completed,
+                }]),
+            });
+            (ws, session)
+        };
+        let origin =
+            |kind: &str| Origin(serde_json::json!({ "kind": kind, "data": "</naive-origin>" }));
+
+        let (mut ws, session) = load("first".into(), vec![]);
+        let submission = ws
+            .follow_up(session, "Finished".into(), Some(origin("report")))
+            .unwrap();
+        assert_eq!(submission.origin, Some(origin("report")));
+        let started = Change::Started(conversation.clone());
+        ws.apply(AgentEvent::Turn {
+            run: submission.run,
+            change: started,
+        });
+        let Some(Action::Steer { text, .. }) =
+            ws.steer(session, Some("Also this".into()), Some(origin("message")))
+        else {
+            panic!("expected a steer")
+        };
+        let live = &ws.get(session).unwrap().turns[1];
+        assert_eq!(live.prompt, "Finished");
+        assert_eq!(live.items[0].text, "Also this");
+
+        // The provider returns what it was sent, with the context on the inside.
+        let steered = ItemSnapshot {
+            id: "s".into(),
+            info: ItemInfo {
+                kind: "prompt".into(),
+                title: String::new(),
+                status: ItemStatus::Completed,
+                data: serde_json::Value::Null,
+            },
+            text: Some(text),
+        };
+        let context = "<naive-context bytes=2>\nhi\n</naive-context>\n\nFinished";
+        let (saved, id) = load(origin("report").attach(context), vec![steered]);
+        let turn = &saved.get(id).unwrap().turns[0];
+        assert_eq!((&turn.prompt, &turn.origin), (&live.prompt, &live.origin));
+        assert_eq!(turn.items[0].text, "Also this");
+        assert_eq!(turn.items[0].info.data, live.items[0].info.data);
+
+        for text in [
+            "<naive-origin bytes=9>\n{}\n</naive-origin>\n\nHi",
+            "<naive-origin bytes=2>\n[]\n</naive-origin>\n\nHi",
+            "<naive-origin bytes=1>\né\n</naive-origin>\n\nHi",
+            "See <naive-origin bytes=2>\n{}\n</naive-origin>\n\nHi",
+        ] {
+            let (saved, id) = load(text.into(), vec![]);
+            let turn = &saved.get(id).unwrap().turns[0];
+            assert_eq!((turn.prompt.as_str(), &turn.origin), (text, &None));
+        }
     }
 
     #[test]

@@ -43,6 +43,7 @@
 ---@field threadId? string
 ---@field turnId? string
 ---@field turn? Naive.CodexTurn
+---@field willRetry? boolean
 ---@field requestId? Naive.RpcId
 ---@field item? Naive.CodexItem
 ---@field itemId? string
@@ -59,6 +60,7 @@
 ---@field requestedSchema? {properties?: table}
 ---@field networkApprovalContext? {host?: string}
 ---@field grantRoot? string
+---@field tokenUsage? {last?: {totalTokens?: integer}, modelContextWindow?: integer}
 
 ---@class Naive.CodexConfig
 ---@field developer? string
@@ -77,6 +79,7 @@
 
 ---@class Naive.CodexTurnState: Naive.CodexOpening
 ---@field turn? string
+---@field activity? string
 ---@field cwd string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
 ---@field requests table<string, Naive.CodexRequest>
@@ -85,6 +88,8 @@
 ---@field edits table<string, string> Titles of patches by item ID.
 
 local worker = naive --[[@as Naive.Worker]]
+local activity = require("naive.backends.activity")
+local compaction = require("naive.backends.compaction")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
@@ -169,10 +174,11 @@ local function error_message(err, fallback)
 end
 
 ---@param rpc Naive.Rpc
+---@param flags table<string, boolean>
 ---@return Naive.Handlers
-local function connect(rpc)
-  ---@type table<integer, string>, table<string, integer>, table<integer, Naive.CodexOpening>, table<string, Naive.CodexTurnState>
-  local threads, owners, pending, active = {}, {}, {}, {}
+local function connect(rpc, flags)
+  ---@type table<integer, string>, table<integer, Naive.CodexOpening>, table<string, Naive.CodexTurnState>
+  local threads, pending, active = {}, {}, {}
   ---@type Naive.CodexConfig
   local config = {}
   local api = {}
@@ -180,6 +186,7 @@ local function connect(rpc)
   ---@param ready fun()
   function api.initialize(ready)
     rpc:request("initialize", {
+      capabilities = flags.prompt_suggestions and { experimentalApi = true } or nil, -- Required by thread/sample.
       clientInfo = { name = "naive", title = "Naive", version = worker.version },
     }, function(result, err)
       if err or not result then error(error_message(err, "Failed to start Codex")) end
@@ -218,7 +225,7 @@ local function connect(rpc)
         if not snapshot then return done(nil, "Missing turn messages") end
         if live then
           return done(turns, nil, nil, function(run)
-            threads[run.session], owners[thread] = thread, run.session
+            threads[run.session] = thread
             active[thread] = { run = run, cwd = cwd, turn = turn.id, requests = {}, edits = {}, thoughts = {}, agents = live }
             for _, item in ipairs(snapshot.items) do run:item(item) end
           end, snapshot.prompt)
@@ -296,16 +303,32 @@ local function connect(rpc)
         data = type(p.itemId) == "string" and { item = p.itemId } or nil,
       })
     elseif method == "item/reasoning/summaryTextDelta" then
+      activity(a, nil)
       local key = p.itemId
       if type(key) == "string" and key:find("%S") and type(p.delta) == "string" then
         a.thoughts[key] = a.thoughts[key] or thinking.start(run, key)
         thinking.delta(run, key, a.thoughts[key], p.delta, p.summaryIndex)
       end
+    elseif method == "item/reasoning/textDelta" or method == "item/reasoning/summaryPartAdded"
+        or method == "item/plan/delta" or method == "thread/compacted" then
+      activity(a, nil)
     elseif method == "item/agentMessage/delta" or method == "item/commandExecution/outputDelta" then
+      -- Local commands can still produce output while offline.
+      if method == "item/agentMessage/delta" then activity(a, nil) end
       if type(p.itemId) == "string" and type(p.delta) == "string" then run:delta(p.itemId, p.delta) end
     elseif method == "item/started" or method == "item/completed" then
       local item = p.item
       if type(item) ~= "table" then return end
+      if item.type == "contextCompaction" then
+        if method == "item/started" then return activity(a, "compacting") end
+        activity(a, nil)
+        if type(item.id) == "string" and item.id:find("%S") then run:item(compaction(item.id)) end
+        return
+      end
+      if (method == "item/started" and item.type ~= "userMessage")
+          or item.type == "agentMessage" or item.type == "reasoning" then
+        activity(a, nil)
+      end
       if item.type == "reasoning" and type(item.id) == "string" and item.id:find("%S") then
         if method == "item/started" then
           a.thoughts[item.id] = a.thoughts[item.id] or thinking.start(run, item.id)
@@ -337,12 +360,31 @@ local function connect(rpc)
       end
     elseif method == "item/fileChange/patchUpdated" then
       patch({ id = p.itemId, type = "fileChange", status = "inProgress", changes = p.changes })
+    elseif method == "thread/tokenUsage/updated" then
+      local usage = type(p.tokenUsage) == "table" and p.tokenUsage or {}
+      local used, limit = type(usage.last) == "table" and usage.last.totalTokens, usage.modelContextWindow
+      -- Codex omits the window of a model it does not know.
+      if type(used) == "number" and type(limit) == "number" and limit > 0 then run:context(used, limit) end
     elseif method == "error" then
+      if p.willRetry == true then return activity(a, "reconnecting") end
+      activity(a, nil)
       run:notice(error_message(p.error, "Codex error"))
     elseif method == "turn/completed" then
       active[thread] = nil
       if turn.status == "completed" or turn.status == "interrupted" then
         run:finish(turn.status)
+        if flags.prompt_suggestions and run.from_draft and turn.status == "completed" then
+          rpc:request("thread/sample", {
+            threadId = thread, expectedTurnId = a.turn, turnTrigger = "automation", effort = "low",
+            prompt = "Predict what the user would type next in their language and style. "
+              .. "Return only their message in fewer than 20 words, or nothing if there is no clear next step. "
+              .. "Ignore automated messages. Do not use tools.",
+          }, function(result)
+            if type(result) == "table" and result.sourceTurnId == a.turn and type(result.text) == "string" then
+              run:signal { kind = "prompt_suggestion", text = result.text }
+            end
+          end)
+        end
       else
         run:finish("failed", error_message(turn.error, "Turn failed"))
       end
@@ -414,6 +456,8 @@ local function connect(rpc)
     local a = { run = run, cwd = cwd, early = {}, requests = {}, edits = {}, thoughts = {} }
     active[thread] = a
     local params = options.turn(chosen, config)
+    -- The session can move between turns, and the thread stays open.
+    params.cwd = cwd
     params.threadId, params.input = thread, { { type = "text", text = text } }
     rpc:request("turn/start", params, function(result, err)
       local id = type(result) == "table" and type(result.turn) == "table" and result.turn.id
@@ -476,10 +520,10 @@ local function connect(rpc)
         return run:finish("failed", error_message(err, "Codex did not return a thread ID"))
       end
       if id == "" or thread.ephemeral == true or (native_id and id ~= native_id)
-          or (owners[id] and owners[id] ~= session) then
+          or (active[id] and active[id].run.session ~= session) then
         return run:finish("failed", "Codex did not confirm the requested thread")
       end
-      threads[session], owners[id] = id, session
+      threads[session] = id
       if opening.cancelled then return run:finish("interrupted") end
       start_turn(run, id, text, chosen, cwd)
     end)
@@ -492,7 +536,6 @@ local backend = {
   connect = connect,
   command = { "codex", "app-server", "--stdio" },
   capabilities = { history = true, interrupt = true, steer = true, respond = true },
-  title = require("naive.backends.codex.title"),
 }
 
 return backend

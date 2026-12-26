@@ -6,7 +6,6 @@ use naive_client::Command;
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
-    style::{Color, Modifier},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -21,6 +20,19 @@ pub struct TextLine {
     pub join: Option<String>,
     /// Screen columns where the source has a tab.
     pub tabs: Vec<u16>,
+    /// The cell of a table that holds this text. A row can have several, and
+    /// one without width says that the row has no text, like a border.
+    pub cell: Option<Cell>,
+}
+
+/// A cell reads as one line however many rows it takes. A tab separates the
+/// cells of a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    /// Different for every table in the region.
+    pub table: usize,
+    pub row: usize,
+    pub column: usize,
 }
 
 /// The left button is down over text.
@@ -112,8 +124,8 @@ impl Press {
         }
     }
 
-    /// The selected columns of each row, from the first row to the last.
-    fn rows(&self) -> impl Iterator<Item = (Rect, Option<&TextLine>)> {
+    /// The selected part of each piece of text, in the order it reads.
+    fn rows(&self) -> Vec<(Rect, Option<&TextLine>)> {
         let head = self.head.unwrap_or(self.origin);
         let key = |at: Position| (at.y, at.x);
         let (from, to) = if key(self.origin) <= key(head) {
@@ -121,29 +133,74 @@ impl Press {
         } else {
             (head, self.origin)
         };
-        (from.y..=to.y).map(move |y| {
-            let line = self.lines.iter().find(|line| line.area.y == y);
-            let whole = Rect::new(self.region.x, y, self.region.width, 1);
-            let area = line.map_or(whole, |line| line.area);
-            let mut left = area.left();
-            let mut right = area.right();
-            if y == from.y {
+        // A drag that stays in one column of a table leaves the others out.
+        let cell = |at: Position| {
+            let found = self.lines.iter().find(|line| line.area.contains(at));
+            found.and_then(|line| line.cell)
+        };
+        let column = match (cell(from), cell(to)) {
+            (Some(a), Some(b)) if (a.table, a.column) == (b.table, b.column) => Some(a),
+            _ => None,
+        };
+        let part = |area: Rect| {
+            let (mut left, mut right) = (area.left(), area.right());
+            if area.y == from.y {
                 left = left.max(from.x).min(right);
                 // The second half of a wide character belongs to the first.
-                if left > area.left() && self.cells[(left - 1, y)].symbol().width() > 1 {
+                if left > area.left() && self.cells[(left - 1, area.y)].symbol().width() > 1 {
                     left -= 1;
                 }
             }
-            if y == to.y {
+            if area.y == to.y {
                 right = right.min(to.x + 1).max(left);
             }
-            (Rect::new(left, y, right - left, 1), line)
-        })
+            Rect::new(left, area.y, right - left, 1)
+        };
+        let mut rows = Vec::new();
+        for y in from.y..=to.y {
+            let mut described = false;
+            for line in self.lines.iter().filter(|line| line.area.y == y) {
+                described = true;
+                let other = |a: Cell| {
+                    line.cell
+                        .is_none_or(|b| (a.table, a.column) != (b.table, b.column))
+                };
+                let area = part(line.area);
+                if column.is_some_and(other) || (line.cell.is_some() && area.is_empty()) {
+                    continue;
+                }
+                rows.push((area, Some(line)));
+            }
+            if !described {
+                rows.push((
+                    part(Rect::new(self.region.x, y, self.region.width, 1)),
+                    None,
+                ));
+            }
+        }
+        // A row of a table reads cell by cell, each from its first line.
+        let mut starts: Vec<(Cell, u16)> = Vec::new();
+        for (area, line) in &rows {
+            if let Some(cell) = line.and_then(|line| line.cell)
+                && !starts.iter().any(|(other, _)| same_row(*other, cell))
+            {
+                starts.push((cell, area.y));
+            }
+        }
+        rows.sort_by_key(|(area, line)| match line.and_then(|line| line.cell) {
+            Some(cell) => {
+                let start = starts.iter().find(|(other, _)| same_row(*other, cell));
+                (start.map_or(area.y, |(_, y)| *y), cell.column, area.y)
+            }
+            None => (area.y, 0, area.y),
+        });
+        rows
     }
 
     pub fn text(&self) -> String {
         let mut text = String::new();
-        for (index, (area, line)) in self.rows().enumerate() {
+        let mut last = None;
+        for (index, (area, line)) in self.rows().into_iter().enumerate() {
             let mut row = String::new();
             let mut covered = 0;
             for at in area.positions() {
@@ -159,11 +216,31 @@ impl Press {
                 covered = at.x + (symbol.width() as u16).max(1);
                 row.push_str(symbol);
             }
-            if index > 0 {
-                let join = line.and_then(|line| line.join.as_deref());
-                text.push_str(join.unwrap_or("\n"));
+            let cell = line.and_then(|line| line.cell);
+            let before = std::mem::replace(&mut last, cell);
+            match (before, cell) {
+                // The cell continues on this row. Its alignment is not text.
+                (Some(a), Some(b)) if a == b => {
+                    let row = row.trim();
+                    if !row.is_empty() && !text.ends_with(['\t', '\n']) && !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(row);
+                    continue;
+                }
+                (Some(a), Some(b)) if same_row(a, b) => text.push('\t'),
+                _ if index > 0 => {
+                    let join = line.and_then(|line| line.join.as_deref());
+                    text.push_str(join.unwrap_or("\n"));
+                }
+                _ => {}
             }
-            text.push_str(row.trim_end());
+            let row = if cell.is_some() {
+                row.trim()
+            } else {
+                row.trim_end()
+            };
+            text.push_str(row);
         }
         // A line break at the end would run a command pasted into a shell.
         text.truncate(text.trim_end().len());
@@ -178,18 +255,16 @@ impl Press {
         for at in self.region.positions() {
             buffer[at] = self.cells[at].clone();
         }
-        let color = palette.bg("text.selected");
         for (area, _) in self.rows() {
             for at in area.positions() {
-                let cell = &mut buffer[at];
-                if color == Color::Reset || cell.modifier.contains(Modifier::REVERSED) {
-                    cell.modifier.toggle(Modifier::REVERSED);
-                } else {
-                    cell.bg = color;
-                }
+                palette.select(&mut buffer[at]);
             }
         }
     }
+}
+
+fn same_row(a: Cell, b: Cell) -> bool {
+    (a.table, a.row) == (b.table, b.row)
 }
 
 #[cfg(test)]
@@ -243,6 +318,7 @@ mod tests {
             area: Rect::new(9, y, 9, 1),
             join: join.map(Into::into),
             tabs: Vec::new(),
+            cell: None,
         };
         let lines = [line(0, None), line(1, Some(" ")), line(2, None)];
         let mut press = press((6, 0), &lines);
@@ -254,6 +330,63 @@ mod tests {
         let mut half = super::tests::press((10, 2), &lines);
         drag(&mut half, 12, 2);
         assert_eq!(half.text(), "日本");
+    }
+
+    #[test]
+    fn tables_read_cell_by_cell_without_their_box() {
+        let screen = Buffer::with_lines([
+            "intro        ",
+            "┌─────┬────┐ ",
+            "│ a b │  1 │ ",
+            "│ c   │    │ ",
+            "├─────┼────┤ ",
+            "│     │ 22 │ ",
+            "└─────┴────┘ ",
+            "┌───┐        ",
+            "│ z │        ",
+        ]);
+        let cell = |table, row, column| Some(Cell { table, row, column });
+        let line = |x, y, width, cell| TextLine {
+            area: Rect::new(x, y, width, 1),
+            join: None,
+            tabs: Vec::new(),
+            cell,
+        };
+        let lines = [
+            line(0, 0, 13, None),
+            line(0, 1, 0, cell(1, 0, 0)),
+            line(2, 2, 3, cell(1, 0, 0)),
+            line(8, 2, 2, cell(1, 0, 1)),
+            line(2, 3, 3, cell(1, 0, 0)),
+            line(8, 3, 2, cell(1, 0, 1)),
+            line(0, 4, 0, cell(1, 0, 0)),
+            line(2, 5, 3, cell(1, 1, 0)),
+            line(8, 5, 2, cell(1, 1, 1)),
+            line(0, 6, 0, cell(1, 1, 0)),
+            line(0, 7, 0, cell(2, 0, 0)),
+            line(2, 8, 1, cell(2, 0, 0)),
+        ];
+        let select = |from: (u16, u16), to: (u16, u16)| {
+            let mut press = Press::new(from.into(), screen.area, None, &screen, &lines);
+            drag(&mut press, to.0, to.1);
+            let areas: Vec<_> = press.rows().into_iter().map(|(area, _)| area).collect();
+            (press.text(), areas)
+        };
+        let (text, areas) = select((0, 0), (12, 8));
+        assert_eq!(text, "intro\na b c\t1\n\t22\nz");
+        // Borders and margins stay out of the highlight too.
+        assert!(areas.contains(&Rect::new(2, 3, 3, 1)));
+        assert!(areas.iter().all(|area| area.y == 0 || area.x >= 2));
+        // The ends of a selection cut the rows they touch, not the cells between.
+        assert_eq!(select((4, 2), (8, 5)).0, "b c\t1\n\t2");
+        assert_eq!(select((9, 2), (2, 3)).0, "c\t1");
+        // One column, across the rows of a cell and of the table.
+        assert_eq!(select((2, 2), (2, 3)).0, "a b c");
+        assert_eq!(select((9, 2), (9, 5)).0, "1\n22");
+        assert_eq!(select((9, 5), (8, 2)).0, "1\n22");
+        // Another table has its own columns.
+        assert_eq!(select((2, 5), (2, 8)).0, "\t22\nz");
+        assert_eq!(select((0, 1), (12, 1)).0, "");
     }
 
     #[test]

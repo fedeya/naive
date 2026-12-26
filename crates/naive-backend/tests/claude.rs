@@ -240,6 +240,8 @@ async fn claude_history_pages_across_blocks_at_human_prompts() {
         file.push_str(&format!(r#"{{"type":"user","uuid":"u{n}","message":{{"content":"prompt {n}"}}}}
 {{"type":"assistant","uuid":"a{n}","message":{{"id":"m{n}","content":[{{"type":"text","text":"{n}{}"}}]}}}}
 {{"type":"user","uuid":"s{n}","promptSource":"system","message":{{"content":"notice"}}}}
+{{"type":"system","uuid":"c{n}","subtype":"compact_boundary"}}
+{{"type":"user","uuid":"summary{n}","isCompactSummary":true,"message":{{"content":"summary"}}}}
 "#, "x".repeat(1500)));
     }
     std::fs::write(project.join(format!("{SAVED}.jsonl")), file).unwrap();
@@ -272,10 +274,43 @@ async fn claude_history_pages_across_blocks_at_human_prompts() {
         assert_eq!(turns.len(), count);
         for (i, turn) in turns.iter().enumerate() {
             assert_eq!(turn.prompt, format!("prompt {}", 107 - count + i));
-            assert_eq!(turn.items.len(), 1);
+            assert_eq!(turn.items.len(), 2);
+            assert_eq!(turn.items[1].info.kind, "compaction");
+            assert_eq!(turn.items[1].id, format!("c{}", 107 - count + i));
         }
     }
     assert!(ws.load_older(id).is_none());
     drop(events);
     host.shutdown().await;
+}
+
+/// A pipe that a running agent inherits must not keep a reader waiting.
+#[tokio::test]
+async fn history_never_waits_for_agents_that_start_meanwhile() {
+    let load = async |round: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("projects")).unwrap();
+        let (mut host, mut events) = start(dir.path());
+        let mut ws = Workspace::default();
+        let id = ws.restore(
+            "/app".into(),
+            Record {
+                conversation: Some(ConversationRef {
+                    provider: "claude".into(),
+                    native_id: format!("missing-{round}"),
+                }),
+                ..Default::default()
+            },
+        );
+        // Connecting starts a program of its own next to this lookup.
+        host.send("claude", ws.load_history(id).unwrap()).unwrap();
+        while !matches!(
+            next(&mut events).await,
+            Event::Agent(AgentEvent::History { .. })
+        ) {}
+        host.shutdown().await;
+    };
+    for round in 0..10 {
+        tokio::join!(load(round), load(round), load(round), load(round));
+    }
 }

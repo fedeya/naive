@@ -1,17 +1,5 @@
 local ui = require("naive.ui")
-
--- A session has a single draft. Keep it on the last conversation when a
--- terminal takes focus, falling back to the first visible copy after a close.
-local function draft_window(visible, resource, last)
-  local first
-  for _, win in ipairs(visible) do
-    if win.resource == resource then
-      if win.id == last then return win end
-      first = first or win
-    end
-  end
-  return first
-end
+local conversation = require("naive.defaults.conversation")
 
 ---@param ctx Naive.Context
 ---@param components Naive.Components
@@ -20,38 +8,8 @@ end
 return function(ctx, components, window)
   local header = components.header and components.header(ctx)
   local split, status
-
-  -- The group calls this after the outer layout has reserved the status row.
-  ---@type Naive.WindowRenderer
   local function render(win, visible)
-    if win.resource.kind ~= "conversation" then return win:view() end
-    local session
-    for _, s in ipairs(ctx.sessions) do
-      if s.conversation == win.resource then session = s break end
-    end
-    if not session then return win:view() end
-    local draft = draft_window(visible, win.resource, ctx.last_conversation)
-    local rows = { win:view() }
-    local heading = require("naive.subagents").header(ctx, win, session)
-    if not heading and (win ~= draft or not session.active or not status) and win.height >= 4 then
-      local position = require("naive.windows").position(win)
-      if position then
-        local line = { ui.span("  " .. position, win.focused and "normal" or "muted"), background = "panel" }
-        heading = ui.text({ line }, { height = 1 })
-      end
-    end
-    if heading then table.insert(rows, 1, heading) end
-    if win ~= draft then return heading and ui.column(rows) or rows[1] end
-
-    local area = setmetatable({
-      width = win.width, height = win.height, active = session.id,
-      session = session, draft = session.draft_resource,
-    }, { __index = ctx })
-    local pane = (split or session ~= ctx.session) and area or ctx
-    if components.queued then rows[#rows + 1] = components.queued(pane) end
-    if components.requests then rows[#rows + 1] = components.requests(area) end
-    if components.composer then rows[#rows + 1] = components.composer(pane, status) end
-    return ui.column(rows)
+    return conversation(ctx, components, win, visible, status, split)
   end
 
   if window and not window.render then window.render = render end
@@ -72,6 +30,14 @@ return function(ctx, components, window)
   if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= sidebar_width)) then
     local sidebar = components.sidebar(ctx)
     if sidebar then
+      -- What is settled stays at the bottom, out of the way.
+      local settled = components.settled and components.settled(ctx)
+      if settled then
+        local width = sidebar.width
+        sidebar.width = nil
+        sidebar = ui.column { sidebar, settled }
+        sidebar.width = width
+      end
       if #main > 0 then sidebar.width = sidebar.width or 30 end
       columns[#columns + 1] = sidebar
     end

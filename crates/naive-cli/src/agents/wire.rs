@@ -8,7 +8,7 @@ use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
 /// carry. An update cannot continue the turns of another version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// From the workspace.
 #[derive(Debug, Serialize, Deserialize)]
@@ -136,13 +136,13 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 1);
+        assert_eq!(VERSION, 2);
         assert_eq!(
             sent,
             json!([
                 act(json!({ "Submit": {
-                    "conversation": null, "run": at, "directory": "/work", "text": "Go",
-                    "options": {}, "title_seed": null, "integration": null,
+                    "activity":0,"conversation": null, "run": at, "directory": "/work", "text": "Go",
+                    "origin":null,"from_draft":true,"options": {}, "title_seed": null, "integration": null,
                 } })),
                 act(json!({ "Respond": { "run": at, "request": "r", "action": "a", "text": null } })),
                 act(json!({ "Interrupt": at })),
@@ -153,9 +153,9 @@ mod tests {
         assert_eq!(
             received,
             json!([
-                { "Welcome": 1 },
+                { "Welcome": 2 },
                 { "Turn": [zero, {
-                    "provider": "p", "conversation": thread, "outcome": null,
+                    "activity":0,"provider": "p", "conversation": thread, "outcome": null,
                     "turn": {
                         "id": at, "prompt": "Go", "prompt_status": "Completed", "status": "Running",
                         "items": [{ "id": "i", "info": message, "text": "t", "revision": 1 }],
@@ -164,7 +164,7 @@ mod tests {
                             "data": null, "id": "r", "kind": "k", "title": "t", "description": "d",
                             "actions": [{ "id": "a", "label": "l", "detail": null }], "responding": false,
                         }],
-                        "notice": null, "progress": null, "draft_revision": null, "steering": null,
+                        "origin":null,"provider_change":null,"activity":null,"notice": null, "progress": null, "draft_revision": 0, "steering": null,
                     },
                 }] },
                 { "Agent": [zero, { "Turn": { "run": at, "change": { "Finished": { "Failed": "f" } } } }] },

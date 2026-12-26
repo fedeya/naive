@@ -9,8 +9,11 @@ return function(c, light)
   groups.border = { fg = c.border or blend(c.text, c.panel, 0.2) }
   groups["sidebar.selected"] = { bg = groups.border.fg }
   groups["sidebar.current"] = { link = "selected" }
-  groups.dim = { fg = "muted", bg = light and "#ffffff" or "#000000" }
+  groups.dim = { bg = light and "#ffffff" or "#000000" }
   groups["transcript.new_messages"] = { link = "surface", bold = true }
+  groups["agent.claude"] = { fg = light and "#aa4618" or "#f28c55" }
+  groups["agent.codex"] = { link = "info" }
+  groups["agent.opencode"] = { link = "accent" }
   groups.prompt = { bg = "surface" }
   groups.composer = { bg = blend(c.accent, c.surface, 0.06) }
   groups.question = { bg = blend(c.accent, c.base, light and 0.08 or 0.1) }
@@ -18,23 +21,27 @@ return function(c, light)
   groups["question.choice"] = { fg = "text", bg = blend(c.accent, c.base, light and 0.2 or 0.24), bold = true }
   groups["question.shortcut"] = { fg = "muted", bg = groups["question.choice"].bg }
   groups["question.hint"] = { fg = "muted" }
-  groups["text.selected"] = { bg = blend(c.text, c.base, light and 0.22 or 0.31) }
+  -- Text is selected on any background. The composer is the closest one.
+  groups["text.selected"] = { bg = light and blend(c.text, c.surface, 0.3) or blend(c.text, c.base, 0.31) }
   groups.code = { bg = blend(c.surface, c.base, 0.7) }
+  groups["review.heading"] = { bg = blend(c.accent, c.panel, light and 0.1 or 0.12) }
+  groups["review.code"] = { bg = blend(c.text, c.panel, 0.06) }
   groups["diff.added"] = { fg = "success", bg = blend(c.success, c.base, 0.12) }
   groups["diff.removed"] = { fg = "error", bg = blend(c.error, c.base, 0.12) }
   groups["syntax.section"] = { fg = "special", bold = true }
   groups["syntax.comment"] = { fg = "muted", italic = true }
-  groups["statusline.agent"] = { fg = "base", bg = "accent" }
   groups["statusline.git"] = { fg = "accent", bg = "surface" }
   for name, target in pairs({
     line = "border", removed = "error", selected = "selection", float = "panel",
     normal = "info", insert = "accent", visual = "special", terminal = "warning",
-    ["window.separator"] = "border",
+    ["window.separator"] = "border", ["window.separator.active"] = "accent",
     ["sidebar.active"] = "accent", ["sidebar.detail"] = "muted",
     ["tabs.active"] = "accent", ["tabs.inactive"] = "muted",
     ["picker.match"] = "accent", ["picker.selected"] = "selected", ["picker.title"] = "info",
     ["tool.name"] = "info", thinking = "muted",
     ["markdown.heading"] = "accent", ["markdown.link"] = "info", ["markdown.code"] = "special",
+    ["markdown.note"] = "info", ["markdown.tip"] = "success", ["markdown.important"] = "special",
+    ["markdown.warning"] = "warning", ["markdown.caution"] = "error",
     ["syntax.keyword"] = "special", ["syntax.function"] = "info", ["syntax.property"] = "info",
     ["syntax.string"] = "success", ["syntax.inserted"] = "success",
     ["syntax.number"] = "warning", ["syntax.constant"] = "warning", ["syntax.escape"] = "warning",

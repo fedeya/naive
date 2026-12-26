@@ -5,7 +5,7 @@ use ratatui::layout::{Position, Rect};
 
 use naive_client::{
     App, Binding, Command, Direction, InputAction, Mode, PanelId, PendingKeys, ResourceId,
-    TerminalScroll,
+    SessionId, TerminalScroll,
 };
 
 /// The renderer records clickable regions for the frame actually on screen.
@@ -16,6 +16,8 @@ pub struct Hits {
     pub cursor_shape: Option<crossterm::cursor::SetCursorStyle>,
     pub(crate) decorations: Vec<crate::decoration::Decorated>,
     pub fill_history: Option<Command>,
+    /// Windows with a reading position, and whether they show the newest row.
+    pub(crate) settled: Vec<(PanelId, SessionId, bool)>,
     pub redraw_at: Option<tokio::time::Instant>,
     pub prefix_visible: bool,
     pub passive: Vec<Rect>,
@@ -43,6 +45,7 @@ impl Hits {
     pub(crate) fn absorb(&mut self, drawn: crate::terminal::Drawn) {
         self.cursor_shape = self.cursor_shape.or(drawn.cursor_shape);
         self.decorations.extend(drawn.decorations);
+        self.graphics.extend(drawn.graphics);
         self.lines.extend(drawn.lines);
         if let Some(delay) = drawn.redraw {
             self.redraw_after(delay);
@@ -183,34 +186,21 @@ impl Hits {
                 .is_some_and(|view| view.resource == ResourceId::Terminal(source))
     }
 
-    pub fn navigate(&self, app: &App, direction: Direction) -> Option<Command> {
-        let id = self.neighbor(app, direction)?;
-        Some(if app.window_terminal(id).is_some() {
-            Command::EnterTerminal(id)
-        } else {
-            Command::FocusPanel(id)
-        })
+    /// Tell the client where the panels are, so it can move between them.
+    pub fn report(&self, app: &mut App) {
+        let bounds = |area: Rect| naive_client::Bounds {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: area.height,
+        };
+        let panels = self.panels.iter().map(|&(id, area)| (id, bounds(area)));
+        app.set_displayed(panels.collect());
     }
 
-    // Skip passive rows such as window toolbars. Prefer the last conversation on ties.
-    fn neighbor(&self, app: &App, direction: Direction) -> Option<PanelId> {
-        let (_, from) = self.panels.iter().find(|(p, _)| *p == app.panel())?;
-        self.panels
-            .iter()
-            .filter_map(|(panel, to)| {
-                let overlap_x = from.left() < to.right() && from.right() > to.left();
-                let overlap_y = from.top() < to.bottom() && from.bottom() > to.top();
-                let gap = match direction {
-                    Direction::Left if overlap_y => from.left().checked_sub(to.right()),
-                    Direction::Right if overlap_y => to.left().checked_sub(from.right()),
-                    Direction::Up if overlap_x => from.top().checked_sub(to.bottom()),
-                    Direction::Down if overlap_x => to.top().checked_sub(from.bottom()),
-                    _ => None,
-                }?;
-                Some((gap, *panel))
-            })
-            .min_by_key(|(gap, id)| (*gap, *id != app.panels.transcript()))
-            .map(|(_, id)| id)
+    /// A dialog keeps the focus until it closes.
+    pub fn navigate(&self, app: &App, direction: Direction) -> Option<Command> {
+        app.navigate(direction).filter(|_| self.dialog.is_none())
     }
 }
 
@@ -277,10 +267,6 @@ fn key_command(
 ) -> Option<Command> {
     use KeyCode::*;
     let binding = |action| binding_command(app, hits, action);
-    if key.code == Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-        pending.clear();
-        return Some(Command::Quit);
-    }
     if let Char(ch) = key.code
         && key.modifiers == KeyModifiers::CONTROL
         && app.mode() == Mode::Insert
@@ -367,6 +353,8 @@ pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Comman
             .find(|(id, b, _)| *id == app.panel() && *b == action)
             .map(|(_, _, cmd)| cmd.clone()),
         Binding::Callback(id) => Some(Command::Callback(id)),
+        // Only terminal chords allow them, already resolved by the caller.
+        Binding::Expression(_) => None,
         Binding::Pick => Some(Command::Pick),
         Binding::NewSession => Some(Command::NewSession),
         Binding::Previous => Some(Command::Focus(app.adjacent_session(-1)?)),
@@ -398,32 +386,6 @@ mod tests {
             pending,
             &Event::Key(KeyEvent::new(key, KeyModifiers::NONE)),
         )
-    }
-
-    #[test]
-    fn navigation_follows_rearranged_instances_and_ignores_closed_handles() {
-        let mut app = App::default();
-        app.open("/work".into());
-        let left = app.panels.register("Same");
-        let right = app.panels.register("Same");
-        let mut hits = Hits::default();
-        hits.panels.push((left, Rect::new(0, 0, 15, 10)));
-        hits.panels.push((right, Rect::new(15, 0, 15, 10)));
-        app.dispatch(Command::FocusPanel(left));
-        assert_eq!(hits.neighbor(&app, Direction::Right), Some(right));
-        hits.panels[0].1 = Rect::new(15, 10, 15, 10);
-        assert_eq!(hits.neighbor(&app, Direction::Up), Some(right));
-        // A passive status row between the two panes has no focus target.
-        hits.panels[1].1.height -= 1;
-        assert_eq!(hits.neighbor(&app, Direction::Up), Some(right));
-        assert_eq!(hits.neighbor(&app, Direction::Right), None);
-        assert!(app.panels.remove(left));
-        assert_eq!(app.panel(), app.panels.transcript());
-        let replacement = app.panels.register("Same");
-        assert_ne!(left, replacement);
-        let late = app.update(naive_client::Msg::Command(Command::FocusPanel(left)));
-        assert!(!late.redraw && !late.persist);
-        assert_eq!(app.panel(), app.panels.transcript());
     }
 
     #[test]

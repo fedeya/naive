@@ -37,6 +37,42 @@ local function graphql(query, variables, done)
   end, { query = query, variables = variables })
 end
 
+local activity = [[
+  query PullRequestActivity($owner:String!, $name:String!, $number:Int!) {
+    viewer { login }
+    repository(owner:$owner, name:$name) {
+      pullRequest(number:$number) {
+        state mergeable headRefOid
+        comments(last:30) { nodes { author { login } authorAssociation createdAt body url } }
+        reviews(last:20) { nodes {
+          author { login } authorAssociation submittedAt state body url
+          comments(first:20) { nodes { path line body } }
+        } }
+        commits(last:1) { nodes { commit { oid statusCheckRollup { state
+          contexts(first:100) { totalCount nodes { ...check } } rest: contexts(last:100) { nodes { ...check } }
+        } } } }
+      }
+    }
+  }
+  fragment check on StatusCheckRollupContext {
+    ... on CheckRun { name conclusion url: detailsUrl }
+    ... on StatusContext { name: context conclusion: state url: targetUrl }
+  }
+]]
+
+---The latest checks, comments and reviews in one small request, to ask often.
+---GitHub lists at most 100 checks at once, so take them from both ends. With
+---fewer than 200, `contexts` and `rest` share some.
+function M.activity(pr, done)
+  local owner, name = pr.repo:match("^([^/]+)/(.+)$")
+  graphql(activity, { owner = owner, name = name, number = tonumber(pr.number) }, function(data, err)
+    if err then return done(nil, err) end
+    local pull = type(data.repository) == "table" and data.repository.pullRequest
+    if type(pull) ~= "table" or type(pull.headRefOid) ~= "string" then return done(nil, "Incomplete GitHub response") end
+    done(pull, nil, type(data.viewer) == "table" and data.viewer.login or nil)
+  end)
+end
+
 -- Request GitHub's rendered bodies and retain Markdown for bot reports and fallback.
 local overview = [[
   query ReviewOverview($owner:String!, $name:String!, $number:Int!,
@@ -46,6 +82,7 @@ local overview = [[
       pullRequest(number:$number) {
         title state isDraft author { login } body bodyHTML
         headRefName baseRefName headRefOid baseRefOid additions deletions changedFiles reviewDecision
+        mergeable isCrossRepository
         comments(first:100, after:$comments) @include(if:$withComments) {
           pageInfo { hasNextPage endCursor }
           nodes { id author { login } body bodyHTML createdAt }
@@ -196,6 +233,91 @@ function M.threads(pr, done)
     end)
   end
   page()
+end
+
+-- Each pull request names the branch it lands on, so a stack is a chain of
+-- open pull requests through those branches. GitHub's own stacks use the same
+-- chain, and so do the ones made by hand or by another tool.
+local member = "number title isDraft mergeable headRefName baseRefName isCrossRepository"
+local stack = [[
+  query ReviewStack($owner:String!, $name:String!, $below:String!, $above:String!,
+    $down:Boolean!, $up:Boolean!) {
+    repository(owner:$owner, name:$name) {
+      defaultBranchRef { name }
+      below: pullRequests(headRefName:$below, states:OPEN, first:10) @include(if:$down) {
+        nodes { ]] .. member .. [[ }
+      }
+      above: pullRequests(baseRefName:$above, states:OPEN, first:20) @include(if:$up) {
+        nodes { ]] .. member .. [[ }
+      }
+    }
+  }
+]]
+local stack_limit = 12
+
+-- Walk down to the pull request that lands first, then up through the ones
+-- that depend on this one. `entries` reads in the order they can merge.
+function M.stack(pr, done)
+  local data = pr.data
+  local vars = variables(pr)
+  local number = vars.number
+  vars.number = nil
+  local entries, seen = { {
+    number = number, title = data.title, isDraft = data.isDraft, mergeable = data.mergeable, current = true,
+  } }, { [number] = true }
+  local result = { base = data.baseRefName, entries = entries }
+  -- A fork keeps its head branch elsewhere, so nothing here can build on it.
+  local below, above = data.baseRefName, { not data.isCrossRepository and data.headRefName or nil }
+  local function walk()
+    local head = table.remove(above, 1)
+    if not below and not head then return done(result) end
+    if #entries >= stack_limit then
+      result.more = true
+      return done(result)
+    end
+    vars.below, vars.down, vars.above, vars.up = below or "", below ~= nil, head or "", head ~= nil
+    graphql(stack, vars, function(reply, err)
+      if err then return done(nil, err) end
+      local repo = reply.repository
+      if type(repo) ~= "table" then return done(nil, "Incomplete GitHub response") end
+      local trunk = type(repo.defaultBranchRef) == "table" and repo.defaultBranchRef.name
+      local function members(connection, branch)
+        local found = {}
+        -- Stacks end at the default branch, even when it has a pull request of its own.
+        if branch == trunk or type(connection) ~= "table" or type(connection.nodes) ~= "table" then return found end
+        for _, item in ipairs(connection.nodes) do
+          if type(item) == "table" and type(item.number) == "number" and not seen[item.number] then
+            found[#found + 1] = item
+          end
+        end
+        table.sort(found, function(a, b) return a.number < b.number end)
+        return found
+      end
+      local parent
+      -- A fork's branch can share the name of the base without being it.
+      for _, item in ipairs(members(repo.below, below)) do
+        if not item.isCrossRepository then parent = item break end
+      end
+      below = nil
+      if parent then
+        seen[parent.number] = true
+        table.insert(entries, 1, parent)
+        result.base = parent.baseRefName
+        if parent.baseRefName ~= trunk then below = parent.baseRefName end
+      end
+      for _, child in ipairs(members(repo.above, head)) do
+        if #entries >= stack_limit then
+          result.more = true
+          break
+        end
+        seen[child.number] = true
+        entries[#entries + 1] = child
+        if not child.isCrossRepository then above[#above + 1] = child.headRefName end
+      end
+      walk()
+    end)
+  end
+  walk()
 end
 
 function M.reply(id, body, done)

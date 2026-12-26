@@ -6,7 +6,7 @@ Press `Ctrl-k` from the prompt to move toward the transcript. Use `j` and `k` to
 
 Use `Ctrl-d` and `Ctrl-u` to scroll down and up a quarter of a page, `Ctrl-f` and `Ctrl-b` for a full page, or the arrow keys for one row. Press `gg` to jump to the first block or `G` to follow new output again.
 
-If a reply arrives or grows while you read earlier messages, the default footer shows **↓ New messages** in that window. Click the notice or scroll to the end to resume following. Other splits keep their own positions.
+If a reply arrives or grows while you read earlier messages, the default footer shows **↓ New messages** in that window. Click the notice or scroll to the end to resume following. A window also resumes when folding, resizing or anything else brings the latest row into view. Selecting a block that is already on screen at the end does not stop it. Other splits keep their own positions.
 
 Use `[i` and `]i` to jump between tools and thinking blocks. Press `za` to toggle the highlighted block’s contents.
 
@@ -26,9 +26,36 @@ A successful read takes one line. A failure shows a short diagnostic even when t
 
 ## Open a link
 
-Click an underlined file or web link in an agent reply to open it with the default app on the workspace host. A Markdown label and its displayed URL lead to the same destination. Relative paths start in the session directory. A reference like `src/main.rs:42` opens the file without jumping to the line.
+Click an underlined link in an agent reply. Code and other text open in your editor, in a split on the right. Images, PDFs, folders and web links open with the default app on the workspace host. A Markdown label and its displayed URL lead to the same destination. Relative paths start in the session directory.
 
-Press `<leader>u` or run `:links` to search the loaded replies in this session, newest first. Each destination appears once. Press `Enter` or click a result. The [bundled plugin](../runtime/lua/naive/links.lua) uses `open` on macOS and `xdg-open` on Linux.
+- **Line.** `src/main.rs:42`, `src/main.rs:42:7` and `src/main.rs#L42` open the file at that position. HTML, RTF and SVG files open in the default app unless the reply cites a line.
+- **Neovim.** Files opened from the same directory share one Neovim, including the one from `<leader>we` or `<leader>e`. Its splits and unsaved changes stay as you left them. If you closed the split, a link brings it back. A Neovim that you started by hand in a shell stays separate.
+- **Other editors.** Naive uses `$VISUAL`, then `$EDITOR`, and starts a program per link. Without either, it uses `nvim` if it is installed, or else the default app.
+- **Missing files.** Naive shows `File not found` with the path.
+
+Press `<leader>u` or run `:links` to search the loaded replies in this session, newest first. Each destination and line appears once. Press `Enter` or click a result. The [link plugin](../runtime/lua/naive/links.lua) uses `open` on macOS and `xdg-open` on Linux for the default app.
+
+### Choose the editor
+
+The [editor plugin](../runtime/lua/naive/editor.lua) is a regular link handler. Change it from `init.lua`.
+
+```lua
+local editor = require("naive.editor")
+
+-- Use another program than $EDITOR. It runs in a terminal split.
+editor.command = "hx"
+
+-- Tell an editor how to start at a line. Others receive just the path.
+editor.arguments.joe = function(path, line) return { "+" .. line, path } end
+
+-- Keep Markdown in the default app. Text is false for binary files.
+local accepts = editor.accepts
+function editor.accepts(path, position, text)
+  return not path:find("%.md$") and accepts(path, position, text)
+end
+```
+
+To open files some other way, [register a link handler](ui.md#open-a-resource-from-a-link). It runs before this plugin.
 
 ### Clickable ranges for plugins
 
@@ -91,7 +118,7 @@ end
 naive.transcript.render = messages_first
 ```
 
-To apply this view to just one [conversation window](ui.md#conversation-windows), pass `projection = messages_first` to its `ui.windows` and leave the global setting alone. Each split keeps its own selection, scroll position and open folds.
+For one [conversation window](ui.md#build-a-conversation-from-scratch), use `ctx.history { render = messages_first }` in its Lua layout. To set the projection for an entire window group, pass `projection = messages_first` to `ui.windows`. Each split keeps its own selection, scroll position and open folds.
 
 The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, optional `turn.error`, `turn.requests` while the turn is active (the [pending requests](backends.md#interactive-requests)), the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
 
@@ -112,12 +139,13 @@ end
 Return an array in display order. Leaving out a source hides it. An empty array hides the turn. The conversation and backend history stay intact.
 
 - `ui.item(item)` keeps the original formatting, previews and expansion behavior. Use each reference at most once within its turn, including inside folds.
-- `ui.text("Review complete", { key = "note" })` adds wrapped plain text. Only the string and key are used in the transcript.
+- `ui.text("Review complete", { key = "note" })` adds wrapped text. `format` accepts `"markdown"`, `"diff"`, `"shell"`, `"search"`, `"code"` (with a `language`) or `"text"`, the default. `guide = "muted"` draws a line of that color on its left, like the one beside the output of a tool.
+- `ui.text({ { ui.span("Tests ", "muted"), ui.span("passed", "accent") } }, { key = "result" })` adds preformatted lines. Pass a nonempty array of strings or span arrays. Each line occupies one row and clips at the transcript gutters. Use this for colored separators or status summaries. These lines support a background and omit links and click actions. Leave `format` and `guide` unset.
 - `ui.fold { key = "activity", summary = "Activity", children = blocks }` adds a collapsed header. The summary accepts a string or a line of spans. Children can include folds, up to 32 levels deep. Click the header or press `za` to toggle it. Use `[i` and `]i` to jump between visible folds and expandable items.
 
 Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, duplicate key or invalid item reference shows a diagnostic and the original turn.
 
-Keep the function stable across layout renders. Naive caches completed turns per window and width. Streaming updates rerun the callback for the active turn. Opening a fold uses the cached children. Assigning another render function switches projections automatically. If a keybinding changes a value captured by the same function, call `naive.transcript.invalidate()` in the keybinding to refresh cached turns.
+Keep the function stable across layout renders. Naive only runs it for turns near the screen and caches completed ones per window and width. Streaming updates rerun the callback for the active turn. Opening a fold uses the cached children. Assigning another render function switches projections automatically. If a keybinding changes a value captured by the same function, call `naive.transcript.invalidate()` in the keybinding to refresh cached turns.
 
 ## What the clients do
 
@@ -170,6 +198,64 @@ naive.transcript.register("command", function(item, view)
 end)
 ```
 
+## Compose an item from blocks
+
+Set `naive.transcript.items[kind]` in `init.lua` to draw the items of a kind with your own [blocks](#choosing-which-blocks-to-show). The function receives the item and a view with `width`, `session` and `text()`, which copies the text of the item. Return an array of blocks, or `nil` to draw the item as usual. It works in every verbosity and in projections of your own. For example, this folds long prompts.
+
+```lua
+local ui = naive.ui
+local default = naive.transcript.items.prompt
+
+function naive.transcript.items.prompt(item, view)
+  local text = view.text()
+  if item.status ~= "completed" or #text < 2000 then return default(item, view) end
+  return { ui.fold {
+    key = "prompt",
+    summary = { ui.span("Long prompt  ", "muted"), ui.span(naive.str.truncate(text:match("[^\n]*"), 40)) },
+    children = { ui.text(text, { key = "text", guide = "accent" }) },
+  } }
+end
+```
+
+A key only has to be unique within its item. `ui.item(item)` places the original among your blocks. The host caches the result until the item changes, so call `naive.transcript.invalidate()` if it depends on anything else. An error shows a diagnostic above the original item.
+
+At a block that you added, `anchor_key` in the [window snapshot](ui.md#opening-and-finding-windows) is its key and `anchor_item` the item it came from. A keybinding can use both to act on the selected row.
+
+### Conversation boundaries
+
+The full, compact and minimal views keep two kinds of separators in the conversation.
+
+- **Context compacted** appears where Codex or Claude Code reported a completed compaction. The backend restores the `compaction` item when the saved conversation includes that event. A temporary `compacting` activity alone leaves no marker. Override `naive.transcript.items.compaction` to change its appearance.
+- **Codex → Claude** appears above the first prompt accepted by a different agent. Picking an agent or retrying a failed delivery leaves the history unchanged until acceptance. The prompt keeps its usual formatting, including any plugin origin.
+
+Agent names use the same highlight on either side of a handoff and in the composer when a single agent is shown. Override `agent.claude`, `agent.codex` or `agent.opencode` in your colorscheme, or define `agent.<provider>` for another backend.
+
+When a prompt starts a new native conversation segment after another one, `item.data.previous_provider` and `item.data.provider` identify both providers. They can be the same when an agent starts a fresh thread. A prompt renderer can use them for a separator or to label the first prompt of each thread. They are also available on `turn.prompt_item` from `naive.sessions.turns`. The session restores them from its saved conversation segments.
+
+### Prompts from plugins
+
+A plugin that wakes an agent with `naive.sessions.follow_up` or `steer` sends a prompt, which looks like something the user typed. Pass an `origin` to say what it is, and set `naive.transcript.origins[kind]` to draw the prompts of that kind.
+
+```lua
+local function build_failed(session, target, log)
+  naive.sessions.follow_up(session, "The build of " .. target .. " failed.\n\n" .. log, {
+    origin = { kind = "my-plugin.build", data = { target = target, bytes = #log } },
+  })
+end
+
+naive.transcript.origins["my-plugin.build"] = function(item, view)
+  local ui, build = naive.ui, item.data.origin.data
+  return { ui.fold {
+    key = "log", summary = { ui.span("Build failed  " .. build.target, "warning") },
+    children = { ui.text(view.text():sub(-build.bytes), { key = "text", format = "shell", guide = "muted" }) },
+  } }
+end
+```
+
+Prefix the kind with the name of your plugin. The data can be any JSON value. The agent keeps the history, so the origin is sent as a short frame before the prompt and comes back when the conversation loads. The agent can read it. Naive leaves it out of the transcript, `naive.sessions.turns` and copied text. A prompt whose origin has no function is shown in full, and so is one that could not be delivered.
+
+The bundled [reports](../runtime/lua/naive/reports.lua) and [schedules](../runtime/lua/naive/schedules.lua) use this. To see the results of [delegated tasks](agent-tools.md#delegate-tasks) as they were sent, set `naive.transcript.origins["naive.results"] = nil`.
+
 ## Tool bodies
 
 The bundled renderers use metadata from Codex and Claude Code. Shell output preserves basic ANSI foreground colors, bold and italic using the current theme. It also colors common error, warning and test lines. Cursor commands and terminal links are ignored. Read highlights source lines by file extension. Search groups consecutive plain `path:line:content` results, keeping their original order. Other lines, including truncation markers, stay visible.
@@ -218,6 +304,8 @@ When Codex opens an image, a thumbnail appears under the tool header until the n
 
 On Kitty and Ghostty, Naive sends a PNG up to 1440 × 1080 for each preview to the terminal using the [Kitty graphics protocol](terminal.md#images-and-the-kitty-graphics-protocol). Other terminals show a preview with two color samples per cell. Use `NAIVE_GRAPHICS=text naive` to force the fallback or `NAIVE_GRAPHICS=kitty naive` to opt in on another compatible terminal.
 
+On reopening a session, local images in Markdown and Codex `imageView` results start as muted rectangles sized from the file headers. Naive reads and decodes the files in the background as it lays out the surrounding turns or opens the image viewer. The rectangles and the previews use the same sample dimensions, so they wrap and resize together. Video posters and embedded image data still arrive with their pixels.
+
 Codex reports a path for `imageView`. Reloading history resolves paths again and shows the files as they exist now. Missing files, unsupported formats and oversized images keep their text fallback. The backend decodes PNG, JPEG, GIF and WebP as still images, with limits of 16 MiB of input, 8192 pixels per side and a 64 MiB decoder allocation budget.
 
 ### Plugin API
@@ -234,9 +322,21 @@ end
 
 A backend plugin can call `naive.thumbnail { path = absolute_path }`, `naive.thumbnail { base64 = encoded_bytes }` or `naive.thumbnail { bytes = raw_bytes }`. Pass `root = cwd` with a relative or absolute path to limit reads to that directory after resolving symlinks. The result is `nil` on failure or a JSON-compatible table with the original `width` and `height`, up to 128 × 80 RGBA samples and a cache handle. Attach it as `data.thumbnail` to a completed `tool` item.
 
+To reserve space before decoding a file, a worker can supply a placeholder color as four RGBA bytes. The resulting thumbnail has a `source` instead of a `graphic`. The UI can draw it immediately and decode the source from an action.
+
+```lua
+-- Backend worker
+local thumbnail = naive.thumbnail { path = path, placeholder = { 128, 128, 128, 48 } }
+
+-- UI action, after receiving the thumbnail in item.data
+local preview = naive.image.decode(item.data.thumbnail.source)
+```
+
+The source refers to the measured file version in this workspace. A missing, replaced or undecodable file returns nil. The bundled renderers share decoded previews by source key and call `naive.transcript.invalidate()` to replace the rectangles. A custom renderer can use `require("naive.images").resolve(thumbnail)` to get the placeholder while waiting, the decoded thumbnail when ready, or nil on failure.
+
 The [bundled worker](../runtime/lua/naive/backends/images.lua) uses [`naive.system`](backends.md#processes) to capture the first frame from FFmpeg, then passes the PNG bytes to `naive.thumbnail`. Lua keeps up to eight frames of at most 1 MiB each per worker. A change to the file size or modification time invalidates the cached frame.
 
-A worker can override `naive.message_data(text, cwd)` to change how final replies and restored messages without metadata acquire images. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry pairs an `offset` with a `thumbnail`. A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target.
+A worker can override `naive.message_data(text, cwd, restored)` to change how final replies and restored messages without metadata acquire images. The third argument is true for history. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry pairs an `offset` with a `thumbnail`. A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target.
 
 A custom body renderer can also show an image for another kind of item, such as a chart from a test report.
 
@@ -257,7 +357,7 @@ The size is a bounding box in cells. Naive preserves the aspect ratio and fits t
 
 ![Example conversation with a highlighted Rust block and the composer in insert mode](transcript.png)
 
-Your messages use a slightly lighter background with a `›` mark and one row of padding above and below the text. A blank row separates them from the reply. Replies render as Markdown while they arrive. Headings, emphasis, lists, tasks, quotes, tables and code blocks have their own look, and `diff` blocks get colors. Words wrap under their list marker, and tables shrink their widest columns to fit. Line breaks stay where the agent put them. A web link shows its address, while a link to a file only shows its label. Fenced code blocks use the language after the opening fence, such as `rust`, `py`, `ts` or `sh`. Highlighting starts before the closing fence arrives. Missing and unknown languages keep the plain code background.
+Your messages use a slightly lighter background with a `›` mark and one row of padding above and below the text. A blank row separates them from the reply. Replies render as Markdown while they arrive. Headings, emphasis, lists, tasks, quotes, tables and code blocks have their own look, and `diff` blocks get colors. Words wrap under their list marker. A table has a box around its cells and a rule under its header. When it is wider than the window, its columns share the room so that the table stays short and words stay whole, and a rule separates the rows that wrap. A table with too many columns for the window lists each row under the names of its columns. Line breaks stay where the agent put them. A web link shows its address, while a link to a file only shows its label. Fenced code blocks use the language after the opening fence, such as `rust`, `py`, `ts` or `sh`. Highlighting starts before the closing fence arrives. Missing and unknown languages keep the plain code background.
 
 `naive.transcript.formats` maps each item kind to `"markdown"`, `"diff"` or `"text"`. Kinds without an entry show their text unchanged. Use the kind `prompt` for your own messages. Set these in `init.lua`.
 
@@ -283,6 +383,6 @@ Every changed file becomes an item of kind `edit`, such as `Edit    app/src/main
 The [offline replay](../crates/naive-backend/src/replay.rs) covers interleaved commands, a final-only result, null and empty bodies, interruption and full history. A separate terminal check used the real App Server with a local model stub. Reading one existing file and one missing file produced the same command headers, exit code and error preview before and after restarting Naive.
 
 - If a process [finishes after another turn starts](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/app-server-protocol/src/protocol/thread_history.rs#L770-L780), keep its original identity. The [current router](../runtime/lua/naive/backends/codex/init.lua) only tracks the active turn. Reconcile unresolved calls from history before supporting live background updates.
-- The [split test](../crates/naive-tui/src/view/windows.rs) checks keyboard and mouse folds in two windows. They share wrapped content at equal widths. Each window keeps its own expanded items, selection and anchor. Folds last for the life of the window.
+- The [split test](../crates/naive-tui/src/view/windows.rs) checks keyboard and mouse folds in two windows. Each window keeps its own expanded items, selection and anchor. Folds last for the life of the window.
 - The [anchor tests](../crates/naive-client/src/state.rs) cover older message-only ordinals and ID-based restoration with a positional fallback for [legacy synthesized IDs](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/app-server-protocol/src/protocol/thread_history.rs#L551-L561).
 - Run the [100,000-item workload](ui.md#tests-before-stabilizing-the-api). Count bytes copied into UI Lua, items measured and input latency separately for append, expand and resize. A folded log growing off screen should need no body transfer to UI Lua. Measure this before choosing a more elaborate layout index or adding automatic grouping.

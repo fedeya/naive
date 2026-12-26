@@ -7,8 +7,9 @@ use mlua::{
     UserDataMethods,
 };
 use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, ItemInfo,
-    ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction, RunId,
+    Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
+    ItemInfo, ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction,
+    RunId,
 };
 use serde_json::Value;
 
@@ -148,6 +149,7 @@ struct Run {
     provider: String,
     expected: Option<String>,
     title_seed: Option<String>,
+    from_draft: bool,
     respond: bool,
     legacy_decline: bool,
     // Empty entries reserve answered IDs until the end of the run.
@@ -267,6 +269,7 @@ impl Run {
 impl UserData for Run {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("session", |_, run| Ok(run.id.session.index()));
+        fields.add_field_method_get("from_draft", |_, run| Ok(run.from_draft));
         fields.add_field_method_get("wants_title", |_, run| Ok(run.title_seed.is_some()));
     }
 
@@ -276,6 +279,12 @@ impl UserData for Run {
                 return Err(mlua::Error::runtime("Expected a progress key"));
             }
             run.emit(lua, Change::Progress(key))
+        });
+        methods.add_method("activity", |lua, run, key: Option<String>| {
+            if key.as_ref().is_some_and(|key| key.trim().is_empty()) {
+                return Err(mlua::Error::runtime("Expected an activity key"));
+            }
+            run.emit(lua, Change::Activity(key))
         });
         methods.add_method_mut("started", |lua, run, native_id: String| {
             if native_id.is_empty() || run.expected.as_ref().is_some_and(|id| id != &native_id) {
@@ -294,7 +303,7 @@ impl UserData for Run {
         });
         methods.add_method_mut("title", |lua, run, text: String| {
             if let Some(native_id) = &run.expected
-                && let Some(title) = crate::title::valid_title(&text)
+                && let Some(title) = naive_core::valid_title(&text)
                 && let Some(seed) = run.title_seed.take()
             {
                 push(
@@ -319,7 +328,7 @@ impl UserData for Run {
             run.emit(lua, Change::Delta { item, text })
         });
         methods.add_method("final", |lua, run, (item, text): (String, String)| {
-            if let Some(data) = message_data(lua, &text, run.directory.to_str()) {
+            if let Some(data) = message_data(lua, &text, run.directory.to_str(), false) {
                 let mut info = ItemInfo::message(ItemStatus::Completed);
                 info.data = data;
                 return run.emit(
@@ -401,16 +410,42 @@ impl UserData for Run {
             }
             Ok(())
         });
+        methods.add_method("background", |lua, run, count: usize| {
+            let run = run.id;
+            push(lua, Output::Event(AgentEvent::Background { run, count }));
+            Ok(())
+        });
+        methods.add_method("signal", |lua, run, data: Table| {
+            let data = lua.from_value(mlua::Value::Table(data))?;
+            push(lua, Output::Event(AgentEvent::Signal { run: run.id, data }));
+            Ok(())
+        });
+        methods.add_method("directory", |lua, run, path: String| {
+            if !std::path::Path::new(&path).is_absolute() {
+                return Err(mlua::Error::runtime("Expected an absolute directory"));
+            }
+            let run = run.id;
+            push(lua, Output::Event(AgentEvent::Directory { run, path }));
+            Ok(())
+        });
+        methods.add_method("context", |lua, run, (used, limit): (u64, u64)| {
+            if limit == 0 {
+                return Err(mlua::Error::runtime("Expected a context limit above zero"));
+            }
+            let (run, context) = (run.id, ContextWindow { used, limit });
+            push(lua, Output::Event(AgentEvent::Context { run, context }));
+            Ok(())
+        });
         methods.add_method("finish", |lua, run, (status, error)| {
             run.emit(lua, Change::Finished(outcome(status, error)?))
         });
     }
 }
 
-fn message_data(lua: &Lua, text: &str, cwd: Option<&str>) -> Option<Value> {
+fn message_data(lua: &Lua, text: &str, cwd: Option<&str>, restored: bool) -> Option<Value> {
     let api = lua.globals().get::<Table>("naive").ok()?;
     let render = api.get::<Function>("message_data").ok()?;
-    let data = render.call::<Option<Table>>((text, cwd)).ok()??;
+    let data = render.call::<Option<Table>>((text, cwd, restored)).ok()??;
     lua.from_value(mlua::Value::Table(data)).ok()
 }
 
@@ -451,7 +486,7 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
                 if item.info.kind == "message"
                     && item.info.data.is_null()
                     && let Some(text) = &item.text
-                    && let Some(data) = message_data(lua, text, cwd)
+                    && let Some(data) = message_data(lua, text, cwd, true)
                 {
                     item.info.data = data;
                 }
@@ -472,7 +507,13 @@ pub struct InMemory(Protocol);
 impl InMemory {
     pub fn new(lua: Lua, name: String, module: String) -> Result<Self> {
         let path = lua.globals().get::<Table>("package")?.get("path")?;
-        let provider = Provider { name, module, path };
+        let provider = Provider {
+            name,
+            module,
+            path,
+            dirs: crate::runtimepath::dirs(&lua),
+            flags: Default::default(),
+        };
         let mut backend = Protocol::connect(&provider, provider.load_in(lua)?)?;
         if backend.command.is_some() || !backend.ready() || !backend.drain().is_empty() {
             return Err(mlua::Error::runtime(
@@ -547,7 +588,9 @@ impl Protocol {
             .call::<Function>("naive.rpc")?
             .call(send)?;
         let command = module.get("command")?;
-        let api = module.get::<Function>("connect")?.call::<Table>(rpc)?;
+        let api = module
+            .get::<Function>("connect")?
+            .call::<Table>((rpc, provider.flags.clone()))?;
         api.get::<Function>("submit")?;
         let declared = module.get::<Option<Table>>("capabilities")?;
         let check = |name: &str| {
@@ -565,7 +608,6 @@ impl Protocol {
         let respond = check("respond")?;
         let legacy_decline = check("decline")? && !respond;
         let capabilities = Capabilities {
-            title_job: module.get::<Option<Function>>("title")?.is_some(),
             history: check("history")?,
             interrupt: check("interrupt")?,
             steer: check("steer")?,
@@ -676,6 +718,7 @@ impl Protocol {
                     provider: self.provider.clone(),
                     expected: native_id.clone(),
                     title_seed: s.title_seed,
+                    from_draft: s.from_draft,
                     requests: HashMap::new(),
                     respond: self.capabilities.respond,
                     legacy_decline: self.legacy_decline,
@@ -732,6 +775,7 @@ impl Protocol {
                                 provider: conversation.provider.clone(),
                                 expected: Some(conversation.native_id.clone()),
                                 title_seed: None,
+                                from_draft: false,
                                 respond,
                                 legacy_decline,
                                 requests: HashMap::new(),

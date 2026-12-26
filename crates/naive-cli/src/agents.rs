@@ -11,7 +11,7 @@ mod wire;
 use std::{io, path::Path};
 
 use naive_backend::{Event, Host, Registry};
-use naive_client::{Action, AgentEvent, App, RunId};
+use naive_client::{Action, AgentEvent, App, Msg, RunId};
 use tokio::{
     sync::mpsc,
     time::{Duration, timeout},
@@ -30,7 +30,6 @@ pub enum Call {}
 const SHUTDOWN: Duration = Duration::from_secs(2);
 
 pub struct Agents {
-    pub registry: Registry,
     place: Place,
 }
 
@@ -54,7 +53,7 @@ impl Agents {
     /// `dir` is private to this workspace.
     #[cfg_attr(not(unix), allow(unused_variables))]
     pub fn local(registry: Registry, dir: &Path) -> io::Result<Opened> {
-        let (host, events) = Host::new(registry.clone());
+        let (host, events) = Host::new(registry);
         #[cfg(unix)]
         let (mcp, calls) = naive_mcp::Server::start(dir)?;
         #[cfg(not(unix))]
@@ -67,7 +66,6 @@ impl Agents {
             _calls,
         };
         let agents = Self {
-            registry,
             place: Place::Local(Box::new(local)),
         };
         Ok((agents, events, calls))
@@ -78,7 +76,6 @@ impl Agents {
     pub async fn shared(registry: Registry, prefix: &Path, app: &mut App) -> io::Result<Opened> {
         let (links, events, calls) = link::Links::open(&registry, prefix, app).await?;
         let agents = Self {
-            registry,
             place: Place::Shared(links),
         };
         Ok((agents, events, calls))
@@ -87,6 +84,21 @@ impl Agents {
     /// Whether running turns continue after this process exits.
     pub fn persistent(&self) -> bool {
         !matches!(self.place, Place::Local(_))
+    }
+
+    pub fn message(&self, app: &mut App, event: Event) -> Msg {
+        match event {
+            Event::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),
+            Event::Options(name, options) => Msg::BackendOptions(name, options),
+            Event::Agent(event) => Msg::Agent(event),
+            // Shared hosts already report each lost turn and history read.
+            // Another host may still be serving this provider.
+            Event::Disconnected(_, reason) if self.persistent() => {
+                app.notify(reason);
+                Msg::Wake
+            }
+            Event::Disconnected(provider, reason) => Msg::Disconnected(provider, reason),
+        }
     }
 
     pub fn connect(&mut self, provider: &str) {
@@ -119,10 +131,18 @@ impl Agents {
 
     /// Release a turn once the workspace has recorded how it ended.
     #[cfg_attr(not(unix), allow(unused_variables))]
-    pub fn settle(&mut self, app: &App, run: RunId) {
+    pub fn settle(&mut self, app: &App, run: RunId, revision: u64) {
         #[cfg(unix)]
         if let Place::Shared(links) = &mut self.place {
-            links.settle(app, run);
+            links.settle(app, run, revision);
+        }
+    }
+
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub fn committed(&mut self, app: &App, revision: u64) {
+        #[cfg(unix)]
+        if let Place::Shared(links) = &mut self.place {
+            links.committed(app, revision);
         }
     }
 

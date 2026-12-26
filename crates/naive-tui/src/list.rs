@@ -101,6 +101,20 @@ pub fn draw(
                 crate::graphics::record(&mut hits.graphics, image, pixels);
                 frame.render_widget(crate::graphics::line(pixels, palette), image);
             }
+            if row.marked {
+                let width = if line.pixels.is_some() {
+                    prefix
+                } else {
+                    rect.width
+                };
+                for at in Rect::new(rect.x, rect.y, width, 1).positions() {
+                    palette.select(&mut frame.buffer_mut()[at]);
+                }
+            }
+        }
+        // Show which end moves while extending a selection.
+        if row.marked && selected && !area.is_empty() {
+            frame.buffer_mut()[(area.x, area.y)].set_bg(palette.fg("visual"));
         }
         hits.targets.push((area, activate(&row.key)));
     }

@@ -1,6 +1,7 @@
 -- Transcript items for the tools of Claude Code.
 local worker = naive --[[@as Naive.Worker]]
 local diffs = require("naive.backends.diff")
+local session = require("naive.backends.session")
 local M = {}
 
 M.declined = "The user declined this action."
@@ -211,9 +212,11 @@ function M.finish(item, block, detail)
     end
     return { id = item.id, kind = "edit", status = "completed", title = item.title, data = item.data }
   end
-  return {
+  local done = {
     id = item.id, kind = item.kind, status = "completed", title = item.title, text = text, data = item.data,
   }
+  local data = item.data or {}
+  return str(data.tool) and data.tool:find("^mcp__naive__") and session(done, data.input) or done
 end
 
 return M

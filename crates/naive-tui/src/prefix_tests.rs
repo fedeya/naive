@@ -48,6 +48,38 @@ async fn next(tui: &mut Tui, app: &mut App) -> Option<Command> {
 }
 
 #[tokio::test]
+async fn repeatable_prefix_keys_expire_and_forward_the_next_character() {
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    app.dispatch(Command::Insert);
+    tui.draw(&mut app, &mut runtime);
+    prefix(&tx);
+    key(&tx, KeyCode::Char('h'));
+    let first = next(&mut tui, &mut app).await.unwrap();
+    tui.draw(&mut app, &mut runtime);
+    key(&tx, KeyCode::Char('h'));
+    assert_eq!(next(&mut tui, &mut app).await, Some(first));
+    tui.repeat_until = Some(Instant::now());
+    key(&tx, KeyCode::Char('h'));
+    let edit = next(&mut tui, &mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(edit));
+    assert_eq!(app.current().unwrap().draft, "h");
+}
+
+#[tokio::test]
+async fn ctrl_c_cancels_editing_before_running_a_custom_normal_binding() {
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    app.keymap.set("<C-c>", Some("projects.pick")).unwrap();
+    app.dispatch(Command::Insert);
+    tui.draw(&mut app, &mut runtime);
+    press(&tx, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Normal));
+    app.dispatch(Command::Normal);
+    tui.draw(&mut app, &mut runtime);
+    press(&tx, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Pick));
+}
+
+#[tokio::test]
 async fn global_prefix_uses_its_own_map_and_preserves_insert_on_cancel() {
     let (mut app, mut runtime, mut tui, tx) = setup();
     app.keymap = naive_client::Keymap::new(',');
@@ -121,6 +153,7 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
     assert_eq!(app.terminal().map(|t| &t.spec), Some(&spec));
     assert!(tui.pictures().borrow().terminal_keys);
 
+    press(&tx, KeyCode::Char('c'), KeyModifiers::CONTROL);
     prefix(&tx);
     key(&tx, KeyCode::Char('?'));
     prefix(&tx);
@@ -134,7 +167,7 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
     assert_eq!(app.terminals()[0].spec, spec);
 
     let mut bytes = Vec::new();
-    while bytes.len() < 2 {
+    while bytes.len() < 3 {
         let chunk = timeout(Duration::from_secs(5), rx.recv())
             .await
             .unwrap()
@@ -142,7 +175,7 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
         assert!(!chunk.bytes.is_empty());
         bytes.extend(chunk.bytes);
     }
-    assert_eq!(bytes, b"\x01x");
+    assert_eq!(bytes, b"\x03\x01x");
 }
 
 #[cfg(unix)]
@@ -310,7 +343,7 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
     for (index, ch) in [(1, 'x'), (0, 'y')] {
         key(&tx, KeyCode::Char(ch));
         prefix(&tx);
-        key(&tx, KeyCode::Char('l'));
+        key(&tx, KeyCode::Char('L'));
         let cmd = next(&mut tui, &mut app).await.unwrap();
         runtime.update(&mut app, Msg::Command(cmd));
         tui.draw(&mut app, &mut runtime);
@@ -378,7 +411,7 @@ async fn creating_a_tab_from_fullscreen_keeps_the_existing_shell_one_switch_away
     assert_eq!(app.terminals().len(), 2);
     let original = app.terminals()[1].resource;
     prefix(&tx);
-    key(&tx, KeyCode::Char('l'));
+    key(&tx, KeyCode::Char('L'));
     let cmd = next(&mut tui, &mut app).await.unwrap();
     runtime.update(&mut app, Msg::Command(cmd));
     tui.draw(&mut app, &mut runtime);
@@ -625,4 +658,61 @@ async fn dragging_over_a_program_without_mouse_support_selects_its_unwrapped_lin
         let selected = next(&mut tui, &mut app).await;
         assert_eq!(selected, Some(Command::SelectText(text)));
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("init.lua");
+    let mapping = r#"
+        naive.keymap.set("t", "<C-h>", function()
+          if naive.terminals.current().process ~= "head" then return "panels.left" end
+        end, { expr = true })
+    "#;
+    std::fs::write(&file, mapping).unwrap();
+    let config = Source::Explicit(file).load().unwrap();
+    let (mut app, _, mut tui, tx) = setup();
+    let mut runtime = config.runtime;
+    app.keymap = config.keymap;
+    tui.draw(&mut app, &mut runtime);
+    let chat = app.panel();
+    let (output, mut rx) = mpsc::channel(8);
+    // Job control gives each command its own foreground process group.
+    let script = "stty raw -echo; set -m; head -c 1; cat";
+    let spec = TerminalSpec {
+        cwd: std::env::temp_dir(),
+        argv: ["/bin/sh", "-c", script].map(Into::into).into(),
+    };
+    let split = TerminalSplit {
+        target: chat,
+        side_by_side: true,
+    };
+    let placement = TerminalPlacement::Split(split);
+    tui.open_terminal(&mut app, spec, placement, None, output);
+    tui.draw(&mut app, &mut runtime);
+
+    async fn running(app: &App, name: &str) {
+        let process = || app.focused_terminal().unwrap().process();
+        let wait = async {
+            while process().as_deref() != Some(name) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let done = timeout(Duration::from_secs(5), wait).await;
+        assert!(done.is_ok(), "expected {name}, found {:?}", process());
+    }
+    running(&app, "head").await;
+    press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
+    let idle = timeout(Duration::from_millis(50), tui.next_command(&mut app)).await;
+    assert!(idle.is_err(), "Naive took the key: {idle:?}");
+    let echo = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert_eq!(echo.unwrap().bytes, b"\x08");
+
+    running(&app, "cat").await;
+    press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
+    assert_eq!(
+        next(&mut tui, &mut app).await,
+        Some(Command::FocusPanel(chat))
+    );
 }

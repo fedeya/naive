@@ -6,6 +6,7 @@ mod cli;
 mod daemon;
 mod dev;
 mod ipc;
+mod net;
 mod process;
 mod projects;
 mod protocol;
@@ -186,7 +187,7 @@ async fn run(
     } = local;
     app.keymap = config.keymap;
     app.panels = config.panels;
-    app.title_model = config.title_model;
+    app.titles = config.titles;
     app.default_backend = config.backends.default.clone();
     app.option_defaults = config.backends.options.clone();
     let control = ipc::Server::start()?;
@@ -218,8 +219,14 @@ async fn run(
     drop(tui);
     // Restore the terminals before waiting for agents to exit.
     connections.close().await;
-    agents.close(matches!(result, Ok(Ending::Restart))).await;
-    writer.await??;
+    let saved = writer.await?;
+    if saved.is_ok() {
+        agents.committed(&app, u64::MAX);
+    }
+    agents
+        .close(matches!(result, Ok(Ending::Restart)) || saved.is_err())
+        .await;
+    saved?;
     result.map(drop)
 }
 
@@ -333,6 +340,7 @@ async fn event_loop(
     let mut jobs = JoinSet::new();
     let executable = std::env::current_exe()?;
     let mut processes = process::Processes::new();
+    let mut sockets = net::Net::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
     // Restart data and when to give up on programs that are still running.
@@ -342,11 +350,12 @@ async fn event_loop(
     loop {
         let immediate = !matches!(
             msg,
-            Msg::Agent(_) | Msg::Process(_, ProcessEvent::Output(..))
+            Msg::Agent(_)
+                | Msg::Process(_, ProcessEvent::Output(..) | ProcessEvent::Data(_))
+                | Msg::Net(..)
         );
-        if matches!(msg, Msg::Command(ref command) if *command != Command::Quit) {
-            quit_armed = None;
-        }
+        let command = matches!(msg, Msg::Command(_));
+
         let settled = match &msg {
             Msg::Agent(naive_client::AgentEvent::Turn {
                 run,
@@ -355,18 +364,25 @@ async fn event_loop(
             _ => None,
         };
         let update = runtime.update(app, msg);
-        if let Some(run) = settled {
-            agents.settle(app, run);
+        // Typing a second :quit opens and edits a dialog before requesting exit.
+        if command && app.float().is_none() && !matches!(update.effect, Effect::Quit) {
+            quit_armed = None;
         }
-        if update.persist {
+        if update.persist || settled.is_some() {
             agents.retain(app);
-            saves.send_replace(std::sync::Arc::new(app.saved_state()));
+            let revision = saves.queue(app);
+            if let Some(run) = settled {
+                agents.settle(app, run, revision);
+            }
         }
         if update.redraw {
             frames.request(Instant::now(), immediate);
         }
         for request in runtime.process_requests() {
             processes.apply(request, tui.directory().unwrap_or(Path::new(".")));
+        }
+        for request in runtime.net_requests() {
+            sockets.apply(request);
         }
         if let Some(text) = runtime.take_clipboard()
             && let Err(reason) = tui.copy(text)
@@ -384,7 +400,7 @@ async fn event_loop(
                     if !agents.persistent() {
                         interrupt(app, agents, &mut events).await;
                     }
-                    saves.send_replace(std::sync::Arc::new(app.saved_state()));
+                    saves.queue(app);
                     tui.restart(&executable, data);
                     return Ok(Ending::Restart);
                 } else {
@@ -430,20 +446,6 @@ async fn event_loop(
                             .map_err(|e| e.to_string()),
                     )
                 });
-            }
-            Effect::GenerateTitle {
-                target,
-                model,
-                project,
-                prompt,
-            } => {
-                if let Some(provider) = agents.registry.get(&target.conversation.provider).cloned()
-                {
-                    jobs.spawn(async move {
-                        let suggestion = provider.generate_title(model, project, prompt).await;
-                        Msg::TitleGenerated(target, suggestion)
-                    });
-                }
             }
             Effect::Connect(name) => {
                 agents.connect(&name);
@@ -493,8 +495,11 @@ async fn event_loop(
                     return Ok(Ending::Restart);
                 }
             }
-            let idle =
-                running(app, processes.len()).is_none() && jobs.is_empty() && !runtime.keep_alive();
+
+            let idle = running(app, processes.len()).is_none()
+                && jobs.is_empty()
+                && !runtime.keep_alive()
+                && !sockets.keep_alive();
             if connections.finished(tui.is_attached(), idle) {
                 return Ok(Ending::Stop);
             }
@@ -523,15 +528,14 @@ async fn event_loop(
                     _ => return Ok(Ending::Stop),
                 },
                 _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
-                Some(rows) = synced.recv() => break Msg::Synced(rows),
+                Some(event) = synced.recv() => match event {
+                    storage::SyncEvent::Rows(rows) => break Msg::Synced(rows),
+                    storage::SyncEvent::Committed(revision) => agents.committed(app, revision),
+                },
                 Some(result) = jobs.join_next(), if !jobs.is_empty() => break result?,
                 (id, event) = processes.next() => break Msg::Process(id, event),
-                Some(event) = events.recv() => break match event {
-                    BackendEvent::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),
-                    BackendEvent::Options(name, options) => Msg::BackendOptions(name, options),
-                    BackendEvent::Agent(event) => Msg::Agent(event),
-                    BackendEvent::Disconnected(provider, reason) => Msg::Disconnected(provider, reason),
-                },
+                (id, event) = sockets.next() => break Msg::Net(id, event),
+                Some(event) = events.recv() => break agents.message(app, event),
                 Some(call) = calls.recv() => {
                     #[cfg(not(unix))]
                     match call {}
@@ -540,12 +544,12 @@ async fn event_loop(
                         let before = app.organized();
                         let result = runtime.call_tool(app, call.session, &call.name, call.args);
                         if app.organized() != before {
-                            saves.send_replace(std::sync::Arc::new(app.saved_state()));
+                            saves.queue(app);
                             frames.request(Instant::now(), true);
                         }
                         match result {
-                            Ok(naive_runtime::ToolReply::History(read)) => {
-                                runtime.wait_tool(app, read, move |result| { let _ = call.reply.send(result); });
+                            Ok(naive_runtime::ToolReply::Later(request)) => {
+                                runtime.finish_tool(app, request, move |result| { let _ = call.reply.send(result); });
                                 break Msg::Wake;
                             }
                             Ok(naive_runtime::ToolReply::Program(spec)) => {

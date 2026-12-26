@@ -1,7 +1,63 @@
 //! A projection borrows source items by identity. No body crosses the Lua boundary.
 use super::*;
 use naive_client::{Anchor, Turn};
-use naive_ui::TranscriptBlock;
+use naive_ui::{TranscriptBlock, TranscriptText};
+use std::{collections::HashMap, rc::Rc};
+
+/// Where the blocks that Lua adds came from, by display ID. A plugin sees the
+/// key it chose instead of the hash.
+#[derive(Default)]
+struct Keys(HashMap<usize, (Option<usize>, String)>);
+
+/// The source item and key of a position. A block of a projection has no item.
+pub(super) fn anchor(lua: &Lua, anchor: Anchor) -> (Option<usize>, Option<String>) {
+    if !anchor.is_display() {
+        return (Some(anchor.item), None);
+    }
+    let keys = lua.app_data_ref::<Keys>();
+    let known = keys.and_then(|keys| keys.0.get(&anchor.item).cloned());
+    known.map_or((None, None), |(item, key)| (item, Some(key)))
+}
+
+pub(super) fn prompt(lua: &Lua, turn: &Turn) -> Result<Table> {
+    let prompt = lua.create_table()?;
+    prompt.set("kind", "prompt")?;
+    prompt.set("title", "")?;
+    prompt.set("id", "")?;
+    prompt.set("foldable", false)?;
+    prompt.set("status", super::item_status(turn.prompt_status))?;
+    if turn.origin.is_some() || turn.provider_change.is_some() {
+        let data = lua.create_table()?;
+        if let Some(origin) = &turn.origin {
+            data.set("origin", lua.to_value(&origin.0)?)?;
+        }
+        if let Some((from, to)) = &turn.provider_change {
+            data.set("previous_provider", from.as_str())?;
+            data.set("provider", to.as_str())?;
+        }
+        prompt.set("data", data)?;
+    }
+    Ok(prompt)
+}
+
+/// Show the original items below the reason that Lua could not.
+pub(super) fn fallback(
+    key: &str,
+    error: &Error,
+    items: std::ops::RangeInclusive<usize>,
+) -> Vec<TranscriptBlock> {
+    let error = error.to_string();
+    let reason = error.lines().next().unwrap_or("Invalid transcript");
+    let warning = TranscriptBlock::Text(Rc::new(TranscriptText {
+        id: Anchor::display_item(key),
+        text: format!("Lua · {reason}"),
+        format: ToolBody::Text(TextFormat::Plain),
+        guide: None,
+    }));
+    std::iter::once(warning)
+        .chain(items.map(TranscriptBlock::Item))
+        .collect()
+}
 
 pub(super) fn status(spec: &Table, turn: &Turn) -> Result<()> {
     let (status, error) = match &turn.status {
@@ -14,33 +70,43 @@ pub(super) fn status(spec: &Table, turn: &Turn) -> Result<()> {
     };
     spec.set("status", status)?;
     spec.set("progress", turn.progress.as_deref())?;
+    spec.set("activity", turn.activity.as_deref())?;
     spec.set("error", error)
 }
 
-impl Runtime {
-    pub(super) fn footer(
-        &mut self,
-        app: &App,
-        window: PanelId,
+// Both a window footer and standalone text can inspect the current turn.
+// Bind the actions and item reader at draw time, even on a cached layout.
+pub(super) struct TurnView<'a> {
+    pub lua: &'a Lua,
+    pub lent: &'a Table,
+    pub app: &'a App,
+    pub window: PanelId,
+    pub vim: bool,
+    pub visible_run: &'a mut Option<(RunId, std::time::Instant)>,
+}
+
+impl TurnView<'_> {
+    pub fn draw(
+        self,
+        render: &Function,
         width: u16,
         height: u16,
+        actions: &mut Vec<Option<Function>>,
     ) -> Result<naive_ui::StyledText> {
-        let api: Table = self
-            .lua
-            .globals()
-            .get::<Table>("naive")?
-            .get("transcript")?;
-        let Some(render) = api.get::<Option<Function>>("footer")? else {
-            return Ok(Default::default());
-        };
-        let Some(turn) = app.current().and_then(Session::latest) else {
+        let app = self.app;
+        let window = self.window;
+        let Some(turn) = app
+            .window_session(window)
+            .filter(|s| app.current().is_some_and(|active| active.id == s.id))
+            .and_then(Session::latest)
+        else {
             return Ok(Default::default());
         };
         let ctx = self.lua.create_table()?;
         status(&ctx, turn)?;
         ctx.set("window", window.get())?;
         ctx.set("session", turn.id.session.index() + 1)?;
-        if app.view_anchor(window, turn.id.session).is_some() {
+        if app.reading(window, turn.id.session) {
             let target = self.lua.create_any_userdata((window, turn.id.session))?;
             let follow = self
                 .lent
@@ -51,7 +117,7 @@ impl Runtime {
         ctx.set("width", width)?;
         ctx.set("height", height)?;
         ctx.set("waiting", !turn.requests.is_empty())?;
-        ctx.set("vim", self.scene.modal_input(app.panel()))?;
+        ctx.set("vim", self.vim)?;
         ctx.set(
             "mode",
             match app.mode() {
@@ -61,7 +127,6 @@ impl Runtime {
             },
         )?;
         let (id, start) = self
-            .scene
             .visible_run
             .get_or_insert_with(|| (turn.id, std::time::Instant::now()));
         if *id != turn.id {
@@ -92,11 +157,54 @@ impl Runtime {
         let Some(rows) = rows else {
             return Ok(Default::default());
         };
-        let mut actions = Vec::new();
-        let mut text = text::styled_text(rows, height, &mut actions)?;
+        let mut text = text::styled_text(rows, height, actions)?;
         if !text.lines.is_empty() {
             text.redraw_after = delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
         }
+        Ok(text)
+    }
+}
+
+impl Runtime {
+    pub(super) fn footer(
+        &mut self,
+        app: &App,
+        window: PanelId,
+        width: u16,
+        height: u16,
+    ) -> Result<naive_ui::StyledText> {
+        let render = match self
+            .scene
+            .sources
+            .iter()
+            .find(|s| s.id == window)
+            .map(|s| &s.view.footer)
+        {
+            Some(Value::Boolean(false)) => return Ok(Default::default()),
+            Some(Value::Function(render)) => render.clone(),
+            None | Some(Value::Nil) => {
+                let api: Table = self
+                    .lua
+                    .globals()
+                    .get::<Table>("naive")?
+                    .get("transcript")?;
+                let Some(render) = api.get::<Option<Function>>("footer")? else {
+                    return Ok(Default::default());
+                };
+                render
+            }
+            _ => return Err(Error::runtime("Expected a footer function or false")),
+        };
+        let mut actions = Vec::new();
+        let text = TurnView {
+            lua: &self.lua,
+            lent: &self.lent,
+            app,
+            window,
+            vim: self.scene.modal_input(app.panel()),
+            visible_run: &mut self.scene.visible_run,
+        }
+        .draw(&render, width, height, &mut actions)?;
         self.scene.span_actions.insert(window, actions);
         Ok(text)
     }
@@ -112,7 +220,7 @@ impl Runtime {
             .sources
             .iter()
             .find(|s| s.id == window)
-            .and_then(|s| s.render.clone());
+            .and_then(|s| s.view.projection.clone());
         let render = match custom {
             Some(render) => render,
             None => api.get("render")?,
@@ -137,12 +245,7 @@ impl Runtime {
             spec.set("requests", request_list(lua, turn, index + 1)?)?;
         }
         let sources = lua.create_table()?;
-        let prompt = lua.create_table()?;
-        prompt.set("kind", "prompt")?;
-        prompt.set("title", "")?;
-        prompt.set("id", "")?;
-        prompt.set("foldable", false)?;
-        prompt.set("status", super::item_status(turn.prompt_status))?;
+        let prompt = prompt(lua, turn)?;
         sources.raw_set(&prompt, 0)?;
         spec.set("prompt", prompt)?;
         let items = lua.create_table()?;
@@ -156,13 +259,61 @@ impl Runtime {
         view.set("window", window.get())?;
         view.set("width", width)?;
         let nodes = render.call::<Table>((spec, view))?;
-        parse(nodes, &sources, &mut HashSet::new(), 0)
+        self.parse_blocks(nodes, &sources, None)
+    }
+
+    /// Let Lua compose an item from blocks. The text stays here until it asks.
+    pub(super) fn compose_item(
+        &self,
+        turn: &Turn,
+        source: usize,
+        width: u16,
+    ) -> Result<Option<Vec<TranscriptBlock>>> {
+        let lua = &self.lua;
+        let item = source.checked_sub(1).map(|index| &turn.items[index]);
+        let kind = item.map_or("prompt", |item| item.info.kind.as_str());
+        let api: Table = lua.globals().get::<Table>("naive")?.get("transcript")?;
+        let Some(render) = api.get::<Table>("items")?.get::<Option<Function>>(kind)? else {
+            return Ok(None);
+        };
+        let (spec, text) = match item {
+            Some(item) => (transcript_item(lua, item)?, &item.text),
+            None => (prompt(lua, turn)?, &turn.prompt),
+        };
+        let nodes: Option<Table> = lua.scope(|scope| {
+            let view = lua.create_table()?;
+            view.set("width", width)?;
+            view.set("session", turn.id.session.index() + 1)?;
+            let read = scope.create_function(|_, ()| Ok(text.as_str().to_owned()))?;
+            view.set("text", read)?;
+            render.call((&spec, view))
+        })?;
+        let Some(nodes) = nodes else {
+            return Ok(None);
+        };
+        let sources = lua.create_table()?;
+        sources.raw_set(spec, source)?;
+        self.parse_blocks(nodes, &sources, Some(source)).map(Some)
+    }
+
+    fn parse_blocks(
+        &self,
+        nodes: Table,
+        sources: &Table,
+        scope: Option<usize>,
+    ) -> Result<Vec<TranscriptBlock>> {
+        let mut keys = self.lua.remove_app_data::<Keys>().unwrap_or_default();
+        let blocks = parse(nodes, sources, scope, &mut keys, &mut HashSet::new(), 0);
+        self.lua.set_app_data(keys);
+        blocks
     }
 }
 
 fn parse(
     nodes: Table,
     sources: &Table,
+    scope: Option<usize>,
+    keys: &mut Keys,
     seen: &mut HashSet<usize>,
     depth: u8,
 ) -> Result<Vec<TranscriptBlock>> {
@@ -186,21 +337,50 @@ fn parse(
             if key.is_empty() {
                 return Err(Error::runtime("Expected a nonempty block key"));
             }
-            Anchor::display_item(&key)
+            // Two items of a turn can use the same key.
+            let id = match scope {
+                Some(item) => Anchor::display_item(&format!("{item}\0{key}")),
+                None => Anchor::display_item(&key),
+            };
+            keys.0.entry(id).or_insert((scope, key));
+            id
         };
         if !seen.insert(id) {
             return Err(Error::runtime("Duplicate transcript item or block key"));
         }
         blocks.push(match kind.as_str() {
             "item" => TranscriptBlock::Item(id),
-            "text" => TranscriptBlock::Text {
-                id,
-                text: node.get("text")?,
-            },
+            "text" => {
+                let text = node.get::<mlua::Value>("text")?;
+                let format: Option<String> = node.get("format")?;
+                let guide: Option<String> = node.get("guide")?;
+                if text.is_table() {
+                    if format.is_some() || guide.is_some() {
+                        return Err(Error::runtime(
+                            "Preformatted lines cannot use format or guide",
+                        ));
+                    }
+                    let lines = list::lines(text, u16::MAX)?;
+                    if lines.is_empty() || lines.iter().any(|line| line.pixels.is_some()) {
+                        return Err(Error::runtime("Expected one or more transcript text lines"));
+                    }
+                    TranscriptBlock::Lines {
+                        id,
+                        lines: lines.into(),
+                    }
+                } else {
+                    TranscriptBlock::Text(Rc::new(TranscriptText {
+                        id,
+                        text: node.get("text")?,
+                        format: super::text_body(format.as_deref().unwrap_or("text"), &node)?,
+                        guide,
+                    }))
+                }
+            }
             "fold" => TranscriptBlock::Fold {
                 id,
-                summary: list::line(node.get("summary")?)?,
-                children: parse(node.get("children")?, sources, seen, depth + 1)?,
+                summary: list::line(node.get("summary")?)?.into(),
+                children: parse(node.get("children")?, sources, scope, keys, seen, depth + 1)?,
             },
             _ => return Err(Error::runtime("Unknown transcript block")),
         });

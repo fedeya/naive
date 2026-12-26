@@ -18,6 +18,9 @@ naive-backend.workspace = true
 naive-store.workspace = true
 naive-tui.workspace = true
 tokio = { workspace = true, features = ["net"] }
+reqwest.workspace = true
+rustls-platform-verifier.workspace = true
+tokio-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 which.workspace = true

@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use naive_core::{Record, Segment, Uuid};
 
-use super::{Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId, Settings};
+use super::{
+    Anchor, App, Command, ContextWindow, ConversationRef, Effect, ResourceId, SessionId, Settings,
+};
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct SavedState {
@@ -40,12 +42,15 @@ pub struct SavedSession {
     pub backend: Option<String>,
     pub stage: Option<String>,
     pub links: std::collections::BTreeMap<String, String>,
+    pub context: Option<ContextWindow>,
     pub deleted: bool,
 }
 
 /// Several clients can display a session, but only one can write to it. Calls
 /// must return immediately because they run inside an update.
 pub trait SessionLocks {
+    /// A host still has a turn for this session, even between workspaces.
+    fn reserved(&self, uuid: Uuid) -> bool;
     /// Take ownership until this client exits. Return false if another has it.
     fn acquire(&self, session: usize) -> bool;
     fn owned(&self, session: usize) -> bool;
@@ -107,6 +112,7 @@ impl App {
                 parent,
                 stage: record.stage,
                 links: record.links,
+                context: record.context,
                 deleted: record.deleted,
             },
         );
@@ -167,6 +173,7 @@ impl App {
                             .and_then(|uuid| self.session_by_uuid(uuid)),
                         stage: record.stage,
                         links: record.links,
+                        context: record.context,
                         deleted: false,
                     },
                 ) {
@@ -195,7 +202,25 @@ impl App {
     }
 
     /// Only the client that owns a session can edit its draft or start a turn.
+    pub(super) fn reserved(&self, id: SessionId) -> bool {
+        self.locks.as_ref().is_some_and(|locks| {
+            !locks.owned(id.index())
+                && self
+                    .workspace
+                    .get(id)
+                    .is_some_and(|s| locks.reserved(s.uuid))
+        })
+    }
+
     pub(super) fn claim(&mut self, session: SessionId) -> bool {
+        if self.reserved(session) {
+            self.notice = Some(IN_USE.into());
+            return false;
+        }
+        self.claim_row(session)
+    }
+
+    pub(super) fn claim_row(&mut self, session: SessionId) -> bool {
         let owned = self
             .locks
             .as_ref()
@@ -325,6 +350,7 @@ impl App {
                     parent_uuid: s.parent.map(|id| self.sessions()[id.index()].uuid),
                     stage: s.stage.clone(),
                     links: s.links.clone(),
+                    context: s.context,
                     deleted: s.deleted,
                     anchor: self.anchor(s.id),
                     anchor_item_id: self.anchor(s.id).and_then(|a| {
@@ -384,6 +410,7 @@ mod tests {
                     parent_uuid: None,
                     stage: None,
                     links: Default::default(),
+                    context: None,
                     deleted: false,
                 }],
                 active: Some(0),

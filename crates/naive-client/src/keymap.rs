@@ -1,6 +1,6 @@
 //! Character sequences and single Ctrl chords. Only complete mappings resolve to actions.
 //! The frontend supplies the targets from its last presented frame.
-use crate::{Command, Direction};
+use crate::{App, Command, Direction};
 use std::rc::Rc;
 
 use crate::modal::{self, Modal, Mode, Op, Surface};
@@ -28,11 +28,18 @@ pub enum Binding {
     NextTool,
     Panel(Direction),
     Callback(usize),
+    /// Chooses another binding when its key is pressed.
+    Expression(usize),
+}
+
+/// Runs a mapping that chooses its action, before the key goes anywhere.
+pub trait Expressions {
+    /// None leaves the key to whoever would receive it without the mapping.
+    fn resolve(&self, app: &mut App, id: usize) -> Result<Option<Binding>, String>;
 }
 
 const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("i", "prompt.insert", Binding::Insert),
-    ("q", "quit", Binding::Quit),
     ("x", "turn.interrupt", Binding::Interrupt),
     ("k", "transcript.up", Binding::Up),
     ("j", "transcript.down", Binding::Down),
@@ -57,6 +64,7 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
 impl Binding {
     pub fn named(name: &str) -> Result<Self, String> {
         match name {
+            "quit" => Ok(Self::Quit),
             "projects.pick" => Ok(Self::Pick),
             "sessions.new" => Ok(Self::NewSession),
             _ => DEFAULTS
@@ -102,6 +110,7 @@ struct Mapping {
     hint: String,
     action: Binding,
     description: Option<String>,
+    repeat_ms: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +122,7 @@ pub enum InsertAction {
 #[derive(Clone)]
 pub struct Keymap {
     pub modal: Option<Rc<dyn Modal>>,
+    pub expressions: Option<Rc<dyn Expressions>>,
     pub insert_timeout: std::time::Duration,
     insert: Vec<(String, InsertAction)>,
     /// Control chord that starts a global sequence in any input mode.
@@ -134,6 +144,7 @@ impl Keymap {
     pub fn new(leader: char) -> Self {
         let mut map = Self {
             modal: None,
+            expressions: None,
             insert_timeout: std::time::Duration::from_millis(Self::DEFAULT_INSERT_TIMEOUT_MS),
             insert: Vec::new(),
             prefix: Some('a'),
@@ -197,6 +208,7 @@ impl Keymap {
             hint,
             action,
             description: None,
+            repeat_ms: None,
         });
     }
 
@@ -219,8 +231,8 @@ impl Keymap {
                 "<prefix> must appear once at the start, followed by printable keys".into(),
             );
         }
-        if matches!(self.keys(keys), Keys::Ctrl('c' | 'i' | 'm')) {
-            return Err("Ctrl-c, Tab and Enter are reserved".into());
+        if matches!(self.keys(keys), Keys::Ctrl('i' | 'm')) {
+            return Err("Tab and Enter are reserved".into());
         }
         if let Some(action) = action {
             self.bind(keys, action);
@@ -244,6 +256,17 @@ impl Keymap {
 
     pub fn terminal_control(&self, ch: char) -> Option<Binding> {
         self.terminal.get(&ch).copied()
+    }
+
+    /// Settle an expression into the binding it chooses.
+    pub fn resolve(app: &mut App, binding: Binding) -> Result<Option<Binding>, String> {
+        let Binding::Expression(id) = binding else {
+            return Ok(Some(binding));
+        };
+        let Some(expressions) = app.keymap.expressions.clone() else {
+            return Ok(None);
+        };
+        expressions.resolve(app, id)
     }
 
     pub fn set_insert(&mut self, keys: &str, action: Option<InsertAction>) -> Result<(), String> {
@@ -270,11 +293,20 @@ impl Keymap {
             .find_map(|(keys, action)| keys.strip_prefix(prefix).map(|rest| (rest, *action)))
     }
 
-    pub fn describe(&mut self, keys: &str, description: String) {
+    pub fn configure(&mut self, keys: &str, description: Option<String>, repeat_ms: Option<u16>) {
         let keys = self.keys(keys);
         if let Some(mapping) = self.bindings.iter_mut().find(|m| m.keys == keys) {
-            mapping.description = Some(description.replace(char::is_control, " "));
+            mapping.description = description.map(|s| s.replace(char::is_control, " "));
+            mapping.repeat_ms = repeat_ms;
         }
+    }
+
+    pub fn repeatable(&self, ch: char) -> Option<(Binding, u16)> {
+        self.bindings.iter().find_map(|m| {
+            let ms = m.repeat_ms?;
+            let suffix = m.keys.sequence(true)?.strip_prefix(self.leader)?;
+            suffix.chars().eq([ch]).then_some((m.action, ms))
+        })
     }
 
     /// Matches after leader expansion, conflicts and deletions. The caller
@@ -326,9 +358,16 @@ impl Keymap {
             .chain(insert)
             .chain(self.terminal.values().copied())
             .filter_map(|binding| match binding {
-                Binding::Callback(id) => Some(id),
+                Binding::Callback(id) | Binding::Expression(id) => Some(id),
                 _ => None,
             })
+    }
+
+    pub fn expression_ids(&self) -> impl Iterator<Item = usize> + '_ {
+        self.terminal.values().filter_map(|binding| match binding {
+            Binding::Expression(id) => Some(*id),
+            _ => None,
+        })
     }
 
     pub fn hints(&self) -> impl Iterator<Item = (Binding, &str)> {
@@ -397,7 +436,10 @@ impl PendingKeys {
             self.clear();
             return None;
         }
+        let selecting = app.visual_selection();
+        // A shortcut acts on one item, so it would ignore the selection.
         if !self.global
+            && !selecting
             && (self.sequence.is_empty() || self.list.is_some())
             && let Some(list) = app.panels.get(panel).and_then(|p| p.list.as_ref())
             && !list.shortcuts.is_empty()
@@ -420,7 +462,6 @@ impl PendingKeys {
         if ch == '\t' {
             return None;
         }
-        let selecting = app.visual_selection();
         if self.sequence.is_empty() {
             let explicit = map.bindings.iter().any(|m| {
                 m.keys
@@ -431,8 +472,13 @@ impl PendingKeys {
         }
         if self.modal {
             let engine = map.modal.as_ref()?;
+            let surface = if app.focused_list().is_some() {
+                Surface::List
+            } else {
+                Surface::Workspace
+            };
             let result = modal::feed(&mut self.sequence, ch, |keys| {
-                engine.parse(Surface::Workspace, keys, Mode::indexed(selecting))
+                engine.parse(surface, keys, Mode::indexed(selecting))
             });
             match result {
                 Ok(Some(cmd)) if matches!(cmd.action, Op::Pending(_)) => return None,

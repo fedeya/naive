@@ -44,6 +44,8 @@ pub struct Panel {
 pub struct ListState {
     pub(crate) shortcuts: Vec<String>,
     pub cursor: Option<ItemId>,
+    /// The other end of a visual selection.
+    pub anchor: Option<ItemId>,
     /// Where the cursor was last drawn, in case its item goes away.
     pub position: usize,
     active: Option<ItemId>,
@@ -85,6 +87,7 @@ impl Registry {
 pub struct Panels {
     registry: Registry,
     header: PanelId,
+    mode: PanelId,
     statusline: PanelId,
     transcript: PanelId,
     current_view: Option<WindowId>,
@@ -100,6 +103,7 @@ impl Default for Panels {
         let prompt = registry.insert("Prompt".into(), None);
         Self {
             header: registry.insert("Header".into(), None),
+            mode: registry.insert("Mode".into(), None),
             statusline: registry.insert("Status".into(), None),
             registry,
             transcript,
@@ -116,12 +120,17 @@ impl Panels {
         self.header
     }
 
+    pub fn mode(&self) -> PanelId {
+        self.mode
+    }
+
     pub fn statusline(&self) -> PanelId {
         self.statusline
     }
 
     pub fn focusable(&self, id: PanelId) -> bool {
-        id != self.header && id != self.statusline && self.get(id).is_some_and(|p| !p.passive)
+        ![self.header, self.mode, self.statusline].contains(&id)
+            && self.get(id).is_some_and(|p| !p.passive)
     }
 
     pub fn transcript(&self) -> PanelId {
@@ -279,14 +288,17 @@ impl Panels {
         shortcuts: Vec<String>,
     ) -> PanelId {
         let (id, panel) = self.view(key, title, |p| p.list.is_some());
-        let (cursor, position) = panel
+        let (cursor, anchor, position) = panel
             .list
             .take()
             .filter(|old| !follow_active || old.active == active)
-            .map_or((None, 0), |old| (old.cursor, old.position));
+            .map_or((None, None, 0), |old| {
+                (old.cursor, old.anchor, old.position)
+            });
         panel.list = Some(ListState {
             shortcuts,
             cursor,
+            anchor,
             position,
             active,
             follow_active,
@@ -346,6 +358,15 @@ impl Panels {
         }
     }
 
+    /// Start a selection at an item, or end it with `None`.
+    pub fn set_anchor(&mut self, id: PanelId, key: Option<ItemId>) {
+        if let Some(panel) = self.registry.entries.get_mut(&id)
+            && let Some(list) = &mut panel.list
+        {
+            list.anchor = key;
+        }
+    }
+
     /// Remember what a frame shows under the cursor.
     pub fn place_cursor(&mut self, id: PanelId, key: ItemId, position: usize) {
         self.select(id, Some(key));
@@ -379,7 +400,15 @@ impl Panels {
     }
 
     pub(crate) fn retire(&mut self, id: PanelId) -> bool {
-        if [self.transcript, self.prompt, self.header, self.statusline].contains(&id) {
+        if [
+            self.transcript,
+            self.prompt,
+            self.header,
+            self.mode,
+            self.statusline,
+        ]
+        .contains(&id)
+        {
             return false;
         }
         let Some(panel) = self.registry.entries.remove(&id) else {
@@ -412,6 +441,7 @@ impl Panels {
             && list.follow_active
         {
             list.cursor = list.active.clone();
+            list.anchor = None;
         }
         self.focused = id;
         true

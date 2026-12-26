@@ -69,6 +69,7 @@ async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
                 parent: old.parent,
                 stage: None,
                 links: Default::default(),
+                context: None,
                 deleted: false,
             },
         );

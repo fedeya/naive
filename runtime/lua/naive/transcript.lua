@@ -104,6 +104,8 @@ end
 
 local function image(thumbnail, view)
   if not (view.expanded or view.live_preview) then return nil end
+  thumbnail = images.resolve(thumbnail)
+  if not thumbnail then return nil end
   return {
     format = "image", thumbnail = thumbnail, value = images.action(thumbnail),
     columns = 48, rows = 10,
@@ -114,9 +116,12 @@ function bodies.message(item)
   if formats.message == "markdown" and type(item.data) == "table" and item.data.images then
     local previews = {}
     for _, entry in ipairs(item.data.images) do
-      previews[#previews + 1] = {
-        offset = entry.offset, thumbnail = entry.thumbnail, value = entry.video or images.action(entry.thumbnail),
-      }
+      local thumbnail = images.resolve(entry.thumbnail)
+      if thumbnail then
+        previews[#previews + 1] = {
+          offset = entry.offset, thumbnail = thumbnail, value = entry.video or images.action(thumbnail),
+        }
+      end
     end
     return { format = "markdown", images = previews, columns = 88, rows = 22 }
   end
@@ -145,6 +150,71 @@ function bodies.tool(item, view)
   if data.tool == "Grep" then return { format = "search" } end
 end
 
+-- Compose an item from blocks instead of drawing it as usual. The key is the
+-- kind of the item. Return nil to leave one alone.
+---@type table<string, Naive.ItemRenderer>
+local items = {}
+
+-- A prompt that a plugin sent says where it comes from. The key is that kind.
+---@type table<string, Naive.ItemRenderer>
+local origins = {}
+
+local function columns(view)
+  return math.max(1, view.width - 2 * naive.transcript.gutter)
+end
+
+local function separator(key, line, width)
+  local room = width
+  for _, span in ipairs(line) do room = room - naive.str.width(span.text) end
+  if room >= 2 then
+    local pad = room >= 12 and "  " or " "
+    local left = room // 2
+    table.insert(line, 1, ui.span(string.rep("─", left - #pad) .. pad, "border"))
+    line[#line + 1] = ui.span(pad .. string.rep("─", room - left - #pad), "border")
+  end
+  return ui.text({ line }, { key = key })
+end
+
+function items.compaction(item, view)
+  local width = columns(view)
+  local label = width < naive.str.width(item.title) and "Compacted" or item.title
+  local line = { ui.span(naive.str.truncate(label, width), "special") }
+  return { separator("compaction", line, width) }
+end
+
+function items.prompt(item, view)
+  local data = type(item.data) == "table" and item.data
+  if not data then return end
+  local origin = data.origin
+  local render = origin and origins[origin.kind]
+  -- Never hide the text of a prompt that did not arrive.
+  if item.status ~= "running" and item.status ~= "completed" then return end
+  local blocks = render and render(item, view)
+  if data.previous_provider and data.provider and data.previous_provider ~= data.provider then
+    local agent = require("naive.conversation").agent
+    local width = columns(view)
+    local from, to = agent(data.previous_provider), agent(data.provider)
+    local line = {}
+    if width >= 7 then
+      local room = width - 3
+      local left = math.max(room // 2, room - naive.str.width(to))
+      from = naive.str.truncate(from, left)
+      to = naive.str.truncate(to, room - naive.str.width(from))
+      line = {
+        ui.span(from, "agent." .. data.previous_provider),
+        ui.span(" → ", "muted"),
+        ui.span(to, "agent." .. data.provider),
+      }
+    else
+      line = { ui.span(naive.str.truncate(to, width), "agent." .. data.provider) }
+    end
+    local result = { separator("naive.handoff", line, width) }
+    blocks = blocks or { ui.item(item) }
+    return table.move(blocks, 1, #blocks, 2, result)
+  end
+  return blocks
+end
+
 -- Adjacent gaps collapse to the larger of the two.
 local blocks = {
   prompt = {
@@ -168,20 +238,19 @@ local function render(turn)
   return blocks
 end
 
--- The native identity layout can skip building Lua metadata altogether.
 local versions = setmetatable({}, { __mode = "k" })
 local serial = 0
 local function invalidate()
   versions = setmetatable({}, { __mode = "k" })
 end
 
+-- Also returns whether to ask the function. Skip the one that changes nothing.
 local function version(fn)
-  if fn == render then return nil end
   if not versions[fn] then
     serial = serial + 1
     versions[fn] = serial
   end
-  return versions[fn]
+  return versions[fn], fn ~= render
 end
 
 local views = require("naive.defaults.verbosity")
@@ -191,7 +260,7 @@ return {
   views = views, actions = links.actions, on_click = on_click,
   render = render, invalidate = invalidate, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
-  blocks = blocks, gutter = 2,
+  items = items, origins = origins, blocks = blocks, gutter = 2,
   _validate = function()
     local spinner = naive.transcript.spinner
     if spinner then
@@ -206,5 +275,8 @@ return {
     connecting = { ui.span("Connecting…", "muted") },
     resuming = { ui.span("Resuming…", "muted") },
     working = { ui.span("Working…", "muted") },
+    reconnecting = { ui.span("Reconnecting…", "muted") },
+    retrying = { ui.span("Retrying…", "muted") },
+    compacting = { ui.span("Compacting…", "muted") },
   },
 }

@@ -72,23 +72,30 @@ t.describe("Event listeners", function()
     app:feed(":")
     app:filter("events")
     app:feed("<CR>")
-    local rows = table.concat(app:dialog(120, 32).rows, "\n")
     for _, label in ipairs({ "sounds", "github", "auto_settle" }) do
+      app:filter(label)
+      local rows = table.concat(app:dialog(120, 32).rows, "\n")
       assert(rows:find(label, 1, true), rows)
     end
     app:filter("review.ready")
-    rows = table.concat(app:dialog(120, 32).rows, "\n")
+    local rows = table.concat(app:dialog(120, 32).rows, "\n")
     for _, label in ipairs({ "review.ready", "once", "Show review" }) do
       assert(rows:find(label, 1, true), rows)
     end
   end)
 
   t.it("reads sound commands and honors individual mutes and group removal", function()
+    naive.sessions.list = function() return {} end
     local sounds = require("naive.sounds")
     naive.group("github"):clear()
+    naive.group("delegation"):clear()
+    naive.group("schedules"):clear()
     naive.group("notifications"):clear()
     local commands = {}
-    naive.system = function(command) table.insert(commands, command) end
+    naive.system = function(command, _, done)
+      table.insert(commands, command)
+      done()
+    end
     sounds.request = { "player", "/my sounds/input.wav" }
     sounds.completed = false
     naive.emit("session.request", { session = { id = 1 }, request_id = "approve" })
@@ -106,6 +113,8 @@ t.describe("Event listeners", function()
     t.eq(2, #commands)
     t.eq({ "player", "done.wav" }, commands[2])
     naive.group("sounds"):clear()
+    naive.group("idle"):clear()
+    naive.group("moves"):clear()
     naive.emit("session.finish", { session = { id = 2 }, outcome = "completed" })
     t.eq(0, #queue)
   end)
