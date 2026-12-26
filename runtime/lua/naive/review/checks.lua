@@ -76,17 +76,14 @@ local function elapsed(item, now)
   return seconds .. "s"
 end
 
-function M.render(checks, buffer, cells)
+function M.render(checks, buffer)
   local now = os.time()
   local function line(item, prefix)
     local icon, duration = icons[outcome(item.status)], elapsed(item, now)
     local status = "  " .. item.status:lower():gsub("_", " ")
-    local room = cells - naive.str.width(prefix .. icon.text .. duration) - 1
-    if naive.str.width(item.name .. status) > room then status = "" end
-    local name = naive.str.truncate(item.name:gsub("%c", " "), math.max(1, room - #status))
-    local gap = 1
+    local name = item.name:gsub("%c", " ")
     return { span(prefix, "muted"), icon, span(name, "text", item.jobs ~= nil), span(status, "muted"),
-      span(string.rep(" ", gap) .. duration, "muted") }
+      span(duration ~= "" and "  " .. duration or "", "muted") }
   end
   for _, item in ipairs(checks.items) do
     if item.jobs then

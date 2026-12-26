@@ -321,6 +321,7 @@
 ---@field on_close? fun(id: integer, state: table) Runs once per retired window.
 
 ---@class Naive.DocumentLine
+---@field version? string|integer Include export metadata in selection validation.
 ---@field id string
 ---@field text? string Supply either text or spans.
 ---@field spans? Naive.Span[] Concatenated source with inline styles.
@@ -378,6 +379,7 @@
 ---@field buffer? Naive.Document
 
 ---@class Naive.DocumentAction
+---@field column? integer Panel column for a click.
 ---@field selection? {anchor: Naive.DocumentPosition, head: Naive.DocumentPosition, shape: string}
 ---@field reader Naive.ReaderActions
 ---@field document Naive.DocumentReader

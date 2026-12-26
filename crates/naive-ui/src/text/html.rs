@@ -547,6 +547,15 @@ mod tests {
     }
 
     #[test]
+    fn logical_html_preserves_image_positions_and_code_without_margins() {
+        let html =
+            html_lines(r#"<p>Before <img src="a.png" alt="after"></p><pre>foo&#9;bar</pre>"#);
+        assert_eq!(html.rows[0].text, "Before after");
+        assert_eq!(html.images[&0], ["a.png"]);
+        assert_eq!(html.rows.last().unwrap().text, "foo\tbar");
+    }
+
+    #[test]
     fn html_keeps_nested_styles_and_ignores_invisible_content() {
         let html = render(
             r#"<style>hidden</style><p><strong><em>A &amp; B</em></strong> <a href="https://example.org">Docs</a><br><code>&lt;T&gt;</code> <img src="badge.svg" alt="P1"></p><!--metadata--><script>hidden()</script><svg><title>hidden</title></svg>"#,

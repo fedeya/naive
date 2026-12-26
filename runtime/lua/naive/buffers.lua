@@ -61,6 +61,8 @@ return function(lent, entry_for)
         else
           source = span(line)
         end
+        assert(line.version == nil or type(line.version) == "string" or math.type(line.version) == "integer",
+          "expected a string or integer version")
         source.id, source.version = name, line.version
         source.prefix, source.continuation, source.fill = span(line.prefix), span(line.continuation), span(line.fill)
         if source.continuation then
@@ -136,7 +138,7 @@ return function(lent, entry_for)
     assert(not opts.target or opts.target == "item", "expected item target")
     local printable = keys:gsub("<leader>", "")
     assert(keys ~= "" and not keys:find("%c") and (keys == "<CR>" or keys == "<Tab>" or not printable:find("<[^>]+>")),
-      "expected printable keys, <leader> <Tab> or <CR>")
+      "expected printable keys, <leader>, <Tab> or <CR>")
     local modes = type(mode) == "table" and mode or { mode }
     assert(#modes > 0, "expected at least one mode")
     for _, name in ipairs(modes) do assert(data.maps[name], "expected n, x or o") end
@@ -326,8 +328,12 @@ return function(lent, entry_for)
       if not jump.reset then
         for k, v in pairs(prior.folds or {}) do folds[k] = v end
       end
-      for k, v in pairs(jump.folds) do folds[k] = v end
-      view = nil
+      if jump.reset then view = nil end
+      for k, v in pairs(jump.folds) do
+        assert(type(v) == "boolean", "expected a fold state")
+        if folds[k] ~= v then view = nil end
+        folds[k] = v
+      end
     end
     local active = presented[key]
     if not active or active.buffer ~= buffer or prior.fold_changed or not view or view.width ~= width or view.revision ~= data.revision then

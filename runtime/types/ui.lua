@@ -42,6 +42,8 @@
 ---@field new_line? integer
 
 ---@class Naive.DiffRow: Naive.StyledLine
+---@field gutter? string Number and sign in a logical projection.
+---@field body? string Original text without the sign.
 ---@field kind Naive.DiffKind
 ---@field old_line? integer
 ---@field new_line? integer
@@ -409,6 +411,9 @@
 ---@field focusable? boolean
 
 ---@class Naive.DocumentMount: Naive.Size
+---@field navigate? {item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
+---@field decorate? fun(pos: Naive.DocumentPosition, width: integer): Naive.StyledLine?
+---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
 ---@field key string
 ---@field buffer Naive.Document
@@ -432,11 +437,11 @@
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
 ---@field text fun(text: Naive.Lines|Naive.TextRenderer|Naive.TranscriptFooter, opts?: Naive.TextOptions): Naive.Node
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer): Naive.StyledLine[] Sized image for workspace text and lists.
----@field html fun(html: string, width: integer): Naive.StyledLine[] Render local HTML without fetching resources.
+---@field html fun(html: string, width: integer?, opts?: {logical?: boolean}): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
 ---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
----@field diff fun(patch: string|Naive.DiffLine[], width: integer, opts?: {path?: string, language?: string, numbers?: boolean}): Naive.DiffRow[]
+---@field diff fun(patch: string|Naive.DiffLine[], width: integer, opts?: {path?: string, language?: string, numbers?: boolean, logical?: boolean}): Naive.DiffRow[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
 ---@field input (fun(spec: Naive.Input): Naive.Node)|(fun(prompt: string): string?)
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node

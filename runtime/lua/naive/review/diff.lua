@@ -10,7 +10,9 @@ function M.index(files)
       local hunk
       for _, line in ipairs(naive.diff.parse(file.patch)) do
         if not hunk or line.kind == "hunk" then
-          local key = "hunk:" .. (#file.hunks + 1) .. ":" .. file.filename
+          local old, new = line.text:match("^@@ %-(%d+)[^ ]* %+(%d+)")
+          local location = old and old .. "," .. new or "part" .. (#file.hunks + 1)
+          local key = "hunk:" .. location .. ":" .. file.filename
           hunk = { key = key, file = file.key, lines = {}, position = i }
           file.hunks[#file.hunks + 1] = hunk
         end
@@ -32,7 +34,7 @@ end
 
 function M.thread_key(thread, inline)
   if inline then return "inline:" .. thread.id end
-  return ((thread.isResolved or thread.isOutdated) and "closed:" or "thread:") .. thread.id
+  return "thread:" .. thread.id
 end
 
 local function reveal_file(pr, key, position)

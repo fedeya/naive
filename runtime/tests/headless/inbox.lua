@@ -212,7 +212,7 @@ root:lua([[
       items[i] = { id = "i"..i, lines = { {id="title",text="Title "..i}, {id="body",text="More "..i} } }
     end
     b:replace(items)
-    for _, key in ipairs { "<C-x>", "<Tab>", "g<Down>" } do
+    for _, key in ipairs { "<C-x>", "g<Tab>", "g<Down>" } do
       assert(not pcall(naive.keymap.set, "n", key, function() end, {buffer=b}))
     end
     naive.keymap.set("n", "<leader>Z", function() hits = hits + 1 end, {buffer=b})

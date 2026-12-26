@@ -296,14 +296,16 @@ app:lua([[
   map("n", "Z", "ciwNEW<Esc>", { buffer = words, remap = true })
   map("n", "N", function() hit = "leaked" end, { buffer = words })
   map("n", "M", "w.e", { buffer = words })
-  for _, key in ipairs { "<C-g>", "<Tab>" } do
+  for _, key in ipairs { "<C-g>", "<S-Tab>" } do
     assert(not pcall(map, "n", key, "dw", { buffer = words }))
   end
   assert(not pcall(map, "n", "Z", "panels.left", { buffer = words }))
   map("n", "<CR>", "w", { buffer = words })
+  map("n", "<Tab>", "0", { buffer = words })
 ]])
 expect("gg0ZX", "new:0")
 expect("<CR>X", "new:4")
+expect("<Tab>X", "new:0")
 app:lua([[copied("new")]])
 
 -- Indexed lists still own their movement when an expression remaps text.

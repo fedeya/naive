@@ -34,7 +34,7 @@ t.it("places each discussion after its whole source line on the correct side of 
   t.eq("diff.added", items[right - 1].line.background)
   t.eq(left + 5, right)
   t.eq(right + 5, ids["inline:context"])
-  assert(not ids["closed:stale"] and not ids["inline:stale"])
+  assert(not ids["thread:stale"] and not ids["inline:stale"])
   -- Keep the same target even when lines wrap differently and a plugin
   -- changes all the visual cues used by the default diff.
   local render = naive.ui.diff
@@ -51,7 +51,7 @@ t.it("places each discussion after its whole source line on the correct side of 
   for _, width in ipairs({ 22, 50 }) do
     local changed = rows(pr, width)
     t.eq(items:resolve("new"), changed:resolve("new"))
-    t.eq("patch:3:hunk:1:src/main.lua", changed:resolve("new"))
+    t.eq("patch:R45:hunk:12,45:src/main.lua", changed:resolve("new"))
     t.eq(changed:resolve("context"), changed:resolve("other"))
     assert(not changed:resolve("stale"))
     local count = 0
@@ -66,7 +66,7 @@ t.it("places each discussion after its whole source line on the correct side of 
   pr.tab = "Comments"
   local comments = {}
   for _, item in ipairs(rows(pr, 40)) do comments[item.id] = true end
-  assert(comments["closed:stale"] and not comments["inline:new"])
+  assert(comments["thread:stale"] and not comments["inline:new"])
   t.eq(old, items[left - 1].discussions[1])
   t.eq(new, items[right - 1].discussions[1])
 end)
@@ -95,6 +95,7 @@ end)
 local function conversation(data)
   local lines = {}
   for _, row in ipairs(rows({ tab = "Comments", threads = {}, data = data }, 54)) do
+    if row.line.prefix then lines[#lines + 1] = row.line.prefix end
     for _, part in ipairs(row.line) do lines[#lines + 1] = part.text end
   end
   return table.concat(lines)
@@ -110,6 +111,7 @@ t.it("renders GitHub HTML in comments and reviews without leaking tags or hidden
     comments = { { body = "fallback", bodyHTML = html } },
     reviews = { { state = "APPROVED", body = "fallback", bodyHTML = "<p>Ship &amp; test</p>" } },
   })
+  rendered = rendered:gsub("%s+", " ")
   for _, value in ipairs({ "Review", "Ready", "x < 5", "Project", "Passed", "☐ Verify", "<div>", "Ship & test" }) do
     assert(rendered:find(value, 1, true), rendered)
   end
@@ -625,7 +627,7 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   local function content()
     app:panes(120, 40)
     local lines = {}
-    for i, row in ipairs(view.rows) do
+    for i, row in ipairs(view.document.rows) do
       lines[i] = ""
       for _, part in ipairs(row.line) do lines[i] = lines[i] .. part.text end
     end
@@ -651,6 +653,8 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
     end
   end
   app:feed("]k")
+  app:feed("gk")
+  app:feed("ff")
   t.eq(0, asked)
   app:feed("gK")
   assert(status():find("Asking test for a reading order… 0s · gK cancels", 1, true), status())
@@ -701,6 +705,7 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   -- Closing the review stops a question too.
   head = "e"
   app:feed("Q")
+  app:panes(120, 40)
   naive.agent.providers.test = waiting
   local defer = naive.defer
   local later = {}

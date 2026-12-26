@@ -30,7 +30,7 @@ return function(patch, width, opts)
     end
     local sign = width > 1 and code and line.text:match("^[+%- ]") or ""
     local room = math.max(1, width - #gutter - #sign)
-    if opts.logical then room = math.max(1, #line.text * 8) end
+    if opts.logical then room = nil end
     local parts = naive.syntax.highlight(line.text:sub(#sign + 1), language, room)
     for part, row in ipairs(parts) do
       local used = #gutter + #sign
@@ -40,7 +40,7 @@ return function(patch, width, opts)
         if background then used = used + naive.str.width(span.text) end
       end
       if opts.logical then
-        row.gutter = gutter .. sign
+        row.gutter, row.body = gutter .. sign, line.text:sub(#sign + 1)
       elseif sign ~= "" then table.insert(row, 1, ui.span(part == 1 and sign or " ", background)) end
       if not opts.logical and gutter ~= "" then
         table.insert(row, 1, ui.span(part == 1 and gutter or string.rep(" ", #gutter), "muted"))

@@ -77,10 +77,10 @@ local function message(item, cells, emit, guide, label, report)
   local available = math.max(1, cells - width(prefix))
   local lines = body_rows(item, available)
   if report and report.links then
-    for _, line in ipairs(ui.markdown(report.links, available)) do table.insert(lines, line) end
+    for _, line in ipairs(ui.markdown(report.links, nil, { logical = true })) do table.insert(lines, line) end
   end
   for i, line in ipairs(lines) do
-    if line.images or line.cells then line.indent = prefix end
+    line.indent = prefix
     table.insert(line, 1, span(prefix, "muted"))
     emit(line, i)
   end
@@ -221,7 +221,8 @@ local function patch_rows(file, hunk, add, cells, anchors, buffer)
   local lines = ui.diff(hunk.lines, cells, { path = file.filename, logical = true })
   for index, line in ipairs(lines) do
     local first = index == 1
-    local id = first and hunk.key or "patch:" .. line.source .. ":" .. hunk.key
+    local side = line.new_line and "R" .. line.new_line or line.old_line and "L" .. line.old_line
+    local id = first and hunk.key or "patch:" .. (side or "note" .. index) .. ":" .. hunk.key
     local row = add(line, nil, first and hunk.key or nil, id)
     if not first then row.parent = hunk.key end
     row.file, row.hunk = hunk.position, hunk.key
@@ -293,7 +294,7 @@ local function commits(pr, add, cells, buffer)
   for _, commit in ipairs(pr.commits) do
     local oid = commit.oid
     local open = pr.patches and pr.patches[oid]
-    local label = (open and "▾ " or "▸ ") .. oid:sub(1, 7) .. "  "
+    local label = "▾ " .. oid:sub(1, 7) .. "  "
     local name = text(list(commit.author).name, "Unknown author"):gsub("%c", " ")
     local row = add({
       span(label, "accent"), span(name, "muted"),
@@ -377,7 +378,7 @@ return function(pr)
     comments(pr, add, cells)
   elseif pr.tab == "Checks" then
     add(join({ span("  CI results", "info", true) }, { pr.checks.summary }), nil, nil, "Checks")
-    checks.render(pr.checks, buffer, cells)
+    checks.render(pr.checks, buffer)
   else
     for index, line in ipairs(ui.markdown(data.title, nil, { bold = true, logical = true })) do
       add(line, nil, nil, index == 1 and "Overview" or nil)

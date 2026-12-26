@@ -1977,7 +1977,7 @@ review:lua("assert(replies == 0)")
 review:feed("gcjjjjgd")
 assert(not review:screen():find("Looks good!"), review:screen())
 review:feed("X")
-review:lua('assert(at == "patch:3:hunk:1:src/main.lua", at)')
+review:lua('assert(at == "patch:R1:hunk:1,1:src/main.lua", at)')
 review:feed("gc")
 review:feed("X")
 review:lua('assert(at == "thread:thread1")')
@@ -1993,7 +1993,7 @@ review:resize(38, 24)
 assert(not review:screen():find("\n│"), review:screen())
 review:feed("gd")
 review:feed("X")
-review:lua('assert(at == "patch:3:hunk:1:src/main.lua", at)')
+review:lua('assert(at == "patch:R1:hunk:1,1:src/main.lua", at)')
 review:feed("gc")
 review:feed("X")
 review:lua('assert(at == "thread:thread1")')
@@ -2001,7 +2001,7 @@ review:lua("naive.ui.diff = numbered")
 review:resize(116, 24)
 review:feed("<Tab>jgd")
 review:feed("X")
-review:lua('assert(at == "closed:thread2" and notice:find("Outdated thread"))')
+review:lua('assert(at == "thread:thread2" and notice:find("Outdated thread"))')
 review:feed("gs")
 review:feed("X")
 review:lua('assert(at == "job:Build")')
@@ -2011,14 +2011,14 @@ review:lua('assert(at == "Overview")')
 assert(review:screen():find("Preview changes") and not review:screen():find("Old question"), review:screen())
 review:feed("gd")
 review:feed("X")
-review:lua('assert(at == "patch:3:hunk:1:src/main.lua")')
+review:lua('assert(at == "patch:R1:hunk:1,1:src/main.lua")')
 review:feed("<C-h>")
 review:click(84, 1)
 review:feed("X")
-review:lua('assert(at == "closed:thread2")')
+review:lua('assert(at == "thread:thread2")')
 review:click(74, 1)
 review:feed("X")
-review:lua('assert(at == "patch:3:hunk:1:src/main.lua")')
+review:lua('assert(at == "patch:R1:hunk:1,1:src/main.lua")')
 assert(review:screen():find("+new", 1, true), review:screen())
 review:click(110, 22)
 assert(review:screen():find("Confirm merge"), review:screen())
@@ -2038,10 +2038,10 @@ review:feed("]c")
 assert(review:screen():find("+new", 1, true), review:screen())
 review:feed("]c")
 review:feed("X")
-review:lua('assert(at == "hunk:2:src/main.lua")')
+review:lua('assert(at == "hunk:9,9:src/main.lua")')
 review:feed("[c<Tab>")
 review:feed("X")
-review:lua('assert(at == "hunk:1:src/main.lua")')
+review:lua('assert(at == "hunk:1,1:src/main.lua")')
 assert(not review:screen():find("+new", 1, true), review:screen())
 review:feed("z4")
 assert(review:screen():find("+new", 1, true) and review:screen():find("+y", 1, true), review:screen())
@@ -2069,19 +2069,19 @@ yank("gg3j0<C-v>jly", "ol\nne")
 yank("gg4j0yy", "+new = function() return 42 end")
 yank("0yih", "@@ -1 +1 @@\n-old\n+new = function() return 42 end")
 review:feed("gg4j0f=lhlX")
-review:lua('assert(byte == 5 and at:match("^patch:3:"))')
+review:lua('assert(byte == 5 and at:match("^patch:R1:"))')
 review:resize(32, 18)
 review:feed("0gjX")
-review:lua('assert(byte > 0 and at:match("^patch:3:"), at)')
+review:lua('assert(byte > 0 and at:match("^patch:R1:"), at)')
 review:feed("gkX")
-review:lua('assert(byte == 0 and at:match("^patch:3:"))')
+review:lua('assert(byte == 0 and at:match("^patch:R1:"))')
 review:feed("jX")
 review:lua('assert(at == "inline:thread1")')
 review:feed("k0")
 review:lua('naive.keymap.set("n", "j", "gj")')
 review:feed("jX")
 review:lua([[
-  assert(byte > 0 and at:match("^patch:3:"))
+  assert(byte > 0 and at:match("^patch:R1:"))
   naive.keymap.del("n", "j")
 ]])
 review:feed("V")
@@ -2102,7 +2102,7 @@ review:feed("R")
 review:lua("assert(reads == 4)")
 review:feed("]cjjjjgdgc")
 review:feed("X")
-review:lua('assert(at == "closed:another")')
+review:lua('assert(at == "thread:another")')
 assert(review:screen():find("Already fixed"), review:screen())
 review:feed("[[z4")
 review:lua([[
@@ -2193,7 +2193,12 @@ review:lua([[
   assert(copy.id ~= first.id and copy.resource == first.resource)
   assert(at == "Overview" and reads == previous_reads)
 ]])
-review:feed("gs<leader>wx<leader>wz")
+review:feed("gdX")
+review:lua([[
+  assert(at == "Changes")
+  assert(naive.windows.current().state.document.buffer == first.state.document.buffer)
+]])
+review:feed("z1gs<leader>wx<leader>wz")
 assert(review:screen():find("CI results") and not review:screen():find("Files %(1%)"), review:screen())
 review:feed("q")
 review:feed("X")
@@ -2222,6 +2227,62 @@ review:lua([[
 ]])
 eventually(review, function() return review:screen():find("Login expired") end)
 assert(review:screen():find("Preview changes") and not review:screen():find("Merge…"), review:screen())
+
+-- A commit patch and a workflow use their own document and activation
+-- targets. Mock the API boundary so neither action can leave this client.
+do
+  local app = naive.headless.new({ width = 120, height = 26 })
+  app:open("/work/review")
+  app:lua([[
+    local api = require("naive.review.api")
+    head = "aaa"
+    api.read = function(_, done)
+      done({ title = "Example", headRefName = "feature", baseRefName = "main", headRefOid = head,
+        baseRefOid = "b", state = "OPEN", additions = 1, deletions = 1, changedFiles = 1,
+        statusCheckRollup = { { id = "build", name = "Build", conclusion = "SUCCESS",
+          detailsUrl = "https://github.com/demo/demo/actions/runs/1/job/7",
+          checkSuite = { workflowRun = { id = "workflow", runNumber = 7 } } } } })
+    end
+    api.stack = function(_, done) done({}) end
+    api.threads = function(_, done) done({}) end
+    api.commits = function(_, done) done({ { oid = head, messageHeadline = "Rename" } }) end
+    local function files()
+      return { { filename = "code.lua", additions = 1, deletions = 1,
+        patch = "@@ -1 +1 @@\n-old\n+" .. head } }
+    end
+    api.patch = function(_, oid, done) assert(oid == head); done(files()) end
+    api.files = function(_, done) done(files()) end
+    require("naive.links").open = function(url) opened = url end
+    require("naive.review").open("https://github.com/demo/demo/pull/1")
+  ]])
+  app:feed("Rghj<CR>")
+  assert(app:screen():find("+aaa", 1, true), app:screen())
+  app:feed("Gyih")
+  assert(app:inspect().clipboard == "@@ -1 +1 @@\n-old\n+aaa")
+  app:feed("gsj<CR>jR<CR>")
+  app:lua('assert(opened == "https://github.com/demo/demo/actions/runs/1/job/7")')
+  app:feed("gdz4G0viwy")
+  assert(app:inspect().clipboard == "aaa")
+  app:feed("V")
+  app:lua([[
+    local selected = naive.ui.selection()
+    assert(selected.text(selected.items) == "+aaa")
+    saved = selected
+    naive.windows.current().state.model.refresh()
+  ]])
+  app:lua([[
+    assert(not saved.text(saved.items))
+    local current = naive.ui.selection()
+    assert(current.text(current.items) == "+aaa")
+    head = "bbb"
+    naive.windows.current().state.model.refresh()
+  ]])
+  app:lua([[
+    assert(not naive.ui.cursor().anchor)
+    assert(require("naive.objects").get().text == "aaa")
+  ]])
+  assert(app:inspect().clipboard == "aaa")
+end
 
 -- A user plugin also gets independent tab windows and close callbacks.
 local results = naive.headless.new({ width = 110, height = 25 })
