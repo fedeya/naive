@@ -1555,7 +1555,7 @@ end
 
 -- A child owns a second composer. Switching panes must not move either draft.
 do
-  local app = agent_picker(144, 28)
+  local app = agent_picker(180, 28)
   app:feed("tests<C-v>")
   eventually(app, function() return app:inspect().session == 2 end)
   app:feed("i")
@@ -1569,7 +1569,7 @@ do
     assert(naive.resources.visible(a.draft_resource) and naive.resources.visible(b.draft_resource))
     assert(naive.sessions.draft(a.id) == "Parent follow-up" and naive.sessions.draft(b.id) == "Child follow-up")
     local nav, left, right = table.unpack(naive.windows.list())
-    assert(nav.group == "sidebar" and left.group == right.group and #naive.windows.list() == 3)
+    assert(nav.companion and nav.group == left.group and left.group == right.group and #naive.windows.list() == 3)
   ]])
   app:notify("reply", { session = 2, text = "Child finished" })
   app:notify("reply", { session = 1, text = "Parent finished" })
@@ -1587,7 +1587,7 @@ do
   assert(app:screen():find("Subagent") and not app:screen():find("Parent finished"), app:screen())
   app:feed("<leader>ab")
   assert(app:inspect().session == 1 and not app:screen():find("Subagent"), app:screen())
-  app:resize(144, 28)
+  app:resize(180, 28)
   app:feed("<C-l><leader>wc")
   assert(app:inspect().session == 1 and app:lua("=#naive.windows.list()") == "2", app:screen())
   app:notify("reply", { session = 2, text = "Child completed in background" })
@@ -2130,7 +2130,7 @@ browser:wait(25)
 browser:feed("jjj")
 browser:lua([[
   saved = w.current()
-  assert(registrations == 3 and #w.list() == 3)
+  assert(registrations == 3 and #w.list() == 4)
   assert(saved.resource == report() and saved.uri == "tests://package")
   w.focus(main.id)
 ]])
@@ -2169,7 +2169,7 @@ browser:lua([[
 ]])
 browser:lua([[
   local tab = w.current()
-  assert(tab.independent and tab.resource == conversation and #w.list() == 4)
+  assert(tab.independent and tab.resource == conversation and #w.list() == 5)
   assert(not naive.tabs.is_terminal())
   w.close()
 ]])
@@ -2266,7 +2266,7 @@ for _, label in ipairs({ "conversation / Agent", "terminal / shell", "checks / C
   assert(decorated:screen():find(label, 1, true), decorated:screen())
 end
 decorated:lua([[
-  assert(#W.list() == 4 and not W.find { group = "sidebar" }.visible and W.current().state.marker)
+  assert(#W.list() == 3 and W.current().state.marker)
   for _, resource in ipairs({ chat, term, report }) do
     local win = W.find { uri = resource.uri }
     assert(rawequal(win.resource, resource) and win.state.draws >= 1)

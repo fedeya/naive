@@ -152,10 +152,6 @@ end
 
 -- Selecting a hidden leaf also reveals its group in the bundled layout.
 naive.windows.on_reveal(function(win)
-  if win.group == "sidebar" then
-    naive.g.hide_sidebar = false
-    return
-  end
   local id, set, item = locate(win.group)
   if not item then
     for index, tabs in pairs(sessions) do

@@ -84,7 +84,8 @@ impl App {
         if let Some(id) = found {
             tab.select(id);
         } else {
-            let id = tab.selected;
+            let id = tab.content();
+            tab.select(id);
             self.set_window_resource(id.get(), resource)?;
         }
         Ok(())
@@ -134,6 +135,7 @@ impl App {
                 previous: None,
                 resume: matches!(resource, ResourceId::Terminal(_)).then_some((id, Mode::Terminal)),
                 tree: Tree::Leaf(id),
+                companion: None,
                 dividers: Vec::new(),
                 area: Bounds::default(),
                 selected: id,
@@ -153,11 +155,30 @@ impl App {
         follow: Option<bool>,
         area: Bounds,
     ) -> Result<WindowLayout, &'static str> {
+        self.mount_with_left(resource, key, title, follow, area, None)
+    }
+
+    pub fn mount_with_left(
+        &mut self,
+        resource: ResourceId,
+        key: String,
+        title: String,
+        follow: Option<bool>,
+        area: Bounds,
+        left: Option<(ResourceId, u16)>,
+    ) -> Result<WindowLayout, &'static str> {
         self.validate_resource(resource)?;
+        if let Some((side, _)) = left {
+            self.validate_resource(side)?;
+            if !matches!(side, ResourceId::Plugin(..)) {
+                return Err("Expected a plugin resource for the left window");
+            }
+        }
         if !self.windows.tabs.contains_key(&key) {
             self.insert_tab(key.clone(), resource, false, follow);
         }
         let tab = self.windows.tabs.get_mut(&key).unwrap();
+        tab.sync_companion(&mut self.panels, left, area);
         Ok(tab.mount(area, &mut self.panels, &title))
     }
 
@@ -213,16 +234,13 @@ impl App {
     }
 
     pub fn terminal_layout(&self) -> bool {
-        let mut groups = self
-            .windows
-            .tabs
-            .values()
-            .filter(|tab| {
-                self.windows.visible.contains(&tab.selected)
-                    && self.windows.layout.priority(tab.area) == 0
+        !self.windows.visible.is_empty()
+            && self.windows.visible.iter().all(|&id| {
+                self.windows
+                    .tabs
+                    .values()
+                    .any(|tab| matches!(tab.root, ResourceId::Terminal(_)) && tab.tree.contains(id))
             })
-            .peekable();
-        groups.peek().is_some() && groups.all(|tab| matches!(tab.root, ResourceId::Terminal(_)))
     }
 
     // Save focus before the layout retires temporary inputs. A remounted
@@ -246,7 +264,7 @@ impl App {
         }
     }
 
-    pub(crate) fn restore_focus(&mut self, visible: &[WindowId], previous: &[WindowId]) {
+    pub(crate) fn restore_focus(&mut self, visible: &[WindowId]) {
         let owner = self.panels.owner(self.panel());
         if visible.contains(&self.panels.prompt())
             && std::mem::take(&mut self.windows.pending_prompt)
@@ -255,33 +273,17 @@ impl App {
             self.mode = Mode::Insert;
             return;
         }
-        // An explicit switch of the primary group takes focus even when
-        // the previously focused window stays mounted beside it.
-        let keep = visible.contains(&self.panel()) || self.windows.visible.contains(&owner);
-        if keep
-            && !self
-                .windows
-                .tabs
-                .values()
-                .any(|tab| tab.selected == owner && self.windows.layout.priority(tab.area) != 0)
-        {
+        if visible.contains(&self.panel()) || self.windows.visible.contains(&owner) {
             return;
         }
         let Some(tab) = self
             .windows
             .visible
             .iter()
-            .filter_map(|id| self.windows.tabs.values().find(|tab| tab.selected == *id))
-            .min_by_key(|tab| self.windows.layout.priority(tab.area))
+            .find_map(|id| self.windows.tabs.values().find(|tab| tab.selected == *id))
         else {
             return;
         };
-        if keep
-            && (self.windows.layout.priority(tab.area) != 0
-                || previous.iter().any(|id| tab.tree.contains(*id)))
-        {
-            return;
-        }
         let selected = tab.selected;
         let (mut target, mode) = tab.resume.unwrap_or((selected, Mode::Normal));
         if target == self.panels.native_prompt() {
@@ -347,6 +349,9 @@ impl App {
         self.panels.retire_children(id);
         *self.panels.window_mut(id).unwrap() = next;
         let tab = self.windows.tab_mut(id).unwrap();
+        if tab.companion == Some(id) {
+            tab.companion = None;
+        }
         if tab.selected == id {
             tab.resume = None;
         }
@@ -408,6 +413,9 @@ impl App {
                 .panels
                 .add_window(String::new(), ViewState::new(resource, None));
             *group.tree.leaf(old).unwrap() = Tree::Leaf(next);
+            if group.companion == Some(old) {
+                group.companion = None;
+            }
             group.selected = next;
             group.resume = None;
             group.repair_root(&self.panels);
@@ -440,8 +448,7 @@ impl App {
                 leaves.push(WindowLeaf {
                     group: key,
                     independent: group.independent,
-                    resizable: self.windows.visible.contains(&id)
-                        && (!group.dividers.is_empty() || self.windows.layout.contains(group.area)),
+                    companion: group.companion == Some(id),
                     id,
                     visible: self.windows.visible.contains(&id),
                 })
@@ -478,7 +485,7 @@ impl App {
         let id = self.resolve_window(window)?;
         let focused = self.panels.owner(self.panel()) == id;
         let group = self.windows.tab_mut(id).unwrap();
-        if group.independent && matches!(group.tree, Tree::Leaf(_)) {
+        if group.independent && group.only_content(id) {
             let key = self
                 .windows
                 .tabs
@@ -491,13 +498,13 @@ impl App {
         }
         // The workspace owns its last slot. A replacement can release
         // that slot back to the conversation without closing the session.
-        let target = if let Some(other) = group.tree.remove(id) {
-            other
+        let target = if !group.only_content(id) {
+            group.tree.remove(id).ok_or("Only one window")?
         } else if self.panels.window(id).unwrap().resource != group.root {
             let next = self
                 .panels
                 .add_window(String::new(), ViewState::new(group.root, None));
-            group.tree = Tree::Leaf(next);
+            *group.tree.leaf(id).unwrap() = Tree::Leaf(next);
             next
         } else {
             return Err("Only one window");
@@ -517,6 +524,43 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_window_shares_the_tree_and_can_be_replaced() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let root = ResourceId::Conversation(app.current().unwrap().id);
+        let side = ResourceId::Plugin(42, None);
+        let area = Bounds {
+            width: 111,
+            height: 24,
+            ..Bounds::default()
+        };
+        let mount = |app: &mut App, left| {
+            let layout = app
+                .mount_with_left(root, "work".into(), "Work".into(), None, area, left)
+                .unwrap();
+            app.reconcile_focus(layout.windows.iter().map(|&(id, _)| id));
+            layout
+        };
+        let left = Some((side, 30));
+        let layout = mount(&mut app, left);
+        let nav = layout.windows[0].0;
+        let main = layout.windows[1].0;
+        assert_eq!(layout.separators[0].x, 30);
+        assert_eq!(app.close_window(main.get()), Err("Only one window"));
+        app.focus_window(nav.get()).unwrap();
+        app.window_action(WindowAction::Swap).unwrap();
+        assert_eq!(mount(&mut app, left).windows[1].0, nav);
+        app.window_action(WindowAction::Zoom).unwrap();
+        assert_eq!(mount(&mut app, left).windows, [(nav, area)]);
+        app.window_action(WindowAction::Zoom).unwrap();
+        app.set_window_resource(nav.get(), root).unwrap();
+        assert_eq!(mount(&mut app, None).windows[1].0, nav);
+        assert!(app.window_leaves().iter().all(|leaf| !leaf.companion));
+        app.close_window(nav.get()).unwrap();
+        assert_eq!(mount(&mut app, None).windows, [(main, area)]);
+    }
 
     #[test]
     fn drag_targets_the_pressed_split_even_across_nested_splits() {

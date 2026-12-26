@@ -15,7 +15,7 @@ function ui.root(render)
   root = render
 end
 
----@param kind "row"|"column"|"split"|"list"|"input"|"windows"|"frame"|"field"|"image"
+---@param kind "row"|"column"|"list"|"input"|"windows"|"frame"|"field"|"image"
 ---@return fun(spec: table): Naive.Node
 local function constructor(kind)
   return function(spec)
@@ -51,7 +51,6 @@ end
 
 ui.row = container("row")
 ui.column = container("column")
-ui.split = constructor("split")
 ui.list = constructor("list")
 ui.buffer = require("naive.ui.buffer")
 ui.diff = require("naive.ui.diff")

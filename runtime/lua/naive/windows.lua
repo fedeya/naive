@@ -1,6 +1,22 @@
 -- Named actions let shortcuts and commands share the same function.
 local M = {}
 
+local hidden = {}
+function M.hidden(key) return hidden[key] end
+
+function M.toggle_sidebar()
+  if naive.g.hide_sidebar then naive.g.hide_sidebar = false return end
+  local current = naive.windows.current()
+  if not current then naive.g.hide_sidebar = true return end
+  hidden[current.group] = not hidden[current.group] or nil
+end
+
+function M.dismiss(win)
+  hidden[win.group] = true
+end
+
+naive.on("window.close", function(event) hidden[event.key] = nil end)
+
 ---@param win? Naive.Window
 ---@return string?
 function M.position(win)
@@ -33,16 +49,13 @@ function M.split_right() split("right") end
 function M.grow() naive.windows.resize(10) end
 function M.shrink() naive.windows.resize(-10) end
 
-function M.close()
+local function has_split()
   local current = naive.windows.current()
-  if current and current.group == "sidebar" then
-    for _, win in ipairs(naive.windows.list()) do
-      if win.group == current.group and win.id ~= current.id then return naive.windows.close() end
-    end
-    naive.g.hide_sidebar = true
-    return
+  if not current then return false end
+  for _, win in ipairs(naive.windows.list()) do
+    if win.visible and win.group == current.group and win.id ~= current.id then return true end
   end
-  naive.windows.close()
+  return false
 end
 
 local steps = { left = 5, down = 5, up = 5, right = 10 }
@@ -51,8 +64,7 @@ function M.move_divider(direction)
 end
 
 function M.resize()
-  local win = naive.windows.current()
-  if not win or not win.resizable then return naive.notify("No visible split to resize") end
+  if not has_split() then return naive.notify("No visible split to resize") end
   local ui = naive.ui
   local keys = { ["<CR>"] = ui.close }
   local function bind(key, arrow, direction)

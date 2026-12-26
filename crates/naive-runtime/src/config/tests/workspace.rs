@@ -171,6 +171,9 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         panic!("expected submission")
     };
     runtime.compose(&mut app, 100, 14);
+    // Initial focus reconciliation can redraw the active split border.
+    let builds = runtime.lua.globals().get::<usize>("builds").unwrap();
+    assert!((1..=2).contains(&builds));
     for _ in 0..50 {
         let update = runtime.update(
             &mut app,
@@ -185,11 +188,20 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         assert!(update.redraw);
         runtime.compose(&mut app, 100, 14);
     }
-    assert_eq!(runtime.lua.globals().get::<usize>("builds").unwrap(), 1);
+    assert_eq!(
+        runtime.lua.globals().get::<usize>("builds").unwrap(),
+        builds
+    );
     // The heading and button share a row, leaving twelve rows.
-    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 12);
+    assert_eq!(
+        runtime.lua.globals().get::<usize>("renders").unwrap(),
+        builds * 12
+    );
     runtime.compose(&mut app, 100, 16);
-    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 26);
+    assert_eq!(
+        runtime.lua.globals().get::<usize>("renders").unwrap(),
+        builds * 12 + 14
+    );
 }
 
 #[test]
@@ -525,17 +537,22 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     let three = windows(&mut rt, &mut app, 120, 26);
     assert_eq!(three.len(), 3);
     let bottom = app.panel();
+    let zoomed = Bounds {
+        x: 0,
+        width: 120,
+        ..full
+    };
     assert_eq!(three[1].0, bottom);
     assert_eq!(three[0].1.height + 1 + three[1].1.height, full.height);
     assert_eq!(windows(&mut rt, &mut app, 60, 8).len(), 1);
     assert_eq!(windows(&mut rt, &mut app, 120, 26), three);
     key(&mut rt, &mut app, ",wz");
-    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, full)]);
+    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, zoomed)]);
     run(&mut rt, &mut app, Command::Focus(a));
     assert_eq!(windows(&mut rt, &mut app, 120, 26).len(), 1);
     assert_ne!(app.panel(), bottom);
     run(&mut rt, &mut app, Command::Focus(b));
-    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, full)]);
+    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, zoomed)]);
     assert_eq!(app.panel(), bottom);
     key(&mut rt, &mut app, ",wz");
     assert_eq!(windows(&mut rt, &mut app, 120, 26), three);
@@ -931,6 +948,8 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
         panes.iter().find(|p| p.id == app.panel()).unwrap().bounds
     };
     let mut full = bounds(&mut rt, &mut app);
+    full.width += full.x;
+    full.x = 0;
     // A zoomed terminal also occupies the rows used by the conversation's draft.
     full.height += rt
         .compose(&mut app, 202, 45)
@@ -963,13 +982,10 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     assert_eq!(resized.y + 3, before.y);
     rt.try_window_action(&mut app, Zoom).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), full);
-    // Zoom hides the inner divider, leaving the workspace divider available.
-    rt.try_window_action(&mut app, ResizeCells(Left, 2))
-        .unwrap();
-    assert_eq!(bounds(&mut rt, &mut app).width, full.width + 2);
-    rt.try_window_action(&mut app, ResizeCells(naive_client::Direction::Right, 2))
-        .unwrap();
-    bounds(&mut rt, &mut app);
+    assert!(
+        rt.try_window_action(&mut app, ResizeCells(Left, 2))
+            .is_err()
+    );
     rt.try_window_action(&mut app, Zoom).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), resized);
     rt.try_window_action(&mut app, ResizeCells(Down, u16::MAX))

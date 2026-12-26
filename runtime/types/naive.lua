@@ -308,6 +308,7 @@
 ---@field title? string
 ---@field render fun(win: Naive.ResourceView): Naive.Node
 ---@field setup? fun(resource: Naive.WindowResource)
+---@field on_dismiss? fun(win: Naive.Window) Stop requesting a layout window on explicit close or replacement.
 ---@field on_close? fun(id: integer, state: table) Runs once per retired window.
 
 ---@class Naive.OpenWindow
@@ -331,6 +332,7 @@
 ---@field title? string
 ---@field render? fun(win: Naive.ResourceView): Naive.Node Omit to use the registered provider.
 ---@field setup? fun(resource: Naive.WindowResource)
+---@field on_dismiss? fun(win: Naive.Window) Stop requesting a layout window on explicit close or replacement.
 ---@field on_close? fun(id: integer, state: table)
 
 ---@class Naive.Resources
@@ -348,7 +350,7 @@
 ---@field focused boolean
 ---@field visible boolean
 ---@field group string
----@field resizable boolean Whether a visible divider can resize this window.
+---@field companion boolean Whether the layout supplied this window through left.
 ---@field independent boolean Whether the group has its own tab in the default layout.
 ---@field uri string
 ---@field state table Local state for this window.

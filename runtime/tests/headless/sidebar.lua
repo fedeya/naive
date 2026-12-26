@@ -62,7 +62,7 @@ assert(cursor() == "settled section", cursor())
 app:feed("<CR>")
 assert(app:screen():find("▾ Settled  1[^\n]*\n[^\n]*Fix the parser +alpha"), app:screen())
 
--- Resize the workspace without changing the selected tab or its splits.
+-- The navigator is a window in the active tab.
 local layout = naive.headless.new({ width = 114, height = 24 })
 layout:open("/work/alpha")
 local function width()
@@ -73,7 +73,7 @@ end
 layout:feed("<Esc><C-h>")
 layout:lua([[
   nav = naive.windows.current()
-  assert(nav.uri == "sessions://all" and nav.resizable)
+  assert(nav.uri == "sessions://all" and nav.companion and nav.group == naive.windows.list()[2].group)
 ]])
 layout:feed(":resize<CR>l<Esc>")
 assert(width() == 40, layout:screen())
@@ -83,24 +83,51 @@ layout:drag(40, 4, 33, 4)
 assert(width() == 33, layout:screen())
 layout:feed("<prefix>wrh<Esc>")
 assert(width() == 28, layout:screen())
-layout:feed("<leader>wz<leader>c")
-assert(layout:inspect().mode == "Terminal" and width() == 28, layout:screen())
+layout:feed("<leader>wz")
+assert(not width(), layout:screen())
+layout:feed("<leader>c")
+assert(layout:inspect().mode == "Terminal" and width() == 30, layout:screen())
+layout:lua([[
+  local w = naive.windows
+  shell_nav = w.find { group = w.current().group, resource = nav.resource }
+  assert(shell_nav.id ~= nav.id and shell_nav.visible and not w.visible(nav.id))
+]])
 layout:feed("<prefix>[")
 layout:lua("assert(naive.windows.current().zoomed)")
-layout:resize(65, 24)
-layout:lua("assert(not naive.windows.visible(nav.id))")
-layout:resize(114, 24)
-layout:feed("<C-h><leader>wc")
+assert(not width(), layout:screen())
+layout:feed("<leader>wz")
+assert(width() == 28, layout:screen())
+layout:feed("<C-h><leader>wx")
+layout:lua("assert(naive.windows.current().id == nav.id)")
+for _, pane in ipairs(layout:inspect().windows) do
+  if pane.title == "Sessions" then assert(pane.bounds[1] > 0) end
+end
+layout:feed("<leader>wc")
+layout:lua("assert(not naive.windows.get(nav.id))")
 assert(not width(), layout:screen())
 layout:feed("<leader>b")
-layout:lua("assert(naive.windows.visible(nav.id))")
-assert(width() == 28)
+assert(width() == 30, layout:screen())
+layout:resize(65, 24)
+assert(not width(), layout:screen())
+layout:resize(114, 24)
+assert(width() == 30, layout:screen())
 
--- Opening a tab from the persistent navigator still enters its terminal.
+-- Opening a tab from the navigator enters the terminal. Hiding its
+-- navigator leaves the previous tab's window intact.
 layout:feed("<C-h>")
-layout:lua("assert(naive.windows.current().id == nav.id)")
+layout:lua("nav = naive.windows.current(); assert(nav.companion)")
 layout:feed("<leader>c")
 assert(layout:inspect().mode == "Terminal", layout:screen())
 layout:feed("<prefix>b")
-layout:lua("assert(not naive.windows.visible(nav.id)); naive.windows.focus(nav.id)")
-layout:lua("assert(naive.windows.current().id == nav.id and naive.windows.visible(nav.id))")
+assert(not width(), layout:screen())
+layout:feed("<prefix>[")
+assert(width() == 30, layout:screen())
+
+-- Replacing the navigator keeps the new window in its slot.
+layout:lua([[
+  local w = naive.windows
+  local side = w.find { group = w.current().group, uri = "sessions://all" }
+  w.open(naive.sessions.list()[1].conversation, { replace = side.id })
+]])
+assert(not width(), layout:screen())
+layout:lua("assert(not naive.windows.current().companion)")
