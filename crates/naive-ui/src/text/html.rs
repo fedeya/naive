@@ -123,7 +123,6 @@ impl Reader {
         let name = element(node);
         match name {
             "head" | "script" | "style" | "svg" | "template" => return,
-            // The renderer writes the label of an alert.
             "p" if has_class(node, "markdown-alert-title") => return,
             "br" if self.inline => {
                 self.trim();
@@ -142,7 +141,6 @@ impl Reader {
             "code" | "kbd" | "samp" | "tt" => return self.code(&content(node).replace('\n', " ")),
             "table" if !self.cell => return self.table(node, steps),
             "a" => {
-                // An anchor without a destination is only a position.
                 if let Some(url) = attribute(node, "href") {
                     self.open(steps, link(url));
                 }
@@ -150,7 +148,6 @@ impl Reader {
             "em" | "i" | "cite" => self.open(steps, Tag::Emphasis),
             "strong" | "b" => self.open(steps, Tag::Strong),
             "del" | "s" | "strike" => self.open(steps, Tag::Strikethrough),
-            // Keep the cells of a nested table apart.
             "td" | "th" => self.text(" "),
             _ => {
                 if let Some(tag) = block(node, name) {
@@ -187,7 +184,6 @@ impl Reader {
                 self.depth += 1;
             }
         }
-        // These write the text before them without an empty row.
         if matches!(tag, Tag::BlockQuote(_) | Tag::List(_)) {
             self.trim();
             self.inline = false;
@@ -212,7 +208,6 @@ impl Reader {
         if matches!(tag, List(_) | Table) {
             self.close();
         } else {
-            // The renderer writes the text when one of these ends.
             self.trim();
             (self.inline, self.item) = (false, false);
         }
@@ -224,7 +219,6 @@ impl Reader {
         let mut rows = vec![];
         for child in table.children.borrow().iter() {
             match element(child) {
-                // It goes before the grid.
                 "caption" => {
                     self.text(&content(child));
                     self.close();
@@ -484,7 +478,6 @@ fn language(pre: &Handle) -> Option<String> {
             if let Some(language) = name.strip_prefix("language-") {
                 return Some(language.to_owned());
             }
-            // GitHub uses TextMate scopes, such as text-html-basic.
             let scope = name.strip_prefix("highlight-source-");
             let scope = scope.or_else(|| name.strip_prefix("highlight-text-"))?;
             scope.split('-').next().map(str::to_owned)

@@ -171,7 +171,6 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         panic!("expected submission")
     };
     runtime.compose(&mut app, 100, 14);
-    // Initial focus reconciliation can redraw the active split border.
     let builds = runtime.lua.globals().get::<usize>("builds").unwrap();
     assert!((1..=2).contains(&builds));
     for _ in 0..50 {
@@ -192,7 +191,6 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         runtime.lua.globals().get::<usize>("builds").unwrap(),
         builds
     );
-    // The heading and button share a row, leaving twelve rows.
     assert_eq!(
         runtime.lua.globals().get::<usize>("renders").unwrap(),
         builds * 12
@@ -751,10 +749,7 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
     run(&mut rt, &mut app, Command::Normal);
     run(&mut rt, &mut app, Command::FocusPanel(transcript));
     assert_eq!(
-        app.show_terminal(
-            editor.clone(),
-            naive_client::TerminalPlacement::Split(split)
-        ),
+        app.show_terminal(editor, naive_client::TerminalPlacement::Split(split)),
         Ok(None)
     );
     assert_eq!(app.panel(), reopened);
@@ -798,7 +793,7 @@ fn terminal_split_rejects_stale_placement_and_retires_hidden_windows_on_exit() {
     assert!(app.terminals().is_empty());
     run(&mut rt, &mut app, Command::Focus(a));
     rt.compose(&mut app, 120, 26);
-    app.show_terminal(shell.clone(), naive_client::TerminalPlacement::Split(split))
+    app.show_terminal(shell, naive_client::TerminalPlacement::Split(split))
         .unwrap();
     let id = app.panel();
     rt.compose(&mut app, 120, 26);
@@ -943,7 +938,6 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
         panes.iter().find(|p| p.id == app.panel()).unwrap().bounds
     };
     let mut full = bounds(&mut rt, &mut app);
-    // A zoomed terminal also occupies the rows used by the conversation's draft.
     full.height += rt
         .compose(&mut app, 202, 45)
         .iter()
@@ -975,7 +969,6 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     assert_eq!(resized.y + 3, before.y);
     rt.try_window_action(&mut app, Zoom).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), full);
-    // The outer layout divider is still visible while the inner tree is zoomed.
     rt.try_window_action(&mut app, ResizeCells(Left, 2))
         .unwrap();
     let wider = bounds(&mut rt, &mut app);
@@ -1139,7 +1132,6 @@ fn lua_chooses_formats_and_can_use_them_in_dialogs() {
         panic!()
     };
     assert!(lines[0].spans[1].bold && lines[0].spans[1].text == "b");
-    // The background reaches the edge even if the text later wraps.
     let code = lines.last().unwrap();
     assert_eq!(code.background.as_deref(), Some("code"));
     let text: String = code.spans.iter().map(|s| s.text.as_str()).collect();
@@ -1367,7 +1359,7 @@ fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, first);
     assert_eq!(app.mode(), Mode::Terminal);
-    app.show_terminal(spec.clone(), Window).unwrap();
+    app.show_terminal(spec, Window).unwrap();
     let last = app.terminals()[0].resource;
     rt.compose(&mut app, 100, 24);
     app.terminal_exited(first);
@@ -2215,8 +2207,6 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
     let fresh = key(&app, "\r");
     run(&mut runtime, &mut app, fresh);
     assert_eq!(notification(&runtime).as_deref(), Some("11"));
-    // Operate near the end of the projection and navigate back without
-    // ever materializing a list selection or laying out the source again.
     let warm = std::time::Instant::now();
     for seq in ["G", "0", "w", "k", "0", "w", "v", "iw", "y", "gg"] {
         let action = key(&app, seq);
@@ -2233,4 +2223,226 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
         .exec()
         .unwrap();
     assert_eq!(runtime.lua.globals().get::<usize>("wraps").unwrap(), start);
+}
+
+#[test]
+fn document_cell_changes_remeasure_placeholders_without_rewrapping_text() {
+    let mut runtime = parse(
+        r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "photos")
+        local image = {id="image", foldable=false, lines={}}
+        for i=1,6 do image.lines[i]={id=tostring(i),text=""} end
+        limits, wraps, clicks = 0, 0, {}
+        local function geometry(width, cell)
+          assert(width == 40)
+          return cell and (cell.width.."x"..cell.height) or "text"
+        end
+        image.line_limit = function(width, cell)
+          limits = limits + 1
+          measured = geometry(width, cell)
+          return ({["9x18"]=6, ["10x18"]=5, ["10x24"]=3, text=4})[measured]
+        end
+        b:replace { {id="title",lines={{id="title",text="Photos"}}}, image,
+          {id="after",lines={{id="caption",spans={{text="After 界"}, {text=" label"}}}}} }
+        naive.keymap.set("n", "<CR>", function(ctx)
+          table.insert(clicks, ctx.mount.."/"..ctx.target.item.."/"..ctx.target.line)
+        end, {buffer=b, target="item"})
+        ui.root(function()
+          return ui.row {
+            ui.document {key="a",buffer=b,activate_on_click=true,decorate=function(pos,width,cell)
+              if pos.item == "image" then drawn = geometry(width, cell) end
+            end},
+            ui.document {key="b",buffer=b,activate_on_click=true}
+          }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    runtime
+        .lua
+        .load(
+            r#"
+        local lent = ...
+        local wrap = lent.wrap_source
+        lent.wrap_source = function(text,...)
+          if text ~= "" then wraps = wraps + 1 end
+          return wrap(text,...)
+        end
+    "#,
+        )
+        .call::<()>(&runtime.lent)
+        .unwrap();
+    let mut app = App::default();
+    let mut rows = |cell, count: usize, label, limits| {
+        runtime.set_cell(cell);
+        let panes = runtime.compose(&mut app, 80, 20);
+        let mut hits = vec![];
+        for pane in panes {
+            let rows = &pane.list.as_ref().unwrap().rows;
+            assert_eq!(rows.len(), count + 2, "{label}");
+            for row in &rows[count..] {
+                hits.push(Command::ClickItem(pane.id, row.key.clone(), 0));
+            }
+        }
+        assert_eq!(hits.len(), 4);
+        for action in hits {
+            run(&mut runtime, &mut app, action);
+            runtime.compose(&mut app, 80, 20);
+        }
+        runtime.lua.load(r#"
+          local label, count, expected = ...
+          assert(measured == label and drawn == label)
+          assert(limits == expected and wraps == 4, limits.."/"..wraps)
+          assert(table.concat(clicks,",") == "a/image/"..count..",a/after/caption,b/image/"..count..",b/after/caption",table.concat(clicks,","))
+          clicks = {}
+        "#).call::<()>((label,count,limits)).unwrap();
+    };
+    rows(None, 4, "text", 2);
+    rows(Some((9, 18)), 6, "9x18", 4);
+    rows(Some((9, 18)), 6, "9x18", 4);
+    rows(Some((10, 18)), 5, "10x18", 6);
+    rows(Some((10, 24)), 3, "10x24", 8);
+    rows(None, 4, "text", 10);
+}
+
+#[test]
+fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "report")
+        local image = {id="chart", parent="section", foldable=false, lines={}}
+        for i=1,6 do image.lines[i]={id=tostring(i),text=""} end
+        calls = 0
+        image.line_limit = function(_,cell)
+          calls = calls+1
+          return cell and cell.height == 24 and 3 or 6
+        end
+        local items = {{id="section",lines={{id="header",text="Chart"}}},image}
+        for i=1,15 do
+          items[#items+1]={id=tostring(i),lines={{id="body",text="Text 界 sample "..i}}}
+        end
+        b:replace(items)
+        local revision = b.revision
+        naive.keymap.set({"n","x"}, "X", function(ctx)
+          assert(b.revision == revision)
+          local a,c = ctx.anchor,ctx.cursor
+          snapshot = table.concat({ctx.mount,tostring(ctx.reader:folded("section")),
+            ctx.top.item,c.item,c.line,c.byte,a and a.byte or "-"}, "/")
+        end,{buffer=b})
+        ui.root(function()
+          return ui.row {ui.document {key="a",buffer=b},ui.document {key="b",buffer=b}}
+        end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    runtime.set_cell(Some((9, 18)));
+    let panes = runtime.compose(&mut app, 80, 8);
+    let (a, b) = (panes[0].id, panes[1].id);
+    let mut check = |panel, cell, keys: &str, expected| {
+        runtime.set_cell(cell);
+        runtime.compose(&mut app, 80, 8);
+        run(&mut runtime, &mut app, Command::FocusPanel(panel));
+        runtime.compose(&mut app, 80, 8);
+        let mut pending = PendingKeys::default();
+        for key in keys.chars() {
+            if let Some(command) = pending.push_for(&app, key, |_| panic!("unexpected binding")) {
+                run(&mut runtime, &mut app, command);
+                runtime.compose(&mut app, 80, 8);
+            }
+        }
+        assert_eq!(
+            runtime.lua.globals().get::<String>("snapshot").unwrap(),
+            expected
+        );
+    };
+    check(b, Some((9, 18)), "zaX", "b/true/section/section/header/0/-");
+    check(a, Some((9, 18)), "G0wwviwX", "a/false/8/15/body/14/9");
+    check(a, Some((10, 24)), "X", "a/false/8/15/body/14/9");
+    check(a, None, "Xy", "a/false/8/15/body/14/9");
+    check(a, None, "gg6jX", "a/false/section/chart/6/0/-");
+    check(a, Some((10, 24)), "X", "a/false/section/chart/3/0/-");
+    check(b, Some((10, 24)), "X", "b/true/section/section/header/0/-");
+    runtime
+        .lua
+        .load("assert(calls == 5, calls); assert(require('naive.objects').get().text == 'sample')")
+        .exec()
+        .unwrap();
+}
+
+#[test]
+fn render_rejects_effects_even_through_saved_functions_and_recovers() {
+    for effect in [
+        "timer(0, print)",
+        "redraw()",
+        "subscribe('session.enter', print)",
+        "naive.group('broken'):on('session.enter', print)",
+        "stat('/tmp')",
+        "io.open('/tmp')",
+        "naive.sessions.on_enter(print)",
+        "naive.ui.loader(print)",
+        "naive.cancel_timer(print)",
+        "naive.system({'echo'})",
+        "naive.net.connect({host = 'localhost', port = 4}, {})",
+    ] {
+        let mut config = parse(&format!(r#"
+            local timer, redraw, subscribe, stat = naive.defer, naive.ui.redraw, naive.on, naive.fs.stat
+            local function effect() {effect} end
+            require("naive.defaults").setup {{ sidebar = function() effect() end }}
+            naive.keymap.set("n", "<leader>b", function()
+                redraw()
+                timer(0, print)
+                require("naive.defaults").setup()
+            end)
+        "#)).unwrap();
+        let mut app = App::default();
+        app.open("/project".into());
+        let rt = &mut config.runtime;
+        rt.compose(&mut app, 100, 12);
+        assert!(
+            app.notice().unwrap_or_default().contains("during render"),
+            "{effect}: {:?}",
+            app.notice()
+        );
+        run(rt, &mut app, leader_callback(&config.keymap, 'b'));
+        assert_eq!(rt.compose(&mut app, 100, 12).len(), 5);
+    }
+}
+
+#[test]
+fn loaders_publish_only_successful_render_requests_and_coalesce_before_dispatch() {
+    let mut config = parse(
+        r#"
+        local seen = {}
+        local request = naive.ui.loader(function(key, value)
+            table.insert(seen, key .. value)
+        end, 1)
+        local function cancelled() table.insert(seen, "cancelled") end
+        naive.defer(0, cancelled)
+        naive.cancel_timer(cancelled)
+        local root = naive.ui.root()
+        naive.ui.root(function(ctx)
+            request("item", ctx.width)
+            request("overflow", ctx.width)
+            if ctx.width == 102 then error("failed frame") end
+            return root(ctx)
+        end)
+        naive.keymap.set("n", "<leader>b", function()
+            naive.notify(table.concat(seen, ","))
+        end)
+    "#,
+    )
+    .unwrap();
+    let mut app = App::default();
+    app.open("/project".into());
+    let rt = &mut config.runtime;
+    for width in 100..103 {
+        rt.compose(&mut app, width, 12);
+    }
+    assert!(app.notice().unwrap_or_default().contains("failed frame"));
+    rt.update(&mut app, Msg::Timer);
+    run(rt, &mut app, leader_callback(&config.keymap, 'b'));
+    assert_eq!(notification(rt).as_deref(), Some("item101"));
 }

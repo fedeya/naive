@@ -2,8 +2,6 @@ local http = require("naive.github.http")
 local request, graphql = http.request, http.graphql
 local M = {}
 
--- Both file endpoints use numbered pages. Keep the original API path even
--- when GitHub returns a different URL in the Link header.
 local function paginate(path, done)
   local result = {}
   local function next_page()
@@ -69,7 +67,6 @@ function M.activity(pr, done)
   end)
 end
 
--- Request GitHub's rendered bodies and retain Markdown for bot reports and fallback.
 local membership = [[
   stack {
     number baseRefName size
@@ -99,7 +96,7 @@ local overview = [[
           nodes { id author { login } body bodyHTML submittedAt state }
         }
         commits(last:1) @include(if:$withChecks) {
-          nodes { commit { statusCheckRollup { contexts(first:100, after:$checks) {
+          nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checks) {
             pageInfo { hasNextPage endCursor }
             nodes {
               ... on CheckRun {
@@ -169,6 +166,11 @@ function M.patch(pr, oid, done)
   end)
 end
 
+function M.same_revision(data, reviewed)
+  return data.headRefOid == reviewed.headRefOid and data.baseRefOid == reviewed.baseRefOid
+    and data.baseRefName == reviewed.baseRefName and data.headRefName == reviewed.headRefName
+end
+
 function M.read(pr, done)
   local vars = variables(pr)
   local snapshot
@@ -190,7 +192,11 @@ function M.read(pr, done)
       if type(pull) ~= "table" or type(pull.headRefOid) ~= "string" or not pull.state or not pull.changedFiles then
         return done(nil, "Incomplete GitHub response")
       end
-      if snapshot and snapshot.headRefOid ~= pull.headRefOid then return done(nil, "PR changed · refresh") end
+      if snapshot and (not M.same_revision(snapshot, pull) or snapshot.state ~= pull.state
+        or snapshot.isDraft ~= pull.isDraft or type(snapshot.stack) ~= type(pull.stack)
+        or (pull.mergeable == "CONFLICTING" and snapshot.mergeable ~= pull.mergeable)) then
+        return done(nil, "PR changed · refresh")
+      end
       local comments, reviews, commits = pull.comments, pull.reviews, pull.commits
       if not snapshot then
         snapshot = pull
@@ -207,9 +213,13 @@ function M.read(pr, done)
         local tip = commits.nodes[1]
         local rollup = type(tip) == "table" and type(tip.commit) == "table" and tip.commit.statusCheckRollup
         if type(rollup) == "table" then
+          if tip.commit.oid ~= snapshot.headRefOid then return done(nil, "PR changed · refresh") end
+          snapshot.checkState = rollup.state
           if not collect(rollup.contexts, snapshot.statusCheckRollup, "checks", "withChecks") then
             return done(nil, "Incomplete GitHub response")
           end
+        elseif vars.checks then
+          return done(nil, "Incomplete GitHub response")
         else vars.withChecks = false end
       end
       if vars.withComments or vars.withReviews or vars.withChecks then return page() end
@@ -247,8 +257,6 @@ local replies = [[
   }
 ]]
 
--- Each nested comments connection has its own cursor. Publish the snapshot
--- only after both levels have finished, keeping the previous one on error.
 function M.threads(pr, done)
   local vars = variables(pr)
   local result, sha = {}, pr.data.headRefOid
@@ -288,8 +296,6 @@ function M.threads(pr, done)
   page()
 end
 
--- A branch walk can find siblings, forks and unrelated PRs. Only GitHub
--- membership and positions can authorize a prefix for an atomic merge.
 local function native(stack, number)
   if type(stack) ~= "table" then return end
   if type(stack.entries) ~= "table" or type(stack.entries.nodes) ~= "table" or not stack.number then
@@ -348,7 +354,6 @@ function M.merge_stack(pr, payload, done)
   local target = reviewed.entries[count]
   local vars = variables(pr)
   vars.number = target.number
-  -- GitHub pins the top SHA. Recheck every dependency before submitting.
   graphql([[
     query ReviewMerge($owner:String!, $name:String!, $number:Int!) {
       repository(owner:$owner, name:$name) { pullRequest(number:$number) { ]] .. membership .. [[ } }
@@ -370,9 +375,6 @@ function M.merge_stack(pr, payload, done)
   end)
 end
 
--- Each pull request names the branch it lands on, so a stack is a chain of
--- open pull requests through those branches. GitHub's own stacks use the same
--- chain, and so do the ones made by hand or by another tool.
 local member = "number title isDraft mergeable headRefName baseRefName isCrossRepository"
 local stack = [[
   query ReviewStack($owner:String!, $name:String!, $below:String!, $above:String!,
@@ -390,8 +392,6 @@ local stack = [[
 ]]
 local stack_limit = 12
 
--- Walk down to the pull request that lands first, then up through the ones
--- that depend on this one. `entries` reads in the order they can merge.
 function M.stack(pr, done)
   local data = pr.data
   local vars = variables(pr)
@@ -402,7 +402,6 @@ function M.stack(pr, done)
     number = number, title = data.title, isDraft = data.isDraft, mergeable = data.mergeable, current = true,
   } }, { [number] = true }
   local result = { base = data.baseRefName, entries = entries }
-  -- A fork keeps its head branch elsewhere, so nothing here can build on it.
   local below, above = data.baseRefName, { not data.isCrossRepository and data.headRefName or nil }
   local function walk()
     local head = table.remove(above, 1)
@@ -419,7 +418,6 @@ function M.stack(pr, done)
       local trunk = type(repo.defaultBranchRef) == "table" and repo.defaultBranchRef.name
       local function members(connection, branch)
         local found = {}
-        -- Stacks end at the default branch, even when it has a pull request of its own.
         if branch == trunk or type(connection) ~= "table" or type(connection.nodes) ~= "table" then return found end
         for _, item in ipairs(connection.nodes) do
           if type(item) == "table" and type(item.number) == "number" and not seen[item.number] then
@@ -430,7 +428,6 @@ function M.stack(pr, done)
         return found
       end
       local parent
-      -- A fork's branch can share the name of the base without being it.
       for _, item in ipairs(members(repo.below, below)) do
         if not item.isCrossRepository then parent = item break end
       end

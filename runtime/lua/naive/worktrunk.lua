@@ -1,5 +1,3 @@
--- Worktrunk asks for permission before creating a worktree. Its approval
--- store covers all project commands, including ones unrelated to switch.
 local M = {}
 local ui = naive.ui
 local manual = "Run wt config approvals add in a terminal to review project commands"
@@ -36,7 +34,6 @@ end
 local function review_lines(root, commands, width)
   local lines = {}
   local function append(text, style)
-    -- Literal text, including multiline shell commands and Markdown punctuation.
     for _, line in ipairs(require("naive.ui.questions").lines({ approval = true }, text, width - 6)) do
       for _, span in ipairs(line) do
         span.style = style
@@ -200,8 +197,6 @@ function M.review(argv, root, opts, report, session)
     return argv
   end
 
-  -- Feed both operations the same file bytes. An edit between verification
-  -- and saving cannot give approval to a command the user never saw.
   report("Checking Worktrunk commands")
   local env = {}
   for key, value in pairs(opts.env or {}) do

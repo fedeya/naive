@@ -1,4 +1,3 @@
--- Run with --config examples/inbox.lua. The plugin only uses public APIs.
 local app = naive.headless.new { width = 146, height = 27 }
 app:open("/work/reports")
 app:feed("<Esc><leader>D")
@@ -49,8 +48,6 @@ app:lua([[check(first, "d12", "title")]])
 app:feed("k<CR>")
 app:lua([[assert(naive.windows.current().primary.key == "detail/d9")]])
 
--- The same document in two slots and in the root. Reorder the slots,
--- change one projection and check that the other readers are unaffected.
 local slots = naive.headless.new { width = 140, height = 25 }
 slots:open("/work/test")
 slots:feed("<Esc>")
@@ -112,8 +109,6 @@ slots:click(2, 2)
 slots:feed("X")
 slots:lua([[assert(last[1] == "root" and last[3] == "i3")]])
 
--- Readers pin a named resource even in another provider's hidden window.
--- Staged actions and saved selections cannot escape either failure path.
 for _, failure in ipairs { "Duplicate", "bad row" } do
   local client = naive.headless.new { width = 130, height = 22 }
   client:open("/work/example")
@@ -193,8 +188,6 @@ for _, failure in ipairs { "Duplicate", "bad row" } do
   ]], "broken root")
 end
 
--- Cover and an unrelated failing plugin both unpublish actions. Neither
--- removes the two root slots. A successful layout without them does.
 local root = naive.headless.new { width = 100, height = 25 }
 root:open("/work/cover")
 root:feed("<Esc>")
@@ -258,7 +251,6 @@ root:lua("removed = true")
 root:wait(50)
 root:lua("assert(disposed == 2 and not pcall(a.replace, a, {}))")
 
--- A primary change keeps the host and restores the original projection.
 app:feed("q")
 app:lua([[
   check(first, "d9", "title")
@@ -273,8 +265,6 @@ app:lua([[
 ]])
 app:lua([[check(first, "d9", "title")]])
 
--- Visual Enter never calls the normal action. Wheel input scrolls the
--- viewport independently of both visual endpoints, even offscreen.
 local wheel = naive.headless.new { width = 80, height = 12 }
 wheel:open("/work/wheel")
 wheel:feed("<Esc>")
@@ -310,8 +300,6 @@ wheel:scroll(2,2,"down")
 wheel:feed("X<CR>")
 wheel:lua([[assert(top ~= "r1" and cursor == top and normal == top and not anchor)]])
 
--- The overlay covers the whole rectangle. The lower reader must not
--- see a press or wheel event through the title, border or footer.
 local layers = naive.headless.new { width = 142, height = 36 }
 layers:open("/work/layers")
 layers:feed("<Esc>")
@@ -375,8 +363,6 @@ layers:lua([[
 layers:lua([[upper = naive.windows.current().id; naive.windows.place(lower, {maximized=true})]])
 layers:lua([[assert(not naive.windows.get(upper).floating and not naive.windows.get(upper).visible)]])
 
--- Store a visual range spanning rows of one logical line. Keep the source
--- positions when a wider frame puts those rows under different breaks.
 local wrap = naive.headless.new { width = 40, height = 10 }
 wrap:open("/work/wrap")
 wrap:feed("<Esc>")
@@ -406,8 +392,6 @@ wrap:lua([[assert(naive.ui.selection().items[1].item == "b")]])
 wrap:feed("kX")
 wrap:lua([[assert(cursor == 240 and not anchor)]])
 
--- The plugin supplies actions and content only. Text input follows the
--- same path through a float, a split and the editable session draft.
 local vim = naive.headless.new { width = 136, height = 28 }
 vim:open("/work/reader")
 vim:feed("<Esc><leader>D^viw")
@@ -474,8 +458,6 @@ vim:lua([[data[2].lines[1].text="replacement"; words:replace(data)]])
 vim:feed("w")
 vim:lua([[expect_register("o","character")]])
 
--- A pending operator cannot trigger an item action or interrupt. Ordinary
--- refreshes preserve stable ranges and replacing covered text cancels them.
 vim:feed("gg0diwxiX")
 vim:lua([[
   assert(point.cursor.byte == 0 and point.cursor.item == "first")
@@ -502,8 +484,6 @@ wrap:lua([[assert(cursor==120)]])
 wrap:feed("ygj")
 wrap:lua([[assert(require("naive.objects").get().text == ("界"):rep(35))]])
 
--- Check the composed colors, including the cells immediately outside "the".
--- A cursor-line background here can mask the theme's text selection.
 local themes = naive.headless.new { width = 136, height = 28 }
 themes:open("/work/colors")
 local schemes = themes:lua([[
@@ -550,7 +530,6 @@ for name in schemes:gmatch("[%w%-]+") do
   themes:feed("<Esc>q")
 end
 
--- Character selections include a blank line's separator only when one exists.
 vim:lua([[
   data = { { id = "words", lines = {
     { id = "a", text = "one two" }, { id = "b", text = "" },
@@ -565,7 +544,6 @@ vim:lua([[expect_register("one two\n\n", "character")]])
 vim:feed("GvyX")
 vim:lua([[expect_register("", "character"); assert(not point.anchor and not point.shape)]])
 
--- Invalidation drains one unfinished operator without applying it to a new revision.
 vim:feed('gg0"ayiwy')
 vim:lua([[words:replace(data)]])
 vim:feed("iwX")
@@ -604,7 +582,6 @@ local function draft_with(text)
   return draft
 end
 
--- Both sources remember a failed find, including its direction and till offset.
 vim:lua([[
   data[1].lines = { { id = "a", text = "a b c" }, { id = "b", text = "a dzefzgh" } }
   words:replace(data)
@@ -617,7 +594,6 @@ for keys, char in pairs { ["fbfzj0;"] = "z", ["fbfzj$,"] = "z", ["fbtzj0;"] = "d
   end
 end
 
--- The two links occupy a single displayed row, but several source rows.
 local links = "see x @[Review](session:0190aaaa-bbbb-cccc-dddd-eeeeffff0000) and then "
   .. "@[Plan](session:0190aaaa-bbbb-cccc-dddd-eeeeffff0001) end"
 local tail = "second line\nthird"
@@ -636,8 +612,6 @@ local first = assert(wrapped:screen():match("@Plan end(x+)"))
 check_draft(wrapped, "gjrQ", links .. first .. "Q" .. ("x"):rep(79 - #first))
 check_draft(wrapped, "ugg0dgj", ("x"):rep(80 - #first))
 
--- Character ranges include real separators, even across an empty line.
--- The same commands reach the native object through visual and operator modes.
 local paired = { "(界 (é)", "", "👩‍💻 end)", [=["one\"two"]=], "(missing" }
 local source = table.concat(paired, "\n")
 vim:lua(([[
@@ -663,7 +637,6 @@ end
 check_draft(edited, "2G0di(", '()\n' .. paired[4] .. '\n(missing')
 check_draft(edited, "u", source)
 
--- A standalone document mark can join a draft grapheme across a block put.
 local function block_from_document(text, mark)
   local draft = draft_with(text)
   draft:lua(([[
@@ -699,7 +672,6 @@ for _, put in ipairs { "p", "lP" } do
   check_draft(draft, "u", "(keep)")
   check_draft(draft, "<C-r>di(", joined)
   check_register(draft, accent, "block")
-  -- A failed visual object leaves the original one-grapheme selection intact.
   check_draft(draft, "vi(y", joined)
   check_register(draft, "(" .. accent, "character")
   check_draft(draft, "x", "keep)")

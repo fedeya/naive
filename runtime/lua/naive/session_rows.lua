@@ -1,4 +1,3 @@
--- Rows that the session lists share.
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 local organize = require("naive.sessions")
@@ -61,8 +60,6 @@ function M.heading(target, label, count, state, opts)
   }
 end
 
--- What plugins add to a row. Their details come first, because a short row
--- drops the last ones.
 ---@param session Naive.Session
 ---@param sessions Naive.Session[]
 ---@param left Naive.Span[]

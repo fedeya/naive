@@ -81,7 +81,6 @@ pub(crate) fn paint(
         }
         let mut cells: Vec<Cell> = run.iter().map(|(_, cell)| (*cell).clone()).collect();
         if decoration.underline != 0 {
-            // Terminals that only know plain underlines ignore the second one.
             write!(out, "\x1b[4m\x1b[4:{}m", decoration.underline)?;
             for cell in &mut cells {
                 cell.modifier.remove(Modifier::UNDERLINED);

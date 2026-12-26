@@ -1,9 +1,6 @@
--- Runs with naive.pack.add("naive.epic") as its configuration.
 local app = naive.headless.new({ width = 130, height = 30 })
 local function shows(text) assert(app:screen():find(text, 1, true), app:screen()) end
 
--- The command defers submission. On busy machines a single frame can take
--- longer than the delay between setting the draft and submitting it.
 local function wait_turn(client, count)
   for _ = 1, 40 do
     if client:inspect().turns == count then return end
@@ -12,7 +9,6 @@ local function wait_turn(client, count)
   assert(client:inspect().turns == count, client:screen())
 end
 
--- A new session becomes the coordinator, from the command line or the composer.
 for _, keys in ipairs({ "<Esc>:epic Move login<CR>", "i/epic Move login<CR>" }) do
   local new = naive.headless.new()
   new:open("/work/api")
@@ -25,7 +21,6 @@ for _, keys in ipairs({ "<Esc>:epic Move login<CR>", "i/epic Move login<CR>" }) 
   ]])
 end
 
--- In a conversation the agent starts it, because it knows what was settled.
 app:open("/work/api")
 app:submit("Explain the login")
 app:notify("reply", { session = 1, text = "It uses cookies" })
@@ -64,7 +59,6 @@ app:feed("<Esc>:epics<CR>")
 shows("1 of 2 done · 1 working · 1 question")
 local function hides(text) assert(not app:screen():find(text, 1, true), app:screen()) end
 
--- Questions and open tasks are on top. Finished tasks, decisions and long items fold.
 assert(app:screen():find("Open questions  1.*Drop /v1.*Tasks  1.*Test expiry.*▸ 1 done.*Plan  1.*▸ Replace.*▸ Decisions  1"),
   app:screen())
 hides("last")
@@ -73,11 +67,9 @@ app:feed("G<CR>")
 shows("• Opaque tokens")
 app:feed("k<CR>")
 shows("last")
--- Any row of an open item folds it again.
 app:feed("gj<CR>")
 hides("last")
 
--- A visible epic follows its tasks. Enter opens the selected one.
 app:lua([[
   naive.emit("session.signal", { session = naive.sessions.list({ id = 1 })[1], data = { kind = "token_usage", tokens = 1200 } })
   naive.emit("session.signal", { session = naive.sessions.list({ id = 2 })[1], data = { kind = "token_usage", tokens = 5000 } })
@@ -98,7 +90,6 @@ shows("1 of 2 done")
 app:feed("gg4j<CR>")
 assert(app:screen():find("▾ 1 done[^\n]*\n[^\n]*✓ Port tokens"), app:screen())
 
--- The next prompt of a task has what changed in the notes, once.
 local notes = naive.headless.new()
 notes:open("/work/api")
 notes:submit("Explain the login")
@@ -123,7 +114,6 @@ notes:lua([[assert(context:find("changed since you last saw them:\n%- Decisions:
 prompt()
 notes:lua("assert(context == nil, context)")
 
--- Two widths of one resource. The editor and the incoming tasks are synthetic.
 local readers = naive.headless.new { width = 170, height = 18 }
 readers:open("/work/reports")
 readers:submit("Plan rollout")
@@ -187,7 +177,6 @@ readers:feed("k0wviwy")
 assert(readers:inspect().clipboard == "the", readers:screen())
 readers:feed("0Vy")
 assert(readers:inspect().clipboard == note:gsub("[*`]", ""))
--- Put the top of the viewport inside the selected line.
 readers:resize(170, 10)
 readers:feed("gg4j0v5gjX")
 readers:lua([[
@@ -201,7 +190,6 @@ readers:lua([[
   assert(state.window == first and state.cursor.item:find("Plan"))
   add("Inserted")
 ]])
--- Let the scheduled poll run, then test deletion before the next one.
 readers:lua([[require("naive.epic").poll_ms = 60000]])
 readers:wait(200)
 readers:lua("naive.windows.focus(second)")
@@ -236,7 +224,6 @@ for _, w in ipairs(readers:inspect().windows) do
   end
 end
 assert(wide[3] > narrow[3])
--- Open the section in the wider reader. Its nested note stays closed.
 readers:click(wide[1]+5, wide[2]+3)
 assert(readers:screen():find("▸ Check") and readers:screen():find("▾ Check"), readers:screen())
 readers:lua([[naive.sessions.set_link(4, "naive:subagent")]])
@@ -249,8 +236,6 @@ readers:lua("naive.windows.focus(first)")
 readers:feed("q")
 readers:lua("assert(not naive.windows.get(first) and naive.windows.get(second))")
 
--- Header-only updates preserve pending commands, visual endpoints and the
--- source revision. Invalid intermediate saves leave the last good text live.
 local outline = naive.headless.new { width = 108, height = 30 }
 outline:open("/work/reports")
 outline:submit("Review rollout")
@@ -319,8 +304,6 @@ outline:lua([[save("- Recovered after the next valid save")]])
 outline:wait(150)
 assert(outline:screen():find("Recovered after the next valid save"), outline:screen())
 
--- Revalidate only the presented task. Another task can finish before the
--- next poll, while a missing or rebound target must cancel the action.
 local function task_client()
   local client = naive.headless.new { width = 120, height = 20 }
   client:open("/work/api")

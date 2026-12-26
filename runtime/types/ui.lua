@@ -413,7 +413,7 @@
 
 ---@class Naive.DocumentMount: Naive.Size
 ---@field navigate? {from?: Naive.Document, item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
----@field decorate? fun(pos: Naive.DocumentPosition, width: integer): Naive.StyledLine?
+---@field decorate? fun(pos: Naive.DocumentPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
 ---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
 ---@field key string
@@ -421,6 +421,7 @@
 ---@field title? string
 
 ---@class Naive.UI
+---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
 ---@field parts fun(entries: table[]): Naive.Parts

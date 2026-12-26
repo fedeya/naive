@@ -1,9 +1,6 @@
 local acp = require("naive.backends.acp")
 local worker = naive --[[@as Naive.Worker]]
 
--- "agy models" lists each thinking level as a separate model. ACP selects
--- the base model and thought_level independently. Prefer the session's
--- exact catalog once it opens, including model-specific thinking levels.
 local function discover(publish)
   local levels = { none = true, low = true, medium = true, high = true, xhigh = true, max = true }
   local models, seen = {}, {}
@@ -35,8 +32,6 @@ local function discover(publish)
   }):close()
 end
 
--- agy drops both audience annotations and message IDs on session/load.
--- Delimit even custom instructions so replay doesn't depend on today's config.
 local opening, closing = "<naive-instructions>\n", "\n</naive-instructions>"
 local legacy = "You are running in Naive. Naive tools operate on this session.\n\n"
 local function is_instructions(text)

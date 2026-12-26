@@ -142,7 +142,6 @@ mod tests {
         assert_eq!(resolved(&none, &defaults), ["small", "medium"]);
         let session = layer(&[("effort", "ultra")]);
         assert_eq!(resolved(&session, &none), ["large", "ultra"]);
-        // The small model has no such level, so the next layer decides.
         assert_eq!(resolved(&session, &defaults), ["small", "medium"]);
         assert_eq!(resolved(&layer(&[("model", "gone")]), &none)[0], "large");
 

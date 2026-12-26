@@ -1,5 +1,3 @@
--- Presentation only. A wrapped line keeps both coordinates and its source
--- index even if a plugin hides the gutter or replaces every highlight.
 local ui = naive.ui
 
 return function(patch, width, opts)

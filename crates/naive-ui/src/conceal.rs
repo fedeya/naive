@@ -40,7 +40,6 @@ impl DraftLayout {
         if byte >= shown.end {
             return original.end + (byte - shown.end);
         }
-        // Mirror the caret projection inside a retained label.
         original.start
             + matching_byte(
                 &self.text(source)[shown.start..byte],
@@ -111,7 +110,6 @@ impl DraftCursor {
             }
             text.push_str(&source[start..span.range.start]);
             if span.range.contains(&at) {
-                // Keep the cursor on a visible grapheme even inside a hidden suffix.
                 cursor = text.len() + matching_byte(&source[span.range.start..at], &span.text);
             }
             record(text.len()..text.len() + span.text.len(), span.range.clone());

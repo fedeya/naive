@@ -1,10 +1,7 @@
--- A resource owns snapshots and mappings. A slot owns reading positions,
--- including the last position in each projection it has shown.
 return function(lent, entry_for)
   local api, ui = {}, naive.ui
   local keys = lent.reader_keys
   require("naive.text_keys")(keys)
-  -- Consume edit attempts before workspace fallbacks (notably interrupt).
   keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
   keys.motions.za = "fold"
   keys.operators.d, keys.operators.c = "delete", "change"
@@ -98,13 +95,17 @@ return function(lent, entry_for)
 
   local hooks, waiting = {}, {}
   function naive.keymap.after_setup(run)
+    lent.outside_render("naive.keymap.after_setup")
     assert(type(run) == "function")
     local hook = { run = run }
     hooks[#hooks + 1] = hook
     for buffer, data in pairs(models) do
       if data.ready and not data.entry.disposed then run(buffer) end
     end
-    return function() hook.run = nil end
+    return function()
+      lent.outside_render("removing a keymap setup hook")
+      hook.run = nil
+    end
   end
 
   function lent.finish_buffers(value)
@@ -137,6 +138,7 @@ return function(lent, entry_for)
   end
 
   function api._map(mode, keys, callback, opts, motion)
+    lent.outside_render("changing buffer mappings")
     local data = model(opts.buffer)
     assert(not opts.expr or type(callback) == "function", "expr mappings require a function")
     assert(not opts.target or opts.target == "item", "expected item target")
@@ -165,8 +167,6 @@ return function(lent, entry_for)
     if row then return { item = row.item, line = row.line, byte = row.byte } end
   end
 
-  -- Split the source runs at the reader's byte boundaries, never at
-  -- character counts or the display width of a preceding wide glyph.
   local function fragments(line, source)
     if not line.spans then return end
     local part, base = 1, 0
@@ -193,12 +193,31 @@ return function(lent, entry_for)
     end
   end
 
-  -- A layout contains only data. Never retain the renderer or action
-  -- closures of an earlier scene. A fold changes just this reader's layout.
-  local function layout(data, width, folds)
+  local function measure(item, width, cell)
+    local count = item.line_limit(width, cell)
+    assert(math.type(count) == "integer" and count >= 1 and count <= #item.lines, "invalid placeholder height")
+    return count
+  end
+
+  local function layout(data, width, folds, cell, previous, limits)
     local source = lent.source()
     local rows, by_id, lines, logical, first = {}, {}, {}, {}, {}
     local hidden, closed, rendered, starts, foldable = {}, {}, {}, {}, {}
+    limits = limits or {}
+    local function reuse(item, index, line)
+      local number = previous.first[item.id] + index - 1
+      lent.reuse_source(source, previous.source, number)
+      logical[#logical + 1] = previous.logical[number]
+      local wraps = {}
+      lines[item.id][line.id] = wraps
+      for i, old in ipairs(previous.lines[item.id][line.id]) do
+        serial = serial + 1
+        local row = { id = serial, index = #rows + 1, number = #logical, item = item.id, line = line.id,
+          byte = old.byte, text = old.text, indent = old.indent, style = old.style, preview = old.preview }
+        rows[row.index], wraps[i], by_id[serial] = row, row, row
+        rendered[row.index] = previous.rendered[old.index]
+      end
+    end
     local function append(item)
       local item_lines = {}
       first[item.id], starts[item.id] = #logical + 1, #rows + 1
@@ -211,8 +230,12 @@ return function(lent, entry_for)
       local can_fold = item.children or #item.lines > 1
       local count = folded and 1 or #item.lines
       if item.line_limit then
-        count = item.line_limit(width)
-        assert(math.type(count) == "integer" and count >= 1 and count <= #item.lines, "invalid placeholder height")
+        count = limits[item.id] or measure(item, width, cell)
+        limits[item.id] = count
+      elseif previous then
+        for n = 1, count do reuse(item, n, item.lines[n]) end
+        foldable[item.id], closed[item.id] = previous.foldable[item.id], folded
+        return
       end
       for n = 1, count do
         local line = item.lines[n]
@@ -221,8 +244,6 @@ return function(lent, entry_for)
         local indent = gutter + inset
         local room = math.max(1, width - indent)
         local text, suffix = line.text
-        -- A closed preview indexes only the visible prefix. Use the same
-        -- grapheme boundaries as normal layout, including wide characters.
         if item.preview and folded then
           can_fold = can_fold or naive.str.width(text) > room
           if not can_fold and text:find("%c") then
@@ -281,7 +302,22 @@ return function(lent, entry_for)
       end
     end
     return { source = source, first = first, logical = logical, revision = data.revision, width = width,
+      limits = limits,
       rows = rows, by_id = by_id, lines = lines, hidden = hidden, closed = closed, rendered = rendered, starts = starts, foldable = foldable }
+  end
+
+  local function remeasure(data, view, folds, cell)
+    local limits, changed = {}, false
+    for _, item in ipairs(data.items) do
+      local old = view.limits[item.id]
+      if old then
+        local count = measure(item, view.width, cell)
+        limits[item.id] = count
+        if old ~= count then changed = true end
+      end
+    end
+    if changed then return layout(data, view.width, folds, cell, view, limits) end
+    return view
   end
 
   local function locate(view, pos)
@@ -296,8 +332,6 @@ return function(lent, entry_for)
     return wraps[lo].index
   end
 
-  -- Refresh may reorder unrelated items. Only keep a selection if every
-  -- covered line survives, in order, with the same source bytes.
   local function unchanged(prior, view, at, start)
     local before = prior.layout
     if not at or not prior.marked then return false end
@@ -323,13 +357,11 @@ return function(lent, entry_for)
     return table.concat(text)
   end
 
-  function ui._document(node, host, key, width, height, cursor, anchor, wheel)
+  function ui._document(node, host, key, width, height, cursor, anchor, wheel, cell)
     local buffer = node.buffer
     local data = model(buffer)
     local slot = slots[key]
     local prior = slot and slot.readers[buffer] or {}
-    -- A request may target a different projection or a presently hidden
-    -- item. Consume it only when this reader is successfully published.
     local jump = node.navigate
     local requested = jump and jump ~= prior.navigation
     local from = requested and jump.from and slot and slot.readers[jump.from]
@@ -348,11 +380,13 @@ return function(lent, entry_for)
       end
     end
     local active = presented[key]
+    local w, h = cell and cell.width, cell and cell.height
     if not active or active.buffer ~= buffer or prior.fold_changed or not view or view.width ~= width or view.revision ~= data.revision then
-      view = layout(data, width, folds)
+      view = layout(data, width, folds, cell)
+    elseif next(view.limits) and (prior.cell_width ~= w or prior.cell_height ~= h) then
+      view = remeasure(data, view, folds, cell)
     end
     local rows = view.rows
-    -- Adopt pending motion only from this reader's last published rows.
     local old, mark = prior.cursor, prior.anchor
     if prior.layout and prior.layout.by_id[cursor] then
       if cursor ~= prior.selected then old = prior.layout.by_id[cursor] end
@@ -363,8 +397,15 @@ return function(lent, entry_for)
     if requested and view.starts[jump.item] then
       old, mark = rows[view.starts[jump.item]], nil
     end
-    local at, start = locate(view, old), locate(view, mark)
-    -- If an edit shortened a line, keep a valid grapheme boundary.
+    local function restore(pos)
+      local index = locate(view, pos)
+      if not index and pos and view.limits[pos.item] and prior.layout
+        and prior.layout.revision == view.revision and prior.layout.limits[pos.item] then
+        return view.starts[pos.item] + view.limits[pos.item] - 1
+      end
+      return index
+    end
+    local at, start = restore(old), restore(mark)
     local function clamp(pos, index)
       if not index then return end
       local row = rows[index]
@@ -373,11 +414,8 @@ return function(lent, entry_for)
       result.byte = lent.source_byte(view.source, index, pos.byte)
       return result
     end
-    -- A resize can change a closed preview's visible prefix without
-    -- changing its logical identity. Reproject the endpoints in that case.
     if start and (from or prior.fold_changed or prior.layout.revision ~= view.revision)
       and not unchanged(prior, view, at, start) then
-      -- Never export a range covering replacement text.
       start = nil
     end
     if at then old = clamp(old, at) end
@@ -389,10 +427,10 @@ return function(lent, entry_for)
       old = rows[at]
     end
     local last_top = math.max(1, #rows - height + 1)
-    local previous_top = locate(view, prior.top)
+    local previous_top = restore(prior.top)
     local top = math.min(previous_top or 1, last_top)
     local scrolling = wheel and wheel ~= 0
-    local reveal = locate(view, prior.reveal)
+    local reveal = restore(prior.reveal)
     if reveal then
       top = math.min(last_top, math.max(1, math.min(top, reveal), reveal - height + 1))
     end
@@ -400,7 +438,6 @@ return function(lent, entry_for)
     if reveal then
       scrolling = true
     elseif start and (scrolling or (prior.scrolled and not motion and cursor == prior.selected)) then
-      -- The active end may be offscreen until the next keyboard motion.
       scrolling = true
     elseif scrolling and at > 0 then
       local visible = math.max(top, math.min(top + height - 1, at))
@@ -408,11 +445,10 @@ return function(lent, entry_for)
     else
       top = math.max(1, math.min(top, at), at - height + 1)
     end
-    -- A wider row can start before the original viewport byte. Keep
-    -- that byte so narrowing again restores the same portion of the line.
     local origin = top == previous_top and clamp(prior.top, top) or rows[top]
     local state = motion or prior
     local reader = {
+      cell_width = w, cell_height = h,
       navigation = jump, shape = start and state.shape, column = state.column or false, find = state.find,
       goal = state.goal, display = state.display,
       cursor = position(old), anchor = start and position(mark), top = position(origin), index = at,
@@ -440,7 +476,7 @@ return function(lent, entry_for)
     function spec.render(row, flags)
       local result = { view.rendered[row.index] or { ui.span(row.text, row.style) } }
       if node.decorate then
-        local style = node.decorate(position(row), width)
+        local style = node.decorate(position(row), width, cell)
         if style then
           local line = { table.unpack(result[1]) }
           line.background, line.graphics, line.pixels = style.background, style.graphics, style.pixels
@@ -674,8 +710,6 @@ return function(lent, entry_for)
     return spec
   end
 
-  -- Commit only mounts from the last successful pass. A hidden host still
-  -- owns its slots, but no action can use its old presentation.
   local function publish(live, drawn, frames, mounted, visible, composed)
     presented = {}
     for _, frame in ipairs(frames) do
@@ -688,8 +722,6 @@ return function(lent, entry_for)
     end
     local pins = {}
     for key, slot in pairs(slots) do
-      -- No layout was published during cover or error recovery. Real window
-      -- closure still releases every slot even if the root keeps failing.
       local closed = slot.host and live[slot.host] ~= slot.resource
       local removed = composed and (not slot.host or drawn[slot.host]) and not presented[key]
       if closed or removed then

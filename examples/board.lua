@@ -1,4 +1,3 @@
--- Run with: naive --config examples/board.lua
 local ui = naive.ui
 local original = ui.root()
 local transcript = require("naive.components.transcript")

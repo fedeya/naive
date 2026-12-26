@@ -176,7 +176,7 @@ pub struct FloatView {
 
 pub enum FloatNode {
     Image {
-        thumbnail: Thumbnail,
+        thumbnail: std::sync::Arc<Thumbnail>,
         /// None fits the whole image in the view.
         viewport: Option<Viewport>,
         clickable: bool,

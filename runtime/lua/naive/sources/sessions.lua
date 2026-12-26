@@ -1,25 +1,9 @@
 local conversation = require("naive.conversation")
+local mentions = require("naive.mentions")
 local projects = require("naive.projects")
 local sessions = require("naive.sessions")
 
 local M = { name = "sessions", trigger = "@" }
-
--- Keep the selected title as a label. Only the UUID identifies the session.
-local mention = "()@%[([^%[%]\r\n]+)%]%(session:([%x%-]+)%)()"
-
-local function reference(title, uuid)
-  local label = title:gsub("%c", " "):gsub("%[", "［"):gsub("%]", "］")
-  return "@[" .. label .. "](session:" .. uuid .. ")"
-end
-
-function M.conceal(text)
-  if not text:find("@[", 1, true) then return {} end
-  local ranges = {}
-  for start, label, _, finish in text:gmatch(mention) do
-    ranges[#ranges + 1] = { start = start - 1, finish = finish - 1, text = "@" .. label }
-  end
-  return ranges
-end
 
 function M.enabled()
   for _, tool in ipairs(naive.tools.list()) do
@@ -44,9 +28,8 @@ function M.complete(ctx)
     if naive.str.lower(title):find(query, 1, true) or naive.str.lower(project):find(query, 1, true) then
       items[#items + 1] = {
         label = naive.str.truncate(title, 32), detail = "Session · " .. project,
-        insert = reference(title, session.uuid) .. space,
+        insert = mentions.reference(title, "session:" .. session.uuid) .. space,
       }
-      -- Leave room for files on the first page of an unfiltered menu.
       if #items == (query == "" and 2 or 10) then break end
     end
   end

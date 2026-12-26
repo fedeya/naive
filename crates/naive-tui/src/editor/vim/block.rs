@@ -50,11 +50,7 @@ pub(super) fn copy(s: &str, ranges: &[Range<usize>]) -> String {
         .join("\n")
 }
 
-// Keep an insertion on several lines in the same undo group. A motion
-// returns to a single cursor. Never replicate an Enter or a control chord.
 pub(super) struct Insert {
-    // Preserve exact splice offsets for the next keystroke or backspace.
-    // Only the visible caret follows graphemes joined across a splice.
     offsets: Vec<usize>,
     typed: String,
 }

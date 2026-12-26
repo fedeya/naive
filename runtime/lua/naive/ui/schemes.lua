@@ -1,5 +1,3 @@
--- Resolved Neovim colors, including Visual and DiffAdd/DiffDelete blends.
--- See docs/ui.md for the source revisions and mapping.
 local function catppuccin(c)
   return {
     background = c.background,

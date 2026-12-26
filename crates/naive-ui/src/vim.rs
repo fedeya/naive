@@ -36,7 +36,6 @@ pub trait Source {
         let span = if shape == Shape::Line {
             self.line_start(a)..self.line_end(b)
         } else if shape == Shape::Character {
-            // On a blank line the character under the cursor is the newline.
             a..self.after(b)
         } else {
             a..self.after(b).min(self.line_end(b))
@@ -132,8 +131,6 @@ pub trait Source {
             }
         };
         let at = self.normal(dest);
-        // Only relative cursor steps need to advance. Operators still use
-        // the raw endpoint, and an adjacent till can succeed in place.
         if cmd.action == Op::Move {
             match target {
                 "left" | "back" | "BACK" if at >= i => return None,
@@ -244,7 +241,6 @@ impl Source for str {
         if i >= self.len() {
             return self.len();
         }
-        // Include the scalar containing i, then find its cluster from the back.
         prev(self, self.ceil_char_boundary(i + 1))
     }
     fn before(&self, i: usize) -> usize {
@@ -429,7 +425,6 @@ pub fn word(s: &(impl Source + ?Sized), i: usize, motion: char) -> usize {
     }
 }
 
-// Both operator-pending and visual mode use half-open grapheme ranges.
 pub fn object(
     s: &(impl Source + ?Sized),
     i: usize,
@@ -437,8 +432,6 @@ pub fn object(
     key: char,
     count: usize,
 ) -> Option<(usize, usize)> {
-    // Splitting at an interior byte could turn decorated punctuation into
-    // a standalone delimiter in one of the borrowed slices.
     if s.floor_boundary(i) != i {
         return None;
     }
@@ -471,7 +464,6 @@ pub fn object(
         '"' | '\'' => quoted(s, i, key),
         _ => None,
     }?;
-    // Both delimiters are standalone, one-byte graphemes.
     Some(if around {
         (left, right + 1)
     } else {
@@ -484,8 +476,6 @@ pub fn object(
 fn pair(s: &(impl Source + ?Sized), at: usize, open: u8, close: u8) -> Option<(usize, usize)> {
     let delimiters = |range| {
         s.chunks(range).flat_map(move |(base, text)| {
-            // ASCII punctuation may carry a combining mark or follow a
-            // Unicode prepend character. Check only candidate boundaries.
             memchr::memchr2_iter(open, close, text.as_bytes())
                 .filter(move |&p| prev(text, p + 1) == p && next(text, p) == p + 1)
                 .map(move |p| (base + p, text.as_bytes()[p]))
@@ -515,7 +505,6 @@ fn matching(delimiters: impl Iterator<Item = (usize, u8)>, target: u8) -> Option
 }
 
 fn quoted(s: &(impl Source + ?Sized), at: usize, quote: char) -> Option<(usize, usize)> {
-    // Escape parity starts at the logical line, never at a soft wrap.
     let (base, text) = s.chunks(s.line_start(at)..s.size()).next()?;
     let mut left = None;
     let mut escaped = false;

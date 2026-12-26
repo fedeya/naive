@@ -51,7 +51,13 @@ type Opened = (Agents, mpsc::Receiver<Event>, mpsc::Receiver<Call>);
 
 impl Agents {
     /// `dir` is private to this workspace.
-    #[cfg_attr(not(unix), allow(unused_variables))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Only the Unix session transport uses this binding"
+        )
+    )]
     pub fn local(registry: Registry, dir: &Path) -> io::Result<Opened> {
         let (host, events) = Host::new(registry);
         #[cfg(unix)]
@@ -99,8 +105,6 @@ impl Agents {
             Event::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),
             Event::Options(name, options) => Msg::BackendOptions(name, options),
             Event::Agent(event) => Msg::Agent(event),
-            // Shared hosts already report each lost turn and history read.
-            // Another host may still be serving this provider.
             Event::Disconnected(_, reason) if self.persistent() => {
                 app.notify(reason);
                 Msg::Wake
@@ -111,7 +115,6 @@ impl Agents {
 
     pub fn connect(&mut self, provider: &str) {
         match &mut self.place {
-            // Sending a prompt reports the same failure without losing it.
             Place::Local(local) => drop(local.host.connect(provider)),
             #[cfg(unix)]
             Place::Shared(links) => links.connect(provider),
@@ -138,7 +141,13 @@ impl Agents {
     }
 
     /// Release a turn once the workspace has recorded how it ended.
-    #[cfg_attr(not(unix), allow(unused_variables))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Only the Unix session transport uses this binding"
+        )
+    )]
     pub fn settle(&mut self, app: &App, run: RunId, revision: u64) {
         #[cfg(unix)]
         if let Place::Shared(links) = &mut self.place {
@@ -146,7 +155,13 @@ impl Agents {
         }
     }
 
-    #[cfg_attr(not(unix), allow(unused_variables))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Only the Unix session transport uses this binding"
+        )
+    )]
     pub fn committed(&mut self, app: &App, revision: u64) {
         #[cfg(unix)]
         if let Place::Shared(links) = &mut self.place {
@@ -155,10 +170,14 @@ impl Agents {
     }
 
     /// Revoke the tools of deleted sessions.
-    #[cfg_attr(not(unix), allow(unused_variables))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Only the Unix session transport uses this binding"
+        )
+    )]
     pub fn retain(&self, app: &App) {
-        // Another process has no list of sessions. The workspace rejects calls
-        // from any session without an active turn.
         #[cfg(unix)]
         if let Place::Local(local) = &self.place {
             let live = |id: naive_client::SessionId| {
@@ -169,7 +188,13 @@ impl Agents {
     }
 
     /// `keep` leaves running turns for the next server.
-    #[cfg_attr(not(unix), allow(unused_variables))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Only the Unix session transport uses this binding"
+        )
+    )]
     pub async fn close(self, keep: bool) {
         match self.place {
             Place::Local(local) => drop(timeout(SHUTDOWN, local.host.shutdown()).await),

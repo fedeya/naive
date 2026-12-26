@@ -30,7 +30,6 @@ fn source(unit: &str, many: bool) -> String {
     let mut last = 0;
     while text.len() + unit.len() <= SIZE - 2 {
         if many && text.len() - last >= 80 {
-            // Replace a space so both projections have identical byte offsets.
             text.pop();
             text.push('\n');
             last = text.len();

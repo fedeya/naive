@@ -1,4 +1,3 @@
--- Real input, independent GitHub snapshots and delayed completions.
 local app = naive.headless.new { width = 120, height = 36 }
 app:open("/work/review")
 app:lua('naive.sessions.set_draft(1, "keep this draft")')
@@ -76,7 +75,6 @@ yank("ggVGy", first .. "\n" .. second)
 yank("gg4jj<Tab>ggVGy", first .. "\n" .. second)
 yank("gg4j0viwy", "new")
 
--- Neither half of a no-op poll may invalidate a pending mapping.
 app:lua("doc = view.document; revision = doc.buffer.revision; hits = highlights")
 local function poll()
   app:lua("view.model.refresh()")
@@ -94,7 +92,6 @@ app:feed("cX")
 app:lua('assert(at == "thread:thread", at)')
 contains("A question")
 
--- A moved thread invalidates the reply, but preserves the typed text.
 app:feed("rrecover me")
 app:lua("view.model.refresh(); threads(2)")
 app:feed("<CR>")
@@ -111,7 +108,6 @@ app:lua([[
   assert(at == "patch:R2:hunk:1,1:a\nb.lua", at)
   assert(doc.buffer.revision > revision and hits == highlights)
 ]])
--- Changing order during a selection preserves a contiguous range by ID.
 app:feed("z4gK3jVj")
 app:lua('answer({ steps = { { title = "Other", files = {2} }, { title = "First", files = {1} } } })')
 contains("Other")
@@ -127,7 +123,6 @@ app:feed("<CR>")
 contains("old�foo")
 yank("jjjyih", first)
 
--- Running time is a display suffix and never part of the selected source.
 app:feed("gsVj")
 local before = app:screen()
 app:lua("revision = view.document.buffer.revision")
@@ -136,8 +131,6 @@ assert(before ~= app:screen(), before)
 app:lua("assert(view.document.buffer.revision == revision and naive.ui.cursor().anchor)")
 yank("y", "  CI results  ◷ 1 pending\n  ◷ Build test  in progress")
 
--- Refreshing the head only re-highlights the changed hunk. A stale
--- structured copy cannot silently read replacement bytes.
 app:feed("gdgK")
 app:lua("assert(naive.ui.cursor().anchor)")
 app:feed("<Esc>z4gg3jV")
@@ -154,7 +147,6 @@ app:lua("threads(2)")
 app:lua("assert(highlights == hits + 4 and not naive.ui.cursor().anchor)")
 yank("z43jyy", "-old\1foo")
 
--- The same comparison fits both readers, including its full captions.
 app:feed("q")
 app:wait(20)
 contains("keep this draft")
@@ -175,8 +167,8 @@ app:lua([[
   end
   local fit = naive.ui.image_rows
   widths = {}
-  naive.ui.image_rows = function(source, width, rows)
-    local lines = fit(source, width, rows)
+  naive.ui.image_rows = function(source, width, rows, cell)
+    local lines = fit(source, width, rows, cell)
     widths[width] = lines[1].width
     return lines
   end
@@ -202,9 +194,22 @@ app:lua([[
   original = at
   local doc = require("naive.review.document")
   local row = shared.targets[at]
+  local sample, cells = naive.ui.image_rows, {}
+  naive.ui.image_rows = function(source, width, rows, cell)
+    cells[#cells+1] = cell and cell.width.."x"..cell.height or "text"
+    return sample(source, width, rows, cell)
+  end
+  local text = row.fit(51)
+  local cell = {width=9, height=18}
+  local first_fit = row.fit(51,cell)
+  cell.width = 10
+  row.fit(51,cell)
+  cell.height = 24
+  row.fit(51,cell)
+  assert(row.fit(51,{width=9,height=18}) == first_fit and row.fit(51) == text)
+  assert(table.concat(cells,",") == "text,9x18,10x18,10x24")
+  naive.ui.image_rows = sample
   local state = first.state
-  -- Revalidate a presented image against an unrelated title change. A
-  -- different URL under the same caption cannot reuse that target.
   local fresh = { tab = "Overview", documents = {}, data = {}, gallery = state.gallery }
   for k, v in pairs(state.data) do fresh.data[k] = v end
   fresh.data.title = "Updated title"
@@ -227,7 +232,6 @@ app:feed("<CR>X")
 app:lua("assert(at == original and opened == 3 and shared.buffer.revision == version)")
 
 do
-  -- A report has a shared source with distinct summary and body IDs.
   local bot = naive.headless.new { width = 120, height = 32 }
   bot:open("/work/reports")
   bot:lua([==[
@@ -299,7 +303,6 @@ require("naive.review").open("https://github.com/example/demo/pull/37")
 end
 
 do
-  -- The first read can finish while a non-Overview projection is mounted.
   local app = naive.headless.new { width = 120, height = 32 }
   app:open("/work/recovery")
   app:lua('naive.sessions.set_draft(1, "private session draft")')
@@ -393,7 +396,6 @@ do
   app:lua('assert(sends == 3); finish(); finish("late"); assert(#menu() == 0)')
   app:wait(30)
 
-  -- Wait for the exact pending request, including the unchanged fast path.
   app:lua("holdThreads = true")
   app:feed("Rrsecret pending<CR>")
   app:lua([[
@@ -427,7 +429,6 @@ do
   app:feed("<CR>")
   app:lua("assert(sends == 4 and #menu() == 1)")
 
-  -- Poll rejection and a late server error share the same recovery path.
   app:feed("csecret comment")
   app:lua("holdRead = true; naive.windows.current().state.model.refresh()")
   app:feed("<CR>")
@@ -475,7 +476,6 @@ do
   has("secret cancelled")
   app:feed("e<C-u><CR>")
 
-  -- The thread callback can run before the action commits a window close.
   app:lua("holdThreads = true")
   app:feed("Rrsecret closing<CR>")
   app:lua("naive.windows.close(); old = threads; old(); old(); holdThreads = false")
@@ -486,7 +486,6 @@ do
   has("secret closing")
   app:feed("e<C-u><CR>")
 
-  -- Keep the model alive. Only the submitting reader controls the attempt.
   app:lua('sibling = naive.windows.current().id; naive.windows.split("down")')
   app:lua("holdThreads = true")
   app:feed("Rgcjrsecret split<CR>")
@@ -512,7 +511,6 @@ do
 ]])
   app:wait(30)
 
-  -- Exercise both GitHub transports without running gh or contacting GitHub.
   app:lua([[
   local api = require("naive.review.api")
   api.write, api.reply = write, reply
@@ -539,4 +537,60 @@ do
     app:lua('assert(notice:find("Delivery unconfirmed · check GitHub", 1, true), notice)')
   end
   app:lua("assert(auth == 4 and requests == 2 and #menu() == 4)")
+end
+
+do
+  local preview = naive.headless.new { width = 120, height = 32, cell = { 9, 18 } }
+  preview:open("/work/discard")
+  preview:lua([[
+    local api = require("naive.review.api")
+    local url = "https://user-images.githubusercontent.com/1/preview.png"
+    api.read = function(_, done)
+      done({ title = "Preview", state = "OPEN", headRefName = "topic", baseRefName = "main",
+        headRefOid = "a", baseRefOid = "b", additions = 0, deletions = 0, changedFiles = 0,
+        bodyHTML = '<p><img src="' .. url .. '" alt="Caption"></p>' })
+    end
+    api.stack = function(_, done) done({}) end
+    api.threads = function(_, done) done({}) end
+    gets = 0
+    naive.net.request = function(target, opts, done)
+      assert(target == url and opts.method == "GET")
+      gets = gets + 1
+      done({ status = 200, body = "preview" })
+    end
+    naive.image.decode = function(body)
+      assert(body == "preview")
+      return { width = 2, height = 1, columns = 2, rows = 1, rgba = "/wAA/wAA//8=" }
+    end
+    require("naive.images").show = function(_, n) opened = n end
+    local doc = require("naive.review.document")
+    local mount = doc.mount
+    doc.mount = function(pr)
+      local node = mount(pr)
+      local decorate = node.decorate
+      node.decorate = function(pos, ...)
+        if pr.document.targets[pos.item].line.images and not publish then
+          if discarded then return end
+          decorate(pos, ...)
+          discarded = true
+          error("discard-after-caption")
+        end
+        return decorate(pos, ...)
+      end
+      return node
+    end
+    require("naive.review").open("https://github.com/demo/demo/pull/4")
+  ]])
+  local ok, err = pcall(function()
+    preview:feed("R")
+    preview:wait(50)
+  end)
+  assert(not ok and tostring(err):find("discard-after-caption", 1, true), tostring(err))
+  preview:lua('naive.notify("Resume")')
+  preview:wait(50)
+  preview:lua("assert(discarded and gets == 0, gets); publish = true")
+  preview:feed("R")
+  preview:wait(50)
+  preview:feed("G<CR>")
+  preview:lua("assert(gets == 1 and opened == 1, gets)")
 end

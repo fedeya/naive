@@ -1,6 +1,3 @@
--- Compact only recognized report formats. Keep the source comment available
--- for deployment URLs, precise timestamps, setup instructions and new fields.
-
 local function deployment(row)
   local function label(cell)
     return cell:match("%[([^%]]+)%]%(https?://")
@@ -38,8 +35,6 @@ local function report(body, header, labels, parse)
       local row = parse(fields)
       if not row then return end
       data[#data + 1] = row
-      -- Rendered HTML shows link labels. Keep each HTTP destination
-      -- paired with the visible URL in the expanded report.
       for _, field in ipairs(fields) do
         for label, target in field:gsub("!%b[]%b()", ""):gmatch("%[([^%]]+)%](%b())") do
           local url = target:sub(2, -2)

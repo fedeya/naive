@@ -1,5 +1,3 @@
--- Only load GitHub assets. A comment can name any URL, including a local
--- service. Validate each redirect separately and never forward credentials.
 local ui = require("naive.ui")
 local viewer = require("naive.images")
 local M = { height = 10 }
@@ -16,7 +14,6 @@ local function source(url)
   local host, path = url:match("^https://([%w.-]+)(/[^?#]+)")
   if not host or path:lower():match("%.svg$") then return end
   if hosts[host] then
-    -- Signed attachment URLs can change with each poll.
     if host ~= "raw.githubusercontent.com" then return host .. path end
     return url
   end
@@ -27,7 +24,6 @@ local function source(url)
 end
 
 local function fetch(url, method, done)
-  -- Naive must see each redirect before anything follows it.
   return naive.net.request(url, { method = method, redirect = false, timeout = 15000 }, done)
 end
 
@@ -59,16 +55,19 @@ function M.new(changed)
     end)
   end
 
-  -- Called only by the document renderer for visible rows. Finish the frame before
-  -- starting any requests and leave the original label on failure.
+  local request = ui.loader(function(key, spec)
+    if closed or cache[key] or running >= 2 or count >= 16 then return end
+    local entry = {}
+    cache[key], running, count = entry, running + 1, count + 1
+    download(spec.url, spec.resolve, entry)
+  end, 2)
+
   function gallery.load(item)
     for _, url in ipairs(item.line.images) do
       if closed or running >= 2 or count >= 16 then return end
       local key, resolve = source(url)
       if key and not cache[key] then
-        local entry = {}
-        cache[key], running, count = entry, running + 1, count + 1
-        naive.defer(0, function() download(url, resolve, entry) end)
+        request(key, { url = url, resolve = resolve })
       end
     end
   end
@@ -80,8 +79,6 @@ function M.new(changed)
     end
   end
 
-  -- Keep original item IDs stable as downloads complete. Each strip shares
-  -- the navigation and thread actions of the caption above it.
   function gallery.insert(items)
     if count == 0 then return items end
     local rows, images, positions = {}, {}, {}
@@ -99,19 +96,18 @@ function M.new(changed)
       return image, function() viewer.show(images, index) end
     end
 
-    -- One stable placeholder per image. Fit strips to each reader and keep
-    -- a bounded cache so alternating widths do not resample every frame.
     local function append(item, n, image, open)
       local indent = 1 + naive.str.width(item.line.indent or "")
       local sizes = {}
-      local function fit(width)
+      local function fit(width, cell)
+        local w, h = cell and cell.width, cell and cell.height
         local column = math.max(0, math.min(indent, width - 1))
         local room = math.max(1, width - column)
         for _, size in ipairs(sizes) do
-          if size.room == room then return size.lines, column end
+          if size.room == room and size.w == w and size.h == h then return size.lines, column end
         end
-        local lines = ui.image_rows(image, room, M.height)
-        table.insert(sizes, 1, { room = room, lines = lines })
+        local lines = ui.image_rows(image, room, M.height, cell)
+        table.insert(sizes, 1, { room = room, w = w, h = h, lines = lines })
         sizes[5] = nil
         return lines, column
       end

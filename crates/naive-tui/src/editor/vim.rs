@@ -89,7 +89,6 @@ impl Vim {
         match action {
             crate::completion::Action::Select(index) => self.completion = index,
             crate::completion::Action::Accept(text) if text != self.state.text => {
-                // Undo should recover the prefix that opened the menu.
                 self.replace_draft(text);
                 return Some(self.state.text.clone());
             }
@@ -138,7 +137,6 @@ impl Vim {
             }
         }
         if self.state.text != text {
-            // Submission or an external edit starts a new undo history.
             *self = Self::default();
             self.state.text = text.into();
             self.state.at = text.len();
@@ -160,7 +158,6 @@ impl Vim {
         let s = &mut self.state.text;
         s.replace_range(from..to, text);
         let after = from + text.len();
-        // Splicing can join a combining mark or a ZWJ sequence across the edit.
         self.state.at = boundary_at_or_after(s, after);
     }
 
@@ -178,8 +175,10 @@ impl Vim {
     pub fn busy(&self) -> bool {
         self.visual()
             || !self.pending.is_empty()
-            // A queued command after Escape starts a new dot recording.
-            || self.stream.as_ref().is_some_and(|s| s.pending() && s.queued().is_none())
+            || self
+                .stream
+                .as_ref()
+                .is_some_and(|s| s.pending() && s.queued().is_none())
     }
 
     /// Edit the active draft. Workspace keys pass through when Vim has no use for them.
@@ -204,8 +203,6 @@ impl Vim {
             return None;
         }
         let mut editing = self.press(insert, true, event)?;
-        // Finish the insert part of a mapping in this draft before publishing
-        // the edit. Never route its literals through shortcuts or submission.
         while editing && let Some(ch) = self.stream.as_mut().and_then(|s| s.pop_literal()) {
             let key = match ch {
                 '\x1b' => Esc.into(),
@@ -251,7 +248,6 @@ impl Vim {
         let insert = float.mode == Mode::Insert;
         let editing = self.press(insert, false, event)?;
         if self.state.text.contains('\n') {
-            // Put after dd adds a line in a draft. Here it stays on the only one.
             let removed = self.state.text[..self.state.at].matches('\n').count();
             self.state.text.retain(|c| c != '\n');
             let at = boundary_at_or_after(&self.state.text, self.state.at - removed);
@@ -478,7 +474,6 @@ impl Vim {
                             "line" => Kind::Line,
                             "block" => Kind::Block,
                             _ => {
-                                // Structured values keep the surface's put policy.
                                 self.command = Some(Command::Modal(cmd, None));
                                 self.cancel();
                                 return Some(false);
@@ -498,8 +493,6 @@ impl Vim {
                 }
             }
             let Some(editing) = self.execute(&cmd) else {
-                // The grammar accepted the command but the current draft
-                // has no such target. Never dispatch its remaining keys.
                 self.reset_keys();
                 self.changes.recording.pop();
                 return Some(false);
@@ -523,7 +516,6 @@ impl Vim {
                     self.reset_keys();
                     self.command = Some(Command::ModalError(error));
                 } else if cmd.action == Op::Yank {
-                    // Deleted text only goes to the registers.
                     self.command = Some(Command::Modal(cmd, Some(value)));
                 }
             }
@@ -536,7 +528,6 @@ impl Vim {
     fn execute(&mut self, cmd: &naive_client::ModalAction) -> Option<bool> {
         let count = cmd.count.max(1);
         if count > 1 && matches!(cmd.action, Op::Put | Op::Before) {
-            // Build one replacement so a counted put is one undo step.
             let text = match self.register_kind {
                 Kind::Character => self.register.repeat(count),
                 Kind::Line => vec![self.register.as_str(); count].join("\n"),
@@ -1032,7 +1023,6 @@ mod tests {
             };
             if let Some(cmd) = command {
                 let update = self.app.update(Msg::Command(cmd));
-                // Lua hears about a yank. Nothing else leaves the editor.
                 let yank = matches!(
                     &update.effect,
                     naive_client::Effect::Ui(naive_client::UiEvent::Modal(cmd, Some(_)))
