@@ -78,6 +78,7 @@ t.describe("Skills", function()
     end
     local preview = table.concat(dialog.preview, "\n")
     assert(preview:find("A skill needs a description", 1, true), preview)
-    assert(preview:find("no-description/SKILL.md", 1, true) and not preview:find("name:", 1, true), preview)
+    -- The path of the checkout decides where this line wraps.
+    assert(preview:gsub("%s+", ""):find("no-description/SKILL.md", 1, true) and not preview:find("name:", 1, true), preview)
   end)
 end)
