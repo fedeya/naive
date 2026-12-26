@@ -329,8 +329,6 @@ impl Painter {
             if self.graphics.visible_images() == 0 {
                 queue!(out, Clear(Erase::All))?;
             } else {
-                // ED 2 also frees uploaded images in Ghostty and Kitty. ED 0
-                // from home clears the text and leaves placements to Graphics.
                 queue!(out, MoveTo(0, 0), Clear(Erase::FromCursorDown))?;
             }
         }
@@ -576,7 +574,6 @@ mod tests {
             data: STANDARD.encode(&pixels).into(),
         });
         let mut painter = Painter::new(Some((8, 16)));
-        // Shrink past the second placement, then grow with unchanged positions.
         for (width, height, right) in [(24, 8, 21), (12, 4, 9), (18, 6, 9), (24, 8, 21)] {
             term.resize(width, height, 8, 16).unwrap();
             let area = Rect::new(0, 0, width, height);
