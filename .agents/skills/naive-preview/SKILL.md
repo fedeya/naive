@@ -27,4 +27,4 @@ Use the actual binding, click or command. Check focus, cursor and input targets 
 
 Run the capture helper at each useful state. It prints a unique local image path and accepts preview options such as `--plugin examples/preview-plugin.lua`. Inspect the result for clipped text, missing glyphs and misplaced focus. Include the most informative frames inline in the first implementation report, with short labels and the gesture to reproduce them. Keep temporary paths out of PR descriptions.
 
-The image shows the rendered cell grid. Identify simulated replies and providers. Native graphics, terminal protocols, external processes and real latency require separate checks. If PNG conversion is unavailable, share the SVG and describe any unverified behavior.
+Use `.agents/skills/naive-preview/scripts/capture --native` for PNG layers and cropping. Compare `scripts/preview perf` with `scripts/preview perf --text` and check how many frames changed. Identify simulated replies and providers. The outer terminal protocol, external processes and actual display latency require separate checks. If PNG conversion is unavailable, share the SVG and describe any unverified behavior.

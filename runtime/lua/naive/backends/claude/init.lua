@@ -679,7 +679,7 @@ local function connect(_, flags)
     options.describe(program, publish)
   end
 
-  api.history = history
+  api.history = history.load
 
   ---@param run Naive.Run
   ---@param text string

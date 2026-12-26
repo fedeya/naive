@@ -119,6 +119,41 @@ impl SessionRow {
     }
 }
 
+/// Inspect a workspace without acquiring session locks, running migrations or
+/// creating a database. One SELECT captures the metadata at a single revision.
+pub async fn read_sessions(dir: &Path) -> sqlx::Result<Vec<SavedSession>> {
+    use sqlx::ConnectOptions;
+    let mut connection = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.join("naive.db"))
+        .read_only(true)
+        .connect()
+        .await?;
+    Ok(sessions(&mut connection)
+        .await?
+        .into_iter()
+        .map(|(_, session)| session)
+        .collect())
+}
+
+async fn sessions(connection: &mut SqliteConnection) -> sqlx::Result<Vec<(i64, SavedSession)>> {
+    sqlx::query_as::<_, SessionRow>(
+        "SELECT s.id, s.uuid, s.parent_uuid, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
+                s.provider_options,
+                (SELECT json_group_array(json_array(t.provider, t.native_id, p.end_activity) ORDER BY p.position)
+                   FROM conversation_segments p JOIN conversations t ON p.conversation_id=t.id
+                   WHERE p.session_id=s.id) AS previous,
+                s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
+                s.stage, s.links, s.context_used, s.context_limit, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
+         FROM sessions s LEFT JOIN conversations c
+           ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
+    )
+    .fetch_all(connection)
+    .await?
+    .into_iter()
+    .map(|row| Ok((row.id, row.into_session()?)))
+    .collect()
+}
+
 impl Store {
     pub async fn load(&mut self) -> sqlx::Result<SavedState> {
         self.data_version = self.version().await?;
@@ -155,22 +190,7 @@ impl Store {
     }
 
     async fn sessions(&mut self) -> sqlx::Result<Vec<(i64, SavedSession)>> {
-        sqlx::query_as::<_, SessionRow>(
-            "SELECT s.id, s.uuid, s.parent_uuid, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
-                    s.provider_options,
-                    (SELECT json_group_array(json_array(t.provider, t.native_id, p.end_activity) ORDER BY p.position)
-                       FROM conversation_segments p JOIN conversations t ON p.conversation_id=t.id
-                       WHERE p.session_id=s.id) AS previous,
-                    s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
-                    s.stage, s.links, s.context_used, s.context_limit, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
-             FROM sessions s LEFT JOIN conversations c
-               ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
-        )
-        .fetch_all(&mut self.connection)
-        .await?
-        .into_iter()
-        .map(|row| Ok((row.id, row.into_session()?)))
-        .collect()
+        sessions(&mut self.connection).await
     }
 
     /// Write what this client changed between two snapshots. Other clients own

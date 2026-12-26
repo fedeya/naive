@@ -523,6 +523,23 @@ impl InMemory {
         Ok(Self(backend))
     }
 
+    /// A separate, bundled reader for explicitly selected local records. Never
+    /// use the preview plugin search path or start a provider for this import.
+    pub fn offline(threads: &std::collections::BTreeMap<String, String>) -> Result<Self> {
+        let provider = Provider {
+            name: "offline".into(),
+            module: "naive.backends.offline".into(),
+            path: String::new(),
+            dirs: vec![],
+            flags: Default::default(),
+        };
+        let (lua, module) = provider.load()?;
+        let api = lua.globals().get::<Table>("naive")?;
+        api.set("system", lua.create_function(system)?)?;
+        api.set("threads", lua.to_value(threads)?)?;
+        Ok(Self(Protocol::connect(&provider, (lua, module))?))
+    }
+
     pub fn capabilities(&self) -> Capabilities {
         self.0.capabilities
     }

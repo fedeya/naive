@@ -21,8 +21,43 @@ Each action prints the resulting screen. The filter should select beta. After re
 - `keys '<Esc><leader>s'` uses the configured leader. `keys '<prefix>s'` uses the global prefix from any mode. Use `type -- '--literal'` for literal text starting with a dash.
 - `click 6 4`, `drag 6 4 20 4` and `scroll 6 4 down` use zero-based columns and rows. `inspect` reports the cursor, mode, session, last copied text and input targets with bounds in x, y, width, height order. A modal dialog takes over input.
 - `wait 400` lets timers run for 400 ms. Delays are recorded and repeated during replay. Keep scenarios short.
-- `screen` prints text. `screen --svg` exports the cell grid with RGB colors, bold, italic and cursor. Font metrics and glyphs can vary by viewer.
+- `screen` prints text. `screen --svg` exports the cell grid with RGB colors, bold, italic and cursor. Add native PNG placements and clipping with `screen --native`. Font metrics and glyphs can vary by viewer.
 - `save` prints the scenario including typed text. Use synthetic data. Keep a useful case with your tests and assert the expected behavior in [Lua](../README.md#lua-tests) or [Rust](../crates/naive-cli/tests/dev.rs).
+
+## Replay a local session
+
+Use the Naive UUID from a session mention (the part after `session:`). Put `--session` before the command on every invocation.
+
+```sh
+id=11111111-1111-4111-8111-111111111111
+scripts/preview --session "$id" start --size 160x45
+scripts/preview --session "$id" inspect
+scripts/preview --session "$id" watch
+scripts/preview --session "$id" perf --count 200
+out=$(mktemp -d)
+scripts/preview --session "$id" screen --native > "$out/frame.svg"
+```
+
+The script remembers the source data directory before switching to the worktree's private directory. The reader opens the source SQLite database read-only, without migrations or session locks. It restores sidebar metadata, the selected draft and reading position, and the selected conversation's saved segments. It reads local Codex JSONL rollouts with completed item events under `CODEX_HOME`, or Claude Code transcripts under `CLAUDE_CONFIG_DIR`. The defaults are `~/.codex` and `~/.claude`. OpenCode and older Codex formats are unsupported. Missing media, unsupported events and unsaved work can make a replay differ from a live session.
+
+The bundled preview opens a linked epic from a temporary copy of its notes. It reconstructs the layout and uses the bundled configuration unless you pass a trusted `--config FILE`. The reader can run FFmpeg to extract local video posters. Recorded shell commands stay in the transcript. The preview cannot resume a provider, follow a running turn or submit a prompt.
+
+Each source and UUID gets its own input steps. `start` clears those steps. Commands reread local history, so a replay can change when a session gets new messages. The interactive viewer retains its client while you scroll and rebuilds when an external command replaces its steps. Run `reload` to pick up changed files. `save` contains the size and your replay inputs. The local history stays outside the scenario.
+
+Treat the output as private. Screens can include sidebar titles, drafts, paths and notes. A native SVG embeds entire PNGs even when the viewport shows only a crop. Use synthetic data for shared captures. Configurations, plugins and Lua snippets are trusted code with filesystem access.
+
+## Measure input and painting
+
+```sh
+scripts/preview replay examples/preview.json
+scripts/preview perf --count 60
+scripts/preview perf --text --count 12 --budget 8.33 scroll 45 8 up
+scripts/preview perf --count 4 keys '<Esc>'
+```
+
+By default `perf` scrolls up over the current conversation for half the samples, then down. Supply any registered preview action to repeat that action instead. A sample covers one action and the differential terminal output for its final frame. The initial paint seeds a persistent painter before timing begins. The benchmark leaves saved steps unchanged. Use `--text` to compare Unicode rendering with native graphics at 9×18 pixels per cell.
+
+The JSON report gives nearest-rank p50, p95, p99 and maximum times in milliseconds. `slow_frames` counts actions above the budget (default 1000/60 ms). `changed_frames` counts actions with terminal output, so scrolling against an edge is easy to spot. `image_frames` counts frames showing native images. `bytes` excludes `initial_bytes`. Each sample gives total time, bytes, visible image count, and `input_ms` through the UI redraw. The latter includes `backend_ms` for synchronous work such as loading a page of history and preparing video posters. The live app does some of this work asynchronously. These timings exclude terminal I/O, decoding by the terminal and GPU presentation.
 
 ## Iterate
 
@@ -30,9 +65,9 @@ Edit a UI module, then run `scripts/preview reload`. The scripts use the `live-l
 
 The [build helper](../scripts/build-dev) uses the common Git directory's `naive-target` cache, or `CARGO_TARGET_DIR` when set. Worktrees share third-party builds. A distinct workspace wrapper path separates local crates. The helper serializes builds and copies the executable into each worktree's private Git directory before releasing the lock. Share the cache only between trusted checkouts.
 
-Each command recreates the client, Lua runtime and TUI, feeds input through the same event handler as an attached terminal and reads the finished Ratatui frame. A file lock and atomic replacement protect the saved scenario. Each successful step replays all earlier steps with the current code. A changed mapping may therefore produce a different result. The script uses one scenario per worktree, shared by all callers. Direct `naive dev` commands use a separate scenario per current directory under the selected Naive data directory.
+Each standalone command recreates the client, Lua runtime and TUI, feeds input through the same event handler as an attached terminal and reads the finished Ratatui frame. A file lock and atomic replacement protect the saved scenario. Each successful step replays all earlier steps with the current code. A changed mapping may therefore produce a different result. The script uses one synthetic scenario per worktree, shared by all callers. Direct `naive dev` commands use a separate scenario per current directory under the selected Naive data directory.
 
-The preview skips personal configuration by default. Pass `--config /path/to/init.lua` on each invocation to try a trusted plugin. The preview host starts no SQLite workspace, external provider, shell or plugin process. Paths are synthetic, terminal layouts have no running child and process and network callbacks receive an error. Lua code is trusted and can still access the filesystem. To check the outer terminal protocol separately, run `scripts/preview smoke` with tmux installed.
+The preview skips personal configuration by default. Pass `--config /path/to/init.lua` on each invocation to try a trusted plugin. The synthetic preview starts no SQLite workspace, external provider, shell or plugin process. Paths are synthetic, terminal layouts have no running child and process and network callbacks receive an error. Lua code is trusted and can still access the filesystem. To check the outer terminal protocol separately, run `scripts/preview smoke` with tmux installed.
 
 ## Run Lua in the preview
 
@@ -65,6 +100,8 @@ The controller has access to `naive.headless` and `naive.json`. Each client has 
 - `app:submit(text)` submits a draft. `app:notify(method, params)` dispatches an RPC notification to the backend. The [default backend](../runtime/lua/naive/preview/backend.lua) accepts `reply`, `error` and `approval` with a one-based session number and text. Use `request` with `session` and a [request spec](backends.md#interactive-requests) in `request` to exercise custom choices. Use the `image` notification with `session`, `name` and `base64` to simulate an image result.
 - `app:lua(code)` runs trusted code inside this client's UI state and returns its prints and formatted results as a string. Use `app:lua("=naive.windows.current()")` for inspection. Changes remain available to later calls on this client, including `app:feed` and `app:screen`. Each client has its own globals. A standalone `run` script can also drive `:lua` with real input.
 - `app:screen()` returns plain text. `app:inspect()` returns the same fields as the CLI. Use `for x, y, symbol, fg, bg, bold, italic in app:cells() do ... end` to check styles or export a frame. Colors are RGB hex strings or nil. Wide glyphs use an empty symbol for continuation cells. The iterator keeps its captured frame across redraws.
+- `app:native()` returns a cell iterator with image fallback glyphs cleared and a list of PNG layers. Each layer has `png` (base64), `size` (pixel width and height), and `source` and `destination` (pixel x, y, width and height). Use the configured cell size, defaulting to 9×18.
+- `app:begin_frame(true)` resets a native painter and starts a timer. Pass `false` for text or omit the argument to retain the previous paint. After input, `local ms, bytes, input_ms, backend_ms, images = app:end_frame()` paints the finished frame and returns its measurements.
 
 Terminals open without running anything. `naive.terminals.current().process` reports the name of the program that would have started, or `sh` for a shell.
 

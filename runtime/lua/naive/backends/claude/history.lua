@@ -257,10 +257,12 @@ end
 ---@param done Naive.HistoryDone
 ---@param cursor? string
 ---@param limit integer
-return function(id, done, cursor, limit)
+local function load(id, done, cursor, limit)
   find(id, function(path)
     local ok, turns, reason, older = pcall(read, path, cursor, limit)
     if not ok then return done(nil, tostring(turns)) end
     done(turns, reason, older)
   end)
 end
+
+return { load = load, read = read }

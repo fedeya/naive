@@ -12,7 +12,7 @@ use naive_client::{
     ProcessEvent, ProcessRequest, ProcessResult, ResourceId,
 };
 use naive_runtime::Runtime;
-use naive_tui::{Input, Picture, Tui, View};
+use naive_tui::{Input, Painter, Picture, Tui, View};
 use ratatui::layout::Size;
 use serde_json::{Value, json};
 use std::{
@@ -32,6 +32,11 @@ pub(super) struct Preview {
     backend: InMemory,
     clipboard: mpsc::Receiver<String>,
     copied: Option<String>,
+    painter: Painter,
+    started: std::time::Instant,
+    cell: Option<(u16, u16)>,
+    scratch: Option<tempfile::TempDir>,
+    backend_time: Duration,
 }
 
 fn size(width: u16, height: u16) -> Result<Size> {
@@ -44,19 +49,67 @@ fn size(width: u16, height: u16) -> Result<Size> {
 }
 
 impl Preview {
-    pub async fn new(source: Source, opts: Table, worker: Lua) -> Result<Self> {
+    pub async fn new(
+        source: Source,
+        opts: Table,
+        worker: Lua,
+        recording: Option<super::Recording>,
+    ) -> Result<Self> {
         let size = size(opts.get("width")?, opts.get("height")?)?;
         let config = source.load()?;
         let (input, rx) = mpsc::channel(1);
         let (copy, clipboard) = mpsc::channel(8);
         let mut tui = Tui::new(rx);
         tui.appearance = config.appearance;
-        let mut app = App::default();
+        let (mut app, first, backend) = if let Some(recording) = &recording {
+            let mut sessions = naive_store::read_sessions(&recording.root)
+                .await
+                .map_err(Error::external)?;
+            let index = sessions
+                .iter()
+                .position(|s| s.uuid == recording.uuid && !s.deleted)
+                .ok_or_else(|| Error::runtime("Unknown local session UUID"))?;
+            // Keep the sidebar and task graph, but only import the chosen draft.
+            for session in &mut sessions {
+                if session.uuid != recording.uuid {
+                    session.draft.clear();
+                }
+            }
+            let selected = &sessions[index];
+            let current = selected
+                .conversation
+                .as_ref()
+                .ok_or_else(|| Error::runtime("Session has no saved conversation"))?;
+            let threads = selected
+                .previous_conversations
+                .iter()
+                .map(|s| &s.conversation)
+                .chain([current])
+                .map(|c| (c.native_id.clone(), c.provider.clone()))
+                .collect();
+            let (app, first) = App::restore(naive_client::SavedState {
+                sessions,
+                active: Some(index),
+                previous: None,
+            });
+            (app, Some(first), InMemory::offline(&threads)?)
+        } else {
+            let backend = InMemory::new(
+                worker,
+                config.backends.default.clone(),
+                opts.get("backend")?,
+            )?;
+            (App::default(), None, backend)
+        };
         app.keymap = config.keymap;
         app.panels = config.panels;
         app.default_backend = config.backends.default;
         app.option_defaults = config.backends.options;
-        let backend = InMemory::new(worker, app.default_backend.clone(), opts.get("backend")?)?;
+        let cell = opts.get::<Option<[u16; 2]>>("cell")?.map(Into::into);
+        let scratch = recording
+            .as_ref()
+            .map(|_| tempfile::tempdir_in(naive_store::data_dir()?))
+            .transpose()?;
         let mut p = Self {
             app,
             runtime: config.runtime,
@@ -66,13 +119,18 @@ impl Preview {
             backend,
             clipboard,
             copied: None,
+            cell,
+            scratch,
+            backend_time: Duration::ZERO,
+            painter: Painter::default(),
+            started: std::time::Instant::now(),
         };
         p.input
             .try_send(Input::Attach(
                 1,
                 View {
                     size,
-                    cell: opts.get::<Option<[u16; 2]>>("cell")?.map(Into::into),
+                    cell,
                     directory: opts.get("cwd")?,
                     notice: None,
                     clipboard: copy,
@@ -85,6 +143,23 @@ impl Preview {
             p.app.default_backend.clone(),
             p.backend.capabilities(),
         ))?;
+        if let (Some(first), Some(recording)) = (first, recording) {
+            p.command(first)?;
+            let scratch = p
+                .scratch
+                .as_ref()
+                .expect("recording has a private directory");
+            let paths = json!({"source": recording.root, "scratch": scratch.path()});
+            let (update, _) = p.runtime.run_action(
+                &mut p.app,
+                "naive.preview.session",
+                "restore",
+                &paths.to_string(),
+            )?;
+            p.drive(update.effect)?;
+            p.draw()?;
+            p.drain_ready().await?;
+        }
         p.draw()?;
         Ok(p)
     }
@@ -156,12 +231,25 @@ impl Preview {
                     let foreground = Foreground::new(move || Some(name.clone()));
                     self.app.set_foreground(resource, foreground);
                 }
-                Effect::Agent(action) => queue.extend(
-                    self.backend
-                        .command(self.app.backend(action.session()), action)?
-                        .into_iter()
-                        .map(Msg::Agent),
-                ),
+                Effect::Agent(ref action)
+                    if self.scratch.is_some()
+                        && !matches!(
+                            action,
+                            naive_client::Action::LoadHistory { follow: false, .. }
+                        ) =>
+                {
+                    return Err(Error::runtime(
+                        "Local session previews cannot contact agents",
+                    ));
+                }
+                Effect::Agent(action) => {
+                    let start = std::time::Instant::now();
+                    let events = self
+                        .backend
+                        .command(self.app.backend(action.session()), action)?;
+                    self.backend_time += start.elapsed();
+                    queue.extend(events.into_iter().map(Msg::Agent));
+                }
                 Effect::Restart { .. } => return Err(Error::runtime("Cannot restart a preview")),
                 Effect::Quit => {
                     return Err(Error::runtime(
@@ -227,6 +315,10 @@ impl Preview {
         self.input
             .try_send(Input::Event(1, event))
             .map_err(Error::external)?;
+        self.drain_ready().await
+    }
+
+    async fn drain_ready(&mut self) -> Result<()> {
         // Unbound keys are consumed without yielding a command. Stop exactly
         // when the TUI would wait for more input, without a sleep per key.
         for _ in 0..64 {
@@ -236,7 +328,15 @@ impl Preview {
                     if let Some(cmd) = cmd { self.update(Msg::Command(cmd))?; }
                     self.draw()?;
                 }
-                _ = std::future::ready(()) => return Ok(()),
+                _ = std::future::ready(()) => {
+                    // Include immediate restores and deferred image decodes without
+                    // waiting for future timers or sleeping during a measurement.
+                    if self.scratch.is_none() || self.runtime.next_timer().is_none_or(|t| t > std::time::Instant::now()) {
+                        return Ok(());
+                    }
+                    self.update(Msg::Timer)?;
+                    self.draw()?;
+                },
             }
         }
         Err(Error::runtime("Preview input loop"))
@@ -274,7 +374,8 @@ impl Preview {
                 }))
             })
             .collect();
-        json!({"size":[area.width,area.height], "cursor":pic.cursor().map(|p|[p.x,p.y]),
+        json!({"turns":app.current().map(|s|s.turns.len()),"older":app.current().is_some_and(|s|s.has_older()),
+            "size":[area.width,area.height], "cursor":pic.cursor().map(|p|[p.x,p.y]),
             "session":app.current().map(|s|s.id.index()+1), "sessions":app.live_sessions().count(),
             "focused":app.panel().get(), "mode":format!("{:?}",app.float().map_or(app.mode(), |f|f.mode)),
             "clipboard":self.copied, "dialog":app.float().map(|f|&f.text), "windows":windows,"notice":app.notice()})
@@ -382,6 +483,41 @@ impl UserData for Preview {
         m.add_method_mut("cells", |lua, p, ()| {
             p.draw()?;
             output::iter(lua, p.picture())
+        });
+        m.add_method_mut("native", |lua, p, ()| {
+            p.draw()?;
+            let (grid, layers) = p.picture().native(p.cell.unwrap_or((9, 18)));
+            let images = lua.create_table()?;
+            for layer in layers {
+                let entry = lua.create_table()?;
+                entry.set("png", lua.create_string(layer.png.as_bytes())?)?;
+                entry.set("size", [layer.size.0, layer.size.1])?;
+                entry.set("source", layer.source)?;
+                entry.set("destination", layer.destination)?;
+                images.push(entry)?;
+            }
+            Ok((output::iter(lua, Arc::new(grid))?, images))
+        });
+        m.add_method_mut("begin_frame", |_, p, reset: Option<bool>| {
+            if let Some(native) = reset {
+                p.painter = Painter::new(native.then_some(p.cell.unwrap_or((9, 18))));
+            }
+            p.backend_time = Duration::ZERO;
+            p.started = std::time::Instant::now();
+            Ok(())
+        });
+        m.add_method_mut("end_frame", |_, p, ()| {
+            let picture = p.picture();
+            let before = p.started.elapsed();
+            let bytes = p.painter.paint(&picture, picture.buffer().area.as_size())?;
+            let elapsed = p.started.elapsed();
+            Ok((
+                elapsed.as_secs_f64() * 1000.,
+                bytes.len(),
+                before.as_secs_f64() * 1000.,
+                p.backend_time.as_secs_f64() * 1000.,
+                p.painter.visible_images(),
+            ))
         });
         m.add_method_mut("inspect", |lua, p, ()| {
             p.draw()?;
