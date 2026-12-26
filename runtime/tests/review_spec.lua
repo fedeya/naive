@@ -345,9 +345,25 @@ t.it("bounds REST retries and never repeats writes or certificate failures", fun
   t.eq({ timeout, timeout, timeout, message }, errors)
 end)
 
+t.it("requires a successful rollup and a passing check before merging", function()
+  local checks = require("naive.review.checks")
+  local function result(state, ...)
+    return checks.collect({ checkState = state, statusCheckRollup = { ... } })
+  end
+  local pass = { conclusion = "SUCCESS" }
+  local skip = { conclusion = "SKIPPED" }
+  assert(not result("SUCCESS").passed)
+  assert(not result("SUCCESS", skip).passed)
+  assert(not result("PENDING", pass).passed)
+  assert(not result("SUCCESS", pass, { status = "IN_PROGRESS" }).passed)
+  assert(result("FAILURE", pass).failed)
+  assert(result("SUCCESS", pass, { state = "ERROR" }).failed)
+  assert(result("SUCCESS", pass, skip, { state = "SUCCESS" }).passed)
+end)
+
 t.it("rejects an incomplete or mixed revision instead of publishing a partial overview", function()
   local api = require("naive.review.api")
-  local second = "b"
+  local second, wrong_tip = "b", false
   sign_in()
   naive.net.request = function(_, opts, done)
     local vars = naive.json.decode(opts.body).variables
@@ -355,7 +371,9 @@ t.it("rejects an incomplete or mixed revision instead of publishing a partial ov
     if not vars.reviews then
       pull.comments = { nodes = {}, pageInfo = { hasNextPage = false } }
       pull.reviews = { nodes = {}, pageInfo = { hasNextPage = true, endCursor = "next" } }
-      pull.commits = { nodes = { { commit = { statusCheckRollup = naive.json.null } } } }
+      pull.commits = { nodes = { { commit = {
+        oid = "old", statusCheckRollup = wrong_tip and { state = "SUCCESS" } or naive.json.null,
+      } } } }
     else
       assert(vars.reviews == "next" and not vars.withComments and not vars.withChecks)
     end
@@ -372,6 +390,8 @@ t.it("rejects an incomplete or mixed revision instead of publishing a partial ov
   t.eq("PR changed · refresh", read())
   second = "a"
   t.eq("Incomplete GitHub response", read())
+  wrong_tip = true
+  t.eq("PR changed · refresh", read())
 end)
 
 t.it("limits image requests to GitHub assets and rejects untrusted redirects", function()

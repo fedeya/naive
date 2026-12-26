@@ -64,7 +64,11 @@ function M.collect(data)
   elseif pending > 0 then summary = span("◷ " .. pending .. " pending", "warning")
   elseif #runs > 0 then summary = span("✓ " .. passed .. "/" .. #runs .. " passed", "accent") end
   local badge = #runs > 0 and span(" " .. summary.text:match("^%S+"), summary.style) or nil
-  return { summary = summary, items = items, badge = badge, pending = pending > 0 }
+  return {
+    summary = summary, items = items, badge = badge, pending = pending > 0,
+    passed = passed > 0 and pending == 0 and failed == 0 and data.checkState == "SUCCESS",
+    failed = failed > 0 or data.checkState == "FAILURE" or data.checkState == "ERROR",
+  }
 end
 
 local function elapsed(item, now)
