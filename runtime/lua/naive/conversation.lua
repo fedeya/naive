@@ -2,6 +2,7 @@
 local ui = require("naive.ui")
 
 local M = {}
+local checkouts = require("naive.checkouts")
 
 ---@type table<Naive.Status|"waiting", Naive.Span>
 M.icons = {
@@ -18,12 +19,17 @@ M.icons = {
   interrupted = ui.span("■", "muted"),
 }
 
+---A checkout can need input before a turn starts.
+function M.status(session)
+  return checkouts.pending(session) and "needs_input" or session.status
+end
+
 ---@param session Naive.Session
 ---@return Naive.Span
 function M.icon(session)
   if session.waiting then return M.icons.waiting end
   if session.finished and not session.unread then return M.icons.saved end
-  return M.icons[session.status]
+  return M.icons[M.status(session)]
 end
 
 ---@param session Naive.Session

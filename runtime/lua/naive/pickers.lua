@@ -156,6 +156,8 @@ end
 local questions_ui = require("naive.ui.questions")
 
 function M.requests()
+  local setup = checkouts.pending(current())
+  if setup then return setup.open() end
   local pending, dialogs = {}, false
   for _, item in ipairs(naive.requests.list()) do
     if not item.responding then

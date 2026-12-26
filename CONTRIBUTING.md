@@ -14,7 +14,7 @@ mise run setup
 
 The setup task installs [hk](https://hk.jdx.dev/) for this clone. Before each commit it checks Rust formatting when Rust files are staged and parses staged Lua files with StyLua. New Lua files must also pass `mise exec -- stylua --check path/to/file.lua`. To format a file, omit `--check`.
 
-With [Worktrunk](https://worktrunk.dev/), approve the project hook after reviewing `.config/wt.toml`. It runs installation and setup in the background for new worktrees. If mise asks for trust in a new checkout, review its configuration and run the commands above there.
+With [Worktrunk](https://worktrunk.dev/), approve the project hook after reviewing `.config/wt.toml`. Naive offers to review and remember the approval when you create a worktree with `checkouts.worktrunk()`. The hook runs installation and setup in the background for new worktrees. If mise asks for trust in a new checkout, review its configuration and run the commands above there.
 
 ## Develop and test
 
