@@ -39,7 +39,7 @@ pub struct Vim {
     copy_register: Option<char>,
     find: Option<(char, char)>,
     goal: Option<(bool, usize)>,
-    columns: u16,
+    layout: Option<std::rc::Rc<naive_ui::DraftLayout>>,
     replacing: bool,
     changes: replay::Changes,
     visual: Option<(usize, Kind)>,
@@ -131,6 +131,7 @@ impl Vim {
     }
 
     fn replace(&mut self, from: usize, to: usize, text: &str, insert: bool) {
+        self.layout = None;
         self.changes.edited |= &self.state.text[from..to] != text;
         if !self.inserting {
             if self.undo.len() == naive_client::UNDO_LIMIT {
@@ -548,7 +549,7 @@ impl Vim {
                 at,
                 goal: self.goal,
                 find: self.find,
-                columns: self.columns,
+                layout: self.layout.as_deref(),
             };
             let range = s.resolve(&mut cursor, cmd);
             self.find = cursor.find;
@@ -775,7 +776,6 @@ impl Vim {
         if area.is_empty() {
             return;
         }
-        self.columns = area.width;
         let focused = mode.is_some();
         let insert = mode == Some(Mode::Insert);
         if !focused || !insert {
@@ -792,14 +792,16 @@ impl Vim {
             self.inserting = false;
         }
         let cursor = self.draft_cursor(mode);
-        let (display, at) = cursor.display(&self.state.text, conceal);
-        let s = display.as_ref();
+        let layout = std::rc::Rc::new(cursor.layout(&self.state.text, conceal, area.width));
+        self.layout = Some(layout.clone());
+        let s = layout.text(&self.state.text);
+        let at = layout.at;
         let width = usize::from(area.width);
-        let lines: Vec<_> = naive_ui::draft_rows(s, area.width).collect();
+        let lines = &layout.rows;
         let row = lines
-            .partition_point(|&(begin, _)| begin <= at)
+            .partition_point(|range| range.start <= at)
             .saturating_sub(1);
-        let cursor = (row, s[lines[row].0..at].width());
+        let cursor = (row, s[lines[row].start..at].width());
         let h = usize::from(area.height);
         self.top = self
             .top
@@ -815,7 +817,9 @@ impl Vim {
         let block = self
             .visual
             .and_then(|(origin, kind)| (kind == Kind::Block).then(|| block::ranges(s, origin, at)));
-        for ((begin, line), row) in lines.into_iter().skip(self.top).zip(area.rows()) {
+        for (range, row) in lines.iter().skip(self.top).zip(area.rows()) {
+            let begin = range.start;
+            let line = &s[range.clone()];
             frame.render_widget(line.fg(palette.fg("text")), row);
             let selected = if let Some(ranges) = &block {
                 let index = ranges.partition_point(|r| r.end < begin);
@@ -903,6 +907,12 @@ mod tests {
 
         fn event(&mut self, event: Event) {
             self.vim.sync(&self.app.current().unwrap().draft);
+            let cursor = self.vim.draft_cursor(Some(self.app.mode()));
+            self.vim.layout = Some(std::rc::Rc::new(cursor.layout(
+                &self.vim.state.text,
+                &[],
+                self.hits.panels[0].1.width,
+            )));
             let command = match self.vim.handle(&self.app, &self.hits, &event) {
                 Some(Edit::Changed(c)) => Some(c),
                 Some(Edit::Cursor) => None,
@@ -948,10 +958,28 @@ mod tests {
     }
 
     #[test]
+    fn blank_line_is_a_character_until_eof() {
+        for (source, keys, expected, register) in [
+            ("a\n\nb", "ggjvd", "a\nb", "\n"),
+            ("a\n\nb", "ggjvy", "a\n\nb", "\n"),
+            ("abc\n\ndef", "ggvjd", "def", "abc\n\n"),
+            ("a\n", "Gvy", "a\n", ""),
+        ] {
+            let mut editor = Editor::new();
+            editor.event(Event::Paste(source.into()));
+            editor.keys("\x1b");
+            editor.keys(keys);
+            assert_eq!(editor.text(), expected);
+            assert_eq!(editor.vim.register, register);
+            assert!(!editor.vim.visual());
+        }
+    }
+
+    #[test]
     fn draft_display_row_motions_share_operator_ranges_and_repeat() {
         let mut editor = Editor::new();
         editor.keys("界abcde123\x1b0");
-        editor.vim.columns = 5;
+        editor.hits.panels[0].1.width = 5;
         editor.keys("ygj");
         assert_eq!(editor.vim.register, "界ab");
         editor.keys("gjgkdgj");

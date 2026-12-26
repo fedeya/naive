@@ -144,6 +144,7 @@ pub(crate) struct Grammar {
     list: Rc<Indexed>,
     text: Table,
     reader: Table,
+    reader_bindings: Bindings,
     pub dispatch: Function,
 }
 
@@ -274,6 +275,7 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
         list,
         text,
         reader: lua.create_table()?,
+        reader_bindings: Bindings::default(),
         dispatch,
     }))
 }
@@ -286,7 +288,7 @@ impl Grammar {
     pub fn reader_command(&self, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
         Parser {
             lua: &self.lua,
-            bindings: &Bindings::default(),
+            bindings: &self.reader_bindings,
             scope: Scope::Draft,
             spec: &self.reader,
             hints: None,
@@ -294,8 +296,13 @@ impl Grammar {
         .resolve(keys, mode)
     }
 
+    pub fn reader_callback(&self, key: &str) -> Result<Function> {
+        self.reader_bindings.mapping(Scope::Draft, false, key)
+    }
+
     pub fn apply_maps(&self, edits: Table, leader: char) -> Result<()> {
         let mut maps = self.bindings.maps.borrow().clone();
+        let mut reader = self.reader_bindings.maps.borrow().clone();
         for edit in edits.sequence_values::<Table>() {
             let edit = edit?;
             let operator = match edit.get::<String>("mode")?.as_str() {
@@ -317,19 +324,31 @@ impl Grammar {
                     })
                 })
                 .transpose()?;
-            for target in [Scope::Draft, Scope::Conversation, Scope::List] {
-                if scope.as_deref().is_some_and(|s| s != target.name()) {
-                    continue;
-                }
-                let map = maps.entry((target, operator)).or_default();
+            let apply = |map: &mut HashMap<String, Mapping>| {
                 if let Some(entry) = &entry {
                     map.retain(|old, _| !key.starts_with(old) && !old.starts_with(&key));
                     map.insert(key.clone(), entry.clone());
                 } else {
                     map.remove(&key);
                 }
+            };
+            // Reuse the draft parser with only unscoped visual actions.
+            // Draft extensions and custom objects cannot edit reader state.
+            if scope.is_none() && !operator {
+                let map = reader.entry((Scope::Draft, false)).or_default();
+                if entry.as_ref().is_some_and(|m| m.object) {
+                    map.remove(&key);
+                } else {
+                    apply(map);
+                }
+            }
+            for target in [Scope::Draft, Scope::Conversation, Scope::List] {
+                if scope.as_deref().is_none_or(|s| s == target.name()) {
+                    apply(maps.entry((target, operator)).or_default());
+                }
             }
         }
+        self.reader_bindings.maps.replace(reader);
         self.bindings.maps.replace(maps);
         self.bindings.leader.set(leader);
         Ok(())

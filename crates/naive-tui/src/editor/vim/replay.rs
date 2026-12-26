@@ -48,7 +48,7 @@ impl Vim {
             register: self.register.clone(),
             register_kind: self.register_kind,
             find: self.find,
-            columns: self.columns,
+            layout: self.layout.clone(),
             grammar: self.grammar.clone(),
             session: self.session,
             replaying: true,

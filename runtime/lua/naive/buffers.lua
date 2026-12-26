@@ -6,6 +6,7 @@ return function(lent, entry_for)
   require("naive.text_keys")(keys)
   -- Consume edit attempts before workspace fallbacks (notably interrupt).
   keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
+  keys.motions.za = "fold"
   keys.operators.d, keys.operators.c = "delete", "change"
   local vertical = { down = true, up = true, row_down = true, row_up = true, first = true, last = true, unit = true }
   local models = setmetatable({}, { __mode = "k" })
@@ -290,7 +291,14 @@ return function(lent, entry_for)
     function spec.input(sequence, row)
       if not valid() or not row or row.id ~= reader.selected then return end
       local result = lent.source_input(view.source, reader, sequence)
-      if not result or not valid() then return end
+      if not valid() then return end
+      if result and result.callback then return result.callback() end
+      if sequence == "za" then
+        folds[row.item] = not folds[row.item]
+        reader.fold_changed = true
+        return
+      end
+      if not result then return end
       local modal = naive.modal
       if result.put then
         local value = modal.get(result.register)
@@ -298,6 +306,7 @@ return function(lent, entry_for)
         if value then policy.put(value, result.before, result.put) else policy.missing() end
         return
       end
+      if not result.cursor then reader.find = result.find; return end
       local function resolve(pos)
         if not pos then return end
         local point = position(rows[pos.index])
@@ -315,12 +324,6 @@ return function(lent, entry_for)
       end
     end
 
-    local defaults = {
-      za = function(row)
-        folds[row.item] = not folds[row.item]
-        reader.fold_changed = true
-      end,
-    }
     local bound = {}
     local function bind(keys)
       if keys == "<CR>" or bound[keys] then return end
@@ -331,13 +334,11 @@ return function(lent, entry_for)
         local visual = ui.cursor().anchor ~= nil
         local mapping = data.maps[visual and "x" or "n"][keys]
         if mapping then invoke(mapping, row)
-        elseif defaults[keys] and row then return defaults[keys](row)
         else spec.input(sequence, row) end
       end
-      if data.maps.n[keys] or defaults[keys] then spec.normal_keys[#spec.normal_keys + 1] = sequence end
-      if data.maps.x[keys] or defaults[keys] then spec.visual_keys[#spec.visual_keys + 1] = sequence end
+      if data.maps.n[keys] then spec.normal_keys[#spec.normal_keys + 1] = sequence end
+      if data.maps.x[keys] then spec.visual_keys[#spec.visual_keys + 1] = sequence end
     end
-    for keys in pairs(defaults) do bind(keys) end
     for keys in pairs(data.maps.n) do bind(keys) end
     for keys in pairs(data.maps.x) do bind(keys) end
     return spec

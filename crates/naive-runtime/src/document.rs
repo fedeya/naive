@@ -1,7 +1,7 @@
 //! Private bridge from an immutable Lua layout to the shared text engine.
 use crate::modal::Grammar;
 use mlua::{AnyUserData, Lua, Result, Table, UserData};
-use naive_client::modal::{Mode, Op, Shape};
+use naive_client::modal::{Mode, Op, Shape, Target};
 use naive_ui::vim::{Cursor, Selection, Source, document::Document};
 use std::rc::Rc;
 
@@ -53,7 +53,7 @@ fn input(
     };
     let mut c = Cursor {
         at,
-        columns: 0,
+        layout: None,
         goal: state
             .get::<Option<usize>>("goal")?
             .map(|g| (state.get::<bool>("display").unwrap_or(false), g)),
@@ -65,6 +65,13 @@ fn input(
     let out = lua.create_table()?;
     out.set("register", cmd.register.map(|ch| ch.to_string()))?;
     match cmd.action {
+        Op::Callback => {
+            let Target::Mapping(key) = &cmd.target else {
+                return Ok(None);
+            };
+            out.set("callback", grammar.reader_callback(key)?)?;
+            return Ok(Some(out));
+        }
         Op::Put | Op::Before => {
             out.set("put", cmd.count.max(1))?;
             out.set("before", cmd.action == Op::Before)?;
@@ -89,12 +96,21 @@ fn input(
             } else {
                 doc.resolve(&mut c, &cmd)
             };
-            let Some(range) = range else { return Ok(None) };
+            let Some(range) = range else {
+                // A failed find still becomes the target of ; and ,.
+                if cmd.argument.is_some()
+                    && let Some((dir, arg)) = c.find
+                {
+                    out.set("find", format!("{dir}{arg}"))?;
+                    return Ok(Some(out));
+                }
+                return Ok(None);
+            };
             if cmd.action == Op::Select {
                 anchor = Some(doc.normal(range.span.start));
                 shape = Some(range.shape);
             } else if cmd.action == Op::Yank {
-                if range.span.is_empty() && range.shape == Shape::Character {
+                if shape.is_none() && range.span.is_empty() && range.shape == Shape::Character {
                     return Ok(None);
                 }
                 out.set("text", doc.copy(&range))?;

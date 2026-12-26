@@ -549,3 +549,89 @@ for name in schemes:gmatch("[%w%-]+") do
   assert(row[8][3] == cursor and row[8][2] == panel, name)
   themes:feed("<Esc>q")
 end
+
+-- Character selections include a blank line's separator only when one exists.
+vim:lua([[
+  data = { { id = "words", lines = {
+    { id = "a", text = "one two" }, { id = "b", text = "" },
+    { id = "c", text = "three" }, { id = "d", text = "" },
+  } } }
+  words:replace(data)
+]])
+vim:feed("gg0jvyX")
+vim:lua([[expect_register("\n", "character"); assert(not point.anchor and not point.shape)]])
+vim:feed("ggvjy")
+vim:lua([[expect_register("one two\n\n", "character")]])
+vim:feed("GvyX")
+vim:lua([[expect_register("", "character"); assert(not point.anchor and not point.shape)]])
+
+-- Invalidation drains one unfinished operator without applying it to a new revision.
+vim:feed('gg0"ayiwy')
+vim:lua([[words:replace(data)]])
+vim:feed("iwX")
+vim:lua([[assert(point.cursor.byte == 0); expect_register("one", "character")]])
+vim:feed('"ay')
+vim:lua([[data[1].lines[1].text = "new text"; words:replace(data)]])
+vim:feed("i")
+vim:lua([[words:replace(data)]])
+vim:feed("wX")
+vim:lua([[assert(point.cursor.byte == 0); expect_register("one", "character", "a")]])
+vim:feed("wX")
+vim:lua([[assert(point.cursor.byte == 4)]])
+vim:feed("0y")
+vim:lua([[words:replace(data)]])
+vim:feed("i<Esc>wX")
+vim:lua([[assert(point.cursor.byte == 4); expect_register("one", "character")]])
+vim:feed("0y")
+vim:lua([[words:replace(data)]])
+vim:feed("<Esc>wX")
+vim:lua([[assert(point.cursor.byte == 4); expect_register("one", "character")]])
+vim:feed("0y")
+vim:lua([[point = nil; words:replace(data)]])
+vim:feed("X")
+vim:lua([[assert(point.cursor.byte == 0)]])
+vim:feed("y")
+vim:lua([[naive.ui.redraw()]])
+vim:feed("iw")
+vim:lua([[expect_register("new", "character")]])
+
+local function draft_with(text)
+  local draft = naive.headless.new { width = 60, height = 20 }
+  draft:open("/work/labels")
+  draft:feed("<Esc>i")
+  draft:input { Paste = text }
+  draft:feed("<Esc>gg0")
+  return draft
+end
+
+-- Both sources remember a failed find, including its direction and till offset.
+vim:lua([[
+  data[1].lines = { { id = "a", text = "a b c" }, { id = "b", text = "a dzefzgh" } }
+  words:replace(data)
+]])
+local search = draft_with("a b c\na dzefzgh")
+for keys, char in pairs { ["fbfzj0;"] = "z", ["fbfzj$,"] = "z", ["fbtzj0;"] = "d", ["fbtzj$,"] = "g" } do
+  for _, app in ipairs { vim, search } do
+    app:feed("gg0" .. keys .. "vy")
+    app:lua(("local r = require('naive.objects').get(); assert(r.text == %q, r.text)"):format(char))
+  end
+end
+
+-- The two links occupy a single displayed row, but several source rows.
+local links = "see x @[Review](session:0190aaaa-bbbb-cccc-dddd-eeeeffff0000) and then "
+  .. "@[Plan](session:0190aaaa-bbbb-cccc-dddd-eeeeffff0001) end"
+local tail = "second line\nthird"
+local function check_draft(app, keys, expected)
+  app:feed(keys)
+  app:lua(("local s = naive.sessions.draft(1); assert(s == %q, s)"):format(expected))
+end
+local labels = draft_with(links .. "\n" .. tail)
+assert(labels:screen():find("see x @Review and then @Plan end", 1, true))
+check_draft(labels, "gjrQ", links .. "\nQ" .. tail:sub(2))
+check_draft(labels, "u2G0gkrQ", "Q" .. links:sub(2) .. "\n" .. tail)
+check_draft(labels, "ugg0dgj", tail)
+check_draft(labels, "u2G0dgk", tail)
+local wrapped = draft_with(links .. ("x"):rep(80))
+local first = assert(wrapped:screen():match("@Plan end(x+)"))
+check_draft(wrapped, "gjrQ", links .. first .. "Q" .. ("x"):rep(79 - #first))
+check_draft(wrapped, "ugg0dgj", ("x"):rep(80 - #first))

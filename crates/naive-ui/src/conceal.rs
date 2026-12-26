@@ -16,6 +16,47 @@ pub enum DraftCursor {
     Selecting(usize),
 }
 
+/// The visible rows and substitutions of one presented draft.
+#[derive(Debug)]
+pub struct DraftLayout {
+    projected: Option<String>,
+    replacements: Vec<(Range<usize>, Range<usize>)>,
+    pub rows: Vec<Range<usize>>,
+    pub at: usize,
+}
+
+impl DraftLayout {
+    pub fn text<'a>(&'a self, source: &'a str) -> &'a str {
+        self.projected.as_deref().unwrap_or(source)
+    }
+
+    pub(crate) fn source_byte(&self, source: &str, byte: usize) -> usize {
+        let index = self
+            .replacements
+            .partition_point(|(shown, _)| shown.start <= byte);
+        let Some((shown, original)) = self.replacements[..index].last() else {
+            return byte;
+        };
+        if byte >= shown.end {
+            return original.end + (byte - shown.end);
+        }
+        // Mirror the caret projection inside a retained label.
+        original.start
+            + matching_byte(
+                &self.text(source)[shown.start..byte],
+                &source[original.clone()],
+            )
+    }
+}
+
+fn matching_byte(prefix: &str, target: &str) -> usize {
+    target
+        .grapheme_indices(true)
+        .take(prefix.graphemes(true).count() + 1)
+        .last()
+        .map_or(0, |(i, _)| i)
+}
+
 impl DraftCursor {
     pub fn reveals(self, span: &Conceal) -> bool {
         match self {
@@ -28,6 +69,35 @@ impl DraftCursor {
     /// Map the caret while projecting the same text for wrapping and drawing.
     /// Selections use the source throughout, including rectangular selections.
     pub fn display<'a>(self, source: &'a str, spans: &[Conceal]) -> (Cow<'a, str>, usize) {
+        self.project(source, spans, |_, _| {})
+    }
+
+    pub fn layout(self, source: &str, spans: &[Conceal], width: u16) -> DraftLayout {
+        let mut replacements = Vec::new();
+        let (text, at) = self.project(source, spans, |shown, original| {
+            replacements.push((shown, original))
+        });
+        let rows = crate::draft_rows(&text, width)
+            .map(|(b, s)| b..b + s.len())
+            .collect();
+        let projected = match text {
+            Cow::Owned(text) => Some(text),
+            Cow::Borrowed(_) => None,
+        };
+        DraftLayout {
+            projected,
+            replacements,
+            rows,
+            at,
+        }
+    }
+
+    fn project<'a>(
+        self,
+        source: &'a str,
+        spans: &[Conceal],
+        mut record: impl FnMut(Range<usize>, Range<usize>),
+    ) -> (Cow<'a, str>, usize) {
         let at = match self {
             Self::At(at) | Self::Selecting(at) => at,
             Self::Inactive => source.len(),
@@ -42,15 +112,9 @@ impl DraftCursor {
             text.push_str(&source[start..span.range.start]);
             if span.range.contains(&at) {
                 // Keep the cursor on a visible grapheme even inside a hidden suffix.
-                let column = source[span.range.start..at].graphemes(true).count();
-                cursor = text.len()
-                    + span
-                        .text
-                        .grapheme_indices(true)
-                        .take(column + 1)
-                        .last()
-                        .map_or(0, |(i, _)| i);
+                cursor = text.len() + matching_byte(&source[span.range.start..at], &span.text);
             }
+            record(text.len()..text.len() + span.text.len(), span.range.clone());
             text.push_str(&span.text);
             start = span.range.end;
             if start <= at {

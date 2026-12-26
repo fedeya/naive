@@ -9,7 +9,7 @@ mod text;
 mod theme;
 pub mod vim;
 pub use activity::Activity;
-pub use conceal::{Conceal, DraftCursor};
+pub use conceal::{Conceal, DraftCursor, DraftLayout};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
     Cells, DiffLine, Graphic, HtmlRows, PixelRow, Pixels, Section, TAB, TextAction, TextFormat,

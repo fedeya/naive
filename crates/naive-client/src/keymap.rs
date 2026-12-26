@@ -106,6 +106,7 @@ impl Keys {
 
 #[derive(Clone)]
 struct Mapping {
+    explicit: bool,
     keys: Keys,
     hint: String,
     action: Binding,
@@ -153,7 +154,7 @@ impl Keymap {
             bindings: Vec::new(),
         };
         for &(keys, _, action) in DEFAULTS {
-            map.bind(keys, action);
+            map.bind(keys, action, false);
         }
         map
     }
@@ -186,7 +187,7 @@ impl Keymap {
         Self::control_chord(keys).map_or_else(|| Keys::Text(self.expand(keys)), Keys::Ctrl)
     }
 
-    fn bind(&mut self, keys: &str, action: Binding) {
+    fn bind(&mut self, keys: &str, action: Binding, explicit: bool) {
         let label = keys.replace(' ', "<space>");
         let keys = self.keys(keys);
         let hint = match &keys {
@@ -204,6 +205,7 @@ impl Keymap {
         // and a longer mapping. No delay to disambiguate a complete command.
         self.bindings.retain(|m| !m.keys.conflicts(&keys));
         self.bindings.push(Mapping {
+            explicit,
             keys,
             hint,
             action,
@@ -235,7 +237,7 @@ impl Keymap {
             return Err("Tab and Enter are reserved".into());
         }
         if let Some(action) = action {
-            self.bind(keys, action);
+            self.bind(keys, action, true);
         } else {
             let expanded = self.keys(keys);
             self.bindings.retain(|m| m.keys != expanded);
@@ -395,6 +397,7 @@ pub struct PendingKeys {
     sequence: String,
     global: bool,
     modal: bool,
+    reader_operator: bool,
     list: Option<(crate::PanelId, Option<i64>)>,
 }
 
@@ -416,6 +419,7 @@ impl PendingKeys {
     pub fn clear(&mut self) {
         self.global = false;
         self.modal = false;
+        self.reader_operator = false;
         self.list = None;
         self.sequence.clear();
     }
@@ -433,9 +437,29 @@ impl PendingKeys {
         // prefix started on one list must never run on a different panel.
         let panel = app.panel();
         let current = (panel, app.focused_list().and_then(|list| list.document));
-        if self.list.is_some_and(|origin| origin != current) {
-            self.clear();
-            return None;
+        if let Some(origin) = self.list
+            && origin != current
+        {
+            // Drain just the unfinished operator's grammar after a refresh.
+            // Never dispatch its suffix (e.g. the w of yiw) on the new frame.
+            if self.reader_operator
+                && origin.0 == panel
+                && current.1.is_some()
+                && let Some(engine) = map.modal.as_ref()
+            {
+                self.sequence.push(ch);
+                match engine.parse_reader(&self.sequence, Mode::Normal) {
+                    Ok(Some(cmd)) if matches!(cmd.action, Op::Pending(_)) => return None,
+                    Ok(None) => self.clear(), // Independent key, resolve it afresh.
+                    _ => {
+                        self.clear();
+                        return None;
+                    }
+                }
+            } else {
+                self.clear();
+                return None;
+            }
         }
         let selecting = app.visual_selection();
         // Only explicitly visual shortcuts may consume keys during selection.
@@ -472,8 +496,30 @@ impl PendingKeys {
             && let Some(engine) = map.modal.as_ref()
         {
             self.sequence.push(ch);
+            // Normal mappings and leader sequences outrank text defaults.
+            // Workspace defaults such as gg and j must stay with the reader.
+            if !selecting {
+                let leader = self.sequence.starts_with(map.leader());
+                for mapping in &map.bindings {
+                    if !mapping.explicit && !leader {
+                        continue;
+                    }
+                    let Some(keys) = mapping.keys.sequence(false) else {
+                        continue;
+                    };
+                    if keys == self.sequence {
+                        self.clear();
+                        return binding(mapping.action);
+                    }
+                    if keys.starts_with(&self.sequence) {
+                        self.list = Some(current);
+                        return None;
+                    }
+                }
+            }
             match engine.parse_reader(&self.sequence, Mode::indexed(selecting)) {
                 Ok(Some(cmd)) if matches!(cmd.action, Op::Pending(_)) => {
+                    self.reader_operator = cmd.action == Op::Pending(Mode::OperatorPending);
                     self.list = Some(current);
                     return None;
                 }

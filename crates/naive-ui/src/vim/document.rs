@@ -224,7 +224,10 @@ impl Document {
             c.start - x..c.end - x
         });
         let marked = sel.and_then(|s| {
-            if l.end() < s.span.start || l.base > s.span.end {
+            if l.end() < s.span.start
+                || l.base > s.span.end
+                || (s.shape == Shape::Character && l.base == s.span.end && !s.span.is_empty())
+            {
                 return None;
             }
             let part = self.slice(l, s);
@@ -272,6 +275,25 @@ mod tests {
         let range = doc.resolve(&mut c, &command("inner:w")).unwrap();
         assert_eq!(doc.copy(&range), "result");
         assert!(doc.reads.get() < 32);
+    }
+
+    #[test]
+    fn blank_character_includes_only_its_own_line_break() {
+        let mut doc = Document::default();
+        for text in ["a", "", "", "b", ""] {
+            doc.append(text.into(), 10);
+        }
+        let blank = doc.visual(2, 2, Shape::Character);
+        assert_eq!(doc.copy(&blank), "\n");
+        assert_eq!(doc.paint(1, None, Some(&blank)).1, Some(0..1));
+        assert_eq!(doc.paint(2, None, Some(&blank)).1, None);
+        assert_eq!(
+            doc.copy(&doc.visual(doc.size(), doc.size(), Shape::Character)),
+            ""
+        );
+        for kind in [Shape::Line, Shape::Block] {
+            assert_eq!(doc.copy(&doc.visual(2, 2, kind)), "");
+        }
     }
 
     #[test]

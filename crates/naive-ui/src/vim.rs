@@ -8,9 +8,9 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Default, Clone, Copy, Debug)]
-pub struct Cursor {
+pub struct Cursor<'a> {
     pub at: usize,
-    pub columns: u16,
+    pub layout: Option<&'a crate::DraftLayout>,
     pub goal: Option<(bool, usize)>,
     pub find: Option<(char, char)>,
 }
@@ -34,6 +34,9 @@ pub trait Source {
         let (a, b) = (at.min(anchor), at.max(anchor));
         let span = if shape == Shape::Line {
             self.line_start(a)..self.line_end(b)
+        } else if shape == Shape::Character {
+            // On a blank line the character under the cursor is the newline.
+            a..self.after(b)
         } else {
             a..self.after(b).min(self.line_end(b))
         };
@@ -131,53 +134,50 @@ impl Source for str {
         }
         let display = target.starts_with("row_");
         let down = target.ends_with("down");
-        let (origin, dest) = if display {
-            // At most count adjacent logical lines can contribute rows.
-            let first = if down {
-                line
-            } else {
-                repeat(line, count, back)
-            };
-            let last = if down {
-                repeat(line, count, advance)
-            } else {
-                line
-            };
-            let rows: Vec<_> =
-                crate::draft_rows(&self[first..end(self, last)], c.columns).collect();
-            let index = rows.partition_point(|&(b, _)| first + b <= i) - 1;
+        let (text, caret, origin, dest) = if display {
+            let layout = c.layout?;
+            let rows = &layout.rows;
+            let index = rows.partition_point(|row| row.start <= layout.at) - 1;
             let next = if down {
                 (index + count).min(rows.len() - 1)
             } else {
                 index.saturating_sub(count)
             };
-            let (b, text) = rows[next];
-            (first + rows[index].0, first + b..first + b + text.len())
+            (
+                layout.text(self),
+                layout.at,
+                rows[index].start,
+                rows[next].clone(),
+            )
         } else {
             let b = if down {
                 repeat(line, count, advance)
             } else {
                 repeat(line, count, back)
             };
-            (line, b..end(self, b))
+            (self, i, line, b..end(self, b))
         };
         if origin == dest.start {
             return None;
         }
         let x = goal
             .filter(|g| g.0 == display)
-            .map_or_else(|| self[origin..i].width(), |g| g.1);
+            .map_or_else(|| text[origin..caret].width(), |g| g.1);
         c.goal = Some((display, x));
         let mut col = 0;
         let mut at = dest.start;
-        for (offset, g) in self[dest.clone()].grapheme_indices(true) {
+        for (offset, g) in text[dest.clone()].grapheme_indices(true) {
             at = dest.start + offset;
             col += g.width();
             if col > x {
                 break;
             }
         }
-        Some(at)
+        Some(if display {
+            c.layout?.source_byte(self, at)
+        } else {
+            at
+        })
     }
     fn size(&self) -> usize {
         self.len()
