@@ -4,7 +4,7 @@
 
 use std::{
     collections::HashMap,
-    io::{self, Write},
+    io::{self, Read, Write},
     net::Shutdown,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -34,13 +34,27 @@ pub fn proxy() -> io::Result<()> {
     }
     let mut socket = std::os::unix::net::UnixStream::connect(path)?;
     socket.write_all(token.as_bytes())?;
-    let mut input = socket.try_clone()?;
+    let input = socket.try_clone()?;
     std::thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut input);
+        let _ = forward(io::stdin().lock(), &input);
         let _ = input.shutdown(Shutdown::Write);
     });
-    io::copy(&mut socket, &mut io::stdout().lock())?;
-    Ok(())
+    forward(socket, io::stdout().lock())
+}
+
+// On Linux io::copy can splice from the socket into stdout and hold the
+// pipe lock while waiting for the next request. The client needs to read
+// the previous reply first, so finish each read before touching the pipe.
+fn forward(mut from: impl Read, mut to: impl Write) -> io::Result<()> {
+    let mut buf = [0; 8192];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => to.write_all(&buf[..n])?,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 pub struct Call {
