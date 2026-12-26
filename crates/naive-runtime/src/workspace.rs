@@ -1070,12 +1070,23 @@ pub(super) fn lend<R>(
         session.ok_or_else(|| Error::runtime("Unknown session"))
     };
     lua.scope(|scope| {
-        let sessions = scope.create_function(|lua, writable: bool| {
-            app.live_sessions()
-                .filter(|s| !writable || !app.read_only(s.id))
-                .map(|s| session_item(lua, app, s, &app.label(s)))
-                .collect::<Result<Vec<_>>>()
-        })?;
+        let sessions =
+            scope.create_function(|lua, (writable, prefix): (bool, Option<String>)| {
+                let mut labels = HashMap::new();
+                app.live_sessions()
+                    // Check in-memory links before probing ownership on disk.
+                    .filter(|s| {
+                        prefix
+                            .as_ref()
+                            .is_none_or(|p| s.links.keys().any(|k| k.starts_with(p)))
+                    })
+                    .filter(|s| !writable || !app.read_only(s.id))
+                    .map(|s| {
+                        let label = labels.entry(s.project()).or_insert_with(|| app.label(s));
+                        session_item(lua, app, s, label)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })?;
         lent.set("sessions", sessions)?;
         lent.set(
             "options",

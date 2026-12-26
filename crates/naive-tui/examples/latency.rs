@@ -279,8 +279,26 @@ async fn main() {
         b.settle().await
     });
 
+    // Include deferred session.enter listeners in the cost of switching.
+    b.load(1);
+    let mut target = 0;
+    measure!("switch loaded conversations", 10, {
+        target = 1 - target;
+        let id = b.app.sessions()[target].id;
+        b.runtime
+            .update(&mut b.app, Msg::Command(Command::Focus(id)));
+        b.frame();
+        while b
+            .runtime
+            .next_timer()
+            .is_some_and(|due| due <= Instant::now())
+        {
+            b.runtime.update(&mut b.app, Msg::Timer);
+        }
+    });
+
     // The picker shows the newest ones first.
-    for n in 1..SESSIONS {
+    for n in 2..SESSIONS {
         b.load(n);
     }
     b.key(KeyCode::Char(' ')).await;
