@@ -1278,6 +1278,23 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
 
+**Styled outlines.** A report can keep one snapshot for readers of different widths. The transient list builder shares expansion state and has no source positions. Plain document lines alone cannot express groups of independently actionable items or keep markers out of a selection.
+
+```lua
+local marker = { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted") }
+tests:replace {
+  { id = "suite", gutter = marker, lines = { { id = "title", text = "Unit tests" } } },
+  { id = "failure", parent = "suite", folded = true, wrap_words = true,
+    gutter = marker, preview = ui.span("…", "muted"),
+    lines = { { id = "reason", spans = { ui.span("Expected ", "muted"), ui.span("42", "warning") } } } },
+}
+```
+
+- A line supplies either `text` or `spans`. The concatenated span text is its source. A span carries a style, bold and italic. Use equal-width `gutter.open`, optional `closed` and optional `leaf` spans. Continuations align under the text. Gutters and preview suffixes stay outside the source.
+- Give a child the ID of an earlier item as `parent`. Closing a parent hides descendants and preserves each child's fold. `folded` supplies a default until that reader sets a value. With `preview`, closing an item shows only its first display row and adds the supplied suffix if content is hidden. Commands see only the visible prefix. Open the item before copying its entire text.
+- `wrap_words` lets the shared grapheme index prefer spaces without losing their bytes. For prose in Epic, Review comments or Inbox details, `ui.markdown(text, 120, { logical = true })` returns styled lines with soft breaks rejoined and code margins removed. Only the formatter knows which breaks to join. The width still affects structured layout such as tables, which keep their rendered grid. Choose a fixed projection width per buffer.
+- Set `activate_on_click = true` on `ui.document` to invoke a normal `<CR>` function mapped with `target = "item"` when clicking a row in normal mode. The callback receives the clicked item and the byte at the start of that row. Use `ctx.reader:fold(id, not ctx.reader:folded(id))` to toggle a group.
+
 **Text commands.** A document inherits the draft’s text commands without a key handler. Its current line stays highlighted until a column motion or visual selection reveals the cursor cell. The reader checks buffer actions for the current mode, then explicit global actions, then its own defaults. For example, a local `gq`, a global `gx` and native `gg` can share a prefix. With `naive.g.mapleader = ","`, a normal mapping for `<leader>g` takes precedence over reverse find. Here is a local visual action.
 
 ```lua

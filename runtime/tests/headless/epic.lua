@@ -71,10 +71,10 @@ hides("last")
 hides("Opaque tokens")
 app:feed("G<CR>")
 shows("• Opaque tokens")
-app:feed("kk<CR>")
+app:feed("k<CR>")
 shows("last")
 -- Any row of an open item folds it again.
-app:feed("j<CR>")
+app:feed("gj<CR>")
 hides("last")
 
 -- A visible epic follows its tasks. Enter opens the selected one.
@@ -83,14 +83,14 @@ app:wait(1100)
 shows("1 of 2 done · 1 needs you")
 assert(app:lua("=wraps") == "1")
 app:resize(150, 30)
-assert(app:lua("=wraps") == "2")
+assert(app:lua("=wraps") == "1")
 app:resize(130, 30)
 shows("▸ Replace")
-app:feed("ggjjjj<CR>")
+app:feed("gg3j<CR>")
 assert(app:inspect().session == 3)
 app:feed("<Esc>:epics<CR>")
 shows("1 of 2 done")
-app:feed("ggjjjjj<CR>")
+app:feed("gg4j<CR>")
 assert(app:screen():find("▾ 1 done[^\n]*\n[^\n]*✓ Port tokens"), app:screen())
 
 -- The next prompt of a task has what changed in the notes, once.
@@ -117,3 +117,122 @@ prompt()
 notes:lua([[assert(context:find("changed since you last saw them:\n%- Decisions: Keep /v1$"), context)]])
 prompt()
 notes:lua("assert(context == nil, context)")
+
+-- Two widths of one resource. The editor and the incoming tasks are synthetic.
+local readers = naive.headless.new { width = 170, height = 18 }
+readers:open("/work/reports")
+readers:submit("Plan rollout")
+readers:notify("reply", { session = 1, text = "OK" })
+local note = ("Check the **login** flow with `tokens` and 界 before the rollout. "):rep(3) .. "End."
+readers:lua(([[
+  local epic = require("naive.epic")
+  epic.setup { poll_ms = 100, folded = { Decisions = false, Risks = true } }
+  naive.tools.call(naive.sessions.list()[1], nil, "start_epic", { title = "Release", items = {
+    { section = "Plan", text = %q },
+    { section = "Decisions", text = "Keep tokens" },
+  } })
+]]):format(note))
+readers:lua([[
+  local epic = require("naive.epic")
+  local path = epic.path(naive.sessions.list()[1].links["epic:notes"])
+  assert(naive.fs.write(path, naive.fs.read(path) .. "\n## Risks\n- Later\n"))
+  require("naive.editor").open = function(file) assert(file == path); edited = true; return true end
+  function add(title)
+    naive.sessions.create { parent = 1, background = true, title = title, prompt = title,
+      links = { ["naive:subagent"] = "spawn" } }
+  end
+  add("First")
+]])
+readers:lua([[add("Second")]])
+readers:feed("<Esc>:epics<CR>")
+readers:lua([[
+  local win = naive.windows.current()
+  first, resource = win.id, win.resource
+  buffer = naive.buffers.get_or_create(resource, "outline")
+  naive.keymap.set({"n","x"}, "X", function(ctx)
+    state = { cursor = ctx.cursor, anchor = ctx.anchor, top = ctx.top, window = ctx.window.id }
+  end, {buffer=buffer})
+  naive.keymap.set("n", "J", "gj")
+  naive.windows.focus(naive.windows.list()[1].id)
+]])
+readers:lua([[
+  naive.windows.open(resource, {split="right"})
+]])
+readers:lua([[
+  second = naive.windows.current().id
+  assert(second ~= first)
+  assert(naive.windows.current().resource == resource)
+  revision = buffer.revision
+]])
+assert(readers:screen():find("• Keep tokens", 1, true) and readers:screen():find("▸ Risks", 1, true))
+readers:feed("gg4j<CR>JX")
+readers:lua("assert(state.cursor.byte > 0 and state.window == second); wrapped = state.cursor")
+readers:feed("gkX")
+readers:lua("assert(state.cursor.byte == 0 and state.cursor.item == wrapped.item)")
+readers:feed("jX")
+readers:lua("assert(state.cursor.item ~= wrapped.item)")
+readers:feed("k0wviwy")
+assert(readers:inspect().clipboard == "the", readers:screen())
+readers:feed("0Vy")
+assert(readers:inspect().clipboard == note:gsub("[*`]", ""))
+-- Put the top of the viewport inside the selected line.
+readers:resize(170, 10)
+readers:feed("gg4j0v5gjX")
+readers:lua([[
+  assert(state.anchor and state.cursor.byte > 0 and revision == buffer.revision)
+  before = state
+  assert(naive.ui.selection().anchor)
+  naive.windows.focus(first)
+]])
+readers:feed("gg3j<CR>X")
+readers:lua([[
+  assert(state.window == first and state.cursor.item:find("Plan"))
+  add("Inserted")
+]])
+-- Let the scheduled poll run, then test deletion before the next one.
+readers:lua([[require("naive.epic").poll_ms = 60000]])
+readers:wait(200)
+readers:lua("naive.windows.focus(second)")
+readers:feed("X")
+readers:lua([[
+  assert(buffer.revision == revision+1 and state.top.item == wrapped.item and state.top.byte > 0)
+  for _, key in ipairs({"cursor","anchor","top"}) do
+    local x,y = before[key], state[key]
+    assert(x.item == y.item and x.line == y.line and x.byte == y.byte, key)
+  end
+]])
+readers:resize(195, 18)
+readers:feed("X")
+readers:lua([[
+  assert(state.window == second and state.anchor.byte == 0 and state.cursor.byte == before.cursor.byte)
+]])
+readers:feed("<Esc>gg4j<CR><CR>jX")
+readers:lua("assert(state.cursor.item == wrapped.item and not state.anchor)")
+assert(readers:screen():find("▾ Check") and readers:screen():find("▸ Plan"), readers:screen())
+readers:feed("egg2j")
+readers:lua([[assert(edited); naive.sessions.set_link(3, "naive:subagent")]])
+readers:feed("<CR>")
+assert(readers:inspect().session == 1, readers:screen())
+readers:feed("gg2j<CR>")
+assert(readers:inspect().session == 4, readers:screen())
+readers:lua("naive.sessions.focus(1)")
+readers:lua("naive.windows.focus(first)")
+local wide, narrow
+for _, w in ipairs(readers:inspect().windows) do
+  if w.title == "Epic" then
+    if w.id == readers:inspect().focused then wide = w.bounds else narrow = w.bounds end
+  end
+end
+assert(wide[3] > narrow[3])
+-- Open the section in the wider reader. Its nested note stays closed.
+readers:click(wide[1]+5, wide[2]+3)
+assert(readers:screen():find("▸ Check") and readers:screen():find("▾ Check"), readers:screen())
+readers:lua([[naive.sessions.set_link(4, "naive:subagent")]])
+readers:click(wide[1]+8, wide[2]+2)
+assert(readers:inspect().session == 1, readers:screen())
+readers:click(wide[1]+8, wide[2]+1)
+assert(readers:inspect().session == 2, readers:screen())
+readers:lua("naive.sessions.focus(1)")
+readers:lua("naive.windows.focus(first)")
+readers:feed("q")
+readers:lua("assert(not naive.windows.get(first) and naive.windows.get(second))")

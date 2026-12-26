@@ -166,16 +166,22 @@ pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
     )?;
     lent.set(
         "wrap_source",
-        lua.create_function(|lua, (text, width, index): (String, usize, AnyUserData)| {
-            let rows = lua.create_table()?;
-            for (offset, row) in index.borrow_mut::<Index>()?.0.append(text, width) {
-                let part = lua.create_table()?;
-                part.set("byte", offset)?;
-                part.set("text", row)?;
-                rows.raw_push(part)?;
-            }
-            Ok(rows)
-        })?,
+        lua.create_function(
+            |lua, (text, width, index, words): (String, usize, AnyUserData, Option<bool>)| {
+                let rows = lua.create_table()?;
+                for (offset, row) in index.borrow_mut::<Index>()?.0.append_wrapped(
+                    text,
+                    width,
+                    words.unwrap_or(false),
+                ) {
+                    let part = lua.create_table()?;
+                    part.set("byte", offset)?;
+                    part.set("text", row)?;
+                    rows.raw_push(part)?;
+                }
+                Ok(rows)
+            },
+        )?,
     )?;
     lent.set(
         "source_byte",

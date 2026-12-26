@@ -1237,12 +1237,52 @@ pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     rows: impl AsRef<[R]>,
     width: usize,
 ) -> Result<Table> {
+    project_rows(lua, rows, Some(width))
+}
+
+// A logical projection joins soft breaks and omits layout margins before
+// another reader reflows the spans. A display projection keeps the grid.
+pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
+    lua: &Lua,
+    rows: impl AsRef<[R]>,
+    grid: Option<usize>,
+) -> Result<Table> {
     let rows = rows.as_ref();
     let lines = lua.create_table_with_capacity(rows.len(), 0)?;
     for row in rows {
         let row = row.borrow();
-        let line = lua.create_table()?;
+        let join = row
+            .join
+            .as_ref()
+            .filter(|_| grid.is_none() && lines.raw_len() > 0);
+        let line = if let Some(space) = join {
+            let line: Table = lines.raw_get(lines.raw_len())?;
+            if !space.is_empty() {
+                let span = lua.create_table()?;
+                span.raw_set("text", space.as_str())?;
+                line.raw_push(span)?;
+            }
+            line
+        } else {
+            lua.create_table()?
+        };
+        let mut inset = if grid.is_none() { row.inset } else { 0 };
+        let mut remaining = if grid.is_none() {
+            row.text.trim_end().len()
+        } else {
+            row.text.len()
+        };
         for (text, style) in row.spans() {
+            let mut text = &text[..remaining.min(text.len())];
+            remaining -= text.len();
+            while inset > 0 && !text.is_empty() {
+                let glyph = text.graphemes(true).next().unwrap();
+                inset = inset.saturating_sub(glyph.width());
+                text = &text[glyph.len()..];
+            }
+            if text.is_empty() {
+                continue;
+            }
             let span = lua.create_table_with_capacity(0, 2)?;
             span.raw_set("text", text)?;
             if !style.tone.is_empty() {
@@ -1259,7 +1299,7 @@ pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
         if let Some(level) = row.heading {
             line.raw_set("heading", level)?;
         }
-        if let Some(background) = row.background {
+        if let (Some(width), Some(background)) = (grid, row.background) {
             line.raw_set("background", background)?;
             // Wrapped text only paints behind its characters.
             let space = width.saturating_sub(row.text.width());
@@ -1267,7 +1307,9 @@ pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
             span.raw_set("text", " ".repeat(space))?;
             line.raw_push(span)?;
         }
-        lines.raw_push(line)?;
+        if join.is_none() {
+            lines.raw_push(line)?;
+        }
     }
     Ok(lines)
 }

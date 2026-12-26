@@ -385,27 +385,19 @@ local function model(session)
 end
 
 ---@param task Epic.Task
----@param width integer
 ---@return Naive.Span[]
-local function row(task, width)
+local function row(task)
   local session = task.session
   local details, pulls, chosen = {}, github.label(session), model(session)
   -- The pull request already says that it is open.
   if task.state ~= "done" and task.state ~= "review" then details[1] = labels[task.state] end
   if pulls ~= "" then details[#details + 1] = pulls end
-  -- A narrow split cuts the end first.
   if chosen then details[#details + 1] = chosen.label or chosen.value end
   details[#details + 1] = conversation.agent(session.provider)
-  local room = width - 7
-  -- Keep the state on a narrow split. The title can take the rest.
-  local detail = naive.str.truncate(table.concat(details, " · "), math.max(0, room * 3 // 5))
-  local title = naive.str.truncate(squash(conversation.title(session)),
-    math.max(0, room - naive.str.width(detail) - 1))
-  local gap = room - naive.str.width(title) - naive.str.width(detail)
   local urgent = task.state == "waiting" or task.state == "failed"
   return {
-    ui.span("    "), icons[task.state], ui.span(" " .. title), ui.span((" "):rep(math.max(1, gap))),
-    ui.span(detail, urgent and "warning" or "muted"),
+    ui.span(squash(conversation.title(session))),
+    ui.span("  " .. squash(table.concat(details, " · ")), urgent and "warning" or "muted"),
   }
 end
 
@@ -443,64 +435,62 @@ local function progress(tasks, asked)
   return table.concat(parts, " · ")
 end
 
----@param buf Naive.Buffer
----@param id string
----@param label string
----@param count integer
----@param style? string
----@param children fun(buf: Naive.Buffer)
-local function section(buf, id, label, count, style, children)
-  if #buf > 0 then buf:line("") end
-  buf:fold(id, {
-    ui.span(buf:open(id) and "  ▾ " or "  ▸ ", "muted"), ui.span(label, style or "text", true),
-    ui.span(count > 0 and "  " .. count or "", "muted"),
-  }, children)
-end
+local heading = { open = ui.span("  ▾ ", "muted"), closed = ui.span("  ▸ ", "muted") }
+local bullet = {
+  open = ui.span("    ▾ ", "muted"), closed = ui.span("    ▸ ", "muted"), leaf = ui.span("    • ", "muted"),
+}
 
--- One row per item. Those that need more unfold.
----@param buf Naive.Buffer
----@param id string
----@param lines Naive.Span[][]
-local function item(buf, id, lines)
-  local first = { table.unpack(lines[1] or {}) }
-  if #lines <= 1 then
-    table.insert(first, 1, ui.span("    • ", "muted"))
-    return buf:line(first, { id = id })
+-- Project Markdown once per note. Only the document reader wraps this source.
+local function markdown(block)
+  if block.lines then return block.lines end
+  local lines = {}
+  for i, spans in ipairs(ui.markdown(block.text, 120, { logical = true })) do
+    lines[i] = { id = tostring(i), spans = spans }
   end
-  local open = buf:open(id)
-  table.insert(first, 1, ui.span(open and "    ▾ " or "    ▸ ", "muted"))
-  -- A wrapped line keeps the space where it broke.
-  if not open then first[#first + 1] = ui.span(first[#first].text:find(" $") and "…" or " …", "muted") end
-  buf:fold(id, first, function()
-    for i = 2, #lines do
-      buf:line({ ui.span("      "), table.unpack(lines[i]) }, { id = id .. ":" .. (i - 1), toggle = id })
-    end
-  end)
+  if #lines == 0 then lines[1] = { id = "1", text = "" } end
+  block.lines = lines
+  return lines
 end
 
----@param buf Naive.Buffer
 ---@param parts Epic.Section[]
 ---@param tasks Epic.Task[]
----@param width integer
-local function contents(buf, parts, tasks, width, markdown)
-  local function rows(list)
+local function contents(parts, tasks)
+  local items, sessions, folds, seen = {}, {}, {}, {}
+  local function unique(key)
+    seen[key] = (seen[key] or 0) + 1
+    return seen[key] .. ":" .. key
+  end
+  local function section(id, label, count, style, folded)
+    folds[id] = true
+    items[#items + 1] = { id = id, folded = folded, gutter = heading,
+      lines = { { id = "title", spans = {
+        ui.span(label, style or "text", true), ui.span(count > 0 and "  " .. count or "", "muted"),
+      } } } }
+  end
+  local function rows(list, parent)
     for _, task in ipairs(list) do
-      buf:line(row(task, width), { id = "task:" .. task.session.uuid, session = task.session.id })
+      local id = "task:" .. task.session.uuid
+      sessions[id] = task.session.id
+      local icon = icons[task.state]
+      items[#items + 1] = { id = id, parent = parent, wrap_words = true,
+        gutter = { open = ui.span("    " .. icon.text .. " ", icon.style) },
+        lines = { { id = "task", spans = row(task) } } }
     end
   end
   local function notes(part)
-    local seen = {}
+    local parent
+    if part.name then
+      parent = unique("section:" .. part.name)
+      section(parent, part.name, part.items, part.name == questions and "warning" or nil, M.folded[part.name])
+    end
     for _, block in ipairs(part.blocks) do
-      if block.item then
-        -- Follow the text, so a fold stays put when other items change.
-        local id = ("item:%s:%s"):format(part.name or "", block.text)
-        seen[id] = (seen[id] or 0) + 1
-        item(buf, seen[id] > 1 and id .. ":" .. seen[id] or id, markdown(block, 10))
-      else
-        for _, line in ipairs(markdown(block, 6)) do
-          buf:line({ ui.span("    "), table.unpack(line) })
-        end
-      end
+      -- Markdown has no persistent IDs. Match unchanged blocks within their
+      -- section, distinguishing equal siblings without using display rows.
+      local id = unique(naive.json.encode({ parent or "", block.item, block.text }))
+      folds[id] = block.item
+      items[#items + 1] = { id = id, parent = parent, lines = markdown(block), folded = block.item, wrap_words = true,
+        gutter = block.item and bullet or { open = ui.span("    ") },
+        preview = block.item and ui.span("…", "muted") or nil }
     end
   end
   local first = 1
@@ -508,27 +498,21 @@ local function contents(buf, parts, tasks, width, markdown)
     notes(parts[1])
     first = 2
   end
-  -- What waits for the user goes above the tasks.
   if parts[first] and parts[first].name == questions then
-    local part = parts[first]
-    section(buf, "section:" .. questions, questions, part.items, "warning", function() notes(part) end)
+    notes(parts[first])
     first = first + 1
   end
   local open, finished = M.split(tasks)
-  if #open > 0 then section(buf, "tasks", "Tasks", #open, nil, function() rows(open) end) end
+  if #open > 0 then
+    section("tasks", "Tasks", #open)
+    rows(open, "tasks")
+  end
   if #finished > 0 then
-    local label = table.concat(counts(finished, { "done", "stopped" }), " · ")
-    if #open > 0 then
-      buf:fold("finished", {
-        ui.span(buf:open("finished") and "  ▾ " or "  ▸ ", "muted"), ui.span(label, "muted"),
-      }, function() rows(finished) end)
-    else
-      section(buf, "finished", label, 0, "muted", function() rows(finished) end)
-    end
+    section("finished", table.concat(counts(finished, { "done", "stopped" }), " · "), 0, "muted", true)
+    rows(finished, "finished")
   end
-  for i = first, #parts do
-    section(buf, "section:" .. parts[i].name, parts[i].name, parts[i].items, nil, function() notes(parts[i]) end)
-  end
+  for i = first, #parts do notes(parts[i]) end
+  return items, sessions, folds
 end
 
 ---@param parts Epic.Section[]
@@ -552,19 +536,18 @@ local resource = {
     local text = id and read(id)
     if not text then return end
     -- Rendering cannot list sessions or read files, so keep a copy.
-    local tasks, visible, expanded = {}, false, {}
-    -- A task update can redraw the panel without changing any of its notes.
-    -- Keep one width per resource. Folds decorate copies of the cached lines.
-    local parts, lines, width = M.outline(text), {}
-    local function markdown(block, indent)
-      if not lines[block] then lines[block] = ui.markdown(block.text, math.max(1, width - indent)) end
-      return lines[block]
+    local tasks, visible, parts = {}, false, M.outline(text)
+    local buffer, targets, folds, summary
+    local function publish()
+      local items, sessions, headers = contents(parts, tasks)
+      buffer:replace(items)
+      targets, folds, summary = sessions, headers, progress(tasks, asked(parts))
     end
     local function refresh()
       local previous, before = text, tasks
       local latest = read(id)
       if latest and latest ~= text then
-        text, parts, lines = latest, M.outline(latest), {}
+        text, parts = latest, M.outline(latest)
       end
       tasks = {}
       local sessions = naive.sessions.list()
@@ -574,8 +557,10 @@ local resource = {
       if previous ~= text or #before ~= #tasks then return true end
       for i, task in ipairs(tasks) do
         local old, new = before[i].session, task.session
-        if before[i].state ~= task.state or old.id ~= new.id or old.updated_at ~= new.updated_at
-          or old.title ~= new.title or old.provider ~= new.provider or github.label(old) ~= github.label(new) then
+        if before[i].state ~= task.state or old.id ~= new.id or old.uuid ~= new.uuid
+          or (not urgency[task.state] and old.updated_at ~= new.updated_at)
+          or conversation.title(old) ~= conversation.title(new) or old.provider ~= new.provider
+          or github.label(old) ~= github.label(new) then
           return true
         end
         local a, b = model(old), model(new)
@@ -584,13 +569,31 @@ local resource = {
     end
     local function poll()
       if not visible then return end
-      if refresh() then ui.redraw() end
+      if refresh() then publish() end
       naive.defer(M.poll_ms, poll)
     end
     refresh()
     return {
       title = "Epic",
       setup = function(resource)
+        buffer = naive.buffers.get_or_create(resource, "outline")
+        publish()
+        naive.keymap.set("n", "<CR>", function(ctx)
+          local key = ctx.target.item
+          if targets[key] then
+            -- The session list can change between paint and the next poll.
+            if refresh() then publish(); return ctx:no_target() end
+            naive.sessions.focus(targets[key])
+          elseif folds[key] then
+            ctx.reader:fold(key, not ctx.reader:folded(key))
+          else
+            return ctx:no_target()
+          end
+          return ctx:handled()
+        end, { buffer = buffer, target = "item", desc = "Open task or toggle fold" })
+        naive.keymap.set("n", "e", function() edit(id) end, { buffer = buffer, desc = "Edit notes" })
+        naive.keymap.set("n", "q", function(ctx) naive.windows.close(ctx.window.id) end,
+          { buffer = buffer, desc = "Close epic" })
         resource:on("visible", function()
           visible = true
           poll()
@@ -599,31 +602,14 @@ local resource = {
         resource:on("dispose", function() visible = false end)
       end,
       render = function(win)
-        local buf = ui.buffer {
-          expanded = expanded,
-          default_open = function(key)
-            local title = key:match("^section:(.*)$")
-            return key == "tasks" or title ~= nil and not M.folded[title]
-          end,
-        }
-        if width ~= win.width then width, lines = win.width, {} end
-        contents(buf, parts, tasks, win.width, markdown)
-        buf:map("e", function() edit(id) end)
-        buf:map("q", function() naive.windows.close(win.id) end)
+        local help = win.width < 45 and "  Enter open/fold · e edit · q close" or "  Enter open or fold · e edit notes · q close"
         return ui.column {
           ui.text({
             { ui.span("  " .. naive.str.truncate(name(text), math.max(0, win.width - 4)), "info", true) },
-            { ui.span("  " .. naive.str.truncate(progress(tasks, asked(parts)), math.max(0, win.width - 4)), "muted") }, "",
+            { ui.span("  " .. naive.str.truncate(summary, math.max(0, win.width - 4)), "muted") }, "",
           }, { key = "heading", height = 3 }),
-          buf:view {
-            key = "epic", title = "Epic",
-            on_activate = function(item)
-              if item.session then return naive.sessions.focus(item.session) end
-              local fold = item.fold or item.toggle
-              if fold then return buf:toggle(fold) end
-            end,
-          },
-          ui.text({ { ui.span("  Enter open or fold · e edit notes · q close", "muted") } }, { key = "help", height = 1 }),
+          ui.document { key = "epic", title = "Epic", buffer = buffer, activate_on_click = true },
+          ui.text({ { ui.span(help, "muted") } }, { key = "help", height = 1 }),
         }
       end,
     }

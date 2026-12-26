@@ -358,9 +358,19 @@ impl Runtime {
         markdown.set(
             "layout",
             lua.create_function(
-                |lua, (text, width, tail): (mlua::BorrowedStr, usize, Option<usize>)| {
+                |lua,
+                 (text, width, tail, logical): (
+                    mlua::BorrowedStr,
+                    usize,
+                    Option<usize>,
+                    Option<bool>,
+                )| {
                     let rows = TextFormat::markdown_tail(&text, width, tail);
-                    styled_rows(lua, &rows, width)
+                    crate::workspace::project_rows(
+                        lua,
+                        &rows,
+                        (!logical.unwrap_or(false)).then_some(width),
+                    )
                 },
             )?,
         )?;

@@ -50,3 +50,23 @@ t.it("allows a diff plugin to omit numbers while keeping semantic coordinates", 
   t.eq(3, rows[3].source)
   t.eq(3, #ui.diff(patch, 60))
 end)
+
+t.it("projects styled Markdown across soft wraps without code padding", function()
+  local markdown = "Hello **beautiful world** end\n\n```lua\nprint(123456)\n```"
+  for _, width in ipairs({ 10, 40 }) do
+    local lines = ui.markdown(markdown, width, { logical = true })
+    t.eq(3, #lines)
+    local function source(line)
+      local parts = {}
+      for i, part in ipairs(line) do parts[i] = part.text end
+      return table.concat(parts)
+    end
+    t.eq("Hello beautiful world end", source(lines[1]))
+    t.eq("", source(lines[2]))
+    t.eq("print(123456)", source(lines[3]))
+    t.eq("syntax.function", lines[3][1].style)
+    for _, span in ipairs(lines[1]) do
+      if span.text:find("beautiful") then assert(span.bold) end
+    end
+  end
+end)

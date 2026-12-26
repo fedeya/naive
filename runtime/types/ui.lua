@@ -406,6 +406,7 @@
 ---@field focusable? boolean
 
 ---@class Naive.DocumentMount: Naive.Size
+---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
 ---@field key string
 ---@field buffer Naive.Document
 ---@field title? string
@@ -430,7 +431,7 @@
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer): Naive.StyledLine[] Sized image for workspace text and lists.
 ---@field html fun(html: string, width: integer): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
----@field markdown fun(text: string, width: integer, opts?: {bold?: boolean, styles?: table<string, Naive.Style>}): Naive.StyledLine[]
+---@field markdown fun(text: string, width: integer, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(patch: string|Naive.DiffLine[], width: integer, opts?: {path?: string, language?: string, numbers?: boolean}): Naive.DiffRow[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node

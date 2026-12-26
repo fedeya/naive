@@ -125,6 +125,17 @@ impl Source for Document {
 
 impl Document {
     pub fn append(&mut self, text: String, width: usize) -> Vec<(usize, String)> {
+        self.append_wrapped(text, width, false)
+    }
+
+    /// Keep separators in the source and in the row that owns their cells.
+    pub fn append_wrapped(
+        &mut self,
+        text: String,
+        width: usize,
+        words: bool,
+    ) -> Vec<(usize, String)> {
+        let mut boundary = None;
         let base = self.lines.last().map_or(0, |l| l.end() + 1);
         let mut stops = Vec::new();
         let mut rows = Vec::new();
@@ -137,10 +148,15 @@ impl Document {
                 g.width().max(1)
             };
             if x > 0 && x + w > width {
-                self.rows.push(base + start..base + b);
-                rows.push((start, std::mem::take(&mut display)));
-                start = b;
-                x = 0;
+                let (end, cut, cells) = boundary
+                    .take()
+                    .filter(|&(_, _, cells)| x - cells + w <= width)
+                    .unwrap_or((b, display.len(), x));
+                self.rows.push(base + start..base + end);
+                let rest = display.split_off(cut);
+                rows.push((start, std::mem::replace(&mut display, rest)));
+                start = end;
+                x -= cells;
             }
             stops.push((base + b, col));
             if g == "\t" {
@@ -152,6 +168,9 @@ impl Document {
             }
             x += w;
             col += w;
+            if words && g == " " {
+                boundary = Some((b + 1, display.len(), x));
+            }
         }
         stops.push((base + text.len(), col));
         self.rows.push(base + start..base + text.len());
@@ -329,6 +348,31 @@ mod tests {
         for kind in [Shape::Line, Shape::Block] {
             assert_eq!(doc.copy(&doc.visual(2, 2, kind)), "");
         }
+    }
+
+    #[test]
+    fn word_wrap_keeps_byte_offsets_and_display_columns() {
+        let mut doc = Document::default();
+        let text = "one 界ab xy";
+        let rows = doc.append_wrapped(text.into(), 6, true);
+        assert_eq!(
+            rows,
+            [(0, "one ".into()), (4, "界ab ".into()), (10, "xy".into())]
+        );
+        assert_eq!(
+            doc.position(
+                doc.destination(
+                    &mut Cursor {
+                        at: 2,
+                        ..Default::default()
+                    },
+                    &command("row_down")
+                )
+                .unwrap()
+            ),
+            (1, 7)
+        );
+        assert_eq!(doc.copy(&doc.visual(0, doc.size() - 1, Shape::Line)), text);
     }
 
     #[test]

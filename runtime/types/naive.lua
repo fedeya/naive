@@ -322,12 +322,18 @@
 
 ---@class Naive.DocumentLine
 ---@field id string
----@field text string
+---@field text? string Supply either text or spans.
+---@field spans? Naive.Span[] Concatenated source with inline styles.
 ---@field style? Naive.Style
 
 ---@class Naive.DocumentItem
 ---@field id string
 ---@field lines Naive.DocumentLine[]
+---@field parent? string ID of an earlier item.
+---@field folded? boolean Initial fold state in each reader.
+---@field wrap_words? boolean Prefer breaks after spaces.
+---@field gutter? {open: Naive.Span, closed?: Naive.Span, leaf?: Naive.Span}
+---@field preview? Naive.Span Suffix on a folded one-row preview.
 
 ---@class Naive.Document
 ---@field key string
