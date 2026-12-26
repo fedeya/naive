@@ -1092,6 +1092,69 @@ fn claude_diagnostics_hide_the_private_values_of_the_servers() {
     );
 }
 
+/// What a failed start shows when its error repeats `message`.
+fn shown(values: &[&str], message: &str) -> String {
+    let mut agent = Agent::new();
+    let env: serde_json::Map<_, _> = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| (format!("VALUE_{i}"), json!(value)))
+        .collect();
+    agent.submit_with("one", json!({"servers":{"db":{"command":"db","env":env}}}));
+    agent.exit(Exit {
+        code: Some(1),
+        stderr: message.into(),
+        error: None,
+    });
+    let Outcome::Failed(reason) = agent.outcome() else {
+        panic!("expected a failure")
+    };
+    reason.clone()
+}
+
+#[test]
+fn private_values_are_hidden_in_the_forms_that_errors_use() {
+    // Each of these has an escaped form that differs from the last one.
+    for (value, quoted) in [
+        (r"C:\docs\key", r#"{"env":"C:\\docs\\key"}"#),
+        ("a\"bcdefgh", r#"{"env":"a\"bcdefgh"}"#),
+        ("line\nbreak-key", r#"{"env":"line\nbreak-key"}"#),
+    ] {
+        assert_eq!(
+            shown(&[value], &format!("bad {value} end")),
+            "bad [private] end"
+        );
+        assert_eq!(shown(&[value], quoted), r#"{"env":"[private]"}"#);
+    }
+    for text in ["a+b/c=def", "a%2Bb%2Fc%3Ddef", "a%2bb%2fc%3ddef"] {
+        assert_eq!(shown(&["a+b/c=def"], text), "[private]");
+    }
+    // A longer value goes first, whatever the order.
+    let nested = ["synthetic-key", "https://synthetic-key@example.com"];
+    assert_eq!(
+        shown(
+            &nested,
+            "https://synthetic-key@example.com and synthetic-key"
+        ),
+        "[private] and [private]"
+    );
+}
+
+#[test]
+fn hiding_leaves_ordinary_text_alone() {
+    let text = "latest testing of production_v2 and reproductions at 8080 in contraseñas";
+    assert_eq!(
+        shown(&["test", "8080", "production", "contraseña"], text),
+        text
+    );
+    assert_eq!(
+        shown(&["production"], "production, (production) production"),
+        "[private], ([private]) [private]"
+    );
+    assert_eq!(shown(&["1234567"], "1234567"), "1234567");
+    assert_eq!(shown(&["12345678"], "=12345678;"), "=[private];");
+}
+
 #[test]
 fn read_keeps_an_inline_image_and_text() {
     let mut agent = Agent::new();

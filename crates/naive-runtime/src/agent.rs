@@ -73,6 +73,14 @@ impl Runtime {
         })
     }
 
+    /// The MCP servers of a session, for a backend that reads its history.
+    pub fn agent_servers(&self, app: &App, id: SessionId) -> Result<Option<Value>> {
+        let servers: Function = self.tools()?.get("servers")?;
+        let servers: Option<Table> = servers.call(self.tool_context(app, id)?)?;
+        let json = |table| self.lua.from_value(mlua::Value::Table(table));
+        servers.map(json).transpose()
+    }
+
     pub fn call_tool(
         &mut self,
         app: &mut App,
@@ -290,13 +298,15 @@ mod tests {
             "/project/first with codex\n\nUse custom for the directory."
         );
         assert_eq!(
-            config.servers.unwrap(),
+            config.servers.clone().unwrap(),
             json!({
                 "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer key"}},
                 "first":{"command":"npx","args":["-y","server"],"env":{"ROOT":"/project/first"}},
                 "bare":{"command":"server"},
             })
         );
+        // Reading the history of a session gets the same servers.
+        assert_eq!(rt.agent_servers(&app, id).unwrap(), config.servers);
         assert_eq!(
             rt.call_tool(&mut app, id, "custom", json!({})).unwrap(),
             ToolReply::Value(json!("/project/first"))

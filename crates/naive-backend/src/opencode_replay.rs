@@ -829,6 +829,43 @@ fn opencode_diagnostics_hide_the_private_values_of_the_servers() {
 }
 
 #[test]
+fn restored_opencode_errors_hide_the_private_values_of_the_servers() {
+    let (mut ws, id) = saved_session();
+    let mut p = connect();
+    let mut load = ws.load_history(id).unwrap();
+    let Action::LoadHistory { integration, .. } = &mut load else {
+        panic!()
+    };
+    *integration = Some(Box::new(json!({"servers":{
+        "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer header-key"}},
+    }})));
+    let request = page_request(&p.command(load).unwrap(), "order=desc&limit=3");
+    let output = page(
+        &mut p,
+        request,
+        json!([
+            {"id":"fail","type":"idle","outcome":"failed","error":{"message":"refused header-key"}},
+            {"id":"answer","type":"assistant","content":[
+                {"type":"text","text":"I read header-key"},
+                {"type":"tool","name":"bash","id":"a","state":{"status":"completed","input":{"command":"cat key"},
+                "metadata":{"exit":0},"content":[{"type":"text","text":"header-key"}]}}
+            ]},
+            {"id":"u1","type":"user","text":"first"}
+        ]),
+        Value::Null,
+    );
+    apply(&mut ws, output);
+    let turn = &ws.get(id).unwrap().turns[0];
+    assert_eq!(
+        turn.status,
+        Status::Finished(Outcome::Failed("refused [private]".into()))
+    );
+    // What the agent wrote and what its tools returned is the transcript.
+    assert_eq!(turn.items[0].text, "I read header-key");
+    assert_eq!(turn.items[1].text, "header-key");
+}
+
+#[test]
 fn native_title_is_bound_to_the_first_prompt_even_if_it_arrives_after_the_turn() {
     for late in [false, true] {
         let mut p = Agent::new();

@@ -2,6 +2,7 @@
 -- local database and handle authentication without opening a listening port.
 local worker = naive --[[@as Naive.Worker]]
 local transcript = require("naive.backends.opencode.transcript")
+local private = require("naive.backends.private")
 local json = worker.json
 
 local function encode(value)
@@ -66,7 +67,7 @@ local function decode(messages)
       transcript.flush(state)
       local outcomes = { succeeded = "completed", failed = "failed", interrupted = "interrupted" }
       state.turn.status = assert(outcomes[message.outcome])
-      state.turn.error = type(message.error) == "table" and message.error.message or nil
+      state.turn.error = type(message.error) == "table" and private.hide(message.error.message) or nil
     end
   end
   transcript.flush(state)
