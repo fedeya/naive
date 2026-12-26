@@ -150,6 +150,8 @@ pub struct RelayResult {
     pub path: Option<String>,
     pub status: Option<u16>,
     pub error: Option<String>,
+    /// How many results of this relay were dropped since the one before.
+    pub missed: u64,
 }
 
 /// The local HTTP relay of the host. A caller needs the address before it

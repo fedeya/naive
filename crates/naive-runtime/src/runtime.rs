@@ -1370,6 +1370,7 @@ impl Runtime {
                 table.set("path", result.path)?;
                 table.set("status", result.status)?;
                 table.set("error", result.error)?;
+                table.set("missed", Some(result.missed).filter(|count| *count > 0))?;
                 ("result", Value::Table(table))
             }
         };

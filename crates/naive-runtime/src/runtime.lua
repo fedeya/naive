@@ -414,35 +414,50 @@ local Relay = {}
 Relay.__index = Relay
 local relay_defaults = { forward = { "accept", "content-type" }, methods = { "POST" }, claim = {} }
 
+-- The message is for whoever wrote the options, so it names no line of this file.
+local function expect(ok, problem)
+  if not ok then error(problem, 0) end
+end
+
 ---@param spec Naive.RelayOptions
 local function relay_request(spec)
-  assert(type(spec) == "table" and type(spec.url) == "string", "expected a table with a url")
-  assert(spec.paths == nil or type(spec.paths) == "boolean", "paths must be true or false")
+  expect(type(spec) == "table" and type(spec.url) == "string", "expected a table with a url")
+  expect(spec.paths == nil or type(spec.paths) == "boolean", "paths must be true or false")
+  expect(spec.headers == nil or type(spec.headers) == "table", "headers must map names to text")
+  for name, value in pairs(spec.headers or {}) do
+    expect(type(name) == "string" and type(value) == "string", "headers must map names to text")
+  end
   local request = { url = spec.url, headers = spec.headers, paths = spec.paths == true }
   for field, default in pairs(relay_defaults) do
     local names = {}
+    expect(spec[field] == nil or type(spec[field]) == "table", field .. " must be a list of names")
     for i, name in ipairs(spec[field] or default) do
-      assert(type(name) == "string", field .. " must be a list of names")
+      expect(type(name) == "string", field .. " must be a list of names")
       names[i] = field == "methods" and name:upper() or name:lower()
     end
     request[field] = names
   end
   request.max_bytes = spec.max_bytes or 8 * 1024 * 1024
-  assert(math.type(request.max_bytes) == "integer" and request.max_bytes >= 0, "max_bytes must be a size in bytes")
+  expect(math.type(request.max_bytes) == "integer" and request.max_bytes >= 0, "max_bytes must be a size in bytes")
   request.timeout = spec.timeout or 30000
-  assert(math.type(request.timeout) == "integer" and request.timeout > 0, "timeout must be in milliseconds")
+  expect(math.type(request.timeout) == "integer" and request.timeout > 0, "timeout must be in milliseconds")
   return request
 end
 
 ---Replace what the relay forwards and adds. Its address, credential, session
----and handlers stay.
+---and handlers stay. Wrong options change nothing.
 ---@param self Naive.Relay
 ---@param spec Naive.RelayOptions
 ---@return boolean ok, string? reason
 function Relay.set(self, spec)
   if self.closed then return false, "The relay is closed" end
-  assert(type(spec) ~= "table" or spec.session == nil or spec.session == self.session, "a relay keeps its session")
-  local entry, reason = lent.relay("set", self.id, relay_request(spec))
+  local ok, entry, reason = pcall(function()
+    local request = relay_request(spec)
+    expect(spec.session == nil or spec.session == self.session, "A relay keeps its session")
+    return lent.relay("set", self.id, request)
+  end)
+  -- An error of the host adds a traceback below its first line.
+  if not ok then return false, tostring(entry):match("^[^\n]*") end
   return entry ~= nil, reason
 end
 
