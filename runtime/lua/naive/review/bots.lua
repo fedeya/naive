@@ -1,5 +1,3 @@
--- Compact only recognized report formats. Keep the source comment available
--- for deployment URLs, precise timestamps, setup instructions and new fields.
 local width = naive.str.width
 
 local function deployment(row)
@@ -41,7 +39,6 @@ local function report(body, header, labels, parse, cells)
       if not row then return end
       for i, value in ipairs(row) do lengths[i] = math.max(lengths[i], width(value)) end
       data[#data + 1] = row
-      -- HTML shows link labels. Also expose the deployment URLs on expansion.
       if parse == deployment then
         for _, field in ipairs(fields) do
           for label, url in field:gsub("!%b[]%b()", ""):gmatch("%[([^%]]+)%]%((https?://[^)]+)%)") do

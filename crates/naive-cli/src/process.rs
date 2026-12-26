@@ -83,7 +83,6 @@ impl Processes {
                 });
             }
             ProcessRequest::Write(id, data) => {
-                // Never block the UI or silently skip part of a live protocol.
                 if let Some(handle) = self.live.get_mut(&id)
                     && let Some(input) = &handle.input
                     && let Err(mpsc::error::TrySendError::Full(_)) = input.try_send(data)
@@ -107,7 +106,6 @@ impl Processes {
     }
 
     pub async fn next(&mut self) -> (u64, ProcessEvent) {
-        // This struct holds a sender, so the channel cannot close.
         let (id, event) = self.received.recv().await.unwrap();
         if matches!(event, ProcessEvent::Exited(_)) {
             self.live.remove(&id);
@@ -189,23 +187,26 @@ async fn execute(
     let mut command = Command::new(&spec.argv[0]);
     command
         .args(&spec.argv[1..])
-        .current_dir(cwd)
+        .current_dir(&cwd)
         .envs(spec.env)
-        .stdin(if spec.stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
+        .stdin(match &spec.stdin {
+            Some(ProcessInput::File(path)) => naive_backend::file_stdin(cwd.join(path)).await?,
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", spec.argv[0])))?;
-    let mut group = Group(child.id());
+    let spawned = tokio::task::spawn_blocking(move || {
+        command.spawn().map(|child| (Group(child.id()), child))
+    })
+    .await?
+    .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", spec.argv[0])))?;
 
+    let mut child = spawned.1;
+    let mut group = spawned.0;
     let input = child.stdin.take();
     let write = async move {
         let Some(mut pipe) = input else { return };
@@ -213,7 +214,6 @@ async fn execute(
             let _ = pipe.write_all(text.as_bytes()).await;
         } else if let Some(mut writes) = writes {
             while let Some(data) = writes.recv().await {
-                // The program can exit or close its input before reading everything.
                 if pipe.write_all(&data).await.is_err() {
                     break;
                 }
@@ -233,10 +233,8 @@ async fn execute(
     );
     let mut output = pin!(async {
         let (stdout, stderr) = tokio::try_join!(stdout, stderr)?;
-        // Reap it last, so its ID stays valid for as long as we may signal it.
         io::Result::Ok((child.wait().await?, stdout, stderr))
     });
-    // A process can exit while the plugin still holds its input handle.
     let mut work = pin!(async {
         tokio::select! {
             result = &mut output => result,
@@ -413,6 +411,31 @@ printf '%s\n' "$@"
     }
 
     #[tokio::test]
+    async fn file_input_is_relative_to_the_child_and_rejects_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("demo clip"), b"abc\0\xff").unwrap();
+        let mut spec = shell("cat");
+        spec.cwd = Some(dir.path().into());
+        spec.stdin = Some(ProcessInput::File("demo clip".into()));
+        let mut processes = Processes::new();
+        let (_, result) = finish(&mut processes, spec.clone()).await;
+        assert_eq!(result.stdout, b"abc\0\xff");
+        spec.stdin = Some(ProcessInput::File(".".into()));
+        let (_, result) = finish(&mut processes, spec).await;
+        assert!(result.error.unwrap().contains("regular file"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_spawn_reports_the_program_and_releases_the_handle() {
+        let mut processes = Processes::new();
+        let mut spec = shell("");
+        spec.argv = vec!["/missing/naive-test-program".into()];
+        let (_, result) = finish(&mut processes, spec).await;
+        assert!(result.error.unwrap().contains("naive-test-program"));
+        assert_eq!(processes.len(), 0);
+    }
+
+    #[tokio::test]
     async fn stdout_preserves_binary_data() {
         let mut processes = Processes::new();
         let (_, result) = finish(&mut processes, shell(r"printf '\000\377abc'")).await;
@@ -513,7 +536,6 @@ printf '%s\n' "$@"
         spec.timeout = Some(Duration::from_secs(5));
         let base = Path::new("/");
         processes.apply(ProcessRequest::Start(1, spec), base);
-        // Stay on this task until the queue fills.
         for _ in 0..=INPUT_QUEUE {
             processes.apply(ProcessRequest::Write(1, "x".into()), base);
         }
@@ -539,7 +561,6 @@ printf '%s\n' "$@"
     #[tokio::test]
     async fn stopping_a_process_reaches_its_descendants() {
         let mut processes = Processes::new();
-        // The child keeps the pipe open, so this ends only when both stop.
         let mut spec = shell("sleep 60 & echo $!; wait");
         spec.timeout = Some(Duration::from_millis(100));
         let (_, result) = finish(&mut processes, spec).await;

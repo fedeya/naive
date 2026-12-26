@@ -3,6 +3,13 @@ use super::*;
 use crate::Event;
 
 impl Windows {
+    pub(crate) fn group_session(&self, id: WindowId) -> Option<SessionId> {
+        self.tabs
+            .values()
+            .find(|tab| tab.tree.contains(id))?
+            .session
+    }
+
     pub(super) fn tab_mut(&mut self, id: WindowId) -> Option<&mut Tabpage> {
         self.tabs.values_mut().find(|tab| tab.tree.contains(id))
     }
@@ -10,13 +17,14 @@ impl Windows {
 
 impl App {
     pub fn last_conversation_window(&self) -> Option<WindowId> {
-        self.windows.last.get(&self.active?).copied()
+        self.view.windows.last.get(&self.view.active?).copied()
     }
 
     /// Groups whose tree no longer consists of the original resource alone.
     /// Report the zoomed resource before the layout mounts the group.
     pub fn split_groups(&self) -> impl Iterator<Item = (&str, Option<ResourceId>)> + '_ {
-        self.windows
+        self.view
+            .windows
             .tabs
             .iter()
             .filter(|(_, group)| match group.tree {
@@ -27,7 +35,7 @@ impl App {
                     .is_some_and(|v| v.resource != group.root),
             })
             .map(|(key, group)| {
-                let zoomed = self.panels.window(group.selected).filter(|_| group.zoom);
+                let zoomed = group.zoomed().and_then(|id| self.panels.window(id));
                 (key.as_str(), zoomed.map(|view| view.resource))
             })
     }
@@ -35,18 +43,18 @@ impl App {
     /// The identity of a group is available even when Lua is borrowing
     /// the widget registry to handle input.
     pub fn window_root(&self, key: &str) -> Option<ResourceId> {
-        Some(self.windows.tabs.get(key)?.root)
+        Some(self.view.windows.tabs.get(key)?.root)
     }
 
     pub fn collapse_below(&self, key: &str) -> u16 {
-        let Some(group) = self.windows.tabs.get(key) else {
+        let Some(group) = self.view.windows.tabs.get(key) else {
             return 0;
         };
         group.collapse_below(&self.panels)
     }
 
     pub fn terminal_windows(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
-        self.windows.tabs.iter().filter_map(|(key, group)| {
+        self.view.windows.tabs.iter().filter_map(|(key, group)| {
             if !matches!(group.root, ResourceId::Terminal(_)) {
                 return None;
             }
@@ -61,7 +69,7 @@ impl App {
     }
 
     pub fn selected_resources(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
-        self.windows.tabs.iter().filter_map(|(key, tab)| {
+        self.view.windows.tabs.iter().filter_map(|(key, tab)| {
             Some((key.as_str(), self.panels.window(tab.selected)?.resource))
         })
     }
@@ -69,7 +77,7 @@ impl App {
     /// Reveal the requested resource when entering a layout. Select an
     /// existing leaf first, including leaves hidden by zoom or narrow sizing.
     pub fn reveal_resource(&mut self, key: &str, resource: ResourceId) -> Result<(), &'static str> {
-        let Some(tab) = self.windows.tabs.get_mut(key) else {
+        let Some(tab) = self.view.windows.tabs.get_mut(key) else {
             return Ok(());
         };
         if self.panels.window(tab.selected).unwrap().resource == resource {
@@ -91,7 +99,8 @@ impl App {
     }
 
     pub fn resource_tabs(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
-        self.windows
+        self.view
+            .windows
             .tabs
             .iter()
             .filter(|(_, g)| g.independent && !matches!(g.root, ResourceId::Terminal(_)))
@@ -99,9 +108,20 @@ impl App {
     }
 
     pub fn release_window(&mut self, key: &str) -> Result<(), &'static str> {
-        let group = self.windows.tabs.remove(key).ok_or("Unknown window key")?;
-        self.windows.visible.retain(|id| !group.tree.contains(*id));
-        self.windows.last.retain(|_, id| !group.tree.contains(*id));
+        let group = self
+            .view
+            .windows
+            .tabs
+            .remove(key)
+            .ok_or("Unknown window key")?;
+        self.view
+            .windows
+            .visible
+            .retain(|id| !group.tree.contains(*id));
+        self.view
+            .windows
+            .last
+            .retain(|_, id| !group.tree.contains(*id));
         group.retire(&mut self.panels);
         self.lifecycle(Event::WindowClosed(key.into()));
         Ok(())
@@ -120,23 +140,26 @@ impl App {
                 item: 0,
                 offset: 0,
             }),
-            (ResourceId::Conversation(session), None) => self.anchors.get(&session).copied(),
+            (ResourceId::Conversation(session), None) => self.view.anchors.get(&session).copied(),
             _ => None,
         };
         let mut view = ViewState::new(resource, anchor);
         view.pinned = follow == Some(false);
         let id = self.panels.add_window(String::new(), view);
-        self.windows.tabs.insert(
+        self.view.windows.tabs.insert(
             key,
             Tabpage {
                 independent,
+                session: resource.session().or(self.view.active),
                 root: resource,
                 previous: None,
                 resume: matches!(resource, ResourceId::Terminal(_)).then_some((id, Mode::Terminal)),
                 tree: Tree::Leaf(id),
+                dividers: Vec::new(),
                 area: Bounds::default(),
                 selected: id,
                 zoom: false,
+                overlay: None,
             },
         );
         id
@@ -153,84 +176,86 @@ impl App {
         area: Bounds,
     ) -> Result<WindowLayout, &'static str> {
         self.validate_resource(resource)?;
-        if !self.windows.tabs.contains_key(&key) {
+        if !self.view.windows.tabs.contains_key(&key) {
             self.insert_tab(key.clone(), resource, false, follow);
         }
-        let tab = self.windows.tabs.get_mut(&key).unwrap();
+        let tab = self.view.windows.tabs.get_mut(&key).unwrap();
         Ok(tab.mount(area, &mut self.panels, &title))
     }
 
-    pub(crate) fn open_terminal_window(&mut self, resource: ResourceId, startup: bool) -> String {
-        self.open_group(resource, startup).0
+    pub(crate) fn open_terminal_window(&mut self, resource: ResourceId, startup: bool) {
+        self.open_group(resource, startup);
     }
 
     fn open_group(&mut self, resource: ResourceId, startup: bool) -> (String, WindowId) {
         let key = loop {
-            self.windows.next_tab += 1;
-            let key = format!("tab:{}", self.windows.next_tab);
-            if !self.windows.tabs.contains_key(&key) {
+            self.view.windows.next_tab += 1;
+            let key = format!("tab:{}", self.view.windows.next_tab);
+            if !self.view.windows.tabs.contains_key(&key) {
                 break key;
             }
         };
         let id = self.insert_tab(key.clone(), resource, true, None);
         self.lifecycle(Event::WindowOpened {
-            session: self.active,
+            session: self.view.active,
             key: key.clone(),
             startup,
         });
         (key, id)
     }
 
-    pub(crate) fn resume_window(&mut self, resource: ResourceId) -> Option<String> {
-        let groups = &mut self.windows.tabs;
-        for (key, group) in groups {
-            if !matches!(group.root, ResourceId::Terminal(_)) {
-                continue;
-            }
-            let target = self.panels.iter().find_map(|(id, panel)| {
-                (panel.view.as_ref().is_some_and(|v| v.resource == resource)
-                    && group.tree.contains(id))
-                .then_some(id)
-            });
-            if let Some(id) = target {
-                group.select(id);
-                group.resume = Some((id, Mode::Terminal));
-                let key = key.clone();
-                if group.tree.contains(self.panels.focused()) {
-                    self.focus_panel(id);
-                    self.mode = Mode::Terminal;
-                }
-                self.lifecycle(Event::WindowOpened {
-                    session: self.active,
-                    key: key.clone(),
-                    startup: false,
-                });
-                return Some(key);
+    pub(crate) fn resume_window(&mut self, resource: ResourceId) -> bool {
+        let Some(view) = self
+            .window_leaves()
+            .into_iter()
+            .filter(|w| {
+                self.panels
+                    .window(w.id)
+                    .is_some_and(|v| v.resource == resource)
+            })
+            .min_by_key(|w| !w.visible)
+        else {
+            return false;
+        };
+        let (id, key) = (view.id, view.group.to_owned());
+        let previous = self.view.active;
+        self.remember_capture();
+        self.focus_panel(id);
+        self.view.mode = Mode::Terminal;
+        if self.view.active != previous {
+            self.view.previous = previous;
+            if let Some(session) = self.current() {
+                self.view
+                    .last_focused
+                    .insert(session.project().to_owned(), session.id);
             }
         }
-        None
+        self.lifecycle(Event::WindowOpened {
+            session: self.view.active,
+            key,
+            startup: false,
+        });
+        true
     }
 
     pub fn terminal_layout(&self) -> bool {
-        !self.windows.visible.is_empty()
-            && self.windows.visible.iter().all(|&id| {
-                self.windows
+        !self.view.windows.visible.is_empty()
+            && self.view.windows.visible.iter().all(|&id| {
+                self.view
+                    .windows
                     .tabs
                     .values()
                     .any(|tab| matches!(tab.root, ResourceId::Terminal(_)) && tab.tree.contains(id))
             })
     }
 
-    // Save focus before the layout retires temporary inputs. A remounted
-    // draft has a fresh panel ID, so remember its window and role instead.
     pub fn remember_capture(&mut self) {
         let id = self.panel();
         let owner = self.panels.owner(id);
-        // A new session can request insert mode before its first layout.
-        if id == self.panels.native_prompt() && self.mode == Mode::Insert {
-            self.windows.pending_prompt = true;
+        if id == self.panels.native_prompt() && self.view.mode == Mode::Insert {
+            self.view.windows.pending_prompt = true;
         }
-        if let Some(tab) = self.windows.tab_mut(owner)
+        if let Some(tab) = self.view.windows.tab_mut(owner)
             && tab.selected == owner
         {
             let target = if id == self.panels.prompt() {
@@ -238,30 +263,37 @@ impl App {
             } else {
                 id
             };
-            tab.resume = Some((target, self.mode));
+            tab.resume = Some((target, self.view.mode));
         }
     }
 
-    pub(crate) fn restore_focus(&mut self, visible: &[WindowId]) {
+    pub(crate) fn restore_focus(&mut self, visible: &[WindowId], previous: &[WindowId]) {
         let owner = self.panels.owner(self.panel());
         if visible.contains(&self.panels.prompt())
-            && std::mem::take(&mut self.windows.pending_prompt)
+            && std::mem::take(&mut self.view.windows.pending_prompt)
         {
             self.focus_panel(self.panels.prompt());
-            self.mode = Mode::Insert;
+            self.view.mode = Mode::Insert;
             return;
         }
-        if visible.contains(&self.panel()) || self.windows.visible.contains(&owner) {
+        if self.view.windows.visible.contains(&owner) {
             return;
         }
-        let Some(tab) = self
-            .windows
-            .visible
-            .iter()
-            .find_map(|id| self.windows.tabs.values().find(|tab| tab.selected == *id))
-        else {
+        let Some(tab) = self.view.windows.visible.iter().find_map(|id| {
+            self.view
+                .windows
+                .tabs
+                .values()
+                .find(|tab| tab.selected == *id)
+        }) else {
             return;
         };
+        if visible.contains(&self.panel())
+            && (!self.has_layout_split(self.panel())
+                || previous.iter().any(|&id| tab.tree.contains(id)))
+        {
+            return;
+        }
         let selected = tab.selected;
         let (mut target, mode) = tab.resume.unwrap_or((selected, Mode::Normal));
         if target == self.panels.native_prompt() {
@@ -282,7 +314,7 @@ impl App {
         self.remember_terminal(id);
         self.focus_panel(id);
         if restore {
-            self.mode = mode;
+            self.view.mode = mode;
         }
     }
 }
@@ -291,7 +323,7 @@ impl App {
     fn validate_resource(&self, resource: ResourceId) -> Result<(), &'static str> {
         match resource {
             ResourceId::Conversation(session) | ResourceId::Plugin(_, Some(session))
-                if self.workspace.get(session).is_none() =>
+                if self.projection.workspace.get(session).is_none() =>
             {
                 Err("Session is unavailable")
             }
@@ -326,18 +358,22 @@ impl App {
         next.collapse_below = view.collapse_below;
         self.panels.retire_children(id);
         *self.panels.window_mut(id).unwrap() = next;
-        let tab = self.windows.tab_mut(id).unwrap();
+        let tab = self.view.windows.tab_mut(id).unwrap();
+        if tab.overlay == Some(id) && !matches!(resource, ResourceId::Plugin(..)) {
+            tab.overlay = None;
+            tab.zoom = false;
+        }
         if tab.selected == id {
             tab.resume = None;
         }
         tab.repair_root(&self.panels);
-        self.windows.last.retain(|_, last| *last != id);
+        self.view.windows.last.retain(|_, last| *last != id);
         if focused {
             self.panels.focus(id);
             self.sync_focus(id);
             if self.window_terminal(id).is_some() {
                 self.remember_terminal(id);
-                self.mode = Mode::Terminal;
+                self.view.mode = Mode::Terminal;
             }
         }
         Ok(id)
@@ -350,10 +386,18 @@ impl App {
         right: bool,
         collapse_below: u16,
         replace: Option<u64>,
+        placement: Option<&str>,
     ) -> Result<WindowId, &'static str> {
         self.validate_resource(resource)?;
+        if let Some(place) = placement
+            && (!matches!(place, "float" | "maximized")
+                || !matches!(resource, ResourceId::Plugin(..)))
+        {
+            return Err("Expected a floating or maximized plugin window");
+        }
         let focused = self.panels.owner(self.panel());
         let target = self
+            .view
             .windows
             .visible
             .iter()
@@ -361,12 +405,16 @@ impl App {
             .find(|id| *id == focused)
             .or_else(|| {
                 self.last_conversation_window()
-                    .filter(|id| self.windows.visible.contains(id))
+                    .filter(|id| self.view.windows.visible.contains(id))
             })
-            .or_else(|| self.windows.visible.first().copied());
+            .or_else(|| self.view.windows.visible.first().copied());
+        if placement == Some("float") && (tab || replace.is_some() || target.is_none()) {
+            return Err("A float needs a sibling");
+        }
         let previous = replace
             .map(|old| {
-                self.windows
+                self.view
+                    .windows
                     .visible
                     .iter()
                     .copied()
@@ -383,22 +431,31 @@ impl App {
             return Ok(id);
         }
         let id = if let Some(old) = previous {
-            let group = self.windows.tab_mut(old).ok_or("Window closed")?;
+            let group = self.view.windows.tab_mut(old).ok_or("Window closed")?;
             let next = self
                 .panels
                 .add_window(String::new(), ViewState::new(resource, None));
             *group.tree.leaf(old).unwrap() = Tree::Leaf(next);
+            group.overlay = None;
             group.selected = next;
             group.resume = None;
             group.repair_root(&self.panels);
-            self.windows.visible.retain(|id| *id != old);
-            self.windows.last.retain(|_, id| *id != old);
+            self.view.windows.visible.retain(|id| *id != old);
+            self.view.windows.last.retain(|_, id| *id != old);
 
             self.panels.retire(old);
             next
         } else if let Some(target) = target.filter(|_| !tab) {
-            let group = self.windows.tab_mut(target).ok_or("Focus a window first")?;
-            let (next, _) = group.split(&mut self.panels, target, resource, right)?;
+            let group = self
+                .view
+                .windows
+                .tab_mut(target)
+                .ok_or("Focus a window first")?;
+            let next = if placement.is_some() {
+                group.insert_leaf(&mut self.panels, target, resource, right)
+            } else {
+                group.split(&mut self.panels, target, resource, right)?.0
+            };
             group.select(next);
             next
         } else {
@@ -407,13 +464,16 @@ impl App {
         };
         self.panels.window_mut(id).unwrap().collapse_below = collapse_below;
         self.select_window(id);
+        if let Some(place) = placement {
+            self.place_window(id.get(), place)?;
+        }
         Ok(id)
     }
 
     /// Stable tree order within each tab, including hidden windows.
     pub fn window_leaves(&self) -> Vec<WindowLeaf<'_>> {
         let mut leaves = Vec::new();
-        let mut groups: Vec<_> = self.windows.tabs.iter().collect();
+        let mut groups: Vec<_> = self.view.windows.tabs.iter().collect();
         groups.sort_by_key(|(key, _)| *key);
         for (key, group) in groups {
             group.tree.visit(&mut |id| {
@@ -421,7 +481,7 @@ impl App {
                     group: key,
                     independent: group.independent,
                     id,
-                    visible: self.windows.visible.contains(&id),
+                    visible: self.view.windows.visible.contains(&id),
                 })
             });
         }
@@ -437,12 +497,60 @@ impl App {
     }
 
     fn select_window(&mut self, id: WindowId) {
-        self.terminal_fullscreen = false;
         self.focus_panel(id);
         if self.window_terminal(id).is_some() {
             self.remember_terminal(id);
-            self.mode = Mode::Terminal;
+            self.view.mode = Mode::Terminal;
         }
+    }
+
+    /// Change placement without replacing the leaf or its focused child.
+    pub fn place_window(&mut self, window: u64, placement: &str) -> Result<(), &'static str> {
+        let id = self.resolve_window(window)?;
+        let group = self.view.windows.tab_mut(id).unwrap();
+        match placement {
+            "right" | "down" => {
+                let Some((
+                    Tree::Split {
+                        side_by_side,
+                        children,
+                        share,
+                    },
+                    side,
+                )) = group.tree.parent(id)
+                else {
+                    return Err("Only one window");
+                };
+                *side_by_side = placement == "right";
+                if side == 0 {
+                    children.swap(0, 1);
+                    share.0 = share.1 - share.0;
+                }
+            }
+            "float" if matches!(group.tree, Tree::Leaf(_)) => {
+                return Err("A float needs a sibling");
+            }
+            "float"
+                if !matches!(
+                    self.panels.window(id).unwrap().resource,
+                    ResourceId::Plugin(..)
+                ) =>
+            {
+                return Err("Expected a plugin window");
+            }
+            "float" | "maximized" => (),
+            _ => return Err("Unknown placement"),
+        }
+        group.select(id);
+        group.overlay = (placement == "float").then_some(id);
+        if placement != "float" {
+            group.zoom = placement == "maximized";
+        }
+        group.sync_placement(&mut self.panels);
+        if self.panels.owner(self.panel()) != id {
+            self.select_window(id);
+        }
+        Ok(())
     }
 
     pub fn focus_window(&mut self, window: u64) -> Result<(), &'static str> {
@@ -455,9 +563,10 @@ impl App {
     pub fn close_window(&mut self, window: u64) -> Result<(), &'static str> {
         let id = self.resolve_window(window)?;
         let focused = self.panels.owner(self.panel()) == id;
-        let group = self.windows.tab_mut(id).unwrap();
+        let group = self.view.windows.tab_mut(id).unwrap();
         if group.independent && matches!(group.tree, Tree::Leaf(_)) {
             let key = self
+                .view
                 .windows
                 .tabs
                 .iter()
@@ -467,8 +576,6 @@ impl App {
                 .clone();
             return self.release_window(&key);
         }
-        // The workspace owns its last slot. A replacement can release
-        // that slot back to the conversation without closing the session.
         let target = if let Some(other) = group.tree.remove(id) {
             other
         } else if self.panels.window(id).unwrap().resource != group.root {
@@ -480,10 +587,10 @@ impl App {
         } else {
             return Err("Only one window");
         };
-        group.removed(id, target, &self.panels);
+        group.removed(id, target, &mut self.panels);
         let target = group.selected;
-        self.windows.visible.retain(|&visible| visible != id);
-        self.windows.last.retain(|_, last| *last != id);
+        self.view.windows.visible.retain(|&visible| visible != id);
+        self.view.windows.last.retain(|_, last| *last != id);
         self.panels.retire(id);
         if focused {
             self.select_window(target);
@@ -495,6 +602,186 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_dividers_keep_requested_cells_and_ignore_retired_targets() {
+        let mut app = App::default();
+        let mount = |app: &mut App, height| {
+            app.clear_layout_splits();
+            let area = Bounds {
+                x: 5,
+                y: 3,
+                width: 40,
+                height,
+            };
+            app.layout_split("files".into(), area, false, 9, [4, 5])
+                .unwrap()
+                .1
+        };
+        let [top, divider, bottom] = mount(&mut app, 30);
+        assert_eq!(
+            (top.height, divider.y, bottom.y, bottom.height),
+            (9, 12, 13, 20)
+        );
+        let handle = app.divider_at(6, 12).unwrap();
+        assert_eq!(app.divider_at(4, 12), None);
+        app.window_action(WindowAction::DragDivider(handle, 6, 22))
+            .unwrap();
+        assert_eq!(mount(&mut app, 15)[0].height, 9);
+        assert_eq!(mount(&mut app, 30)[0].height, 19);
+        app.clear_layout_splits();
+        app.panels.retain_views(None, |_| false);
+        assert_eq!(app.divider_at(6, 22), None);
+        mount(&mut app, 30);
+        app.window_action(WindowAction::DragDivider(handle, 6, 0))
+            .unwrap();
+        assert_eq!(mount(&mut app, 30)[0].height, 19);
+        let handle = app.divider_at(6, 22).unwrap();
+        app.window_action(WindowAction::DragDivider(handle, 6, 0))
+            .unwrap();
+        assert_eq!(mount(&mut app, 30)[0].height, 4);
+    }
+
+    #[test]
+    fn drag_targets_the_pressed_split_even_across_nested_splits() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let root = ResourceId::Conversation(app.current().unwrap().id);
+        let mount = |app: &mut App| {
+            let layout = app
+                .mount_group(
+                    root,
+                    "work".into(),
+                    "Work".into(),
+                    None,
+                    Bounds {
+                        x: 10,
+                        y: 1,
+                        width: 101,
+                        height: 20,
+                    },
+                )
+                .unwrap();
+            app.reconcile_focus(layout.windows.iter().map(|&(id, _)| id));
+            layout
+        };
+        mount(&mut app);
+        app.window_action(WindowAction::SplitRight).unwrap();
+        mount(&mut app);
+        app.window_action(WindowAction::SplitRight).unwrap();
+        let layout = mount(&mut app);
+        let focused = app.panel();
+        let outer = app.divider_at(60, 3).unwrap();
+        let inner = app.divider_at(layout.separators[1].x, 3).unwrap();
+        for x in [55, 48] {
+            app.window_action(WindowAction::DragDivider(outer, x, 9))
+                .unwrap();
+        }
+        assert_eq!(mount(&mut app).separators[0].x, 48);
+        app.window_action(WindowAction::DragDivider(inner, 80, 4))
+            .unwrap();
+        let moved = mount(&mut app);
+        assert_eq!((moved.separators[0].x, moved.separators[1].x), (48, 80));
+        assert_eq!(app.panel(), focused);
+        app.window_action(WindowAction::Zoom).unwrap();
+        mount(&mut app);
+        assert!(app.divider_at(80, 4).is_none());
+        app.window_action(WindowAction::DragDivider(inner, 90, 4))
+            .unwrap();
+        app.window_action(WindowAction::Zoom).unwrap();
+        assert_eq!(mount(&mut app), moved);
+    }
+
+    #[test]
+    fn overlay_can_open_before_the_tree_has_room_to_dock() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let root = ResourceId::Conversation(app.current().unwrap().id);
+        let mount = |app: &mut App, width| {
+            let layout = app
+                .mount_group(
+                    root,
+                    "work".into(),
+                    String::new(),
+                    None,
+                    Bounds {
+                        width,
+                        height: 20,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            app.reconcile_focus(layout.windows.iter().map(|(id, _)| *id));
+            layout.windows
+        };
+        let first = mount(&mut app, 24)[0].0;
+        let id = app
+            .open_window(
+                ResourceId::Plugin(12, None),
+                false,
+                true,
+                0,
+                None,
+                Some("float"),
+            )
+            .unwrap();
+        let overlay = mount(&mut app, 24);
+        assert_eq!((overlay[0].0, overlay[1].0), (first, id));
+        assert!(overlay[1].1.x > 0 && overlay[1].1.width < overlay[0].1.width);
+        app.place_window(id.get(), "right").unwrap();
+        assert_eq!(mount(&mut app, 24)[0].0, id);
+        assert_eq!(mount(&mut app, 90)[1].0, id);
+        app.place_window(id.get(), "maximized").unwrap();
+        assert_eq!(mount(&mut app, 90).len(), 1);
+        app.close_window(id.get()).unwrap();
+        assert_eq!(mount(&mut app, 90)[0].0, first);
+        assert!(app.place_window(id.get(), "float").is_err());
+    }
+
+    #[test]
+    fn moving_a_leaf_preserves_its_share_and_the_last_leaf_cannot_float() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let root = ResourceId::Conversation(app.current().unwrap().id);
+        let mount = |app: &mut App| {
+            let layout = app
+                .mount_group(
+                    root,
+                    "work".into(),
+                    String::new(),
+                    None,
+                    Bounds {
+                        width: 101,
+                        height: 24,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            app.reconcile_focus(layout.windows.iter().map(|(id, _)| *id));
+            layout.windows
+        };
+        let base = mount(&mut app)[0].0;
+        let plugin = ResourceId::Plugin(2, None);
+        assert!(
+            app.open_window(plugin, true, true, 0, None, Some("float"))
+                .is_err()
+        );
+        let left = app.open_window(plugin, false, true, 0, None, None).unwrap();
+        mount(&mut app);
+        app.window_action(WindowAction::Swap).unwrap();
+        app.window_action(WindowAction::Resize(20)).unwrap();
+        let width = mount(&mut app)[0].1.width;
+        assert_ne!(width, 50);
+        app.place_window(left.get(), "right").unwrap();
+        let moved = mount(&mut app);
+        assert_eq!((moved[1].0, moved[1].1.width), (left, width));
+        app.place_window(left.get(), "float").unwrap();
+        assert_eq!(mount(&mut app).len(), 2);
+        app.close_window(base.get()).unwrap();
+        assert_eq!(mount(&mut app)[0].1.width, 101);
+        assert!(!app.panels.window(left).unwrap().floating);
+        assert!(app.place_window(left.get(), "float").is_err());
+    }
 
     #[test]
     fn rebinding_a_leaf_preserves_geometry_and_retires_old_widgets() {
@@ -519,7 +806,7 @@ mod tests {
         };
         let left = mount(&mut app).windows[0].0;
         app.reconcile_focus([left].into_iter());
-        let right = app.open_window(first, false, true, 0, None).unwrap();
+        let right = app.open_window(first, false, true, 0, None, None).unwrap();
         let layout = mount(&mut app);
         assert_eq!(
             layout.separators,

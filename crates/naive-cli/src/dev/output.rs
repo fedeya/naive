@@ -7,7 +7,6 @@ use ratatui::{
 use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
 
-// Continuation cells retain their background but have no glyph of their own.
 fn glyph<'a>(cell: &'a Cell, x: usize, next: &mut usize) -> &'a str {
     if x > 0 && x < *next {
         return "";

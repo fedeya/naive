@@ -41,7 +41,6 @@ impl DraftCursor {
             }
             text.push_str(&source[start..span.range.start]);
             if span.range.contains(&at) {
-                // Keep the cursor on a visible grapheme even inside a hidden suffix.
                 let column = source[span.range.start..at].graphemes(true).count();
                 cursor = text.len()
                     + span

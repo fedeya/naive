@@ -1,0 +1,2 @@
+[post-start]
+naive = "mise install && mise run setup"

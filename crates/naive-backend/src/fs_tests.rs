@@ -144,7 +144,6 @@ fn releasing_a_lock_frees_it_while_a_program_still_shares_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lock");
     let file = lock(&path).unwrap();
-    // What a child holds between fork and exec.
     let _shared = file.try_clone().unwrap();
     let mut owner = Lock(Some(file));
     assert_eq!(lock(&path).unwrap_err().kind(), ErrorKind::WouldBlock);

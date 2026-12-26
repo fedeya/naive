@@ -6,16 +6,14 @@ local rows = require("naive.session_rows")
 ---@param ctx Naive.Context
 ---@return Naive.Node?
 return function(ctx)
-  local settled = organize.outline(ctx.sessions).settled
+  local settled = organize.sidebar_outline(ctx).settled
   if #settled == 0 then return end
   local section = organize.settled
   local folded = organize.folded(section)
   local items = { { id = "section", kind = "section" } }
   for _, session in ipairs(settled) do
-    -- The current session is always on the list.
     if session.active or not folded then items[#items + 1] = session end
   end
-  -- Name the project only when there are several.
   local first, several = organize.group(ctx.sessions[1]), false
   for _, session in ipairs(ctx.sessions) do
     if organize.group(session) ~= first then several = true break end
@@ -23,7 +21,6 @@ return function(ctx)
   return ui.list {
     key = "settled",
     title = "Settled",
-    -- Stay at the bottom and leave most of the height to open work.
     height = math.min(#items, math.max(1, ctx.height // 3)),
     items = items,
     active = ctx.active,

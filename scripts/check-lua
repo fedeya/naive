@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Require formatting on new Lua files without rewriting existing modules."""
+import os
+import subprocess
+import sys
+
+base = os.environ.get("LUA_BASE", "HEAD")
+tree = subprocess.check_output(["git", "ls-tree", "-rz", "--name-only", base])
+existing = set(os.fsdecode(tree).split("\0"))
+files = sys.argv[1:]
+command = ["stylua", "--check", "--verify"]
+
+# StyLua reports formatting differences with 1 and parse errors with 2.
+# Keep errors on stderr and skip the diff for pre-existing files.
+old = [path for path in files if path in existing]
+if old:
+    result = subprocess.run(
+        [*command, "--output-format", "Summary", "--", *old], stdout=subprocess.DEVNULL
+    )
+    if result.returncode not in (0, 1):
+        sys.exit(result.returncode)
+
+new = [path for path in files if path not in existing]
+if new:
+    sys.exit(subprocess.call([*command, "--", *new]))

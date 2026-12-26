@@ -176,7 +176,6 @@ async fn a_request_reaches_the_upstream_with_its_headers_and_without_the_relay_c
     assert_eq!(seen.header("mcp-protocol-version"), Some("2025-06-18"));
     assert_eq!(seen.header("cookie"), None);
     assert_eq!(seen.header("x-other"), None);
-    // The credential of the relay stays on this machine.
     let all = format!("{:?}", seen.headers);
     assert!(!all.contains(&entry.token), "{all}");
     let headers = [
@@ -222,29 +221,24 @@ async fn refused_requests_never_reach_the_upstream() {
     };
     let base = entry.url.strip_suffix("/1").unwrap();
 
-    // Only the credential of this relay opens it.
     assert_eq!(status(agent.post(&entry.url).body("{}")).await, 401);
     assert_eq!(status(post(&entry.url, &other.token)).await, 401);
     assert_eq!(status(post(&entry.url, SECRET)).await, 401);
     let basic = agent.post(&entry.url).basic_auth(&entry.token, Some(""));
     assert_eq!(status(basic).await, 401);
-    // The address names one relay and nothing else.
     for path in ["/3", "/", "/1/more", "/01x", "//example.com/1"] {
         let url = format!("{base}{path}");
         assert_eq!(status(post(&url, &entry.token)).await, 401, "{path}");
     }
-    // A page in a browser always says where it comes from.
     let page = post(&entry.url, &entry.token).header("origin", "https://example.com");
     assert_eq!(status(page).await, 403);
     let put = agent.put(&entry.url).bearer_auth(&entry.token).body("{}");
     assert_eq!(status(put).await, 405);
-    // A session that this relay never issued belongs to someone else.
     let stolen = post(&entry.url, &entry.token).header("mcp-session-id", "abc");
     assert_eq!(status(stolen).await, 404);
     let large = post(&entry.url, &entry.token).body("x".repeat(65));
     assert_eq!(status(large).await, 413);
 
-    // A body that announces no size is counted as it arrives.
     let address = base.strip_prefix("http://").unwrap();
     let mut raw = TcpStream::connect(address).await.unwrap();
     let head = format!(
@@ -263,18 +257,14 @@ async fn refused_requests_never_reach_the_upstream() {
         .unwrap();
     assert_eq!(&answer, b"HTTP/1.1 413");
 
-    // A closed relay and one whose session was deleted stop at once.
     relays.close(1);
     assert_eq!(status(post(&entry.url, &entry.token)).await, 401);
     let entry = relays.open(3, spec(&upstream), Some(4)).unwrap();
-    // Changing what it forwards does not let it outlive the session.
     relays.set(3, spec(&upstream)).unwrap();
     relays.retain(|session| session != 4);
     assert_eq!(status(post(&entry.url, &entry.token)).await, 401);
-    // Its owner hears that it ended.
     let ended = timeout(WAIT, net.next()).await.unwrap();
     assert_eq!(ended, (3, NetEvent::Closed(None)));
-    // The other relay still answers, so the stub was reachable all along.
     let sent = tokio::spawn(post(&other.url, &other.token).send());
     let seen = next(&mut requests).await;
     assert_eq!(seen.body, b"{}");
@@ -300,7 +290,6 @@ async fn a_session_belongs_to_the_relay_that_received_it() {
 
     let other = post(&second).header("mcp-session-id", "abc").send();
     assert_eq!(timeout(WAIT, other).await.unwrap().unwrap().status(), 404);
-    // Changing what the relay forwards keeps its address, credential and sessions.
     let mut changed = spec(&upstream);
     changed.headers = vec![("Authorization".into(), "Bearer rotated".into())];
     relays.set(1, changed).unwrap();
@@ -332,23 +321,19 @@ async fn a_stream_passes_as_it_arrives_and_ends_with_the_caller_or_the_relay() {
     seen.stream.write_all(b"data: one\n\n").await.unwrap();
     let mut response = timeout(WAIT, sent).await.unwrap().unwrap().unwrap();
     assert_eq!(response.headers()["content-type"], "text/event-stream");
-    // The first event is here while the upstream still holds the second.
     let chunk = timeout(WAIT, response.chunk()).await.unwrap().unwrap();
     assert_eq!(chunk.unwrap(), "data: one\n\n");
     seen.stream.write_all(b"data: two\n\n").await.unwrap();
     let chunk = timeout(WAIT, response.chunk()).await.unwrap().unwrap();
     assert_eq!(chunk.unwrap(), "data: two\n\n");
-    // The agent stops listening, so the relay hangs up on the upstream.
     drop(response);
     assert!(seen.hung_up().await);
 
-    // A request that the agent cancels before any answer is cancelled too.
     let waiting = tokio::spawn(listen());
     let mut seen = next(&mut requests).await;
     waiting.abort();
     assert!(seen.hung_up().await);
 
-    // Closing the relay ends a stream that is open.
     let sent = tokio::spawn(listen());
     let mut seen = next(&mut requests).await;
     seen.begin(200, &[("content-type", "text/event-stream")])
@@ -361,7 +346,6 @@ async fn a_stream_passes_as_it_arrives_and_ends_with_the_caller_or_the_relay() {
     let end = timeout(WAIT, response.chunk()).await.unwrap();
     assert!(end.is_err(), "{end:?}");
 
-    // So does a request that still waits for its answer.
     let entry = relays.open(2, spec(&upstream), None).unwrap();
     let sent = tokio::spawn(agent.get(&entry.url).bearer_auth(&entry.token).send());
     let mut seen = next(&mut requests).await;
@@ -386,7 +370,6 @@ async fn failures_are_reported_without_the_address_or_the_headers() {
     let agent = agent();
     let post = |entry: &RelayEntry| agent.post(&entry.url).bearer_auth(&entry.token);
 
-    // Nothing listens where this one points.
     let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = gone.local_addr().unwrap();
     drop(gone);
@@ -401,7 +384,7 @@ async fn failures_are_reported_without_the_address_or_the_headers() {
     assert_eq!(response.status(), 502);
     let body = response.text().await.unwrap();
     let (id, failed) = result(&mut net).await;
-    let error = failed.error.clone().unwrap();
+    let error = failed.error.unwrap();
     assert_eq!((id, failed.status), (1, None));
     assert!(
         error.to_lowercase().contains("connection refused"),
@@ -413,7 +396,6 @@ async fn failures_are_reported_without_the_address_or_the_headers() {
         }
     }
 
-    // A redirect would take the headers somewhere nobody chose.
     let entry = relays.open(2, spec(&upstream), None).unwrap();
     let sent = tokio::spawn(post(&entry).send());
     let seen = next(&mut requests).await;
@@ -425,7 +407,6 @@ async fn failures_are_reported_without_the_address_or_the_headers() {
     assert_eq!(result(&mut net).await.1.status, Some(307));
     assert!(requests.try_recv().is_err());
 
-    // What the upstream refuses comes back as it answered.
     let sent = tokio::spawn(post(&entry).send());
     let seen = next(&mut requests).await;
     let challenge = [
@@ -439,7 +420,6 @@ async fn failures_are_reported_without_the_address_or_the_headers() {
     assert_eq!(response.text().await.unwrap(), "expired");
     assert_eq!(result(&mut net).await.1.status, Some(401));
 
-    // A wrong field is named, and its value stays out of the message.
     let mut wrong = spec(&upstream);
     wrong.headers = vec![("X-Key".into(), "line\nbreak".into())];
     assert_eq!(
@@ -482,7 +462,6 @@ fn a_forwarded_path_stays_below_the_configured_address() {
         at(base, "/users/7", None),
         to("https://api.example.com/v1/users/7")
     );
-    // A slash at the end of the configured address adds nothing.
     assert_eq!(
         at("https://api.example.com/v1/", "/users/", None),
         to("https://api.example.com/v1/users/")
@@ -491,7 +470,6 @@ fn a_forwarded_path_stays_below_the_configured_address() {
         at("https://api.example.com", "/users", None),
         to("https://api.example.com/users")
     );
-    // Escapes and names that only look like an address stay in the path.
     assert_eq!(
         at(base, "/a%20b/caf%C3%A9/v1.2/...", None),
         to("https://api.example.com/v1/a%20b/caf%C3%A9/v1.2/...")
@@ -502,7 +480,6 @@ fn a_forwarded_path_stays_below_the_configured_address() {
     );
 
     let refused = [
-        // Steps up and in place, written plainly and in escapes.
         "/..",
         "/../admin",
         "/users/../../admin",
@@ -514,30 +491,25 @@ fn a_forwarded_path_stays_below_the_configured_address() {
         "/.%2e/admin",
         "/%2e./admin",
         "/%2e/users",
-        // What some servers cut before they compare.
         "/..;/admin",
         "/..;a=b/admin",
         "/.;/admin",
         "/%2e%2e%3b/admin",
-        // Separators inside a name.
         "/users%2f..%2fadmin",
         "/users%2Fadmin",
         "/users%5cadmin",
         "/users%5C..%5Cadmin",
         "/users\\admin",
         "/..\\admin",
-        // Empty names, where another host or a root could start.
         "//evil.example/users",
         "//",
         "/users//admin",
         "/http://evil.example/",
-        // Without the slash it would extend the name of the configured path.
         "evil",
         "0/users",
         "@evil.example/",
         ".evil.example/",
         ":8080/",
-        // Control characters and escapes that mean nothing.
         "/users%00",
         "/users%0d%0aadmin",
         "/users%09",
@@ -547,7 +519,6 @@ fn a_forwarded_path_stays_below_the_configured_address() {
         "/users%zz",
         "/%c0%af../admin",
         "/%ff",
-        // An escape left for whoever reads the path a second time.
         "/%252e%252e/admin",
         "/users%252f..%252fadmin",
         "/users%255cadmin",
@@ -558,7 +529,6 @@ fn a_forwarded_path_stays_below_the_configured_address() {
         assert_eq!(at(base, rest, None), None, "{rest}");
         assert_eq!(at("http://127.0.0.1:9", rest, Some("a=1")), None, "{rest}");
     }
-    // Every address that passes keeps the scheme, the host, the port and the path.
     for rest in [
         "/a",
         "/a/",
@@ -581,7 +551,6 @@ fn a_forwarded_path_stays_below_the_configured_address() {
         assert_eq!(url.path(), format!("/v1{rest}"));
     }
 
-    // The query of the caller follows the configured one and cannot replace it.
     assert_eq!(
         at(base, "/users", Some("page=2&q=a%20b+c")),
         to("https://api.example.com/v1/users?page=2&q=a%20b+c")
@@ -608,7 +577,6 @@ fn a_forwarded_path_stays_below_the_configured_address() {
         at(base, "/users", Some("key=theirs")),
         to("https://api.example.com/v1/users?key=theirs")
     );
-    // A query never moves the path.
     assert_eq!(
         at(base, "/users", Some("next=/../admin&to=//evil.example")),
         to("https://api.example.com/v1/users?next=/../admin&to=//evil.example")
@@ -631,7 +599,6 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
     let address = address.strip_suffix("/1").unwrap();
     let upstream_host = upstream.strip_prefix("http://").unwrap();
 
-    // The path and the query follow the configured address.
     let url = format!("{}/users/7?page=2&key=agent", entry.url);
     let sent = tokio::spawn(agent.get(&url).bearer_auth(&entry.token).send());
     let seen = next(&mut requests).await;
@@ -642,7 +609,6 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
     let (id, answered) = result(&mut net).await;
     assert_eq!((id, answered.path.as_deref()), (1, Some("/users/7")));
 
-    // Without anything added it is the configured address itself.
     let sent = tokio::spawn(agent.get(&entry.url).bearer_auth(&entry.token).send());
     let seen = next(&mut requests).await;
     assert_eq!(seen.path, "/api?key=own");
@@ -650,7 +616,6 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
     sent.await.unwrap().unwrap();
     assert_eq!(result(&mut net).await.1.path.as_deref(), Some(""));
 
-    // A request line that names another host still goes to the configured one.
     let sent = tokio::spawn({
         let (address, token) = (address.to_owned(), entry.token.clone());
         async move { raw(&address, "http://evil.example/1/users", &token).await }
@@ -662,7 +627,6 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
     assert!(sent.await.unwrap().starts_with("HTTP/1.1 200"));
     result(&mut net).await;
 
-    // Each of these would leave the configured path on some server.
     let refused = [
         "/1/../admin",
         "/1/users/../../admin",
@@ -684,21 +648,17 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
         let answer = raw(address, target, &entry.token).await;
         assert!(answer.starts_with("HTTP/1.1 400"), "{target}: {answer}");
     }
-    // Neither the relay nor the parser before it lets a backslash through.
     for target in ["/1/users\\admin", "/1/..\\admin"] {
         let answer = raw(address, target, &entry.token).await;
         assert!(answer.starts_with("HTTP/1.1 400"), "{target}: {answer}");
     }
-    // A refused path needs the credential first, so it says nothing to others.
     let answer = raw(address, "/1/../admin", &single.token).await;
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
-    // Nothing after the number is part of it.
     for target in ["/1evil", "/1@evil.example/", "/+1/users", "/1.0/users"] {
         let answer = raw(address, target, &entry.token).await;
         assert!(answer.starts_with("HTTP/1.1 401"), "{target}: {answer}");
     }
 
-    // A relay that was not asked to forward paths has one address and no query.
     for target in ["/2/users", "/2/", "/2/users?page=2"] {
         let answer = raw(address, target, &single.token).await;
         assert!(answer.starts_with("HTTP/1.1 401"), "{target}: {answer}");
@@ -753,7 +713,6 @@ async fn another_upstream_never_receives_the_sessions_of_the_earlier_one() {
     };
     issue(&agent, &entry, &mut requests, "of-the-first").await;
 
-    // This request is still open when the address changes.
     let late = tokio::spawn(agent.post(&entry.url).bearer_auth(&entry.token).send());
     let seen = next(&mut requests).await;
     relays.set(1, spec(&second)).unwrap();
@@ -763,7 +722,6 @@ async fn another_upstream_never_receives_the_sessions_of_the_earlier_one() {
     assert_eq!(status("late").await, 404);
     assert!(others.try_recv().is_err());
 
-    // The same address, token and relay work with a session of the new one.
     issue(&agent, &entry, &mut others, "of-the-second").await;
     let sent = tokio::spawn(status("of-the-second"));
     next(&mut others).await.answer(202, &[], "").await;
@@ -777,8 +735,6 @@ async fn a_claim_that_is_no_list_never_sends_a_session_to_another_upstream() {
     let net = Net::new();
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("init.lua");
-    // The instructions are only a way to call Lua. The first call opens the
-    // relay and the second one tries to replace what it forwards.
     let source = format!(
         r#"
         naive.instructions.clear()
@@ -816,7 +772,6 @@ async fn a_claim_that_is_no_list_never_sends_a_session_to_another_upstream() {
         call().as_deref(),
         Some("false claim must be a list of names")
     );
-    // The relay goes on with the upstream that issued the session.
     let request = agent.post(&entry.url).bearer_auth(&entry.token);
     let sent = tokio::spawn(request.header("mcp-session-id", "of-the-first").send());
     let seen = next(&mut requests).await;
@@ -856,7 +811,6 @@ async fn an_unfinished_upload_ends_with_its_relay() {
     let relays = net.relays();
     let entry = relays.open(1, spec(&upstream), None).unwrap();
     let stream = upload(&entry).await;
-    // Give the relay time to start reading.
     tokio::time::sleep(Duration::from_millis(100)).await;
     relays.close(1);
     let answer = ending(stream).await;
@@ -886,7 +840,6 @@ async fn a_caller_and_an_upstream_that_never_finish_run_into_a_deadline() {
     let error = result(&mut net).await.1.error;
     assert_eq!(error.as_deref(), Some("The request timed out"));
 
-    // Once the answer started, it can be quiet for longer than that.
     let sent = tokio::spawn(listen());
     let mut seen = next(&mut requests).await;
     seen.begin(200, &[("content-type", "text/event-stream")])
@@ -915,12 +868,10 @@ fn results_that_nobody_reads_stay_bounded_and_keep_the_latest() {
     events.push(4, NetEvent::Closed(None));
     let all: Vec<_> = std::iter::from_fn(|| events.pop()).collect();
     assert_eq!(all.len(), EVENTS + 1);
-    // The quiet relay, both endings and the last answer are still there.
     assert_eq!(all[0], (1, result(401)));
     assert_eq!(all[1], (2, NetEvent::Closed(None)));
     assert_eq!(all[EVENTS - 1], (3, result(200)));
     assert_eq!(all[EVENTS], (4, NetEvent::Closed(None)));
-    // The busy one hears once how many it lost, with the next that arrives.
     let missed = |event: &(u64, NetEvent)| match &event.1 {
         NetEvent::Relayed(result) => result.missed,
         _ => 0,
@@ -939,7 +890,6 @@ fn a_relay_that_lost_its_only_result_hears_so_with_the_next() {
             ..Default::default()
         })
     };
-    // Every relay has one result, so the newest pushes out the oldest.
     for id in 0..EVENTS as u64 + 2 {
         events.push(id, result(401, 0));
     }
@@ -947,14 +897,12 @@ fn a_relay_that_lost_its_only_result_hears_so_with_the_next() {
     let all: Vec<_> = std::iter::from_fn(|| events.pop()).collect();
     assert_eq!(all.len(), EVENTS);
     assert_eq!(all[EVENTS - 1], (0, result(405, 1)));
-    // Nothing is left to say about it, or about one that its owner closed.
     events.push(0, result(200, 0));
     assert_eq!(events.pop(), Some((0, result(200, 0))));
     events.push(9, result(200, 0));
     events.forget(1);
     events.forget(9);
     assert_eq!(events.pop(), None);
-    // This one still has to hear about its own.
     assert_eq!(
         events.waiting.lock().unwrap().missed,
         HashMap::from([(2, 1)])
@@ -970,7 +918,6 @@ async fn headers_of_the_connection_never_pass() {
         let mut claims = spec(&upstream);
         claims.claim = vec![name.into()];
         assert!(relays.open(1, claims, None).is_err(), "{name}");
-        // A rule for forwarding can be a prefix, so there the name is ignored.
         let mut target = Target::parse(spec(&upstream)).unwrap();
         target.forward = vec!["*".into()];
         target.claim = vec![HeaderName::from_static(name)];

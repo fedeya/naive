@@ -44,7 +44,6 @@ return function(complete)
       ui.close()
       item.run()
     else
-      -- A fresh field puts the cursor at the end of the completed text.
       spec.text = item.text
       update(item.text)
       ui.float(spec)

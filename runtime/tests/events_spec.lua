@@ -1,6 +1,5 @@
 local t = require("test")
 
--- Drain actions explicitly so we can unsubscribe between emission and delivery.
 local queue = {}
 naive.defer = function(ms, callback)
   t.eq(0, ms)
@@ -115,6 +114,7 @@ t.describe("Event listeners", function()
     naive.group("sounds"):clear()
     naive.group("idle"):clear()
     naive.group("moves"):clear()
+    naive.group("recap"):clear()
     naive.emit("session.finish", { session = { id = 2 }, outcome = "completed" })
     t.eq(0, #queue)
   end)

@@ -14,15 +14,19 @@ impl Bounds {
 
 impl App {
     /// The frontend reports the panels that can take focus, as it drew them.
-    /// A full-screen terminal has no neighbors.
     pub fn set_displayed(&mut self, panels: Vec<(PanelId, Bounds)>) {
-        self.displayed = panels;
+        self.view.displayed = panels;
     }
 
     /// The closest panel in that direction. Prefer the last conversation on ties.
     pub fn neighbor(&self, direction: Direction) -> Option<PanelId> {
-        let (_, from) = self.displayed.iter().find(|(p, _)| *p == self.panel())?;
-        self.displayed
+        let (_, from) = self
+            .view
+            .displayed
+            .iter()
+            .find(|(p, _)| *p == self.panel())?;
+        self.view
+            .displayed
             .iter()
             .filter(|(panel, _)| self.panel_available(*panel))
             .filter_map(|(panel, to)| {
@@ -76,7 +80,6 @@ mod tests {
         let below = bounds(15, 10, 15, 10);
         app.set_displayed(vec![(left, below), (right, across)]);
         assert_eq!(app.neighbor(Direction::Up), Some(right));
-        // A passive status row between the two panes has no focus target.
         app.set_displayed(vec![(left, below), (right, bounds(15, 0, 15, 9))]);
         assert_eq!(app.neighbor(Direction::Up), Some(right));
         assert_eq!(app.neighbor(Direction::Right), None);

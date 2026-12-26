@@ -6,8 +6,6 @@ local function failure_message(step, result)
   return step .. " failed · " .. (reason or "check the checkout")
 end
 
--- Only an acknowledged turn can be continued. Never replay a draft or
--- turn an unanswered approval into permission to proceed.
 local function interrupted_sessions()
   local ids = {}
   for _, session in ipairs(naive.sessions.list()) do
@@ -24,7 +22,6 @@ local function resume(id)
   if not turns or not turns[1] then
     return naive.notify("Could not resume session " .. id .. " · check its history")
   end
-  -- The agent may have finished between the snapshot and shutdown.
   if turns[1].status == "interrupted" then
     naive.sessions.follow_up(id, "Naive restarted for an update. Check the current state and "
       .. "continue the interrupted task. Do not repeat completed actions or assume pending approvals.")
@@ -46,7 +43,9 @@ end)
 local function busy()
   if #naive.terminals.list() > 0 then return "Open terminals" end
   for _, session in ipairs(naive.sessions.list()) do
-    if session.busy then return "Active sessions" end
+    if session.busy and not (naive.keeps_agents and session.status ~= "preparing") then
+      return "Active sessions"
+    end
   end
 end
 
@@ -56,13 +55,11 @@ return function(force)
     local reason = busy()
     if reason then return naive.notify(reason .. " · use :update! to force") end
   end
-  -- The focused session and the terminal's launch directory can both be unrelated.
   local root, profile = (naive.executable or ""):match("^(.+)/target/([^/]+)/naive$")
   if profile ~= "debug" and profile ~= "release" then
     return naive.notify("Update requires a Cargo build in target/debug or target/release")
   end
 
-  -- Hold the guard across all waits and release it on errors or cancellation.
   local progress
   updating = true
   local guard <close> = setmetatable({}, { __close = function()
@@ -70,7 +67,6 @@ return function(force)
     if progress then progress:close() end
   end })
 
-  -- A simple notification provider can display each step without returning a handle.
   local function show(message, opts)
     if progress then
       progress:update(message, opts)
@@ -89,7 +85,6 @@ return function(force)
     show(step, { kind = "loading" })
     local result = naive.system(argv, {
       cwd = root,
-      -- Never walk up to an enclosing repository if this checkout is missing.
       env = git and { GIT_DIR = ".git", GIT_WORK_TREE = ".", GIT_TERMINAL_PROMPT = "0" } or nil,
       timeout = git and 60000 or nil,
     })
@@ -112,5 +107,5 @@ return function(force)
   if not run("Building Naive", build) then return end
   show("Restarting Naive", { kind = "success" })
   progress = nil
-  naive.restart({ force = force, data = force and interrupted_sessions() or nil })
+  naive.restart({ force = force, data = interrupted_sessions() })
 end

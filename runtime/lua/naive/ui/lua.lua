@@ -36,8 +36,6 @@ function M.output(text, failed, back)
   }
 end
 
--- The active line is a standard editable field. Keep the other lines in
--- this UI state, separate from session drafts and their persistence.
 local lines, current, anchor = { "" }, 1, nil
 function M.scratch(execute)
   local spec

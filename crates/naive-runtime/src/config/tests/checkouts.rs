@@ -18,7 +18,6 @@ fn choose(source: &str) -> (Runtime, App) {
     let mut app = App::default();
     run(&mut runtime, &mut app, Command::NewSession);
     let effect = press(&mut runtime, &mut app, "<CR>");
-    // Only the directory is resolved before that.
     assert!(runtime.process_requests().is_empty());
     let effect = resolve(&mut runtime, &mut app, effect);
     assert!(matches!(effect, Effect::Connect(_)));
@@ -92,7 +91,6 @@ fn listed(path: &str) -> String {
 }
 
 fn here() -> Command {
-    // Callbacks are numbered in order, and this is the first one in the config.
     let source = r#"naive.keymap.set("n", "P", require("naive.checkouts").here)"#;
     window_key(&parse(source).unwrap().keymap, "P")
 }
@@ -109,7 +107,7 @@ fn here_before_the_first_prompt_allows_a_shell_without_a_checkout() {
     assert_eq!(resolve(&mut runtime, &mut app, effect), Effect::None);
     assert_eq!(app.current().unwrap().draft, "later");
     let effect = run(&mut runtime, &mut app, shell);
-    let Effect::Terminal(spec, naive_client::TerminalPlacement::Fullscreen) =
+    let Effect::Terminal(spec, naive_client::TerminalPlacement::Reuse) =
         resolve(&mut runtime, &mut app, effect)
     else {
         panic!("expected a shell in the project")
@@ -194,7 +192,6 @@ fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
     let (id, spec) = started(&mut runtime);
     assert_eq!(spec.argv[..2], ["git", "rev-parse"]);
     assert_eq!(spec.cwd.as_deref(), Some(Path::new("/work/app")));
-    // From a directory inside another worktree of the repository.
     let inside = "web/\n/trees/old\n/work/app/.git\n1234\n";
     finish(&mut runtime, &mut app, id, 0, inside, "");
     assert_eq!(step(&app), "Creating worktree naive/one");
@@ -211,7 +208,6 @@ fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
     let output = ProcessEvent::Output(Stream::Stderr, lines.map(String::from).to_vec());
     runtime.update(&mut app, Msg::Process(id, output));
     assert_eq!(step(&app), "Running pre-start user:copy");
-    // Repeated submissions neither restart setup nor reach the agent early.
     assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
     let queued = app.current().unwrap();
     assert!(queued.queued() && queued.draft.is_empty());
@@ -235,16 +231,14 @@ fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
     assert_eq!(session.directory, Path::new("/trees/one/web"));
     assert_eq!(session.project(), Path::new("/work/app/web"));
     assert_eq!(app.label(session), "web");
-    // Switching to the project or its worktree finds the session.
     let id = session.id;
     app.open("/work/app/web".into());
     app.open("/trees/one/web".into());
     assert_eq!(app.sessions().len(), 1);
     assert_eq!(app.current().unwrap().id, id);
-    // The project is listed once, without its worktree.
     run(&mut runtime, &mut app, Command::Pick);
     let rows = shown(&mut runtime, &mut app).rows;
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 1);
     assert!(rows[0].ends_with("/work/app/web"), "{rows:?}");
 }
 
@@ -282,7 +276,6 @@ fn disconnect_during_setup_returns_the_unsent_prompt_when_placed() {
 #[test]
 fn a_directory_without_a_commit_is_used_as_it_is() {
     let (mut runtime, mut app) = choose("checkouts.create = checkouts.git()");
-    // Editing after Enter starts a separate draft.
     write(&mut app, "fix");
     run(&mut runtime, &mut app, Command::Submit);
     write(&mut app, "fix more");
@@ -321,7 +314,6 @@ fn a_failed_worktree_keeps_the_session_to_retry_or_work_in_the_project() {
     assert_eq!(step(&app), "disk full · kept /trees/app/naive-one");
     assert!(app.saved_state().sessions[0].pending);
 
-    // Shells must not start in the project by accident.
     runtime.process_requests();
     let key = leader_callback(&parse("").unwrap().keymap, 't');
     assert_eq!(run(&mut runtime, &mut app, key), Effect::None);
@@ -339,7 +331,6 @@ fn a_failed_worktree_keeps_the_session_to_retry_or_work_in_the_project() {
     let effect = resolve(&mut runtime, &mut app, effect);
     assert!(matches!(effect, Effect::Agent(Action::Submit(_))));
     assert!(!app.saved_state().sessions[0].pending);
-    // The abandoned attempt changes nothing when it ends.
     let effect = finish(&mut runtime, &mut app, late, 128, "", "");
     assert_eq!(effect, Effect::None);
     assert_eq!(step(&app), "ready");

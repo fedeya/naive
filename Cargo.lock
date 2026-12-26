@@ -1627,6 +1627,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "imagesize"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
+
+[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2173,12 +2179,15 @@ name = "naive-backend"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "fast_image_resize",
  "image",
+ "imagesize",
  "mlua",
  "naive-core",
  "pulldown-cmark",
  "rustix",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -2188,6 +2197,7 @@ dependencies = [
 name = "naive-cli"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "clap_complete",
  "crossterm",
@@ -2199,6 +2209,7 @@ dependencies = [
  "mlua",
  "naive-backend",
  "naive-client",
+ "naive-core",
  "naive-mcp",
  "naive-runtime",
  "naive-store",
@@ -2228,6 +2239,7 @@ dependencies = [
 name = "naive-core"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "uuid",
 ]
@@ -2241,6 +2253,25 @@ dependencies = [
  "rmcp",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "naive-protocol"
+version = "0.1.0"
+dependencies = [
+ "naive-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "naive-pty"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "portable-pty",
+ "rustix",
+ "serde",
 ]
 
 [[package]]
@@ -2280,9 +2311,9 @@ dependencies = [
  "ghostty-vt",
  "libc",
  "naive-client",
+ "naive-pty",
  "naive-runtime",
  "naive-ui",
- "portable-pty",
  "ratatui",
  "serde_json",
  "tempfile",
@@ -2771,6 +2802,8 @@ dependencies = [
  "libc",
  "log",
  "nix 0.28.0",
+ "serde",
+ "serde_derive",
  "serial2",
  "shared_library",
  "shell-words",
@@ -4531,6 +4564,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

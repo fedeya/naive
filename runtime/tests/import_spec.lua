@@ -23,7 +23,6 @@ local function open(app)
   app:feed("<CR>")
 end
 
--- Sessions are only available to actions.
 local action
 naive.keymap.set("n", "<F9>", function() action() end)
 local function act(app, run)
@@ -31,7 +30,6 @@ local function act(app, run)
   app:feed("<F9>")
 end
 
--- Replace the host call, so each case decides how the attachment ends.
 local function attaching(run)
   local create, calls = naive.sessions.create, {}
   naive.sessions.create = function(opts, done)

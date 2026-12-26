@@ -23,6 +23,9 @@
 ---@field images? string[] Image source URLs reported by ui.html.
 ---@field heading? integer Level of the Markdown or HTML heading on this row, from 1 to 6.
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
+---@field width? integer Width in cells of a row from ui.image_rows.
+---@field graphics? {column: integer, pixels: userdata}[] Image strips at zero-based columns.
+---@field cells? {column: integer, width: integer, images: string[]}[] Shared by wrapped lines of an HTML table row with images.
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background
 
@@ -65,17 +68,25 @@
 ---@field resource? Naive.WindowResource
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
----@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
+---@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"split"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
 ---@field key? string
 ---@field title? string
 
 ---@class Naive.Children: Naive.Size
 ---@field [integer] Naive.Node
 
+---@class Naive.LayoutSplit: Naive.Children
+---@field key string
+---@field direction? Naive.Split
+---@field size? number First child's initial size in cells or a fraction.
+---@field min_first? integer
+---@field min_second? integer
+
 ---@class Naive.Stack: Naive.Children
 ---@field active? integer
 
 ---@class Naive.TextOptions: Naive.Size
+---@field context? "turn" Draw with the current conversation turn inside a window.
 ---@field key? string
 ---@field title? string
 ---@field format? Naive.TextFormat|"shell"|"search"|"code" Transcripts only. Plain text by default.
@@ -108,6 +119,9 @@
 ---@field text string
 
 ---@class Naive.ResourceView
+---@field primary? Naive.Document
+---@field floating boolean
+---@field context Naive.Context
 ---@field zoomed boolean
 ---@field cursor? integer
 ---@field following? boolean
@@ -184,7 +198,7 @@
 ---@field follow_active? boolean
 ---@field items T[] Each item needs a unique string or integer id.
 ---@field render fun(item: T, state: Naive.RowState): Naive.Lines|Naive.ListRows
----@field on_activate fun(item: T): Naive.Id? Return an item ID to focus the list and select that row.
+---@field on_activate fun(item: T, column?: integer): Naive.Id? Return an item ID to focus the list and select that row.
 ---@field keys? table<string, fun(item: T?): Naive.Id?> Focused list actions may return a cursor target.
 ---@field copy? fun(items: T[]): string? Text for a yank. Defaults to the rendered rows.
 
@@ -242,7 +256,19 @@
 ---@field width integer
 ---@field height integer
 
+---@class Naive.ConversationContext: Naive.Context
+---@field window Naive.WindowLeaf
+---@field session Naive.Session
+---@field owns_draft boolean True in one visible copy of this session.
+---@field statusline boolean Whether the workspace has a status line.
+---@field history fun(opts?: {render?: Naive.TranscriptProjection, footer?: Naive.TranscriptFooter}): Naive.Node
+---@field activity fun(opts?: {render?: Naive.TranscriptFooter, height?: integer}): Naive.Node?
+---@field queued fun(): Naive.Node?
+---@field requests fun(): Naive.Node?
+---@field composer fun(): Naive.Node?
+
 ---@class Naive.Components
+---@field conversation? fun(ctx: Naive.ConversationContext, parts: Naive.Parts): Naive.Node
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
@@ -379,7 +405,16 @@
 ---@class Naive.StaticFloat: Naive.FloatView
 ---@field focusable? boolean
 
+---@class Naive.DocumentMount: Naive.Size
+---@field key string
+---@field buffer Naive.Document
+---@field title? string
+
 ---@class Naive.UI
+---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
+---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
+---@field document fun(spec: Naive.DocumentMount): Naive.Node
+---@field parts fun(entries: table[]): Naive.Parts
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root
 ---@field window_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
@@ -387,11 +422,12 @@
 ---@field color Naive.Color
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
+---@field split fun(spec: Naive.LayoutSplit): Naive.Node
 ---@field row fun(spec: Naive.Children): Naive.Node
 ---@field column fun(spec: Naive.Children): Naive.Node
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
----@field text fun(text: Naive.Lines|Naive.TextRenderer, opts?: Naive.TextOptions): Naive.Node
+---@field text fun(text: Naive.Lines|Naive.TextRenderer|Naive.TranscriptFooter, opts?: Naive.TextOptions): Naive.Node
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer): Naive.StyledLine[] Sized image for workspace text and lists.
 ---@field html fun(html: string, width: integer): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
@@ -403,7 +439,7 @@
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
----@field window_separators fun(rects: Naive.WindowSeparator[], focused: Naive.WindowSeparator?): Naive.Line[][] `focused` is the rectangle of the focused window, when it is in the group.
+---@field window_separators fun(rects: Naive.WindowSeparator[], focused: Naive.WindowSeparator?): Naive.Line[][] `focused` is the rectangle of the focused window, when it is visible.
 ---@field windows fun(spec: Naive.WindowsSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.
@@ -510,10 +546,11 @@ function ui.select(items, opts, choose) end
 ---@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
 
 ---@class Naive.TranscriptFooterContext
+---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history.
 ---@field window integer
 ---@field session Naive.SessionId
 ---@field width integer
----@field height integer Available rows below the window heading and notices.
+---@field height integer Available rows in the history footer or live text area.
 ---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string
 ---@field activity? string

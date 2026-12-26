@@ -95,7 +95,14 @@ pub fn draw(
                 );
                 if let Some(graphic) = thumbnail.graphic.clone() {
                     dialog.graphics.push(match viewport {
-                        Some(view) => Strip::viewport(graphic, image, area, *view),
+                        Some(view) => Strip::viewport(
+                            graphic,
+                            image,
+                            area,
+                            *view,
+                            thumbnail.clone(),
+                            palette.bg("float"),
+                        ),
                         None => Strip::centered(graphic, image, area),
                     });
                 }
@@ -105,7 +112,6 @@ pub fn draw(
                 if *clickable {
                     dialog.clicks.push((image, index));
                 }
-                // The margins belong to the view, so gestures can start there.
                 if *scrollable {
                     dialog.scrolls.push((area, index));
                 }
@@ -123,26 +129,79 @@ pub fn draw(
             } => {
                 let background =
                     |line: &Line| line.background.as_deref().map(|name| palette.bg(name));
-                let text = lines.iter().map(|line| match background(line) {
-                    Some(color) => palette.line(&line.spans).bg(color),
-                    None => palette.line(&line.spans),
-                });
-                let text: Vec<_> = text.collect();
+                fn styled<'a>(palette: &Palette, line: &'a Line) -> ratatui::text::Line<'a> {
+                    match line.background.as_deref().map(|name| palette.bg(name)) {
+                        Some(color) => palette.line(&line.spans).bg(color),
+                        None => palette.line(&line.spans),
+                    }
+                }
                 dialog.texts.push(area);
-                let text = Paragraph::new(text);
                 if *wrap {
-                    let text = text.wrap(Wrap { trim: false });
-                    // Only the wrapped text tells how far it can scroll.
-                    let rows = text.line_count(area.width);
-                    let last = rows.saturating_sub(area.height.into());
-                    let offset = usize::from(*offset).min(last);
-                    let top = if *from_end { last - offset } else { offset };
-                    let top = u16::try_from(top).unwrap_or(u16::MAX);
-                    frame.render_widget(text.scroll((top, 0)), area);
+                    let height = usize::from(area.height);
+                    let offset = usize::from(*offset);
+                    if *from_end {
+                        let target = offset.saturating_add(height);
+                        let mut total = 0usize;
+                        let mut slice = Vec::new();
+                        for line in lines.iter().rev() {
+                            let rendered = styled(palette, line);
+                            let count = Paragraph::new(rendered.clone())
+                                .wrap(Wrap { trim: false })
+                                .line_count(area.width);
+                            slice.push(rendered);
+                            total += count;
+                            if total >= target {
+                                break;
+                            }
+                        }
+                        slice.reverse();
+                        let last = total.saturating_sub(height);
+                        let top = last - offset.min(last);
+                        let top = u16::try_from(top).unwrap_or(u16::MAX);
+                        frame.render_widget(
+                            Paragraph::new(slice)
+                                .wrap(Wrap { trim: false })
+                                .scroll((top, 0)),
+                            area,
+                        );
+                    } else {
+                        let target = offset.saturating_add(height);
+                        let mut total = 0usize;
+                        let mut counts = Vec::new();
+                        let mut rendered = Vec::new();
+                        for line in lines {
+                            let item = styled(palette, line);
+                            let count = Paragraph::new(item.clone())
+                                .wrap(Wrap { trim: false })
+                                .line_count(area.width);
+                            counts.push(count);
+                            rendered.push(item);
+                            total += count;
+                            if total >= target {
+                                break;
+                            }
+                        }
+                        let last = total.saturating_sub(height);
+                        let mut skip = offset.min(last);
+                        let mut start = 0usize;
+                        while start < counts.len() && skip >= counts[start] {
+                            skip -= counts[start];
+                            start += 1;
+                        }
+                        let top = u16::try_from(skip).unwrap_or(u16::MAX);
+                        frame.render_widget(
+                            Paragraph::new(rendered.split_off(start))
+                                .wrap(Wrap { trim: false })
+                                .scroll((top, 0)),
+                            area,
+                        );
+                    }
                 } else {
-                    frame.render_widget(text.scroll((*offset, 0)), area);
-                    let visible = lines.iter().skip(usize::from(*offset));
-                    for (line, row) in visible.zip(area.rows()) {
+                    let start = usize::from(*offset).min(lines.len());
+                    let visible = &lines[start..lines.len().min(start + usize::from(area.height))];
+                    let text: Vec<_> = visible.iter().map(|line| styled(palette, line)).collect();
+                    frame.render_widget(Paragraph::new(text), area);
+                    for (line, row) in visible.iter().zip(area.rows()) {
                         if let Some(color) = background(line) {
                             frame.buffer_mut().set_style(row, Style::new().bg(color));
                         }
@@ -196,7 +255,6 @@ fn border<'a>(
 fn rule(frame: &mut Frame, area: Rect, palette: &Palette) {
     let buffer = frame.buffer_mut();
     let left = area.x.checked_sub(1).map(|x| (x, "├"));
-    // Take the color of the border that the line touches.
     let mut color = palette.fg("line");
     for (x, joint) in left.into_iter().chain([(area.right(), "┤")]) {
         if let Some(cell) = buffer.cell_mut(Position::new(x, area.y))
@@ -305,7 +363,6 @@ pub fn event(
             Edit::Cursor => Reply::Redraw,
         };
     }
-    // A dialog without its own Escape can always be left.
     if matches!(event, Event::Key(key) if key.code == KeyCode::Esc) {
         return act(FloatAction::Close);
     }
@@ -323,7 +380,6 @@ fn pointer(
         found.map(|&(area, view)| (view, area))
     };
     if let MouseEventKind::Drag(MouseButton::Left) = mouse.kind {
-        // The gesture continues outside the view until the button is up.
         let (view, last) = drag.as_mut()?;
         let from = std::mem::replace(last, point);
         let moved = |to: u16, from: u16| i32::from(to) - i32::from(from);
@@ -404,7 +460,6 @@ mod tests {
         assert_eq!(send(MouseEventKind::Up(left), 0, 2), None);
         assert_eq!(send(MouseEventKind::Drag(left), 5, 3), None);
 
-        // The wheel reports where the pointer is inside the view.
         let at = Pointer {
             column: 3,
             row: 2,
@@ -428,7 +483,6 @@ mod tests {
             width: 6,
             height: 2,
         };
-        // Words leave gaps, so counting cells would predict fewer rows.
         let text = "aaaa bbbb cccc dddd";
         let span = Span {
             text: text.into(),
@@ -436,7 +490,7 @@ mod tests {
         };
         let node = FloatNode::Text {
             lines: vec![Line {
-                pixels: None,
+                graphics: vec![],
                 spans: vec![span],
                 background: None,
             }],

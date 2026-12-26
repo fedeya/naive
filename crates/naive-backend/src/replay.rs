@@ -79,7 +79,7 @@ fn setup_delivers_boolean_flags_to_plugins_before_initialization() {
     .unwrap();
     let registry = crate::Registry::finish(&lua).unwrap();
     assert_eq!(
-        registry.options["demo"],
+        registry.options["demo"].values,
         [("model".into(), "small".into())].into()
     );
     assert!(!registry.options.contains_key("codex"));
@@ -164,7 +164,6 @@ fn replay_interleaved_projects_interrupt_and_followup() {
                 stop,
                 &json!({"id":5,"method":"turn/interrupt","params":{"threadId":"thread0","turnId":"turn2"}})
             );
-            // The recording omits empty acknowledgment bodies.
             p.receive(json!({"id":5,"result":{}}));
             interrupt_sent = true;
         }
@@ -289,6 +288,24 @@ fn token_usage_reports_the_latest_request_against_a_known_window() {
 }
 
 #[test]
+fn codex_counts_each_request_once_without_cache_hits() {
+    let (mut p, run) = starting();
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    for total in [900, 900, 1020] {
+        p.receive(json!({"method":"thread/tokenUsage/updated","params":{
+            "threadId":"a","turnId":"current","tokenUsage":{"total":{"totalTokens":total},
+            "last":{"totalTokens":120,"cachedInputTokens":80}}}}));
+    }
+    let out = p.receive(json!({"method":"turn/completed","params":{
+        "threadId":"a","turn":{"id":"current","status":"completed"}
+    }}));
+    assert!(
+        matches!(out.first(), Some(Output::Event(AgentEvent::Signal {run: id, data}))
+        if *id == run && data == &json!({"kind":"token_usage","tokens":80}))
+    );
+}
+
+#[test]
 fn approvals_answer_the_original_wire_id_with_exactly_what_was_chosen() {
     let (mut p, run) = starting();
     p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
@@ -333,7 +350,6 @@ fn approvals_answer_the_original_wire_id_with_exactly_what_was_chosen() {
     .into_iter()
     .enumerate()
     {
-        // JSON-RPC treats these as different IDs.
         let id = if index % 2 == 0 {
             json!(index)
         } else {
@@ -519,7 +535,6 @@ fn an_edit_shows_its_diff_before_asking_and_after_restarting() {
         if r.description == "Edit app/src/main.rs +2 -1 · Outside the sandbox"
             && r.data == json!({"item":"patch"}))
     );
-    // The model can revise a patch while streaming it.
     let changes = json!([{"path":"/a","kind":{"type":"add"},"diff":"one\ntwo\n"},
         {"path":"/b","kind":{"type":"delete"},"diff":"gone\n"}]);
     let (title, text) = item(&p.receive(json!({"method":"item/fileChange/patchUpdated",
@@ -535,7 +550,6 @@ fn an_edit_shows_its_diff_before_asking_and_after_restarting() {
         panic!()
     };
     assert!(ws.apply(event));
-    // An unfinished patch cannot still be running after a restart.
     let item = &ws.get(session).unwrap().turns[0].items[0];
     assert_eq!(item.info.kind, "edit");
     assert_ne!(item.info.status, naive_core::ItemStatus::Running);
@@ -584,7 +598,6 @@ fn options_combine_the_catalog_with_the_users_codex_config() {
     let options = describe(&mut Protocol::default(), config, models);
     expect(&options, "private", "high");
 
-    // Without a catalog Codex picks the model, but permissions still apply.
     let error = json!({"id":2,"error":{"code":1,"message":"offline"}});
     let options = describe(&mut Protocol::default(), Value::Null, error);
     assert_eq!(values(&options).len(), 1);
@@ -618,7 +631,6 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
             run,
             change: Change::Finished(Outcome::Completed),
         });
-        // Later turns work somewhere else, in the same open thread.
         ws.relocate(session, "/trees/one".into());
         request
     };
@@ -642,7 +654,6 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
     assert_eq!(turn["params"]["summary"], "none");
     assert_eq!(turn["params"]["sandboxPolicy"], json!({"type":"readOnly"}));
 
-    // The thread is already open, so only the turn can carry the change.
     let turn = send(&mut p, &[("permissions", "workspace"), ("model", "large")]);
     assert_eq!(turn["method"], "turn/start");
     assert_eq!(turn["params"]["model"], "large");
@@ -698,6 +709,98 @@ fn restored_with_limit(limit: usize) -> (Workspace, SessionId, Protocol) {
         matches!(&output[..],[Output::Send(r)] if r["method"]=="thread/turns/list" && r["params"]["threadId"]=="native" && r["params"]["sortDirection"]=="desc" && r["params"]["limit"]==limit)
     );
     (ws, session, p)
+}
+
+#[test]
+fn retiring_codex_releases_each_writer_only_when_its_turn_ends() {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::with_suggestions(true);
+    assert!(
+        p.0.command
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "thread_unload_delay_secs=0")
+    );
+    for thread in ["idle", "busy"] {
+        let session = ws.open(format!("/{thread}").into());
+        let (_, start) = submit(&mut ws, session, &mut p);
+        let out = p.receive(json!({"id":start["id"], "result":{"thread":{"id":thread}}}));
+        let [Output::Send(turn)] = &out[..] else {
+            panic!()
+        };
+        apply(
+            &mut ws,
+            p.receive(json!({"id":turn["id"],"result":{"turn":{"id":"t"}}})),
+        );
+    }
+    let complete = |thread| {
+        json!({"method":"turn/completed","params":{
+            "threadId":thread,"turn":{"id":"t","status":"completed"}
+        }})
+    };
+    let unsubscribe = |out: &Output, thread: &str| {
+        matches!(out, Output::Send(req)
+        if req["method"] == "thread/unsubscribe" && req["params"]["threadId"] == thread)
+    };
+    let out = p.receive(complete("idle"));
+    assert!(
+        matches!(&out[..], [Output::Event(_), Output::Send(req)] if req["method"] == "thread/sample")
+    );
+    let out = p.0.retire().unwrap();
+    assert!(matches!(&out[..], [req] if unsubscribe(req, "idle")));
+    let out = p.receive(complete("busy"));
+    assert!(matches!(&out[..], [req, Output::Event(AgentEvent::Turn {
+        change: Change::Finished(Outcome::Completed), ..
+    })] if unsubscribe(req, "busy")));
+}
+
+#[test]
+fn only_a_refused_resume_can_retry_before_sending_the_prompt() {
+    use crate::process::{Event, Exit, Request};
+    for (cancel, still_locked) in [(false, false), (false, true), (true, false)] {
+        let (mut ws, session, mut p) = restored();
+        apply(&mut ws, p.receive(json!({"id":1,"result":{"data":[]}})));
+        let (run, resume) = submit(&mut ws, session, &mut p);
+        let locked = |id: &Value| {
+            json!({"id":id,"error":{
+                "code":-32600,"message":"thread native already has an active writer"
+            }})
+        };
+        let wait = p.receive(locked(&resume["id"]));
+        let [Output::Process(Request::Start(id, _))] = &wait[..] else {
+            panic!("{wait:?}")
+        };
+        if cancel {
+            assert!(p.command(Action::Interrupt(run)).is_empty());
+        }
+        let out = p.0.process(*id, Event::Exited(Exit::default())).unwrap();
+        if cancel {
+            assert!(matches!(
+                &out[..],
+                [Output::Event(AgentEvent::Turn {
+                    change: Change::Finished(Outcome::Interrupted),
+                    ..
+                })]
+            ));
+            continue;
+        }
+        let [Output::Send(retry)] = &out[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(retry["method"], "thread/resume");
+        assert_eq!(retry["params"], resume["params"]);
+        if still_locked {
+            apply(&mut ws, p.receive(locked(&retry["id"])));
+            assert_eq!(ws.get(session).unwrap().draft, "test");
+        } else {
+            let out = p.receive(json!({"id":retry["id"],"result":{"thread":{"id":"native"}}}));
+            assert!(
+                matches!(&out[..], [Output::Send(req)] if req["method"] == "turn/start"
+                && req["params"]["threadId"] == "native")
+            );
+        }
+    }
 }
 
 #[test]
@@ -874,8 +977,6 @@ fn a_history_request_carries_no_servers() {
     let [Output::Event(AgentEvent::History { result, .. })] = &output[..] else {
         panic!("{output:?}")
     };
-    // ID, done, cursor, limit, directory and follow. The settings of a server
-    // belong to a turn, and the saved conversation can be of another provider.
     assert_eq!(
         result.as_ref().unwrap_err(),
         "string function nil number string boolean"
@@ -1461,7 +1562,6 @@ fn codex_diagnostics_hide_the_private_values_of_the_servers() {
         "docs refused [private], [private], [private] and [private]"
     );
 
-    // One server runs every thread, so another session can hear about them too.
     let second = ws.open("/b".into());
     submit(&mut ws, second, &mut p);
     p.receive(json!({"id":2,"result":{"thread":{"id":"a"}}}));
@@ -1503,7 +1603,6 @@ fn restored_codex_errors_hide_the_private_values_of_an_earlier_turn() {
         },
     );
     let mut p = Protocol::default();
-    // Any turn of this worker teaches it the values.
     let other = ws.open("/b".into());
     ws.set_draft(other, "test".into()).unwrap();
     let mut submission = ws.submit(other).unwrap();
@@ -1568,6 +1667,34 @@ fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
 }
 
 #[test]
+fn codex_resumes_a_cached_thread_with_new_instructions() {
+    let mut p = Protocol::default();
+    let mut ws = Workspace::default();
+    let id = ws.open("/app".into());
+    submit(&mut ws, id, &mut p);
+    p.receive(json!({"id":1,"result":{"thread":{"id":"native"}}}));
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"turn"}}})),
+    );
+    apply(
+        &mut ws,
+        p.receive(
+            json!({"method":"turn/completed","params":{"threadId":"native",
+        "turn":{"id":"turn","status":"completed","items":[]}}}),
+        ),
+    );
+    let mut next = ws.follow_up(id, "after".into(), None).unwrap();
+    next.integration = Some(Box::new(json!({"refresh":true,"instructions":"New rules"})));
+    let [Output::Send(req)] = &p.command(Action::Submit(next))[..] else {
+        panic!()
+    };
+    assert_eq!(req["method"], "thread/resume");
+    assert_eq!(req["params"]["threadId"], "native");
+    assert_eq!(req["params"]["developerInstructions"], "New rules");
+}
+
+#[test]
 fn a_thread_can_continue_in_another_session_after_its_turn_ends() {
     let mut p = Protocol::default();
     let mut ws = Workspace::default();
@@ -1583,7 +1710,6 @@ fn a_thread_can_continue_in_another_session_after_its_turn_ends() {
     );
     apply(&mut ws, out);
 
-    // The first session is deleted and its conversation imported again.
     let second = ws.restore(
         "/app".into(),
         Record {
@@ -1604,7 +1730,7 @@ fn a_thread_can_continue_in_another_session_after_its_turn_ends() {
 }
 
 #[test]
-fn image_previews_match_in_live_and_saved_turns() {
+fn restored_files_reserve_the_same_space_as_live_images() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.png");
@@ -1655,8 +1781,16 @@ fn image_previews_match_in_live_and_saved_turns() {
     let items = &saved.get(id).unwrap().turns[0].items;
     assert_eq!(items.len(), live.len());
     for (a, b) in items.iter().zip(live) {
-        assert_eq!(a.info, b.info);
         assert_eq!(a.text, b.text);
+    }
+    assert_eq!(items[1].info, live[1].info);
+    assert_eq!(items[2].info, live[2].info);
+    let pending = &items[0].info.data["thumbnail"];
+    assert_eq!(items[3].info.data["images"][0]["thumbnail"], *pending);
+    assert_eq!(pending["source"]["path"], path.to_str().unwrap());
+    assert!(pending["graphic"].is_null());
+    for key in ["width", "height", "columns", "rows"] {
+        assert_eq!(pending[key], thumb[key]);
     }
 }
 
@@ -1665,7 +1799,6 @@ fn image_previews_match_in_live_and_saved_turns() {
 fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo clip.MP4");
-    // Stand in for the converter with a pre-rendered frame on stdin.
     image::RgbImage::new(64, 36)
         .save_with_format(&path, image::ImageFormat::Png)
         .unwrap();
@@ -1689,19 +1822,25 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
     let text = format!(
         "{link} {link} [bad](missing.webm) ![web](https://example.org/a.mov) `[code](clip.mkv)`"
     );
-    let data = super::message_data(lua, &text, dir.path().to_str()).unwrap();
+    let history = super::message_data(lua, &text, dir.path().to_str(), true).unwrap();
+    assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 0);
+    assert_eq!(history["images"].as_array().unwrap().len(), 1);
+    let pending = &history["images"][0];
+    assert_eq!(pending["video"], json!(path));
+    assert_eq!(pending["thumbnail"]["source"]["video"], true);
+    assert_eq!(pending["thumbnail"]["source"]["path"], json!(path));
+    let data = super::message_data(lua, &text, dir.path().to_str(), false).unwrap();
     assert_eq!(data["images"].as_array().unwrap().len(), 1);
     let entry = &data["images"][0];
     assert_eq!(entry["offset"], link.len());
     assert_eq!(entry["video"], json!(path));
     assert_eq!(entry["thumbnail"]["width"], 64);
-    assert!(super::message_data(lua, link, None).is_none());
+    assert!(super::message_data(lua, link, None, false).is_none());
     assert_eq!(
-        super::message_data(lua, link, dir.path().to_str()).unwrap(),
+        super::message_data(lua, link, dir.path().to_str(), false).unwrap(),
         data
     );
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 1);
-    // A timestamp change alone should invalidate a cached frame.
     std::fs::File::options()
         .write(true)
         .open(&path)
@@ -1709,12 +1848,12 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
         .unwrap();
     assert_eq!(
-        super::message_data(lua, link, dir.path().to_str()).unwrap(),
+        super::message_data(lua, link, dir.path().to_str(), false).unwrap(),
         data
     );
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 2);
     std::fs::write(path, b"invalid frame").unwrap();
-    assert!(super::message_data(lua, link, dir.path().to_str()).is_none());
+    assert!(super::message_data(lua, link, dir.path().to_str(), false).is_none());
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 3);
 }
 

@@ -5,7 +5,7 @@ use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    input::{Hits, Scroll},
+    input::{Hits, Scroll, WHEEL, wheel_steps},
     palette::Palette,
 };
 
@@ -40,7 +40,11 @@ pub fn draw(
     };
     let select = |key: &ItemId| Command::SelectItem(panel, key.clone());
     let activate = |key: &ItemId| Command::Activate(panel, Some(key.clone()));
-    hits.enter.push((panel, activate(&nav.selected)));
+    let enter = match list.document {
+        Some(generation) => Command::ListKey(panel, "<CR>".into(), Some(generation)),
+        None => activate(&nav.selected),
+    };
+    hits.enter.push((panel, enter));
     for (binding, target) in [
         (Binding::Up, &nav.up),
         (Binding::Down, &nav.down),
@@ -52,14 +56,21 @@ pub fn draw(
     ] {
         hits.bindings.push((panel, binding, select(target)));
     }
+    let wheel = |direction: isize| {
+        let height = area.bottom() - top.y;
+        let items = (WHEEL / usize::from(list.row_height)).max(1);
+        wheel_steps(height)
+            .map(|n| Command::ScrollList(panel, direction * (n * items) as isize))
+            .collect()
+    };
     hits.scrolls.push((
         panel,
         Scroll {
             area: Rect::new(area.x, top.y, area.width, area.bottom() - top.y),
             up: select(&nav.up),
             down: select(&nav.down),
-            wheel_up: vec![select(&nav.up)],
-            wheel_down: vec![select(&nav.down)],
+            wheel_up: wheel(-1),
+            wheel_down: wheel(1),
             end: select(&nav.last),
         },
     ));
@@ -92,27 +103,14 @@ pub fn draw(
                 frame.render_widget(Block::new().bg(color), rect);
             }
             let text = palette.line(&line.spans).bg(color);
-            let prefix = text.width().min(usize::from(rect.width)) as u16;
             frame.render_widget(text, rect);
-            if let Some(pixels) = &line.pixels
-                && prefix < rect.width
-            {
-                let image = Rect::new(rect.x + prefix, rect.y, rect.width - prefix, 1);
-                crate::graphics::record(&mut hits.graphics, image, pixels);
-                frame.render_widget(crate::graphics::line(pixels, palette), image);
-            }
             if row.marked {
-                let width = if line.pixels.is_some() {
-                    prefix
-                } else {
-                    rect.width
-                };
-                for at in Rect::new(rect.x, rect.y, width, 1).positions() {
+                for at in rect.positions() {
                     palette.select(&mut frame.buffer_mut()[at]);
                 }
             }
+            crate::graphics::draw_line(frame, &mut hits.graphics, rect, line, palette);
         }
-        // Show which end moves while extending a selection.
         if row.marked && selected && !area.is_empty() {
             frame.buffer_mut()[(area.x, area.y)].set_bg(palette.fg("visual"));
         }

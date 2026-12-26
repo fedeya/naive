@@ -6,11 +6,9 @@ mod title;
 
 use std::{
     cell::RefCell,
-    env,
-    io::{self, Read, Write},
+    io,
     rc::Rc,
-    sync::mpsc as sync,
-    thread,
+    sync::mpsc::TrySendError,
     time::{Duration, Instant},
 };
 
@@ -21,7 +19,7 @@ use ghostty_vt::{
     terminal::{ClipboardWritePolicy, ColorScheme, CursorStyle, Mode, ScrollViewport},
 };
 use naive_client::{TerminalAlert, TerminalScroll, TerminalSpec};
-use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
+use naive_pty::{PtyEvent, PtyHost, PtySize, PtySpec};
 use ratatui::{
     Frame,
     layout::{Rect, Size},
@@ -33,22 +31,12 @@ use crate::decoration::Decorated;
 
 pub struct TerminalOutput {
     pub(super) id: u64,
-    // An empty chunk ends the stream, after all previous output.
     pub(super) bytes: Vec<u8>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Presentation {
-    Fullscreen,
-    Window { captured: bool },
-}
-
-// Long enough for any real frame. Ghostty waits this long too.
 const HOLD: Duration = Duration::from_secs(1);
 const BELL: Duration = Duration::from_millis(250);
-// An animation asks for its next frame no sooner than this.
-const FRAME: Duration = Duration::from_millis(16);
-// Protects the workspace from a program that floods it with notifications.
+const FRAME: Duration = Duration::from_millis(7);
 const ALERTS: usize = 8;
 
 /// Synchronized output. A program that starts a frame wants the previous one
@@ -57,6 +45,8 @@ struct Hold {
     renderer: render::Renderer,
     visible: bool,
     shot: Option<(Instant, render::Shot)>,
+    cached: Option<render::Shot>,
+    dirty: bool,
 }
 
 /// What a frame needs to know about a terminal after drawing it.
@@ -72,18 +62,16 @@ pub(super) struct Drawn {
 }
 
 pub(super) struct Terminal {
-    /// Present until the terminal closes.
-    child: Option<Box<dyn Child + Send + Sync>>,
-    foreground: Rc<title::Foreground>,
+    pty: Rc<PtyHost>,
     emulator: Emulator,
     hold: Rc<RefCell<Hold>>,
     input: input::Input,
-    writer: sync::SyncSender<Vec<u8>>,
     size: PtySize,
     /// Pixels per cell of the outer terminal, once one that draws images is known.
     cell: Option<(u16, u16)>,
     warning: Option<String>,
     focused: bool,
+    default_colors: Option<(Option<RgbColor>, Option<RgbColor>)>,
     scheme: Option<ColorScheme>,
     alerts: Vec<TerminalAlert>,
     last_bell: Option<Instant>,
@@ -124,17 +112,12 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
         ..Default::default()
     })?;
     term.set_scrollback_max_lines(Some(2000))?;
-    // Never let the embedded program access the host clipboard via VT, or
-    // files other than the images it hands over in a temporary one. It can
-    // draw images once an outer terminal that shows them is known.
     term.set_kitty_image_storage_limit(0)?
         .set_kitty_image_from_file_allowed(false)?
         .set_kitty_image_temp_file_dir(None)?
         .set_kitty_image_from_shared_mem_allowed(false)?;
     term.set_clipboard_write_policy(ClipboardWritePolicy::Deny);
     term.set_size_reports(false);
-    // Programs cannot request a hollow block, so it marks a cursor whose shape
-    // is still up to the outer terminal.
     term.set_default_cursor_style(Some(CursorStyle::BlockHollow))?;
     let (width, height) = cell(size);
     if width > 0 && height > 0 {
@@ -157,113 +140,42 @@ impl Terminal {
         let mut emulator = emulator(size).map_err(io::Error::other)?;
         let hold = hold(&mut emulator).map_err(io::Error::other)?;
         let input = input::Input::new().map_err(io::Error::other)?;
-        let pair = native_pty_system()
-            .openpty(size)
-            .map_err(io::Error::other)?;
-        let mut cmd = if let Some((program, args)) = spec.argv.split_first() {
-            let mut cmd = CommandBuilder::new(program);
-            cmd.args(args);
-            cmd
-        } else {
-            let mut cmd =
-                CommandBuilder::new(env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
-            cmd.arg("-i");
-            cmd
+        let spec = PtySpec {
+            cwd: spec.cwd.clone(),
+            argv: spec.argv.clone(),
+            control: control.map(Into::into),
         };
-        cmd.cwd(&spec.cwd);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        cmd.env("PWD", &spec.cwd);
-        for key in [
-            "LINES",
-            "COLUMNS",
-            "TERM_PROGRAM",
-            "NAIVE_GRAPHICS",
-            "KITTY_WINDOW_ID",
-            "KITTY_LISTEN_ON",
-            "TMUX",
-            "TMUX_PANE",
-        ] {
-            cmd.env_remove(key);
-        }
-        if let Some(path) = control {
-            cmd.env("NAIVE_SOCKET", path);
-            cmd.env("NAIVE_TERMINAL_ID", id.to_string());
-            cmd.env("NAIVE_BIN", env::current_exe()?);
-        } else {
-            for key in ["NAIVE_SOCKET", "NAIVE_TERMINAL_ID", "NAIVE_BIN"] {
-                cmd.env_remove(key);
-            }
-        }
-        let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
-        let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
-        let program = cmd
-            .get_argv()
-            .first()
-            .and_then(|path| std::path::Path::new(path).file_name())
-            .map(|name| name.to_string_lossy().into_owned());
-        let child = pair.slave.spawn_command(cmd).map_err(io::Error::other)?;
-        let launched = child
-            .process_id()
-            .zip(program)
-            .map(|(pid, name)| (pid as i32, name));
-        drop(pair.slave);
-
-        // Neither a long paste nor a busy background command should block the UI.
-        let (tx, rx) = sync::sync_channel::<Vec<u8>>(256);
-        let terminal = Self {
-            child: Some(child),
-            foreground: Rc::new(title::Foreground::new(pair.master, launched)),
+        let pty = PtyHost::spawn(id, spec, size, move |id, event| {
+            let bytes = match event {
+                PtyEvent::Output { bytes, .. } => bytes,
+                PtyEvent::Resized { .. } => return,
+                PtyEvent::Exited { .. } => Vec::new(),
+            };
+            let _ = output.blocking_send(TerminalOutput { id, bytes });
+        })?;
+        Ok(Self {
+            pty: Rc::new(pty),
             emulator,
             hold,
             input,
-            writer: tx,
             size,
             cell,
             warning: None,
             focused: false,
+            default_colors: None,
             scheme: None,
             alerts: Vec::new(),
             last_bell: None,
             started: Instant::now(),
-        };
-        thread::Builder::new()
-            .name("naive-pty-input".into())
-            .spawn(move || {
-                for bytes in rx {
-                    if writer
-                        .write_all(&bytes)
-                        .and_then(|_| writer.flush())
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })?;
-        thread::Builder::new()
-            .name("naive-pty-output".into())
-            .spawn(move || {
-                let mut buffer = [0; 8192];
-                loop {
-                    let len = match reader.read(&mut buffer) {
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(_) => 0, // A closed slave commonly reports EIO.
-                        Ok(len) => len,
-                    };
-                    let chunk = TerminalOutput {
-                        id,
-                        bytes: buffer[..len].to_vec(),
-                    };
-                    if output.blocking_send(chunk).is_err() || len == 0 {
-                        break;
-                    }
-                }
-            })?;
-        Ok(terminal)
+        })
     }
 
     pub fn process(&mut self, bytes: &[u8], visible: bool) {
-        self.hold.borrow_mut().visible = visible;
+        {
+            let mut hold = self.hold.borrow_mut();
+            hold.visible = visible;
+            hold.dirty = true;
+        }
         self.emulator.vt_write(bytes);
         self.flush_replies();
     }
@@ -272,8 +184,13 @@ impl Terminal {
     /// draws no images leaves the pixels as they were. Outer terminals that
     /// share those cells can receive only the part of an image that changed.
     pub fn set_cell(&mut self, cell: Option<(u16, u16)>, shared: bool) {
+        let changed = self.cell != cell.or(self.cell);
         self.cell = cell.or(self.cell);
-        self.hold.borrow_mut().renderer.set_image_parts(shared);
+        let mut hold = self.hold.borrow_mut();
+        hold.renderer.set_image_parts(shared);
+        if changed {
+            hold.dirty = true;
+        }
     }
 
     /// Bells and notifications since the last call.
@@ -314,7 +231,7 @@ impl Terminal {
         if matches!(self.emulator.mode(mode), Ok(true))
             && let Ok(len) = encode(&mut bytes)
         {
-            let _ = self.writer.try_send(bytes[..len].to_vec());
+            let _ = self.pty.write(bytes[..len].to_vec());
         }
     }
 
@@ -324,6 +241,7 @@ impl Terminal {
             TerminalScroll::Top => ScrollViewport::Top,
             TerminalScroll::Bottom => ScrollViewport::Bottom,
         });
+        self.hold.borrow_mut().dirty = true;
     }
 
     /// Programs that ask for colors should see those of the pane they are in.
@@ -332,9 +250,15 @@ impl Terminal {
             Color::Rgb(r, g, b) => Some(RgbColor { r, g, b }),
             _ => None,
         };
+        let fg = color(palette.fg("text"));
         let bg = color(palette.bg("base"));
+        if self.default_colors == Some((fg, bg)) {
+            return Ok(());
+        }
+        self.default_colors = Some((fg, bg));
+        self.hold.borrow_mut().dirty = true;
         self.emulator
-            .set_default_fg_color(color(palette.fg("text")))?
+            .set_default_fg_color(fg)?
             .set_default_bg_color(bg)?;
         let scheme = bg.map(|RgbColor { r, g, b }| {
             let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
@@ -357,8 +281,6 @@ impl Terminal {
     }
 
     fn flush_replies(&mut self) {
-        // Drain even when hidden. Only replies to the child may leave the
-        // emulator as bytes. Alerts reach plugins as plain data.
         let (bytes, alerts) = drain(&mut self.emulator);
         for alert in alerts {
             if alert == TerminalAlert::Bell {
@@ -371,7 +293,9 @@ impl Terminal {
                 self.alerts.push(alert);
             }
         }
-        if !bytes.is_empty() && self.writer.try_send(bytes).is_err() {
+        if !bytes.is_empty()
+            && let Err(TrySendError::Full(_)) = self.pty.write(bytes)
+        {
             self.warning = Some("Terminal busy · reply not sent".into());
         }
     }
@@ -380,10 +304,10 @@ impl Terminal {
         if self.size == size {
             return Ok(());
         }
-        self.foreground
-            .master
-            .resize(size)
-            .map_err(io::Error::other)?;
+        match self.pty.resize(size) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            result => result?,
+        }
         let (width, height) = cell(size);
         self.emulator
             .resize(size.cols, size.rows, width, height)
@@ -392,6 +316,7 @@ impl Terminal {
             images::enable(&mut self.emulator).map_err(io::Error::other)?;
         }
         self.size = size;
+        self.hold.borrow_mut().dirty = true;
         self.flush_replies();
         Ok(())
     }
@@ -400,12 +325,10 @@ impl Terminal {
         &mut self,
         frame: &mut Frame,
         area: Rect,
-        spec: &TerminalSpec,
-        presentation: Presentation,
+        cursor: bool,
         palette: &crate::palette::Palette,
     ) -> Drawn {
-        let bar = presentation == Presentation::Fullscreen || self.warning.is_some();
-        let cursor = !matches!(presentation, Presentation::Window { captured: false });
+        let bar = self.warning.is_some();
         if let Err(e) = self.resize(content_size(area.as_size(), bar, self.cell)) {
             self.warning = Some(format!("Resize failed · {e}"));
         }
@@ -416,8 +339,8 @@ impl Terminal {
         {
             self.warning = Some(format!("Render failed · {e}"));
         }
-        if presentation == Presentation::Fullscreen || self.warning.is_some() {
-            render::bar(frame, area, spec, self.warning.as_deref(), palette);
+        if let Some(warning) = &self.warning {
+            render::bar(frame, area, warning, palette);
         }
         drawn
     }
@@ -429,32 +352,48 @@ impl Terminal {
         cursor: bool,
         drawn: &mut Drawn,
     ) -> ghostty_vt::error::Result<()> {
-        // Without stored images there is nothing to play.
         let now = self.started.elapsed();
-        if let Ok(Some(due)) = self.emulator.tick_kitty_animations(now.as_millis() as u64) {
-            drawn.redraw = Some(Duration::from_millis(due).saturating_sub(now).max(FRAME));
-        }
+        let animated = match self.emulator.tick_kitty_animations(now.as_millis() as u64) {
+            Ok(Some(due)) => {
+                drawn.redraw = Some(Duration::from_millis(due).saturating_sub(now).max(FRAME));
+                true
+            }
+            _ => false,
+        };
         let mut hold = self.hold.borrow_mut();
+        if animated {
+            hold.dirty = true;
+        }
         if let Some((since, _)) = &hold.shot
             && since.elapsed() >= HOLD
         {
             hold.shot = None;
-            // The callback borrows the same state.
+            hold.dirty = true;
             drop(hold);
             self.emulator.set_mode(Mode::SYNC_OUTPUT, false)?;
             hold = self.hold.borrow_mut();
         }
-        let fresh;
-        let shot = match &hold.shot {
-            Some((since, shot)) if shot.fits(self.size.cols, self.size.rows) => {
-                let held = HOLD.saturating_sub(since.elapsed());
-                drawn.redraw = Some(drawn.redraw.map_or(held, |frame| frame.min(held)));
-                shot
+        let held = hold
+            .shot
+            .as_ref()
+            .filter(|(_, shot)| shot.fits(self.size.cols, self.size.rows))
+            .map(|(since, _)| *since);
+        let shot = if let Some(since) = held {
+            let remaining = HOLD.saturating_sub(since.elapsed());
+            drawn.redraw = Some(drawn.redraw.map_or(remaining, |frame| frame.min(remaining)));
+            &hold.shot.as_ref().unwrap().1
+        } else {
+            let needs_capture = hold.dirty
+                || hold
+                    .cached
+                    .as_ref()
+                    .is_none_or(|shot| !shot.fits(self.size.cols, self.size.rows));
+            if needs_capture {
+                let fresh = hold.renderer.capture(&self.emulator)?;
+                hold.cached = Some(fresh);
+                hold.dirty = false;
             }
-            _ => {
-                fresh = hold.renderer.capture(&self.emulator)?;
-                &fresh
-            }
+            hold.cached.as_ref().unwrap()
         };
         drawn.cursor_shape = shot.draw(frame, area, cursor, &mut drawn.decorations);
         drawn.graphics = shot.images(area);
@@ -467,7 +406,6 @@ impl Terminal {
     }
 
     pub fn input(&mut self, event: &Event) -> Action {
-        // Input can leave scrollback even when the child does not echo it.
         let scrolled = matches!(self.emulator.is_viewport_active(), Ok(false));
         let action = match self.input.handle(&mut self.emulator, event) {
             Ok(action) => action,
@@ -477,14 +415,20 @@ impl Terminal {
             }
         };
         if let Action::Write(bytes) = action {
-            if self.writer.try_send(bytes).is_err() {
+            if let Err(TrySendError::Full(_)) = self.pty.write(bytes) {
                 self.warning = Some("Terminal busy · input not sent".into());
                 return Action::Redraw;
+            }
+            if scrolled {
+                self.hold.borrow_mut().dirty = true;
             }
             if self.warning.take().is_some() || scrolled {
                 return Action::Redraw;
             }
             return Action::Ignore;
+        }
+        if matches!(action, Action::Redraw) {
+            self.hold.borrow_mut().dirty = true;
         }
         action
     }
@@ -495,6 +439,8 @@ fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
         renderer: render::Renderer::new()?,
         visible: true,
         shot: None,
+        cached: None,
+        dirty: true,
     }));
     let state = hold.clone();
     term.set_render_hold(Some(Box::new(move |term, held| {
@@ -502,8 +448,8 @@ fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
             return;
         };
         hold.shot = None;
+        hold.dirty = true;
         if held && hold.visible {
-            // Without a capture the pane shows the unfinished frame instead.
             hold.shot = hold
                 .renderer
                 .capture(term)
@@ -515,13 +461,11 @@ fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
 }
 
 fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
-    // The answer to a query for the clipboard capability (XTGETTCAP Ms).
     const CLIPBOARD: &[u8] = b"\x1bP1+r4D73=";
     let mut bytes = Vec::new();
     let mut alerts = Vec::new();
     for event in term.events() {
         match event {
-            // Programs would copy into the void, since writes are denied.
             VtEvent::PtyWrite(reply) if reply.starts_with(CLIPBOARD) => {
                 bytes.extend_from_slice(b"\x1bP0+r4D73\x1b\\");
             }
@@ -534,21 +478,6 @@ fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
         }
     }
     (bytes, alerts)
-}
-
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take()
-            && let Ok(None) = child.try_wait()
-            && child.kill().is_ok()
-        {
-            // The system can hold a killed program until its last output is
-            // read or the PTY closes, which happens after this returns.
-            let _ = thread::Builder::new()
-                .name("naive-pty-exit".into())
-                .spawn(move || child.wait());
-        }
-    }
 }
 
 pub(super) use input::Action;
@@ -601,7 +530,6 @@ mod tests {
             assert_eq!(shape("", false), None);
         }
         assert_eq!(shape("\x1b[0 q", true), None);
-        // A full reset also forgets the shape.
         assert_eq!(shape("\x1b[6 q\x1bc", true), None);
     }
 
@@ -621,7 +549,6 @@ mod tests {
             let row = tui.backend().buffer().content[..10].iter();
             Some(row.map(|c| c.symbol()).collect::<String>())
         };
-        // Both frames arrive in one read, and the second one is incomplete.
         term.vt_write(b"\x1b[?2026hone\x1b[?2026l\x1b[?2026h\x1b[2J\x1b[Htw");
         assert_eq!(shown(&hold).unwrap().trim_end(), "one");
         term.vt_write(b"o\x1b[?2026l");
@@ -683,7 +610,6 @@ mod tests {
     #[test]
     fn graphics_follow_the_outer_terminal_across_screen_switches() {
         const QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
-        // No outer terminal draws images yet, so programs get no answer.
         let mut term = emulator(size(Size::new(80, 25))).unwrap();
         for switch in [b"\x1b[?1049h", b"\x1b[?1049l"] {
             term.vt_write(switch);
@@ -692,7 +618,6 @@ mod tests {
             assert_eq!(term.kitty_image_storage_limit().unwrap(), 0);
             assert_eq!(replies(&mut term), b"\x1b[?62;22c");
         }
-        // With one, programs learn the pixels of the pane and of a cell.
         let size = content_size(Size::new(80, 25), false, Some((8, 16)));
         assert_eq!((size.pixel_width, size.pixel_height), (640, 400));
         let mut term = emulator(size).unwrap();
@@ -703,8 +628,6 @@ mod tests {
             term.vt_write(b"\x1b[14t\x1b[16t");
             assert_eq!(replies(&mut term), b"\x1b[4;400;640t\x1b[6;16;8t");
         }
-        // Neither a regular file nor a path outside the temporary directory
-        // nor a missing shared memory object becomes an image.
         for medium in ["f", "t", "s"] {
             term.vt_write(
                 format!("\x1b_Gi=5,s=1,v=1,a=q,t={medium},f=24;L2V0Yy9ob3N0cw==\x1b\\").as_bytes(),
@@ -731,7 +654,6 @@ mod tests {
         };
         assert_eq!(limit(None, 12), (0, (0, 0)));
         assert_eq!(limit(Some((8, 16)), 12), (images::STORAGE, (96, 96)));
-        // A font change alone reaches the program, and a text client changes nothing.
         assert_eq!(limit(Some((10, 20)), 12), (images::STORAGE, (120, 120)));
         assert_eq!(limit(None, 14), (images::STORAGE, (140, 140)));
     }
@@ -787,8 +709,8 @@ mod tests {
     #[test]
     fn closing_does_not_wait_for_output_that_nobody_reads() {
         for script in ["echo ready; sleep 60", "while :; do echo busy; done"] {
-            let (done, closed) = sync::channel();
-            thread::spawn(move || {
+            let (done, closed) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
                 let spec = TerminalSpec {
                     cwd: std::env::temp_dir(),
                     argv: ["/bin/sh", "-c", script].map(Into::into).into(),
@@ -833,5 +755,14 @@ mod tests {
         .await
         .unwrap();
         assert!(text(&terminal.emulator).contains(&format!("cwd={} hello", cwd.display())));
+        terminal.resize(size(Size::new(80, 24))).unwrap();
+        terminal.process(b"\x1b[6n", true);
+        assert!(terminal.warning.is_none());
+        terminal.input(&Event::Paste("late input".into()));
+        assert!(terminal.warning.is_none());
+        let snapshot = terminal.pty.snapshot();
+        let mut attached = emulator(snapshot.size).unwrap();
+        attached.vt_write(&snapshot.bytes);
+        assert_eq!(text(&attached), text(&terminal.emulator));
     }
 }

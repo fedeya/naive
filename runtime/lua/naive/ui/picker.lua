@@ -1,4 +1,3 @@
--- The bundled picker. The host only supplies the float, its text field and keys.
 local ui = require("naive.ui")
 local fuzzy = require("naive.ui.fuzzy")
 local width = naive.str.width
@@ -8,6 +7,7 @@ local M = {}
 ---@class Naive.PickerEntry
 ---@field item any
 ---@field label string
+---@field label_len integer
 ---@field detail string
 ---@field marked boolean
 ---@field icon Naive.Span
@@ -52,7 +52,6 @@ M.actions = {
   preview_up = function(picker) picker:scroll_preview(-math.max(1, picker.preview_page // 2)) end,
 }
 
--- Vim edits the filter with every key that is not listed here.
 ---@type {n: Naive.PickerKeyMap, i: Naive.PickerKeyMap}
 M.keys = {
   i = {
@@ -82,7 +81,6 @@ local function preview_width(columns)
   return math.min(112, ui.cells(0.92, columns))
 end
 
--- Keep room for the conversation even when there are only a few results.
 ---@param ctx Naive.PickerContext
 ---@return Naive.PickerLayout
 local function expanded_layout(ctx)
@@ -92,7 +90,6 @@ local function expanded_layout(ctx)
   if ctx.preview and columns >= 88 then
     placement, size = "right", 0.55
   elseif ctx.preview and height >= 18 then
-    -- Leave whole pairs of lines for the list above the preview.
     local items = math.min(math.max(1, ctx.total), (height - 4) // 4)
     placement, size = "below", height - 4 - items * 2
   end
@@ -102,7 +99,6 @@ local function expanded_layout(ctx)
   }
 end
 
--- Size the dialog for every row, so it holds still while the filter narrows them.
 ---@param ctx Naive.PickerContext
 ---@return Naive.PickerLayout
 function M.layout(ctx)
@@ -137,7 +133,7 @@ function Picker:entry(item)
   if not entry then
     local label, detail, marked = (self.opts.format_item or tostring)(item)
     entry = {
-      item = item, label = label, detail = detail or "", marked = marked == true,
+      item = item, label = label, label_len = utf8.len(label) or #label, detail = detail or "", marked = marked == true,
       icon = type(marked) == "table" and marked or ui.span(marked and "●" or " ", "info"),
       text = fuzzy.prepare(self.opts.search_detail and detail and label .. " " .. detail or label),
       positions = {},
@@ -150,18 +146,19 @@ end
 function Picker:filter()
   local opts, query = self.opts, self.query
   local custom = opts.filter and opts.filter(self.items, query)
+  local compiled = fuzzy.compile(query)
   ---@type Naive.PickerEntry[], table<Naive.PickerEntry, {score: number, index: integer}>
   local matches, ranks = {}, {}
   for index, item in ipairs(custom or self.items) do
     local entry = self:entry(item)
-    local score, positions = fuzzy.match(entry.text, query)
+    local score, positions = fuzzy.match(entry.text, compiled)
     if score or custom then
       entry.positions = positions
       matches[#matches + 1] = entry
       ranks[entry] = { score = score or 0, index = index }
     end
   end
-  if not custom and query:find("%S") then
+  if not custom and #compiled > 0 then
     table.sort(matches, function(a, b)
       local left, right = ranks[a], ranks[b]
       if left.score ~= right.score then return left.score > right.score end
@@ -184,7 +181,6 @@ end
 
 ---@param items any[]
 function Picker:load(items)
-  -- The list can arrive after another dialog replaced this one.
   if not naive.ui.is_open(self.float) then return end
   self.items, self.entries, self.loading = items, {}, false
   self.label_width, self.detail_width = 0, 0
@@ -194,6 +190,7 @@ function Picker:load(items)
     self.detail_width = math.max(self.detail_width, width(entry.detail))
   end
   self:filter()
+  naive.ui.redraw()
   if self.confirm_on_load then self.confirm_on_load() end
 end
 
@@ -235,7 +232,6 @@ function Picker:confirm(action)
   self.confirm_on_load = nil
   local item = self:current()
   if item == nil then
-    -- Preserve the requested action when the list arrives after the key.
     if self.loading then self.confirm_on_load = function() self:confirm(action) end end
     return
   end
@@ -255,7 +251,6 @@ function Picker:mapping(mode, keys)
   return self.bindings[mode][keys]
 end
 
--- Append text to a line, with the matched characters in bold.
 ---@param line Naive.StyledLine
 ---@param text string
 ---@param entry Naive.PickerEntry
@@ -263,19 +258,21 @@ end
 ---@param style Naive.Style
 ---@param bold boolean
 local function highlight(line, text, entry, offset, style, bold)
-  local run, matched = "", false
+  if not next(entry.positions) then
+    if text ~= "" then line[#line + 1] = ui.span(text, style, bold) end
+    return
+  end
+  local chunks, matched = {}, false
   local function flush()
-    if run ~= "" then
-      line[#line + 1] = ui.span(run, matched and "picker.match" or style, matched or bold)
+    if #chunks > 0 then
+      line[#line + 1] = ui.span(table.concat(chunks), matched and "picker.match" or style, matched or bold)
+      chunks = {}
     end
   end
   for i, char in ipairs(fuzzy.chars(text)) do
     local hit = entry.positions[offset + i] == true
-    if hit ~= matched then
-      flush()
-      run = ""
-    end
-    run, matched = run .. char, hit
+    if hit ~= matched then flush() end
+    chunks[#chunks + 1], matched = char, hit
   end
   flush()
 end
@@ -299,12 +296,10 @@ function M.row(entry, selected, columns, label_width, stacked)
   highlight(line, label, entry, 0, "text", selected)
   if shows_detail then
     line[#line + 1] = ui.span(string.rep(" ", label_width - width(label) + 2))
-    -- The end of a path identifies it. Other text reads from its start.
     local from = entry.detail:find("^[~/]") and "start" or "end"
     local detail = naive.str.truncate(entry.detail, room - label_width - 2, from)
-    -- Positions no longer line up once the start is gone.
     local offset = detail:sub(1, 1) == entry.detail:sub(1, 1)
-      and #fuzzy.chars(entry.label) + 1 or math.maxinteger // 2
+      and entry.label_len + 1 or math.maxinteger // 2
     highlight(line, detail, entry, offset, "muted", false)
   end
   return line
@@ -319,7 +314,7 @@ local function detail_row(entry, selected, columns)
   local line = { ui.span(selected and "▌   " or "    ", "accent") }
   line.background = selected and "picker.selected" or nil
   local detail = naive.str.truncate(entry.detail, math.max(0, columns - 5))
-  highlight(line, detail, entry, #fuzzy.chars(entry.label) + 1, "muted", false)
+  highlight(line, detail, entry, entry.label_len + 1, "muted", false)
   return line
 end
 
@@ -338,7 +333,6 @@ function Picker:footer(editing, columns)
       hints[#hints + 1] = { key, action.desc }
     end
   end
-  -- Shorten control chords before dropping actions on narrow screens.
   local used = 0
   for _, hint in ipairs(hints) do used = used + width(hint[1]) + width(hint[2]) + 3 end
   if used > columns then
@@ -394,7 +388,6 @@ function Picker:render(ctx)
 
   ---@type Naive.Lines
   local rows = {}
-  -- Leave the label whatever a short detail does not need.
   local share = math.max((columns - 3) * 9 // 20, columns - 5 - self.detail_width)
   local label_width = math.min(self.label_width, share)
   for i = self.top, math.min(#self.matches, self.top + self.page - 1) do
@@ -441,8 +434,11 @@ function Picker:render(ctx)
     local inner = math.max(1, (side and size or dialog_width) - 4)
     self.preview_page = math.max(1, (side and dialog_height or size) - 2)
     local lines = item ~= nil and opts.preview and opts.preview(item, { width = inner, height = self.preview_page }) or ""
-    local overflow = M.overflow(lines, inner, self.preview_page)
-    self.preview_top = math.min(self.preview_top, overflow)
+    local overflow = type(lines) == "table" and math.max(0, #lines - self.preview_page) or 0
+    if overflow < self.preview_top or (ctx.expanded and overflow <= 0) then
+      overflow = M.overflow(lines, inner, self.preview_page)
+      self.preview_top = math.min(self.preview_top, overflow)
+    end
     local heading = "Preview"
     local scroll_hint
     if ctx.expanded and item ~= nil then
@@ -505,7 +501,6 @@ end
 ---@param mode "n"|"i"
 ---@return table<string, fun()>
 local function bind(picker, mode)
-  -- The footer and input handlers use the same resolved bindings.
   local keys = picker.bindings[mode]
   for key, action in pairs(M.keys[mode]) do keys[key] = action end
   for _, action in ipairs(picker.opts.actions or {}) do keys[action.key] = action end
@@ -568,7 +563,6 @@ function M.open(items, opts, on_choice)
   end)
 end
 
--- Resume the caller before running an action so it can yield or report errors.
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))
 ---@param opts Naive.SelectOptions<T>?

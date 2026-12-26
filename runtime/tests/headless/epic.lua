@@ -1,13 +1,19 @@
--- Runs with require("naive.epic").setup() as its configuration.
 local app = naive.headless.new({ width = 130, height = 30 })
 local function shows(text) assert(app:screen():find(text, 1, true), app:screen()) end
 
--- A new session becomes the coordinator, from the command line or the composer.
+local function wait_turn(client, count)
+  for _ = 1, 40 do
+    if client:inspect().turns == count then return end
+    client:wait(25)
+  end
+  assert(client:inspect().turns == count, client:screen())
+end
+
 for _, keys in ipairs({ "<Esc>:epic Move login<CR>", "i/epic Move login<CR>" }) do
   local new = naive.headless.new()
   new:open("/work/api")
   new:feed(keys)
-  new:wait(50)
+  wait_turn(new, 1)
   new:lua([[
     local sessions = naive.sessions.list()
     assert(#sessions == 1 and sessions[1].links["epic:notes"] and sessions[1].busy)
@@ -15,12 +21,11 @@ for _, keys in ipairs({ "<Esc>:epic Move login<CR>", "i/epic Move login<CR>" }) 
   ]])
 end
 
--- In a conversation the agent starts it, because it knows what was settled.
 app:open("/work/api")
 app:submit("Explain the login")
 app:notify("reply", { session = 1, text = "It uses cookies" })
 app:feed("<Esc>:epic<CR>")
-app:wait(50)
+wait_turn(app, 2)
 app:lua([[
   local session = naive.sessions.list()[1]
   assert(#naive.sessions.list() == 1 and naive.sessions.turns(1)[2].prompt == "Turn this work into an epic.")
@@ -42,11 +47,18 @@ end
 assert(app:lua("=context"):find("> - Opaque tokens", 1, true))
 app:notify("reply", { session = 2, text = "Ported" })
 assert(app:screen():find("◆ [^\n]*1/2"), app:screen())
+app:lua([[
+  local markdown = naive.ui.markdown
+  wraps = 0
+  naive.ui.markdown = function(text, ...)
+    if text:find("Replace the cookie", 1, true) then wraps = wraps + 1 end
+    return markdown(text, ...)
+  end
+]])
 app:feed("<Esc>:epics<CR>")
 shows("1 of 2 done · 1 working · 1 question")
 local function hides(text) assert(not app:screen():find(text, 1, true), app:screen()) end
 
--- Questions and open tasks are on top. Finished tasks, decisions and long items fold.
 assert(app:screen():find("Open questions  1.*Drop /v1.*Tasks  1.*Test expiry.*▸ 1 done.*Plan  1.*▸ Replace.*▸ Decisions  1"),
   app:screen())
 hides("last")
@@ -55,14 +67,22 @@ app:feed("G<CR>")
 shows("• Opaque tokens")
 app:feed("kk<CR>")
 shows("last")
--- Any row of an open item folds it again.
 app:feed("j<CR>")
 hides("last")
 
--- A visible epic follows its tasks. Enter opens the selected one.
+app:lua([[
+  naive.emit("session.signal", { session = naive.sessions.list({ id = 1 })[1], data = { kind = "token_usage", tokens = 1200 } })
+  naive.emit("session.signal", { session = naive.sessions.list({ id = 2 })[1], data = { kind = "token_usage", tokens = 5000 } })
+]])
 app:notify("approval", { session = 3, text = "Run the tests?" })
 app:wait(1100)
 shows("1 of 2 done · 1 needs you")
+shows("6.2k tokens · 1.2k coordinator")
+assert(app:lua("=wraps") == "1")
+app:resize(150, 30)
+assert(app:lua("=wraps") == "2")
+app:resize(130, 30)
+shows("▸ Replace")
 app:feed("ggjjjj<CR>")
 assert(app:inspect().session == 3)
 app:feed("<Esc>:epics<CR>")
@@ -70,7 +90,6 @@ shows("1 of 2 done")
 app:feed("ggjjjjj<CR>")
 assert(app:screen():find("▾ 1 done[^\n]*\n[^\n]*✓ Port tokens"), app:screen())
 
--- The next prompt of a task has what changed in the notes, once.
 local notes = naive.headless.new()
 notes:open("/work/api")
 notes:submit("Explain the login")

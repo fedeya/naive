@@ -1,6 +1,5 @@
 //! Exercise the installed wire format from a separate stdio client, without
 //! launching a provider or touching a real repository.
-#![cfg(unix)]
 use naive_client::{App, Command, Effect};
 use naive_runtime::config::Source;
 use serde_json::{Value, json};
@@ -18,7 +17,7 @@ async fn mcp_binds_calls_to_the_originating_session_even_after_focus_moves() {
 
 async fn exercise() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
-    let mut server = naive_mcp::Server::start(dir.path()).unwrap();
+    let (server, mut calls) = naive_mcp::Server::start(dir.path()).unwrap();
     let mut runtime = Source::Bundled.load().unwrap().runtime;
     let mut app = App::default();
     app.open("/work/one".into());
@@ -66,7 +65,7 @@ async fn exercise() {
             .unwrap();
         loop {
             tokio::select! {
-                Some(call) = server.calls.recv() => {
+                Some(call) = calls.recv() => {
                     assert_eq!(call.session,session);
                     let result = runtime.call_tool(&mut app,call.session,&call.name,call.args);
                     call.reply.send(result.map(|reply| match reply {
@@ -158,7 +157,7 @@ async fn exercise() {
 #[tokio::test]
 async fn invalid_credentials_cannot_start_mcp() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
-    let _server = naive_mcp::Server::start(dir.path()).unwrap();
+    let (_server, _calls) = naive_mcp::Server::start(dir.path()).unwrap();
     let result = timeout(
         Duration::from_secs(4),
         Process::new(env!("CARGO_BIN_EXE_naive"))

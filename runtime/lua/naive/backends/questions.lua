@@ -1,4 +1,3 @@
--- A provider receives the whole questionnaire in one response.
 local json = naive.json
 local M = {}
 
@@ -41,7 +40,6 @@ function M.build(questions, field, id)
   }
 end
 
--- Validate against the provider's original options, never the UI's labels.
 function M.answers(questions, field, action, text)
   if action ~= "submit" or not text then return end
   local values = json.decode(text)

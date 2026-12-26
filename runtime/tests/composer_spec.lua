@@ -83,20 +83,23 @@ t.describe("Chat references", function()
     naive.g.statusline_git = false
     local start, finish, count
     naive.defer = function(ms, fn) if ms == 0 then start = fn end end
+    os.getenv = function() return nil end
     naive.system = function(argv, opts, done)
-      t.eq("pr", argv[2])
+      t.eq("git", argv[1])
       t.eq("/work", opts.cwd)
+      done({ code = 0, stdout = "remote.origin.url https://github.com/a/b.git" })
+    end
+    require("naive.github.api").references = function(repo, kind, done)
+      t.eq("pr", kind)
+      t.eq("a/b", repo)
       count = (count or 0) + 1
       finish = done
     end
     t.eq({}, completions(app, "See #pr:"))
     start()
     t.eq({}, completions(app, "See #pr:2"))
-    finish({ code = 0, stdout = [[
-      [{"number":23,"title":"Fix [UI]","url":"https://github.com/a/b/pull/23"},
-       {"number":2,"title":"Build","url":"https://github.com/a/b/pull/2"}]
-    ]] })
     local url = "https://github.com/a/b/pull/"
+    finish({ { number = 23, title = "Fix [UI]", url = url .. "23" }, { number = 2, title = "Build", url = url .. "2" } })
     t.eq({ "See " .. url .. "2 ", "See " .. url .. "23 " }, completions(app, "See #pr:2"))
     t.eq({ "@codex Review\n" .. url .. "23 " }, completions(app, "@codex Review\n#pr:[ui"))
     t.eq({}, completions(app, "#pr:missing"))
@@ -109,8 +112,12 @@ t.describe("Chat references", function()
     naive.defer = function(ms, fn)
       if ms == 0 then start = fn elseif ms == 10000 then retry = fn end
     end
-    naive.system = function(argv, _, done)
-      t.eq("issue", argv[2])
+    naive.system = function(_, opts, done)
+      local repo = opts.cwd == "/a" and "a/b" or "b/c"
+      done({ code = 0, stdout = "remote.origin.url https://github.com/" .. repo })
+    end
+    require("naive.github.api").references = function(_, kind, done)
+      t.eq("issue", kind)
       finish = done
     end
     local session = { cwd = "/a", ready = true }
@@ -120,15 +127,15 @@ t.describe("Chat references", function()
     session.cwd = "/b"
     complete("#issue:", session)
     start()
-    finish({ code = 1 })
-    late({ code = 0, stdout = '[{"number":1,"title":"Old","url":"https://github.com/a/b/issues/1"}]' })
+    finish(nil, "Access denied")
+    late({ { number = 1, title = "Old", url = "https://github.com/a/b/issues/1" } })
     local items, hint = complete("#issue:", session)
     t.eq({}, items)
     assert(hint:find("failed"))
     retry()
     complete("#issue:", session)
     start()
-    finish({ code = 0, stdout = '[{"number":3,"title":"New","url":"https://github.com/b/c/issues/3"}]' })
+    finish({ { number = 3, title = "New", url = "https://github.com/b/c/issues/3" } })
     t.eq("https://github.com/b/c/issues/3 ", complete("#issue:", session)[1].text)
   end)
 end)
@@ -136,7 +143,7 @@ end)
 t.describe("Agent mentions", function()
   t.it("offers registered agents at each word boundary", function(app)
     app:open("/work")
-    t.eq({ "@claude ", "@codex ", "@opencode " }, completions(app, "@"))
+    t.eq({ "@antigravity ", "@claude ", "@codex ", "@opencode " }, completions(app, "@"))
     t.eq({ "@claude " }, completions(app, "@cl"))
     t.eq({ "@codex " }, completions(app, "@co"))
     t.eq({ "Ask @claude " }, completions(app, "Ask @cl"))
@@ -145,6 +152,31 @@ t.describe("Agent mentions", function()
     for _, text in ipairs { "@claude Review this", "me@co", "/deleg" } do
       t.eq({}, completions(app, text))
     end
+  end)
+
+  t.it("searches loaded models by name or ID and narrows by provider", function(app)
+    app:open("/work")
+    local options = naive.sessions.options
+    local catalogs = {
+      claude = { { id = "opus", label = "Opus" } },
+      opencode = { { id = "anthropic/claude-opus:latest", label = "Opus" } },
+      codex = { { id = "gpt-astra", label = "Custom" } },
+    }
+    naive.sessions.options = function(agent)
+      local choices = catalogs[agent]
+      return choices and { { id = "model", choices = choices } } or {}
+    end
+    local claude = "@[Opus](model:claude:opus) "
+    local open = "@[Opus](model:opencode:anthropic/claude-opus:latest) "
+    t.eq({ "@antigravity ", "@claude ", "@codex ", "@opencode " }, completions(app, "@"))
+    t.eq({ claude, open }, completions(app, "@OPUS"))
+    t.eq({ "Ask " .. open }, completions(app, "Ask @opus:OpenCode"))
+    t.eq({ open }, completions(app, "@opus:latest"))
+    t.eq({}, completions(app, "@opus:codex"))
+    t.eq({ "@[Custom](model:codex:gpt-astra) " }, completions(app, "@astra"))
+    t.eq({ "@[Custom](model:codex:gpt-astra) " }, completions(app, "@cust"))
+    t.eq({}, completions(app, "/spawn opus"))
+    naive.sessions.options = options
   end)
 
   t.it("leaves ordinary mentions and email addresses in the main chat", function()
@@ -159,7 +191,7 @@ t.describe("Background tasks", function()
   t.it("completes the command, then the agent, then references in the task", function(app)
     app:open("/work")
     t.eq({ "/spawn " }, completions(app, "/spa"))
-    t.eq({ "/spawn claude ", "/spawn codex ", "/spawn opencode " }, completions(app, "/spawn "))
+    t.eq({ "/spawn antigravity ", "/spawn claude ", "/spawn codex ", "/spawn opencode " }, completions(app, "/spawn "))
     t.eq({ "/spawn codex " }, completions(app, "/spawn co"))
     t.eq({}, completions(app, "/spawn codex Review"))
     t.eq({ "/spawn codex Ask @claude " }, completions(app, "/spawn codex Ask @cl"))

@@ -27,23 +27,25 @@ pub struct Transcripts {
     layouts: HashMap<LayoutKey, Transcript>,
 }
 
-// Each window opens its own folds, which decide what a layout contains.
 #[derive(Hash, PartialEq, Eq)]
 struct LayoutKey {
     session: SessionId,
     width: u16,
     window: WindowId,
-    version: TranscriptView,
 }
+
+type SummaryCache = HashMap<(usize, usize, ToolMode), (u64, u16, Option<Rc<[naive_ui::Span]>>)>;
 
 #[derive(Default)]
 struct Transcript {
+    align_end: bool,
+    version: Option<TranscriptView>,
     history: u64,
     projection: Projection,
     turns: BTreeMap<usize, Layout>,
+    summaries: SummaryCache,
 }
 
-// A queued turn has no active provider run yet, but its rows can still change.
 fn finished(turn: &Turn) -> bool {
     matches!(turn.status, naive_client::Status::Finished(_))
 }
@@ -136,7 +138,6 @@ fn output(at: Anchor, format: ToolBody, text: &str, width: usize, preview: bool)
     rows
 }
 
-// Use source order even when a projection hides or reorders items.
 fn folded_mode(turn: &Turn, source: usize) -> ToolMode {
     if turn.active()
         && source == turn.items.len()
@@ -178,7 +179,6 @@ impl Layout {
             };
             let mode = folded_mode(turn, slot.id);
             let old = self.slots.get(item);
-            // A delta to one source must not reformat earlier Markdown or logs.
             if let Some(old) = old
                 && slot.revision.is_some()
                 && (old.id, old.revision, old.mode, old.gap) == (slot.id, slot.revision, mode, gap)
@@ -217,8 +217,6 @@ fn trailing_gap(rows: &[Row]) -> usize {
         .count()
 }
 
-// Measure and paint with the same insets. On narrow splits, drop the prefix
-// before letting the decorations consume the last content cell.
 struct Geometry {
     margin: u16,
     padding: u16,
@@ -295,8 +293,6 @@ fn message(
     let start = before + usize::from(style.top);
     rows.extend((0..before).map(|n| blank(n, Part::Gap)));
     rows.extend((before..start).map(|n| blank(n, Part::Padding)));
-    // Offset zero always starts the block. Retain byte positions within the
-    // message so a resize can find the same text after wrapping.
     for (i, mut row) in body(anchor, lines).enumerate() {
         row.anchor.offset = if start == 0 && i == 0 {
             0
@@ -327,7 +323,6 @@ fn message(
 /// Enough of a pending change to judge it without expanding the item.
 const DIFF_PREVIEW: usize = 16;
 
-// Cache a plain fallback and a bounded preview. Lua only styles visible headers.
 fn append_item(
     rows: &mut Vec<Row>,
     anchor: Anchor,
@@ -392,7 +387,6 @@ fn append_item(
             return;
         }
         if item.info.kind == "thinking" {
-            // Follow the last two wrapped rows even in a long paragraph.
             let preview = TextFormat::Plain.rows(tail, width.saturating_sub(2));
             let skip = preview.len().saturating_sub(2);
             for row in preview.into_iter().skip(skip) {
@@ -441,8 +435,6 @@ struct Body {
     rows: Vec<Row>,
 }
 
-// A split borrows slices of the compact layout, substituting expanded bodies
-// for their short previews. Only the splice points are specific to this view.
 #[derive(Default)]
 struct Rows<'a> {
     chunks: Vec<(usize, &'a [Row])>,
@@ -474,7 +466,6 @@ impl<'a> Rows<'a> {
         }
     }
 
-    // Every block has at least one content row after its optional spacing.
     fn first_content(&self, mut index: usize) -> usize {
         while matches!(self.get(index).part, Part::Padding | Part::Gap) {
             index += 1;
@@ -551,10 +542,16 @@ impl Transcript {
         page: usize,
         position: Option<Anchor>,
         ui: &impl Workspace,
-    ) -> Option<(Rows<'_>, &mut Projection, BTreeSet<Anchor>)> {
-        if self.history != session.history_revision {
+    ) -> Option<(
+        Rows<'_>,
+        &mut Projection,
+        BTreeSet<Anchor>,
+        &mut SummaryCache,
+    )> {
+        if self.history != session.history_revision || self.version != Some(view.version) {
             *self = Self {
                 history: session.history_revision,
+                version: Some(view.version),
                 ..Self::default()
             };
         }
@@ -562,10 +559,12 @@ impl Transcript {
         let inner = usize::from(view.width - 2 * gutter(&ui.theme(), view.width));
         let pivot = position.map_or(last_turn, |a| a.turn.min(last_turn));
         let Self {
-            projection, turns, ..
+            projection,
+            turns,
+            summaries,
+            ..
         } = self;
         let mut open = BTreeSet::new();
-        // Keep one page of scroll targets on either side of the viewport.
         let mut measure = |index: usize| {
             let turn = &session.turns[index];
             let lead = projection.lead(session, index, view, ui);
@@ -577,6 +576,7 @@ impl Transcript {
                 item: 0,
                 offset: 0,
             };
+            let before_open = open.len();
             open.extend(
                 view.expanded
                     .range(at(index)..at(index + 1))
@@ -584,6 +584,17 @@ impl Transcript {
                     .filter_map(|a| projection.slot(*a))
                     .filter(|a| projection.is_tool(*a)),
             );
+            if open.len() == before_open {
+                let len = layout.rows.len();
+                let at = position.filter(|_| index == pivot).map_or(len, |p| {
+                    let target = projection.position(p);
+                    layout
+                        .rows
+                        .partition_point(|r| r.anchor <= target)
+                        .saturating_sub(1)
+                });
+                return (len, at);
+            }
             let mut rows = Rows::default();
             layout.project(&mut rows, turn, inner, &open, ui, projection);
             let at = position
@@ -596,8 +607,6 @@ impl Transcript {
         let (height, mut above) = measure(pivot);
         let mut below = height - above;
         let margin = page.max(WHEEL);
-        // A target exactly at the local bottom must not switch to following
-        // output when there are more turns beyond the measured range.
         while end < last_turn && below <= page + margin {
             end += 1;
             below += measure(end).0;
@@ -614,19 +623,31 @@ impl Transcript {
         if end == last_turn {
             rows.trim();
         }
-        (rows.len > 0).then_some((rows, projection, open))
+        (rows.len > 0).then_some((rows, projection, open, summaries))
     }
 }
 
 impl Transcripts {
-    pub fn finish_frame(&mut self) {
-        self.layouts.retain(|_, transcript| {
+    pub fn finish_frame(&mut self, previous: Option<SessionId>) {
+        let mut spare = previous;
+        self.layouts.retain(|key, transcript| {
+            if spare == Some(key.session) && !transcript.turns.values().any(|turn| turn.used) {
+                spare = None;
+                for turn in transcript.turns.values_mut() {
+                    turn.bodies.clear();
+                }
+                return true;
+            }
             transcript.turns.retain(|_, layout| {
                 layout
                     .bodies
                     .retain(|_, body| std::mem::take(&mut body.used));
                 std::mem::take(&mut layout.used)
             });
+            transcript.projection.prune(&transcript.turns);
+            transcript
+                .summaries
+                .retain(|&(turn, _, _), _| transcript.turns.contains_key(&turn));
             !transcript.turns.is_empty()
         });
     }
@@ -640,7 +661,6 @@ impl Transcripts {
         hits: &mut Hits,
         ui: &impl Workspace,
     ) -> Option<Scroll> {
-        // Reserve the gutter inside each split, outside the wrapped text.
         let outer = area;
         let palette = Palette(ui.theme());
         let theme = &palette.0;
@@ -665,12 +685,16 @@ impl Transcripts {
             session: session.id,
             width: outer.width,
             window,
-            version,
         };
         let transcript = self.layouts.entry(key).or_default();
-        let (rows, projection, open) = transcript.viewport(session, view, page, position, ui)?;
-        // Estimate missing turns from wrapped rows. Splits share one request
-        // sized for the largest gap, then remeasure after the page arrives.
+        let align_end = transcript.align_end || (position.is_none() && session.has_older());
+        let (rows, projection, open, summaries) =
+            transcript.viewport(session, view, page, position, ui)?;
+        let padding = if align_end {
+            page.saturating_sub(rows.len)
+        } else {
+            0
+        };
         if app.current().is_some_and(|s| s.id == session.id)
             && rows.len < page
             && session.has_older()
@@ -692,8 +716,6 @@ impl Transcripts {
             rows.position(projection.position(p)).min(bottom)
         });
         let has_older = session.has_older();
-        // A position waits for the history it refers to. The first load restores
-        // it and an older page arrives above it.
         if position.is_some()
             && !session.loading_older
             && matches!(session.history, History::Ready | History::Failed(_))
@@ -711,7 +733,6 @@ impl Transcripts {
             .filter(|a| *a >= header(first) && *a <= last)
             .unwrap_or_else(|| header(if position.is_none() { last } else { first }));
         let start = rows.position(selected);
-        // These can be beyond the formatted turns.
         let turns = session.turns.len();
         let first_block = projection
             .first_block(session, 0..turns, view, ui)
@@ -739,14 +760,11 @@ impl Transcripts {
             }
             let start = rows.position(target);
             let focus = rows.first_content(start);
-            // A block can begin on screen while its first text is below it.
             let row = if start < top || focus >= top + page {
                 start.max((focus + 1).saturating_sub(page))
             } else {
                 top
             };
-            // Moving between blocks at the end keeps following. A toggle holds
-            // its place, since an opened body can push the end out of view.
             let hold = toggle || row < bottom || (bottom == 0 && has_older);
             Command::Block {
                 window,
@@ -761,8 +779,6 @@ impl Transcripts {
             session: session.id,
             anchor: (start < bottom).then(|| projection.source(rows.get(start).anchor)),
         };
-        // Even a whole page of short turns can fit on screen. Scrolling up
-        // must still anchor the first row so the client requests older turns.
         let read_up = |distance| {
             if bottom == 0 && has_older {
                 Command::Read {
@@ -835,9 +851,8 @@ impl Transcripts {
             };
             hits.bindings.push((window, binding, command));
         }
-        // Rows of a table follow each other, and their numbers only grow.
         let (mut table, mut table_row) = (0, None);
-        for (index, rect) in area.rows().enumerate() {
+        for (index, rect) in area.rows().skip(padding).enumerate() {
             if top + index >= rows.len {
                 break;
             }
@@ -877,7 +892,6 @@ impl Transcripts {
                 }
                 content = band.inner(Margin::new(geometry.padding, 0));
                 if matches!(row.part, Part::First) && geometry.prefix > 0 {
-                    // A trailing space reserves cells without styling the gap.
                     let mut prefix = palette.span(&style.prefix);
                     prefix.content = style.prefix.text.trim_end_matches(' ').into();
                     frame.render_widget(prefix, content);
@@ -885,7 +899,6 @@ impl Transcripts {
                 content.x += geometry.prefix;
                 content.width = geometry.width;
             }
-            let summary;
             let mut line = if let Some(pixels) = &row.line.pixels {
                 crate::graphics::record(&mut hits.graphics, content, pixels);
                 crate::graphics::line(pixels, &palette)
@@ -922,8 +935,29 @@ impl Transcripts {
                 } else {
                     folded_mode(&session.turns[source.turn], source.item)
                 };
-                summary = ui.transcript_summary(item, mode, area.width);
-                match &summary {
+                let entry = summaries.entry((source.turn, source.item, mode));
+                let cached = match entry {
+                    std::collections::hash_map::Entry::Occupied(occupied)
+                        if occupied.get().0 == item.revision && occupied.get().1 == area.width =>
+                    {
+                        occupied.into_mut()
+                    }
+                    std::collections::hash_map::Entry::Occupied(occupied) => {
+                        let rendered = ui
+                            .transcript_summary(item, mode, area.width)
+                            .map(Rc::<[naive_ui::Span]>::from);
+                        let slot = occupied.into_mut();
+                        *slot = (item.revision, area.width, rendered);
+                        slot
+                    }
+                    std::collections::hash_map::Entry::Vacant(vacant) => {
+                        let rendered = ui
+                            .transcript_summary(item, mode, area.width)
+                            .map(Rc::<[naive_ui::Span]>::from);
+                        vacant.insert((item.revision, area.width, rendered))
+                    }
+                };
+                match &cached.2 {
                     Some(spans) => palette.line(spans),
                     None => Line::from(label.fg(palette.fg("warning"))),
                 }
@@ -944,7 +978,6 @@ impl Transcripts {
             }
             frame.render_widget(line, content);
             if !matches!(row.part, Part::Padding | Part::Gap) {
-                // An image has no text, only cells that approximate it.
                 let width = if row.line.pixels.is_some() {
                     0
                 } else {
@@ -967,7 +1000,6 @@ impl Transcripts {
                             row: cells.row,
                             column,
                         };
-                        // A border is there to be seen, not copied.
                         if cells.columns.is_empty() {
                             hits.lines.push(text(0, 0, Some(cell(0))));
                         }
@@ -1007,6 +1039,7 @@ impl Transcripts {
                 }
             }
         }
+        transcript.align_end = padding > 0;
         Some(scroll)
     }
 }
@@ -1142,7 +1175,6 @@ mod tests {
         assert!(tui.hits.fill_history.is_none());
         assert_eq!(app.anchor(session), None);
 
-        // A larger viewport can reveal more space without a scroll event.
         tui.screen
             .accept(1, crossterm::event::Event::Resize(150, 90));
         tui.draw(&mut app, &mut ui);
@@ -1168,6 +1200,73 @@ mod tests {
     }
 
     #[test]
+    fn older_images_fill_the_space_above_the_latest_turn() {
+        use naive_client::{HistoricalTurn, ItemInfo, ItemSnapshot, Outcome};
+
+        for height in [14, 50] {
+            let mut app = history(1, Some("older".into()));
+            let session = app.current().unwrap().id;
+            let conversation = app.current().unwrap().conversation.clone().unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+            let mut layouts = Transcripts::default();
+            let ui = bundled();
+            let mut draw = |app: &App| {
+                let mut hits = Hits::default();
+                let frame = terminal
+                    .draw(|frame| {
+                        layouts.draw(
+                            frame,
+                            frame.area(),
+                            app,
+                            app.panels.native_transcript(),
+                            &mut hits,
+                            &ui,
+                        );
+                        layouts.finish_frame(app.previous_session());
+                    })
+                    .unwrap();
+                let cells = frame.buffer.content();
+                let prompt = cells.iter().position(|cell| cell.symbol() == "0").unwrap();
+                (
+                    prompt,
+                    cells.iter().any(|cell| cell.symbol() == "▀"),
+                    hits.fill_history,
+                )
+            };
+            let (before, false, Some(fill)) = draw(&app) else {
+                panic!("expected a partial page")
+            };
+            assert!(matches!(
+                app.dispatch(fill),
+                Effect::Agent(Action::LoadHistory { .. })
+            ));
+            assert_eq!(draw(&app).0, before);
+            let mut info = ItemInfo::message(ItemStatus::Completed);
+            info.data = serde_json::json!({"images": [{"offset": 6,
+                "thumbnail": {"columns": 1, "rows": 1, "rgba": "/wAA/w=="}}]})
+            .into();
+            app.update(Msg::Agent(AgentEvent::History {
+                session,
+                conversation,
+                older: None,
+                result: Ok(vec![HistoricalTurn {
+                    prompt: "Show the palette".into(),
+                    items: vec![ItemSnapshot {
+                        id: "palette".into(),
+                        info,
+                        text: Some("Sample".into()),
+                    }],
+                    outcome: Outcome::Completed,
+                }]),
+            }));
+            let (after, image, fill) = draw(&app);
+            assert!(image && fill.is_none());
+            assert_eq!(before, after);
+            assert_eq!(draw(&app).0, before);
+        }
+    }
+
+    #[test]
     fn long_history_formats_only_nearby_turns_and_pages_in_both_directions() {
         let mut app = history(1000, None);
         let session = app.current().unwrap().id;
@@ -1180,7 +1279,7 @@ mod tests {
             terminal
                 .draw(|frame| {
                     layouts.draw(frame, frame.area(), app, window, &mut hits, &ui);
-                    layouts.finish_frame();
+                    layouts.finish_frame(app.previous_session());
                 })
                 .unwrap();
             let cached = &layouts.layouts.values().next().unwrap().turns;
@@ -1256,6 +1355,50 @@ mod tests {
     }
 
     #[test]
+    fn alternating_reuses_the_previous_viewport_and_releases_older_ones() {
+        let mut app = history(100, None);
+        let first = app.current().unwrap().id;
+        let ui = bundled();
+        let mut layouts = Transcripts::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        let mut render = |app: &App, layouts: &mut Transcripts| {
+            terminal
+                .draw(|frame| {
+                    layouts.draw(
+                        frame,
+                        frame.area(),
+                        app,
+                        app.panels.native_transcript(),
+                        &mut Hits::default(),
+                        &ui,
+                    );
+                    layouts.finish_frame(app.previous_session());
+                })
+                .unwrap();
+        };
+        render(&app, &mut layouts);
+        let rows = |layouts: &Transcripts| {
+            layouts
+                .layouts
+                .iter()
+                .find(|(key, _)| key.session == first)
+                .map(|(_, transcript)| transcript.turns[&99].rows.as_ptr())
+        };
+        let cached = rows(&layouts).unwrap();
+        app.open("/b".into());
+        render(&app, &mut layouts);
+        assert_eq!(rows(&layouts), Some(cached));
+        app.dispatch(Command::Alternate);
+        render(&app, &mut layouts);
+        assert_eq!(rows(&layouts), Some(cached));
+        app.dispatch(Command::Alternate);
+        render(&app, &mut layouts);
+        app.open("/c".into());
+        render(&app, &mut layouts);
+        assert!(rows(&layouts).is_none());
+    }
+
+    #[test]
     fn scrolling_stays_anchored_during_streaming_resizing_and_switching() {
         let mut app = App::default();
         let mut layouts = Transcripts::default();
@@ -1294,7 +1437,7 @@ mod tests {
                         &mut Hits::default(),
                         &ui,
                     );
-                    layouts.finish_frame();
+                    layouts.finish_frame(app.previous_session());
                 })
                 .unwrap();
             let first = terminal.backend().buffer()[(2, 0)].symbol().to_owned();
@@ -1303,7 +1446,7 @@ mod tests {
         let (scroll, _) = render(&app, 20);
         app.dispatch(scroll.wheel_up[0].clone());
         let (_, first) = render(&app, 20);
-        assert_eq!(first, "t"); // two
+        assert_eq!(first, "t");
         app.open("/b".into());
         assert!(!app.update(delta("\nnine\nten".into())).redraw);
         app.dispatch(Command::Alternate);
@@ -1311,7 +1454,7 @@ mod tests {
         assert_eq!(first, restored);
         app.dispatch(scroll.end);
         assert!(app.anchor(session).is_none());
-        assert_eq!(render(&app, 12).1, "s"); // seven
+        assert_eq!(render(&app, 12).1, "s");
     }
 
     #[test]
@@ -1401,7 +1544,7 @@ mod tests {
                     kind: "tool".into(),
                     title: id.into(),
                     status: ItemStatus::Completed,
-                    data: serde_json::json!({"thumbnail": {"columns": 1, "rows": 1, "rgba": "/wAA/w=="}}),
+                    data: serde_json::json!({"thumbnail": {"columns": 1, "rows": 1, "rgba": "/wAA/w=="}}).into(),
                 },
                 text: Some(id.into()),
             })
@@ -1564,7 +1707,6 @@ mod tests {
         assert_eq!(rows[7], " 1 +line 0");
         assert_eq!(rows[5 + DIFF_PREVIEW], "… 26 more lines");
         assert_eq!(rows[rows.len() - 2..], ["Done", "• one"]);
-        // An accepted change folds into its header.
         app.update(edit(ItemStatus::Completed));
         assert_eq!(texts(&app).len(), 8);
         app.update(event(Change::Finished(naive_client::Outcome::Completed)));

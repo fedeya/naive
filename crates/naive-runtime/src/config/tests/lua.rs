@@ -17,7 +17,6 @@ impl TestApp {
     }
 
     fn apply(&mut self, effect: Effect) -> Result<Option<&'static str>> {
-        // Simulate the layout without starting backend workers or PTYs.
         match effect {
             Effect::None | Effect::Connect(_) => Ok(None),
             Effect::Terminal(
@@ -97,13 +96,16 @@ impl TestApp {
 
 impl UserData for TestApp {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("timers", |_, this, ()| {
+            this.runtime.update(&mut this.app, Msg::Timer);
+            this.check_error()
+        });
         methods.add_method_mut("open", |_, this, path: PathBuf| {
             let effect = this.app.open(path);
             this.apply(effect)?;
             this.runtime.scene.refresh();
             Ok(())
         });
-        // Seed the client layout without handling launch effects or starting a PTY.
         methods.add_method_mut("terminal_tab", |_, this, ()| {
             let cwd = this
                 .app
@@ -382,7 +384,7 @@ impl UserData for TestApp {
                 .app
                 .panels
                 .iter()
-                .find(|(_, p)| p.key.as_deref() == Some(&key) && p.list.is_some())
+                .find(|(_, p)| p.local_key() == Some(&key) && p.list.is_some())
                 .map(|(id, _)| id)
                 .ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
             this.dispatch(Command::FocusPanel(panel))?;
@@ -405,7 +407,7 @@ impl UserData for TestApp {
                     let panel = this.app.panels.get(pane.id)?;
                     pane.list
                         .as_ref()
-                        .filter(|_| panel.key.as_deref() == Some(&key))
+                        .filter(|_| panel.local_key() == Some(&key))
                 })
                 .ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
             let ids = lua.create_table()?;
@@ -423,7 +425,6 @@ impl UserData for TestApp {
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/tests");
 
 fn load_spec(path: &Path) -> Result<(TestApp, Table)> {
-    // Like init.lua, the spec can register commands and mappings before configuration finishes.
     let config = parse(&format!(
         "package.path = {DIR:?} .. '/?.lua'; dofile({path:?})"
     ))?;
@@ -455,7 +456,6 @@ fn run_spec(path: &Path, failures: &mut Vec<String>) -> Result<()> {
     }
     names.sort();
     for (index, name) in names.iter().enumerate() {
-        // Re-register in a fresh Lua state so module state never leaks between cases.
         if index > 0 {
             (host, cases) = load_spec(path)?;
         }
@@ -480,11 +480,25 @@ fn lua_specs() {
         .collect::<Vec<_>>();
     specs.sort();
     assert!(!specs.is_empty(), "no Lua specs in {DIR}");
-    let mut failures = Vec::new();
-    for path in specs {
-        if let Err(err) = run_spec(&path, &mut failures) {
-            failures.push(format!("{}: {err}", path.display()));
-        }
-    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let failures = std::thread::scope(|scope| {
+        let jobs: Vec<_> = specs
+            .chunks(specs.len().div_ceil(workers))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut failures = Vec::new();
+                    for path in chunk {
+                        if let Err(err) = run_spec(path, &mut failures) {
+                            failures.push(format!("{}: {err}", path.display()));
+                        }
+                    }
+                    failures
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .flat_map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

@@ -7,7 +7,6 @@ local image = require("naive.backends.codex.image")
 local mcp = require("naive.backends.codex.mcp")
 local private = require("naive.backends.private")
 local edit = require("naive.backends.codex.edit")
--- Reading saved messages must not acquire a live writer on a restored thread.
 ---@param turn Naive.CodexTurn
 ---@param cwd string?
 ---@param live? table
@@ -44,7 +43,7 @@ local function decode(turn, cwd, live)
       local snapshot = command(item)
       if snapshot then items[#items + 1] = snapshot end
     elseif item.type == "imageView" then
-      local snapshot = image(item, cwd, true)
+      local snapshot = image(item, cwd, true, true)
       if snapshot then items[#items + 1] = snapshot end
     elseif item.type == "mcpToolCall" then
       local snapshot = mcp(item)

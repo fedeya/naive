@@ -1,36 +1,51 @@
--- Read a conversation from the file where Claude Code keeps it. The CLI has no
--- command for this, and its own SDK reads the same file.
 local worker = naive --[[@as Naive.Worker]]
 local thinking = require("naive.backends.thinking")
 local compaction = require("naive.backends.compaction")
 local private = require("naive.backends.private")
 local tools = require("naive.backends.claude.tools")
 
+local path_cache = {}
+local path_cache_count = 0
+
 ---Never use io.popen here. A program that another thread starts meanwhile
 ---inherits its pipe and keeps the reader waiting until that program exits.
 ---@param id string
 ---@param done fun(path?: string)
 local function find(id, done)
-  -- The ID becomes part of a pattern.
   if not id:match("^[%w-]+$") then return done() end
   local root = os.getenv("CLAUDE_CONFIG_DIR")
   if not root or root == "" then root = (os.getenv("HOME") or "") .. "/.claude" end
+  local cache_key = root .. "\0" .. id
+  local cached = path_cache[cache_key]
+  if cached then
+    local stat = worker.fs.stat(cached)
+    if stat and stat.type == "file" then return done(cached) end
+    path_cache[cache_key] = nil
+    path_cache_count = path_cache_count - 1
+  end
   ---@type string?
   local path
-  -- Its folder depends on the project path, which may have moved.
   worker.spawn({
     "find", "-L", root .. "/projects", "-mindepth", "2", "-maxdepth", "2", "-name", id .. ".jsonl",
   }, {
     on_line = function(line) if not path or line < path then path = line end end,
-    on_exit = function() done(path) end,
+    on_exit = function()
+      if path then
+        if path_cache_count >= 256 then
+          path_cache = {}
+          path_cache_count = 0
+        end
+        path_cache[cache_key] = path
+        path_cache_count = path_cache_count + 1
+      end
+      done(path)
+    end,
   })
 end
 
--- Slash commands are saved with the tags that describe them.
 ---@param text string
 ---@return string
 local function prompt(text)
-  -- Quoted messages can themselves contain slash command tags.
   if text:find("^<naive%-context bytes=%d+>") then return text end
   local name = text:match("<command%-name>(.-)</command%-name>")
   if not name then return text end
@@ -54,24 +69,31 @@ local function user_prompt(entry)
   return prompt(text)
 end
 
--- Scan back in blocks to a real prompt, then replay only this page forwards.
--- Byte offsets stay valid when Claude appends another turn.
 ---@param file file*
 ---@param stop integer
 ---@param limit integer
 ---@return integer
 local function page_start(file, stop, limit)
   if limit == 0 then return 0 end
-  local suffix, start, seen = "", 0, {}
+  local tail_parts, start, seen = {}, 0, {}
   while stop > 0 do
     local offset = math.max(0, stop - 65536)
     assert(file:seek("set", offset))
-    local chunk = assert(file:read(stop - offset)) .. suffix
-    local first = offset == 0 and 1 or chunk:find("\n", 1, true)
-    if first then
+    local block = assert(file:read(stop - offset))
+    local nl = offset == 0 and 1 or block:find("\n", 1, true)
+    if nl then
+      local chunk
+      if #tail_parts > 0 then
+        local ordered = { block }
+        for i = #tail_parts, 1, -1 do ordered[#ordered + 1] = tail_parts[i] end
+        chunk = table.concat(ordered)
+        tail_parts = {}
+      else
+        chunk = block
+      end
       local prompts = {}
       for pos, line in chunk:gmatch("()([^\n]+)") do
-        if pos >= first and line:find('"type":"user"', 1, true) then
+        if pos >= nl and line:find('"type":"user"', 1, true) and not line:find('"type":"tool_result"', 1, true) then
           local entry = worker.json.decode(line) --[[@as Naive.ClaudeMessage?]]
           if entry and entry.uuid and type(entry.message) == "table" and not entry.isSidechain
               and not entry.isMeta and not entry.isCompactSummary and entry.subtype ~= "local_command"
@@ -88,9 +110,11 @@ local function page_start(file, stop, limit)
           start, limit = p.pos, limit - 1
         end
       end
-      suffix = chunk:sub(1, first - 1)
+      if nl > 1 then
+        tail_parts[1] = block:sub(1, nl - 1)
+      end
     else
-      suffix = chunk
+      tail_parts[#tail_parts + 1] = block
     end
     stop = offset
   end
@@ -112,7 +136,6 @@ local function decode(lines)
     positions, counts = {}, {}
   end
 
-  -- A plan reads like a message, as it did during the turn.
   ---@param id string
   ---@param source unknown
   local function plan(id, source)
@@ -151,7 +174,6 @@ local function decode(lines)
     end
   end
 
-  -- The answer of a slash command that ran without the model.
   ---@param id string
   ---@param content unknown
   local function answer(id, content)
@@ -188,7 +210,6 @@ local function decode(lines)
   end
 
   for line in lines do
-    -- Most lines are bookkeeping. Skip them without decoding.
     if line:find('"type":"user"', 1, true) or line:find('"type":"assistant"', 1, true)
         or line:find('"type":"queued_command"', 1, true)
         or line:find('"subtype":"compact_boundary"', 1, true)
@@ -219,7 +240,6 @@ local function decode(lines)
       end
     end
   end
-  -- A tool without a result or a turn with only thinking was cut off.
   for _, past in ipairs(turns) do
     local answered = false
     for _, item in ipairs(past.items) do
@@ -258,10 +278,12 @@ end
 ---@param done Naive.HistoryDone
 ---@param cursor? string
 ---@param limit integer
-return function(id, done, cursor, limit)
+local function load(id, done, cursor, limit)
   find(id, function(path)
     local ok, turns, reason, older = pcall(read, path, cursor, limit)
     if not ok then return done(nil, tostring(turns)) end
     done(turns, reason, older)
   end)
 end
+
+return { load = load, read = read }

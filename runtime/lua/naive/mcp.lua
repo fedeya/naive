@@ -11,11 +11,8 @@ local fields = { command = true, args = true, env = true, url = true, headers = 
 M.transport = {
   methods = { "GET", "POST", "DELETE" },
   forward = { "accept", "content-type", "last-event-id", "mcp-*" },
-  -- A session belongs to the conversation that started it.
   claim = { "mcp-session-id" },
   max_bytes = 8 * 1024 * 1024,
-  -- A server can hold its whole answer until a long tool call ends. The agent
-  -- usually gives up first, which also ends the request.
   timeout = 60 * 60 * 1000,
 }
 
@@ -24,7 +21,6 @@ M.transport = {
 ---@field relay Naive.Relay
 ---@field last? Naive.McpStatus
 
--- The open relays and what each last heard, by session and server.
 ---@type table<integer, table<string, Naive.McpRoute>>
 local routes = {}
 
@@ -35,7 +31,9 @@ local routes = {}
 ---@return Naive.McpServer
 local function check(name, spec)
   local function expect(ok, problem)
-    if not ok then error(("MCP server %s · %s"):format(name, problem), 0) end
+    if not ok then
+      error(("MCP server %s · %s"):format(name, problem), 0)
+    end
   end
   expect(type(spec) == "table", "expected a table with command or url")
   for key in pairs(spec) do
@@ -56,8 +54,9 @@ local function check(name, spec)
     expect(spec.command == nil and spec.args == nil and spec.env == nil, "set either url or command")
     expect(spec.relay == nil or type(spec.relay) == "boolean", "relay must be true or false")
     local headers, relay = map("headers"), spec.relay
-    -- Headers are where a credential goes, so they stay in Naive by default.
-    if relay == nil then relay = headers ~= nil end
+    if relay == nil then
+      relay = headers ~= nil
+    end
     return { url = spec.url, headers = headers, relay = relay or nil }
   end
   expect(type(spec.command) == "string" and spec.command ~= "", "set command or url")
@@ -70,7 +69,6 @@ local function check(name, spec)
     args = args or {}
     args[key], count, last = value, count + 1, math.max(last, key)
   end
-  -- The length of a list with a missing entry is not reliable.
   expect(count == last, "args must be a list of text")
   return { command = spec.command, args = args, env = map("env") }
 end
@@ -78,14 +76,17 @@ end
 ---@param name string
 ---@param source Naive.McpServer|fun(ctx: Naive.AgentContext): Naive.McpServer?
 function M.add(name, source)
-  assert(type(name) == "string" and #name <= 64 and name:match("^[%w_-]+$"),
-    "expected a server name of letters, digits, _ or -")
+  assert(
+    type(name) == "string" and #name <= 64 and name:match("^[%w_-]+$"),
+    "expected a server name of letters, digits, _ or -"
+  )
   assert(name ~= "naive", "naive is the name of the built-in server")
-  -- Claude Code calls a tool mcp__server__tool and OpenCode server_tool.
   assert(not name:find("__", 1, true), "expected a server name without __, which separates it from its tools")
   assert(not name:find("^_") and not name:find("_$"), "expected a server name that does not start or end with _")
   assert(not name:find("^naive_"), "naive_ is the prefix of the built-in server")
-  if type(source) ~= "function" then check(name, source) end
+  if type(source) ~= "function" then
+    check(name, source)
+  end
   for _, entry in ipairs(entries) do
     if entry.name == name then
       entry.source = source
@@ -97,15 +98,21 @@ end
 
 function M.remove(name)
   for i, entry in ipairs(entries) do
-    if entry.name == name then return table.remove(entries, i) end
+    if entry.name == name then
+      return table.remove(entries, i)
+    end
   end
 end
 
-function M.clear() entries = {} end
+function M.clear()
+  entries = {}
+end
 
 function M.list()
   local names = {}
-  for i, entry in ipairs(entries) do names[i] = entry.name end
+  for i, entry in ipairs(entries) do
+    names[i] = entry.name
+  end
   return names
 end
 
@@ -124,7 +131,9 @@ local function read(ctx)
   for _, entry in ipairs(snapshot) do
     local ok, spec = pcall(function()
       local spec = entry.source
-      if type(spec) == "function" then spec = spec(ctx) end
+      if type(spec) == "function" then
+        spec = spec(ctx)
+      end
       return spec and check(entry.name, spec) or nil
     end)
     if ok then
@@ -143,7 +152,9 @@ end
 ---@return table<string, Naive.McpServer>? servers Nil when the session gets none.
 function M.resolve(ctx)
   local _, servers, _, problem = read(ctx)
-  if problem then error(problem, 0) end
+  if problem then
+    error(problem, 0)
+  end
   return next(servers) and servers or nil
 end
 
@@ -155,19 +166,26 @@ function M.judge(result)
   local status = result.status
   if not status then
     local error = result.error or "unknown error"
-    -- The last cause is the specific one, such as a refused connection.
     return false, "not reachable", error:match(".* · (.*)$") or error
   end
-  -- "Not modified" also comes from a server that works.
-  if status < 300 or status == 304 then return true end
+  if status < 300 or status == 304 then
+    return true
+  end
   if status == 401 or status == 403 then
     return false, ("credentials refused (%d)"):format(status), "check its headers"
   end
-  if status < 400 then return false, ("redirected (%d)"):format(status), "check its url" end
-  if status >= 500 then return false, ("server failed (%d)"):format(status) end
-  -- A server may offer no event stream and no way to end a session.
-  if result.method ~= "POST" then return nil end
-  if status == 404 then return false, "not found (404)", "check its url" end
+  if status < 400 then
+    return false, ("redirected (%d)"):format(status), "check its url"
+  end
+  if status >= 500 then
+    return false, ("server failed (%d)"):format(status)
+  end
+  if result.method ~= "POST" then
+    return nil
+  end
+  if status == 404 then
+    return false, "not found (404)", "check its url"
+  end
   return false, ("request refused (%d)"):format(status)
 end
 
@@ -176,7 +194,9 @@ end
 ---@return Naive.RelayOptions
 local function request(spec, ctx)
   local options = { url = spec.url, headers = spec.headers, session = ctx.session }
-  for key, value in pairs(M.transport) do options[key] = value end
+  for key, value in pairs(M.transport) do
+    options[key] = value
+  end
   return options
 end
 
@@ -189,20 +209,27 @@ local function connect(name, spec, ctx)
   local route = { url = spec.url }
   local options = request(spec, ctx)
   options.on_result = function(result)
-    -- One of the lost answers may have said something else.
-    if result.missed then route.last = nil end
+    if result.missed then
+      route.last = nil
+    end
     local ok, problem, hint = M.judge(result)
-    if ok ~= nil then route.last = { ok = ok, problem = problem, hint = hint, at = os.time() } end
+    if ok ~= nil then
+      route.last = { ok = ok, problem = problem, hint = hint, at = os.time() }
+    end
   end
-  -- The host ended it with its session.
   options.on_close = function()
     local open = routes[ctx.session]
-    if open and open[name] == route then open[name] = nil end
-    if open and not next(open) then routes[ctx.session] = nil end
+    if open and open[name] == route then
+      open[name] = nil
+    end
+    if open and not next(open) then
+      routes[ctx.session] = nil
+    end
   end
   local relay, reason = naive.net.relay(options)
-  -- Never fall back to handing the headers to the provider.
-  if not relay then error(("MCP server %s · could not open its relay · %s"):format(name, reason), 0) end
+  if not relay then
+    error(("MCP server %s · could not open its relay · %s"):format(name, reason), 0)
+  end
   route.relay = relay
   return route
 end
@@ -213,7 +240,9 @@ local function close(session, name)
   local open = routes[session]
   local route = open[name]
   open[name] = nil
-  if not next(open) then routes[session] = nil end
+  if not next(open) then
+    routes[session] = nil
+  end
   route.relay:close()
 end
 
@@ -225,7 +254,9 @@ end
 local function close_removed(session, servers, failed)
   for name, route in pairs(routes[session] or {}) do
     local spec = servers[name]
-    if not failed[name] and not (spec and spec.relay and spec.url == route.url) then close(session, name) end
+    if not failed[name] and not (spec and spec.relay and spec.url == route.url) then
+      close(session, name)
+    end
   end
 end
 
@@ -246,19 +277,20 @@ end
 function M.prepare(ctx)
   local names, servers, failed, problem = read(ctx)
   local session, opened = ctx.session, {}
-  -- This comes first, so that no failure keeps a removed server reachable.
   close_removed(session, servers, failed)
-  if problem then error(problem, 0) end
+  if problem then
+    error(problem, 0)
+  end
   ---@param name string
   ---@param spec Naive.McpServer
   ---@return Naive.McpServer
   local function entry(name, spec)
     local route = (routes[session] or {})[name]
     if not route or not route.relay:set(request(spec, ctx)) then
-      -- The host may no longer have this one. If it only refused the options,
-      -- this fails too and the agent keeps the relay that works.
       local fresh = connect(name, spec, ctx)
-      if route then close(session, name) end
+      if route then
+        close(session, name)
+      end
       route = fresh
       routes[session] = routes[session] or {}
       routes[session][name] = route
@@ -266,7 +298,6 @@ function M.prepare(ctx)
     end
     return { url = route.relay.url, headers = { Authorization = "Bearer " .. route.relay.token } }
   end
-  -- Apart from the specs, so that one with real headers can never stay in it.
   local result = {}
   local ok, reason = pcall(function()
     for _, name in ipairs(names) do
@@ -279,8 +310,9 @@ function M.prepare(ctx)
     end
   end)
   if not ok then
-    -- No provider hears about the new ones.
-    for _, name in ipairs(opened) do close(session, name) end
+    for _, name in ipairs(opened) do
+      close(session, name)
+    end
     error(reason, 0)
   end
   return next(result) and result or nil
@@ -302,24 +334,36 @@ end
 ---@return string? names Never the values, which can be credentials.
 local function names(values)
   local list = {}
-  for name in pairs(values or {}) do list[#list + 1] = name end
+  for name in pairs(values or {}) do
+    list[#list + 1] = name
+  end
   table.sort(list)
-  if #list > 0 then return table.concat(list, ", ") end
+  if #list > 0 then
+    return table.concat(list, ", ")
+  end
 end
 
 ---@param seconds integer
 local function ago(seconds)
-  if seconds < 60 then return "just now" end
-  if seconds < 3600 then return ("%d min ago"):format(seconds // 60) end
+  if seconds < 60 then
+    return "just now"
+  end
+  if seconds < 3600 then
+    return ("%d min ago"):format(seconds // 60)
+  end
   return ("%d h ago"):format(seconds // 3600)
 end
 
 function M.show()
   local ctx = naive.tools.active()
-  if not ctx then return naive.notify("Open a session first") end
+  if not ctx then
+    return naive.notify("Open a session first")
+  end
   local icons = require("naive.conversation").icons
   local order, servers, _, wrong = read(ctx)
-  if wrong then error(wrong, 0) end
+  if wrong then
+    error(wrong, 0)
+  end
   local status, open, items = M.status(ctx.session), routes[ctx.session] or {}, {}
   for _, name in ipairs(order) do
     local spec = servers[name]
@@ -327,11 +371,11 @@ function M.show()
       local target = spec.url or table.concat({ spec.command, table.unpack(spec.args or {}) }, " ")
       local private = names(spec.url and spec.headers or spec.env)
       local detail = { target, "" }
-      if private then detail[#detail + 1] = ("%s · %s"):format(spec.url and "Headers" or "Environment", private) end
+      if private then
+        detail[#detail + 1] = ("%s · %s"):format(spec.url and "Headers" or "Environment", private)
+      end
       local item = { name = name, target = target }
       if spec.relay then
-        -- The relay follows a new address with the next turn. Until then its
-        -- answers are those of the earlier server.
         local last = open[name] and open[name].url == spec.url and status[name]
         detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the headers"
         if not last then
@@ -349,19 +393,23 @@ function M.show()
           detail[#detail + 1] = ("%s · %s"):format(problem, ago(os.time() - last.at))
         end
       elseif spec.url then
-        detail[#detail + 1] = private and "Direct · the agent receives the headers" or "Direct · the agent connects by itself"
+        detail[#detail + 1] = private and "Direct · the agent receives the headers"
+          or "Direct · the agent connects by itself"
       end
       item.detail = table.concat(detail, "\n")
       items[#items + 1] = item
     end
   end
   naive.ui.select(items, {
-    header = "MCP servers for this session", empty = "No servers · add one with naive.mcp.add", action = "close",
+    header = "MCP servers for this session",
+    empty = "No servers · add one with naive.mcp.add",
+    action = "close",
     format_item = function(item)
-      -- The state comes first, since a narrow list cuts the end of the row.
       return item.name, (item.state and item.state .. " · " or "") .. item.target, item.icon
     end,
-    preview = function(item) return item.detail end,
+    preview = function(item)
+      return item.detail
+    end,
   }, function() end)
 end
 

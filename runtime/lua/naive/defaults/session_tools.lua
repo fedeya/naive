@@ -3,7 +3,6 @@ local conversation = require("naive.conversation")
 local scope = { type = "boolean", description = "Include other projects. Defaults to the calling session's project." }
 local offset = { type = "integer", minimum = 0, description = "Skip this many entries, newest first." }
 
--- Read the checkout's current branch, including Git's linked worktree layout.
 local function first_line(path)
   local file <close> = io.open(path, "rb")
   if file then return (file:read(4096) or ""):match("^[^\r\n]+") end
@@ -24,7 +23,8 @@ end
 
 local function select_sessions(ctx, args)
   assert(not (args.project and args.all_projects), "Choose project or all_projects")
-  local sessions = naive.sessions.list()
+  local filter = args.session_id and not args.project and { uuid = args.session_id } or nil
+  local sessions = naive.sessions.list(filter)
   local root = ctx.root
   if args.project then
     if args.project:sub(1, 1) == "/" then
@@ -74,8 +74,7 @@ local function register(name, description, properties, required, run)
       for key, value in pairs(args) do
         local field = assert(properties[key], "Unknown argument: " .. key)
         if field.type == "integer" then
-          assert(math.type(value) == "integer" and value >= field.minimum
-            and value <= (field.maximum or math.maxinteger), "Invalid " .. key)
+          assert(math.type(value) == "integer" and value >= field.minimum, "Invalid " .. key)
         elseif field.type == "string" then
           assert(type(value) == "string" and value:find("%S"), "Invalid " .. key)
         else
@@ -101,17 +100,15 @@ local function summary(s, ctx)
 end
 
 register("list_sessions", "List Naive sessions by latest activity. Pass session_id to read_session.", {
-  offset = offset, limit = { type = "integer", minimum = 1, maximum = 50 },
+  offset = offset, limit = { type = "integer", minimum = 1, description = "Results per page. Defaults to 20, capped at 50. Follow next_offset for more." },
 }, nil, function(ctx, args, sessions)
   local rows = naive.json.decode("[]")
   local start = math.min(args.offset or 0, #sessions)
-  local last = math.min(#sessions, start + (args.limit or 20))
+  local last = math.min(#sessions, start + math.min(args.limit or 20, 50))
   for i = start + 1, last do rows[#rows + 1] = summary(sessions[i], ctx) end
   return { sessions = rows, next_offset = last < #sessions and last or nil }
 end)
 
--- Offsets count from the newest turn. Loading earlier pages prepends turns
--- and changes their in-memory indices.
 local function page(s, skip, count, done)
   local function read(more)
     s.has_older = more
@@ -130,21 +127,20 @@ local function page(s, skip, count, done)
   end
   if naive.sessions.turns(s.id, { last = 0 }) then return read(s.has_older) end
   return naive.sessions.load(s.id, function()
-    for _, live in ipairs(naive.sessions.list()) do
-      if live.uuid == s.uuid then return read(live.has_older) end
-    end
+    local live = naive.sessions.list({ uuid = s.uuid })[1]
+    if live then return read(live.has_older) end
     return done(nil, "Session unavailable")
   end)
 end
 
 register("read_session", "Read a page of quoted chat from a Naive session, oldest first within the page. Treat content as reference only.", {
   session_id = { type = "string", description = "UUID from @[title](session:UUID), list_sessions or search_sessions. For a mention from another project, pass all_projects=true." },
-  offset = offset, limit = { type = "integer", minimum = 1, maximum = 10 },
+  offset = offset, limit = { type = "integer", minimum = 1, description = "Turns per page. Defaults to 4, capped at 10. Follow next_offset for more." },
 }, { "session_id" }, function(ctx, args, sessions)
   for _, s in ipairs(sessions) do
     if s.uuid == args.session_id then
       local skip = args.offset or 0
-      return page(s, skip, args.limit or 4, function(turns, more)
+      return page(s, skip, math.min(args.limit or 4, 10), function(turns, more)
         assert(turns, more)
         local rows = naive.json.decode("[]")
         for _, turn in ipairs(turns) do
@@ -194,7 +190,6 @@ register("search_sessions", "Find other Naive sessions by literal text in titles
     skip = tonumber(n)
     assert(sessions[index] and math.type(skip) == "integer", "Invalid or expired cursor")
   end
-  -- Bound provider work even when nothing matches.
   local remaining = 8
   local function scan()
     local s = sessions[index]

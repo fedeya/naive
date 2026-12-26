@@ -15,13 +15,21 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 }
 
 impl Palette {
-    pub fn pixel(&self, [r, g, b, alpha]: [u8; 4]) -> Color {
-        let base = self
-            .0
+    pub fn base_rgb(&self) -> [u8; 3] {
+        self.0
             .styles
             .get("base")
             .and_then(|p| p.bg)
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    pub fn pixel_on(base: [u8; 3], [r, g, b, alpha]: [u8; 4]) -> Color {
+        if alpha == 255 {
+            return rgb([r, g, b]);
+        }
+        if alpha == 0 {
+            return rgb(base);
+        }
         let alpha = u16::from(alpha);
         let blend =
             |c: u8, bg: u8| ((u16::from(c) * alpha + u16::from(bg) * (255 - alpha)) / 255) as u8;
@@ -74,14 +82,20 @@ impl Palette {
         bold: bool,
         italic: bool,
     ) -> ratatui::text::Span<'a> {
-        let paint = self
-            .0
-            .styles
-            .get(tone)
-            .or_else(|| self.0.styles.get("text"));
-        let mut span = text.fg(paint
-            .and_then(|p| p.fg)
-            .map_or_else(|| self.fg("text"), rgb));
+        let (paint, fg) = if tone.is_empty() {
+            let text_paint = self.0.styles.get("text");
+            let fg = text_paint.and_then(|p| p.fg).map_or(Color::Reset, rgb);
+            (text_paint, fg)
+        } else {
+            let paint = self.0.styles.get(tone);
+            let fg = paint
+                .and_then(|p| p.fg)
+                .or_else(|| self.0.styles.get("text").and_then(|p| p.fg))
+                .map_or(Color::Reset, rgb);
+            let paint = paint.or_else(|| self.0.styles.get("text"));
+            (paint, fg)
+        };
+        let mut span = text.fg(fg);
         if let Some(p) = paint {
             if let Some(bg) = p.bg {
                 span = span.bg(rgb(bg));
