@@ -217,23 +217,18 @@ return function(lent, request)
 
   -- Reconcile once after composing the complete frame. Hidden leaves
   -- retain their state. The first and last visible views drive events.
-  function ui._finish_windows(live, retained, session, drafts)
-    for id, draft in pairs(drafts) do
-      live[id] = draft
-      attach(id, draft).drawn = true
+  function ui._finish_windows(live, retained, session, drawn)
+    local visible_resources = {}
+    for id, resource in pairs(live) do
+      local view = attach(id, resource)
+      view.visible = drawn[id] == true
+      if view.visible then visible_resources[resource] = true end
     end
-    for id, resource in pairs(live) do attach(id, resource) end
     for id, view in pairs(views) do
-      if not live[id] then
-        detach(id, view)
-      else
-        view.visible, view.drawn = view.drawn == true, nil
-        if view.visible then specs[view.resource].drawn = true end
-      end
+      if not live[id] then detach(id, view) end
     end
     for resource, entry in pairs(mounted) do
-      local visible = entry.drawn == true
-      entry.drawn = nil
+      local visible = visible_resources[resource] == true
       if visible ~= entry.visible then
         entry.visible = visible
         entry.events.emit(visible and "visible" or "hidden", { resource = resource })
@@ -260,7 +255,7 @@ return function(lent, request)
     win.view = function()
       assert(render, "call win:view() once per window")
       local draw = render
-      view.drawn, win.view, render = true, nil, nil
+      win.view, render = nil, nil
       return draw(win)
     end
   end

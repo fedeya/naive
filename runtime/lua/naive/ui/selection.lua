@@ -38,31 +38,59 @@ local function rendered(spec, items, width)
   return M.plain(rows)
 end
 
----@param mounted fun(key: string): Naive.List?, integer?
+local function positions(at, items)
+  local cursor, anchor
+  for i, item in ipairs(items) do
+    if item.id == at.id then cursor = i end
+    if at.anchor ~= nil and item.id == at.anchor then anchor = i end
+    if cursor and (at.anchor == nil or anchor) then break end
+  end
+  if cursor then return cursor, anchor, #items end
+end
+
+---@param mounted fun(key: string): Naive.List?, integer?, table?
 function M.new(mounted)
+  -- Movement borrows the current items synchronously. Only a public
+  -- selection needs detached arrays that can outlive this scene.
+  local function position()
+    local at = naive.ui.cursor()
+    local spec = at and mounted(at.list)
+    if spec then return positions(at, spec.items) end
+  end
+
+  local function select_rows(cursor, anchor)
+    local at = naive.ui.cursor()
+    local spec = at and mounted(at.list)
+    if not spec then return end
+    local items = spec.items
+    naive.ui.set_cursor(at.list, items[cursor].id, anchor and items[anchor].id)
+  end
+
   ---@param name? string
   ---@return Naive.ListSelection?
-  return function(name)
+  local function selection(name)
     local at = naive.ui.cursor(name)
     if not at or not at.list then return end
-    local spec, width = mounted(at.list)
+    local key = at.list
+    local spec, _, token = mounted(key)
     if not spec then return end
-    local cursor, anchor
-    for i, item in ipairs(spec.items) do
-      if item.id == at.id then cursor = i end
-      if at.anchor ~= nil and item.id == at.anchor then anchor = i end
-    end
+    local cursor, anchor = positions(at, spec.items)
     if not cursor then return end
     local first, last = math.min(cursor, anchor or cursor), math.max(cursor, anchor or cursor)
     return {
-      list = at.list, cursor = cursor, anchor = anchor, all = spec.items,
+      list = key, cursor = cursor, anchor = anchor,
+      -- The sequence may also be a ui.buffer with local action closures.
+      all = table.move(spec.items, 1, #spec.items, 1, {}),
       items = table.move(spec.items, first, last, 1, {}),
       text = function(items)
-        if spec.copy then return spec.copy(items) end
-        return rendered(spec, items, width)
+        local current, width, scene = mounted(key)
+        if not current or scene ~= token then return nil end
+        if current.copy then return current.copy(items) end
+        return rendered(current, items, width)
       end,
     }
   end
+  return selection, position, select_rows
 end
 
 return M

@@ -63,6 +63,30 @@ local function claude(result)
   return rows
 end
 
+local function antigravity(result)
+  local rows = {}
+  local data = result.command and result.command.data
+  if not data or type(data.groups) ~= "table" then return rows end
+  for _, group in ipairs(data.groups) do
+    local heading = group.name
+    for _, bucket in ipairs(group.buckets or {}) do
+      local left = bucket.remaining_fraction
+      if type(left) == "number" and type(bucket.window) == "string" then
+        if type(heading) == "string" then
+          rows[#rows + 1] = { text = heading }
+          heading = nil
+        end
+        rows[#rows + 1] = {
+          label = " " .. (bucket.window == "weekly" and "Weekly" or bucket.window),
+          used = (1 - left) * 100,
+          reset = timestamp(bucket.reset_time),
+        }
+      end
+    end
+  end
+  return rows
+end
+
 local function opencode(result)
   local tokens = result.tokens
   if type(tokens) ~= "table" then return {} end
@@ -111,6 +135,10 @@ local providers = {
         return claude(reply.response)
       end
     end,
+  },
+  {
+    name = "Antigravity", command = { "agy", "usage", "--json" },
+    parse = antigravity,
   },
   {
     name = "OpenCode", detail = "Today · local",
@@ -162,7 +190,7 @@ local function meter(row, width)
   end
   line[#line + 1] = ui.span((" %3.0f%% left"):format(left), color, true)
   if type(row.reset) == "number" then
-    local prefix = width >= 52 and "   Resets " or "  ↻ "
+    local prefix = width >= 52 and "   Resets " or " ↻ "
     line[#line + 1] = ui.span(prefix .. os.date("%a %H:%M", row.reset), "muted")
   end
   return line
