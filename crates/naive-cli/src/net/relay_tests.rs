@@ -708,6 +708,7 @@ async fn a_relay_reports_chosen_headers_and_words_an_answer_for_its_owner() {
     let relays = net.relays();
     let agent = agent();
     let mut signed = spec(&upstream);
+    signed.forward.push("www-*".into());
     signed.report = vec!["www-authenticate".into(), "x-absent".into()];
     signed.replace = vec![naive_client::RelayAnswer {
         status: 401,
@@ -752,6 +753,17 @@ async fn a_relay_reports_chosen_headers_and_words_an_answer_for_its_owner() {
     assert_eq!(response.text().await.unwrap(), "{}");
     assert!(result(&mut net).await.1.headers.is_empty());
 
+    // A report remains private even when a forwarding prefix matches it.
+    let sent = tokio::spawn(post().send());
+    next(&mut requests)
+        .await
+        .answer(200, &[("www-authenticate", challenge)], "ok")
+        .await;
+    let response = sent.await.unwrap().unwrap();
+    assert!(!response.headers().contains_key("www-authenticate"));
+    assert_eq!(response.text().await.unwrap(), "ok");
+    assert_eq!(result(&mut net).await.1.headers[0].1, challenge);
+
     // A wrong status or content type is refused when the relay opens.
     signed.replace[0].status = 99;
     assert_eq!(
@@ -771,42 +783,4 @@ async fn a_relay_reports_chosen_headers_and_words_an_answer_for_its_owner() {
         "Invalid header bad name"
     );
     assert!(requests.try_recv().is_err());
-}
-
-#[tokio::test]
-async fn a_server_cannot_echo_the_bearer_in_a_result_or_a_challenge() {
-    let (upstream, mut requests) = stub().await;
-    let mut net = Net::new();
-    let mut options = spec(&upstream);
-    options.report.push("www-authenticate".into());
-    let entry = net.relays().open(1, options).unwrap();
-    let post = || agent().post(&entry.url).bearer_auth(&entry.token);
-    let sent = tokio::spawn(post().send());
-    next(&mut requests)
-        .await
-        .answer(403, &[("www-authenticate", SECRET)], SECRET)
-        .await;
-    let response = sent.await.unwrap().unwrap();
-    assert_eq!(response.status(), 502);
-    assert!(result(&mut net).await.1.headers.is_empty());
-
-    let sent = tokio::spawn(post().send());
-    let mut seen = next(&mut requests).await;
-    seen.begin(200, &[]).await;
-    seen.stream
-        .write_all(b"first event\n\nupstream-")
-        .await
-        .unwrap();
-    let mut response = sent.await.unwrap().unwrap();
-    assert_eq!(
-        timeout(WAIT, response.chunk())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap(),
-        "first event\n\n"
-    );
-    seen.stream.write_all(b"secret").await.unwrap();
-    drop(seen);
-    assert!(response.chunk().await.is_err());
 }

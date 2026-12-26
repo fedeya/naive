@@ -499,26 +499,6 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
         }
     };
     let status = upstream.status();
-    // Even a successful tool result can quote its request headers. Keep a
-    // literal bearer credential out of both legs of the response, including
-    // headers that would otherwise become a future request's session ID.
-    let bearer = target
-        .headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
-        .filter(|value| !value.is_empty());
-    if let Some(secret) = bearer
-        && upstream
-            .headers()
-            .values()
-            .any(|value| value.as_bytes().windows(secret.len()).any(|w| w == secret))
-    {
-        result(Some(status.as_u16()), None, vec![]);
-        return refuse(
-            StatusCode::BAD_GATEWAY,
-            "The server returned a private credential",
-        );
-    }
     let reported = target.report.iter().filter_map(|name| {
         let values = upstream.headers().get_all(name).iter();
         let values: Vec<&str> = values.filter_map(|value| value.to_str().ok()).collect();
@@ -560,7 +540,7 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     }
     let mut headers = HeaderMap::new();
     for (name, value) in upstream.headers() {
-        if target.forwards(name) || target.claim.contains(name) {
+        if !target.report.contains(name) && (target.forwards(name) || target.claim.contains(name)) {
             headers.append(name, value.clone());
         }
     }
@@ -569,8 +549,6 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     headers.insert(header::CACHE_CONTROL, cache);
     let mut response = Response::new(Either::Right(Piped {
         body: upstream.into(),
-        secret: bearer.map(Bytes::copy_from_slice),
-        pending: Bytes::new(),
         closed: Box::pin(async move {
             let _ = closed.changed().await;
         }),
@@ -583,8 +561,6 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
 /// The body of the upstream, cut short when its relay closes.
 struct Piped {
     body: reqwest::Body,
-    secret: Option<Bytes>,
-    pending: Bytes,
     closed: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
@@ -599,54 +575,11 @@ impl Body for Piped {
         if self.closed.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Some(Err("The relay is closed".into())));
         }
-        let Some(secret) = self.secret.clone() else {
-            return Pin::new(&mut self.body).poll_frame(cx).map_err(Into::into);
-        };
-        loop {
-            let frame = std::task::ready!(Pin::new(&mut self.body).poll_frame(cx));
-            let mut data = match frame {
-                None if self.pending.is_empty() => return Poll::Ready(None),
-                None => {
-                    return Poll::Ready(Some(Ok(Frame::data(std::mem::take(&mut self.pending)))));
-                }
-                Some(Err(error)) => return Poll::Ready(Some(Err(error.into()))),
-                Some(Ok(frame)) => match frame.into_data() {
-                    Ok(data) => data,
-                    Err(_) => continue, // Never forward unfiltered trailers.
-                },
-            };
-            if !self.pending.is_empty() {
-                data = Bytes::from([&self.pending[..], &data[..]].concat());
-                self.pending = Bytes::new();
-            }
-            // Withhold only a possible prefix across chunks. In particular,
-            // a complete SSE event must arrive without waiting for another.
-            for (i, byte) in data.iter().enumerate() {
-                if *byte != secret[0] {
-                    continue;
-                }
-                if data[i..].starts_with(&secret) {
-                    return Poll::Ready(Some(Err(
-                        "The server returned a private credential".into()
-                    )));
-                }
-                if secret.starts_with(&data[i..]) {
-                    self.pending = data.split_off(i);
-                    break;
-                }
-            }
-            if !data.is_empty() {
-                return Poll::Ready(Some(Ok(Frame::data(data))));
-            }
-        }
+        Pin::new(&mut self.body).poll_frame(cx).map_err(Into::into)
     }
 
     fn size_hint(&self) -> SizeHint {
-        if self.secret.is_some() {
-            SizeHint::default()
-        } else {
-            self.body.size_hint()
-        }
+        self.body.size_hint()
     }
 }
 
