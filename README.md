@@ -307,6 +307,8 @@ cargo run --locked -- --config examples/net.lua
 cargo run --locked -- --config examples/websocket.lua
 ```
 
+Naive also has optional plugins that you turn on in `init.lua`. `require("naive.epic").setup()` lets you turn a session into the [coordinator of a larger piece of work](docs/projects.md#coordinate-an-epic). It delegates the work and keeps shared notes. Tell the agent to turn the conversation into an epic, or type `:epic` and what you want done in a new session.
+
 ### Panel focus
 
 Naive darkens the background of panels without focus, including [Lua panels](docs/ui.md#text-panels-available-today). Text keeps its colors, so you can keep reading a panel without focusing it. The prompt and the current transcript keep their background together when either has focus. In the default layout, the cursor shows when the prompt has focus. Between [split windows](docs/ui.md#conversation-windows), the separator around the focused window uses the accent color.
