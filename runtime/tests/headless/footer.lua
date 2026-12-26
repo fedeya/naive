@@ -1,4 +1,3 @@
--- Stop can outlive the click that launched a dialog or scheduled a timer.
 for _, how in ipairs({ "direct", "defer", "confirm" }) do
   local app = naive.headless.new({ width = 100, height = 24 })
   app:open("/work/project")
@@ -33,8 +32,6 @@ for _, how in ipairs({ "direct", "defer", "confirm" }) do
   app:lua('assert(naive.sessions.list()[1].status == "interrupted", "' .. how .. '")')
 end
 
--- A published Stop still targets its original run. An invalid row must
--- never publish a saved action, even after the footer renders successfully.
 local turns = naive.headless.new()
 turns:open("/work/project")
 turns:lua([[
@@ -62,7 +59,6 @@ for _, invalid in ipairs({ "empty", "bad span" }) do
   turns:lua('assert(naive.sessions.list()[1].status == "working")')
 end
 
--- A redraw before the timer fires must not strand a paused reader.
 local reader = naive.headless.new({ width = 96, height = 22 })
 reader:open("/work/project")
 reader:lua([[

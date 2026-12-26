@@ -1,4 +1,3 @@
--- smart-splits handles Neovim's own windows before asking the host to move.
 ---@alias Naive.SplitDirection "left"|"right"|"up"|"down"
 ---@class Naive.SmartSplitsBackend
 ---@field name string
@@ -21,7 +20,6 @@ local function window(action, direction, cells)
   if not M.detect() then return false end
   local argv = { vim.env.NAIVE_BIN, "window", action, direction }
   if cells then argv[#argv + 1] = tostring(cells) end
-  -- The protocol needs the actual result so it can apply move.at_edge.
   local ok, result = pcall(function()
     return vim.system(argv):wait(650)
   end)

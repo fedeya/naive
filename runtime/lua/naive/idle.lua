@@ -1,5 +1,3 @@
--- A turn can end while its commands still run. Tell listeners once the agent is
--- really done, so alerts do not each have to track both events.
 ---@type table<Naive.SessionId, {outcome: Naive.Outcome, delegated: boolean}>
 local waiting = {}
 
@@ -54,8 +52,6 @@ function M.waiting(session, pending)
   return false
 end
 
--- Decide once, before the listeners run. A task may deliver its report
--- and start a new turn in the meantime.
 local function emit(session, ended)
   local announce = ended.outcome == "completed" and not ended.delegated and not M.subagent(session)
     and not M.waiting(session, M.pending(naive.sessions.list()))
@@ -67,7 +63,6 @@ end
 local group = naive.group("idle", { clear = true })
 group:on("session.finish", function(event)
   local session = event.session
-  -- Its agent goes on in another directory, so nobody has to come back yet.
   if event.outcome == "completed" and moves.pending(session.id) then
     waiting[session.id] = nil
     return
@@ -84,7 +79,6 @@ end, { desc = "Report agents without background work" })
 group:on("session.background", function(event)
   local session = event.session
   local ended = waiting[session.id]
-  -- A new prompt reports its own end.
   if not ended or session.busy or session.background > 0 then return end
   waiting[session.id] = nil
   emit(session, ended)

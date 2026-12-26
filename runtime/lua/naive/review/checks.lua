@@ -50,8 +50,6 @@ function M.collect(data)
         }
         groups[run.id], items[#items + 1] = group, group
       end
-      -- updatedAt can change long after a run finishes. Measure wall time
-      -- across the jobs, including any overlap between parallel jobs.
       if job.start and (not group.start or job.start < group.start) then group.start = job.start end
       if suite.status == "COMPLETED" and job.finish and (not group.finish or job.finish > group.finish) then
         group.finish = job.finish
@@ -64,7 +62,11 @@ function M.collect(data)
   elseif pending > 0 then summary = span("◷ " .. pending .. " pending", "warning")
   elseif #runs > 0 then summary = span("✓ " .. passed .. "/" .. #runs .. " passed", "accent") end
   local badge = #runs > 0 and span(" " .. summary.text:match("^%S+"), summary.style) or nil
-  return { summary = summary, items = items, badge = badge, pending = pending > 0 }
+  return {
+    summary = summary, items = items, badge = badge, pending = pending > 0,
+    passed = passed > 0 and pending == 0 and failed == 0 and data.checkState == "SUCCESS",
+    failed = failed > 0 or data.checkState == "FAILURE" or data.checkState == "ERROR",
+  }
 end
 
 local function elapsed(item, now)

@@ -1,4 +1,3 @@
--- Ordered character matching, ranked by word starts and unbroken runs.
 local M = {}
 
 ---@class Naive.FuzzyText
@@ -32,7 +31,7 @@ end
 function M.prepare(text)
   local chars, starts = {}, {}
   if is_ascii(text) then
-    local prev = 32 -- space
+    local prev = 32
     for i = 1, #text do
       local b = text:byte(i)
       starts[i] = is_ascii_sep(prev) or (prev >= 97 and prev <= 122 and b >= 65 and b <= 90)
@@ -80,7 +79,6 @@ local function match_term(text, term)
         local want = term[i]
         at = from
         while at <= n and chars[at] ~= want do at = at + 1 end
-        -- Later starts have less text left, so none of them can match either.
         if at > n then return best, best_positions end
         positions[i] = at
         score = score + 8 + (at == from and 12 or starts[at] and 8 or 0) - math.min(at - from, 6)

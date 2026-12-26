@@ -1,5 +1,3 @@
--- Default vocabulary for native modal streams. The host owns the grammar,
--- registers, pending input, selections and repeat state.
 local M = naive.modal
 local create = M.new
 
@@ -19,7 +17,6 @@ local function defaults(spec, line)
   spec.objects = spec.objects or {}
 end
 
--- A dialog can reserve other keys by replacing entries in the returned map.
 local function keys(view, close)
   close = close or naive.ui.close
   local map = {}

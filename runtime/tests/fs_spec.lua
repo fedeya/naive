@@ -3,7 +3,6 @@ local fs, paths = naive.fs, naive.paths
 local temporary = {}
 local getenv = os.getenv
 
--- Never touch the directories of whoever runs the tests.
 local function environment(values)
   local root = assert(fs.realpath(assert(fs.tempdir(nil, "naive-spec-"))))
   temporary[#temporary + 1] = root

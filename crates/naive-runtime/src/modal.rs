@@ -116,7 +116,6 @@ impl Bindings {
     }
 }
 
-// Both kinds of reader use one-based inclusive indices at the plugin boundary.
 struct Position {
     cursor: usize,
     anchor: Option<usize>,
@@ -137,7 +136,6 @@ fn checked_range(
 }
 
 pub(crate) struct Grammar {
-    // Function handles alone do not keep the owning state alive.
     lua: Lua,
     bindings: Rc<Bindings>,
     workspace: Rc<Indexed>,
@@ -171,8 +169,6 @@ fn snapshot(lua: &Lua, value: TextSelection) -> Result<Table> {
     Ok(table)
 }
 
-// Leave the native call before invoking plugin actions. This keeps them on
-// the caller's coroutine, where dialogs and task.wait can suspend and resume.
 fn yieldable(lua: &Lua, resolve: Function) -> Result<Function> {
     lua.load(
         r#"
@@ -332,8 +328,6 @@ impl Grammar {
                     map.remove(&key);
                 }
             };
-            // Reuse the draft parser with only unscoped visual actions.
-            // Draft extensions and custom objects cannot edit reader state.
             if scope.is_none() && !operator {
                 let map = reader.entry((Scope::Draft, false)).or_default();
                 if entry.as_ref().is_some_and(|m| m.object) {

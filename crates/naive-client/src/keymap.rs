@@ -181,7 +181,6 @@ impl Keymap {
             return Keys::Enter;
         }
         if let Some(rest) = keys.strip_prefix("<prefix>") {
-            // Keep the preview API's normalized first character in both maps.
             return Keys::Global(format!("{}{}", self.leader, self.expand(rest)));
         }
         Self::control_chord(keys).map_or_else(|| Keys::Text(self.expand(keys)), Keys::Ctrl)
@@ -201,8 +200,6 @@ impl Keymap {
             Keys::Text(_) if self.leader.is_whitespace() => label,
             Keys::Text(_) => self.expand(&label),
         };
-        // The last mapping wins, including conflicts between a single key
-        // and a longer mapping. No delay to disambiguate a complete command.
         self.bindings.retain(|m| !m.keys.conflicts(&keys));
         self.bindings.push(Mapping {
             explicit,
@@ -433,15 +430,11 @@ impl PendingKeys {
         binding: impl FnOnce(Binding) -> Option<Command>,
     ) -> Option<Command> {
         let map = &app.keymap;
-        // Local sequences can share a prefix with workspace mappings. A
-        // prefix started on one list must never run on a different panel.
         let panel = app.panel();
         let current = (panel, app.focused_list().and_then(|list| list.document));
         if let Some(origin) = self.list
             && origin != current
         {
-            // Drain just the unfinished operator's grammar after a refresh.
-            // Never dispatch its suffix (e.g. the w of yiw) on the new frame.
             if self.reader_operator
                 && origin.0 == panel
                 && current.1.is_some()
@@ -450,7 +443,7 @@ impl PendingKeys {
                 self.sequence.push(ch);
                 match engine.parse_reader(&self.sequence, Mode::Normal) {
                     Ok(Some(cmd)) if matches!(cmd.action, Op::Pending(_)) => return None,
-                    Ok(None) => self.clear(), // Independent key, resolve it afresh.
+                    Ok(None) => self.clear(),
                     _ => {
                         self.clear();
                         return None;
@@ -462,7 +455,6 @@ impl PendingKeys {
             }
         }
         let selecting = app.visual_selection();
-        // Only explicitly visual shortcuts may consume keys during selection.
         if !self.global
             && (self.sequence.is_empty() || self.list.is_some())
             && let Some(list) = app.panels.get(panel).and_then(|p| p.list.as_ref())
@@ -488,16 +480,12 @@ impl PendingKeys {
                 return binding(self.push(map, ch)?);
             }
         }
-        // Reader commands carry the same presentation ticket as local
-        // actions. A shared prefix (e.g. ga and gg) may match either.
         if let Some(generation) = current.1
             && !self.global
             && (self.sequence.is_empty() || self.list.is_some())
             && let Some(engine) = map.modal.as_ref()
         {
             self.sequence.push(ch);
-            // Normal mappings and leader sequences outrank text defaults.
-            // Workspace defaults such as gg and j must stay with the reader.
             if !selecting {
                 let leader = self.sequence.starts_with(map.leader());
                 for mapping in &map.bindings {

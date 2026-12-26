@@ -134,7 +134,6 @@ fn moving_reads_one_saved_conversation_at_a_time_without_focusing_it() {
         4
     );
     assert!(preview(&mut runtime, &mut app).contains("Loading"));
-    // Session 3 passes by while 4 is still on its way.
     for _ in 0..2 {
         assert_eq!(press(&mut runtime, &mut app, "<C-n>"), Effect::None);
     }
@@ -153,7 +152,6 @@ fn moving_reads_one_saved_conversation_at_a_time_without_focusing_it() {
     assert_eq!(text, "❯ explain\n\n▸ cargo test\n\nbecause\nof this");
     assert_eq!(app.current().unwrap().id.index(), 4);
 
-    // Loaded conversations return without another request.
     press(&mut runtime, &mut app, "<C-p>");
     press(&mut runtime, &mut app, "<C-p>");
     assert!(preview(&mut runtime, &mut app).contains("fixed"));
@@ -194,7 +192,6 @@ fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
     let order = |runtime: &mut Runtime, app: &mut App| {
         let panes = runtime.compose(app, 100, 20);
         let sidebar = panes[0].list.as_ref().unwrap();
-        // Leave out the headings of the project and its sections.
         sidebar
             .rows
             .iter()
@@ -242,7 +239,6 @@ fn sessions_are_ordered_by_activity_and_found_by_project() {
     assert_eq!(titles(&mut runtime, &mut app), ["task 3"]);
     press(&mut runtime, &mut app, "<C-c>");
 
-    // An edit takes precedence over a more recent visit.
     let session = app.sessions()[2].id;
     run(
         &mut runtime,
@@ -259,7 +255,6 @@ fn sessions_are_ordered_by_activity_and_found_by_project() {
     );
     press(&mut runtime, &mut app, "<C-c>");
 
-    // A hidden session asks for a decision while another one is in use.
     let session = app.sessions()[3].id;
     focus(&mut runtime, &mut app, 4);
     let text = "deploy".into();
@@ -290,7 +285,6 @@ fn sessions_are_ordered_by_activity_and_found_by_project() {
     run(&mut runtime, &mut app, key);
     assert_eq!(titles(&mut runtime, &mut app)[0], "task 4");
 
-    // The preview follows a session that is not on screen.
     let event = AgentEvent::Turn {
         run: turn,
         change: delta("two"),
@@ -433,7 +427,6 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     let (mut runtime, mut app, [settle, _, next]) = organized();
     let update = runtime.update(&mut app, Msg::Command(settle.clone()));
     assert!(update.persist);
-    // The next session in the sidebar takes over.
     assert_eq!(loading(update.effect), 1);
     assert_eq!(notification(&runtime).as_deref(), Some("Settled · task 2"));
     assert_eq!(active(&app), 1);
@@ -441,7 +434,6 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [4, 3, 1, 0]);
     assert!(rows[3].1.contains("Settled  1"));
 
-    // Cycling leaves it out. It is still one click away.
     history(&mut runtime, &mut app, 1, "hello", "hi");
     run(&mut runtime, &mut app, next.clone());
     assert_eq!(active(&app), 4);
@@ -455,14 +447,12 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     run(&mut runtime, &mut app, heading);
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0]);
 
-    // Reading it changes nothing, not even after a restart.
     let second = app.sessions()[1].id;
     run(&mut runtime, &mut app, Command::Focus(second));
     let (mut reopened, _) = App::restore(app.saved_state());
     let mut fresh = parse(ONE_PROJECT).unwrap().runtime;
     assert_eq!(ids(&mut fresh, &mut reopened), [4, 3, 1, 0, 2]);
 
-    // The same key brings it back, and so does a prompt, but not a draft.
     run(&mut runtime, &mut app, settle.clone());
     assert_eq!(notification(&runtime).as_deref(), Some("Reopened · task 2"));
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 2, 1]);
@@ -506,13 +496,11 @@ fn deleting_asks_first_and_keeps_the_other_ids() {
     assert_eq!(notification(&runtime).as_deref(), Some("Deleted · task 2"));
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1]);
     assert!(app.saved_state().sessions[1].deleted);
-    // It leaves no trace, and there is still a way back.
     assert_eq!(app.sessions()[1].title, None);
     history(&mut runtime, &mut app, 1, "hello", "hi");
     run(&mut runtime, &mut app, Command::Alternate);
     assert_eq!(active(&app), 4);
 
-    // A running agent would continue without anyone watching.
     let session = app.current().unwrap().id;
     let text = "work".into();
     run(&mut runtime, &mut app, Command::SetDraft { session, text });
@@ -536,7 +524,6 @@ fn deleting_asks_first_and_keeps_the_other_ids() {
         }),
     );
 
-    // Deleting every session leaves an empty workspace that still works.
     for left in (0..3).rev() {
         run(&mut runtime, &mut app, delete.clone());
         press(&mut runtime, &mut app, "<CR>");
@@ -569,7 +556,6 @@ fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
     }
     let (mut app, first) = App::restore(state);
     run(&mut runtime, &mut app, first);
-    // Unread results wait under their own heading, above the current session.
     let row = |runtime: &mut Runtime, app: &mut App, id: i64| {
         let rows = sidebar(runtime, app);
         rows.into_iter().find(|row| row.0 == id).unwrap().1
@@ -928,7 +914,6 @@ fn attaching_by_directory_reports_each_result_and_chains_from_its_callback() {
     let Effect::Open(token, path) = run(&mut rt, &mut app, key) else {
         panic!()
     };
-    // The duplicate is refused at once, so its callback asks for the next one.
     let update = rt.update(&mut app, Msg::Resolved(token, Ok(path)));
     assert!(update.persist);
     assert_eq!(
@@ -988,7 +973,6 @@ fn worktree() -> (Runtime, App) {
     let mut state = app.saved_state();
     state.sessions[0].project = Some("/work/project".into());
     let (mut app, first) = App::restore(state);
-    // This fixture drives the GitHub timer and its process requests in order.
     let mut runtime = parse(
         r#"
         naive.g.statusline_git = false
@@ -1003,7 +987,6 @@ fn worktree() -> (Runtime, App) {
     (runtime, app)
 }
 
-// Advance to the next timer and run the immediate listeners it schedules.
 fn tick(runtime: &mut Runtime, app: &mut App) {
     runtime.update(app, Msg::Timer);
     while runtime
@@ -1025,7 +1008,6 @@ fn finish_lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &st
 
 fn git_reply(runtime: &mut Runtime, app: &mut App, stdout: &str) -> naive_client::Update {
     let mut requests = runtime.process_requests();
-    // An idle worktree can expire the cached token before the next scan.
     if requests.is_empty() {
         tick(runtime, app);
         requests = runtime.process_requests();
@@ -1149,7 +1131,6 @@ fn idle_open_pr_settles_before_the_next_worktree_scan() {
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(runtime.next_timer().unwrap() <= Instant::now() + Duration::from_secs(15));
 
-    // An older session with its own PR should wait for the regular scan.
     app.set_link(
         app.sessions()[1].id,
         PR.replace("/42", "/43"),
@@ -1160,7 +1141,7 @@ fn idle_open_pr_settles_before_the_next_worktree_scan() {
     assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
     assert!(runtime.process_requests().is_empty());
     assert!(runtime.keep_alive());
-    tick(&mut runtime, &mut app); // Expire the cached token.
+    tick(&mut runtime, &mut app);
     assert!(runtime.next_timer().unwrap() > Instant::now() + Duration::from_secs(90));
 }
 
@@ -1202,7 +1183,6 @@ fn a_prompt_that_waits_for_the_merge_keeps_its_session_open() {
     let session = &app.sessions()[0];
     assert_eq!(session.links[PR], "merged");
     assert!(session.stage.is_none());
-    // The merge is recorded for the prompt without another lookup.
     assert!(session.links["naive:schedule:1"].contains("was merged."));
     assert!(runtime.process_requests().is_empty());
 }
@@ -1357,7 +1337,6 @@ fn linked_prs_from_other_branches_and_repositories_follow_their_state() {
     };
     let seen = check(&open, &[(FIX, Some("OPEN\n")), (OTHER, Some("OPEN\n"))]);
     assert_eq!(seen, ("open open open".into(), false));
-    // One failed lookup neither hides the others nor settles the session.
     let seen = check(&merged, &[(FIX, Some("MERGED\n")), (OTHER, None)]);
     assert_eq!(seen, ("merged merged open".into(), false));
     let seen = check(&merged, &[(OTHER, Some("MERGED\n"))]);
@@ -1376,7 +1355,6 @@ fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
         tick(&mut runtime, &mut app);
         let others = [(OTHER, Some(other))];
         finish_lookup_with(&mut runtime, &mut app, output, &others, "feature");
-        // The section of the session, then its row.
         let rows = &runtime.compose(&mut app, 100, 24)[0]
             .list
             .as_ref()
@@ -1390,11 +1368,9 @@ fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
     };
     let (section, row) = check(&open, "OPEN\tMERGEABLE\n");
     assert!(section == "Conflicts" && row.ends_with("#42! #7"), "{row}");
-    // GitHub answers UNKNOWN while it recomputes after a push.
     let unknown = open.replace("CONFLICTING", "UNKNOWN");
     let (section, row) = check(&unknown, "OPEN\tCONFLICTING\n");
     assert!(section == "Conflicts" && row.ends_with("#42! #7!"), "{row}");
-    // A PR that can still change waits for somebody else. The merged one is gone.
     let clean = open.replace("CONFLICTING", "MERGEABLE");
     let (section, row) = check(&clean, "MERGED\tUNKNOWN\n");
     assert!(section == "In review" && row.ends_with("#42"), "{row}");
@@ -1420,7 +1396,7 @@ fn clearing_the_merge_listener_preserves_github_tracking() {
         .load("naive.group('github'):clear()")
         .exec()
         .unwrap();
-    tick(&mut runtime, &mut app); // Expire the cached token.
+    tick(&mut runtime, &mut app);
     tick(&mut runtime, &mut app);
     assert!(runtime.process_requests().is_empty());
     assert!(runtime.next_timer().is_none());
@@ -1437,7 +1413,7 @@ fn github_settings_and_failed_lookups_leave_sessions_active() {
     let mut runtime = parse("naive.g.auto_settle = false").unwrap().runtime;
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
-    tick(&mut runtime, &mut app); // Expire the cached token.
+    tick(&mut runtime, &mut app);
     for attempt in 1..=3 {
         tick(&mut runtime, &mut app);
         let requests = runtime.process_requests();
@@ -1492,7 +1468,6 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     runtime
         .call_tool(&mut app, session, "unlink_pull_request", args)
         .unwrap();
-    // An agent can rename only its own session, with a title Naive can store.
     let rename = |runtime: &mut Runtime, app: &mut App, args| {
         runtime.call_tool(app, session, "rename_session", args)
     };
@@ -1891,7 +1866,6 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         &mut app,
         turn(work.run, Change::Started(thread("codex", "p"))),
     );
-    // The user moves on. Nothing below may take the focus or this draft.
     app.open("/other".into());
     let elsewhere = app.current().unwrap().id;
     app.dispatch(Command::SetDraft {
@@ -1964,7 +1938,6 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         wake.text
     );
 
-    // One report per result, even if the parent answers before any timer runs.
     rt.update(
         &mut app,
         turn(wake.run, Change::Started(thread("codex", "p"))),
@@ -1983,7 +1956,6 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         turn(wake.run, Change::Started(thread("codex", "p"))),
     );
 
-    // None for a task that the parent stopped.
     let id = serde_json::json!({"session_id":reply["session_id"],"message":"Fix them"});
     rt.call_tool(&mut app, parent, "send_message", id).unwrap();
     let effects = settle(&mut rt, &mut app);

@@ -1,5 +1,4 @@
 local worker = naive --[[@as Naive.Worker]]
--- One dispatcher per connection. The host owns process I/O and deadlines.
 ---@param send fun(message: Naive.RpcMessage)
 ---@return Naive.Rpc
 ---@return fun(message: Naive.RpcMessage)

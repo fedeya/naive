@@ -226,7 +226,6 @@ async fn failed_upgrade_rolls_back_the_legacy_import() {
     let dir = tempfile::tempdir().unwrap();
     legacy_database(dir.path(), 1).await;
     let mut connection = connect(dir.path()).await;
-    // Simulate a conflicting local change that prevents migration 2.
     sqlx::query("ALTER TABLE sessions ADD COLUMN title TEXT")
         .execute(&mut connection)
         .await
@@ -260,7 +259,6 @@ async fn reopening_restores_navigation_drafts_and_lazy_loading() {
     }
     let mut db = Store::open(dir.path()).await.unwrap();
     let (mut app, first) = App::restore(db.load().await.unwrap());
-    // The active session has no thread, so only its agent's options are needed.
     let first = app.update(Msg::Command(first)).effect;
     assert_eq!(first, Effect::Connect("other".into()));
     assert_eq!(app.saved_state(), saved);
@@ -335,7 +333,6 @@ async fn switching_references_keeps_old_links_and_never_moves_a_conversation() {
     collision.sessions[0].draft.clear();
     collision.sessions[1].conversation = Some(reference("codex", "a"));
     db.save(&switched, &collision).await.unwrap();
-    // The owner keeps its link, and the rest of the change is saved.
     collision.sessions[1].conversation = None;
     assert_eq!(db.load().await.unwrap(), collision);
     let switched = collision;
@@ -379,11 +376,9 @@ async fn migrations_wait_for_running_clients_and_older_clients_keep_the_database
         );
         assert!(start.elapsed() >= LOCK_TIMEOUT);
     };
-    // A client on the current format shares the lock, so the schema cannot move.
     other.try_lock_shared().unwrap();
     blocked().await;
     other.unlock().unwrap();
-    // Releases that supported a single client hold it exclusively.
     other.try_lock().unwrap();
     blocked().await;
     other.unlock().unwrap();
@@ -483,7 +478,6 @@ async fn clients_creating_sessions_together_keep_both_and_see_each_other() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = Client::open(dir.path()).await;
     let mut b = Client::open(dir.path()).await;
-    // Both use local index 0 before either one has saved.
     a.app.open("/a".into());
     a.edit(0, "from a");
     b.app.open("/b".into());
@@ -494,7 +488,6 @@ async fn clients_creating_sessions_together_keep_both_and_see_each_other() {
     b.sync().await;
     assert_eq!(a.drafts(), ["from a", "from b"]);
     assert_eq!(b.drafts(), ["from b", "from a"]);
-    // Merged rows are not local changes, so saving them cannot wake the other client.
     a.save().await;
     b.save().await;
     assert_eq!(a.db.poll().await.unwrap(), None);
@@ -502,7 +495,6 @@ async fn clients_creating_sessions_together_keep_both_and_see_each_other() {
 
     let mut c = Client::open(dir.path()).await;
     assert_eq!(c.drafts(), ["from a", "from b"]);
-    // Each client keeps writing to its own row despite the different order.
     a.edit(0, "a again");
     b.edit(0, "b again");
     b.save().await;
@@ -578,7 +570,6 @@ fn steering_only_probes_the_lock_for_a_running_turn() {
     }));
     assert!(app.steerable(session));
 
-    // A second client observing the same turn cannot steer it.
     let observer = Locks::new(dir.path()).unwrap();
     observer.reset(vec![Some(1)]);
     let _owner = app.locks.replace(Box::new(observer));
@@ -658,7 +649,6 @@ async fn a_deleted_session_disappears_everywhere_and_its_id_is_not_reused() {
     let [first, last] = [0, 1].map(|i| a.app.sessions()[i].id);
     assert_eq!(b.app.current().unwrap().id, last);
 
-    // B shows the session that A deletes. Its own navigation goes back.
     a.app.open("/c".into());
     a.edit(2, "never saved");
     let unsaved = a.app.current().unwrap().id;
@@ -669,14 +659,12 @@ async fn a_deleted_session_disappears_everywhere_and_its_id_is_not_reused() {
     assert!(b.app.notice().unwrap().contains("deleted in another"));
     assert_eq!(b.app.live_sessions().count(), 1);
 
-    // B creates one with a new ID, although the last row was deleted.
     b.app.open("/new".into());
     b.edit(2, "new");
     b.save().await;
     a.sync().await;
     assert_eq!(a.app.live_sessions().count(), 2);
     assert_eq!(a.drafts(), ["café 🍊", "", "", "new"]);
-    // Only an empty row is left. The conversation of the other one stays.
     a.app.delete(first);
     a.save().await;
     let rows: Vec<(i64, Vec<u8>, String, Option<String>)> =
@@ -734,7 +722,6 @@ async fn reading_a_session_saves_its_position_without_taking_or_reverting_it() {
     let mut b = Client::open(dir.path()).await;
     a.edit(0, "new");
     a.save().await;
-    // B has not synced yet, so its snapshot still carries the old draft.
     let mut state = b.app.saved_state();
     let anchor = Some(Anchor {
         turn: 0,
@@ -775,7 +762,6 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
     assert_eq!(b.sync().await, load);
     assert_eq!(b.app.sessions()[0].title.as_deref(), Some("question"));
 
-    // The turn finishes while B is still reading, so one read is not enough.
     a.agent(submission.run, Change::Finished(Outcome::Completed));
     a.save().await;
     assert_eq!(b.sync().await, Effect::None);
@@ -803,7 +789,6 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
     assert_eq!(history(&mut b, 1), Effect::None);
     assert_eq!(b.app.sessions()[0].turns.len(), 1);
 
-    // An unrelated edit does not read the history again. Neither does the owner.
     a.edit(0, "next");
     a.save().await;
     assert_eq!(b.sync().await, Effect::None);
@@ -921,13 +906,11 @@ async fn context_use_follows_the_conversation_across_clients_and_restarts() {
     assert!(report(&mut owner, first, 80));
     assert!(!report(&mut owner, first, 80), "nothing new to save");
     owner.agent(first, Change::Finished(Outcome::Completed));
-    // Some agents report it after their answer.
     assert!(report(&mut owner, first, 90));
     owner.save().await;
     let mut reader = Client::open(dir.path()).await;
     assert_eq!(used(&reader), Some(90));
 
-    // The same conversation keeps its value until the next report.
     let second = submit(&mut owner, "one");
     assert_eq!(used(&owner), Some(90));
     assert!(!report(&mut owner, first, 10), "an earlier run");
@@ -1102,7 +1085,6 @@ async fn checking_busy_status_does_not_create_lock_files() {
     first.save().await;
     drop(first);
 
-    // Reopen fresh: session 0 is saved in SQLite and has no lock file on disk.
     let sessions_dir = dir.path().join("sessions");
     for entry in std::fs::read_dir(&sessions_dir).unwrap() {
         let path = entry.unwrap().path();

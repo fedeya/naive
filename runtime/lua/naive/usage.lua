@@ -1,4 +1,3 @@
--- Read each CLI's account independently, without starting a conversation.
 local ui = require("naive.ui")
 local json = naive.json
 local timestamp = require("naive.timestamp")

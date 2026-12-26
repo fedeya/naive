@@ -17,7 +17,7 @@ local function fixture()
     } },
     { prompt = "latest", status = "done", items = {} },
   }
-  naive.sessions.list = function() return sessions end
+  naive.sessions.list = t.session_list(sessions)
   naive.sessions.turns = function(id, opts)
     local rows = {}
     if id ~= 3 then return rows end

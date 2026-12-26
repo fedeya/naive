@@ -154,6 +154,31 @@ t.describe("Agent mentions", function()
     end
   end)
 
+  t.it("searches loaded models by name or ID and narrows by provider", function(app)
+    app:open("/work")
+    local options = naive.sessions.options
+    local catalogs = {
+      claude = { { id = "opus", label = "Opus" } },
+      opencode = { { id = "anthropic/claude-opus:latest", label = "Opus" } },
+      codex = { { id = "gpt-astra", label = "Custom" } },
+    }
+    naive.sessions.options = function(agent)
+      local choices = catalogs[agent]
+      return choices and { { id = "model", choices = choices } } or {}
+    end
+    local claude = "@[Opus](model:claude:opus) "
+    local open = "@[Opus](model:opencode:anthropic/claude-opus:latest) "
+    t.eq({ "@antigravity ", "@claude ", "@codex ", "@opencode " }, completions(app, "@"))
+    t.eq({ claude, open }, completions(app, "@OPUS"))
+    t.eq({ "Ask " .. open }, completions(app, "Ask @opus:OpenCode"))
+    t.eq({ open }, completions(app, "@opus:latest"))
+    t.eq({}, completions(app, "@opus:codex"))
+    t.eq({ "@[Custom](model:codex:gpt-astra) " }, completions(app, "@astra"))
+    t.eq({ "@[Custom](model:codex:gpt-astra) " }, completions(app, "@cust"))
+    t.eq({}, completions(app, "/spawn opus"))
+    naive.sessions.options = options
+  end)
+
   t.it("leaves ordinary mentions and email addresses in the main chat", function()
     local side = require("naive.side")
     for _, text in ipairs { "@codex", "@claude Review", "Ask @codex", "me@claude", "@somebody review", "@codex-ish test" } do

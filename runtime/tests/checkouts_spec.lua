@@ -14,7 +14,7 @@ local function create(session, opts)
   opts = opts or {}
   local tree = {}
   naive.system = function(args, _, callback)
-    if callback then return end -- Ignore background status checks.
+    if callback then return end
     local out = ""
     if args[2] == "rev-parse" then
       out = "\n/project\n/project/.git\n1234\n"
@@ -42,13 +42,36 @@ local function create(session, opts)
   return tree
 end
 
-t.it("names a task immediately and adds a suffix only on collision", function()
-  local session = { id = 1, title = "  ¡Reparar sesión / UI..lock! " }
-  local name = create(session).branch
-  t.eq("naive/reparar-sesion-ui-lock", name)
-  local other = create(session, { refs = "refs/remotes/origin/" .. name .. "\n" })
-  assert(other.branch:match("^naive/reparar%-sesion%-ui%-lock%-%x%x%x%x$"))
-  t.eq("/trees/project/" .. other.branch:gsub("/", "-"), other.cwd)
+t.it("asks for an English branch from an existing title and suffixes collisions", function()
+  local session = { id = 1, provider = "codex", title = "Reparar sesión" }
+  local question
+  naive.agent.providers.codex = function(q)
+    question = q
+    return { branch = "fix-session" }
+  end
+  naive.task._invoke(function()
+    local tree = create(session)
+    t.eq("naive/fix-session", tree.branch)
+    t.eq("/trees/project/naive-fix-session", tree.cwd)
+    assert(question.text:find("in English", 1, true))
+    t.eq("Reparar sesión", naive.json.decode(question.text:match("[^\n]+$")).title)
+    t.eq({ "branch" }, naive.json.decode(question.schema).required)
+    session.queued = true
+    local other = create(session, { refs = "refs/remotes/origin/" .. tree.branch .. "\n" })
+    assert(other.branch:match("^naive/fix%-session%-%x%x%x%x$"))
+    t.eq("/trees/project/" .. other.branch:gsub("/", "-"), other.cwd)
+    t.eq("Reparar sesión", session.title)
+  end)
+end)
+
+t.it("never falls back to a localized title when naming is unavailable", function()
+  local session = { id = 1, provider = "codex", title = "Reparar sesión" }
+  naive.task._invoke(function()
+    naive.agent.providers.codex = function() return { branch = "Reparar sesión" } end
+    assert(create(session, { wt = true }).branch:match("^naive/%x+$"))
+    naive.agent.providers.codex = nil
+    assert(create(session).branch:match("^naive/%x+$"))
+  end)
 end)
 
 local function queued()
@@ -100,7 +123,6 @@ t.it("uses one request for Git, the directory and the accepted title", function(
     return { language = "es", title = "Desplazamiento", branch = "fix-scroll" }
   end
   app:turn("Arreglar scroll", "Listo")
-  -- Run setup before the queued session.start listener.
   table.insert(queue, 1, function()
     local tree = create(session)
     t.eq("naive/fix-scroll", tree.branch)
@@ -137,7 +159,7 @@ end)
 t.it("rejects unsafe names and never reuses a different queued prompt", function()
   local session = queued()
   naive.task._invoke(function()
-    for _, name in ipairs({ "", "../escape", "bad--slug", "a/b", string.rep("x", 49), 7, "valid" }) do
+    for _, name in ipairs({ "", "../escape", "bad--slug", "-bad", "bad-", "Bad", "a/b", string.rep("x", 49), 7, "valid" }) do
       naive.sessions.turns = function() return { { prompt = tostring(name) } } end
       naive.agent.providers.codex = function() return { branch = name } end
       local tree = create(session)

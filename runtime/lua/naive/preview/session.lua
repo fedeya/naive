@@ -1,5 +1,3 @@
--- Recreate the linked panel from a private copy, so even commands which
--- edit notes cannot write through to the original epic.
 local M = {}
 function M.restore(arg)
   local paths = assert(naive.json.decode(arg))
