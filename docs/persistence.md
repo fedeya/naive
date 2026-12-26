@@ -28,7 +28,7 @@ Terminals normally [share one running workspace](server.md), so they need none o
 
 ## Schema migrations
 
-Each client opens one asynchronous SQLx connection and holds a shared lock on `naive.lock`. A migration needs that lock exclusively, so the schema cannot change under a running workspace. If one from an incompatible version is running, startup stops after two seconds and asks you to close it. The binary embeds the [SQL migrations](../crates/naive-store/migrations) at build time. Starting the workspace applies pending migrations automatically. Building and running Naive requires neither a development database nor the SQLx CLI.
+Each client opens one asynchronous SQLx connection and holds a shared lock on `naive.lock`. Enabling SQLite write-ahead logging (WAL) and applying migrations both require the exclusive lock. This lets concurrent clients start against a new database without racing to change its journal mode. If one from an incompatible version is running, startup stops after two seconds and asks you to close it. The binary embeds the [SQL migrations](../crates/naive-store/migrations) at build time. Starting the workspace applies pending migrations automatically. Building and running Naive requires neither a development database nor the SQLx CLI.
 
 Earlier releases recorded migrations 1 and 2 in SQLite's `user_version`. On first open, the [store](../crates/naive-store/src/lib.rs) registers those completed migrations with SQLx and applies any remaining ones in the same transaction. Later launches verify the checksums in `_sqlx_migrations`. A failed migration rolls back and stops startup.
 
