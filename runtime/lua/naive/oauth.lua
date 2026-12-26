@@ -34,6 +34,7 @@ function M.open(url) require("naive.links").external(url) end
 
 ---@class Naive.OAuthStatus
 ---@field state "signed_out"|"signing_in"|"signed_in"
+---@field retrying? boolean A refresh grant is available while the access token is unusable.
 ---@field renewing? boolean A renewal is in progress.
 ---@field problem? string Why the last sign-in or renewal failed.
 ---@field url? string The page to open while signing in.
@@ -129,25 +130,35 @@ local function loopback(host)
   return host == "localhost" or host == "127.0.0.1" or host == "[::1]"
 end
 
----Whether a credential may travel to this address. Plain HTTP only reaches
----this machine, and only for a service that is itself on this machine, so a
----remote service cannot point Naive at a local port.
----@param url unknown
----@param here boolean The service being signed in to is on this machine.
-local function trusted(url, here)
-  local parts = parse(url)
-  if not parts or not here and loopback(parts.host) then return false end
-  return parts.scheme == "https" or parts.scheme == "http" and here and loopback(parts.host)
+-- Refuse ambiguous numeric spellings instead of applying a different
+-- interpretation from the HTTP client (short, decimal, octal and hex IPv4).
+local function private_host(host)
+  host = host:gsub("%.+$", "")
+  if host == "localhost" or host:match("%.localhost$") then return true end
+  if host:sub(1, 1) == "[" then
+    -- Only native global unicast addresses. This also excludes IPv4-mapped
+    -- literals, loopback, unspecified, link-local and unique local addresses.
+    return not host:match("^%[[23]%x%x%x:[%x:]+%]$")
+  end
+  if not host:match("^[a-z0-9%.%-]+$") then return true end
+  local last = host:match("([^.]+)$") or ""
+  if not last:match("^%d+$") and not last:match("^0x%x*$") then return false end
+  local a, b, c, d = host:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+  if not a then return true end
+  for _, part in ipairs({ a, b, c, d }) do
+    if part:match("^0%d") or tonumber(part) > 255 then return true end
+  end
+  a, b = tonumber(a), tonumber(b)
+  return a == 0 or a == 10 or a == 127 or a >= 224 or a == 169 and b == 254
+    or a == 172 and b >= 16 and b <= 31 or a == 192 and b == 168 or a == 100 and b >= 64 and b <= 127
 end
 
----Whether `resource` names `url` or a parent of it on the same origin.
----@param resource unknown
----@param url string
-local function covers(resource, url)
-  local a, b = parse(resource), parse(url)
-  if not a or not b or a.origin ~= b.origin then return false end
-  local base, full = a.path:gsub("/+$", ""), b.path:gsub("/+$", "")
-  return full == base or full:sub(1, #base + 1) == base .. "/"
+-- This checks literal addresses only. A DNS name could still resolve to
+-- a private address. Plain HTTP is limited to an explicitly local service.
+local function trusted(url, here)
+  local parts = parse(url)
+  if not parts or not here and private_host(parts.host) then return false end
+  return parts.scheme == "https" or parts.scheme == "http" and here and loopback(parts.host)
 end
 
 ---What a `WWW-Authenticate` header asks for, such as `resource_metadata`,
@@ -221,9 +232,9 @@ Account.__index = Account
 local accounts = {}
 
 ---@param self Naive.OAuthAccount
-local function changed(self)
+local function changed(self, event)
   for watcher in pairs(self.watchers) do
-    if not pcall(watcher) then naive.notify("OAuth · could not update a sign-in watcher") end
+    if not pcall(watcher, event) then naive.notify("OAuth · could not update a sign-in watcher") end
   end
 end
 
@@ -238,10 +249,28 @@ local function read(self)
   local record = text and naive.json.decode(text)
   -- A file for another account, or one that nobody can read, is no sign-in.
   if type(record) ~= "table" or record.name ~= self.name or record.resource ~= self.resource then return end
-  if type(record.client) ~= "table" or type(record.client.id) ~= "string" then return end
-  if record.access_token and not bearer(record.access_token) then return end
-  if record.expires_at and math.type(record.expires_at) ~= "integer" then return end
-  if record.renewed_at and math.type(record.renewed_at) ~= "integer" then return end
+  local app = record.client
+  if type(app) ~= "table" or type(app.id) ~= "string" or app.id == "" then return end
+  if not trusted(record.issuer, self.here) or app.issuer ~= record.issuer then return end
+  if self.opts.issuer and self.opts.issuer ~= record.issuer then return end
+  if app.method ~= "none" and app.method ~= "client_secret_post" and app.method ~= "client_secret_basic" then return end
+  if app.registered ~= nil and type(app.registered) ~= "boolean" then return end
+  if app.secret ~= nil and type(app.secret) ~= "string" then return end
+  if app.expires_at ~= nil and math.type(app.expires_at) ~= "integer" then return end
+  if app.registered or app.redirect ~= nil then
+    local port = type(app.redirect) == "string" and tonumber(app.redirect:match("^http://127%.0%.0%.1:(%d+)/callback$"))
+    if not port or port < 1 or port > 65535 then return end
+  end
+  if record.scope ~= nil and type(record.scope) ~= "string" then return end
+  if record.refresh_token ~= nil and (type(record.refresh_token) ~= "string" or record.refresh_token == "") then return end
+  if record.access_token ~= nil and not bearer(record.access_token) then return end
+  if record.expires_at ~= nil and math.type(record.expires_at) ~= "integer" then return end
+  if record.renewed_at ~= nil and math.type(record.renewed_at) ~= "integer" then return end
+  if record.revocation_endpoint ~= nil and not trusted(record.revocation_endpoint, self.here) then return end
+  if record.access_token or record.refresh_token then
+    if not trusted(record.token_endpoint, self.here) then return end
+    if record.target ~= self.resource and record.target ~= parse(self.resource).origin then return end
+  end
   return record
 end
 
@@ -257,11 +286,16 @@ end
 ---@param after? integer Seconds to wait instead.
 local function schedule(self, after)
   local record = self.record
-  if not (record and record.expires_at and next(self.watchers)) then return end
+  if not (record and next(self.watchers)) then return end
+  if after then
+    naive.defer(after * 1000, self.renew)
+    return
+  end
+  if not record.expires_at then return end
   local life = record.expires_at - (record.renewed_at or M.now())
   local lead = record.refresh_token and math.min(300, math.max(life // 5, 1)) or 0
   -- A token that lives for seconds should not keep the workspace busy.
-  local wait = math.min(after or math.max(record.expires_at - lead - M.now(), 1), 86400 * 20)
+  local wait = math.min(math.max(record.expires_at - lead - M.now(), 1), 86400 * 20)
   naive.defer(wait * 1000, self.renew)
 end
 
@@ -272,32 +306,32 @@ end
 local function discover(self, asked)
   local target = assert(parse(self.resource))
   local path = target.path:gsub("/+$", "")
-  local places = { asked.resource_metadata }
-  if path ~= "" then places[#places + 1] = target.origin .. "/.well-known/oauth-protected-resource" .. path end
-  places[#places + 1] = target.origin .. "/.well-known/oauth-protected-resource"
-
+  local well = target.origin .. "/.well-known/oauth-protected-resource"
   local described, other
-  local function look(place)
+  -- RFC 9728 §3.3 binds a challenge to the requested resource, and a
+  -- constructed URL to the identifier used to construct that URL.
+  local function look(place, expected)
     local found = trusted(place, self.here) and document(place)
     if not found then return end
-    -- Metadata for another service would send its tokens here.
-    if covers(found.resource, self.resource) and strings(found.authorization_servers) then
+    if found.resource == expected and strings(found.authorization_servers) then
       described = found
     else
       other = true
     end
   end
-  for i = 1, #places do
-    if not described then look(places[i]) end
-  end
-  if not described and not asked.resource_metadata then
-    -- A service may only say where its metadata is when it refuses a request.
+  if asked.resource_metadata then look(asked.resource_metadata, self.resource) end
+  if not described and path ~= "" then look(well .. path, self.resource) end
+  if not described and asked.resource_metadata ~= well then look(well, target.origin) end
+  if not described and not asked.resource_metadata and not self.opts.issuer then
     local probe = request(self.resource, { method = "GET", timeout = 5000, headers = { accept = "application/json" } })
-    local place = not probe.error and M.challenge(probe.headers["www-authenticate"]).resource_metadata
-    if place then
-      asked.scope = asked.scope or M.challenge(probe.headers["www-authenticate"]).scope
-      look(place)
+    local challenge = not probe.error and M.challenge(probe.headers["www-authenticate"])
+    if challenge and challenge.resource_metadata then
+      asked.scope = asked.scope or challenge.scope
+      look(challenge.resource_metadata, self.resource)
     end
+  end
+  if not described and not other and self.opts.issuer then
+    described = { resource = self.resource, authorization_servers = { self.opts.issuer } }
   end
   if not described then
     fail(other and "its sign-in details describe another server" or "it offers no sign-in that Naive can use")
@@ -431,6 +465,20 @@ local function grant(endpoint, app, params)
     return answer
   end
   return nil, codes[answer.error] and answer.error or nil
+end
+
+-- Revocation is best effort. Never revoke a token adopted by a different
+-- workspace, even if the issuer repeated it in a late response.
+local function revoke(self, endpoint, app, tokens, kept)
+  if not tokens or not trusted(endpoint, self.here) then return end
+  local secret = app.secret or app.method ~= "none" and app.id == self.opts.client_id and self.opts.client_secret or nil
+  local client = { id = app.id, secret = secret, method = app.method }
+  for _, field in ipairs({ "refresh_token", "access_token" }) do
+    local token = tokens[field]
+    if type(token) == "string" and not (kept and kept[field] == token) then
+      naive.task.spawn(function() pcall(grant, endpoint, client, { token = token }) end)
+    end
+  end
 end
 
 ---@param record table
@@ -602,7 +650,10 @@ local function sign_in(self, attempt, asked)
     grant_type = "authorization_code", code = code, redirect_uri = redirect, code_verifier = verifier,
     resource = found.resource,
   })
-  current()
+  if self.attempt ~= attempt then
+    revoke(self, found.meta.revocation_endpoint, app, tokens, self.record)
+    return
+  end
   if not tokens then
     fail(refused and ("the sign-in server refused the answer (%s)"):format(refused)
       or "the sign-in server did not issue a token")
@@ -619,8 +670,10 @@ local function sign_in(self, attempt, asked)
   self.record = record
   if not pcall(write, self) then
     self.record = previous
+    revoke(self, found.meta.revocation_endpoint, app, tokens, previous)
     fail("could not save the sign-in")
   end
+  self.blocked = nil
   schedule(self)
 end
 
@@ -650,7 +703,7 @@ function Account:sign_in(opts)
     if not ok then
       self.problem = type(problem) == "table" and rawget(problem, safe) or "the sign-in failed"
     end
-    changed(self)
+    changed(self, ok and "signed_in" or nil)
   end)
 end
 
@@ -664,20 +717,29 @@ function Account:cancel()
 end
 
 ---@param self Naive.OAuthAccount
-local function renew(self)
-  local before = self.record
+local function acquire(self)
   local lock, _, code = naive.fs.lock(self.file .. ".lock")
-  for _ = 1, 40 do
+  for _ = 1, M.request_timeout // 250 + 8 do
     if lock or code ~= "locked" then break end
     -- Another workspace is renewing the same sign-in.
     naive.sleep(250)
     lock, _, code = naive.fs.lock(self.file .. ".lock")
   end
+  return lock
+end
+
+local function same_grant(a, b)
+  return a and b and a.access_token == b.access_token and a.refresh_token == b.refresh_token
+end
+
+local function renew(self)
+  local before = self.record
+  local lock = acquire(self)
   if not lock then fail("could not lock the sign-in") end
   local ok, problem = pcall(function()
     if self.record ~= before then return end
     local saved = read(self)
-    if not before or not saved or saved.access_token ~= before.access_token then
+    if not same_grant(before, saved) then
       -- Someone else renewed it or signed out. Theirs is the current one.
       if self.record == before then self.record = saved end
       return
@@ -688,11 +750,11 @@ local function renew(self)
     local tokens, refused = grant(before.token_endpoint, { id = app.id, secret = secret, method = app.method }, {
       grant_type = "refresh_token", refresh_token = before.refresh_token, resource = before.target,
     })
-    if self.record ~= before then return end
     -- A different workspace can sign out while this request is in flight.
     local latest = read(self)
-    if not latest or latest.access_token ~= before.access_token then
-      self.record = latest
+    if self.record ~= before or not same_grant(before, latest) then
+      revoke(self, before.revocation_endpoint, app, tokens, latest)
+      if self.record == before then self.record = latest end
       return
     end
     if tokens then
@@ -727,16 +789,17 @@ function Account:refresh(rejected)
     self.rejected = nil
     if not ok and self.record ~= previous and (not self.record or self.record.access_token) then return end
     if ok then
-      self.problem = nil
+      self.problem, self.blocked = nil, nil
       schedule(self)
     else
       self.problem = type(problem) == "table" and rawget(problem, safe) or "could not renew the sign-in"
-      -- Try again while the old token still works.
-      local ends = self.record and self.record.expires_at
-      if refused or ends and ends <= M.now() then
-        if self.record and self.record.access_token then return self:forget(self.problem) end
-      elseif ends then
-        schedule(self, math.min(60, ends - M.now()))
+      -- A rejected or expired access token cannot authorize requests. Keep
+      -- the shared grant intact through an outage or a busy file lock.
+      local record = self.record
+      if record and record.refresh_token then
+        if refused then self.blocked = record end
+        local left = record.expires_at and record.expires_at - M.now()
+        schedule(self, left and left > 0 and math.min(60, left) or 60)
       end
     end
     changed(self)
@@ -749,9 +812,22 @@ end
 function Account:forget(problem)
   local record = self.record
   if not (record and record.access_token) then return end
-  self.record = { client = record.client, issuer = record.issuer, scope = record.scope }
-  self.problem = problem
-  pcall(write, self)
+  local lock = acquire(self)
+  if not lock then
+    self.blocked, self.problem = record, "could not lock the sign-in"
+    schedule(self, 60)
+  else
+    local saved = read(self)
+    if self.record == record and same_grant(record, saved) then
+      self.record = { client = record.client, issuer = record.issuer, scope = record.scope }
+      self.problem = problem
+      pcall(write, self)
+    elseif self.record == record then
+      self.record, self.problem = saved, nil
+      schedule(self)
+    end
+    lock:release()
+  end
   changed(self)
 end
 
@@ -759,7 +835,7 @@ end
 function Account:reload()
   if self.attempt or self.renewing then return end
   local saved, record = read(self), self.record
-  if (saved and saved.access_token) == (record and record.access_token) then return end
+  if saved == record or same_grant(saved, record) then return end
   self.record, self.problem = saved, nil
   schedule(self)
   changed(self)
@@ -773,14 +849,8 @@ function Account:sign_out()
   local removed, _, why = naive.fs.remove(self.file)
   if not removed and why ~= "not_found" then self.problem = "could not remove the saved sign-in" end
   changed(self)
-  local token = record and (record.refresh_token or record.access_token)
-  if not (token and record.revocation_endpoint and trusted(record.revocation_endpoint, self.here)) then return end
-  local app = record.client
-  local secret = app.secret or app.method ~= "none" and app.id == self.opts.client_id and self.opts.client_secret or nil
-  naive.task.spawn(function()
-    -- The tokens are gone here either way.
-    pcall(grant, record.revocation_endpoint, { id = app.id, secret = secret, method = app.method }, { token = token })
-  end)
+  self.blocked = nil
+  if record then revoke(self, record.revocation_endpoint, record.client, record) end
 end
 
 ---The access token, or nothing while signed out. Send it as
@@ -788,7 +858,7 @@ end
 ---@return string? token
 function Account:token()
   local record = self.record
-  if not record or record.expires_at and record.expires_at <= M.now() then return nil end
+  if not record or self.blocked == record or record.expires_at and record.expires_at <= M.now() then return nil end
   return record.access_token
 end
 
@@ -798,6 +868,7 @@ function Account:status()
   local signed = self:token() ~= nil
   return {
     state = attempt and "signing_in" or signed and "signed_in" or "signed_out",
+    retrying = not signed and record and record.refresh_token and true or nil,
     renewing = self.renewing, problem = self.problem, url = attempt and attempt.url or nil,
     expires_at = signed and record.expires_at or nil, renewed_at = signed and record.renewed_at or nil,
   }
@@ -805,7 +876,7 @@ end
 
 ---Run `changed` after every change. While somebody watches, the token is
 ---renewed before it ends.
----@param watcher fun()
+---@param watcher fun(event?: "signed_in")
 ---@return fun() unwatch
 function Account:watch(watcher)
   assert(type(watcher) == "function", "expected a function")
@@ -842,13 +913,13 @@ function M.account(opts)
   if not account then
     local digest = naive.crypto.sha256(key):sub(1, 16):gsub(".", function(char) return ("%02x"):format(char:byte()) end)
     account = setmetatable({
-      name = opts.name, resource = opts.resource, watchers = {},
+      name = opts.name, resource = opts.resource, opts = opts, watchers = {},
       file = naive.fs.join(naive.paths.data("oauth"), digest .. ".json"),
       here = target.scheme == "http" or loopback(target.host),
     }, Account)
     account.renew = function()
       local record = account.record
-      if not (record and record.expires_at and next(account.watchers)) then return end
+      if not (record and (record.expires_at or record.refresh_token) and next(account.watchers)) then return end
       if not account:refresh() then account:forget("the sign-in ended · sign in again") end
     end
     account.record = read(account)

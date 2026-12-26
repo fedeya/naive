@@ -1035,6 +1035,14 @@ do
     assert(screen:find("sign in needed", 1, true), screen)
     assert(screen:find("Ctrl-s sign in", 1, true) and screen:find("Ctrl-x sign out", 1, true), screen)
   end
+  inspector:feed("<Esc><Esc>")
+  inspector:lua([[
+    require("naive.oauth").account = function()
+      return { status = function() return { state = "signing_in", url = "https://example.com/auth" } end }
+    end
+  ]])
+  inspector:feed(":mcp<CR>")
+  assert(inspector:screen():find("x cancel", 1, true), inspector:screen())
 end
 
 -- Only active actions appear in the footer. A key pressed during loading

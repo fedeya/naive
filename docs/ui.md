@@ -350,7 +350,7 @@ end)
 - `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
 - `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs. `opts.on_empty()` runs when filtering removes the last match.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
-- Use `opts.actions` for additional ways to choose an item. Each action has a `key`, a short `desc` for the footer and a `run(item)` callback. The picker shows actions in declaration order as space permits. Both modes use these bindings. Per-mode `opts.keys` entries override them, including `false` to disable a key. Actions take precedence over `picker.keys`.
+- Use `opts.actions` for additional ways to choose an item. Each action has a `key`, a short `desc` for the footer (text or a function of the selected item, which may be nil) and a `run(item)` callback. The picker shows actions in declaration order as space permits. Both modes use these bindings. Per-mode `opts.keys` entries override them, including `false` to disable a key. Actions take precedence over `picker.keys`.
 - An action receives the selected item and skips the default `choose` callback. If the caller awaits `naive.ui.select`, the action runs and the call returns `nil`. With no matches the picker stays open. During loading it remembers the action until the items arrive or the user changes the filter.
 - Set `opts.keep_open = true` to stay open until the action succeeds. Project pickers use it so you can correct a path.
 - `opts.header`, `prompt`, `action`, `placeholder` and `empty` change the labels.
@@ -965,7 +965,7 @@ end, { desc = "Follow the builds channel" })
 
 ### Sign in from a plugin
 
-Use [`naive.oauth`](../runtime/lua/naive/oauth.lua) with any HTTP service offering protected resource metadata and OAuth authorization server or OpenID Connect discovery. For instance, an issue tracker can sign in from a key binding.
+Use [`naive.oauth`](../runtime/lua/naive/oauth.lua) with an HTTP service offering OAuth authorization server or OpenID Connect discovery. If the service lacks protected resource metadata, pass the trusted authorization server URL as `issuer`. When metadata exists it must list that issuer. For instance, an issue tracker can sign in from a key binding.
 
 ```lua
 local account = require("naive.oauth").account({

@@ -197,7 +197,8 @@ end
 ---@param name string
 ---@param signed_in boolean Naive has a token and is renewing it.
 ---@return string
-function M.hint(name, signed_in)
+function M.hint(name, signed_in, pending)
+  if pending then return ("Finish signing in to %s in the browser, then try on the next turn."):format(name) end
   if signed_in then
     return ("Naive is renewing its sign-in to the MCP server %s. Try again in a moment. "
       .. "If it keeps failing, ask the user to type :mcp in Naive and sign in to %s again."):format(name, name)
@@ -221,7 +222,7 @@ local function request(name, spec, session)
     if token then options.headers.Authorization = "Bearer " .. token end
     -- The challenge says where to sign in and what to ask for.
     options.report = { "www-authenticate" }
-    options.replace = { [401] = M.hint(name, token ~= nil) }
+    options.replace = { [401] = M.hint(name, token ~= nil, account:status().state == "signing_in") }
   end
   options.on_result = function(result)
     local route = (routes[session] or {})[name]
@@ -229,13 +230,16 @@ local function request(name, spec, session)
     local account = route.account
     local ok, problem, hint = M.judge(result)
     local asked = account and result.headers and result.headers["www-authenticate"]
-    if asked and (result.status == 401 or result.status == 403) then route.challenge = asked end
+    if asked and (result.status == 401 or result.status == 403) then
+      if result.status == 403 and oauth.challenge(asked).error == "insufficient_scope" then route.step_up = true end
+      if not route.step_up or result.status == 403 then route.challenge = asked end
+    end
     if account and (result.status == 401 or result.status == 403) then
       ok, problem, hint = M.refused(account, result)
     elseif account and ok and signed[account] then
       signed[account].refusals = 0
     end
-    if ok ~= nil then route.last = { ok = ok, problem = problem, hint = hint, at = os.time() } end
+    if ok ~= nil and (not route.step_up or result.status == 403) then route.last = { ok = ok, problem = problem, hint = hint, at = os.time() } end
   end
   -- The host ended it with its session.
   options.on_close = function()
@@ -259,6 +263,7 @@ function M.refused(account, result)
     return false, "more access needed", "sign in again to grant it"
   end
   local status, track = account:status(), signed[account]
+  if status.state == "signing_in" then return false, "signing in" end
   if status.state ~= "signed_in" then return false, "sign in needed" end
   if status.renewing then
     account:refresh(true)
@@ -277,14 +282,17 @@ end
 local function follow(account)
   if signed[account] then return end
   local track = { refusals = 0 }
-  track.unwatch = account:watch(function()
+  track.unwatch = account:watch(function(event)
     local status = account:status()
     -- Every relay of this server gets the token that the account has now.
     for session, open in pairs(routes) do
       for server, route in pairs(open) do
         if route.account == account then
           if not route.relay:set(request(server, route.spec, session)) then route.relay:close() end
-          if status.state == "signed_in" and not status.problem then route.last, route.challenge = nil, nil end
+          if event == "signed_in" then route.step_up = nil end
+          if not route.step_up and status.state == "signed_in" and not status.problem then
+            route.last, route.challenge = nil, nil
+          end
         end
       end
     end
@@ -368,7 +376,7 @@ function M.sign_in(name, ctx)
   -- A sign-in can start before the first turn. Only listen for its progress
   -- until it finishes, even when the browser never returns.
   local unwatch, url
-  unwatch = account:watch(function()
+  unwatch = account:watch(function(event)
     local status = account:status()
     if status.state == "signing_in" then
       if status.url and status.url ~= url then
@@ -380,7 +388,7 @@ function M.sign_in(name, ctx)
     unwatch()
     if status.problem then
       naive.notify(("Could not sign in to %s · %s"):format(name, status.problem))
-    elseif status.state == "signed_in" then
+    elseif event == "signed_in" then
       if signed[account] then signed[account].refusals = 0 end
       naive.notify("Signed in to " .. name)
     end
@@ -441,13 +449,16 @@ function M.show()
         accounts, item.oauth = true, true
         detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the sign-in"
         if sign.state == "signing_in" then
-          item.state, item.url = "signing in", sign.url
+          item.state, item.url, item.pending = "signing in", sign.url, true
           detail[#detail + 1] = "Signing in · finish in the browser, or press Ctrl-x to stop"
           if sign.url then
             pending = true
             detail[#detail + 1] = "If no browser opened, press Ctrl-y to copy this address and open it yourself"
             detail[#detail + 1] = sign.url
           end
+        elseif sign.retrying then
+          item.state = "retrying"
+          detail[#detail + 1] = "Waiting to renew the sign-in" .. (sign.problem and " · " .. sign.problem or "")
         elseif sign.state == "signed_out" then
           item.state, item.icon = sign.problem and "sign-in failed" or "sign in needed", icons.error
           detail[#detail + 1] = sign.problem and ("Sign-in failed · %s · press Ctrl-s to try again"):format(sign.problem)
@@ -500,7 +511,14 @@ function M.show()
     -- Only a session with a server that signs in has something to do here.
     actions = accounts and {
       { key = "<C-s>", desc = "sign in", run = on_account(function(name) M.sign_in(name, ctx) end) },
-      { key = "<C-x>", desc = "sign out", run = on_account(function(name) M.sign_out(name, ctx) end) },
+      {
+        key = "<C-x>", desc = function(item) return item and item.pending and "cancel" or "sign out" end,
+        run = on_account(function(name, item)
+          if not item.pending then return M.sign_out(name, ctx) end
+          local account = M.account(name, ctx)
+          if account then account:cancel() end
+        end),
+      },
       pending and {
         key = "<C-y>", desc = "copy URL",
         run = on_account(function(name, item)

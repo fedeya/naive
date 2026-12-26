@@ -169,6 +169,116 @@ t.describe("OAuth sign-in", function()
     t.eq(1, #world.to("https://auth.example.com/register"))
   end)
 
+  case("recovers after expiry without deleting the refresh grant", function(world)
+    local docs = account(world)
+    start(world, docs)
+    world.approve()
+    world.refuse = "temporarily_unavailable"
+    world.advance(3601)
+    t.eq(nil, docs:token())
+    assert(world.saved():find("refresh-1", 1, true))
+    world.refuse = nil
+    world.advance(60)
+    t.eq("access-2", docs:token())
+  end)
+
+  case("rejects a tenant claiming its origin in a challenge", function(world)
+    local docs = account(world)
+    world.protected.resource = "https://mcp.example.com"
+    world.routes[world.server .. "/meta"] = world.routes["https://mcp.example.com/.well-known/oauth-protected-resource/mcp"]
+    start(world, docs, { challenge = 'Bearer resource_metadata="' .. world.server .. '/meta"' })
+    t.eq(nil, world.opened)
+  end)
+
+  local function another(world)
+    package.loaded["naive.oauth"] = nil
+    local other = require("naive.oauth")
+    other.now = oauth.now
+    return other.account({ name = "docs", resource = world.server })
+  end
+
+  case("waits beyond a request deadline without overwriting a competing renewal", function(world)
+    local docs = account(world)
+    start(world, docs)
+    world.approve()
+    local other, elapsed, sleep = another(world), 0, naive.sleep
+    local lock = assert(naive.fs.lock(docs.file .. ".lock"))
+    naive.sleep = function(ms) elapsed = elapsed + ms end
+    world.act(function() other:refresh(true) end)
+    naive.sleep = sleep
+    lock:release()
+    assert(elapsed > oauth.request_timeout, elapsed)
+    assert(world.saved():find("refresh-1", 1, true))
+    world.act(function() docs:refresh() end)
+    t.eq("access-2", docs:token())
+  end)
+
+  case("a stale workspace cannot forget another workspace's renewal", function(world)
+    local docs = account(world)
+    start(world, docs)
+    world.approve()
+    local other = another(world)
+    world.act(function() docs:refresh() other:forget() end)
+    t.eq("access-2", other:token())
+    assert(world.saved():find("refresh-2", 1, true))
+  end)
+
+  case("never requests remote metadata from a local or private literal", function(world)
+    local docs = account(world)
+    for _, host in ipairs({ "127.0.0.2", "127.1", "2130706433", "0.0.0.0", "[::ffff:127.0.0.1]",
+        "localhost.", "10.0.0.1", "169.254.169.254", "172.16.1.2", "192.168.0.1", "0x7f000001",
+        "0177.0.0.1", "[::]", "[fc00::1]", "[fe80::2]", "[::ffff:7f00:1]", "%31%32%37.1" }) do
+      local url = "https://" .. host .. "/meta"
+      start(world, docs, { challenge = 'Bearer resource_metadata="' .. url .. '"' })
+      t.eq(0, #world.to(url), host)
+      world.act(function() docs:cancel() end)
+    end
+  end)
+
+  for _, during in ipairs({ "exchange", "renewal" }) do
+    case("revokes tokens discarded during " .. during, function(world)
+      local docs = account(world)
+      world.meta.revocation_endpoint = world.issuer .. "/revoke"
+      start(world, docs)
+      if during == "renewal" then world.approve() end
+      local grant = world.routes[world.meta.token_endpoint]
+      world.routes[world.meta.token_endpoint] = function(request)
+        local result = grant(request)
+        if during == "renewal" then docs:sign_out() else docs:cancel() end
+        return result
+      end
+      if during == "renewal" then world.act(function() docs:refresh() end) else world.approve() end
+      local revoked = {}
+      for _, request in ipairs(world.to(world.meta.revocation_endpoint)) do revoked[request.form.token] = true end
+      local id = during == "exchange" and "1" or "2"
+      assert(revoked["access-" .. id] and revoked["refresh-" .. id])
+      t.eq(nil, docs:token())
+    end)
+  end
+
+  case("ignores damaged registration data and lets sign-out clear it", function(world)
+    local docs = account(world)
+    start(world, docs)
+    world.approve()
+    local record = naive.json.decode(naive.fs.read(docs.file))
+    record.client.redirect = 42
+    assert(naive.fs.write(docs.file, naive.json.encode(record)))
+    local other = another(world)
+    start(world, other)
+    t.eq("signing_in", other:status().state)
+    world.act(function() other:sign_out() end)
+    t.eq(nil, naive.fs.read(docs.file))
+  end)
+
+  case("discovers a configured issuer without protected resource metadata", function(world)
+    world.routes["https://mcp.example.com/.well-known/oauth-protected-resource/mcp"] = nil
+    local docs = account(world, { issuer = world.issuer })
+    start(world, docs)
+    t.eq(world.server, world.asked().resource)
+    world.approve()
+    t.eq("signed_in", docs:status().state)
+  end)
+
   case("adopts a token that another workspace renewed", function(world)
     local docs = account(world)
     start(world, docs)
@@ -409,7 +519,11 @@ t.describe("OAuth sign-in", function()
     t.eq("it offers no sign-in that Naive can use", problem(function() end, function() world.routes[well] = route end))
     t.eq(0, #world.to("https://evil.example"))
     t.eq(0, world.listeners)
-    -- A parent of the address on the same host may describe it.
+    -- A tenant's document cannot claim the entire origin.
+    t.eq("its sign-in details describe another server", with(protected, "resource", "https://mcp.example.com"))
+    -- The root document may describe the root.
+    world.routes[well] = nil
+    world.routes["https://mcp.example.com/.well-known/oauth-protected-resource"] = route
     protected.resource = "https://mcp.example.com"
     start(world, docs)
     t.eq("https://mcp.example.com", world.asked().resource)

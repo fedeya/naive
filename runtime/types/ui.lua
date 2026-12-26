@@ -294,7 +294,7 @@
 
 ---@class Naive.SelectAction<T>
 ---@field key string Binding in both picker modes.
----@field desc string Short label shown in the footer.
+---@field desc string|fun(item: T?): string Short label shown in the footer for the current item.
 ---@field run fun(item: T) Handles the selection instead of the default callback.
 
 ---@class Naive.SelectOptions<T>
