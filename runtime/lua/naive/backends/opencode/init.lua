@@ -5,7 +5,7 @@ local worker = naive --[[@as Naive.Worker]]
 local transcript = require("naive.backends.opencode.transcript")
 local history = require("naive.backends.opencode.history")
 local empty = worker.json.decode("[]")
-local ordered = require("naive.backends.servers")
+local ordered = require("naive.backends.servers").ordered
 local private = require("naive.backends.private")
 
 local function problem(err)

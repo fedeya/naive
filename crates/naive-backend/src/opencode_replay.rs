@@ -894,3 +894,43 @@ fn native_title_is_bound_to_the_first_prompt_even_if_it_arrives_after_the_turn()
         );
     }
 }
+
+#[test]
+fn opencode_resumes_with_current_servers_on_every_revision() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    let mut previous = None;
+    for revision in ["first", "second"] {
+        ws.set_draft(id, "test".into());
+        let mut submission = ws.submit(id).unwrap();
+        submission.integration = Some(Box::new(
+            json!({"servers":{"docs":{"url":"https://example.com","revision":revision}}}),
+        ));
+        let req = p.begin(Action::Submit(submission), true, &mut ws);
+        assert_eq!(
+            req["method"],
+            if previous.is_some() {
+                "session/resume"
+            } else {
+                "session/new"
+            }
+        );
+        assert_ne!(previous, Some(p.process));
+        previous = Some(p.process);
+        assert_eq!(
+            req["params"]["mcpServers"],
+            json!([{"type":"http","name":"docs","url":"https://example.com","headers":[]}])
+        );
+        let prompt = send(
+            &mut ws,
+            p.receive(json!({"id":req["id"],"result":{"sessionId":"s"}}))
+                .unwrap(),
+        );
+        apply(
+            &mut ws,
+            p.receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+                .unwrap(),
+        );
+    }
+}

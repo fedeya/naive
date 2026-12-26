@@ -1107,3 +1107,39 @@ fn read_keeps_an_inline_image_and_text() {
     assert_eq!(item.info.data["thumbnail"]["height"], 2);
     assert_eq!(item.text, "[Image]\ncaption");
 }
+
+#[test]
+fn claude_reconnects_a_revised_server_before_sending_the_prompt() {
+    let mut agent = Agent::new();
+    let docs =
+        |revision| json!({"servers":{"docs":{"url":"http://127.0.0.1:9","revision":revision}}});
+    agent.submit_with("one", docs("a"));
+    agent.begin();
+    agent.finish();
+    agent.submit_with("two", docs("b"));
+    let req = agent.sent.last().unwrap();
+    assert_eq!(
+        req["request"],
+        json!({"subtype":"mcp_reconnect","serverName":"docs"})
+    );
+    agent.receive(json!({"type":"control_response","response":{"subtype":"success","request_id":req["request_id"]}}));
+    assert_eq!(agent.sent.last().unwrap()["message"]["content"], "two");
+    agent.begin();
+    agent.finish();
+    agent.submit_with("three", docs("b"));
+    assert_eq!(agent.sent.last().unwrap()["message"]["content"], "three");
+    assert_eq!(agent.started.len(), 1);
+    agent.begin();
+    agent.finish();
+
+    // An older CLI can reject the control. The prompt goes to the resumed process.
+    agent.submit_with("four", docs("c"));
+    let request = agent.sent.last().unwrap()["request_id"].clone();
+    agent.receive(json!({"type":"control_response","response":{
+        "subtype":"error","request_id":request,"error":"Unknown control"
+    }}));
+    assert_eq!(agent.killed.len(), 1);
+    agent.exit(Exit::default());
+    assert_eq!(pair(&agent.started[1], "--resume"), Some(CONVERSATION));
+    assert_eq!(agent.sent.last().unwrap()["message"]["content"], "four");
+}

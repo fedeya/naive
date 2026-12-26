@@ -1805,3 +1805,79 @@ fn following_a_mismatched_thread_does_not_start_a_turn() {
     assert!(session.turns.is_empty());
     assert_eq!(session.draft, "Unsent");
 }
+
+#[test]
+fn codex_resumes_a_revised_server_in_a_fresh_app_server() {
+    use crate::process::{Event, Request};
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let id = ws.open("/app".into());
+    let submit = |ws: &mut Workspace, revision: &str| {
+        ws.set_draft(id, "test".into()).unwrap();
+        let mut submission = ws.submit(id).unwrap();
+        submission.integration = Some(Box::new(
+            json!({"servers":{"docs":{"url":"https://example.com","revision":revision}}}),
+        ));
+        Action::Submit(submission)
+    };
+    p.command(submit(&mut ws, "one"));
+    p.receive(json!({"id":1,"result":{"thread":{"id":"saved"}}}));
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"first"}}})),
+    );
+    let completed = |id: &str| {
+        json!({"method":"turn/completed","params":{
+            "threadId":"saved","turn":{"id":id,"status":"completed"}
+        }})
+    };
+    apply(&mut ws, p.receive(completed("first")));
+    let output = p.command(submit(&mut ws, "two"));
+    let [
+        Output::Send(unsubscribe),
+        Output::Process(Request::Start(pid, _)),
+        Output::Process(Request::Send(_, init)),
+    ] = &output[..]
+    else {
+        panic!("{output:?}")
+    };
+    assert_eq!(unsubscribe["method"], "thread/unsubscribe");
+    assert_eq!(init["method"], "initialize");
+    let pid = *pid;
+    let output =
+        p.0.process(pid, Event::Message(json!({"id":init["id"],"result":{}})))
+            .unwrap();
+    let [_, Output::Process(Request::Send(_, resume))] = &output[..] else {
+        panic!("{output:?}")
+    };
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["threadId"], "saved");
+    assert_eq!(
+        resume["params"]["config"]["mcp_servers.docs"],
+        json!({"url":"https://example.com"})
+    );
+    let output =
+        p.0.process(
+            pid,
+            Event::Message(json!({"id":resume["id"],"result":{"thread":{"id":"saved"}}})),
+        )
+        .unwrap();
+    let [Output::Process(Request::Send(_, turn))] = &output[..] else {
+        panic!("{output:?}")
+    };
+    assert_eq!(turn["method"], "turn/start");
+    let started = json!({"id":turn["id"],"result":{"turn":{"id":"second"}}});
+    apply(&mut ws, p.0.process(pid, Event::Message(started)).unwrap());
+    // The original app-server can still send late events before it unloads.
+    assert!(p.receive(completed("second")).is_empty());
+    apply(
+        &mut ws,
+        p.0.process(pid, Event::Message(completed("second")))
+            .unwrap(),
+    );
+    let same = p.command(submit(&mut ws, "two"));
+    assert!(
+        matches!(&same[..], [Output::Process(Request::Send(target, request))]
+        if *target == pid && request["method"] == "turn/start")
+    );
+}

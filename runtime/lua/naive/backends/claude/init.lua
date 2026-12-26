@@ -86,6 +86,7 @@
 ---@class Naive.ClaudeConversation
 ---@field suggest? boolean Expect one suggestion after a successful result.
 ---@field integration? Naive.AgentIntegration
+---@field connected? table<string, Naive.McpServer>
 ---@field id? string
 ---@field cwd string Where Naive last asked it to work.
 ---@field located? string Where Claude went by itself. It returns there when resumed.
@@ -108,7 +109,8 @@
 local worker = naive --[[@as Naive.Worker]]
 local activity = require("naive.backends.activity")
 local compaction = require("naive.backends.compaction")
-local ordered = require("naive.backends.servers")
+local servers = require("naive.backends.servers")
+local ordered = servers.ordered
 local private = require("naive.backends.private")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
@@ -667,6 +669,7 @@ local function connect(_, flags)
       "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio",
     }
     local integration = conversation.integration
+    conversation.connected = integration and integration.servers
     local servers, env = mcp_servers(integration)
     if servers then
       table.insert(command, "--mcp-config")
@@ -768,7 +771,7 @@ local function connect(_, flags)
       conversation = { id = native_id, cwd = cwd, tasks = {}, used = 0, controls = {} }
       conversations[run.session] = conversation
     end
-    -- A running process keeps its servers. Any later one starts with these.
+    -- Any later process must start with the latest integration.
     conversation.integration = integration
     private.learn(integration)
     local moved = cwd ~= conversation.cwd and cwd ~= conversation.located
@@ -790,10 +793,27 @@ local function connect(_, flags)
     if conversation.process and #conversation.tasks > 0 then suggest = conversation.launch.suggest end
     conversation.suggest = run.from_draft and suggest
     local launch = options.launch(chosen, suggest)
+    local current = integration and integration.servers
+    local revised, restart = servers.changes(conversation.connected, current)
+    local function reconnect(index)
+      local name = revised[index]
+      if not name then
+        if #revised > 0 then conversation.connected = current end
+        return send(conversation)
+      end
+      control(conversation, { subtype = "mcp_reconnect", serverName = name }, function(_, err)
+        if err then
+          -- Older versions can still reconnect by resuming the conversation.
+          conversation.launch = launch
+          return conversation.process:kill()
+        end
+        reconnect(index + 1)
+      end)
+    end
     if not conversation.process then
       start(conversation, launch)
       send(conversation)
-    elseif moved or conversation.launch.key ~= launch.key then
+    elseif restart or moved or conversation.launch.key ~= launch.key then
       -- A process cannot change its directory. Another one resumes there.
       conversation.launch = launch
       conversation.process:kill()
@@ -802,10 +822,10 @@ local function connect(_, flags)
         -- Never run a prompt with other permissions than requested.
         if err then return finish(conversation, "failed", err) end
         conversation.mode = launch.mode
-        send(conversation)
+        reconnect(1)
       end)
     else
-      send(conversation)
+      reconnect(1)
     end
   end
 
