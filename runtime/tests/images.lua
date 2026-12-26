@@ -179,22 +179,26 @@ for _, width in ipairs({ 120, 50 }) do
     end
   ]])
   saved:feed("<Esc><leader>asDesign<CR>")
-  saved:wait(50)
-  local function first_pixel()
-    for x, y, symbol, fg in saved:cells() do
-      if symbol == "▀" then return fg, x, y end
+  -- The screenshot is on the older page, which can arrive after the reply.
+  -- Watch the same first pixel for the placeholder and the decoded image.
+  local function wait_for_pixel(previous)
+    for _ = 1, 100 do
+      saved:wait(10)
+      for x, y, symbol, fg in saved:cells() do
+        if symbol == "▀" then
+          if fg and fg ~= previous then return fg, x, y end
+          break
+        end
+      end
     end
-    error(saved:screen())
+    error((previous and "Image did not decode" or "Missing image placeholder") .. "\n" .. saved:screen())
   end
+  local fill, x, y = wait_for_pixel()
   local pending = saved:screen()
-  local fill, x, y = first_pixel()
   assert(pending:find("Both versions") and pending:find("Design"), pending)
   saved:lua("ready = true")
-  for _ = 1, 100 do
-    saved:wait(10)
-    if first_pixel() ~= fill then break end
-  end
-  assert(first_pixel() ~= fill and saved:screen() == pending, saved:screen())
+  wait_for_pixel(fill)
+  assert(saved:screen() == pending, saved:screen())
   saved:click(x, y)
   assert(saved:screen():find("Esc close"), saved:screen())
 end
