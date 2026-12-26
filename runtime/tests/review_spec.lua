@@ -665,7 +665,7 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
   local screen, found = read()
   assert(screen:find(" Example\n\n @ghost  three → two", 1, true), screen)
   assert(screen:find("✗ Conflicts with two", 1, true), screen)
-  assert(screen:find("Stack on main%s+3 of 4\n"), screen)
+  assert(screen:find("PR chain on main%s+3 of 4\n"), screen)
   assert(screen:find("   #1 First step with a title to…%s+Draft\n"), screen)
   assert(screen:find("   #2 Second%s+✗ Conflicts\n ● #3 Example\n   #4\n"), screen)
   t.eq("https://github.com/demo/app/pull/2", found["stack:2"].url)
@@ -675,4 +675,117 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
   -- A merged pull request no longer has conflicts to report.
   pr.data.state, pr.stack = "MERGED", nil
   assert(not read():find("onflicts"))
+end)
+
+t.it("groups jobs by workflow run and measures overlapping jobs in wall time", function()
+  local checks = require("naive.review.checks")
+  local function job(id, name, start, finish)
+    local run = { id = id, runNumber = id, workflow = { name = "Build" } }
+    local status, conclusion = finish and "COMPLETED" or "IN_PROGRESS", finish and "SUCCESS" or nil
+    return {
+      name = name, status = status, conclusion = conclusion, startedAt = start, completedAt = finish,
+      detailsUrl = "https://github.com/demo/app/actions/runs/1/job/42",
+      checkSuite = { status = status, conclusion = conclusion, workflowRun = run },
+    }
+  end
+  local start = "2026-01-01T10:00:00Z"
+  local data = { statusCheckRollup = {
+    job(1, "Mac", start, "2026-01-01T10:01:15Z"),
+    job(2, "Linux", start), { context = "Preview", state = "SUCCESS" },
+    job(1, "Windows", "2026-01-01T10:00:45Z", "2026-01-01T10:01:30Z"),
+  } }
+  local pr = { tab = "Checks", data = data, checks = checks.collect(data), expanded = {} }
+  local folded = rows(pr, 60)
+  t.eq(4, #folded)
+  t.eq("run:1", folded[2].fold)
+  t.eq("run:2", folded[3].fold)
+  assert(pr.checks.pending and folded[2].line[#folded[2].line].text:find("1m 30s"))
+  pr.expanded["run:1"] = true
+  local open = rows(pr, 60)
+  t.eq(6, #open)
+  t.eq("run:1", open[3].parent)
+  t.eq(data.statusCheckRollup[1].detailsUrl, open[3].url)
+  assert(open[4].line[#open[4].line].text:find("45s"))
+end)
+
+t.it("reads commit pages for one revision and opens a commit patch without touching the PR diff", function()
+  local api = require("naive.review.api")
+  local pr = { tab = "Commits", repo = "demo/app", number = "1", data = { headRefOid = "bbb", baseRefOid = "main" } }
+  local base = "main"
+  naive.system = function(argv, opts, done)
+    local reply
+    if argv[3] == "graphql" then
+      local next_page = naive.json.decode(opts.stdin).variables.after == "more"
+      local commit = { oid = next_page and "bbb" or "aaa", messageHeadline = "Fix", author = { name = "Jo" } }
+      reply = { data = { repository = { pullRequest = {
+        headRefOid = "bbb", baseRefOid = next_page and base or "main",
+        commits = { nodes = { { commit = commit } }, pageInfo = { hasNextPage = not next_page, endCursor = "more" } },
+      } } } }
+    else
+      t.eq("repos/demo/app/commits/aaa?per_page=100", argv[3])
+      reply = { { sha = "aaa", files = {
+        { filename = "a.lua", additions = 1, deletions = 0, patch = "@@ -0,0 +1 @@\n+return 42" },
+      } } }
+    end
+    done({ code = 0, stdout = naive.json.encode(reply) })
+  end
+  api.commits(pr, function(items) pr.commits = items end)
+  t.eq(2, #pr.commits)
+  t.eq("aaa", rows(pr, 48)[2].commit)
+  pr.commit = "aaa"
+  api.patch(pr, pr.commit, function(files) pr.patches = { aaa = { files = files } } end)
+  local expanded = rows(pr, 48)
+  t.eq("diff.added", expanded[6].line.background)
+  t.eq("bbb", expanded[7].commit)
+  base = "changed"
+  api.commits(pr, function(items, err)
+    assert(not items and err:find("PR changed"))
+  end)
+end)
+
+t.it("merges only a confirmed native prefix and refuses shifted dependencies", function()
+  local api = require("naive.review.api")
+  local function member(i)
+    return { position = i, pullRequest = { number = i, state = "OPEN", headRefOid = "abc" .. i } }
+  end
+  local stack = { number = 10, size = 3, baseRefName = "main", entries = { nodes = { member(3), member(1), member(2) } } }
+  local pr = { repo = "demo/app", number = "3", data = { stack = stack } }
+  local payload = { method = "squash", count = 2 }
+  api.stack(pr, function(value) payload.stack = value end)
+  assert(payload.stack.entries[3].current)
+  t.eq(1, payload.stack.entries[1].number)
+  local writes, result, poll = 0
+  naive.defer = function(ms, callback)
+    t.eq(2000, ms)
+    poll = callback
+  end
+  local live = naive.json.decode(naive.json.encode(stack))
+  naive.system = function(argv, opts, done)
+    local reply
+    if argv[3] == "graphql" then
+      t.eq(2, naive.json.decode(opts.stdin).variables.number)
+      reply = { data = { repository = { pullRequest = { stack = live } } } }
+    elseif argv[3] == "repos/demo/app/pulls/2/merge-async/abcd" then
+      reply = { status = "enqueued" }
+    else
+      writes = writes + 1
+      t.eq("repos/demo/app/pulls/2/merge-async", argv[3])
+      t.eq("PUT", argv[5])
+      t.eq({ sha = "abc2", merge_method = "squash" }, naive.json.decode(opts.stdin))
+      reply = { status = "pending", details = { uuid = "abcd" } }
+    end
+    done({ code = 0, stdout = naive.json.encode(reply) })
+  end
+  local function finish(err, status) result = err or status end
+  api.merge_stack(pr, payload, finish)
+  t.eq(nil, result)
+  poll()
+  t.eq("Stack added to merge queue", result)
+  live.entries.nodes[2].pullRequest.headRefOid = "changed"
+  api.merge_stack(pr, payload, finish)
+  assert(result:find("Stack changed"))
+  live = naive.json.null
+  api.merge_stack(pr, payload, finish)
+  assert(result:find("Stack changed"))
+  t.eq(1, writes)
 end)
