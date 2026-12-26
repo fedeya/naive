@@ -65,7 +65,7 @@ To try completions in an existing Zsh session with `compinit` enabled, run `sour
 
 ## Shell and Neovim
 
-Press **`Ctrl-a c`** while writing a prompt to start a new shell tab in the current worktree. Run a command, then press **`Ctrl-a l`** to resume typing where you left off. Repeat `Ctrl-a c` for an independent shell, even when another shell is busy. Each session remembers its own tabs and splits while the workspace runs.
+Press **`Ctrl-a c`** while writing a prompt to start a new shell tab in the current worktree. Run a command, then press **`Ctrl-a L`** to resume typing where you left off. Repeat `Ctrl-a c` for an independent shell, even when another shell is busy. Each session remembers its own tabs and splits while the workspace runs.
 
 The [tab shortcuts](docs/terminal.md#work-in-tabs) also work inside Neovim and the shell. Press `Ctrl-a 1` through `Ctrl-a 9` to select a tab by number, or click a tab. Use `Ctrl-a %` to split right and `Ctrl-a "` to split down. Toggle the sidebar with `Ctrl-a b` and the tab bar with `Ctrl-a B`.
 
@@ -206,6 +206,7 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `<leader>gd` | [View unstaged changes](docs/terminal.md#review-a-git-diff) on the right. Press `q` to close. |
 | `<leader>wv` / `<leader>ws` | Open a live conversation view to the right or below. |
 | `<leader>wx` | Swap the focused window with its sibling. |
+| `<prefix>h/j/k/l` | Move the divider left, down, up or right. Repeat within 500 ms without the prefix, or drag the divider with the mouse. |
 | `<leader>wr`, `<prefix>wr`, `:resize` | Move the divider repeatedly with `h/j/k/l` (with or without Ctrl) or the arrow keys. Finish with `Esc` or `Enter`. |
 | `<leader>w+` / `<leader>w-` | Grow or shrink the focused window along its nearest split. |
 | `<leader>wz` | Zoom the focused window inside its group or restore the split tree. |

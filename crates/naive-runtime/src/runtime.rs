@@ -563,10 +563,8 @@ impl Runtime {
                 _ => updated.set_binding(&keys, action),
             }
             .map_err(mlua::Error::runtime)?;
-            if mode == "n"
-                && let Some(desc) = edit.get::<Option<String>>(3)?
-            {
-                updated.describe(&keys, desc);
+            if mode == "n" {
+                updated.configure(&keys, edit.get(3)?, edit.get("repeat_ms")?);
             }
         }
 

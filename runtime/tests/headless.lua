@@ -971,6 +971,42 @@ local function dividers(app)
   end
   return colors
 end
+-- A single shared edge points to the focused side. Dragging preserves focus.
+do
+  local app = naive.headless.new({ width = 60, height = 18 })
+  app:open("/work/chat")
+  app:feed("<prefix>%")
+  local shell = pane(app, "Terminal")
+  local colors = dividers(app)
+  assert(colors["29,8"] == "idle" and colors["29,9"] == "active")
+  app:feed("<prefix>hh")
+  assert(pane(app, "Terminal").bounds[3] == 40)
+  app:feed("l")
+  assert(pane(app, "Terminal").bounds[3] == 30)
+  app:drag(29, 4, 24, 8)
+  assert(pane(app, "Terminal").bounds[3] == 35, app:screen())
+  assert(app:inspect().focused == shell.id and app:inspect().mode == "Terminal")
+  app:feed("<C-h>")
+  colors = dividers(app)
+  assert(colors["24,8"] == "active" and colors["24,9"] == "idle")
+  app:feed("i<prefix><C-h><C-h>xhj")
+  assert(pane(app, "Terminal").bounds[3] == 45)
+  assert(app:lua("=naive.sessions.draft(1)") == '"xhj"')
+end
+
+do
+  local app = naive.headless.new({ width = 60, height = 18 })
+  app:open("/work/chat")
+  app:feed('<prefix>"')
+  local colors = dividers(app)
+  assert(colors["29,8"] == "idle" and colors["30,8"] == "active")
+  app:drag(9, 8, 8, 0)
+  assert(pane(app, "Terminal").bounds[4] == 12)
+  app:feed("<C-k>")
+  colors = dividers(app)
+  assert(colors["29,4"] == "active" and colors["30,4"] == "idle")
+end
+
 -- The lower left window has focus. Its top and right edges are active.
 local focus, marks = pane(views, "Prompt").bounds, dividers(views)
 local edge = focus[1] + focus[3]

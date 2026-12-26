@@ -29,7 +29,8 @@ This setting applies to empty sessions. Saved conversations, drafts, side chats 
 | `Ctrl-a c` | Start an independent shell in a new tab. |
 | `Ctrl-a 1` … `Ctrl-a 9` | Select a tab by number. |
 | `Ctrl-a a c` | Open or focus the agent prompt in this session. |
-| `Ctrl-a l` | Switch to the last tab. |
+| `Ctrl-a L`, `Space l` | Switch to the last tab. The previous `Ctrl-a l` now moves a divider right. |
+| `Ctrl-a h/j/k/l` | Move a divider left, down, up or right. Repeat within 500 ms without pressing the prefix again. |
 | `Ctrl-a [` / `Ctrl-a ]` | Cycle through all tabs, including those beyond 9. |
 | `Ctrl-a %` / `Ctrl-a "` | Start a fresh shell on the right or below. From the composer this splits the conversation. In a terminal tab, `Ctrl-a w v` and `Ctrl-a w s` also start fresh shells. |
 | `Ctrl-a w h/j/k/l` | Move left, down, up or right, including from a running program. |
@@ -38,7 +39,7 @@ This setting applies to empty sessions. Saved conversations, drafts, side chats 
 | `Ctrl-a X` | Close a tab. Resume hidden programs with `Ctrl-a o`. Closing the agent tab keeps the conversation and draft. |
 | `Ctrl-a b` / `Ctrl-a B` | Toggle the default sidebar or the tab bar across sessions. |
 
-These examples use the default `<prefix>` of `Ctrl-a`. The bundled [Lua mappings](../README.md#lua-keybindings) also bind these actions under `<leader>` in normal mode. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`. With comma as leader, `,,` still switches sessions. Use `:tabrename` or bind another key for renaming.
+These examples use the default `<prefix>` of `Ctrl-a`. Most [Lua mappings](../README.md#lua-keybindings) also work under `<leader>` in normal mode. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`. With comma as leader, `,,` still switches sessions. Use `:tabrename` or bind another key for renaming.
 
 The bar appears with the second tab. On macOS and Linux the automatic title follows the focused pane's foreground process when available. Each terminal uses its entire pane, including the last row. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
 
@@ -48,7 +49,7 @@ Opening a tab or a fresh split from a full-screen program gives the existing pro
 
 1. Focus a conversation in normal mode. Press `<leader>we` for Neovim on the right or `<leader>wt` for a shell below. Both use the current project directory.
 2. Use `Ctrl-h/j/k/l` to move left, down, up or right while typing in a terminal. Moving into a terminal transfers the keyboard immediately. If there is no neighbor in that direction, the program receives the key. For example, `Ctrl-l` still clears the shell in the rightmost pane.
-3. Press `Ctrl-a w r` to resize while a program is running. Repeat `h`, `j`, `k` or `l` with or without Ctrl, or use the arrow keys. The nearest divider moves left, down or up by five cells, or right by ten. For example, press `h` twice to widen a shell on the right by ten columns. Press `Esc` or `Enter` to resume typing.
+3. Drag a divider with the left mouse button, or press `Ctrl-a h h` to widen a shell on the right by ten columns. The nearest divider moves left, down or up by five cells, or right by ten. Repeat `h/j/k/l` within half a second, with or without Ctrl. Any other key works as usual. For more time between steps, press `Ctrl-a w r` to enter resize mode. The arrow keys also work there. Press `Esc` or `Enter` to finish.
 4. To stay in the same window in normal mode, press `Ctrl-\` followed by `Ctrl-n`. Use `<leader>wz` to zoom, `<leader>wx` to swap, and `<leader>w+` or `<leader>w-` to resize. Press `i`, `Enter` or click inside the terminal to resume typing.
 5. Press `<leader>wc` in normal mode to close a split. Reopen it with the same shortcut to recover the running process. If the process exits, Naive removes all its windows, including those in other sessions.
 

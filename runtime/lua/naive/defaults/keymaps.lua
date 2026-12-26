@@ -75,7 +75,12 @@ local tabs = require("naive.tabs")
 shared("b", function() naive.g.hide_sidebar = not naive.g.hide_sidebar end, { desc = "Toggle sidebar" })
 shared("B", naive.tabs.toggle_bar, { desc = "Toggle tab bar" })
 shared("c", tabs.new, { desc = "New shell tab" })
-shared("l", naive.tabs.last, { desc = "Last tab" })
+map("n", "<prefix>L", naive.tabs.last, { desc = "Last tab" })
+map("n", "<leader>l", naive.tabs.last, { desc = "Last tab" })
+for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
+  map("n", "<prefix>" .. key, function() windows.move_divider(direction) end,
+    { desc = "Move divider " .. direction, repeat_ms = 500 })
+end
 shared("]", naive.tabs.next, { desc = "Next tab" })
 shared("[", naive.tabs.previous, { desc = "Previous tab" })
 shared("X", naive.tabs.close, { desc = "Close tab" })
