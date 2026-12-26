@@ -8,7 +8,6 @@ use ghostty_vt::{
     style::{Palette, PaletteIndex, RgbColor, StyleColor, Underline},
     terminal::{Mode, Point, PointCoordinate},
 };
-use naive_client::TerminalSpec;
 use ratatui::{
     Frame,
     buffer::{Buffer, Cell},
@@ -304,33 +303,15 @@ fn hyperlink(term: &Terminal, x: u16, y: u16) -> Result<Option<String>> {
         .map(Into::into))
 }
 
-pub(super) fn bar(
-    frame: &mut Frame,
-    area: Rect,
-    spec: &TerminalSpec,
-    warning: Option<&str>,
-    palette: &crate::palette::Palette,
-) {
+pub(super) fn bar(frame: &mut Frame, area: Rect, text: &str, palette: &crate::palette::Palette) {
     if area.is_empty() {
         return;
     }
     let height = area.height - 1;
     let bar = Rect::new(area.x, area.y + height, area.width, 1);
-    if let Some(text) = warning {
-        let line = Line::from(text.replace(char::is_control, " "))
-            .fg(palette.fg("text"))
-            .bg(palette.bg("panel"));
-        frame.render_widget(line, bar);
-        return;
-    }
-    let program = spec.argv.first().map_or("shell", String::as_str);
-    let detail = format!("{}   {}", program, spec.cwd.display()).replace(char::is_control, " ");
-    let line = Line::from(vec![
-        " F12  Naive ".fg(palette.fg("terminal")).bold(),
-        "  Ctrl-\\ Ctrl-n   ".fg(palette.fg("special")),
-        detail.fg(palette.fg("text")),
-    ])
-    .bg(palette.bg("panel"));
+    let line = Line::from(text.replace(char::is_control, " "))
+        .fg(palette.fg("text"))
+        .bg(palette.bg("panel"));
     frame.render_widget(line, bar);
 }
 

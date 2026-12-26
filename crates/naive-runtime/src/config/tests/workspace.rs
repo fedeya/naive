@@ -841,7 +841,7 @@ fn lua_can_mount_a_live_terminal_without_a_session_and_detect_replacement() {
     };
     let mut previous = None;
     for _ in 0..2 {
-        app.show_terminal(shell.clone(), naive_client::TerminalPlacement::Fullscreen)
+        app.show_terminal(shell.clone(), naive_client::TerminalPlacement::Reuse)
             .unwrap();
         let resource = app.terminals()[0].resource;
         assert_ne!(Some(resource), previous);
@@ -883,7 +883,7 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
         cwd: "/work".into(),
         argv: vec![],
     };
-    app.show_terminal(spec.clone(), TerminalPlacement::Fullscreen)
+    app.show_terminal(spec.clone(), TerminalPlacement::Reuse)
         .unwrap();
     run(&mut rt, &mut app, Command::ToggleTerminal);
     let left = rt.compose(&mut app, 100, 24)[0].id;
@@ -1625,10 +1625,12 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
             cwd: "/work".into(),
             argv: vec![],
         },
-        TerminalPlacement::Fullscreen,
+        TerminalPlacement::Reuse,
     )
     .unwrap();
     let resource = app.terminals()[0].resource;
+    let group = app.terminal_windows().next().unwrap().0.to_owned();
+    app.release_window(&group).unwrap();
     let open = || leader_callback(&config.keymap, 'T');
     for _ in 0..2 {
         run(&mut rt, &mut app, Command::Normal);
@@ -1717,7 +1719,7 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
 }
 
 #[test]
-fn resources_follow_visibility_and_owner_lifetime_across_fullscreen_and_exit() {
+fn resources_follow_visibility_and_owner_lifetime_across_tabs_and_exit() {
     use naive_client::{TerminalPlacement, TerminalSpec};
     let config = parse(
         r#"
@@ -1749,13 +1751,13 @@ fn resources_follow_visibility_and_owner_lifetime_across_fullscreen_and_exit() {
             cwd: "/one".into(),
             argv: vec![],
         },
-        TerminalPlacement::Fullscreen,
+        TerminalPlacement::Reuse,
     )
     .unwrap();
     let shell = app.terminals()[0].resource;
     run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
-    rt.cover(&mut app, Some(shell));
-    rt.cover(&mut app, Some(shell));
+    rt.compose(&mut app, 120, 30);
+    rt.compose(&mut app, 120, 30);
     app.terminal_exited(shell);
     rt.compose(&mut app, 120, 30);
     app.open("/two".into());

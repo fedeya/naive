@@ -109,7 +109,7 @@ fn here_before_the_first_prompt_allows_a_shell_without_a_checkout() {
     assert_eq!(resolve(&mut runtime, &mut app, effect), Effect::None);
     assert_eq!(app.current().unwrap().draft, "later");
     let effect = run(&mut runtime, &mut app, shell);
-    let Effect::Terminal(spec, naive_client::TerminalPlacement::Fullscreen) =
+    let Effect::Terminal(spec, naive_client::TerminalPlacement::Reuse) =
         resolve(&mut runtime, &mut app, effect)
     else {
         panic!("expected a shell in the project")
@@ -244,7 +244,7 @@ fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
     // The project is listed once, without its worktree.
     run(&mut runtime, &mut app, Command::Pick);
     let rows = shown(&mut runtime, &mut app).rows;
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 1);
     assert!(rows[0].ends_with("/work/app/web"), "{rows:?}");
 }
 

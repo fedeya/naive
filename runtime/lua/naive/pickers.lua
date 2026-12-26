@@ -48,10 +48,16 @@ local function directories(source, opts, choose)
 end
 
 function M.projects()
-  directories(naive.projects.list, {
-    header = "Projects", prompt = "Open project", action = "open",
-  }, function(project)
-    naive.projects.open(project.path)
+  local items = projects.recent()
+  if #items == 0 then return naive.notify("No open projects · use :new") end
+  naive.ui.select(items, {
+    prompt = "Switch project", action = "switch", search_detail = true,
+    placeholder = "Search open projects…", empty = "No matching project. Use :new to start one.",
+    format_item = function(session)
+      return session.project, short(session.root), session.active
+    end,
+  }, function(session)
+    if session then naive.sessions.focus(session.id) end
   end)
 end
 
@@ -125,37 +131,18 @@ end
 
 function M.open()
   local live = naive.terminals.list()
-  directories(function(done)
-    ---@param projects Naive.Project[]
-    naive.projects.list(function(projects)
-      ---@type Naive.Project[], table<string, boolean>
-      local entries, editors = {}, {}
-      for _, term in ipairs(live) do
-        local program = term.command[1] or "shell"
-        if editor.shared(term) then
-          program = "nvim"
-          editors[term.cwd] = true
-        end
-        local name = term.cwd:match("([^/]+)$") or term.cwd
-        entries[#entries + 1] = {
-          name = name .. " · " .. program .. " #" .. term.id, path = term.cwd, open = true, terminal = term,
-        }
-      end
-      for _, project in ipairs(projects) do
-        if not editors[project.path] then
-          entries[#entries + 1] = { name = project.name, path = project.path }
-        end
-      end
-      done(entries)
-    end)
-  end, {
-    header = "Terminals", prompt = "Resume terminal or open in Neovim", action = "open",
-  }, function(item)
-    if item.terminal then
-      naive.terminals.open(item.terminal)
-    else
-      M.editor(item.path)
-    end
+  if #live == 0 then return naive.notify("No running terminals") end
+  local current = naive.terminals.current()
+  naive.ui.select(live, {
+    prompt = "Running terminals", action = "resume", search_detail = true,
+    placeholder = "Search by program or path…", empty = "No matching terminals.",
+    format_item = function(term)
+      local program = editor.shared(term) and "nvim" or term.process or term.command[1] or "shell"
+      local name = term.cwd:match("([^/]+)$") or term.cwd
+      return name .. " · " .. program .. " #" .. term.id, short(term.cwd), current and current.id == term.id
+    end,
+  }, function(term)
+    if term then naive.terminals.open({ resource = term.resource }) end
   end)
 end
 

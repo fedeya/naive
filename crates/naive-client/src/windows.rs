@@ -144,6 +144,8 @@ pub(crate) struct Windows {
 }
 
 struct Tabpage {
+    // Session context for leaves without a session of their own, such as a PTY.
+    session: Option<SessionId>,
     independent: bool,
     root: ResourceId,
     previous: Option<WindowId>,
@@ -925,7 +927,6 @@ impl App {
                 self.panels.window_mut(id).unwrap().zoomed = false;
             }
         }
-        self.terminal_fullscreen = false;
         if self.mode != Mode::Terminal || target != id {
             self.mode = Mode::Normal;
             if target != id {

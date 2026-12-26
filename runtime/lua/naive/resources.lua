@@ -217,8 +217,7 @@ return function(lent, request)
 
   -- Reconcile once after composing the complete frame. Hidden leaves
   -- retain their state. The first and last visible views drive events.
-  function ui._finish_windows(live, retained, session, drafts, fullscreen)
-    if fullscreen then entry_for(fullscreen).drawn = true end
+  function ui._finish_windows(live, retained, session, drafts)
     for id, draft in pairs(drafts) do
       live[id] = draft
       attach(id, draft).drawn = true

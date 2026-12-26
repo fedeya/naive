@@ -32,7 +32,7 @@ Embedded terminals use libghostty-vt. On macOS the build downloads a verified pr
 
 To start [without a project](docs/projects.md#sessions-without-a-project), choose **No project** in **New session** or run `:scratch`. Each session gets its own empty directory.
 
-The project picker lists your open projects, the directories you visit most according to [zoxide](https://github.com/ajeetdsouza/zoxide) if you have it, and the visible directories directly under `~/pro`. You can also enter an absolute path or a path starting with `~/` or `./` to open a directory outside that list. Projects can live outside Git repositories. [Change the sources](docs/projects.md#project-sources) in Lua.
+The **New session** picker lists your open projects, the directories you visit most according to [zoxide](https://github.com/ajeetdsouza/zoxide) if you have it, and the visible directories directly under `~/pro`. You can also enter an absolute path or a path starting with `~/` or `./` to open a directory outside that list. Projects can live outside Git repositories. [Change the sources](docs/projects.md#project-sources) in Lua.
 
 On macOS and Linux, set `NAIVE_PROJECTS` to a colon-separated list of search roots.
 
@@ -75,11 +75,11 @@ For a shell outside any session, press `Ctrl-a c` at the initial project picker 
 
 | Keys | Action |
 |---|---|
-| `Space t` | Open or resume an interactive shell in the current project. |
-| `Space e` | Open or resume Neovim in the current project. |
-| `Space o` | Switch to a running terminal or choose a directory to open in Neovim. Try typing `~/.config`. |
-| `F12` | Toggle between Naive and the most recent terminal. |
-| `Ctrl-\` then `Ctrl-n` | Return to Naive from a terminal. In a full-screen overlay you can also click the bottom bar. |
+| `Space t` | Focus the matching shell or open a shell tab in this worktree. |
+| `Space e` | Focus Neovim or open an editor tab in this worktree. |
+| `Space o` | Resume a running terminal in its tab or split. Use `:edit ~/.config` to open a directory in Neovim. |
+| `F12` | Switch to the previous tab in this session, like `Ctrl-a L`. |
+| `Ctrl-\` then `Ctrl-n` | Enter normal mode in the terminal pane. |
 
 The [Lua shortcuts](runtime/lua/naive/defaults/keymaps.lua) use your configured leader. The [commands](runtime/lua/naive/defaults/commands.lua) stay available through `:` when you change or remove their shortcuts. Without a session, the shell and editor start in the directory where you launched Naive. The editor shortcuts require `nvim` on your `PATH`.
 
@@ -159,7 +159,7 @@ You can also ask an agent to [delegate tasks to other agents and models](docs/ag
 | `:children`, `:promote` | Pick a child or make the current session independent. |
 | `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+** in the Sessions heading. |
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
-| `<leader>p` | Open a project and return to its session. Click the project path in the status line to open the same picker. |
+| `<leader>p` | Return to the last session of an open project. Click the project path in the status line to open the same picker. |
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
 | `<leader>d` | [Settle the session](docs/projects.md#clean-up-the-sidebar) and open the next one. In **Sessions**, it applies to the highlighted row. Press it on a settled session to reopen it. |
 | `<leader>D` | Delete the session after confirming. |

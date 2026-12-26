@@ -70,35 +70,38 @@ end)
 
 local function locate(key)
   for id, set in pairs(sessions) do
+    if root_key(id) == key then return id, set, find(set, nil) end
     local item, index = find(set, key)
     if item then return id, set, item, index end
   end
 end
 
 naive.windows.on_open(function(id, key, startup)
-  local existing = locate(key)
+  local existing, tabs, tab = locate(key)
+  if tab then
+    selected = existing
+    return select(tabs, tab)
+  end
   selected = existing or (startup and id) or selected or id
   if startup and not sessions[selected] then
     sessions[selected] = initial(key)
     return
   end
   local set = state(selected)
-  local item = find(set, key)
-  if not item then
-    item = { key = key, name = "" }
-    set[#set + 1] = item
-  end
+  local item = { name = "" }
+  if key ~= root_key(selected) then item.key = key end
+  set[#set + 1] = item
   select(set, item)
 end)
 
 naive.windows.on_close(function(_, key)
   local _, set, _, index = locate(key)
-  if set then remove(set, index) end
+  if index and set[index].key then remove(set, index) end
 end)
 
 naive.terminals.on_toggle(function(id)
   local set = state(selected or id)
-  select(set, find(set, nil) or set.previous)
+  select(set, set.previous)
 end)
 
 function M.key(id)
@@ -153,14 +156,6 @@ end
 -- Selecting a hidden leaf also reveals its group in the bundled layout.
 naive.windows.on_reveal(function(win)
   local id, set, item = locate(win.group)
-  if not item then
-    for index, tabs in pairs(sessions) do
-      if root_key(index) == win.group then
-        id, set, item = index, tabs, find(tabs, nil)
-        break
-      end
-    end
-  end
   if item then naive.after_action(function()
     selected = id
     select(set, item)
