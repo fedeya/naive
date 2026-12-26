@@ -140,6 +140,7 @@ Return an array in display order. Leaving out a source hides it. An empty array 
 
 - `ui.item(item)` keeps the original formatting, previews and expansion behavior. Use each reference at most once within its turn, including inside folds.
 - `ui.text("Review complete", { key = "note" })` adds wrapped text. `format` accepts `"markdown"`, `"diff"`, `"shell"`, `"search"`, `"code"` (with a `language`) or `"text"`, the default. `guide = "muted"` draws a line of that color on its left, like the one beside the output of a tool.
+- `ui.text({ { ui.span("Tests ", "muted"), ui.span("passed", "accent") } }, { key = "result" })` adds preformatted lines. Pass a nonempty array of strings or span arrays. Each line occupies one row and clips at the transcript gutters. Use this for colored separators or status summaries. These lines support a background and omit links and click actions. Leave `format` and `guide` unset.
 - `ui.fold { key = "activity", summary = "Activity", children = blocks }` adds a collapsed header. The summary accepts a string or a line of spans. Children can include folds, up to 32 levels deep. Click the header or press `za` to toggle it. Use `[i` and `]i` to jump between visible folds and expandable items.
 
 Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, duplicate key or invalid item reference shows a diagnostic and the original turn.
@@ -219,6 +220,17 @@ end
 A key only has to be unique within its item. `ui.item(item)` places the original among your blocks. The host caches the result until the item changes, so call `naive.transcript.invalidate()` if it depends on anything else. An error shows a diagnostic above the original item.
 
 At a block that you added, `anchor_key` in the [window snapshot](ui.md#opening-and-finding-windows) is its key and `anchor_item` the item it came from. A keybinding can use both to act on the selected row.
+
+### Conversation boundaries
+
+The full, compact and minimal views keep two kinds of separators in the conversation.
+
+- **Context compacted** appears where Codex or Claude Code reported a completed compaction. The backend restores the `compaction` item when the saved conversation includes that event. A temporary `compacting` activity alone leaves no marker. Override `naive.transcript.items.compaction` to change its appearance.
+- **Codex → Claude** appears above the first prompt accepted by a different agent. Picking an agent or retrying a failed delivery leaves the history unchanged until acceptance. The prompt keeps its usual formatting, including any plugin origin.
+
+Agent names use the same highlight on either side of a handoff and in the composer when a single agent is shown. Override `agent.claude`, `agent.codex` or `agent.opencode` in your colorscheme, or define `agent.<provider>` for another backend.
+
+When a prompt starts a new native conversation segment after another one, `item.data.previous_provider` and `item.data.provider` identify both providers. They can be the same when an agent starts a fresh thread. A prompt renderer can use them for a separator or to label the first prompt of each thread. They are also available on `turn.prompt_item` from `naive.sessions.turns`. The session restores them from its saved conversation segments.
 
 ### Prompts from plugins
 

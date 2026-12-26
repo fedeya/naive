@@ -46,8 +46,6 @@
 ---@field state? string
 ---@field tasks? {task_id?: string}[]
 ---@field permissionMode? string
----@field attempt? integer
----@field max_retries? integer
 ---@field status? string
 ---@field request_id? string
 ---@field request? Naive.ClaudeRequest
@@ -73,6 +71,7 @@
 ---@field sent boolean
 ---@field steering? {uuid: string, done: fun(error?: string), previous?: Naive.ClaudeMessage}
 ---@field begun boolean
+---@field activity? string
 ---@field interrupted boolean
 ---@field spoke boolean
 ---@field message? string The message that is arriving.
@@ -105,6 +104,8 @@
 ---@field controls table<string, fun(reply: table?, err: string?)>
 
 local worker = naive --[[@as Naive.Worker]]
+local activity = require("naive.backends.activity")
+local compaction = require("naive.backends.compaction")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
@@ -579,8 +580,10 @@ local function connect()
       -- Another turn, or a subagent that has its own item.
       return
     elseif kind == "stream_event" then
+      if message.event.type ~= "ping" then activity(turn, nil) end
       stream(conversation, message.event)
     elseif kind == "assistant" then
+      activity(turn, nil)
       assistant(turn, message)
     elseif kind == "user" then
       results(conversation, turn, message)
@@ -593,10 +596,16 @@ local function connect()
         turn.run:notice("Claude Code is using other permissions · " .. tostring(message.permissionMode))
       end
     elseif kind == "system" and message.subtype == "api_retry" then
-      turn.run:notice(("Claude is not responding · retry %d of %d"):format(message.attempt, message.max_retries))
-    elseif kind == "system" and message.subtype == "status" and message.status == "compacting" then
-      turn.run:notice("Compacting the conversation")
+      activity(turn, "retrying")
+    elseif kind == "system" and message.subtype == "status" then
+      if message.status == "compacting" then
+        activity(turn, "compacting")
+      elseif turn.activity == "compacting" then
+        activity(turn, nil)
+      end
     elseif kind == "system" and message.subtype == "compact_boundary" then
+      activity(turn, nil)
+      turn.run:item(compaction(str(message.uuid) or uuid()))
       local tokens = type(message.compact_metadata) == "table" and message.compact_metadata.post_tokens
       if type(tokens) == "number" then context(conversation, tokens) end
     end

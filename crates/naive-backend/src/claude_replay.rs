@@ -187,6 +187,39 @@ fn pair<'a>(spec: &'a Spec, flag: &str) -> Option<&'a str> {
 }
 
 #[test]
+fn temporary_activity_clears_before_the_turn_ends() {
+    let mut agent = Agent::new();
+    agent.submit("review");
+    agent.begin();
+    let compact = json!({"type":"system","subtype":"status","status":"compacting"});
+    agent.receive(compact.clone());
+    assert_eq!(agent.turn().activity.as_deref(), Some("compacting"));
+    assert!(agent.turn().notice.is_none());
+    agent.receive(json!({"type":"system","subtype":"status","status":null}));
+    assert_eq!(agent.turn().activity, None);
+    assert!(agent.turn().items.is_empty());
+    agent.receive(compact);
+    agent.receive(json!({"type":"system","subtype":"compact_boundary"}));
+    assert_eq!(agent.turn().activity, None);
+    assert_eq!(agent.turn().items.len(), 1);
+    assert_eq!(agent.turn().items[0].info.kind, "compaction");
+
+    agent.receive(json!({"type":"system","subtype":"api_retry","attempt":1,"max_retries":3}));
+    agent.receive(json!({"type":"stream_event","event":{"type":"ping"}}));
+    assert_eq!(agent.turn().activity.as_deref(), Some("retrying"));
+    agent.receive(
+        json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}),
+    );
+    assert_eq!(agent.turn().activity, None);
+    assert!(agent.turn().notice.is_none());
+    assert_eq!(agent.turn().status, Status::Running);
+
+    agent.receive(json!({"type":"system","subtype":"api_retry","attempt":2,"max_retries":3}));
+    agent.finish();
+    assert_eq!(agent.turn().activity, None);
+}
+
+#[test]
 fn thinking_is_separate_from_answers_and_skips_signatures_and_hidden_blocks() {
     let mut agent = Agent::new();
     agent.submit("review");

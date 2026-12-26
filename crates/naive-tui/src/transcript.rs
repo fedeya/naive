@@ -904,6 +904,15 @@ impl Transcripts {
                 };
                 line.spans.insert(0, icon.fg(palette.fg("muted")));
                 line
+            } else if source.is_display()
+                && let Content::Lines(lines) = &projection.content(row.anchor).content
+            {
+                let styled = &lines[row.anchor.offset];
+                let line = palette.line(&styled.spans);
+                match &styled.background {
+                    Some(name) => line.bg(palette.bg(name)),
+                    None => line,
+                }
             } else if let Some(item) = item.filter(|i| i.info.is_tool() && row.anchor.offset == 0) {
                 if state.is_some() && item.is_foldable() {
                     hits.targets.push((rect, block(row.anchor, true)));

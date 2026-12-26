@@ -374,10 +374,21 @@ eventually(chat, function()
 end)
 assert(chat:lua("=submissions") == "0")
 chat:submit("One more check")
+assert(not chat:screen():find("Codex → Claude", 1, true), chat:screen())
 chat:notify("reply", { session = 1, text = "Parser is ready" })
 chat:feed("<Esc><leader>agclaude<CR>")
 assert(chat:lua("=calls") == "0")
 chat:submit("Continue")
+assert(chat:screen():find("─  Codex → Claude  ─", 1, true), chat:screen())
+assert(chat:lua([[
+  local session = naive.sessions.list()[1]
+  local lines = require("naive.conversation").preview(session, { width = 50, height = 30 })
+  for _, line in ipairs(lines) do
+    if type(line) == "table" and line[4] and line[4].text == "Claude" then
+      return line[4].style
+    end
+  end
+]]) == '"agent.claude"')
 assert(chat:lua("=calls") == "1")
 assert(chat:lua("=captured"):find("Check unicode 🍊"))
 assert(chat:lua("=captured"):find("Parser is ready"))
@@ -387,6 +398,7 @@ chat:feed("<Esc><leader>agcodex<CR>")
 assert(chat:screen():find("Claude → Codex · resume"), chat:screen())
 assert(chat:lua("=calls") == "1")
 chat:submit("Review those tests")
+assert(chat:screen():find("─  Claude → Codex  ─", 1, true), chat:screen())
 assert(chat:lua("=calls") == "2")
 local delta = chat:lua("=captured")
 assert(delta:find("Added parser checks") and not delta:find("Parser is ready"), delta)
@@ -408,9 +420,10 @@ chat:lua([[
   end)
 ]])
 chat:feed("<Esc><leader>agclaude<CR>")
-assert(not chat:screen():find("Codex → Claude"))
+-- The earlier handoff stays in the transcript. Check the composer label.
+assert(chat:screen():find(" Codex *\n") and not chat:screen():find("Codex → Claude *\n"), chat:screen())
 chat:feed("<leader>agclaude<CR>")
-assert(chat:screen():find("Codex → Claude") and not chat:screen():find("· resume"))
+assert(chat:screen():find("Codex → Claude *\n") and not chat:screen():find("· resume"), chat:screen())
 assert(chat:lua("=replacement") == "nil")
 chat:submit("With my own plugin")
 assert(chat:lua("=replacement") == '"claude"')

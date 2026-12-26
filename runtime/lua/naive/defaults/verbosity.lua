@@ -98,7 +98,7 @@ end
 local function minimal(turn)
   local blocks = { ui.item(turn.prompt) }
   for _, item in ipairs(turn.items) do
-    if item.kind == "message" or item.kind == "prompt" or item.status ~= "completed" then
+    if item.kind == "message" or item.kind == "prompt" or item.kind == "compaction" or item.status ~= "completed" then
       blocks[#blocks + 1] = ui.item(item)
     end
   end

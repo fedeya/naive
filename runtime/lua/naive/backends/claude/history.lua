@@ -2,6 +2,7 @@
 -- command for this, and its own SDK reads the same file.
 local worker = naive --[[@as Naive.Worker]]
 local thinking = require("naive.backends.thinking")
+local compaction = require("naive.backends.compaction")
 local tools = require("naive.backends.claude.tools")
 
 ---Never use io.popen here. A program that another thread starts meanwhile
@@ -189,10 +190,15 @@ local function decode(lines)
     -- Most lines are bookkeeping. Skip them without decoding.
     if line:find('"type":"user"', 1, true) or line:find('"type":"assistant"', 1, true)
         or line:find('"type":"queued_command"', 1, true)
+        or line:find('"subtype":"compact_boundary"', 1, true)
         or line:find('"subtype":"local_command"', 1, true) then
       local entry = worker.json.decode(line) --[[@as Naive.ClaudeMessage?]]
       local id = entry and entry.uuid
-      if entry and id and entry.subtype == "local_command" then
+      if turn and entry and entry.type == "system" and entry.subtype == "compact_boundary"
+          and tools.str(id) and not seen[id] and not entry.isSidechain then
+        seen[id] = true
+        turn.items[#turn.items + 1] = compaction(id)
+      elseif entry and id and entry.subtype == "local_command" then
         answer(id, entry.content)
       elseif entry and id and not seen[id]
           and not (entry.isSidechain == true or entry.isMeta == true or entry.isCompactSummary == true) then
@@ -216,7 +222,7 @@ local function decode(lines)
   for _, past in ipairs(turns) do
     local answered = false
     for _, item in ipairs(past.items) do
-      if item.kind ~= "thinking" then answered = true end
+      if item.kind ~= "thinking" and item.kind ~= "compaction" then answered = true end
       if item.status == "running" and past.status == "completed" then past.status = "interrupted" end
     end
     if not answered and past.status == "completed" then past.status = "interrupted" end
