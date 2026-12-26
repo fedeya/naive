@@ -250,6 +250,25 @@ t.describe("Session picker", function()
     t.eq(1, app:current().id)
   end)
 
+  t.it("formats repeated replies once per preview width and shows both", function(app)
+    app:open("/work")
+    app:turn("First", "**Done**")
+    app:turn("Second", "**Done**")
+    local markdown = naive.ui.markdown
+    local calls = 0
+    naive.ui.markdown = function(text, ...)
+      if text == "**Done**" then calls = calls + 1 end
+      return markdown(text, ...)
+    end
+    app:feed(" s")
+    local preview = app:dialog(180, 48).preview
+    local _, count = table.concat(preview, "\n"):gsub("Done", "")
+    t.eq(2, count)
+    t.eq(1, calls)
+    app:dialog(80, 24)
+    t.eq(2, calls)
+  end)
+
   t.it("keeps its size while filtering and moves the preview on resize", function(app)
     app:restore(projects(2))
     app:feed(" s")

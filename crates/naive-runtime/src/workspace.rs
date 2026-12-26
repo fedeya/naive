@@ -907,13 +907,13 @@ pub(super) fn option_list<'a>(
 ) -> Result<Table> {
     let items = lua.create_table()?;
     for (spec, value) in options {
-        let item = lua.create_table()?;
+        let item = lua.create_table_with_capacity(0, 5)?;
         item.set("id", spec.id.as_str())?;
         item.set("name", spec.name.as_str())?;
         item.set("value", value)?;
-        let choices = lua.create_table()?;
+        let choices = lua.create_table_with_capacity(spec.choices.len(), 0)?;
         for choice in &spec.choices {
-            let entry = lua.create_table()?;
+            let entry = lua.create_table_with_capacity(0, 3)?;
             entry.set("id", choice.id.as_str())?;
             entry.set("label", choice.label.as_str())?;
             entry.set("detail", choice.detail.as_str())?;
@@ -930,11 +930,11 @@ pub(super) fn option_list<'a>(
 
 /// Rows that fit the width, for Lua to place in a dialog.
 pub(super) fn styled_rows(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) -> Result<Table> {
-    let lines = lua.create_table()?;
+    let lines = lua.create_table_with_capacity(rows.len(), 0)?;
     for row in rows {
         let line = lua.create_table()?;
         for (text, style) in row.spans() {
-            let span = lua.create_table()?;
+            let span = lua.create_table_with_capacity(0, 2)?;
             span.set("text", text)?;
             if !style.tone.is_empty() {
                 span.set("style", style.tone)?;
@@ -1246,7 +1246,8 @@ fn turns(
 /// Outlives a frame in Lua, so it only has plain values and stable handles.
 pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Table> {
     let active = app.current().is_some_and(|current| current.id == s.id);
-    let item = lua.create_table()?;
+    // Reserve the common fields up front for each session in the workspace.
+    let item = lua.create_table_with_capacity(0, 32)?;
     item.set("id", s.id.index() + 1)?;
     item.set("uuid", s.uuid.to_string())?;
     item.set("parent", s.parent.map(|id| id.index() + 1))?;
@@ -1382,7 +1383,7 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     ctx.set("height", height)?;
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
-    let sessions = lua.create_table()?;
+    let sessions = lua.create_table_with_capacity(projects.len(), 0)?;
     let slots = app.sessions().iter().zip(projects);
     for (s, project) in slots.filter(|(s, _)| !s.deleted) {
         let item = session_item(lua, app, s, project)?;
