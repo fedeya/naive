@@ -1,6 +1,6 @@
 # Agent tools and instructions
 
-On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code and OpenCode when a conversation starts or resumes. No separate installation or global agent configuration is required. The agent still follows its permission settings and may ask before calling a tool.
+On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code, OpenCode and Antigravity when a conversation starts or resumes. No separate installation or global agent configuration is required. The agent still follows its permission settings and may ask before calling a tool.
 
 - Type `:tools` to inspect the tools Naive offers.
 - Type `:instructions` to preview the instructions Naive would add for the current session. The provider can have additional instructions of its own.
@@ -63,7 +63,7 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 | `create_session` | Requires `prompt` and accepts the same options as `delegate_task`. Starts an independent session that does not report back. |
 
 - The child sees only the task text. The child can still ask for approval, and you can interrupt it or talk to it.
-- A task never gets broader permissions than its parent. If the agent lacks the parent's level, Naive picks the broadest one below it. An agent that cannot enforce a restriction, such as OpenCode, only accepts tasks from a parent with full access. If the parent's agent has no permissions option, your default for the target agent is the limit.
+- A task never gets broader permissions than its parent. If the agent lacks the parent's level, Naive picks the broadest one below it. An agent that cannot enforce a restriction, such as OpenCode or Antigravity, only accepts tasks from a parent with full access. If the parent's agent has no permissions option, your default for the target agent is the limit.
 - A busy parent receives results after its turn. If you interrupt the parent or its turn fails, results wait until a later turn completes. Results that arrive meanwhile share one message.
 - A report says if the task left commands running in the background. It does not wait for them, because some never end.
 - Naive attempts each report once. If the provider refuses it, `read_session` still returns the result.
@@ -244,7 +244,7 @@ end)
 
 ## Configure the agent in Lua
 
-Put these examples in `init.lua` and [restart the workspace](server.md#attach-detach-and-stop). Codex receives the configuration when Naive starts or resumes its thread. Claude Code receives it when Naive launches its conversation process. OpenCode receives it with each turn, including the first one after a restart.
+Put these examples in `init.lua` and [restart the workspace](server.md#attach-detach-and-stop). Codex receives the configuration when Naive starts or resumes its thread. Claude Code receives it when Naive launches its conversation process. OpenCode and Antigravity receive it with each turn, including the first one after a restart.
 
 ```lua
 naive.instructions.add("tests", "Run the relevant tests before handing back changes.")
@@ -371,4 +371,4 @@ Return an array of literal argument strings. The host runs the program asynchron
 
 The [server](../crates/naive-mcp/src/lib.rs) uses the Rust MCP SDK. Each provider launches the current executable as `naive mcp` over stdio. This process authenticates with a temporary per-session credential and forwards the stream to a Unix socket in a private directory of the [process that hosts the agent](server.md#how-it-works). Naive routes calls to the session that owns the connection, even when another session is focused. The bridge never starts a workspace or opens SQLite. A credential lasts as long as that process, so it stays valid for a turn that continues through a restart.
 
-The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) passes a thread-specific MCP override to the shared app-server. The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) supplies an additional MCP configuration and appends the instructions. The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) starts a private `opencode acp` process for each turn because OpenCode shares MCP servers between sessions in the same directory within one process. It passes the bridge configuration over stdio when creating or resuming the session. It sends instructions as a separate text block for the assistant. The adapters leave Naive tools out of title generation and history reads.
+The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) passes a thread-specific MCP override to the shared app-server. The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) supplies an additional MCP configuration and appends the instructions. The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) starts a private `opencode acp` process for each turn because OpenCode shares MCP servers between sessions in the same directory within one process. It passes the bridge configuration over stdio when creating or resuming the session. It sends instructions as a separate text block for the assistant. The [Antigravity adapter](../runtime/lua/naive/backends/antigravity.lua) uses the same ACP flow with `agy acp`. The adapters leave Naive tools out of title generation and history reads.

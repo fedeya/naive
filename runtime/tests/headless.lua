@@ -1246,6 +1246,8 @@ tasks:lua([[
 tasks:feed("<Esc>i")
 tasks:type("/spa")
 tasks:feed("<Tab>")
+assert(tasks:screen():find("▌ /spawn antigravity", 1, true), tasks:screen())
+tasks:feed("<C-n>")
 tasks:feed("<C-n>")
 assert(tasks:screen():find("▌ /spawn codex", 1, true), tasks:screen())
 tasks:feed("<C-p>")
