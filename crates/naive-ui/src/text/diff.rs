@@ -215,6 +215,7 @@ fn content(
         text: line[from..to].into(),
         source: start + from..start + to,
         style,
+        added: false,
     };
     let runs = [part(0, sign, style), part(sign, line.len(), rest)];
     let mut glyphs = glyphs(&runs);

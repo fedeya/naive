@@ -20,9 +20,17 @@ pub struct TextLine {
     pub join: Option<String>,
     /// Screen columns where the source has a tab.
     pub tabs: Vec<u16>,
-    /// The cell of a table that holds this text. A row can have several, and
-    /// one without width says that the row has no text, like a border.
+    /// The cell of a table that holds this text. The area leaves out what the
+    /// layout adds, and is empty if the row shows no text of the cell. A cell
+    /// where the pointer has no place says that the row is a border.
     pub cell: Option<Cell>,
+}
+
+impl TextLine {
+    /// The cell, unless this is a border.
+    fn text_cell(&self) -> Option<Cell> {
+        self.cell.filter(|cell| cell.left < cell.right)
+    }
 }
 
 /// A cell reads as one line however many rows it takes. A tab separates the
@@ -33,6 +41,9 @@ pub struct Cell {
     pub table: usize,
     pub row: usize,
     pub column: usize,
+    /// Columns of the screen where the pointer is over this cell.
+    pub left: u16,
+    pub right: u16,
 }
 
 /// The left button is down over text.
@@ -124,123 +135,153 @@ impl Press {
         }
     }
 
-    /// The selected part of each piece of text, in the order it reads.
+    /// The selected part of each piece of text, in the order it reads. A row of
+    /// a table reads cell by cell, so a selection takes the same text however
+    /// the table is drawn.
     fn rows(&self) -> Vec<(Rect, Option<&TextLine>)> {
-        let head = self.head.unwrap_or(self.origin);
-        let key = |at: Position| (at.y, at.x);
-        let (from, to) = if key(self.origin) <= key(head) {
-            (self.origin, head)
-        } else {
-            (head, self.origin)
+        // The first line of each row of a table.
+        let mut starts: Vec<(Cell, u16)> = Vec::new();
+        for line in &self.lines {
+            if let Some(cell) = line.text_cell()
+                && !starts.iter().any(|(other, _)| same_row(*other, cell))
+            {
+                starts.push((cell, line.area.y));
+            }
+        }
+        let key = |line: &TextLine| match line.text_cell() {
+            Some(cell) => {
+                let start = starts.iter().find(|(other, _)| same_row(*other, cell));
+                let start = start.map_or(line.area.y, |(_, y)| *y);
+                (start, cell.column, line.area.y)
+            }
+            None => (line.area.y, 0, line.area.y),
         };
+        // A point beside the text of a table belongs to the nearest cell.
+        let place = |at: Position| {
+            let cells = self.lines.iter().filter(|line| line.area.y == at.y);
+            let cells = cells.filter_map(|line| Some((line, line.text_cell()?)));
+            let nearest = cells.min_by_key(|(line, cell)| {
+                let area = line.area;
+                let text = distance(at.x, area.left(), area.right());
+                (distance(at.x, cell.left, cell.right), area.is_empty(), text)
+            });
+            match nearest {
+                Some((line, cell)) => {
+                    let inside = (cell.left..cell.right).contains(&at.x);
+                    ((key(line), at.x), inside.then_some(cell))
+                }
+                None => (((at.y, 0, at.y), at.x), None),
+            }
+        };
+        let (mut from, mut to) = (place(self.origin), place(self.head.unwrap_or(self.origin)));
+        if from.0 > to.0 {
+            std::mem::swap(&mut from, &mut to);
+        }
         // A drag that stays in one column of a table leaves the others out.
-        let cell = |at: Position| {
-            let found = self.lines.iter().find(|line| line.area.contains(at));
-            found.and_then(|line| line.cell)
-        };
-        let column = match (cell(from), cell(to)) {
+        let column = match (from.1, to.1) {
             (Some(a), Some(b)) if (a.table, a.column) == (b.table, b.column) => Some(a),
             _ => None,
         };
-        let part = |area: Rect| {
+        let ((from, start), (to, end)) = (from.0, to.0);
+        let part = |key, area: Rect| {
             let (mut left, mut right) = (area.left(), area.right());
-            if area.y == from.y {
-                left = left.max(from.x).min(right);
+            if key == from {
+                left = left.max(start).min(right);
                 // The second half of a wide character belongs to the first.
                 if left > area.left() && self.cells[(left - 1, area.y)].symbol().width() > 1 {
                     left -= 1;
                 }
             }
-            if area.y == to.y {
-                right = right.min(to.x + 1).max(left);
+            if key == to {
+                right = right.min(end + 1).max(left);
             }
             Rect::new(left, area.y, right - left, 1)
         };
         let mut rows = Vec::new();
-        for y in from.y..=to.y {
+        for y in self.region.top()..self.region.bottom() {
             let mut described = false;
             for line in self.lines.iter().filter(|line| line.area.y == y) {
                 described = true;
-                let other = |a: Cell| {
+                let key = key(line);
+                let border = line.cell.is_some() && line.text_cell().is_none();
+                let other = column.is_some_and(|a| {
                     line.cell
                         .is_none_or(|b| (a.table, a.column) != (b.table, b.column))
-                };
-                let area = part(line.area);
-                if column.is_some_and(other) || (line.cell.is_some() && area.is_empty()) {
-                    continue;
+                });
+                if !border && !other && (from..=to).contains(&key) {
+                    rows.push((key, part(key, line.area), Some(line)));
                 }
-                rows.push((area, Some(line)));
             }
-            if !described {
-                rows.push((
-                    part(Rect::new(self.region.x, y, self.region.width, 1)),
-                    None,
-                ));
+            let key = (y, 0, y);
+            if !described && (from..=to).contains(&key) {
+                let area = Rect::new(self.region.x, y, self.region.width, 1);
+                rows.push((key, part(key, area), None));
             }
         }
-        // A row of a table reads cell by cell, each from its first line.
-        let mut starts: Vec<(Cell, u16)> = Vec::new();
-        for (area, line) in &rows {
-            if let Some(cell) = line.and_then(|line| line.cell)
-                && !starts.iter().any(|(other, _)| same_row(*other, cell))
-            {
-                starts.push((cell, area.y));
+        rows.sort_by_key(|(key, area, _)| (*key, area.x));
+        rows.into_iter()
+            .map(|(_, area, line)| (area, line))
+            .collect()
+    }
+
+    /// The characters on part of a row.
+    fn read(&self, area: Rect, line: Option<&TextLine>) -> String {
+        let mut row = String::new();
+        let mut covered = 0;
+        for at in area.positions() {
+            if at.x < covered {
+                continue;
             }
+            if line.is_some_and(|line| line.tabs.contains(&at.x)) {
+                covered = at.x + naive_ui::TAB.len() as u16;
+                row.push('\t');
+                continue;
+            }
+            let symbol = self.cells[at].symbol();
+            covered = at.x + (symbol.width() as u16).max(1);
+            row.push_str(symbol);
         }
-        rows.sort_by_key(|(area, line)| match line.and_then(|line| line.cell) {
-            Some(cell) => {
-                let start = starts.iter().find(|(other, _)| same_row(*other, cell));
-                (start.map_or(area.y, |(_, y)| *y), cell.column, area.y)
-            }
-            None => (area.y, 0, area.y),
-        });
-        rows
+        row
     }
 
     pub fn text(&self) -> String {
         let mut text = String::new();
-        let mut last = None;
-        for (index, (area, line)) in self.rows().into_iter().enumerate() {
-            let mut row = String::new();
-            let mut covered = 0;
-            for at in area.positions() {
-                if at.x < covered {
-                    continue;
-                }
-                if line.is_some_and(|line| line.tabs.contains(&at.x)) {
-                    covered = at.x + naive_ui::TAB.len() as u16;
-                    row.push('\t');
-                    continue;
-                }
-                let symbol = self.cells[at].symbol();
-                covered = at.x + (symbol.width() as u16).max(1);
-                row.push_str(symbol);
-            }
+        let mut last: Option<(Option<Cell>, u16)> = None;
+        // Blanks since the last text of this cell. None before its first text.
+        let mut blanks: Option<String> = None;
+        for (area, line) in self.rows() {
+            let row = self.read(area, line);
             let cell = line.and_then(|line| line.cell);
-            let before = std::mem::replace(&mut last, cell);
-            match (before, cell) {
-                // The cell continues on this row. Its alignment is not text.
-                (Some(a), Some(b)) if a == b => {
-                    let row = row.trim();
-                    if !row.is_empty() && !text.ends_with(['\t', '\n']) && !text.is_empty() {
-                        text.push(' ');
+            let join = line.and_then(|line| line.join.as_deref());
+            match (last.replace((cell, area.y)), cell) {
+                (Some((Some(a), y)), Some(b)) if same_row(a, b) && a.column == b.column => {
+                    if let Some(blanks) = &mut blanks
+                        && y != area.y
+                    {
+                        // A cell reads as one line, even where the source breaks it.
+                        match join {
+                            Some(join) => blanks.push_str(join),
+                            None if blanks.is_empty() => blanks.push(' '),
+                            None => {}
+                        }
                     }
-                    text.push_str(row);
-                    continue;
                 }
-                (Some(a), Some(b)) if same_row(a, b) => text.push('\t'),
-                _ if index > 0 => {
-                    let join = line.and_then(|line| line.join.as_deref());
-                    text.push_str(join.unwrap_or("\n"));
+                (before, cell) => {
+                    blanks = None;
+                    match (before, cell) {
+                        (None, _) => {}
+                        (Some((Some(a), _)), Some(b)) if same_row(a, b) => text.push('\t'),
+                        (_, None) => text.push_str(join.unwrap_or("\n")),
+                        _ => text.push('\n'),
+                    }
                 }
-                _ => {}
             }
-            let row = if cell.is_some() {
-                row.trim()
-            } else {
-                row.trim_end()
-            };
-            text.push_str(row);
+            if cell.is_none() {
+                text.push_str(row.trim_end());
+            } else if !row.is_empty() {
+                text.extend(blanks.replace(String::new()));
+                text.push_str(&row);
+            }
         }
         // A line break at the end would run a command pasted into a shell.
         text.truncate(text.trim_end().len());
@@ -263,9 +304,16 @@ impl Press {
     }
 }
 
+fn distance(x: u16, left: u16, right: u16) -> u16 {
+    left.saturating_sub(x).max((x + 1).saturating_sub(right))
+}
+
 fn same_row(a: Cell, b: Cell) -> bool {
     (a.table, a.row) == (b.table, b.row)
 }
+
+#[cfg(test)]
+mod tables;
 
 #[cfg(test)]
 mod tests {
@@ -345,22 +393,32 @@ mod tests {
             "┌───┐        ",
             "│ z │        ",
         ]);
-        let cell = |table, row, column| Some(Cell { table, row, column });
-        let line = |x, y, width, cell| TextLine {
-            area: Rect::new(x, y, width, 1),
-            join: None,
-            tabs: Vec::new(),
-            cell,
+        let cell = |table, row, column| (table, row, column);
+        let line = |x, y, width, (table, row, column)| {
+            let (left, right) = [(2, 5), (8, 10)][column];
+            // A border starts at the edge of the box.
+            let right = if x == 0 { left } else { right };
+            TextLine {
+                area: Rect::new(x, y, width, 1),
+                join: None,
+                tabs: Vec::new(),
+                cell: Some(Cell {
+                    table,
+                    row,
+                    column,
+                    left,
+                    right,
+                }),
+            }
         };
         let lines = [
-            line(0, 0, 13, None),
             line(0, 1, 0, cell(1, 0, 0)),
             line(2, 2, 3, cell(1, 0, 0)),
-            line(8, 2, 2, cell(1, 0, 1)),
-            line(2, 3, 3, cell(1, 0, 0)),
-            line(8, 3, 2, cell(1, 0, 1)),
+            line(9, 2, 1, cell(1, 0, 1)),
+            line(2, 3, 1, cell(1, 0, 0)),
+            line(8, 3, 0, cell(1, 0, 1)),
             line(0, 4, 0, cell(1, 0, 0)),
-            line(2, 5, 3, cell(1, 1, 0)),
+            line(2, 5, 0, cell(1, 1, 0)),
             line(8, 5, 2, cell(1, 1, 1)),
             line(0, 6, 0, cell(1, 1, 0)),
             line(0, 7, 0, cell(2, 0, 0)),
@@ -375,7 +433,7 @@ mod tests {
         let (text, areas) = select((0, 0), (12, 8));
         assert_eq!(text, "intro\na b c\t1\n\t22\nz");
         // Borders and margins stay out of the highlight too.
-        assert!(areas.contains(&Rect::new(2, 3, 3, 1)));
+        assert!(areas.contains(&Rect::new(2, 3, 1, 1)));
         assert!(areas.iter().all(|area| area.y == 0 || area.x >= 2));
         // The ends of a selection cut the rows they touch, not the cells between.
         assert_eq!(select((4, 2), (8, 5)).0, "b c\t1\n\t2");

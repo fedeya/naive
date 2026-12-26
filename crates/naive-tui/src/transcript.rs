@@ -1033,30 +1033,50 @@ impl Transcripts {
                     content.width
                 };
                 let inset = (row.line.inset as u16).min(width);
-                let text = |start: u16, end: u16, cell| crate::selection::TextLine {
+                let text = |start: u16, end: u16, join, cell| crate::selection::TextLine {
                     area: Rect::new(content.x + start, content.y, end - start, 1),
-                    join: row.line.join.clone(),
+                    join,
                     tabs: (row.line.tabs.iter())
                         .map(|column| content.x + *column as u16)
                         .collect(),
                     cell,
                 };
                 match &row.line.cells {
-                    None => hits.lines.push(text(inset, width, None)),
+                    None => (hits.lines).push(text(inset, width, row.line.join.clone(), None)),
                     Some(cells) => {
-                        let cell = |column| crate::selection::Cell {
+                        let clip = |range: &std::ops::Range<usize>| {
+                            let end = range.end.min(width.into()) as u16;
+                            ((range.start as u16).min(end), end)
+                        };
+                        let cell = |column, (left, right)| crate::selection::Cell {
                             table,
                             row: cells.row,
                             column,
+                            left: content.x + left,
+                            right: content.x + right,
                         };
                         // A border is there to be seen, not copied.
-                        if cells.columns.is_empty() {
-                            hits.lines.push(text(0, 0, Some(cell(0))));
+                        if cells.columns.is_empty() && cells.text.is_empty() {
+                            hits.lines.push(text(0, 0, None, Some(cell(0, (0, 0)))));
                         }
-                        for (column, range) in cells.columns.iter().enumerate() {
-                            let end = (range.end.min(width.into())) as u16;
-                            let start = (range.start as u16).min(end);
-                            hits.lines.push(text(start, end, Some(cell(column))));
+                        // A cell takes the whole row if the table has no box.
+                        let bounds = |column| cells.columns.get(column).map_or((0, width), clip);
+                        for part in &cells.text {
+                            let bounds = bounds(part.column);
+                            let (start, end) = match clip(&part.columns) {
+                                (start, end) if start == end => (bounds.0, bounds.0),
+                                columns => columns,
+                            };
+                            let cell = cell(part.column, bounds);
+                            hits.lines
+                                .push(text(start, end, part.join.clone(), Some(cell)));
+                        }
+                        for column in 0..cells.columns.len() {
+                            if cells.text.iter().all(|part| part.column != column) {
+                                let bounds = bounds(column);
+                                let cell = cell(column, bounds);
+                                hits.lines.push(text(bounds.0, bounds.0, None, Some(cell)));
+                            }
                         }
                     }
                 }
