@@ -73,7 +73,7 @@ assert(tabs:inspect().mode == "Terminal", tabs:screen())
 tabs:resize(65, 24)
 assert(tabs:screen():match("^  1: Agent   2: shell"), tabs:screen())
 
--- The navigator is a window in the active tab.
+-- A single navigator stays outside all tab trees.
 local layout = naive.headless.new({ width = 114, height = 24 })
 layout:open("/work/alpha")
 local function width()
@@ -82,9 +82,10 @@ local function width()
   end
 end
 layout:feed("<Esc><C-h>")
+local nav = layout:inspect().focused
 layout:lua([[
-  nav = naive.windows.current()
-  assert(nav.uri == "sessions://all" and nav.companion and nav.group == naive.windows.list()[2].group)
+  assert(naive.ui.cursor().list == "sessions")
+  assert(not naive.windows.current() and #naive.windows.list() == 1)
 ]])
 layout:feed(":resize<CR>l<Esc>")
 assert(width() == 40, layout:screen())
@@ -95,50 +96,61 @@ assert(width() == 33, layout:screen())
 layout:feed("<prefix>wrh<Esc>")
 assert(width() == 28, layout:screen())
 layout:feed("<leader>wz")
-assert(not width(), layout:screen())
+assert(width() == 28, layout:screen())
 layout:feed("<leader>c")
-assert(layout:inspect().mode == "Terminal" and width() == 30, layout:screen())
-layout:lua([[
-  local w = naive.windows
-  shell_nav = w.find { group = w.current().group, resource = nav.resource }
-  assert(shell_nav.id ~= nav.id and shell_nav.visible and not w.visible(nav.id))
-]])
+assert(layout:inspect().mode == "Terminal" and width() == 28, layout:screen())
 layout:feed("<prefix>[")
 layout:lua("assert(naive.windows.current().zoomed)")
-assert(not width(), layout:screen())
-layout:feed("<leader>wz")
 assert(width() == 28, layout:screen())
-layout:feed("<C-h><leader>wx")
-layout:lua("assert(naive.windows.current().id == nav.id)")
-for _, pane in ipairs(layout:inspect().windows) do
-  if pane.title == "Sessions" then assert(pane.bounds[1] > 0) end
-end
-layout:feed("<leader>wc")
-layout:lua("assert(not naive.windows.get(nav.id))")
+layout:feed("<leader>wz<C-h>")
+assert(layout:inspect().focused == nav, layout:screen())
+
+-- Changing tabs with the sidebar focused must still enter the new shell.
+layout:feed("<leader>c")
+assert(layout:inspect().mode == "Terminal" and width() == 28, layout:screen())
+layout:feed("<prefix>b")
 assert(not width(), layout:screen())
-layout:feed("<leader>b")
-assert(width() == 30, layout:screen())
+layout:feed("<prefix>1")
+assert(not width(), layout:screen())
+layout:feed("<prefix>b")
+assert(width() == 28, layout:screen())
 layout:resize(65, 24)
 assert(not width(), layout:screen())
 layout:resize(114, 24)
-assert(width() == 30, layout:screen())
+assert(width() == 28, layout:screen())
 
--- Opening a tab from the navigator enters the terminal. Hiding its
--- navigator leaves the previous tab's window intact.
-layout:feed("<C-h>")
-layout:lua("nav = naive.windows.current(); assert(nav.companion)")
-layout:feed("<leader>c")
-assert(layout:inspect().mode == "Terminal", layout:screen())
-layout:feed("<prefix>b")
-assert(not width(), layout:screen())
-layout:feed("<prefix>[")
-assert(width() == 30, layout:screen())
-
--- Replacing the navigator keeps the new window in its slot.
+-- An explicit view of the same lists is an ordinary, independently closable split.
 layout:lua([[
-  local w = naive.windows
-  local side = w.find { group = w.current().group, uri = "sessions://all" }
-  w.open(naive.sessions.list()[1].conversation, { replace = side.id })
+  local r = naive.resources.get_or_create { uri = "sessions://all", scope = "client" }
+  naive.windows.open(r, { split = "right" })
 ]])
-assert(not width(), layout:screen())
-layout:lua("assert(not naive.windows.current().companion)")
+layout:lua([[
+  local win = naive.windows.current()
+  assert(win.uri == "sessions://all" and naive.ui.cursor().list == win.state.sessions)
+  naive.windows.close()
+]])
+assert(width() == 28, layout:screen())
+
+-- Different sessions share the same width and toggle. Another client starts fresh.
+layout:lua("naive.sessions.create({ cwd = '/work/beta' })")
+assert(layout:inspect().session == 2 and width() == 28, layout:screen())
+layout:feed("<prefix>b")
+layout:lua("naive.sessions.focus(1)")
+assert(layout:inspect().session == 1 and not width(), layout:screen())
+layout:feed("<prefix>b")
+assert(width() == 28, layout:screen())
+local other = naive.headless.new({ width = 114, height = 24 })
+other:open("/work/alpha")
+assert(other:inspect().windows[1].title == "Sessions" and other:inspect().windows[1].bounds[3] == 30)
+
+-- A collapsed inner split must leave resize keys to the visible divider.
+local narrow = naive.headless.new({ width = 200, height = 24 })
+narrow:open("/work/alpha")
+narrow:feed("<Esc>")
+narrow:lua([[
+  naive.windows.open(naive.sessions.list()[1].conversation, { split = "right", collapse_below = 80 })
+]])
+narrow:drag(30, 0, 140, 0)
+assert(narrow:inspect().windows[1].bounds[3] == 140, narrow:screen())
+narrow:feed("<prefix>wrh<Esc>")
+assert(narrow:inspect().windows[1].bounds[3] == 135, narrow:screen())

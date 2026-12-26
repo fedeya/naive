@@ -23,9 +23,7 @@ pub use terminals::{
     TerminalSpec, TerminalSplit,
 };
 use windows::Windows;
-pub use windows::{
-    Bounds, Divider, ViewState, WindowAction, WindowLayout, WindowLeaf, WindowOptions,
-};
+pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
@@ -443,6 +441,7 @@ impl App {
     pub fn reconcile_focus(&mut self, visible: impl Iterator<Item = PanelId>) {
         self.remember_capture();
         let visible: Vec<_> = visible.collect();
+        let previous = std::mem::take(&mut self.windows.visible);
         self.windows.visible = visible
             .iter()
             .copied()
@@ -463,7 +462,7 @@ impl App {
         if let (Some(session), Some(id)) = (self.active, preferred) {
             self.windows.last.insert(session, id);
         }
-        self.restore_focus(&visible);
+        self.restore_focus(&visible, &previous);
         let owner = self.panels.owner(self.panel());
         if !visible.contains(&self.panel()) && self.windows.visible.contains(&owner) {
             let saved = self.panels.window(owner).and_then(|view| view.child);

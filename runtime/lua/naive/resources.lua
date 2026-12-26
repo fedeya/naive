@@ -103,6 +103,10 @@ return function(lent, request)
     return win
   end
 
+  function windows.in_layout_split()
+    return lent.layout_split and lent.layout_split() or false
+  end
+
   function windows.current()
     local win = lent.windows and lent.windows(true)[1]
     if win then return snapshot(win) end
@@ -147,19 +151,8 @@ return function(lent, request)
     if not win.visible and reveal then reveal(win) end
   end
 
-  local function dismiss_companion(win)
-    if win and win.companion then
-      local dismiss = entry_for(win.resource).spec.on_dismiss
-      if dismiss then dismiss(win) end
-    end
-  end
-
   function windows.close(id)
-    if id == nil then
-      dismiss_companion(windows.current())
-      return request { action = "close" }
-    end
-    dismiss_companion(windows.get(id))
+    if id == nil then return request { action = "close" } end
     request { action = "close_window", id = id }
   end
 
@@ -192,10 +185,7 @@ return function(lent, request)
     ui._check_window(resource, windows.session())
     request {
       action = "set_resource", id = id, resource = resource,
-      mounted = function()
-        dismiss_companion(win)
-        attach(id, resource)
-      end,
+      mounted = function() attach(id, resource) end,
     }
   end
 
@@ -209,15 +199,10 @@ return function(lent, request)
       local win = windows.find { resource = resource }
       if win then return windows.focus(win.id) end
     end
-    local previous = opts.replace and windows.get(opts.replace)
     request {
       action = "open_resource", resource = resource, tab = opts.tab, right = opts.split ~= "down",
       collapse_below = opts.collapse_below or 0, replace = opts.replace,
-      mounted = function(id)
-        -- Opening a terminal already in this tab focuses its existing view.
-        if previous and not views[id] then dismiss_companion(previous) end
-        attach(id, resource, opts.state)
-      end,
+      mounted = function(id) attach(id, resource, opts.state) end,
     }
   end
 

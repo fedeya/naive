@@ -14,9 +14,9 @@ do
   app:feed("<Esc>iquestion<Esc>q")
   assert(app:inspect().mode == "Normal")
   app:feed(":vsplit<CR>")
-  assert(app:lua("=#naive.windows.list()") == "3")
-  app:feed(":q<CR>")
   assert(app:lua("=#naive.windows.list()") == "2")
+  app:feed(":q<CR>")
+  assert(app:lua("=#naive.windows.list()") == "1")
   app:feed(":q<CR>")
   assert(app:inspect().session == 1)
   assert(app:lua('=naive.sessions.draft(1)') == '"question"')
@@ -1462,7 +1462,7 @@ do
   app:lua([[
     local win = w.current()
     assert(win.id == original.id and win.group == original.group)
-    assert(win.resource.session == 2 and #w.list() == 2)
+    assert(win.resource.session == 2 and #w.list() == 1)
   ]])
   app:feed("<leader>ab")
   app:lua("assert(w.current().id == original.id and w.current().resource == original.resource)")
@@ -1555,7 +1555,7 @@ end
 
 -- A child owns a second composer. Switching panes must not move either draft.
 do
-  local app = agent_picker(180, 28)
+  local app = agent_picker(144, 28)
   app:feed("tests<C-v>")
   eventually(app, function() return app:inspect().session == 2 end)
   app:feed("i")
@@ -1568,8 +1568,8 @@ do
     local a, b = table.unpack(naive.sessions.list())
     assert(naive.resources.visible(a.draft_resource) and naive.resources.visible(b.draft_resource))
     assert(naive.sessions.draft(a.id) == "Parent follow-up" and naive.sessions.draft(b.id) == "Child follow-up")
-    local nav, left, right = table.unpack(naive.windows.list())
-    assert(nav.companion and nav.group == left.group and left.group == right.group and #naive.windows.list() == 3)
+    local left, right = table.unpack(naive.windows.list())
+    assert(left.group == right.group and #naive.windows.list() == 2)
   ]])
   app:notify("reply", { session = 2, text = "Child finished" })
   app:notify("reply", { session = 1, text = "Parent finished" })
@@ -1582,14 +1582,14 @@ do
   app:feed("<Esc><C-h>a<CR>")
   app:lua('assert(naive.sessions.turns(1)[2].prompt == "Parent follow-up")')
   app:feed("<Esc><leader>astests<C-v>")
-  assert(app:inspect().session == 2 and app:lua("=#naive.windows.list()") == "3", app:screen())
+  assert(app:inspect().session == 2 and app:lua("=#naive.windows.list()") == "2", app:screen())
   app:resize(46, 14)
   assert(app:screen():find("Subagent") and not app:screen():find("Parent finished"), app:screen())
   app:feed("<leader>ab")
   assert(app:inspect().session == 1 and not app:screen():find("Subagent"), app:screen())
-  app:resize(180, 28)
+  app:resize(144, 28)
   app:feed("<C-l><leader>wc")
-  assert(app:inspect().session == 1 and app:lua("=#naive.windows.list()") == "2", app:screen())
+  assert(app:inspect().session == 1 and app:lua("=#naive.windows.list()") == "1", app:screen())
   app:notify("reply", { session = 2, text = "Child completed in background" })
   app:lua('assert(not naive.sessions.list()[2].busy)')
 end
@@ -1639,7 +1639,7 @@ do
   app:lua('naive.windows.open(b, { split = "down" })')
   app:lua([[
     local visible = 0
-    for _, win in ipairs(naive.windows.list()) do if win.resource.kind == "conversation" and win.visible then visible = visible + 1 end end
+    for _, win in ipairs(naive.windows.list()) do if win.visible then visible = visible + 1 end end
     assert(visible == 3 and naive.windows.session() == 2)
     naive.windows.open(a, { reuse = true })
   ]])
@@ -2130,7 +2130,7 @@ browser:wait(25)
 browser:feed("jjj")
 browser:lua([[
   saved = w.current()
-  assert(registrations == 3 and #w.list() == 4)
+  assert(registrations == 3 and #w.list() == 2)
   assert(saved.resource == report() and saved.uri == "tests://package")
   w.focus(main.id)
 ]])
@@ -2158,7 +2158,7 @@ browser:lua([[
 browser:lua("w.close(copy.id)")
 browser:wait(25)
 browser:lua([[
-  assert(w.current().id == main.id and #w.list() == 2 and report() ~= saved.resource)
+  assert(w.current().id == main.id and #w.list() == 1 and report() ~= saved.resource)
   assert(table.concat(transitions, ",") == "visible,hidden,visible,hidden,dispose")
   w.open(conversation, { split = "down" })
 ]])
@@ -2169,16 +2169,16 @@ browser:lua([[
 ]])
 browser:lua([[
   local tab = w.current()
-  assert(tab.independent and tab.resource == conversation and #w.list() == 5)
+  assert(tab.independent and tab.resource == conversation and #w.list() == 3)
   assert(not naive.tabs.is_terminal())
   w.close()
 ]])
-browser:lua('assert(w.current().id == other.id and #w.list() == 3)')
+browser:lua('assert(w.current().id == other.id and #w.list() == 2)')
 
 browser:lua("w.close(other.id)")
 browser:lua("w.open(report(), { replace = main.id })")
-browser:lua("assert(#w.list() == 2 and w.current().uri == 'tests://package'); w.close()")
-browser:lua("assert(#w.list() == 2 and w.current().resource == conversation and not w.get(main.id))")
+browser:lua("assert(#w.list() == 1 and w.current().uri == 'tests://package'); w.close()")
+browser:lua("assert(#w.list() == 1 and w.current().resource == conversation and not w.get(main.id))")
 
 -- Client-wide window IDs can reveal a hidden tab and its shared resource.
 browser:lua([[

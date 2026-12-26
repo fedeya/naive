@@ -1,19 +1,5 @@
 local ui = require("naive.ui")
 local conversation = require("naive.defaults.conversation")
-local windows = require("naive.windows")
-
--- The resource is shared. Each tab owns its window and its list cursors.
-local navigator
-local function sessions(win)
-  win.state.sessions = win:key("sessions")
-  win.state.settled = win:key("settled")
-  return navigator()
-end
-
-local navigator_spec = {
-  uri = "sessions://all", scope = "client", title = "Sessions", render = sessions,
-  on_dismiss = windows.dismiss,
-}
 
 local function navigation(ctx, components)
   local sidebar = components.sidebar and components.sidebar(ctx)
@@ -23,6 +9,25 @@ local function navigation(ctx, components)
   local settled = components.settled and components.settled(ctx)
   return settled and ui.column { sidebar, settled } or sidebar, width
 end
+
+-- The same lists can also be opened explicitly inside a tab.
+naive.resources.register("sessions", {
+  open = function(uri)
+    if uri ~= "sessions://all" then return end
+    return {
+      title = "Sessions",
+      render = function(win)
+        win.state.sessions = win:key("sessions")
+        win.state.settled = win:key("settled")
+        local ctx = setmetatable({ width = win.width, height = win.height }, { __index = win.context })
+        return navigation(ctx, {
+          sidebar = require("naive.components.sidebar"),
+          settled = require("naive.components.settled"),
+        })
+      end,
+    }
+  end,
+})
 
 ---@param ctx Naive.Context
 ---@param components Naive.Components
@@ -46,34 +51,25 @@ return function(ctx, components, window)
   local height = ctx.height
     - ui.cells(header and header.height or 0, ctx.height)
     - ui.cells(status and status.height or 0, ctx.height)
-  ---@type Naive.Node[], Naive.Node[]
-  local columns, main = {}, {}
-  if content then main[1] = content end
-  local view, width
-  navigator = function()
-    if not view then view, width = navigation(ctx, components) end
-    return view
-  end
-  local sidebar_width = math.max(72, 31 + 2 * (key and ctx.collapse_below[key] or 0))
-  if not naive.g.hide_sidebar and (not content or (ctx.active and ctx.width >= sidebar_width))
-    and not windows.hidden(key) and navigator() then
-    if key then
-      content.left = { resource = naive.resources.get_or_create(navigator_spec), width = width or 30 }
-      split = true
-    else
-      if content then view.width = width or 30 end
-      columns[#columns + 1] = view
-    end
-  end
+  local main
   if content then
     local bar = components.tabs and components.tabs(ctx)
-    if bar and key and content.left and not content.header then
-      content.header = bar
-    elseif bar then
-      table.insert(main, 1, bar)
-    end
-    columns[#columns + 1] = ui.column(main)
+    main = ui.column { bar, content }
   end
+  local threshold = math.max(72, 31 + 2 * (key and ctx.collapse_below[key] or 0))
+  if not naive.g.hide_sidebar and (not main or (ctx.active and ctx.width >= threshold)) then
+    local sidebar, width = navigation(ctx, components)
+    if sidebar and main then
+      main = ui.split {
+        key = "workspace.sessions", size = width or 30, min_first = 12, min_second = 24,
+        sidebar, main,
+      }
+      split = true
+    elseif sidebar then
+      main = sidebar
+    end
+  end
+  local columns = { main }
   if not window and ctx.active and ctx.width >= 98 and height >= 3 and #ctx.panels > 0 then
     ---@type Naive.Children
     local panels = { width = 0.26 }

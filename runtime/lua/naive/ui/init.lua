@@ -15,7 +15,7 @@ function ui.root(render)
   root = render
 end
 
----@param kind "row"|"column"|"list"|"input"|"windows"|"frame"|"field"|"image"
+---@param kind "row"|"column"|"list"|"input"|"split"|"windows"|"frame"|"field"|"image"
 ---@return fun(spec: table): Naive.Node
 local function constructor(kind)
   return function(spec)
@@ -85,6 +85,7 @@ function ui.input(spec)
   return input(spec)
 end
 
+ui.split = constructor("split")
 ui.windows = constructor("windows")
 ui.window_separators = require("naive.ui.separators")
 ui.frame = constructor("frame")
@@ -97,9 +98,13 @@ end
 
 ---@param render? Naive.WindowRenderer
 ---@param visible Naive.WindowLeaf[]
-function ui._render_windows(render, visible)
+---@param ctx Naive.Context
+function ui._render_windows(render, visible, ctx)
   render = render or default_view
-  for _, win in ipairs(visible) do naive.resources._prepare(win) end
+  for _, win in ipairs(visible) do
+    win.context = ctx
+    naive.resources._prepare(win)
+  end
   local nodes = {}
   for i, win in ipairs(visible) do
     nodes[i] = render(win, visible)
