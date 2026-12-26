@@ -23,8 +23,8 @@ impl ToolBody {
         }
         if let Self::Illustrated(images) = self {
             let mut rows = TextFormat::Markdown.message_rows_with_actions(text, width, actions);
-            // Search only the original Markdown rows. Inserted images have
-            // their own offsets and can share a line with an earlier link.
+            // Search only the original Markdown rows. An image can share a line
+            // with an earlier link.
             let mut end = rows.len();
             for (offset, image) in images.iter().rev() {
                 let mut at = rows[..end].partition_point(|r| r.offset <= *offset);
@@ -32,12 +32,18 @@ impl ToolBody {
                     at -= 1;
                 }
                 end = at;
-                rows.splice(at..at, image.lines("", width));
+                let mut image = image.lines("", width);
+                for row in &mut image {
+                    row.offset = offset + 1;
+                }
+                rows.splice(at..at, image);
             }
-            let mut previous = 0;
-            for row in &mut rows {
-                row.offset = row.offset.max(previous + 1);
-                previous = row.offset;
+            // An image goes above the gap before it, which moves below.
+            for i in 1..rows.len() {
+                if rows[i].filler.is_some() {
+                    let row = std::mem::take(&mut rows[i]);
+                    rows[i] = row.fill(Some(&rows[i - 1]));
+                }
             }
             return rows;
         }
@@ -383,6 +389,31 @@ mod tests {
             let rows = ToolBody::Search.rows(input, width);
             ordered(&rows);
             assert!(rows.iter().all(|r| r.text.len() <= width));
+        }
+    }
+
+    #[test]
+    fn images_between_text_leave_its_offsets_alone() {
+        let text =
+            "Start\n\nSee ![](a.png)![b](b.png) for the rest of this line.\n\n![](c.png)\n\nEnd";
+        let end = |link: &str| text.find(link).unwrap() + link.len();
+        for width in 4..70 {
+            let images = ["![](a.png)", "![b](b.png)", "![](c.png)"].map(|link| {
+                let image = crate::Thumbnail::new(b"/wAA/w==", 1, 1, 60, 30).unwrap();
+                (end(link), image)
+            });
+            let rows = ToolBody::Illustrated(images.into()).message_rows(text, width, &[]);
+            ordered(&rows);
+            let plain = TextFormat::Markdown.message_rows(text, width);
+            let own = |rows: &[TextRow]| -> Vec<_> {
+                let own = rows.iter().filter(|row| row.filler.is_none());
+                own.map(|row| (row.offset, row.text.clone())).collect()
+            };
+            assert_eq!(own(&rows), own(&plain));
+            assert!(
+                rows.iter()
+                    .all(|row| row.pixels.is_none() || row.filler.is_some())
+            );
         }
     }
 }

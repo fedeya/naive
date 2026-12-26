@@ -876,7 +876,8 @@ async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
     let anchor = Anchor {
         turn: 0,
         item: 0,
-        offset: 1,
+        // Inside an image, above the first byte of a text.
+        offset: Anchor::before(1, 7),
     };
     reader.app.dispatch(Command::Read {
         session,

@@ -93,7 +93,8 @@ pub type Listener = Box<dyn Fn(Event) -> Result<Vec<String>, String>>;
 
 /// A position in an append-only turn. Item zero is the prompt. Offset zero
 /// marks the heading, followed by one-based byte offsets in the item's text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Rows without text, such as gaps and images, use `Anchor::before`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Anchor {
     pub turn: usize,
     pub item: usize,
@@ -115,6 +116,48 @@ impl Anchor {
 
     pub fn is_display(self) -> bool {
         self.item & Self::DISPLAY != 0
+    }
+
+    // Saved as one number, so no text can reach this bit. The low bits count
+    // the rows that share a byte. An image has at most 1000.
+    const FILLER: usize = 1 << (usize::BITS - 3);
+    const FILLER_ROWS: u32 = 16;
+
+    /// The offset of a row without text. It comes before this byte and after
+    /// all the earlier ones, so it never takes the place of any text.
+    pub fn before(byte: usize, row: usize) -> usize {
+        let byte = byte.min((Self::FILLER - 1) >> Self::FILLER_ROWS);
+        let row = row.min((1 << Self::FILLER_ROWS) - 1);
+        Self::FILLER | byte << Self::FILLER_ROWS | row
+    }
+
+    /// Whether this is the position of a row without text.
+    pub fn is_filler(self) -> bool {
+        self.offset & Self::FILLER != 0
+    }
+
+    /// Reading order.
+    fn key(self) -> (usize, usize, usize, bool, usize) {
+        let (byte, row) = if self.is_filler() {
+            let place = self.offset & (Self::FILLER - 1);
+            let rows = (1 << Self::FILLER_ROWS) - 1;
+            (place >> Self::FILLER_ROWS, place & rows)
+        } else {
+            (self.offset, 0)
+        };
+        (self.turn, self.item, byte, !self.is_filler(), row)
+    }
+}
+
+impl Ord for Anchor {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
+impl PartialOrd for Anchor {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -2191,6 +2234,31 @@ fn dismiss(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_without_text_sort_between_the_bytes_around_them() {
+        let at = |item, offset| Anchor {
+            turn: 0,
+            item,
+            offset,
+        };
+        let sorted = [
+            at(1, 0),
+            at(1, Anchor::before(1, 0)),
+            at(1, Anchor::before(1, 999)),
+            at(1, 1),
+            at(1, 34),
+            at(1, Anchor::before(35, 0)),
+            at(1, 35),
+            at(1, 1 << 40),
+            at(1, usize::MAX),
+            at(2, 0),
+        ];
+        assert!(sorted.is_sorted_by(|a, b| a < b));
+        assert!(!at(1, 1 << 40).is_filler() && at(1, Anchor::before(1, 0)).is_filler());
+        // SQLite keeps it as a signed integer.
+        assert!(i64::try_from(Anchor::before(usize::MAX, usize::MAX)).is_ok());
+    }
 
     #[test]
     fn pending_draft_edits_survive_a_focus_change_and_are_consumed_once() {

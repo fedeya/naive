@@ -7,6 +7,8 @@ use naive_client::{Action, AgentEvent, Change, Effect, Msg, PendingKeys, WindowA
 use naive_runtime::{Runtime, config::Source};
 use ratatui::{Terminal, backend::TestBackend};
 
+mod positions;
+
 struct Screen {
     app: App,
     runtime: Runtime,

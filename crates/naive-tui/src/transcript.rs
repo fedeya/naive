@@ -98,11 +98,19 @@ impl Row {
     }
 }
 
+/// The position of a formatted row inside its item.
+fn place(line: &TextRow) -> usize {
+    match line.filler {
+        Some(row) => Anchor::before(line.offset, row),
+        None => line.offset,
+    }
+}
+
 /// Place formatted text inside an item.
 fn body(at: Anchor, lines: Vec<TextRow>) -> impl Iterator<Item = Row> {
     lines.into_iter().map(move |line| Row {
         anchor: Anchor {
-            offset: line.offset,
+            offset: place(&line),
             ..at
         },
         line,
@@ -290,42 +298,51 @@ fn message(
         ui.transcript_format(kind)
             .message_rows_with_actions(text, inner, &actions)
     };
-    let blank = |offset, part| Row {
-        anchor: Anchor { offset, ..anchor },
-        line: TextRow::plain(offset, String::new()),
-        part,
-    };
-    let before = usize::from(style.before).saturating_sub(gap);
-    let start = before + usize::from(style.top);
-    rows.extend((0..before).map(|n| blank(n, Part::Gap)));
-    rows.extend((before..start).map(|n| blank(n, Part::Padding)));
-    // Offset zero always starts the block. Retain byte positions within the
-    // message so a resize can find the same text after wrapping.
-    for (i, mut row) in body(anchor, lines).enumerate() {
-        row.anchor.offset = if start == 0 && i == 0 {
-            0
-        } else {
-            row.anchor.offset + start.saturating_sub(1)
+    // Offset zero always starts the block. Text keeps its byte positions so a
+    // resize can find it after wrapping, and the rows around it have their own.
+    let blank = |rows: &mut Vec<Row>, line: TextRow, part| {
+        let line = match rows.last() {
+            Some(above) => line.fill(Some(&above.line)),
+            None => TextRow::default(),
         };
+        let offset = place(&line);
+        rows.push(Row {
+            anchor: Anchor { offset, ..anchor },
+            line,
+            part,
+        });
+    };
+    let empty = |byte| TextRow::plain(byte, String::new());
+    for _ in 0..usize::from(style.before).saturating_sub(gap) {
+        blank(rows, empty(1), Part::Gap);
+    }
+    for _ in 0..style.top {
+        blank(rows, empty(1), Part::Padding);
+    }
+    for (i, mut row) in body(anchor, lines).enumerate() {
+        if rows.is_empty() {
+            row.anchor.offset = 0;
+        }
         row.part = if i == 0 { Part::First } else { Part::Continued };
         rows.push(row);
     }
-    let end = rows.last().unwrap().anchor.offset + 1;
+    let end = text.len() + 1;
     let delivery = match prompt {
         Some(ItemStatus::Failed | ItemStatus::Declined) => Some("Send failed"),
         Some(ItemStatus::Interrupted) => Some("Not confirmed"),
         _ => None,
     };
-    let mut padding = end;
+    let mut bottom = usize::from(style.bottom);
     if let Some(label) = delivery {
-        let mut row = blank(end, Part::Padding);
-        row.line = TextRow::muted(end, label.into());
-        rows.push(row);
-        padding += 1;
+        blank(rows, TextRow::muted(end, label.into()), Part::Padding);
+        bottom = bottom.saturating_sub(1);
     }
-    let after = (end + usize::from(style.bottom)).max(padding);
-    rows.extend((padding..after).map(|n| blank(n, Part::Padding)));
-    rows.extend((after..after + usize::from(style.after)).map(|n| blank(n, Part::Gap)));
+    for _ in 0..bottom {
+        blank(rows, empty(end), Part::Padding);
+    }
+    for _ in 0..style.after {
+        blank(rows, empty(end), Part::Gap);
+    }
 }
 
 /// Enough of a pending change to judge it without expanding the item.
@@ -376,8 +393,9 @@ fn append_item(
         let mut diff: Vec<_> = body(anchor, format.rows(&item.text, width)).collect();
         let hidden = diff.len().saturating_sub(DIFF_PREVIEW);
         if hidden > 1 {
+            // The label stands for the lines it hides.
+            let offset = diff[DIFF_PREVIEW].anchor.offset;
             diff.truncate(DIFF_PREVIEW);
-            let offset = diff.last().map_or(1, |row| row.anchor.offset + 1);
             diff.push(Row {
                 anchor: Anchor { offset, ..anchor },
                 line: TextRow::muted(offset, format!("… {hidden} more lines")),
@@ -412,7 +430,8 @@ fn append_item(
         let formatter = ui.transcript_body(item, mode, width);
         if !matches!(formatter, ToolBody::Text(TextFormat::Plain)) {
             for mut row in output(anchor, formatter, tail, width, true) {
-                row.anchor.offset += start;
+                row.line.offset += start;
+                row.anchor.offset = place(&row.line);
                 rows.push(row);
             }
             return;
@@ -486,6 +505,8 @@ impl<'a> Rows<'a> {
         index
     }
 
+    /// The row that shows a position. A row without text only shows its own,
+    /// so any text around it is in the row of text above.
     fn position(&self, at: Anchor) -> usize {
         if self.chunks.is_empty() {
             return 0;
@@ -494,7 +515,12 @@ impl<'a> Rows<'a> {
             .chunks
             .partition_point(|(_, rows)| rows[0].anchor <= at);
         let (start, chunk) = self.chunks[index.saturating_sub(1)];
-        start + chunk.partition_point(|r| r.anchor <= at).saturating_sub(1)
+        let mut index = start + chunk.partition_point(|r| r.anchor <= at).saturating_sub(1);
+        // Every block starts with a row at offset zero, which ends the search.
+        while index > 0 && !at.is_filler() && self.get(index).anchor.is_filler() {
+            index -= 1;
+        }
+        index
     }
 }
 
@@ -590,7 +616,6 @@ impl Transcript {
                 item: 0,
                 offset: 0,
             };
-            let before_open = open.len();
             open.extend(
                 view.expanded
                     .range(at(index)..at(index + 1))
@@ -598,17 +623,6 @@ impl Transcript {
                     .filter_map(|a| projection.slot(*a))
                     .filter(|a| projection.is_tool(*a)),
             );
-            if open.len() == before_open {
-                let len = layout.rows.len();
-                let at = position.filter(|_| index == pivot).map_or(len, |p| {
-                    let target = projection.position(p);
-                    layout
-                        .rows
-                        .partition_point(|r| r.anchor <= target)
-                        .saturating_sub(1)
-                });
-                return (len, at);
-            }
             let mut rows = Rows::default();
             layout.project(&mut rows, turn, inner, &open, ui, projection);
             let at = position
@@ -1390,6 +1404,72 @@ mod tests {
         assert_eq!(app.dispatch(scroll.wheel_up[0].clone()), Effect::None);
     }
 
+    /// The first turn has no gap above it until an older one arrives.
+    #[test]
+    fn an_older_page_keeps_the_position_inside_a_wrapped_prompt() {
+        use naive_client::{HistoricalTurn, ItemInfo, ItemSnapshot, Outcome};
+        let mut app = history(1, Some("older".into()));
+        let window = app.panels.transcript();
+        let (ui, mut layouts) = (bundled(), Transcripts::default());
+        let older = |app: &mut App, prompt: String| {
+            let session = app.current().unwrap();
+            let (session, conversation) = (session.id, session.conversation.clone().unwrap());
+            app.load_older(session, 1);
+            let command = ItemSnapshot {
+                id: "command".into(),
+                text: None,
+                info: ItemInfo {
+                    kind: "command".into(),
+                    ..ItemInfo::message(ItemStatus::Completed)
+                },
+            };
+            app.update(Msg::Agent(AgentEvent::History {
+                session,
+                conversation,
+                older: Some("older".into()),
+                result: Ok(vec![HistoricalTurn {
+                    prompt,
+                    items: vec![command],
+                    outcome: Outcome::Completed,
+                }]),
+            }));
+        };
+        let mut top = |app: &App| {
+            let mut term = Terminal::new(TestBackend::new(24, 4)).unwrap();
+            term.draw(|frame| {
+                let hits = &mut Hits::default();
+                layouts.draw(frame, frame.area(), app, window, hits, &ui);
+                layouts.finish_frame(None);
+            })
+            .unwrap();
+            let row = |y| -> String {
+                let cells = (0..24).map(|x| term.backend().buffer()[(x, y)].symbol());
+                cells.collect()
+            };
+            row(0).trim().to_owned()
+        };
+        let prompt: String = (0..60).map(|n| format!("w{n:03} ")).collect();
+        older(&mut app, prompt.clone());
+        let session = app.current().unwrap().id;
+        let anchor = Anchor {
+            turn: 0,
+            item: 0,
+            offset: prompt.find("w018").unwrap() + 1,
+        };
+        app.dispatch(Command::Read {
+            window,
+            session,
+            anchor: Some(anchor),
+        });
+        assert_eq!(top(&app).get(..4), Some("w018"));
+        older(&mut app, "Earlier".into());
+        assert_eq!(
+            app.view_anchor(window, session),
+            Some(Anchor { turn: 1, ..anchor })
+        );
+        assert_eq!(top(&app).get(..4), Some("w018"));
+    }
+
     #[test]
     fn alternating_reuses_the_previous_viewport_and_releases_older_ones() {
         let mut app = history(100, None);
@@ -1558,6 +1638,42 @@ mod tests {
         assert_eq!(layout.rows[5].line.text, "error");
         assert_eq!(layout.rows[7].line.text, "response");
         assert_eq!(layout.rows[7].line.text.as_ptr(), reply);
+    }
+
+    #[test]
+    fn the_last_rows_of_a_long_output_stay_in_order() {
+        let table = "\n\n| A | B |\n|---|---|\n| c | d |\n";
+        let item = Item {
+            id: "call".into(),
+            text: "word ".repeat(400) + table,
+            revision: 1,
+            info: naive_client::ItemInfo {
+                kind: "build".into(),
+                title: "Build".into(),
+                ..naive_client::ItemInfo::message(ItemStatus::Failed)
+            },
+        };
+        // A plugin can format any tool.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("init.lua");
+        let config = r#"require("naive.defaults").setup()
+            require("naive.transcript").formats.build = "markdown""#;
+        std::fs::write(&file, config).unwrap();
+        let source = naive_runtime::config::Source::Explicit(file);
+        let ui = source.load().unwrap().runtime;
+        let (mut rows, anchor) = (
+            vec![],
+            Anchor {
+                turn: 0,
+                item: 1,
+                offset: 0,
+            },
+        );
+        append_item(&mut rows, anchor, &item, ToolMode::Folded, 0, 40, &ui);
+        // The heading, the last row of the table and its border.
+        assert_eq!(rows.len(), 3);
+        assert!(rows[2].anchor.is_filler());
+        assert!(rows.is_sorted_by(|a, b| a.anchor < b.anchor));
     }
 
     #[test]
