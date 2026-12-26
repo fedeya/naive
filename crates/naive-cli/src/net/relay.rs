@@ -78,7 +78,10 @@ impl Target {
             value.set_sensitive(true);
             headers.insert(key, value);
         }
-        let name = |name: String| {
+        let claimed = |name: String| {
+            if NEVER.contains(&name.as_str()) {
+                return Err(format!("A relay cannot claim the header {name}"));
+            }
             HeaderName::try_from(name.as_str()).map_err(|_| format!("Invalid header {name}"))
         };
         Ok(Self {
@@ -92,22 +95,24 @@ impl Target {
                 .map(|method| Method::from_bytes(method.as_bytes()))
                 .collect::<Result<_, _>>()
                 .map_err(|_| "Invalid method".to_owned())?,
-            claim: spec.claim.into_iter().map(name).collect::<Result<_, _>>()?,
+            claim: spec
+                .claim
+                .into_iter()
+                .map(claimed)
+                .collect::<Result<_, _>>()?,
             max_bytes: spec.max_bytes,
             session: spec.session,
         })
     }
 
-    fn forwards(&self, name: &HeaderName) -> bool {
-        let name = name.as_str();
-        !NEVER.contains(&name)
-            && self
-                .forward
-                .iter()
-                .any(|rule| match rule.strip_suffix('*') {
-                    Some(prefix) => name.starts_with(prefix),
-                    None => name == rule,
-                })
+    /// Whether a header goes through, in either direction.
+    fn passes(&self, name: &HeaderName) -> bool {
+        let text = name.as_str();
+        let matches = |rule: &String| match rule.strip_suffix('*') {
+            Some(prefix) => text.starts_with(prefix),
+            None => text == rule,
+        };
+        !NEVER.contains(&text) && (self.claim.contains(name) || self.forward.iter().any(matches))
     }
 }
 
@@ -306,7 +311,7 @@ fn plain(text: &str) -> Vec<u8> {
 /// The address for what a caller added after the one of its relay. `None`
 /// when a server could read the path as one outside the configured address:
 /// steps up or in place, separators hidden in escapes, backslashes, empty
-/// names, control characters or escapes that mean nothing.
+/// names, control characters, escapes that mean nothing or escapes of escapes.
 fn below(base: &Url, rest: &str, query: Option<&str>) -> Option<Url> {
     let mut url = base.clone();
     if !rest.is_empty() {
@@ -318,7 +323,11 @@ fn below(base: &Url, rest: &str, query: Option<&str>) -> Option<Url> {
             }
             let read = plain(name);
             let escapes = name.matches('%').count();
-            if name.len() - read.len() != 2 * escapes || std::str::from_utf8(&read).is_err() {
+            if name.len() - read.len() != 2 * escapes {
+                return None;
+            }
+            // A proxy and the application behind it can both resolve escapes.
+            if plain(std::str::from_utf8(&read).ok()?).len() != read.len() {
                 return None;
             }
             let hidden = |byte: &u8| matches!(byte, b'/' | b'\\') || byte.is_ascii_control();
@@ -432,7 +441,7 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
 
     let mut headers = HeaderMap::new();
     for (name, value) in &head.headers {
-        if target.forwards(name) || target.claim.contains(name) {
+        if target.passes(name) {
             headers.append(name, value.clone());
         }
     }
@@ -483,7 +492,7 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     let status = upstream.status();
     result(Some(status.as_u16()), None);
     // Following it would carry the headers to an address nobody configured.
-    if status.is_redirection() {
+    if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
         return refuse(
             StatusCode::BAD_GATEWAY,
             "The server answered with a redirect",
@@ -508,7 +517,7 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     }
     let mut headers = HeaderMap::new();
     for (name, value) in upstream.headers() {
-        if target.forwards(name) || target.claim.contains(name) {
+        if target.passes(name) {
             headers.append(name, value.clone());
         }
     }

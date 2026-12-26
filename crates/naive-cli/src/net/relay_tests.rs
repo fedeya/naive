@@ -535,6 +535,12 @@ fn a_forwarded_path_stays_below_the_configured_address() {
         "/users%zz",
         "/%c0%af../admin",
         "/%ff",
+        // An escape left for whoever reads the path a second time.
+        "/%252e%252e/admin",
+        "/users%252f..%252fadmin",
+        "/users%255cadmin",
+        "/a%2541",
+        "/%25252e",
     ];
     for rest in refused {
         assert_eq!(at(base, rest, None), None, "{rest}");
@@ -542,7 +548,15 @@ fn a_forwarded_path_stays_below_the_configured_address() {
     }
     // Every address that passes keeps the scheme, the host, the port and the path.
     for rest in [
-        "/a", "/a/", "/a;b=c/d", "/a%25b", "/%7Euser", "/a:b@c", "/a&b=c",
+        "/a",
+        "/a/",
+        "/a;b=c/d",
+        "/a%25b",
+        "/100%25",
+        "/100%25/a",
+        "/%7Euser",
+        "/a:b@c",
+        "/a&b=c",
     ] {
         let url = below(
             &Url::parse("http://user@127.0.0.1:9/v1").unwrap(),
@@ -652,6 +666,7 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
         "/1/users%00",
         "/1/users%zz",
         "/1/%c0%af../admin",
+        "/1/%252e%252e/admin",
     ];
     for target in refused {
         let answer = raw(address, target, &entry.token).await;
@@ -695,4 +710,45 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
         )
     );
     assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn headers_of_the_connection_never_pass() {
+    let (upstream, _requests) = stub().await;
+    let net = Net::new();
+    let relays = net.relays();
+    for name in NEVER {
+        let mut claims = spec(&upstream);
+        claims.claim = vec![name.into()];
+        assert!(relays.open(1, claims).is_err(), "{name}");
+        // A rule for forwarding can be a prefix, so there the name is ignored.
+        let mut target = Target::parse(spec(&upstream)).unwrap();
+        target.forward = vec!["*".into()];
+        target.claim = vec![HeaderName::from_static(name)];
+        assert!(!target.passes(&HeaderName::from_static(name)), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_without_changes_is_no_redirect() {
+    let (upstream, mut requests) = stub().await;
+    let net = Net::new();
+    let relays = net.relays();
+    let mut cached = spec(&upstream);
+    cached.forward.push("etag".into());
+    let entry = relays.open(1, cached).unwrap();
+    let agent = agent();
+    let get = || agent.get(&entry.url).bearer_auth(&entry.token).send();
+    let sent = tokio::spawn(get());
+    let seen = next(&mut requests).await;
+    seen.answer(304, &[("etag", "v1")], "").await;
+    let response = sent.await.unwrap().unwrap();
+    assert_eq!(response.status(), 304);
+    assert_eq!(response.headers()["etag"], "v1");
+    for status in [300, 301, 302, 303, 305, 307, 308] {
+        let sent = tokio::spawn(get());
+        let seen = next(&mut requests).await;
+        seen.answer(status, &[("location", "/elsewhere")], "").await;
+        assert_eq!(sent.await.unwrap().unwrap().status(), 502, "{status}");
+    }
 }
