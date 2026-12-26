@@ -73,14 +73,6 @@ impl Runtime {
         })
     }
 
-    /// The MCP servers of a session, for a backend that reads its history.
-    pub fn agent_servers(&self, app: &App, id: SessionId) -> Result<Option<Value>> {
-        let servers: Function = self.tools()?.get("servers")?;
-        let servers: Option<Table> = servers.call(self.tool_context(app, id)?)?;
-        let json = |table| self.lua.from_value(mlua::Value::Table(table));
-        servers.map(json).transpose()
-    }
-
     pub fn call_tool(
         &mut self,
         app: &mut App,
@@ -331,12 +323,6 @@ mod tests {
                 "set 1 https://example.com/mcp"
             ]
         );
-        // The history of a session gets the servers that the provider reached
-        // by itself. This never opens a relay or carries its real headers.
-        let mut direct = config.servers.clone().unwrap();
-        direct.as_object_mut().unwrap().remove("docs");
-        assert_eq!(rt.agent_servers(&app, id).unwrap(), Some(direct));
-        assert_eq!(relay.calls().len(), 2);
         assert_eq!(
             rt.call_tool(&mut app, id, "custom", json!({})).unwrap(),
             ToolReply::Value(json!("/project/first"))
