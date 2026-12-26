@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -34,11 +34,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {task: fmt, os: ubuntu-latest}
-          - {task: lint, os: ubuntu-latest}
-          - {task: test, os: ubuntu-latest}
-          - {task: test, os: macos-latest}
+        task: [fmt, lint, test]
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        exclude:
+          - {task: fmt, os: macos-latest}
+          - {task: lint, os: macos-latest}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
