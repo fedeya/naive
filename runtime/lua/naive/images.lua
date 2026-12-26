@@ -112,10 +112,14 @@ function M.show(images, index)
   local columns, rows, cell = 1, 1, nil
   local original, original_index, loading
 
-  -- A larger scale would only blur an image that already fits.
+  -- Match the range ui.image can draw so its crop and our pointer math agree.
+  local function supported(scale)
+    return math.max(0.001, math.min(1000, scale))
+  end
+
   local function fit()
     local image = images[index]
-    return math.min(1, columns * cell.width / image.width, rows * cell.height / image.height)
+    return supported(math.min(columns * cell.width / image.width, rows * cell.height / image.height))
   end
 
   -- Stop at the edges of the image. A side that fits stays centered.
@@ -133,15 +137,15 @@ function M.show(images, index)
   -- Keep the image point at this distance from the center in place.
   local function set_zoom(value, from_x, from_y)
     if not cell then return end
-    local image, old, least = images[index], zoom or fit(), fit()
-    value = math.min(M.presets[#M.presets], value)
-    if value <= least then
-      zoom, x, y = nil, 0.5, 0.5
-      return
-    end
-    zoom = value
+    local image, old = images[index], zoom or fit()
+    zoom = supported(value)
     local shift = 1 / old - 1 / zoom
     move(x + (from_x or 0) * shift / image.width, y + (from_y or 0) * shift / image.height)
+  end
+
+  -- Opposite wheel steps can leave a rounding error at fit or a preset.
+  local function same_scale(a, b)
+    return math.abs(a - b) <= b * 1e-12
   end
 
   local function step(direction)
@@ -150,10 +154,17 @@ function M.show(images, index)
       local now = zoom or fit()
       local first, last = 1, #M.presets
       if direction < 0 then first, last = last, first end
+      -- Fit can be far outside the presets. Approach the nearest one
+      -- gradually instead of jumping from a large icon straight to 800%.
+      local next_scale = now * M.wheel ^ direction
       for i = first, last, direction do
-        if (M.presets[i] - now) * direction > 0.001 then return set_zoom(M.presets[i]) end
+        local preset = M.presets[i]
+        if (preset - now) * direction > 0 and not same_scale(now, preset) then
+          if i == first and (preset - next_scale) * direction > 0 then break end
+          return set_zoom(preset)
+        end
       end
-      if direction < 0 then set_zoom(0) end
+      set_zoom(next_scale)
     end
   end
 
@@ -164,8 +175,7 @@ function M.show(images, index)
   end
 
   local function overflows()
-    local image = images[index]
-    return zoom and (image.width * zoom > columns * cell.width or image.height * zoom > rows * cell.height)
+    return zoom and zoom > fit() and not same_scale(zoom, fit())
   end
 
   local function release()
@@ -231,7 +241,7 @@ function M.show(images, index)
       q = close, ["<Esc>"] = close,
       h = left, ["<Left>"] = left, l = right, ["<Right>"] = right,
       k = up, ["<Up>"] = up, j = down, ["<Down>"] = down,
-      ["0"] = function() set_zoom(0) end,
+      ["0"] = function() zoom = nil end,
       ["1"] = function() set_zoom(1) end,
       ["2"] = function() set_zoom(2) end,
       ["+"] = step(1), ["="] = step(1), ["-"] = step(-1),
@@ -240,11 +250,13 @@ function M.show(images, index)
       local image = images[index]
       columns, rows, cell = math.max(1, ctx.width - 2), math.max(1, ctx.height - 2), ctx.cell
       if not cell then zoom = nil end
-      -- A smaller window can leave less to zoom into.
-      if zoom and zoom <= fit() then zoom = nil end
       if zoom then move(x, y) else x, y = 0.5, 0.5 end
       local scale = cell and (zoom or fit())
       local size = ("%d×%d"):format(image.width, image.height)
+      if scale then
+        local percent = scale < 0.01 and ("%.1f"):format(scale * 100) or math.floor(scale * 100 + 0.5)
+        size = ("%s · %s%%"):format(size, percent)
+      end
       local hints = {}
       if cell then hints[#hints + 1] = "scroll + - zoom   0 fit   1 100%   2 200%" end
       if overflows() then
@@ -267,14 +279,14 @@ function M.show(images, index)
               local now = zoom or fit()
               local value = now * M.wheel ^ -steps
               -- Stop at the actual size on the way, where pixels stay sharp.
-              if (now - 1) * (value - 1) < 0 then value = 1 end
+              if same_scale(value, 1) or (now - 1) * (value - 1) < 0 then value = 1 end
               set_zoom(value,
                 (at.x - at.width / 2) * cell.width, (at.y - at.height / 2) * cell.height)
             end,
             on_drag = function(by_columns, by_rows) pan(-by_columns, -by_rows) end,
           },
           title = #images > 1 and (" Image %d/%d "):format(index, #images) or " Image ",
-          status = scale and (" %s · %d%% "):format(size, math.floor(scale * 100 + 0.5)) or (" %s "):format(size),
+          status = " " .. size .. " ",
           footer = footer(),
           style = "accent",
         },
