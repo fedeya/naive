@@ -487,7 +487,9 @@ local function connect(rpc, flags)
     if native_id and active[native_id] and active[native_id].run.session ~= session then
       return run:finish("failed", "Codex thread is already active in another session")
     end
-    if native_id and threads[session] == native_id then return start_turn(run, native_id, text, chosen, cwd) end
+    if native_id and threads[session] == native_id and not (integration and integration.refresh) then
+      return start_turn(run, native_id, text, chosen, cwd)
+    end
     threads[session] = nil
     local params = options.thread(chosen)
     params.cwd = cwd

@@ -918,6 +918,26 @@ fn cancelled_steer_preserves_the_draft_and_releases_the_previous_result() {
 }
 
 #[test]
+fn claude_reopens_a_cached_conversation_with_new_instructions() {
+    let mut a = Agent::new();
+    a.submit("before");
+    a.begin();
+    a.finish();
+    let mut next = a
+        .workspace
+        .follow_up(a.session, "after".into(), None)
+        .unwrap();
+    next.integration = Some(Box::new(json!({"refresh":true,"instructions":"New rules"})));
+    a.act(Action::Submit(next));
+    assert_eq!(a.killed.len(), 1);
+    assert_eq!(pair(&a.started[1], "--resume"), Some(CONVERSATION));
+    assert_eq!(
+        pair(&a.started[1], "--append-system-prompt"),
+        Some("New rules")
+    );
+}
+
+#[test]
 fn claude_mcp_credentials_stay_out_of_the_command_line() {
     let mut a = Agent::new();
     a.workspace.set_draft(a.session, "work".into()).unwrap();

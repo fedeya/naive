@@ -26,7 +26,7 @@ use tokio::{
 
 use super::{
     SHUTDOWN, integrate,
-    wire::{Reply, Request, VERSION},
+    wire::{Executable, Handoff, Reply, Request, VERSION},
 };
 use crate::protocol;
 
@@ -78,6 +78,14 @@ struct Client {
     requests: mpsc::Receiver<Request>,
 }
 
+#[derive(PartialEq)]
+enum Role {
+    Starting,
+    Current,
+    Parked,
+    Retiring,
+}
+
 struct Agents {
     host: Host,
     mcp: naive_mcp::Server,
@@ -88,8 +96,10 @@ struct Agents {
     capabilities: HashMap<String, Capabilities>,
     options: HashMap<String, Vec<OptionSpec>>,
     client: Option<Client>,
-    /// Workspaces served so far. Only the first one starts turns here.
-    clients: usize,
+    role: Role,
+    executable: Option<Executable>,
+    /// New submissions must never alias an old turn or its late events.
+    next: usize,
     /// Without a client or a running turn, exit at this time.
     waiting: Instant,
     asked: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
@@ -110,7 +120,9 @@ impl Agents {
             capabilities: HashMap::new(),
             options: HashMap::new(),
             client: None,
-            clients: 0,
+            role: Role::Starting,
+            executable: Executable::current(),
+            next: 0,
             waiting: Instant::now() + START,
             asked: HashMap::new(),
             queued: VecDeque::new(),
@@ -129,10 +141,7 @@ impl Agents {
         let mut incoming = std::pin::pin!(hello(listener));
         loop {
             let attached = self.client.is_some();
-            // New turns only come from the first workspace. Any other has its
-            // own process for them.
-            let done = self.clients > 1 || self.clients == 1 && !attached;
-            if done && self.live.is_empty() {
+            if self.role == Role::Retiring && self.live.is_empty() {
                 return;
             }
             let busy = self.live.values().any(|turn| turn.outcome.is_none());
@@ -173,7 +182,19 @@ impl Agents {
         tokio::spawn(write(output, replies));
         tokio::spawn(read(input, tx));
         self.client = Some(Client { out, requests });
-        self.clients += 1;
+        match self.role {
+            Role::Starting => self.role = Role::Current,
+            Role::Parked => {
+                self.send(Reply::Handoff(Handoff {
+                    executable: self.executable.filter(|_| self.host.reusable()),
+                    providers: self.host.registry.providers(),
+                    next: self.next,
+                }))
+                .await;
+                self.role = Role::Current;
+            }
+            _ => {}
+        }
         for (name, capabilities) in self.capabilities.clone() {
             self.send(Reply::Capabilities(name, capabilities)).await;
         }
@@ -197,7 +218,10 @@ impl Agents {
 
     fn detach(&mut self) {
         self.client = None;
-        self.waiting = Instant::now() + RESULTS;
+        if self.role == Role::Current {
+            self.role = Role::Retiring;
+        }
+        self.waiting = Instant::now() + if self.live.is_empty() { START } else { RESULTS };
         // The workspace may have run these already.
         for (_, reply) in self.asked.drain() {
             let _ = reply.send(Err(
@@ -223,6 +247,8 @@ impl Agents {
     async fn request(&mut self, request: Request) {
         match request {
             Request::Stop | Request::StopIfIdle | Request::Attach => {}
+            Request::Park => self.role = Role::Parked,
+            Request::Retire => self.role = Role::Retiring,
             Request::Open(providers) => self.host.registry = providers.into(),
             Request::Connect(name) => {
                 // Sending a prompt reports the same failure without losing it.
@@ -239,6 +265,7 @@ impl Agents {
                 let run = RunId { session, index };
                 action.readdress(run);
                 if let Action::Submit(submission) = &action {
+                    self.next = self.next.max(index + 1);
                     let turn = LiveTurn::submitted(provider.clone(), submission);
                     self.live.insert(run, turn);
                     match naive_store::reserve_turn(&self.data, self.slots.uuid(session)) {
@@ -288,8 +315,7 @@ impl Agents {
             }
             Event::Agent(event) => self.agent(event).await,
             Event::Disconnected(name, reason) => {
-                // The next workspace has another connection to this provider,
-                // so each turn has to report its own end.
+                // Report each turn separately, even if another host serves this provider.
                 let lost: Vec<_> = self
                     .live
                     .iter()
@@ -314,6 +340,7 @@ impl Agents {
         };
         if let AgentEvent::Turn { run, change } = event {
             if let Change::Joined(conversation, prompt) = change {
+                self.next = self.next.max(run.index + 1);
                 let turn = LiveTurn::joined(run, conversation, prompt);
                 self.live.insert(run, turn);
             } else if let Some(turn) = self.live.get_mut(&run).filter(|t| t.outcome.is_none()) {
@@ -653,6 +680,53 @@ mod tests {
         let answer = hear().await;
         assert_eq!(answer["result"]["structuredContent"]["links"], 1);
         ask(&mut client, Request::Stop).await;
+        fixture.exits().await;
+    }
+
+    #[tokio::test]
+    async fn a_parked_worker_with_a_removed_module_only_finishes_existing_turns() {
+        let mut fixture = Fixture::new();
+        let (mut client, _) = fixture.begin().await;
+        ask(&mut client, Request::Park).await;
+        drop(client);
+        std::fs::remove_file(fixture.dir.path().join("sample.lua")).unwrap();
+        let mut client = fixture.connect().await;
+        let Reply::Handoff(offer) = next(&mut client).await else {
+            panic!()
+        };
+        assert!(offer.executable.is_none());
+        assert_eq!(fixture.turns(&mut client).await.len(), 1);
+        ask(&mut client, Request::Retire).await;
+        ask(&mut client, fixture.answer()).await;
+        while !matches!(
+            next(&mut client).await,
+            Reply::Agent(
+                _,
+                AgentEvent::Turn {
+                    change: Change::Finished(Outcome::Completed),
+                    ..
+                }
+            )
+        ) {}
+        ask(
+            &mut client,
+            Request::Forget(fixture.session, fixture.run.index),
+        )
+        .await;
+        fixture.exits().await;
+    }
+
+    #[tokio::test]
+    async fn an_idle_host_waits_for_a_decision_before_retiring() {
+        let fixture = Fixture::new();
+        let mut client = fixture.connect().await;
+        assert!(matches!(next(&mut client).await, Reply::Ready));
+        ask(&mut client, Request::Park).await;
+        drop(client);
+        let mut client = fixture.connect().await;
+        assert!(matches!(next(&mut client).await, Reply::Handoff(_)));
+        assert!(matches!(next(&mut client).await, Reply::Ready));
+        ask(&mut client, Request::Retire).await;
         fixture.exits().await;
     }
 

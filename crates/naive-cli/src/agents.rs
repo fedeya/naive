@@ -71,7 +71,7 @@ impl Agents {
         Ok((agents, events, calls))
     }
 
-    /// Start a process for new turns and continue those of earlier ones.
+    /// Find or start a process for new turns and continue outstanding ones.
     #[cfg(unix)]
     pub async fn shared(registry: Registry, prefix: &Path, app: &mut App) -> io::Result<Opened> {
         let (links, events, calls) = link::Links::open(&registry, prefix, app).await?;

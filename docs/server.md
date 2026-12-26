@@ -30,9 +30,10 @@ On macOS and Linux, run `:update` from a trusted source checkout built with `car
 
 Agents run in a [process of their own](#how-it-works), so none of these commands interrupts a turn in the shared workspace. After the restart the session shows what the agent did in the meantime and continues live. You can answer an approval that was waiting, send a follow-up or interrupt the turn. If a turn ends while Naive restarts, you get its result and notification afterwards.
 
-- Running turns keep the version and configuration they started with. The next prompt uses the new ones.
+- Running turns keep the version and configuration they started with. The next prompt uses the new ones. You can edit UI settings in `init.lua` and run `:restart` repeatedly with one agent process, even while a turn waits for approval.
+- Replacing the Naive executable, changing backend registrations, search paths or connection flags, or editing a Lua module a backend loaded starts a new agent process. The previous one exits once the workspace saves its last result. An unanswered approval can keep it alive.
 - A tool from Naive's [MCP server](agent-tools.md) that an agent calls during the restart waits for the new workspace. A call that was already running returns an error asking the agent to check its effect.
-- Commands an agent left in the background after its turn end with the restart.
+- Background commands may outlive a workspace restart. They can still end when the provider reopens a conversation or the agent process exits.
 - If the new version recognizes an incompatible agent protocol, it ends those turns. For acknowledged, working sessions Naive then sends one follow-up asking the agent to check its work and continue, which can use agent quota. An interrupted command cannot resume mid-execution. Check sessions that were waiting for an answer yourself.
 
 If the server crashes, reopen Naive with the same configuration to reconnect and answer pending approvals. Other workspaces, including `--standalone`, can only read the saved history of those sessions while the agent holds them. A provider can show the last prompt as interrupted in that history even while the agent is running. If an agent process takes longer than five seconds to reconnect, Naive opens without it. Its reserved sessions remain read-only. Try `:restart` when the process responds again.
@@ -69,18 +70,18 @@ To look at two sessions side by side at different sizes, use `naive --standalone
 
 ## Which workspace you get
 
-There is one background process per data directory and configuration. `naive --clean` and `naive --config ./test.lua` therefore run beside your usual workspace. Pass the same option to `stop` to stop that one.
+There is one workspace server per data directory and configuration. `naive --clean` and `naive --config ./test.lua` therefore run beside your usual workspace. Pass the same option to `stop` to stop that one.
 
 Running `naive` inside a terminal of the same workspace is refused, because the screen would contain itself.
 
 ## How it works
 
 - **Server.** The hidden `naive server` command owns the client state, Lua, PTYs and SQLite writer. The [server](../crates/naive-cli/src/server.rs) exchanges input and frames with the UI loop through channels, so a slow terminal never delays an agent or another terminal.
-- **Agents.** The hidden `naive agents` command owns the [backends](backends.md), the processes they start and the MCP server. Each server starts [one](../crates/naive-cli/src/agents/host.rs) and [connects](../crates/naive-cli/src/agents/link.rs) to any that earlier servers left behind. The process records every turn until a server confirms that it saved the result. One from an earlier server takes no new turns and exits after its last one. Without a server, for example after a crash, it finishes its turns and keeps the results for ten minutes after the last turn ends or the server disconnects, whichever comes later.
+- **Agents.** The hidden `naive agents` command owns the [backends](backends.md), the processes they start and the MCP server. On a planned restart, the current [agent process](../crates/naive-cli/src/agents/host.rs) waits up to 30 seconds for a new workspace even when idle. The workspace [connects](../crates/naive-cli/src/agents/link.rs) to all surviving processes and reuses at most one for new turns. It starts a fresh process after a crash, a worker failure or an incompatible change. Each process records every turn until the workspace confirms that it saved the result. Without a server, for example after a crash, it finishes its turns and keeps the results for ten minutes after the last turn ends or the server disconnects, whichever comes later.
 - **Rendering.** The [screen](../crates/naive-tui/src/screen.rs) composes each frame once. Every connection compares the latest frame with what its terminal shows and sends the difference. A slow terminal skips frames, and a new one receives a full frame. Nothing is drawn while nobody is attached.
 - **Client.** The [client](../crates/naive-cli/src/attach.rs) sends keys, mouse events, pasted text and its size. It prints the bytes it receives and restores the terminal at the end.
 - **Discovery.** The [daemon module](../crates/naive-cli/src/daemon.rs) listens on `/tmp/naive-<uid>/<id>.sock`, in a directory only you can access. The ID comes from the data directory and configuration path. A lock on `server-<id>.lock` in the data directory ensures a single process, so a socket left by a crash can be replaced safely. Startup errors and panics go to `server-<id>.log` beside it.
-- **Protocol.** The [frames](../crates/naive-cli/src/protocol.rs) carry JSON messages and painted bytes. The protocol is private and versioned. A client from an incompatible version asks you to run `naive stop`. The [messages to the agent process](../crates/naive-cli/src/agents/wire.rs) have their own version. Increase it when their types change, because a mismatch ends running turns.
+- **Protocol.** The [frames](../crates/naive-cli/src/protocol.rs) carry JSON messages and painted bytes. The protocol is private and versioned. A client from an incompatible version asks you to run `naive stop`. The [messages to the agent process](../crates/naive-cli/src/agents/wire.rs) have their own version. Increase it when their types change and review which versions can still exchange turns. Version 4 can finish turns from version 3. A downgrade to version 3 interrupts version 4 turns.
 
 The background workspace requires Unix sockets. On other systems `naive` behaves like `naive --standalone`.
 
