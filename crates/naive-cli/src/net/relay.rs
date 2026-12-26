@@ -61,6 +61,8 @@ struct Target {
     claim: Vec<HeaderName>,
     max_bytes: usize,
     session: Option<usize>,
+    report: Vec<HeaderName>,
+    replace: Vec<(StatusCode, HeaderValue, Bytes)>,
 }
 
 impl Target {
@@ -95,6 +97,21 @@ impl Target {
             claim: spec.claim.into_iter().map(name).collect::<Result<_, _>>()?,
             max_bytes: spec.max_bytes,
             session: spec.session,
+            report: spec
+                .report
+                .into_iter()
+                .map(name)
+                .collect::<Result<_, _>>()?,
+            replace: spec
+                .replace
+                .into_iter()
+                .map(|answer| {
+                    let status = StatusCode::from_u16(answer.status).ok();
+                    let kind = HeaderValue::try_from(answer.content_type).ok();
+                    Some((status?, kind?, Bytes::from(answer.body)))
+                })
+                .collect::<Option<_>>()
+                .ok_or("Invalid replacement")?,
         })
     }
 
@@ -440,12 +457,13 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     for (name, value) in &target.headers {
         headers.insert(name, value.clone());
     }
-    let result = |status, error| {
+    let result = |status, error, headers| {
         let result = RelayResult {
             method: head.method.to_string(),
             path: target.paths.then(|| rest.clone()),
             status,
             error,
+            headers,
         };
         let _ = shared.events.send((id, NetEvent::Relayed(result)));
     };
@@ -476,12 +494,37 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     let upstream = match sent {
         Ok(upstream) => upstream,
         Err(error) => {
-            result(None, Some(error));
+            result(None, Some(error), vec![]);
             return refuse(StatusCode::BAD_GATEWAY, "The server could not be reached");
         }
     };
     let status = upstream.status();
-    result(Some(status.as_u16()), None);
+    // Even a successful tool result can quote its request headers. Keep a
+    // literal bearer credential out of both legs of the response, including
+    // headers that would otherwise become a future request's session ID.
+    let bearer = target
+        .headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
+        .filter(|value| !value.is_empty());
+    if let Some(secret) = bearer
+        && upstream
+            .headers()
+            .values()
+            .any(|value| value.as_bytes().windows(secret.len()).any(|w| w == secret))
+    {
+        result(Some(status.as_u16()), None, vec![]);
+        return refuse(
+            StatusCode::BAD_GATEWAY,
+            "The server returned a private credential",
+        );
+    }
+    let reported = target.report.iter().filter_map(|name| {
+        let values = upstream.headers().get_all(name).iter();
+        let values: Vec<&str> = values.filter_map(|value| value.to_str().ok()).collect();
+        (!values.is_empty()).then(|| (name.to_string(), values.join(", ")))
+    });
+    result(Some(status.as_u16()), None, reported.collect());
     // Following it would carry the headers to an address nobody configured.
     if status.is_redirection() {
         return refuse(
@@ -506,6 +549,15 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
             }
         }
     }
+    // The owner of the relay words this answer. The upstream's body is dropped.
+    if let Some((_, kind, body)) = target.replace.iter().find(|(code, ..)| *code == status) {
+        let mut response = refuse(status, "");
+        *response.body_mut() = Either::Left(Full::new(body.clone()));
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, kind.clone());
+        return response;
+    }
     let mut headers = HeaderMap::new();
     for (name, value) in upstream.headers() {
         if target.forwards(name) || target.claim.contains(name) {
@@ -517,6 +569,8 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     headers.insert(header::CACHE_CONTROL, cache);
     let mut response = Response::new(Either::Right(Piped {
         body: upstream.into(),
+        secret: bearer.map(Bytes::copy_from_slice),
+        pending: Bytes::new(),
         closed: Box::pin(async move {
             let _ = closed.changed().await;
         }),
@@ -529,6 +583,8 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
 /// The body of the upstream, cut short when its relay closes.
 struct Piped {
     body: reqwest::Body,
+    secret: Option<Bytes>,
+    pending: Bytes,
     closed: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
@@ -543,11 +599,54 @@ impl Body for Piped {
         if self.closed.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Some(Err("The relay is closed".into())));
         }
-        Pin::new(&mut self.body).poll_frame(cx).map_err(Into::into)
+        let Some(secret) = self.secret.clone() else {
+            return Pin::new(&mut self.body).poll_frame(cx).map_err(Into::into);
+        };
+        loop {
+            let frame = std::task::ready!(Pin::new(&mut self.body).poll_frame(cx));
+            let mut data = match frame {
+                None if self.pending.is_empty() => return Poll::Ready(None),
+                None => {
+                    return Poll::Ready(Some(Ok(Frame::data(std::mem::take(&mut self.pending)))));
+                }
+                Some(Err(error)) => return Poll::Ready(Some(Err(error.into()))),
+                Some(Ok(frame)) => match frame.into_data() {
+                    Ok(data) => data,
+                    Err(_) => continue, // Never forward unfiltered trailers.
+                },
+            };
+            if !self.pending.is_empty() {
+                data = Bytes::from([&self.pending[..], &data[..]].concat());
+                self.pending = Bytes::new();
+            }
+            // Withhold only a possible prefix across chunks. In particular,
+            // a complete SSE event must arrive without waiting for another.
+            for (i, byte) in data.iter().enumerate() {
+                if *byte != secret[0] {
+                    continue;
+                }
+                if data[i..].starts_with(&secret) {
+                    return Poll::Ready(Some(Err(
+                        "The server returned a private credential".into()
+                    )));
+                }
+                if secret.starts_with(&data[i..]) {
+                    self.pending = data.split_off(i);
+                    break;
+                }
+            }
+            if !data.is_empty() {
+                return Poll::Ready(Some(Ok(Frame::data(data))));
+            }
+        }
     }
 
     fn size_hint(&self) -> SizeHint {
-        self.body.size_hint()
+        if self.secret.is_some() {
+            SizeHint::default()
+        } else {
+            self.body.size_hint()
+        }
     }
 }
 

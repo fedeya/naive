@@ -963,6 +963,24 @@ end, { desc = "Follow the builds channel" })
 - The module does not reconnect, compress messages or use the system's proxy. Connect again from `on_close`.
 - Call it from an action, like the sockets. In `init.lua`, wrap it in `naive.defer(0, callback)`.
 
+### Sign in from a plugin
+
+Use [`naive.oauth`](../runtime/lua/naive/oauth.lua) with any HTTP service offering protected resource metadata and OAuth authorization server or OpenID Connect discovery. For instance, an issue tracker can sign in from a key binding.
+
+```lua
+local account = require("naive.oauth").account({
+  name = "tracker", resource = "https://issues.example.com/api",
+})
+local unwatch = account:watch(function()
+  naive.notify("Tracker · " .. account:status().state)
+end)
+naive.keymap.set("n", "<leader>il", function() account:sign_in() end)
+```
+
+Call `account:token()` only to authorize a request to the resource. Never print it. Use `account:sign_in({ challenge = header })` with the service's WWW-Authenticate value, `account:refresh(true)` after a rejection, and `account:sign_out()` to forget the account. A watcher keeps automatic renewal active until you call `unwatch()`. See [configuration and storage](agent-tools.md#sign-in-to-a-server).
+
+`naive.crypto.random(n)` returns 1–4096 unpredictable bytes from the operating system, suitable for a nonce or a WebSocket mask. `naive.crypto.sha256(bytes)` returns the 32 raw bytes of the digest, useful for PKCE or checking a download. Both use binary Lua strings. Encode them before putting them in a URL.
+
 ### Relay HTTP with private headers
 
 `naive.net.relay` gives a program a local address for one HTTP service and keeps the credential in Naive. The program calls the local address with the relay's own token. Naive forwards the request to the real address, adds your headers and passes the response back as it arrives. This action runs a script against a GraphQL API without giving it the key.
@@ -988,6 +1006,8 @@ end)
 - `methods` defaults to `{ "POST" }`. `max_bytes` limits the request body and defaults to 8 MiB.
 - `claim` names headers whose values the service issues, such as a session ID. A request can only send a value that came back through the same relay.
 - `session` ties the relay to a session ID. Deleting the session closes it and runs `on_close()`.
+- `report = { "WWW-Authenticate", "Retry-After" }` selects response headers for `result.headers`. Keys are lowercase and repeated values join with a comma and space. Treat them as private. Reporting does not forward them.
+- `replace = { [401] = "Sign in first", [429] = { body = "{}", content_type = "application/json" } }` keeps the status and substitutes a local response without upstream headers. Text defaults to UTF-8 plain text. Redirects still return 502. A literal echo of the upstream bearer credential in response headers or body stops the response.
 - `on_result(result)` runs after each forwarded request with `method` and either the `status` of the service or an `error`. The error never holds the address, a query or a header value. Naive answers `502` to the caller when the service cannot be reached or answers with a redirect, which it does not follow.
 - `relay:set(options)` replaces what it forwards, such as a renewed key. The address, the token and the handlers stay, so a running program keeps working. It returns false and a reason if the options are wrong or the relay is closed. `relay:close()` stops it and ends its open requests.
 - The relay listens on `127.0.0.1`. Without the token a caller gets `401`, and a request from a web page gets `403`. Relays end with the workspace, and [previews](preview.md) have none.

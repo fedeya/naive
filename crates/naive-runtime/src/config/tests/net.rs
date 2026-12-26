@@ -250,9 +250,12 @@ fn a_plugin_relays_http_and_hears_each_result() {
               url = "https://example.com/api", headers = { Authorization = "Bearer key" },
               forward = { "Accept", "MCP-*" }, methods = { "get", "post" }, claim = { "Mcp-Session-Id" },
               max_bytes = 1024, session = 3, paths = true,
+              report = { "WWW-Authenticate" },
+              replace = { [401] = "Sign in first", [403] = { body = "{}", content_type = "application/json" } },
               on_result = function(result)
                 local at = result.method .. (result.path or "")
-                note(("%s %s %s"):format(at, tostring(result.status), tostring(result.error)))
+                local asked = result.headers["www-authenticate"]
+                note(("%s %s %s"):format(at, tostring(result.status), tostring(result.error or asked)))
               end,
             }))
             ended = assert(naive.net.relay({
@@ -262,6 +265,9 @@ fn a_plugin_relays_http_and_hears_each_result() {
             assert(not pcall(naive.net.relay, { url = "https://example.com", max_bytes = "many" }))
             assert(not pcall(naive.net.relay, { url = "https://example.com", on_result = "text" }))
             assert(not pcall(naive.net.relay, { url = "https://example.com", paths = "all" }))
+            assert(not pcall(naive.net.relay, { url = "https://example.com", replace = { unauthorized = "text" } }))
+            assert(not pcall(naive.net.relay, { url = "https://example.com", replace = { [401] = 5 } }))
+            assert(not pcall(naive.net.relay, { url = "https://example.com", report = { 5 } }))
           end,
           function()
             note(tostring(relay:set({ url = "https://example.com/v2" })))
@@ -304,10 +310,39 @@ fn a_plugin_relays_http_and_hears_each_result() {
     assert_eq!(spec.claim, ["mcp-session-id"]);
     assert_eq!((spec.max_bytes, spec.session), (1024, Some(3)));
     assert!(spec.paths);
+    assert_eq!(spec.report, ["www-authenticate"]);
+    let mut replaced: Vec<_> = spec.replace.iter().collect();
+    replaced.sort_by_key(|answer| answer.status);
+    let replaced: Vec<_> = replaced
+        .iter()
+        .map(|answer| {
+            (
+                answer.status,
+                answer.content_type.as_str(),
+                answer.body.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        replaced,
+        [
+            (401, "text/plain; charset=utf-8", "Sign in first"),
+            (403, "application/json", "{}")
+        ]
+    );
 
     let answered = |status: Option<u16>, error: Option<&str>| {
         NetEvent::Relayed(RelayResult {
             path: status.map(|_| "/users".to_owned()),
+            headers: status
+                .map(|_| {
+                    (
+                        "www-authenticate".to_owned(),
+                        "Bearer scope=\"read\"".to_owned(),
+                    )
+                })
+                .into_iter()
+                .collect(),
             method: "POST".into(),
             status,
             error: error.map(str::to_owned),
@@ -321,12 +356,12 @@ fn a_plugin_relays_http_and_hears_each_result() {
     run(&mut rt, &mut app, key);
     assert_eq!(
         notification(&rt).unwrap(),
-        "POST/users 401 nil\nPOST nil Connection refused\nended\ntrue\n\
+        "POST/users 401 Bearer scope=\"read\"\nPOST nil Connection refused\nended\ntrue\n\
          The address must start with http:// or https://\nfalse\ntrue false The relay is closed"
     );
     // The defaults pass a JSON request to one address and nothing else.
     let (_, _, spec) = relay.0.borrow()[2].clone();
-    assert!(!spec.paths);
+    assert!(!spec.paths && spec.report.is_empty() && spec.replace.is_empty());
     assert_eq!(spec.forward, ["accept", "content-type"]);
     assert_eq!(
         (spec.methods, spec.max_bytes),

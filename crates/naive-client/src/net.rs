@@ -132,6 +132,18 @@ pub struct RelaySpec {
     pub max_bytes: usize,
     /// The one-based ID of the session that this relay ends with.
     pub session: Option<usize>,
+    /// Lowercase names of response headers whose values go into each result.
+    pub report: Vec<String>,
+    /// What the caller reads instead of the upstream's body, by status.
+    pub replace: Vec<RelayAnswer>,
+}
+
+/// The body that a relay gives its caller when the upstream answers `status`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelayAnswer {
+    pub status: u16,
+    pub content_type: String,
+    pub body: String,
 }
 
 /// Where the caller reaches a relay and the credential that it has to send.
@@ -142,7 +154,7 @@ pub struct RelayEntry {
 }
 
 /// The answer of the upstream, or why there was none. It never holds the
-/// address, a query or a header value.
+/// address or a query, and only the header values that its owner asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayResult {
     pub method: String,
@@ -150,6 +162,8 @@ pub struct RelayResult {
     pub path: Option<String>,
     pub status: Option<u16>,
     pub error: Option<String>,
+    /// The response headers named in `report` that the upstream sent.
+    pub headers: Vec<(String, String)>,
 }
 
 /// The local HTTP relay of the host. A caller needs the address before it

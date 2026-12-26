@@ -12,9 +12,9 @@ use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
     App, Binding, Command, Direction, Effect, History, HttpHead, HttpSpec, InputBuffer,
     InsertAction, ItemId, Keymap, LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec,
-    OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Relay, RelaySpec,
-    Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent, TerminalPlacement,
-    TerminalSplit, UdpSpec, UiEvent, Update, WindowAction, project_name,
+    OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Relay,
+    RelayAnswer, RelaySpec, Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent,
+    TerminalPlacement, TerminalSplit, UdpSpec, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -193,6 +193,7 @@ impl Runtime {
         api.set("str", strings)?;
         api.set("json", naive_backend::json_api(&lua)?)?;
         api.set("fs", naive_backend::fs_api(&lua)?)?;
+        api.set("crypto", crate::crypto::api(&lua)?)?;
         api.set("runtimepath", naive_backend::runtimepath::api(&lua)?)?;
         api.set(
             "traceback",
@@ -1370,6 +1371,11 @@ impl Runtime {
                 table.set("path", result.path)?;
                 table.set("status", result.status)?;
                 table.set("error", result.error)?;
+                let headers = self.lua.create_table()?;
+                for (name, value) in result.headers {
+                    headers.set(name, value)?;
+                }
+                table.set("headers", headers)?;
                 ("result", Value::Table(table))
             }
         };
@@ -2188,6 +2194,18 @@ fn relay(
         claim: spec.get("claim")?,
         max_bytes: spec.get("max_bytes")?,
         session: spec.get("session")?,
+        report: spec.get("report")?,
+        replace: spec
+            .get::<Vec<Table>>("replace")?
+            .into_iter()
+            .map(|answer| {
+                Ok(RelayAnswer {
+                    status: answer.get("status")?,
+                    content_type: answer.get("content_type")?,
+                    body: answer.get("body")?,
+                })
+            })
+            .collect::<mlua::Result<_>>()?,
     };
     let entry = lua.create_table()?;
     let result = if action == "set" {

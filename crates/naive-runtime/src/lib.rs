@@ -1,6 +1,7 @@
 //! Lua configuration, view composition and callbacks for a single client.
 mod agent;
 pub mod config;
+mod crypto;
 mod expression;
 mod files;
 mod float;

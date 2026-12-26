@@ -412,7 +412,7 @@ end
 -- step. Only its results arrive later.
 local Relay = {}
 Relay.__index = Relay
-local relay_defaults = { forward = { "accept", "content-type" }, methods = { "POST" }, claim = {} }
+local relay_defaults = { forward = { "accept", "content-type" }, methods = { "POST" }, claim = {}, report = {} }
 
 ---@param spec Naive.RelayOptions
 local function relay_request(spec)
@@ -429,6 +429,15 @@ local function relay_request(spec)
   end
   request.max_bytes = spec.max_bytes or 8 * 1024 * 1024
   assert(math.type(request.max_bytes) == "integer" and request.max_bytes >= 0, "max_bytes must be a size in bytes")
+  request.replace = {}
+  for status, answer in pairs(spec.replace or {}) do
+    if type(answer) == "string" then answer = { body = answer } end
+    assert(math.type(status) == "integer" and type(answer) == "table" and type(answer.body) == "string",
+      "replace must map a status to a body")
+    local kind = answer.content_type or "text/plain; charset=utf-8"
+    assert(type(kind) == "string", "content_type must be text")
+    request.replace[#request.replace + 1] = { status = status, body = answer.body, content_type = kind }
+  end
   return request
 end
 

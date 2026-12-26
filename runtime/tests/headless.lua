@@ -1022,6 +1022,21 @@ assert(floats:screen():find("Build finished"), floats:screen())
 floats:wait(150)
 assert(not floats:screen():find("Build finished"))
 
+-- The lightweight dialog fixture only exposes rows and preview text. Check
+-- the sign-in actions on the actual footer at both picker widths.
+do
+  local inspector = naive.headless.new({ width = 128, height = 26 })
+  inspector:open("/work/project")
+  inspector:lua('naive.mcp.add("docs", { url = "https://docs.example.com/mcp", oauth = true })')
+  inspector:feed("<Esc>:mcp<CR>")
+  for _, width in ipairs({ 128, 80 }) do
+    inspector:resize(width, 26)
+    local screen = inspector:screen()
+    assert(screen:find("sign in needed", 1, true), screen)
+    assert(screen:find("Ctrl-s sign in", 1, true) and screen:find("Ctrl-x sign out", 1, true), screen)
+  end
+end
+
 -- Only active actions appear in the footer. A key pressed during loading
 -- still applies to the selected match when the items arrive.
 floats:lua([[

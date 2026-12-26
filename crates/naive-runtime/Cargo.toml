@@ -16,6 +16,8 @@ naive-client.workspace = true
 naive-ui.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+getrandom = "0.4"
+sha2 = "0.11"
 
 [dev-dependencies]
 tempfile.workspace = true

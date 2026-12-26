@@ -221,6 +221,7 @@ naive.mcp.add("docs", {
 | `env` | Optional variables added to the environment of the program. |
 | `url` | A remote server over streamable HTTP, instead of `command`. |
 | `headers` | Optional headers sent with each HTTP request. |
+| `oauth` | Set to true or a table to [sign in](#sign-in-to-a-server) through Naive. Requires `url`. |
 | `relay` | Whether the agent reaches a `url` server [through Naive](#keep-credentials-in-naive). Defaults to true for a server with headers. |
 
 A name has letters, digits, `_` or `-`. Adding an existing name replaces it in place, and `naive` is taken by the [built-in server](#transport). Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
@@ -237,7 +238,6 @@ end)
 
 - **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
 - **Secrets.** Put credentials in `env` or `headers`, never in `args` or the URL. Naive keeps those values out of command lines. Headers [stay in Naive](#keep-credentials-in-naive). The provider and the program receive `env`. Read them from the environment so they stay out of `init.lua`.
-- **Sign-in.** A server that needs an OAuth sign-in in the browser is not supported yet. Use a token in `headers`, or add that server in the provider.
 - **Failures.** Each provider starts the servers and reports the ones that fail in its own way. `:mcp` also shows what a [relayed server](#keep-credentials-in-naive) last answered. A wrong field stops the turn with the name of the server and the field.
 - **Name clashes.** Choose a name that no provider already uses for another server. Codex replaces its own entry for that conversation, and the other providers decide by their own rules.
 
@@ -263,7 +263,7 @@ naive.mcp.add("internal", {
 naive.mcp.add("search", { url = "https://mcp.example.com/search", relay = true })
 ```
 
-- **Default.** Headers are where a credential goes, so a server with headers is relayed. A server without them connects directly, which also leaves the provider free to sign in to it by itself.
+- **Default.** Headers are where a credential goes, so a server with headers is relayed. A server without headers or OAuth connects directly, which also leaves the provider free to sign in to it by itself.
 - **Per session.** Return `relay` from a function to decide for each session, as with any other field.
 - **What passes.** Requests go only to the `url` you wrote. Naive forwards `Accept`, `Content-Type`, `Last-Event-ID` and the `Mcp-*` headers, and drops everything else that the agent sends, including its `Authorization`. A request body can have up to 8 MiB. Responses pass as they arrive, and a request that the agent cancels is cancelled at the server too. Change [`naive.mcp.transport`](../runtime/lua/naive/mcp.lua) to let another header through.
 - **Who can call it.** The relay listens on `127.0.0.1` only. A program without the session's credential gets `401`, and a web page gets `403`. Deleting a session ends its relays and the requests in flight.
@@ -271,6 +271,24 @@ naive.mcp.add("search", { url = "https://mcp.example.com/search", relay = true }
 - **No relay.** If the relay cannot open, the turn stops and names the server. Naive never falls back to handing the headers to the provider. Set `relay = false` to accept that.
 
 `naive.mcp.status(session)` returns the same state by server name, with `ok`, `problem`, `hint` and `at`. `naive.mcp.judge(result)` decides what one answer means. Replace it to treat a status differently. A plugin can relay other HTTP services with [`naive.net.relay`](ui.md#relay-http-with-private-headers).
+
+### Sign in to a server
+
+```lua
+naive.mcp.add("docs", { url = "https://docs.example.com/mcp", oauth = true })
+naive.mcp.add("issues", {
+  url = "https://issues.example.com/mcp",
+  oauth = { client_id = "registered-id", issuer = "https://login.example.com" },
+})
+```
+
+Open `:mcp`, select the server and press Ctrl-s. Finish in the browser. If it didn't open, reopen `:mcp` and press Ctrl-y to copy the pending address. Ctrl-x stops a pending sign-in and signs out every session sharing that account. It removes the local file and requests revocation when the issuer offers it.
+
+Naive follows [MCP authorization (2026-07-28)](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). The server must publish protected resource metadata and its issuer must advertise S256. Naive registers a native client when possible. Otherwise configure `client_id` and register `http://127.0.0.1:<port>/callback`. Set `port` only if the provider requires a fixed port. By default Naive chooses a free one. Naive hosts no client metadata document. Use HTTPS except for local testing. Set `issuer` to pin the authorization server, especially when a registered client needs `client_secret` on another origin. Avoid exporting secrets in the environment inherited by provider processes. A scope challenge takes priority over configured `scopes` and the server's advertised defaults.
+
+OAuth always uses the relay. Leave out `headers.Authorization` and `relay = false`. The agent can start a turn while signed out. A 401 gives it instructions to retry after sign-in or renewal. Naive never replays a tool call. It renews ahead of expiry when a refresh token is available and on a 401, updating running relays in place. If access ends or a renewal after rejection fails, sign in again. A 403 requesting more scope also needs a new sign-in.
+
+Accounts share a private JSON file (mode 0600) under `naive.paths.data("oauth")` by name, resource URL, configured client ID and pinned issuer. The file is readable by programs running as you. Trust the upstream server and local plugins. For a custom inspector use `naive.mcp.account(name):status()`, `naive.mcp.sign_in(name)` and `naive.mcp.sign_out(name)` in an active session. Other plugins can [use OAuth directly](ui.md#sign-in-from-a-plugin).
 
 ## Share skills
 

@@ -502,10 +502,13 @@
 ---@field claim? string[] Headers whose values the upstream issues. A request can only send a value that came back through this relay.
 ---@field max_bytes? integer Largest request body. Defaults to 8 MiB.
 ---@field session? integer The relay closes when this session is deleted.
+---@field report? string[] Response headers to send to on_result.
+---@field replace? table<integer, string|{body: string, content_type?: string}> Substitute a local response for these statuses.
 ---@field on_result? fun(result: Naive.RelayResult) After each forwarded request.
 ---@field on_close? fun() Naive closed it because its session was deleted.
 
 ---@class Naive.RelayResult
+---@field headers table<string, string> Requested response headers by lowercase name.
 ---@field method string
 ---@field path? string What the caller added to the path, without the query. Only with `paths`.
 ---@field status? integer What the upstream answered.
@@ -517,6 +520,10 @@
 ---@field set fun(self: Naive.Relay, options: Naive.RelayOptions): boolean, string? Replace what it forwards. The address and credential stay.
 ---@field closed? boolean
 ---@field close fun(self: Naive.Relay) Stop answering and end open requests.
+
+---@class Naive.Crypto
+---@field random fun(count: integer): string 1 to 4096 random bytes from the operating system.
+---@field sha256 fun(data: string): string The raw 32-byte digest.
 
 ---@class Naive.Net
 ---@field connect fun(address: Naive.Address, handlers: Naive.ConnectOptions): Naive.Socket
@@ -556,8 +563,16 @@
 ---@field instructions? string|fun(ctx: Naive.AgentContext): string?
 ---@field run fun(ctx: Naive.AgentContext, args: table): unknown
 
+---@class Naive.McpOAuth
+---@field client_id? string Pre-registered client ID.
+---@field client_secret? string Requires client_id.
+---@field issuer? string Restrict discovery to this issuer.
+---@field scopes? string[] Default scopes when the service gives no challenge.
+---@field port? integer Fixed callback port for pre-registered clients.
+
 ---One MCP server. Set `command` for a local program or `url` for streamable HTTP.
 ---@class Naive.McpServer
+---@field oauth? boolean|Naive.McpOAuth Sign in through Naive. Requires url and a relay.
 ---@field command? string Program to run. The provider looks it up in its PATH.
 ---@field args? string[]
 ---@field env? table<string, string> Added to the environment of the program.
@@ -726,6 +741,7 @@
 ---@field paths Naive.Paths
 ---@field json Naive.Json
 ---@field net Naive.Net
+---@field crypto Naive.Crypto
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
