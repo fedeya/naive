@@ -287,7 +287,7 @@ To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":
 
 ## Lua pickers
 
-The [project and new-session pickers](../runtime/lua/naive/pickers.lua) use [`naive.ui.select`](../runtime/lua/naive/ui/select.lua). Start with the [favorites example](../README.md#lua-keybindings) to change just one shortcut. To change selection across the workspace, assign your function to `naive.ui.select` in `init.lua`. This also affects the first launch, the project path in the status line and the **+** button in the Sessions heading.
+The [project and new-session pickers](../runtime/lua/naive/pickers.lua) use [`naive.ui.select`](../runtime/lua/naive/ui/select.lua). Start with the [favorites example](guide.md#lua-keybindings) to change just one shortcut. To change selection across the workspace, assign your function to `naive.ui.select` in `init.lua`. This also affects the first launch, the project path in the status line and the **+** button in the Sessions heading.
 
 For example, this wrapper changes project search to match anywhere in the full path. It delegates rendering, input and selection to the bundled implementation.
 
@@ -1027,7 +1027,7 @@ end, { desc = "Follow the builds channel" })
 
 ## Text panels available today
 
-Add a panel to [your startup configuration](../README.md#lua-keybindings) with `naive.ui.panel`. Each call registers a separate instance and returns its numeric ID.
+Add a panel to [your startup configuration](guide.md#lua-keybindings) with `naive.ui.panel`. Each call registers a separate instance and returns its numeric ID.
 
 ```lua
 local review = naive.ui.panel {
@@ -1045,7 +1045,7 @@ At 98 columns or wider, the default layout stacks text panels to the right of th
 
 Press `Ctrl-l` from the transcript to focus the first panel, then `Ctrl-j` or `Ctrl-k` to move between panels. Use `j` and `k` to scroll the focused panel and `G` to jump to the end. Clicking focuses a panel. The wheel scrolls the panel under the pointer.
 
-The TUI uses the same panel rectangles for navigation and [focus dimming](../README.md#panel-focus). The prompt and current transcript keep their background together when either has focus. The TUI darkens the background of other inactive panels after drawing their contents, so plugins can use their normal colors regardless of focus. It blends the `base` and `panel` backgrounds toward the background of the `dim` highlight. Text colors, highlights with their own background such as the current session, the header, and the status line stay unchanged.
+The TUI uses the same panel rectangles for navigation and [focus dimming](guide.md#panel-focus). The prompt and current transcript keep their background together when either has focus. The TUI darkens the background of other inactive panels after drawing their contents, so plugins can use their normal colors regardless of focus. It blends the `base` and `panel` backgrounds toward the background of the `dim` highlight. Text colors, highlights with their own background such as the current session, the header, and the status line stay unchanged.
 
 The [registry](../crates/naive-client/src/panels.rs) allocates a `PanelId` for each instance, including Sessions, Transcript, and Prompt. An ID lasts for the instance's lifetime in this client. Titles may repeat. Removing a panel retires its ID, so a late focus command cannot select its replacement. IDs are local to the running client and stay out of SQLite.
 
@@ -1149,7 +1149,7 @@ end)
 
 Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and draft keys remain workspace-wide. Give each session’s draft a distinct key. Use `projection` for a custom transcript projection.
 
-Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](../README.md#conversation-splits).
+Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](guide.md#conversation-splits).
 
 | Function | Result |
 |---|---|
