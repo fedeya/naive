@@ -79,7 +79,6 @@ impl App {
         if let Some(id) = previous {
             app.visit(id);
         }
-        // Another client may have deleted the active one.
         let first = app.view.active.or_else(|| app.recent());
         let first = first.map_or(Command::NewSession, Command::Focus);
         (app, first)
@@ -142,7 +141,6 @@ impl App {
                 };
                 let id = s.id;
                 if locks.owned(index) {
-                    // A read-only viewer can acknowledge our latest result.
                     if record.summary.read_at > s.summary.read_at {
                         self.projection
                             .workspace
@@ -269,7 +267,6 @@ impl App {
         }
     }
 
-    // Prepending a page shifts all positions, including independent split views.
     pub(super) fn prepend_positions(&mut self, session: SessionId, count: usize) {
         let shift = |a: Anchor| Anchor {
             turn: a.turn + count,
@@ -308,7 +305,6 @@ impl App {
         };
         let position = match id {
             Some(id) => turn.items.iter().position(|item| item.id == id),
-            // Older clients numbered only assistant messages.
             None => turn
                 .items
                 .iter()
@@ -320,7 +316,6 @@ impl App {
         if let Some(index) = position {
             anchor.item = index + 1;
         }
-        // A split may already have mounted while the history request was in flight.
         for view in self.panels.views_mut() {
             if view.resource == super::ResourceId::Conversation(session) && view.anchor == Some(old)
             {
@@ -330,7 +325,6 @@ impl App {
     }
 
     pub fn saved_state(&self) -> SavedState {
-        // Focus indices refer to the compacted local list, not workspace slots.
         let saved_index = |id| {
             self.sessions()
                 .iter()

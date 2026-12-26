@@ -41,7 +41,6 @@ function M.mentions(ctx)
   local items = {}
   local space = ctx.cursor == #ctx.text and " " or ""
   for _, agent in ipairs(naive.backends.list()) do
-    -- A colon can also belong to the model ID, e.g. vendor/model:latest.
     local term = provider and naive.str.lower(agent):sub(1, #provider) == provider and name or query
     for _, choice in ipairs(models(agent)) do
       if matches(choice, term) then

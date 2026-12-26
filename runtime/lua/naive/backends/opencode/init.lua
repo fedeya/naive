@@ -1,10 +1,6 @@
--- OpenCode shares MCP servers across sessions in a directory. Each turn
--- gets a private ACP process so its Naive bridge belongs only to that turn.
 local acp = require("naive.backends.acp")
 local worker = naive --[[@as Naive.Worker]]
 
--- OpenCode only mentions a move to another project, and only on the next prompt.
--- Ask after each turn, because the agent can also move within the project.
 local function locate(state)
   if not state.started then return end
   local session
@@ -12,7 +8,6 @@ local function locate(state)
     cwd = os.getenv("HOME"),
     on_message = function(message) session = message.data end,
     on_exit = function()
-      -- Older versions have no such request.
       local location = type(session) == "table" and session.location
       local directory = type(location) == "table" and location.directory
       if type(directory) == "string" and directory ~= state.directory then state.run:directory(directory) end
@@ -21,8 +16,6 @@ local function locate(state)
 end
 
 local function discover(publish)
-  -- ACP reports choices only after opening a session. Let users choose the
-  -- first model without creating an empty conversation in their account.
   local models = {}
   worker.spawn({ "opencode", "models", "--standalone" }, {
     cwd = os.getenv("HOME"),

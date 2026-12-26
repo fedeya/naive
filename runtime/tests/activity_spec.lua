@@ -34,15 +34,12 @@ t.it("reports each failed check once per commit", function()
   t.eq(nil, start.head)
   state, wake = activity.compare(state, pull(red, "FAILURE"), "me")
   t.eq(nil, wake)
-  -- Another check of the same commit fails later. It is still the same attempt.
   state, wake = activity.compare(state, pull({ red[1], { name = "lint", conclusion = "ERROR" } }, "FAILURE"), "me")
   assert(wake.text:find("- lint\n", 1, true) and not wake.text:find("- test", 1, true), wake.text)
   t.eq(1, state.fixes)
-  -- A rerun that fails again counts as news.
   state = activity.compare(state, pull({ { name = "test" } }, "PENDING"), "me")
   state, wake = activity.compare(state, pull(red, "FAILURE"), "me")
   t.eq({ "checks failed", 1 }, { wake.label, state.fixes })
-  -- GitHub lists the first and the last checks, which overlap in most repositories.
   local many = pull({ red[2] }, "FAILURE")
   local rollup = many.commits.nodes[1].commit.statusCheckRollup
   rollup.contexts.totalCount, rollup.rest = 201, { nodes = { red[1], red[1], red[2] } }
@@ -51,7 +48,6 @@ t.it("reports each failed check once per commit", function()
   state, wake = activity.compare(start, many, "me")
   assert(wake.text:find("- one of 201 checks\n", 1, true), wake.text)
   t.eq(nil, select(2, activity.compare(state, many, "me")))
-  -- A cancelled check is not something to fix.
   t.eq(nil, select(2, activity.compare(start, pull({ { name = "test", conclusion = "CANCELLED" } }, "FAILURE"), "me")))
 end)
 
@@ -59,7 +55,6 @@ t.it("says that checks passed after a second look at the same commit", function(
   local green = pull({ red[2] }, "SUCCESS")
   local state, wake = activity.compare(start, green, "me")
   t.eq(nil, wake)
-  -- A check that started late clears the first look.
   state = activity.compare(state, pull({ red[2] }, "PENDING"), "me")
   state, wake = activity.compare(state, green, "me")
   t.eq(nil, wake)
@@ -67,13 +62,11 @@ t.it("says that checks passed after a second look at the same commit", function(
   t.eq({ "checks passed", true }, { wake.label, wake.final })
   state, wake = activity.compare(state, green, "me")
   t.eq(nil, wake)
-  -- Right after a push GitHub can still show the checks of the commit before.
   local stale = pull({ red[2] }, "SUCCESS", { headRefOid = "bbbbbbb2" })
   for _ = 1, 3 do
     state, wake = activity.compare(state, stale, "me")
     t.eq(nil, wake)
   end
-  -- A repository without checks has nothing to pass.
   for _ = 1, 2 do state, wake = activity.compare(state, pull({}), "me") end
   t.eq(nil, wake)
 end)
@@ -83,7 +76,6 @@ t.it("wakes again when checks are rerun on the same commit", function()
   local state, wake = activity.compare(start, first, "me")
   state, wake = activity.compare(state, first, "me")
   t.eq({ "checks passed", true }, { wake.label, wake.final })
-  -- A rerun seen while pending clears the previous pass.
   state, wake = activity.compare(state, pull({ { name = "test" } }, "PENDING"), "me")
   t.eq(nil, wake)
   state, wake = activity.compare(state, first, "me")
@@ -92,7 +84,6 @@ t.it("wakes again when checks are rerun on the same commit", function()
   t.eq({ "checks passed", true }, { wake.label, wake.final })
   state, wake = activity.compare(state, first, "me")
   t.eq(nil, wake)
-  -- A fast rerun that finishes between polls still wakes after a second look.
   local rerun = pull({ { id = "cr2", name = "test", conclusion = "SUCCESS", completedAt = "2026-03-02T12:02:00Z" } }, "SUCCESS")
   state, wake = activity.compare(state, rerun, "me")
   t.eq(nil, wake)
@@ -100,7 +91,6 @@ t.it("wakes again when checks are rerun on the same commit", function()
   t.eq({ "checks passed", true }, { wake.label, wake.final })
   state, wake = activity.compare(state, rerun, "me")
   t.eq(nil, wake)
-  -- Reordered or duplicated checks from both ends of the rollup do not wake again.
   local a = { id = "cr2", name = "test", conclusion = "SUCCESS", completedAt = "2026-03-02T12:02:00Z" }
   local b = { id = "cr3", name = "lint", conclusion = "SUCCESS", completedAt = "2026-03-02T12:02:01Z" }
   local both = pull({ a, b }, "SUCCESS")
@@ -110,7 +100,6 @@ t.it("wakes again when checks are rerun on the same commit", function()
   local flipped = pull({ b, a }, "SUCCESS")
   flipped.commits.nodes[1].commit.statusCheckRollup.rest = { nodes = { a, b } }
   t.eq(nil, select(2, activity.compare(state, flipped, "me")))
-  -- Saved state from an older version upgrades silently without waking twice.
   local legacy = { since = start.since, head = "aaaaaaa1", green = true, passed = true }
   state, wake = activity.compare(legacy, first, "me")
   t.eq(nil, wake)
@@ -131,7 +120,6 @@ t.it("gives up on checks that fail on several commits in a row", function()
   t.eq({ nil, "checks still fail after 3 attempts" }, { wake, notice })
   state, wake, notice = activity.compare(state, push(pull(red, "FAILURE"), "commit4"), "me")
   t.eq({ nil, nil }, { wake, notice })
-  -- Checks that pass start the count again.
   for _ = 1, 2 do state, wake = activity.compare(state, push(pull({ red[2] }, "SUCCESS"), "commit5"), "me") end
   t.eq("checks passed", wake.label)
   state, wake = activity.compare(state, push(pull(red, "FAILURE"), "commit6"), "me")
@@ -162,11 +150,9 @@ t.it("only passes on comments of people with write access and chosen bots", func
     assert(not wake.text:find(hidden, 1, true), hidden)
   end
   t.eq(nil, select(2, activity.compare(state, value, "me")))
-  -- What was left out does not come back once its author is allowed.
   activity.bots = { "Reviewer[bot]" }
   t.eq(nil, select(2, activity.compare(state, value, "me")))
   assert(select(2, activity.compare(start, value, "me")).text:find("> Bot text", 1, true))
-  -- A deleted account has no author.
   local ghost = comment("x", "MEMBER", last, "Boo")
   ghost.author = nil
   t.eq(nil, select(2, activity.compare(start, comments(ghost), "me")))
@@ -203,7 +189,6 @@ t.it("quotes reviews with their inline comments and cuts long ones", function()
   assert(utf8.len(found) and found:find("> éé\n> [… truncated …]", 1, true), found)
 end)
 
--- A session that watches a pull request, with timers that only run on demand.
 local function world(links)
   local real, now, timers, sent, notices = os.time, os.time(), {}, {}, {}
   os.time = function(date) return date and real(date) or now end
@@ -244,13 +229,11 @@ t.it("wakes the session, keeps watching and stops at the merge", function()
   local reply = watch()
   t.eq({ "linked", "waits CI/review", 1 }, { session.links[url], schedules.label(session), #schedules.list(session) })
   assert(reply.next:find("Do not poll", 1, true))
-  -- GitHub gets time to start the checks of a push.
   pass(10)
   t.eq(0, gh.calls)
   pass(20)
   t.eq({ 1, "acme/api#7", 0 }, { gh.calls, gh.pr, #sent })
 
-  -- Everything that happens during a turn arrives together after it.
   session.busy, gh.pull = true, pull(red, "FAILURE", { mergeable = "CONFLICTING" })
   pass()
   t.eq({ 1, 0 }, { gh.calls, #sent })
@@ -292,7 +275,6 @@ t.it("tells the parent of a task when the pull request is ready or stuck", funct
   watch()
   gh.pull = pull(red, "FAILURE")
   pass(30)
-  -- The task fixes this itself.
   t.eq({ 1, "sent" }, { #sent, session.links["naive:report"] })
   gh.pull = push(pull({ red[2] }, "SUCCESS"), "commit2")
   pass()
@@ -307,7 +289,6 @@ t.it("tells the parent of a task when the pull request is ready or stuck", funct
   gh.pull = push(pull(red, "FAILURE"), "commit6")
   pass()
   t.eq({ 5, "#7 · checks still fail after 3 attempts · Work" }, { #sent, gh.notices[1] })
-  -- Its parent stopped it, so it does not come back.
   session.links["naive:report"] = "stopped"
   gh.pull = push(pull(red, "FAILURE", { mergeable = "CONFLICTING" }), "commit6")
   pass()

@@ -1,4 +1,3 @@
--- A plugin can save a selection, or just its text function, across redraws.
 for _, failure in ipairs({ "Duplicate", "row failed" }) do
   local app = naive.headless.new({ width = 110, height = 24 })
   app:open("/work/project")
@@ -62,7 +61,6 @@ for _, failure in ipairs({ "Duplicate", "row failed" }) do
   ]])
 end
 
--- Reusing even the exact same spec and key cannot revive an old handle.
 local root = naive.headless.new()
 root:lua([[
   local ui = naive.ui
@@ -83,12 +81,10 @@ root:lua([[
   assert(rows.text(rows.items) == "First")
 ]])
 
--- A hidden owner pins the resource across failures. An unsuccessful first
--- draw must never emit visible, even when the next layout fails earlier.
 local app = naive.headless.new({ width = 120, height = 28 })
 app:open("/work/project")
 app:feed("<Esc>")
-app:wait(50) -- Drain startup listeners before testing timers under failed redraws.
+app:wait(50)
 local ok, err = pcall(app.lua, app, [[
   closed, disposed, shown, hidden = 0, 0, 0, 0
   broken = true
@@ -133,8 +129,6 @@ app:lua([[
 local function failing(code)
   local success, message = pcall(app.lua, app, code)
   assert(not success and tostring(message):find("bad layout", 1, true), tostring(message))
-  -- The failed draw after each timer interrupts wait. Drain both close
-  -- and dispose, plus any visibility events, before checking the counters.
   for _ = 1, 5 do pcall(app.wait, app, 5) end
 end
 failing('restore = naive.ui.compose; naive.ui.compose = function() error("bad layout") end')
@@ -154,8 +148,6 @@ app:lua("naive.ui.compose = restore")
 app:wait(25)
 app:lua("assert(closed == 2 and disposed == 1 and not pcall(naive.windows.open, resource))")
 
--- Visual motions only need positions and IDs. Public snapshots still
--- detach the items from the buffer that owns the local keymap.
 local motion = naive.headless.new()
 motion:open("/work/project")
 motion:feed("<Esc>")
@@ -181,8 +173,6 @@ motion:lua([[
   assert(#rows.all == 10000 and not rows.all.keys)
 ]])
 
--- A broken split disappears but the native fallback still shows the active
--- conversation and its draft. Repeated failures must not duplicate events.
 local fallback = naive.headless.new({ width = 110, height = 24 })
 fallback:open("/work/project")
 fallback:submit("hello")
@@ -215,7 +205,6 @@ end
 fail('restore = naive.ui.compose; naive.ui.compose = function() error("bad layout") end')
 fail("check(false)")
 fallback:lua("check(false); naive.ui.compose = restore")
--- Listeners run as separate actions. Drain them after redraws can succeed.
 fallback:wait(100)
 fallback:lua([[
   check(true)

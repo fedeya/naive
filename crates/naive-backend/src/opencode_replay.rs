@@ -131,7 +131,6 @@ fn apply(ws: &mut Workspace, output: Vec<Output>) -> Vec<Value> {
             }
             Output::Event(event) => assert!(ws.apply(event)),
             Output::Process(process::Request::Send(_, message)) => messages.push(message),
-            // Every turn ends by asking where the session is.
             Output::Process(process::Request::Start(_, spec)) => {
                 assert_eq!(spec.argv[..3], ["opencode", "api", "GET"]);
             }
@@ -465,6 +464,7 @@ fn configure_stream_approve_and_cancel() {
     assert_eq!(turn.items[1].info.kind, "command");
     assert_eq!(turn.items[1].text, "/project");
     let data = &turn.items[2].info.data;
+    assert_eq!(data["thumbnail"]["height"], 2);
     assert_eq!(data["thumbnail_index"], 2);
     assert_eq!(data["images"].as_array().unwrap().len(), 2);
     assert_eq!(data["images"][0]["thumbnail"], data["thumbnail"]);
@@ -686,7 +686,6 @@ fn antigravity_replays_prompts_without_instruction_blocks() {
     );
     let output = p.command(ws.load_history(id).unwrap()).unwrap();
     let load = p.handshake(&output, false, &mut ws, false);
-    // agy replays each block separately without annotations or message IDs.
     let legacy = "You are running in Naive. Naive tools operate on this session.\n\nAfter creating or pushing to a GitHub pull request, immediately call link_pull_request with its full URL.";
     for (event, text) in [
         ("user_message_chunk", "first"),
@@ -809,7 +808,6 @@ fn resume_follows_a_session_that_opencode_moved_to_another_project() {
         let resume = p.begin(Action::Submit(submission), true, &mut ws);
         assert_eq!(resume["params"]["cwd"], "/other");
 
-        // Recorded from OpenCode and Antigravity 2.6.7 after `POST /api/session/s/move`.
         let rejection = |request: &Value, directory: &str| {
             let cwd = &request["params"]["cwd"];
             json!({"id":request["id"],"error":{"code":-32602,

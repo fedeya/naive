@@ -69,7 +69,6 @@ impl Preview {
                 .iter()
                 .position(|s| s.uuid == recording.uuid && !s.deleted)
                 .ok_or_else(|| Error::runtime("Unknown local session UUID"))?;
-            // Keep the sidebar and task graph, but only import the chosen draft.
             for session in &mut sessions {
                 if session.uuid != recording.uuid {
                     session.draft.clear();
@@ -169,8 +168,6 @@ impl Preview {
         self.draw()
     }
 
-    // Only state transitions run here. Never forward a simulated prompt, path
-    // or process to the host's workers, storage, shell or terminal manager.
     fn update(&mut self, msg: Msg) -> Result<()> {
         let effect = self.runtime.update(&mut self.app, msg).effect;
         self.drive(effect)
@@ -179,7 +176,6 @@ impl Preview {
     fn drive(&mut self, mut effect: Effect) -> Result<()> {
         let mut queue = VecDeque::new();
         for _ in 0..256 {
-            // Report the text instead of touching the clipboard of the host.
             if let Some(text) = self.runtime.take_clipboard() {
                 self.tui.copy(text).map_err(Error::runtime)?;
                 self.copied = self.clipboard.try_recv().ok();
@@ -220,7 +216,6 @@ impl Preview {
                     Ok(self.tui.directory().unwrap().join(path)),
                 )),
                 Effect::Terminal(spec, placement) => {
-                    // Nothing runs, so report the program that would have.
                     let program = spec.argv.first().map_or("sh", String::as_str);
                     let name = Path::new(program).file_name().unwrap_or_default();
                     let name = name.to_string_lossy().into_owned();
@@ -285,8 +280,6 @@ impl Preview {
                 .runtime
                 .next_timer()
                 .map(tokio::time::Instant::from_std);
-            // A slow draw can make both deadlines ready. Deliver timers due
-            // within this wait before returning control to the script.
             tokio::select! {
                 biased;
                 _ = tokio::time::sleep_until(timer.unwrap_or(end)), if timer.is_some_and(|t| t <= end) => self.update(Msg::Timer)?,
@@ -322,8 +315,6 @@ impl Preview {
     }
 
     async fn drain_ready(&mut self) -> Result<()> {
-        // Unbound keys are consumed without yielding a command. Stop exactly
-        // when the TUI would wait for more input, without a sleep per key.
         for _ in 0..64 {
             tokio::select! {
                 biased;
@@ -332,8 +323,6 @@ impl Preview {
                     self.draw()?;
                 }
                 _ = std::future::ready(()) => {
-                    // Include immediate restores and deferred image decodes without
-                    // waiting for future timers or sleeping during a measurement.
                     if self.scratch.is_none() || self.runtime.next_timer().is_none_or(|t| t > std::time::Instant::now()) {
                         return Ok(());
                     }

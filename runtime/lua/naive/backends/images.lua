@@ -4,8 +4,6 @@ local extensions = { png = true, jpg = true, jpeg = true, gif = true, webp = tru
 
 local video = require("naive.video")
 
--- Keep a few encoded frames for history reloads. Passing the bytes through
--- thumbnail again also restores the graphic if the shared cache evicted it.
 local frames = {}
 local function poster(path, restored)
   if not worker.system then return end
@@ -23,8 +21,6 @@ local function poster(path, restored)
   end
 
   if restored and stat.mtime then
-    -- Each base64 group holds three muted gray pixels (128, 128, 128, 48).
-    -- Reserve a widescreen frame while the UI waits for the actual aspect ratio.
     return {
       width = 640, height = 360, columns = 16, rows = 9, rgba = ("gICAMICAgDCAgIAw"):rep(48),
       source = { path = path, key = video.key(path, stat), video = true },
@@ -42,8 +38,6 @@ end
 
 local M = {}
 
--- One collector per result, including replacements of an ACP tool's content.
--- Keep the first preview inline and retain block positions even for repeats.
 function M.tool()
   local attempts, count = 0, 0
   return function(data, index, encoded)

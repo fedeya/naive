@@ -1,4 +1,3 @@
--- ACP replays the same updates for session/load that it sends during a turn.
 local diff = require("naive.backends.diff")
 local images = require("naive.backends.images")
 local session = require("naive.backends.session")
@@ -21,7 +20,6 @@ local function tool(state, update)
     if state.turn then table.insert(state.turn.items, item) end
   end
   item.title = str(update.title) or item.title
-  -- The title of a call starts as the name of its tool.
   local name = item.title:match("^naive_[%w_]+$")
   if name then
     item.data = item.data or {}
@@ -47,7 +45,6 @@ local function tool(state, update)
   end
   if update.status == "completed" or update.status == "failed" then item.status = update.status end
   if type(update.content) == "table" then
-    -- ACP replaces the whole content array, even when it is empty.
     if item.data then
       item.data.thumbnail, item.data.thumbnail_index, item.data.images = nil, nil, nil
     end
@@ -104,7 +101,6 @@ function M.update(state, update)
     local annotations = update.content.annotations
     local audience = type(annotations) == "table" and annotations.audience
     if type(audience) == "table" and #audience == 1 and audience[1] == "assistant" then return end
-    -- The instructions are a second block of the same prompt, before any reply.
     if not audience and state.prompt_parts and state.prompt_id == update.messageId
       and state.is_instructions and state.is_instructions(prompt) then
       M.flush(state)

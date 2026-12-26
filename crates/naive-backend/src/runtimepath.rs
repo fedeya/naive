@@ -65,7 +65,7 @@ pub fn install(lua: &Lua, dirs: Vec<PathBuf>) -> Result<()> {
         ..Default::default()
     };
     if lua.set_app_data(state).is_some() {
-        return Ok(()); // A preview script shares its state with the backend.
+        return Ok(());
     }
     let searchers: Table = lua.globals().get::<Table>("package")?.get("searchers")?;
     searchers.raw_insert(1, lua.create_function(search)?)
@@ -79,7 +79,6 @@ pub(crate) fn dirs(lua: &Lua) -> Vec<PathBuf> {
 
 fn candidates(dir: &Path, module: &str) -> Option<[PathBuf; 2]> {
     let name = module.replace('.', "/");
-    // Joining an absolute path would leave the directory.
     if name.starts_with('/') {
         return None;
     }
@@ -106,7 +105,6 @@ fn search(lua: &Lua, module: String) -> Result<(Value, Option<LuaString>)> {
     let dirs = dirs(lua);
     let sources = lua.app_data_ref::<Sources>();
     let Some(path) = resolve(&dirs, &module, sources.as_deref()) else {
-        // Lua tries package.path next unless this is a bundled module.
         if let Some(sources) = sources {
             let package: Table = lua.globals().get("package")?;
             let preload: Table = package.get("preload")?;
@@ -184,8 +182,6 @@ fn add(lua: &Lua, path: String) -> Result<()> {
         }
         _ => PathBuf::from(&path),
     };
-    // The workspace outlives the terminal that started it, so its working
-    // directory says nothing about where a plugin is.
     if !dir.is_absolute() {
         return Err(mlua::Error::runtime(format!(
             "Expected an absolute path or one starting with ~/ · {path}"
@@ -237,7 +233,6 @@ fn expand(dir: PathBuf, parts: &[&str]) -> io::Result<Vec<PathBuf>> {
                 .collect::<io::Result<Vec<_>>>()?;
             names.retain(|name| {
                 let name = name.to_string_lossy();
-                // As in a shell, hidden files need an explicit dot.
                 (part.starts_with('.') || !name.starts_with('.')) && matches(part, &name)
             });
             names.sort();

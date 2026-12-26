@@ -80,7 +80,6 @@ mod tests {
         let below = bounds(15, 10, 15, 10);
         app.set_displayed(vec![(left, below), (right, across)]);
         assert_eq!(app.neighbor(Direction::Up), Some(right));
-        // A passive status row between the two panes has no focus target.
         app.set_displayed(vec![(left, below), (right, bounds(15, 0, 15, 9))]);
         assert_eq!(app.neighbor(Direction::Up), Some(right));
         assert_eq!(app.neighbor(Direction::Right), None);

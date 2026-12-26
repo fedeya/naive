@@ -24,7 +24,6 @@ struct Decoder(RustPngDecoder);
 
 impl DecodePng for Decoder {
     fn decode_png(&mut self, alloc: &Allocator, data: &[u8]) -> Option<DecodedImage> {
-        // The header states the size before the decoder allocates anything.
         let side = |at: usize| {
             let bytes = data.get(at..at + 4)?.try_into().ok()?;
             Some(u64::from(u32::from_be_bytes(bytes)))
@@ -40,7 +39,6 @@ impl DecodePng for Decoder {
 /// Reading any other file on their behalf stays off.
 pub(super) fn enable(term: &mut Terminal) -> Result<()> {
     if term.kitty_image_storage_limit()? != STORAGE {
-        // The decoder belongs to the thread that feeds the emulator.
         set_png_decoder(Some(Box::new(Decoder(RustPngDecoder::new()))))?;
         term.set_kitty_image_storage_limit(STORAGE)?
             .set_kitty_image_temp_file_dir(std::env::temp_dir().to_str())?
@@ -139,7 +137,6 @@ impl Mirror {
         let small = u64::from(changed.width) * u64::from(changed.height) * 2
             <= u64::from(self.size.0) * u64::from(self.size.1);
         if part && small && self.opaque(changed) {
-            // A part under the new one no longer shows.
             self.parts.retain(|(old, _)| !changed.contains(old));
             if self.parts.len() < PARTS {
                 let graphic = self.graphic(changed);
@@ -200,7 +197,6 @@ impl Mirror {
         } else {
             STANDARD.encode(self.rows(region).collect::<Vec<_>>().concat())
         };
-        // Stamps never repeat in this process, also across terminals.
         let mut key = format!("terminal:{}", self.stamp);
         if region != self.whole() {
             key.push_str(":part");
@@ -254,7 +250,6 @@ impl Images {
             placed.push(placement?);
         }
         placed.sort_by_key(|placement| (placement.layer, placement.z, placement.image_id));
-        // Parts only line up over an image that is drawn at its own size.
         let mut scaled = std::collections::HashSet::new();
         for placement in &placed {
             let size = (placement.pixel_width, placement.pixel_height);
@@ -263,9 +258,6 @@ impl Images {
             }
         }
         let mut images = Vec::new();
-        // Outer terminals number the images in the order they arrive, so the
-        // order of the program travels as a depth of its own for each image,
-        // with room over it for its parts.
         let mut stacked: (Option<(ImageLayer, i32, u32)>, i32) = (None, 0);
         for placement in placed {
             let stamp = placement.image_generation;
@@ -357,7 +349,10 @@ impl Images {
 
 /// Pixels in a form that every outer terminal accepts, with their size. None
 /// for an image that is still arriving.
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "The pixel tuple borrows data from the terminal image"
+)]
 fn pixels<'t>(image: &Image<'t>) -> Result<Option<((u32, u32), Pixels, Cow<'t, [u8]>)>> {
     let (width, height) = (image.width()?, image.height()?);
     let data = image.data()?;
@@ -529,7 +524,6 @@ mod tests {
         assert_eq!(cells(&shown[0]), (12, 6, 3, 2));
         assert_eq!(source(&shown[0]), [0, 0, 24, 32]);
         assert_eq!(outer.pixels(shown[0].image_id), rgb(24, 32));
-        // Nothing changed, so nothing is sent again.
         let strips = outer.renderer.capture(&program).unwrap().images(pane);
         let mut bytes = Vec::new();
         let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
@@ -539,12 +533,10 @@ mod tests {
             .unwrap();
         assert!(bytes.is_empty());
 
-        // A narrower pane cuts the image at its right edge.
         let shown = outer.show(&program, Rect::new(10, 5, 4, 6));
         assert_eq!(cells(&shown[0]), (12, 6, 2, 2));
         assert_eq!(source(&shown[0]), [0, 0, 16, 32]);
 
-        // The image scrolls with the text and is cut at the top of the pane.
         program.vt_write(b"\x1b[6;1H\n\n");
         let shown = outer.show(&program, pane);
         assert_eq!(cells(&shown[0]), (12, 5, 3, 1));
@@ -568,7 +560,6 @@ mod tests {
         });
         let transcript = Rect::new(0, 0, 8, 8);
         let pane = Rect::new(40, 0, 20, 6);
-        // The program uses the id that the outer terminal gave to the reply.
         send(&mut program, "a=T,f=32,s=8,v=16,i=1", &[90; 8 * 16 * 4]);
         let frame = |outer: &mut Outer, program: &Terminal| {
             let mut strips = vec![Strip::centered(reply.clone(), transcript, transcript)];
@@ -581,7 +572,6 @@ mod tests {
         assert_eq!(shown.len(), 2);
         assert_eq!(cells(&shown[1]), (40, 0, 1, 1));
         assert_ne!(shown[0].image_id, shown[1].image_id);
-        // Deleting every image of the program leaves the reply in place.
         send(&mut program, "a=d,d=A", b"");
         let shown = frame(&mut outer, &program);
         assert_eq!(shown.len(), 1);
@@ -610,7 +600,6 @@ mod tests {
     fn a_small_change_travels_alone_and_lands_on_the_same_pixels() {
         let mut program = emulator(20, 6, (8, 16));
         let mut outer = Outer::new((8, 16));
-        // The pane cuts the image on the right and at the bottom.
         let pane = Rect::new(3, 1, 9, 3);
         let seen = Region {
             x: 24,
@@ -626,7 +615,6 @@ mod tests {
         );
         let mut model = rgb(80, 64);
         let expected = |model: &[u8]| {
-            // The image starts 8 + 3 pixels right and 5 down from the pane.
             let mut screen = vec![0; (seen.width * seen.height * 3) as usize];
             for (y, x) in (0..43u32).flat_map(|y| (0..61u32).map(move |x| (y, x))) {
                 let to = (((y + 5) * seen.width + x + 11) * 3) as usize;
@@ -639,7 +627,6 @@ mod tests {
         assert_eq!(outer.colors(&shown, seen), expected(&model));
         let whole = shown[0].image_id;
 
-        // A change inside the pane, one cut by its edge and one outside of it.
         for (at, size, shade) in [
             ((10, 6), (12, 9), 200),
             ((55, 30), (20, 20), 90),
@@ -652,7 +639,6 @@ mod tests {
             }
             let shown = outer.show(&program, pane);
             assert_eq!(outer.colors(&shown, seen), expected(&model));
-            // The first image stays and only the changes are added.
             assert!(shown.iter().any(|placement| placement.image_id == whole));
             let other = shown.iter().filter(|placement| placement.image_id != whole);
             assert!(other.clone().all(|placement| placement.image_id > whole));
@@ -660,7 +646,6 @@ mod tests {
                 assert!(outer.pixels(part.image_id).len() <= 20 * 20 * 4);
             }
         }
-        // A change over an earlier one takes its place.
         let before = outer.show(&program, pane).len();
         repaint(&mut program, (8, 4), (16, 13), 250);
         for (y, x) in (4..17u32).flat_map(|y| (8..24u32).map(move |x| (y, x))) {
@@ -670,7 +655,6 @@ mod tests {
         assert_eq!(shown.len(), before);
         assert_eq!(outer.colors(&shown, seen), expected(&model));
 
-        // Most of the image changes, so it is sent whole and the parts go.
         repaint(&mut program, (0, 0), (80, 40), 7);
         for pixel in model[..80 * 40 * 3].iter_mut() {
             *pixel = 7;
@@ -692,11 +676,9 @@ mod tests {
             width: 16,
             height: 16,
         };
-        // Two images at the same depth. The later one covers a corner.
         send(&mut program, "a=T,f=32,s=40,v=32,i=7,C=1", &rgba(40, 32));
         let cover = [200, 200, 200, 255].repeat(16 * 16);
         send(&mut program, "a=T,f=32,s=16,v=16,i=9,C=1", &cover);
-        // A small change under the cover, then one of the whole image.
         for (at, size) in [((2, 2), (3, 3)), ((0, 0), (40, 32))] {
             repaint(&mut program, at, size, 99);
             let shown = outer.show(&program, pane);
@@ -717,17 +699,14 @@ mod tests {
             assert_eq!(shown.len(), 1);
             shown[0].image_id != first
         };
-        // Outer terminals with other cells would scale each part by itself.
         assert!(whole_again(&|term, outer| {
             send(term, "a=T,f=32,s=40,v=32,i=7", &rgba(40, 32));
             outer.renderer.set_image_parts(false);
         }));
-        // So would an image that the program stretches.
         assert!(whole_again(&|term, _| {
             send(term, "a=T,f=32,s=40,v=32,i=7,c=10,r=4", &rgba(40, 32));
         }));
 
-        // A change that lets the image show through cannot be drawn over it.
         let mut program = emulator(20, 6, (8, 16));
         let mut outer = Outer::new((8, 16));
         send(&mut program, "a=T,f=32,s=40,v=32,i=7", &[255; 40 * 32 * 4]);
@@ -740,7 +719,6 @@ mod tests {
         let shown = outer.show(&program, pane);
         assert_eq!(shown.len(), 1);
         assert_ne!(shown[0].image_id, first);
-        // An opaque one can.
         send(
             &mut program,
             "a=f,f=32,i=7,r=1,X=1,x=2,y=2,s=1,v=1",
@@ -748,7 +726,6 @@ mod tests {
         );
         assert_eq!(outer.show(&program, pane).len(), 2);
 
-        // Many separate changes end in one fresh image, and start over.
         let mut counts = Vec::new();
         for step in 0..PARTS as u32 + 2 {
             repaint(&mut program, (step * 3, 20), (1, 1), 50);
@@ -768,7 +745,6 @@ mod tests {
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, rgb(4, 2)).unwrap();
         let file = path.to_str().unwrap().as_bytes();
-        // A regular file transfer is refused and leaves the file alone.
         send(&mut program, "a=T,t=f,f=24,s=4,v=2,i=7", file);
         assert!(outer.show(&program, pane).is_empty());
         assert!(path.exists());
@@ -776,7 +752,6 @@ mod tests {
         let shown = outer.show(&program, pane);
         assert_eq!(shown.len(), 1);
         assert_eq!(outer.pixels(shown[0].image_id), rgb(4, 2));
-        // The terminal removes a temporary file once it has the pixels.
         assert!(!path.exists());
     }
 
@@ -807,7 +782,6 @@ mod tests {
         let shown = outer.show(&program, Rect::new(0, 0, 20, 6));
         assert_eq!(shown.len(), 1);
         assert_eq!(outer.pixels(shown[0].image_id), pixels);
-        // The terminal removes the object once it has the pixels.
         // SAFETY: the name is a valid C string.
         assert!(unsafe { libc::shm_open(object.as_ptr(), libc::O_RDONLY, 0 as libc::c_uint) } < 0);
     }
@@ -831,7 +805,6 @@ mod tests {
     #[test]
     fn pixels_keep_their_size_on_the_same_cells_and_their_cells_on_others() {
         let mut program = emulator(20, 6, (8, 16));
-        // The image ends inside a cell in both directions.
         program.vt_write(b"\x1b[1;2H");
         send(&mut program, "a=T,f=24,s=12,v=20,i=7,X=3,Y=5", &rgb(12, 20));
         let pane = Rect::new(4, 2, 20, 6);
@@ -848,8 +821,6 @@ mod tests {
         assert_eq!((cell_offset_x, cell_offset_y), (3, 5));
         assert_eq!((pixel_width, pixel_height), (12, 20));
 
-        // Larger cells show a larger image with the same proportions. Scaling
-        // only reaches whole cells, so it fills the two columns.
         let mut other = Outer::new((16, 32));
         let shown = other.show(&program, pane);
         assert_eq!(cells(&shown[0]), (5, 2, 2, 2));
@@ -875,7 +846,6 @@ mod tests {
             let mut outer = Outer::new(cell);
             let shown = outer.show(&program, pane);
             assert_eq!(cells(&shown[0]), (0, 1, 4, 2));
-            // Four of six columns and two of three rows are in view.
             assert_eq!(source(&shown[0]), [0, 0, 3, 3]);
             assert_eq!(shown[0].z, i32::MIN / 2);
         }
@@ -884,7 +854,6 @@ mod tests {
     #[test]
     fn placeholder_cells_show_their_part_of_the_image() {
         let mut program = emulator(20, 6, (8, 16));
-        // The image is stretched over two columns and two rows of placeholders.
         send(&mut program, "a=T,U=1,f=24,s=4,v=4,i=7,c=2,r=2", &rgb(4, 4));
         let marks = ['\u{305}', '\u{30D}'];
         for row in marks {
@@ -901,7 +870,6 @@ mod tests {
         assert_eq!(source(&shown[0]), [0, 0, 4, 2]);
         assert_eq!(cells(&shown[1]), (3, 2, 2, 1));
         assert_eq!(source(&shown[1]), [0, 2, 4, 2]);
-        // The reserved cells stay empty under the image.
         let shot = outer.renderer.capture(&program).unwrap();
         let backend = ratatui::backend::TestBackend::new(20, 6);
         let mut tui = ratatui::Terminal::new(backend).unwrap();
@@ -917,7 +885,6 @@ mod tests {
         let mut program = emulator(20, 6, (8, 16));
         let mut outer = Outer::new((8, 16));
         let pane = Rect::new(0, 0, 20, 6);
-        // Two frames of 40 ms each, played in a loop.
         send(&mut program, "a=T,f=32,s=1,v=1,i=7", &[10; 4]);
         send(&mut program, "a=f,f=32,i=7,s=1,v=1,z=40", &[200; 4]);
         send(&mut program, "a=a,i=7,r=1,z=40", b"");
@@ -940,7 +907,6 @@ mod tests {
         let shown = outer.show(&program, Rect::new(0, 0, 20, 6));
         assert_eq!(shown.len(), 1);
         assert_eq!(outer.pixels(shown[0].image_id).len(), 8);
-        // A header that promises more pixels than the store holds is refused.
         let mut huge = png.clone();
         huge[16..24].copy_from_slice(&[0, 0, 0x40, 0, 0, 0, 0x40, 0]);
         send(&mut program, "a=T,f=100,i=8", &huge);

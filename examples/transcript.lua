@@ -1,5 +1,3 @@
--- Run with: naive --config examples/transcript.lua
--- Start compact and cycle the same views as :set verbosity=.
 local transcript = naive.transcript
 local views = transcript.views
 local next_view = {

@@ -140,13 +140,11 @@ pub(crate) struct Windows {
     sizes: HashMap<String, u16>,
     next_tab: u64,
     pub pending_prompt: bool,
-    // Persist the reading position of the last view of each conversation.
     pub last: HashMap<SessionId, WindowId>,
     pub visible: Vec<WindowId>,
 }
 
 struct Tabpage {
-    // Session context for leaves without a session of their own, such as a PTY.
     session: Option<SessionId>,
     independent: bool,
     root: ResourceId,
@@ -171,8 +169,6 @@ impl Tabpage {
         }
     }
 
-    // A floating leaf may cover an already zoomed tree. Keep the zoom on
-    // its background while focus moves between the two layers.
     fn zoomed(&self) -> Option<WindowId> {
         if !self.zoom {
             None
@@ -222,8 +218,6 @@ impl Tabpage {
         });
     }
 
-    // A tab can outlive its original shell or plugin. Its key and remaining
-    // windows stay stable when the root resource disappears.
     fn repair_root(&mut self, panels: &Panels) {
         if !self.independent {
             return;
@@ -250,8 +244,6 @@ impl Tabpage {
         let (width, height) = self.tree.minimum();
         let mut out = WindowLayout::default();
         if let Some(id) = self.overlay {
-            // Keep the real leaf in the tree so closing, swapping and hiding
-            // have the same ownership rules in every placement.
             let mut behind = self.tree.clone();
             if let Some(other) = behind.remove(id) {
                 let (w, h) = behind.minimum();
@@ -355,7 +347,6 @@ impl Share {
 #[derive(Clone, Copy)]
 enum ResizeTarget {
     By(i32),
-    // Position relative to the subtree, with one leaf across the divider.
     To(WindowId, u16),
 }
 
@@ -446,8 +437,6 @@ impl Tree {
         }
     }
 
-    // Follow the path to the leaf and move the nearest divider on the
-    // requested axis. An orthogonal split does not change that axis's length.
     fn resize_cells(
         &mut self,
         id: WindowId,
@@ -480,8 +469,6 @@ impl Tree {
                 }
                 (i32::from(cut) + delta).clamp(i32::from(min), i32::from(max)) as u16
             }
-            // The mouse targets the common ancestor of the two leaves.
-            // Absolute positions stay accurate across queued drag events.
             ResizeTarget::To(other, cell) if children[side].contains(other) => {
                 let offset = if side == 0 { 0 } else { cut + 1 };
                 return children[side].resize_cells(
@@ -650,7 +637,6 @@ impl App {
 }
 
 impl App {
-    // A PTY has a single visible size. Also reuse leaves hidden by zoom.
     fn terminal_leaf(&self, target: WindowId, resource: ResourceId) -> Option<WindowId> {
         let group = self
             .view
@@ -848,7 +834,6 @@ impl App {
             Direction::Up | Direction::Left => -i32::from(cells),
             Direction::Down | Direction::Right => i32::from(cells),
         };
-        // Prefer an inner divider on this axis, then the closest enclosing layout split.
         if let Some(group) = self.view.windows.tab_mut(id) {
             let (width, height) = group.tree.minimum();
             if !group.zoom
@@ -970,7 +955,6 @@ impl App {
                     return Err("Only one window");
                 }
                 group.zoom = group.overlay.take().is_some() || !group.zoom;
-                // Layout callbacks read the selected window before the next mount.
                 group.sync_placement(&mut self.panels);
             }
             DragDivider(divider @ Divider::Windows(_, second), x, y) => {

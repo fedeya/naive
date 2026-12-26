@@ -123,8 +123,6 @@ local function description(method, params, patch)
   return type(reason) == "string" and label .. " · " .. reason or label
 end
 
--- An empty form only asks for consent. Anything else needs fields that Naive
--- cannot display yet.
 ---@param params Naive.CodexEvent
 ---@return boolean
 local function only_consent(params)
@@ -185,8 +183,6 @@ local function connect(rpc, flags)
   local config = {}
   local api = {}
 
-  -- A replacement host can resume one conversation while this connection
-  -- still serves approvals and streams for other turns.
   local retiring = false
   local subscribed = {}
 
@@ -206,7 +202,7 @@ local function connect(rpc, flags)
   ---@param ready fun()
   function api.initialize(ready)
     rpc:request("initialize", {
-      capabilities = flags.prompt_suggestions and { experimentalApi = true } or nil, -- Required by thread/sample.
+      capabilities = flags.prompt_suggestions and { experimentalApi = true } or nil,
       clientInfo = { name = "naive", title = "Naive", version = worker.version },
     }, function(result, err)
       if err or not result then error(error_message(err, "Failed to start Codex")) end
@@ -229,7 +225,6 @@ local function connect(rpc, flags)
   function api.history(thread, done, cursor, limit, cwd, follow)
     if not follow then return history.load(rpc, thread, done, cursor, limit, cwd) end
     if active[thread] then return done(nil, "Codex thread is already active") end
-    -- Resume subscribes to an existing agent. Never start a turn just to inspect one.
     rpc:request("thread/resume", { threadId = thread }, function(result, err)
       local child = type(result) == "table" and result.thread
       if type(child) ~= "table" or child.id ~= thread or child.ephemeral == true
@@ -273,7 +268,6 @@ local function connect(rpc, flags)
     local a = active[thread]
     if not a then return unsupported() end
     if not a.turn then
-      -- The server can start streaming before acknowledging turn/start.
       a.early[#a.early + 1] = { p, id, method }
       return
     end
@@ -338,7 +332,6 @@ local function connect(rpc, flags)
         or method == "item/plan/delta" or method == "thread/compacted" then
       activity(a, nil)
     elseif method == "item/agentMessage/delta" or method == "item/commandExecution/outputDelta" then
-      -- Local commands can still produce output while offline.
       if method == "item/agentMessage/delta" then activity(a, nil) end
       if type(p.itemId) == "string" and type(p.delta) == "string" then run:delta(p.itemId, p.delta) end
     elseif method == "item/started" or method == "item/completed" then
@@ -388,14 +381,12 @@ local function connect(rpc, flags)
     elseif method == "thread/tokenUsage/updated" then
       local usage = type(p.tokenUsage) == "table" and p.tokenUsage or {}
       local used, limit = type(usage.last) == "table" and usage.last.totalTokens, usage.modelContextWindow
-      -- A thread total includes earlier turns. Count each new request once.
       local total = type(usage.total) == "table" and usage.total.totalTokens
       local cached = type(usage.last) == "table" and usage.last.cachedInputTokens
       if type(total) == "number" and total ~= a.last_total and type(used) == "number"
           and type(cached) == "number" and used >= cached then
         a.last_total, a.tokens = total, (a.tokens or 0) + used - cached
       end
-      -- Codex omits the window of a model it does not know.
       if type(used) == "number" and type(limit) == "number" and limit > 0 then run:context(used, limit) end
     elseif method == "error" then
       if p.willRetry == true then return activity(a, "reconnecting") end
@@ -490,7 +481,6 @@ local function connect(rpc, flags)
     local a = { run = run, cwd = cwd, early = {}, requests = {}, edits = {}, thoughts = {} }
     active[thread] = a
     local params = options.turn(chosen, config)
-    -- The session can move between turns, and the thread stays open.
     params.cwd = cwd
     params.threadId, params.input = thread, { { type = "text", text = text } }
     rpc:request("turn/start", params, function(result, err)
@@ -528,12 +518,9 @@ local function connect(rpc, flags)
     threads[session] = nil
     local params = options.thread(chosen)
     params.cwd = cwd
-    -- Expose questions in default mode unless explicitly disabled in Codex.
     params.config = {}
     if config.questions ~= false then params.config["features.default_mode_request_user_input"] = true end
     if integration then
-      -- A single app-server serves multiple threads. Scope the override to
-      -- this start/resume and leave the user's other MCP servers intact.
       if integration.server then params.config["mcp_servers.naive"] = integration.server end
       if integration.instructions then
         params.developerInstructions = (config.developer and config.developer .. "\n\n" or "")
@@ -572,8 +559,6 @@ local function connect(rpc, flags)
     end
     if not native_id then return rpc:request("thread/start", params, opened) end
     rpc:request("thread/resume", params, function(result, err)
-      -- Unloading is asynchronous. Retry only a refused resume, before
-      -- submitting any input, and leave a persistent writer alone.
       if error_message(err, "") ~= "thread " .. native_id .. " already has an active writer" then
         return opened(result, err)
       end
@@ -595,7 +580,6 @@ end
 ---@type Naive.Backend
 local backend = {
   connect = connect,
-  -- Release the writer as soon as the last subscriber leaves.
   command = { "codex", "app-server", "--stdio", "-c", "thread_unload_delay_secs=0" },
   capabilities = { history = true, interrupt = true, steer = true, respond = true },
 }

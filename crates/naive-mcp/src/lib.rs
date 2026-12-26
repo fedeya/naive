@@ -42,9 +42,6 @@ pub fn proxy() -> io::Result<()> {
     forward(socket, io::stdout().lock())
 }
 
-// On Linux io::copy can splice from the socket into stdout and hold the
-// pipe lock while waiting for the next request. The client needs to read
-// the previous reply first, so finish each read before touching the pipe.
 fn forward(mut from: impl Read, mut to: impl Write) -> io::Result<()> {
     let mut buf = [0; 8192];
     loop {
@@ -101,8 +98,6 @@ impl Server {
         });
         let server = Self {
             path,
-            // An update can replace this file while agents run. On Linux the
-            // name would no longer resolve after that.
             executable: std::env::current_exe()?,
             grants,
         };

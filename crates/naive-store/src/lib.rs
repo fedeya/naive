@@ -39,10 +39,7 @@ pub fn data_dir() -> io::Result<PathBuf> {
 pub struct Store {
     connection: SqliteConnection,
     locks: Locks,
-    // SQLite changes this number after another connection commits.
     data_version: i64,
-    // Every client shares this lock. A migration needs it exclusively, so the
-    // schema never changes under a running client.
     _lock: File,
 }
 
@@ -84,8 +81,6 @@ impl Store {
         let connection = loop {
             if granted(lock.try_lock_shared())? {
                 let mut connection = connect(&path).await?;
-                // Switching to WAL needs an exclusive SQLite lock. Two readers
-                // attempting that upgrade on first open can both block it.
                 let (version, mode): (i64, String) = sqlx::query_as(
                     "SELECT user_version, journal_mode FROM pragma_user_version, pragma_journal_mode",
                 )
@@ -93,7 +88,6 @@ impl Store {
                     .await
                     .map_err(io::Error::other)?;
                 if version >= latest && mode == "wal" {
-                    // Nothing to apply. This verifies the version and checksums.
                     migrate(&mut connection).await.map_err(io::Error::other)?;
                     break connection;
                 }
@@ -114,7 +108,6 @@ impl Store {
                 lock.unlock()?;
                 continue;
             }
-            // Another client may be migrating a new database right now.
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -159,8 +152,6 @@ async fn migrate(connection: &mut SqliteConnection) -> sqlx::Result<()> {
         )));
     }
 
-    // Older releases tracked only user_version. Adopt their schema once, without
-    // replaying DDL or filling gaps in an existing SQLx migration history.
     if matches!(version, 1 | 2) {
         let tracked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='_sqlx_migrations')",

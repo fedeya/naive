@@ -26,8 +26,6 @@ local rows = require("naive.session_rows")
 ---@field kind "up"
 ---@field up Naive.ProjectGroup[] The other projects.
 
--- The PRs that can still change, then what the session waits for. The status
--- line names the other PRs.
 ---@param session Naive.Session
 ---@return Naive.Span[]
 local function details(session)
@@ -43,11 +41,9 @@ local function details(session)
   return spans
 end
 
--- What folded projects have going on.
 ---@param projects Naive.ProjectGroup[]
 ---@return Naive.Span[]
 local function marks(projects)
-  -- Count each session on its own, wherever its parent took it.
   local counts = {}
   for _, project in ipairs(projects) do
     for _, session in ipairs(project.sessions) do
@@ -67,7 +63,6 @@ end
 ---@param sessions Naive.Session[]
 ---@return fun(item: Naive.Session|Naive.SidebarSection|Naive.SidebarProject|Naive.SidebarUp, state: Naive.RowState): Naive.ListRows
 local function renderer(rooted, sessions)
-  -- One project alone needs no room for the level above.
   local indent = rooted and "" or "  "
   return function(item, state)
     if item.kind == "up" then
@@ -96,7 +91,6 @@ local function append(items, project, closed)
   for _, group in ipairs(project.groups) do
     local folded = closed or organize.folded(group.section)
     if not closed then
-      -- Count the sessions that belong here, not the ones their parent brought along.
       local count = 0
       for _, session in ipairs(group.sessions) do
         if session.section == group.section then count = count + 1 end
@@ -107,7 +101,6 @@ local function append(items, project, closed)
       }
     end
     for _, session in ipairs(group.sessions) do
-      -- The current session is always on the list.
       if session.active or not folded then items[#items + 1] = session end
     end
   end
@@ -145,7 +138,6 @@ return function(ctx)
     follow_active = true,
     render = renderer(outline.rooted, ctx.sessions),
     keys = {
-      -- Step into the project under the cursor, and back out of it.
       ["."] = function(item)
         if not item or outline.rooted then return end
         organize.root(item.kind == "project" and item.group.key or item.key or organize.group(item))
@@ -157,7 +149,6 @@ return function(ctx)
         return root and "project:" .. root.key or nil
       end,
     },
-    -- Leave out the sections, the status icons and the indentation.
     copy = function(selected)
       local titles = {}
       for _, item in ipairs(selected) do

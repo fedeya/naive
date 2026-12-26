@@ -1,7 +1,5 @@
--- The same modal keys as a conversation, on the rows of the focused list.
 local modal = require("naive.modal")
 local spec = modal.list.spec
--- A selection is read-only. Do not fall through to the normal interrupt.
 spec.visual.x = "ignore"
 spec.copied = require("naive.clipboard").yanked
 
@@ -15,5 +13,4 @@ end
 
 function spec.empty() naive.notify("Nothing to select") end
 
--- Registers are shared, so a put adds to the draft from any pane.
 function spec.put(...) return modal.workspace.spec.put(...) end

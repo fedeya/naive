@@ -1,7 +1,6 @@
 local app = naive.headless.new({ width = 122, height = 28 })
 local function shows(text) assert(app:screen():find(text, 1, true), app:screen()) end
 
--- Keep the fixture independent of new bundled plugins and their sort order.
 app:open("/work")
 app:lua([[
   local list = naive.pack.list
@@ -21,7 +20,6 @@ shows("○ Inactive")
 shows("Coordinate work across sessions")
 shows("Configuration  init.lua")
 assert(not app:screen():find("╭ Plugins", 1, true), app:screen())
--- Short command lists line up in columns when there is room.
 local function column(text)
   for line in app:screen():gmatch("[^\n]+") do
     local at = line:find(text, 1, true)
@@ -65,7 +63,6 @@ assert(app:inspect().dialog == before.dialog and app:inspect().focused == before
 shows("Keep my draft")
 app:resize(80, 24)
 
--- Two collapsed entries, including one without a README.
 app:lua([[
   naive.pack.list = function()
     return {

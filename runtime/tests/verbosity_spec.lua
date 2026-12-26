@@ -134,7 +134,6 @@ t.describe("Compact transcript", function()
     t.eq({ "calls:a", "edit" }, shown({ first, edit, other }, approval))
     t.eq({ "calls:edit", "edit" }, shown({ edit, other }, approval))
     t.eq({ "edit" }, shown({ edit }, approval))
-    -- A backend may not say which item it is asking about.
     t.eq({ "calls:a", "edit", "other" }, shown({ first, edit, other }, { kind = "approval" }))
     t.eq({ "calls:a" }, shown({ first, edit }, { kind = "approval", data = { item = "a" } }))
     t.eq({ "calls:a" }, shown({ first, edit }, { kind = "question", data = {} }))

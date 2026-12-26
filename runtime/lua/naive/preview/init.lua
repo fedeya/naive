@@ -1,5 +1,3 @@
--- Commands and saved steps use the same registry. Only trusted plugin code
--- selects the backend. A JSON fixture supplies data, never a module to load.
 local M = { actions = {}, backend = "naive.preview.backend" }
 
 local function dimensions(size)
@@ -145,8 +143,6 @@ end
 
 M.svg = require("naive.preview.svg")
 
--- Only a session viewer keeps its controller between events. Invalidate its
--- in-memory client if a separate command replaced the saved steps.
 local previous, current
 
 function M.execute(command, args, saved, input)

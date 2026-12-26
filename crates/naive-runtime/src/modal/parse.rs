@@ -160,7 +160,7 @@ impl Parser<'_> {
                 if keys.is_empty() {
                     self.hint(head, Some("Current item"))?;
                 }
-                for pair in objects.clone().pairs::<String, Value>() {
+                for pair in objects.pairs::<String, Value>() {
                     let (key, _) = pair?;
                     if let Some(suffix) = key.strip_prefix(keys) {
                         let desc = lookup(self.spec, "descriptions", &key)?;

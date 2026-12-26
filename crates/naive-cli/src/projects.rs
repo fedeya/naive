@@ -19,8 +19,6 @@ pub fn roots() -> Vec<PathBuf> {
 pub fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for root in roots {
-        // Match the resolved paths of already-open sessions, including when
-        // a search root itself is a symlink.
         let Ok(root) = root.canonicalize() else {
             continue;
         };

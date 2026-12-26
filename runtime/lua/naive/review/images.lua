@@ -1,5 +1,3 @@
--- Only load GitHub assets. A comment can name any URL, including a local
--- service. Validate each redirect separately and never forward credentials.
 local ui = require("naive.ui")
 local viewer = require("naive.images")
 local M = {}
@@ -16,7 +14,6 @@ local function source(url)
   local host, path = url:match("^https://([%w.-]+)(/[^?#]+)")
   if not host or path:lower():match("%.svg$") then return end
   if hosts[host] then
-    -- Signed attachment URLs can change with each poll.
     if host ~= "raw.githubusercontent.com" then return host .. path end
     return url
   end
@@ -27,7 +24,6 @@ local function source(url)
 end
 
 local function fetch(url, method, done)
-  -- Naive must see each redirect before anything follows it.
   return naive.net.request(url, { method = method, redirect = false, timeout = 15000 }, done)
 end
 
@@ -57,16 +53,19 @@ function M.new(changed)
     end)
   end
 
-  -- Called only by ui.list for visible rows. Finish the frame before
-  -- starting any requests and leave the original label on failure.
+  local request = ui.loader(function(key, spec)
+    if closed or cache[key] or running >= 2 or count >= 16 then return end
+    local entry = {}
+    cache[key], running, count = entry, running + 1, count + 1
+    download(spec.url, spec.resolve, entry)
+  end, 2)
+
   function gallery.load(item)
     for _, url in ipairs(item.line.images) do
       if closed or running >= 2 or count >= 16 then return end
       local key, resolve = source(url)
       if key and not cache[key] then
-        local entry = {}
-        cache[key], running, count = entry, running + 1, count + 1
-        naive.defer(0, function() download(url, resolve, entry) end)
+        request(key, { url = url, resolve = resolve })
       end
     end
   end
@@ -78,8 +77,6 @@ function M.new(changed)
     end
   end
 
-  -- Keep original item IDs stable as downloads complete. Each strip shares
-  -- the navigation and thread actions of the caption above it.
   function gallery.insert(items, cells)
     if count == 0 then return items end
     local rows, images, positions = {}, {}, {}
@@ -133,7 +130,6 @@ function M.new(changed)
         end
       end
       if #strips == 0 then return end
-      -- Enter reopens the chosen cell after leaving the viewer.
       local selected
       local function activate(targets)
         return function(column)

@@ -1,4 +1,3 @@
--- Live dependencies of a completed turn. Nothing here goes into its history.
 local idle = require("naive.idle")
 local ui = require("naive.ui")
 
@@ -36,8 +35,6 @@ local function scheduled(entry, sessions)
   return item
 end
 
--- Count direct reports for ordinary delegations. The epic view also includes
--- nested tasks and keeps open pull requests in review until they merge.
 local function summary(session, sessions, pending, width)
   local done, total = 0, pending
   if session.links and session.links["epic:notes"] then
@@ -61,7 +58,6 @@ local function summary(session, sessions, pending, width)
 end
 
 local function reasons(session, sessions, width)
-  -- Show requests and lookup failures even if only one row fits.
   local items, warnings = {}, 0
   local function add(item)
     if item.warning then warnings = warnings + 1 end
@@ -101,7 +97,6 @@ return function(ctx, notice)
   local items, agents = reasons(session, ctx.sessions, ctx.width)
   if #items == 0 then return end
 
-  -- Keep history visible even when many tasks are running.
   local rows = {}
   if ctx.height >= 3 then rows[1] = notice or "" end
   local limit = math.min(4, math.max(1, ctx.height - #rows - 1))
