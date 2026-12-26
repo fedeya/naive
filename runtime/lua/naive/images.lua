@@ -175,8 +175,6 @@ function M.show(images, index)
 
   -- Show the preview while the original loads. Only one loads at a time.
   local function load()
-    if loading then return end
-    loading = true
     -- The first frame tells whether this terminal can show more than the preview.
     naive.sleep(10)
     while ui.is_open(spec) and original_index ~= index do
@@ -200,18 +198,31 @@ function M.show(images, index)
         end
       end
     end
-    loading = false
+    loading = nil
+  end
+
+  local function start()
+    -- A running loader follows index changes. Keep its handle until it exits.
+    if not loading then loading = naive.task.spawn(load) end
   end
 
   local function browse(by)
     local target = math.max(1, math.min(#images, index + by))
     if target == index then return end
     index, zoom, x, y = target, nil, 0.5, 0.5
-    naive.task.spawn(load)
+    start()
+  end
+
+  local function stop()
+    if loading then
+      loading:cancel()
+      loading = nil
+    end
+    release()
   end
 
   local function close()
-    release()
+    stop()
     ui.close()
   end
 
@@ -226,7 +237,7 @@ function M.show(images, index)
 
   local left, right, up, down = sideways(-1), sideways(1), vertical(-1), vertical(1)
   spec = {
-    mode = "normal", on_close = release,
+    mode = "normal", on_close = stop,
     keys = { n = {
       q = close, ["<Esc>"] = close,
       h = left, ["<Left>"] = left, l = right, ["<Right>"] = right,
@@ -283,7 +294,7 @@ function M.show(images, index)
   }
   ui.float(spec)
   -- Callers continue with their own action while it loads.
-  naive.task.spawn(load)
+  start()
 end
 
 return M

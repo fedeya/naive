@@ -111,6 +111,8 @@ end
 
 naive.image = {}
 local function decoded(poll)
+  -- Closing a suspended task releases its result and skips queued work.
+  local guard <close> = setmetatable({}, { __close = function() poll(true) end })
   while true do
     local done, image = poll()
     if done then return image end

@@ -13,7 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageReader, Limits};
 use mlua::{Lua, Result, Table, UserData, UserDataMethods, Value};
-use std::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 const GRAPHIC_SIZE: (u32, u32) = (1440, 1080);
 const SAMPLE_SIZE: (u32, u32) = (128, 80);
@@ -147,32 +147,60 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
 // thumbnails and bytes from Lua, and keep the Lua VM on its owning thread.
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Return a function that reports whether the work is done and its result.
-fn enqueue<T: Send + 'static>(
+/// Poll for admission and completion from the same suspendable Lua action.
+/// Build the worker closure only after reserving space, so waiting for a slot
+/// never copies a Lua byte string or creates a second queue of jobs.
+fn enqueue<I: Send + 'static, T: Send + 'static>(
     lua: &Lua,
-    work: impl FnOnce() -> Option<T> + Send + 'static,
+    prepare: impl FnOnce() -> I + 'static,
+    work: fn(I) -> Option<T>,
     finish: impl Fn(&Lua, T) -> Result<Table> + 'static,
 ) -> Result<mlua::Function> {
-    if lua.app_data_ref::<mpsc::SyncSender<Job>>().is_none() {
-        let (send, jobs) = mpsc::sync_channel::<Job>(4);
+    if lua.app_data_ref::<mpsc::Sender<Job>>().is_none() {
+        let (send, mut jobs) = mpsc::channel::<Job>(4);
         std::thread::Builder::new()
             .name("image-decoder".into())
-            .spawn(move || jobs.into_iter().for_each(|job| job()))
+            .spawn(move || {
+                while let Some(job) = jobs.blocking_recv() {
+                    job();
+                }
+            })
             .map_err(mlua::Error::external)?;
         lua.set_app_data(send);
     }
-    let (tx, rx) = mpsc::channel();
-    let queue = lua.app_data_ref::<mpsc::SyncSender<Job>>().unwrap();
-    let job = Box::new(move || {
-        let _ = tx.send(work());
-    });
-    if queue.try_send(job).is_err() {
-        return lua.create_function(|_, ()| Ok(true));
-    }
-    lua.create_function(move |lua, ()| match rx.try_recv() {
-        Ok(Some(value)) => Ok((true, Some(finish(lua, value)?))),
-        Err(mpsc::TryRecvError::Empty) => Ok((false, None)),
-        _ => Ok((true, None)),
+    let mut prepare = Some(prepare);
+    let mut result = None;
+    lua.create_function_mut(move |lua, cancel: bool| {
+        if cancel {
+            prepare.take();
+            result.take();
+            return Ok((true, None));
+        }
+        if prepare.is_some() {
+            let queue = lua.app_data_ref::<mpsc::Sender<Job>>().unwrap();
+            let slot = match queue.try_reserve() {
+                Ok(slot) => slot,
+                Err(mpsc::error::TrySendError::Full(_)) => return Ok((false, None)),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Ok((true, None)),
+            };
+            let input = prepare.take().unwrap()();
+            let (tx, rx) = oneshot::channel();
+            slot.send(Box::new(move || {
+                if !tx.is_closed() {
+                    let _ = tx.send(work(input));
+                }
+            }));
+            result = Some(rx);
+            return Ok((false, None));
+        }
+        let Some(rx) = &mut result else {
+            return Ok((true, None));
+        };
+        match rx.try_recv() {
+            Ok(Some(value)) => Ok((true, Some(finish(lua, value)?))),
+            Err(oneshot::error::TryRecvError::Empty) => Ok((false, None)),
+            _ => Ok((true, None)),
+        }
     })
 }
 
@@ -182,7 +210,8 @@ pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
         let key = source.get::<String>("key")?;
         return enqueue(
             lua,
-            move || {
+            move || (path, key),
+            |(path, key)| {
                 let file = open(&path)?;
                 if file_key(&file)? != key {
                     return None;
@@ -200,10 +229,10 @@ pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
     if bytes.as_bytes().len() > MAX_BYTES as usize {
         return lua.create_function(|_, ()| Ok(true));
     }
-    let bytes = bytes.as_bytes().to_vec();
     enqueue(
         lua,
-        move || preview(&bytes),
+        move || bytes.as_bytes().to_vec(),
+        |bytes| preview(&bytes),
         |lua, entry| preview_table(lua, &entry),
     )
 }
@@ -217,7 +246,8 @@ pub fn original_image(lua: &Lua, thumbnail: Table) -> Result<mlua::Function> {
     let key = key.to_string_lossy();
     enqueue(
         lua,
-        move || original(&key),
+        move || key,
+        |key| original(&key),
         move |lua, image| {
             let result = lua.create_table()?;
             for name in ["width", "height", "columns", "rows", "rgba"] {
@@ -590,6 +620,99 @@ pub(super) fn markdown_links(lua: &Lua, text: mlua::LuaString) -> Result<Table> 
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn saturated_decoder_waits_for_space_then_finishes_each_request_once() -> Result<()> {
+        let lua = Lua::new();
+        // Stand in for a busy worker. Only this test can free a slot.
+        let (send, mut jobs) = mpsc::channel::<Job>(4);
+        for _ in 0..4 {
+            send.try_send(Box::new(|| {})).unwrap();
+        }
+        lua.set_app_data(send);
+        let png = encode(&DynamicImage::new_rgb8(21, 12)).unwrap();
+        let bytes = STANDARD.decode(&*png.png).unwrap();
+        let valid = decode_image(&lua, Value::String(lua.create_string(&bytes)?))?;
+        let invalid = decode_image(&lua, Value::String(lua.create_string("broken")?))?;
+        let pending = |poll: &mlua::Function| -> Result<()> {
+            assert!(!poll.call::<bool>(())?);
+            Ok(())
+        };
+        for _ in 0..3 {
+            pending(&valid)?;
+            pending(&invalid)?;
+        }
+        // Let the preview in, then drain the four older jobs.
+        for _ in 0..4 {
+            jobs.try_recv().unwrap()();
+            pending(&valid)?;
+        }
+        jobs.try_recv().unwrap()();
+        let (done, preview) = valid.call::<(bool, Table)>(())?;
+        assert!(done);
+        assert_eq!(preview.get::<u32>("width")?, 21);
+        assert!(jobs.try_recv().is_err());
+
+        let queue = lua.app_data_ref::<mpsc::Sender<Job>>().unwrap();
+        for _ in 0..4 {
+            queue.try_send(Box::new(|| {})).unwrap();
+        }
+        drop(queue);
+        let original = original_image(&lua, preview)?;
+        pending(&original)?;
+        for _ in 0..4 {
+            jobs.try_recv().unwrap()();
+        }
+        pending(&invalid)?;
+        pending(&original)?;
+        jobs.try_recv().unwrap()();
+        jobs.try_recv().unwrap()();
+        let (done, result) = invalid.call::<(bool, Option<Table>)>(())?;
+        assert!(done && result.is_none());
+        let (done, full) = original.call::<(bool, Table)>(())?;
+        assert!(
+            done && full
+                .get::<mlua::AnyUserData>("graphic")?
+                .is::<OriginalImage>()
+        );
+        assert!(jobs.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_skips_waiting_and_queued_work_and_disconnect_is_terminal() -> Result<()> {
+        let lua = Lua::new();
+        let (send, mut jobs) = mpsc::channel::<Job>(1);
+        lua.set_app_data(send);
+        let request = || {
+            enqueue(
+                &lua,
+                || (),
+                |()| -> Option<()> { panic!("cancelled job ran") },
+                |lua, ()| lua.create_table(),
+            )
+        };
+        let queued = request()?;
+        let waiting = request()?;
+        assert!(!queued.call::<bool>(())?);
+        assert!(!waiting.call::<bool>(())?);
+        waiting.call::<()>(true)?;
+        queued.call::<()>(true)?;
+        jobs.try_recv().unwrap()();
+        assert!(waiting.call::<bool>(())?);
+        assert!(jobs.try_recv().is_err());
+
+        let queued = request()?;
+        let waiting = request()?;
+        assert!(!queued.call::<bool>(())?);
+        assert!(!waiting.call::<bool>(())?);
+        drop(jobs);
+        for poll in [queued, waiting] {
+            let (done, image) = poll.call::<(bool, Option<Table>)>(())?;
+            assert!(done && image.is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn headers_predict_the_samples_before_any_pixels_are_decoded() {
