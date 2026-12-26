@@ -159,10 +159,13 @@ fn rows_shared(
                     continue;
                 }
                 for cp in entry.checkpoints.iter().rev() {
-                    if text.len() >= cp.byte_end
-                        && text.is_char_boundary(cp.byte_end)
+                    // Most candidates fail here, before the long comparison. A
+                    // cut before a line break is also between two characters.
+                    if text
+                        .as_bytes()
+                        .get(cp.byte_end..)
+                        .is_some_and(|rest| rest.starts_with(b"\n\n"))
                         && text.as_bytes()[..cp.byte_end] == entry.text.as_bytes()[..cp.byte_end]
-                        && text[cp.byte_end..].starts_with("\n\n")
                         && let Some(cur_actions) = actions_before(actions, cp.byte_end)
                         && let Some(old_actions) = actions_before(&entry.actions, cp.byte_end)
                         && cur_actions == old_actions
@@ -1276,6 +1279,55 @@ mod tests {
         // Deeply nested input neither overflows nor loses its text.
         let deep = format!("{}end", "> ".repeat(500));
         assert!(render(&deep, 20).iter().any(|r| r.text.contains("end")));
+    }
+
+    /// Compare every field of the rows with a layout that reuses nothing.
+    fn assert_fresh(text: &str, width: usize, actions: &[TextAction]) {
+        let fresh = layout(parse_events(text), width, actions, true);
+        assert_eq!(
+            format!("{:#?}", rows(text, width, actions)),
+            format!("{fresh:#?}"),
+            "{text:?}"
+        );
+        // The tail has no actions, so it starts from other cached rows.
+        let plain = layout(parse_events(text), width, &[], true);
+        let last = &plain[plain.len().saturating_sub(5)..];
+        assert_eq!(
+            format!("{:#?}", rows_tail(text, width, Some(5))),
+            format!("{last:#?}"),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn a_cached_prefix_needs_the_same_text_and_actions() {
+        let table = format!("| A |\n|---|\n| {} |", "one ".repeat(80));
+        let action = |range: Range<usize>, value: &str| TextAction {
+            range,
+            value: value.into(),
+            underline: true,
+        };
+        let (cell, end) = (table.find("one").unwrap(), table.len());
+        let cell = cell..cell + 3;
+        let more = format!("{table}\n\nSee src/a.rs");
+        let link = end + 6..more.len();
+        for width in [60, 13] {
+            for actions in [
+                vec![],
+                vec![action(cell.clone(), "one"), action(link.clone(), "a")],
+                vec![action(cell.clone(), "two"), action(link.clone(), "a")],
+                // This one crosses the cut.
+                vec![action(end - 4..end + 3, "both")],
+            ] {
+                assert_fresh(&table, width, &actions[..actions.len().min(1)]);
+                assert_fresh(&more, width, &actions);
+            }
+            // The old cut falls inside a character, or past the end.
+            assert_fresh(&table, width, &[]);
+            assert_fresh(&format!("{}🍊\n\nend", &table[..end - 2]), width, &[]);
+            assert_fresh(&table[..end - 9], width, &[]);
+            assert_fresh(&table.replacen("one", "two", 1), width, &[]);
+        }
     }
 
     #[test]
