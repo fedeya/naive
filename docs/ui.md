@@ -1768,7 +1768,7 @@ Type `#` at the start of a word at the end of the draft. Choose `#pr:` or `#issu
 
 While a lookup is pending, the composer shows `◌ Loading pull requests…` or `◌ Loading issues…` above the draft. Results replace this hint.
 
-The [GitHub sources](../runtime/lua/naive/sources/github.lua) run `gh pr list` or `gh issue list` in the session directory, using the project root while the checkout is pending. Sign in with `gh auth login` first. Each lookup reads up to 100 open entries and caches them for one minute. Filtering happens locally. Set `naive.g.github = false` to disable the two GitHub sources and automatic GitHub checks.
+The [GitHub sources](../runtime/lua/naive/sources/github.lua) query open PRs and issues through the [shared GitHub client](projects.md#track-github-pull-requests). Sign in with `gh auth login` first. Naive reads Git configuration in the session directory, using the project root while the checkout is pending. It honors `GH_REPO` and `gh repo set-default`, then tries `upstream`, `origin` and the first other github.com remote in that order. Each lookup reads up to 100 open entries and caches them for one minute. Filtering happens locally. Set `naive.g.github = false` to disable the two GitHub sources and automatic GitHub checks.
 
 Plugins can add sources or replace the ordered `sources` array in `init.lua`. For example, this adds `#doc:` to the menu.
 
