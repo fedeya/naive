@@ -293,10 +293,11 @@ local function row(task, width)
   if task.state ~= "done" and task.state ~= "review" then details[1] = labels[task.state] end
   if pulls ~= "" then details[#details + 1] = pulls end
   -- A narrow split cuts the end first.
-  details[#details + 1] = chosen and (chosen.label or chosen.value) or conversation.agent(session.provider)
+  if chosen then details[#details + 1] = chosen.label or chosen.value end
+  details[#details + 1] = conversation.agent(session.provider)
   local room = width - 7
   -- Keep the state on a narrow split. The title can take the rest.
-  local detail = naive.str.truncate(table.concat(details, " · "), math.max(0, room // 2))
+  local detail = naive.str.truncate(table.concat(details, " · "), math.max(0, room * 3 // 5))
   local title = naive.str.truncate(squash(conversation.title(session)),
     math.max(0, room - naive.str.width(detail) - 1))
   local gap = room - naive.str.width(title) - naive.str.width(detail)
