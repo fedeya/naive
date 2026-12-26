@@ -400,8 +400,13 @@ impl Tui {
                     None => &mut self.hits.graphics,
                 };
                 for view in views {
-                    let layer = float::draw(frame, None, &view, &mut self.editors, &palette);
-                    self.hits.passive.push(layer.area);
+                    let layer = float::draw(
+                        frame,
+                        float::Layer::Passive(&mut self.hits.passive),
+                        &view,
+                        &mut self.editors,
+                        &palette,
+                    );
                     graphics.retain(|strip| !strip.area.intersects(layer.area));
                     graphics.extend(layer.graphics);
                 }
@@ -505,7 +510,8 @@ impl Tui {
         let pictures = self.screen.pictures();
         let picture = pictures.borrow();
         let lines = if dialog { &[][..] } else { &self.hits.lines };
-        let press = selection::Press::new(point, region, click, picture.buffer(), lines);
+        let mut press = selection::Press::new(point, region, click, picture.buffer(), lines);
+        press.uncover(&self.hits.passive);
         self.press = Some(press);
         !dialog
     }
@@ -709,7 +715,7 @@ impl Tui {
                     .hits
                     .passive
                     .iter()
-                    .any(|area| area.contains((mouse.column, mouse.row).into()))
+                    .any(|layer| layer.area.contains((mouse.column, mouse.row).into()))
             {
                 if !self.pending.prefix().is_empty() && mouse.kind != MouseEventKind::Moved {
                     self.cancel_prefix();

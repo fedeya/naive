@@ -2104,7 +2104,8 @@ async fn passive_views_block_covered_clicks_and_keep_the_keyboard_focus() {
         .unwrap();
     tui.draw(&mut app, &mut runtime);
     assert_eq!(panels, tui.hits.panels);
-    assert_eq!(tui.hits.passive, [Rect::new(0, 1, 24, 1)]);
+    assert_eq!(tui.hits.passive.len(), 1);
+    assert_eq!(tui.hits.passive[0].area, Rect::new(0, 1, 24, 1));
     send(Event::Mouse(MouseEvent {
         column: 5,
         row: 1,

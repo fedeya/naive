@@ -112,6 +112,54 @@ mouse("Up", x + 4, y)
 eq("<cargo>", copied())
 assert(not app:screen():find("cargo test", 1, true))
 
+-- A drag starts on the document. Overlapping hints may go away before release.
+app = naive.headless.new({ width = 60, height = 24 })
+app:lua('require("naive.defaults").setup { sidebar = false }')
+app:open("/work/selection")
+app:submit("Compare")
+local prose = "The document owns this line of text."
+app:notify("reply", { session = 1, text = "Start here\n\n" .. prose .. "\n\nStop here" })
+local left, line = find(prose)
+app:lua(([[
+  local ui = naive.ui
+  function hint(y, x, text)
+    return ui.float { focusable = false, x = x, y = y, width = #text, height = 1, view = ui.text(text) }
+  end
+  close1 = hint(%d, 7, "First hint")
+  close2 = hint(%d, 13, "Second hint")
+]]):format(line, line))
+find("First Second hint")
+mouse("Down", left, line)
+app:lua("close2(); close1()")
+mouse("Drag", left + #prose - 1, line)
+mouse("Up", left + #prose - 1, line)
+eq(prose, copied())
+
+-- A dialog is its own selection surface, even when a hint covers its text.
+app:lua([[
+  local ui = naive.ui
+  ui.float { x = 3, y = 4, width = 33, height = 3, view = ui.text { "Dialog start", "Dialog content", "Dialog end" } }
+  hint(5, 8, "Top hint")
+]])
+find("Top hint")
+eq("Dialog start\nDialog content\nDialog end", select("Dialog start", "Dialog end"))
+
+-- Built-in notifications cover part of the header during the whole drag.
+app = naive.headless.new({ width = 32, height = 24 })
+app:lua('require("naive.defaults").setup { sidebar = false }')
+app:open("/work/notifications")
+app:submit("Compare")
+app:notify("reply", { session = 1, text = [[
+| ID | Description |
+|----|-------------|
+| 10 | abcd |
+| 20 | efgh |
+| 30 | ijkl |]] })
+app:lua([[for i = 1, 3 do naive.notify("Build finished", { kind = "error" }) end]])
+app:wait(35)
+find("Desc ! Build")
+eq("ID\tDescription\n10\tabcd\n20\tefgh\n30\tijkl", select("ID", "ijkl"))
+
 -- A table copies the text of its cells with tabs between them, and leaves its box.
 app = naive.headless.new({ width = 60, height = 24 })
 app:open("/work/gamma")

@@ -480,7 +480,7 @@ For a dynamic view, pass `render(ctx)` in place of the position, size and view. 
 
 Both kinds of floats accept `anchor` values `"top-left"`, `"top-right"`, `"bottom-left"` and `"bottom-right"`. Offsets count inward from that corner and default to zero. Without an anchor, coordinates start at the top left and each omitted coordinate centers that axis.
 
-Passive floats paint in registration order above the workspace and any dialog. Completion menus take precedence unless a key preview is pending. Passive floats use the [dialog widgets](#build-your-own-dialog) except input fields. They block mouse input to covered cells and ignore click and scroll callbacks. Use `ui.close()` for the active dialog and the returned removal function for a passive float.
+Passive floats paint in registration order above the workspace and any dialog. Completion menus take precedence unless a key preview is pending. Passive floats use the [dialog widgets](#build-your-own-dialog) except input fields. They block mouse input to covered cells and ignore click and scroll callbacks. A drag that starts outside a passive float copies the underlying text of its pane or dialog, even if the float disappears during the drag. Use `ui.close()` for the active dialog and the returned removal function for a passive float.
 
 ### Session stages
 

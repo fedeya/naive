@@ -175,7 +175,7 @@ fn draw_dialog(
     );
     Some(crate::float::draw(
         frame,
-        Some(float),
+        crate::float::Layer::Active(float),
         &view,
         editors,
         palette,
@@ -1697,14 +1697,13 @@ pub(super) mod tests {
                             Some((prefix, false)),
                         );
                         for view in views {
-                            let layer = crate::float::draw(
+                            crate::float::draw(
                                 frame,
-                                None,
+                                crate::float::Layer::Passive(&mut hits.passive),
                                 &view,
                                 &mut Editors::default(),
                                 &Palette(config.runtime.theme()),
                             );
-                            hits.passive.push(layer.area);
                         }
                     }
                 })
@@ -1726,7 +1725,7 @@ pub(super) mod tests {
             let (base, _) = screen("");
             let (preview, text) = screen(" ");
             assert_eq!(preview.panels, base.panels);
-            assert_eq!(preview.passive[0].bottom(), height - 1);
+            assert_eq!(preview.passive[0].area.bottom(), height - 1);
             match width {
                 110 => assert!(text.contains("+ Windows") && text.contains("Switch project")),
                 54 => assert!(
