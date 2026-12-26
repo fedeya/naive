@@ -452,6 +452,32 @@ impl Runtime {
                 },
             )?,
         )?;
+        lent.set(
+            "source_byte",
+            lua.create_function(|_, (text, byte): (String, usize)| {
+                use unicode_segmentation::UnicodeSegmentation;
+                Ok(text
+                    .grapheme_indices(true)
+                    .map(|(offset, _)| offset)
+                    .take_while(|offset| *offset <= byte)
+                    .last()
+                    .unwrap_or(0))
+            })?,
+        )?;
+        lent.set(
+            "wrap_source",
+            lua.create_function(|lua, (text, width): (String, u16)| {
+                // draft_rows reserves one column for an insertion caret.
+                let rows = lua.create_table()?;
+                for (offset, row) in naive_ui::draft_rows(&text, width.saturating_add(1)) {
+                    let part = lua.create_table()?;
+                    part.set("byte", offset)?;
+                    part.set("text", row)?;
+                    rows.raw_push(part)?;
+                }
+                Ok(rows)
+            })?,
+        )?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
             .load(include_str!("runtime.lua"))
@@ -1766,6 +1792,7 @@ impl Runtime {
                         spec.get("right")?,
                         spec.get("collapse_below")?,
                         spec.get("replace")?,
+                        spec.get::<Option<String>>("placement")?.as_deref(),
                     )
                 }
                 .map_err(mlua::Error::runtime)?;
@@ -1777,6 +1804,10 @@ impl Runtime {
                 } else {
                     Effect::None
                 }
+            } else if action == "place_window" {
+                app.place_window(spec.get("id")?, &spec.get::<String>("placement")?)
+                    .map_err(mlua::Error::runtime)?;
+                Effect::None
             } else if action == "focus_window" {
                 app.focus_window(spec.get("id")?)
                     .map_err(mlua::Error::runtime)?;

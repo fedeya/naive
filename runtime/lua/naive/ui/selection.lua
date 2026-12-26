@@ -77,11 +77,21 @@ function M.new(mounted)
     local cursor, anchor = positions(at, spec.items)
     if not cursor then return end
     local first, last = math.min(cursor, anchor or cursor), math.max(cursor, anchor or cursor)
+    local all = table.move(spec.items, 1, #spec.items, 1, {})
+    -- Document layout rows are shared by subsequent frames. Never expose
+    -- the cached identity or text tables to mutations through a selection.
+    if spec.document then
+      for i, row in ipairs(all) do
+        local detached = {}
+        for field, value in pairs(row) do detached[field] = value end
+        all[i] = detached
+      end
+    end
     return {
       list = key, cursor = cursor, anchor = anchor,
       -- The sequence may also be a ui.buffer with local action closures.
-      all = table.move(spec.items, 1, #spec.items, 1, {}),
-      items = table.move(spec.items, first, last, 1, {}),
+      all = all,
+      items = table.move(all, first, last, 1, {}),
       text = function(items)
         local current, width, scene = mounted(key)
         if not current or scene ~= token then return nil end

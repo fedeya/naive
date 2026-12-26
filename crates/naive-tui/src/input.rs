@@ -22,6 +22,11 @@ pub struct Hits {
     pub prefix_visible: bool,
     pub passive: Vec<Rect>,
     pub dialog: Option<crate::float::Dialog>,
+    // Floating leaves are painted last and precede the background in
+    // hit order. Their entire rectangle occludes both clicks and wheels.
+    pub(crate) overlays: Vec<Rect>,
+    pub(crate) overlay_panels: usize,
+    pub(crate) overlay_targets: usize,
     pub panels: Vec<(PanelId, Rect)>,
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
@@ -35,6 +40,26 @@ pub struct Hits {
 }
 
 impl Hits {
+    pub(crate) fn over_window(&self, point: Position) -> bool {
+        self.overlays.iter().any(|area| area.contains(point))
+    }
+
+    fn panels_at(&self, point: Position) -> &[(PanelId, Rect)] {
+        if self.over_window(point) {
+            &self.panels[..self.overlay_panels]
+        } else {
+            &self.panels
+        }
+    }
+
+    fn targets_at(&self, point: Position) -> &[(Rect, Command)] {
+        if self.over_window(point) {
+            &self.targets[..self.overlay_targets]
+        } else {
+            &self.targets
+        }
+    }
+
     pub fn redraw_after(&mut self, delay: std::time::Duration) {
         let next = tokio::time::Instant::now() + delay;
         self.redraw_at = Some(self.redraw_at.map_or(next, |old| old.min(next)));
@@ -114,7 +139,10 @@ impl Hits {
             return Some(id);
         }
         let point = Position::new(mouse.column, mouse.row);
-        let &(id, area) = self.panels.iter().find(|(_, area)| area.contains(point))?;
+        let &(id, area) = self
+            .panels_at(point)
+            .iter()
+            .find(|(_, area)| area.contains(point))?;
         app.window_terminal(id)?;
         if !(capture && id == app.panel())
             && !matches!(
@@ -138,11 +166,14 @@ impl Hits {
         if let Some(dialog) = &self.dialog {
             return dialog.texts.iter().copied().find(contains);
         }
-        self.panels.iter().map(|(_, area)| *area).find(contains)
+        self.panels_at(point)
+            .iter()
+            .map(|(_, area)| *area)
+            .find(contains)
     }
 
     pub fn panel_at(&self, point: Position) -> Option<PanelId> {
-        self.panels
+        self.panels_at(point)
             .iter()
             .find(|(_, area)| area.contains(point))
             .map(|(id, _)| *id)
@@ -238,7 +269,7 @@ pub fn command(
         }
         Event::Mouse(mouse) => match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => hits
-                .targets
+                .targets_at(Position::new(mouse.column, mouse.row))
                 .iter()
                 .find(|(rect, _)| rect.contains(Position::new(mouse.column, mouse.row)))
                 .map(|(rect, command)| match command {

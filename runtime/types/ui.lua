@@ -119,6 +119,8 @@
 ---@field text string
 
 ---@class Naive.ResourceView
+---@field primary? Naive.Document
+---@field floating boolean
 ---@field context Naive.Context
 ---@field zoomed boolean
 ---@field cursor? integer
@@ -403,7 +405,13 @@
 ---@class Naive.StaticFloat: Naive.FloatView
 ---@field focusable? boolean
 
+---@class Naive.DocumentMount: Naive.Size
+---@field key string
+---@field buffer Naive.Document
+---@field title? string
+
 ---@class Naive.UI
+---@field document fun(spec: Naive.DocumentMount): Naive.Node
 ---@field parts fun(entries: table[]): Naive.Parts
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root
