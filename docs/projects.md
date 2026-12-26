@@ -305,7 +305,13 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 
 For a single PR squash merge, press `m` then `s`. The other methods are merge commit (`m`) and rebase (`r`). For merge commits and squash, press `t` to edit the title or `b` to edit the single-line commit message. Enter saves the field and returns to the menu. Leave either field blank for GitHub's default.
 
-**Enter in the merge menu requests an immediate merge** using your signed-in `gh` account and the displayed head SHA. Esc cancels. GitHub can reject a changed head, a disallowed method or unmet requirements. For a single PR, use GitHub for merge queues.
+By default, **Enter requests an immediate merge**. To wait for CI, toggle **Wait for checks to pass** with `w` before confirming. For example, press `m`, `s`, `w`, Enter to squash after checks. Esc dismisses the dialog.
+
+Keep the review open. You can switch sessions while Naive polls GitHub. Press `m` again or click **Cancel merge** to stop waiting. Closing the last view or exiting Naive also cancels the wait. This works without GitHub auto-merge enabled.
+
+Naive checks again on confirmation and submits once GitHub reports success, at least one check passed and none are pending or failing. Skipped and neutral checks are allowed. A failed check, failed refresh, changed head or base, draft, conflict, closure or move into a native stack cancels the wait.
+
+Both options use your signed-in `gh` account and the displayed head SHA. GitHub can reject a changed head, a disallowed method or unmet requirements. For a single PR, use GitHub for merge queues.
 
 ### Read a diff in order
 

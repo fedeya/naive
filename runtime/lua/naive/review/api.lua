@@ -99,7 +99,7 @@ local overview = [[
           nodes { id author { login } body bodyHTML submittedAt state }
         }
         commits(last:1) @include(if:$withChecks) {
-          nodes { commit { statusCheckRollup { contexts(first:100, after:$checks) {
+          nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checks) {
             pageInfo { hasNextPage endCursor }
             nodes {
               ... on CheckRun {
@@ -169,6 +169,11 @@ function M.patch(pr, oid, done)
   end)
 end
 
+function M.same_revision(data, reviewed)
+  return data.headRefOid == reviewed.headRefOid and data.baseRefOid == reviewed.baseRefOid
+    and data.baseRefName == reviewed.baseRefName and data.headRefName == reviewed.headRefName
+end
+
 function M.read(pr, done)
   local vars = variables(pr)
   local snapshot
@@ -190,7 +195,11 @@ function M.read(pr, done)
       if type(pull) ~= "table" or type(pull.headRefOid) ~= "string" or not pull.state or not pull.changedFiles then
         return done(nil, "Incomplete GitHub response")
       end
-      if snapshot and snapshot.headRefOid ~= pull.headRefOid then return done(nil, "PR changed · refresh") end
+      if snapshot and (not M.same_revision(snapshot, pull) or snapshot.state ~= pull.state
+        or snapshot.isDraft ~= pull.isDraft or type(snapshot.stack) ~= type(pull.stack)
+        or (pull.mergeable == "CONFLICTING" and snapshot.mergeable ~= pull.mergeable)) then
+        return done(nil, "PR changed · refresh")
+      end
       local comments, reviews, commits = pull.comments, pull.reviews, pull.commits
       if not snapshot then
         snapshot = pull
@@ -207,9 +216,13 @@ function M.read(pr, done)
         local tip = commits.nodes[1]
         local rollup = type(tip) == "table" and type(tip.commit) == "table" and tip.commit.statusCheckRollup
         if type(rollup) == "table" then
+          if tip.commit.oid ~= snapshot.headRefOid then return done(nil, "PR changed · refresh") end
+          snapshot.checkState = rollup.state
           if not collect(rollup.contexts, snapshot.statusCheckRollup, "checks", "withChecks") then
             return done(nil, "Incomplete GitHub response")
           end
+        elseif vars.checks then
+          return done(nil, "Incomplete GitHub response")
         else vars.withChecks = false end
       end
       if vars.withComments or vars.withReviews or vars.withChecks then return page() end
