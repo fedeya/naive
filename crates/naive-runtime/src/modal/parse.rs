@@ -154,7 +154,10 @@ impl Parser<'_> {
                 return Ok(Some(cmd));
             }
             keys = &keys[head.len()..];
-            cmd.count = (cmd.count.max(1) * count(&mut keys).max(1)).min(MAX_COUNT);
+            let second = count(&mut keys);
+            if cmd.count != 0 || second != 0 {
+                cmd.count = (cmd.count.max(1) * second.max(1)).min(MAX_COUNT);
+            }
             let mapped = self.mapped(Mode::OperatorPending, keys, &mut cmd)?;
             if self.hints.is_some() {
                 if keys.is_empty() {

@@ -46,6 +46,6 @@ map("n", "r", function()
   list:replace(items)
 end, { buffer = list })
 map("n", "q", close, { buffer = list })
-for key, opts in pairs { s = { split = "right" }, m = { maximized = true }, f = { float = true } } do
+for key, opts in pairs { s = { split = "right" }, m = { maximized = true }, gf = { float = true } } do
   map({ "n", "x" }, key, function(ctx) naive.windows.place(ctx.window.id, opts) end, { buffer = list })
 end

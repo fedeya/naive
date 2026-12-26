@@ -109,6 +109,18 @@ pub fn draw(
                     palette.select(&mut frame.buffer_mut()[at]);
                 }
             }
+            if let Some(range) = &row.selection {
+                for x in range.start..range.end.min(rect.width) {
+                    palette.select(&mut frame.buffer_mut()[(rect.x + x, rect.y)]);
+                }
+            }
+            if let Some(range) = &row.cursor {
+                for x in range.start..range.end.min(rect.width) {
+                    frame.buffer_mut()[(rect.x + x, rect.y)]
+                        .set_bg(palette.fg("visual"))
+                        .set_fg(palette.bg("panel"));
+                }
+            }
             crate::graphics::draw_line(frame, &mut hits.graphics, rect, line, palette);
         }
         // Show which end moves while extending a selection.

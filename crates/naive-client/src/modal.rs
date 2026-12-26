@@ -133,6 +133,7 @@ pub fn feed<E>(
 
 /// The frontend supplies geometry and text. The runtime supplies the bindings.
 pub trait Modal {
+    fn parse_reader(&self, keys: &str, mode: Mode) -> Result<Option<ModalAction>, String>;
     fn parse(
         &self,
         surface: Surface,

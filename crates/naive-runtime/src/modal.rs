@@ -143,6 +143,7 @@ pub(crate) struct Grammar {
     workspace: Rc<Indexed>,
     list: Rc<Indexed>,
     text: Table,
+    reader: Table,
     pub dispatch: Function,
 }
 
@@ -272,11 +273,27 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
         workspace,
         list,
         text,
+        reader: lua.create_table()?,
         dispatch,
     }))
 }
 
 impl Grammar {
+    pub fn reader_keys(&self) -> Table {
+        self.reader.clone()
+    }
+
+    pub fn reader_command(&self, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
+        Parser {
+            lua: &self.lua,
+            bindings: &Bindings::default(),
+            scope: Scope::Draft,
+            spec: &self.reader,
+            hints: None,
+        }
+        .resolve(keys, mode)
+    }
+
     pub fn apply_maps(&self, edits: Table, leader: char) -> Result<()> {
         let mut maps = self.bindings.maps.borrow().clone();
         for edit in edits.sequence_values::<Table>() {
@@ -411,6 +428,13 @@ impl Grammar {
 }
 
 impl Modal for Grammar {
+    fn parse_reader(
+        &self,
+        keys: &str,
+        mode: Mode,
+    ) -> std::result::Result<Option<ModalAction>, String> {
+        self.reader_command(keys, mode).map_err(|e| e.to_string())
+    }
     fn parse(
         &self,
         surface: Surface,

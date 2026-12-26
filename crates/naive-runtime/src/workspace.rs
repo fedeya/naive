@@ -210,7 +210,17 @@ impl Scene {
         let list = self.sources.iter().find(|s| s.id == panel)?.list.as_ref()?;
         let cursor = app.panels.get(panel)?.list.as_ref()?.cursor.as_ref();
         let item = cursor.and_then(|id| list.item(id)).cloned();
-        Some((list.shortcuts.get(keys)?.clone(), item))
+        let handler = if let Some(handler) = list.shortcuts.get(keys) {
+            handler.clone()
+        } else {
+            list.document.as_ref()?;
+            list.spec
+                .get::<Function>("input")
+                .ok()?
+                .bind(keys.to_owned())
+                .ok()?
+        };
+        Some((handler, item))
     }
 
     pub fn action(

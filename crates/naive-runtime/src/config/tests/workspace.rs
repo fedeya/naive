@@ -2134,4 +2134,22 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
     let fresh = key(&app, "<CR>");
     run(&mut runtime, &mut app, fresh);
     assert_eq!(notification(&runtime).as_deref(), Some("11"));
+    // Operate near the end of the projection and navigate back without
+    // ever materializing a list selection or laying out the source again.
+    let warm = std::time::Instant::now();
+    for seq in ["G", "0", "w", "k", "0", "w", "v", "iw", "y", "gg"] {
+        let action = key(&app, seq);
+        run(&mut runtime, &mut app, action);
+        runtime.compose(&mut app, 100, 25);
+    }
+    eprintln!(
+        "warm document commands and composition: {:?}",
+        warm.elapsed()
+    );
+    runtime
+        .lua
+        .load("assert(require('naive.objects').get().text == '10000')")
+        .exec()
+        .unwrap();
+    assert_eq!(runtime.lua.globals().get::<usize>("wraps").unwrap(), start);
 }

@@ -404,4 +404,100 @@ wrap:lua([[assert(top == 180 and cursor == 240 and anchor == 180)]])
 wrap:feed("<Esc>j")
 wrap:lua([[assert(naive.ui.selection().items[1].item == "b")]])
 wrap:feed("kX")
-wrap:lua([[assert(cursor == 0 and not anchor)]])
+wrap:lua([[assert(cursor == 240 and not anchor)]])
+
+-- The plugin supplies actions and content only. Text input follows the
+-- same path through a float, a split and the editable session draft.
+local vim = naive.headless.new { width = 136, height = 28 }
+vim:open("/work/reader")
+vim:feed("<Esc><leader>D^viw")
+vim:lua([[
+  local s = naive.ui.selection()
+  assert(s.text(s.items) == "Keep")
+  function expect_register(text, kind, name)
+    local value = assert(require("naive.objects").get(name))
+    assert(value.text == text and value.kind == kind, value.kind .. "/" .. value.text)
+  end
+]])
+vim:feed('s"ay')
+vim:lua([[
+  assert(not naive.windows.current().floating)
+  expect_register("Keep", "character", "a")
+]])
+vim:feed("wy$")
+vim:lua([[expect_register("the export?", "character")]])
+vim:feed('0^v3ly"ap')
+vim:lua([[
+  expect_register("Keep", "character")
+  assert(naive.sessions.draft(1) == "Keep")
+]])
+vim:feed("q")
+vim:lua([[
+  local resource = naive.resources.create {
+    render = function(win) return naive.ui.document {key="words",buffer=win.primary} end,
+  }
+  words = naive.buffers.get_or_create(resource, "source")
+  data = {
+    {id="first",lines={{id="a",text="a\t界é👩‍💻 xyz"}, {id="b",text="1234567890"}}},
+    {id="second",lines={{id="a",text="one two three four five six"}}},
+  }
+  for n=3,90 do data[n]={id=tostring(n),lines={{id="a",text="Entry "..n}}} end
+  words:replace(data)
+  naive.windows.open(words, {split="right"})
+  naive.keymap.set({"n","x"}, "X", function(ctx) point = ctx end, {buffer=words})
+]])
+vim:feed("2lv2lX")
+vim:lua([[assert(point.shape=="character" and point.anchor.byte==2 and point.cursor.byte==8)]])
+vim:resize(94,18)
+vim:feed("y")
+vim:lua([[expect_register("界é👩‍💻", "character")]])
+vim:feed("0l<C-v>jy")
+vim:lua([[expect_register("\t\n234", "block")]])
+vim:feed("gg0yf界")
+vim:lua([[expect_register("a\t界","character")]])
+vim:feed("yt界")
+vim:lua([[expect_register("a\t","character")]])
+vim:feed('3G"b2y2w')
+vim:lua([[expect_register("one two three four ", "character", "b")]])
+vim:feed("Gy$")
+vim:lua([[expect_register("Entry 90","character")]])
+vim:feed("ggVjy")
+vim:lua([[expect_register("a\t界é👩‍💻 xyz\n1234567890","line")]])
+vim:feed("3Gviw<Esc>yiw")
+vim:lua([[expect_register("one","character")]])
+vim:feed("vly")
+vim:lua([[expect_register("on","character")]])
+vim:feed("vy")
+vim:lua([[expect_register("o","character")]])
+vim:feed("y")
+vim:lua([[data[2].lines[1].text="replacement"; words:replace(data)]])
+vim:feed("w")
+vim:lua([[expect_register("o","character")]])
+
+-- A pending operator cannot trigger an item action or interrupt. Ordinary
+-- refreshes preserve stable ranges and replacing covered text cancels them.
+vim:feed("gg0diwxiX")
+vim:lua([[
+  assert(point.cursor.byte == 0 and point.cursor.item == "first")
+  expect_register("o","character")
+]])
+vim:feed("2lv")
+vim:lua([[table.insert(data,1,table.remove(data)); words:replace(data)]])
+vim:feed("X")
+vim:lua([[
+  assert(point.shape=="character" and point.cursor.byte==2)
+  data[2].lines[1].text="new"
+  words:replace(data)
+]])
+vim:feed("X")
+vim:lua([[assert(not point.anchor and not point.shape)]])
+
+wrap:feed("gg2gjX")
+wrap:lua([[assert(cursor==120)]])
+wrap:resize(71,10)
+wrap:feed("gjX")
+wrap:lua([[assert(cursor==225)]])
+wrap:feed("gkX")
+wrap:lua([[assert(cursor==120)]])
+wrap:feed("ygj")
+wrap:lua([[assert(require("naive.objects").get().text == ("界"):rep(35))]])

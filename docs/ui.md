@@ -1237,12 +1237,12 @@ Try the [decision Inbox](../examples/inbox.lua) with synthetic data. Run these c
 
 ```sh
 scripts/preview --config examples/inbox.lua replay examples/preview.json
-scripts/preview --config examples/inbox.lua keys '<Esc><leader>Djjvj'
+scripts/preview --config examples/inbox.lua keys '<Esc><leader>DjjVj'
 scripts/preview --config examples/inbox.lua keys 's'
 scripts/preview --config examples/inbox.lua keys 'm<Esc>r<CR>'
 ```
 
-The first gesture selects both lines of the second decision. Splitting and maximizing keep the same window. Refresh rotates the decisions. Enter opens the detail for the original decision.
+The first gesture selects both lines of the second decision. In this example `gf` returns to a float and `f` searches the current line. Splitting and maximizing keep the same window. Refresh rotates the decisions. Enter opens the detail for the original decision.
 
 ```lua
 local ui = require("naive.ui")
@@ -1276,9 +1276,24 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - Register function mappings with `naive.keymap.set` in normal or visual mode (`n`, `x`). This stage supports printable sequences, `<leader>` and standalone `<CR>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Return values are ignored. A plugin scheduling asynchronous work must recheck its own resource and revision.
 
-**Cost and scope.** Each reader caches its wrapped rows and ID index. Ordinary movement and typing in another pane reuse that layout and render the visible range. Replacing a snapshot copies the entire source. A new revision, width change, fold change or remount rebuilds the affected reader’s layout across the document. Memory scales with the number of cached rows across readers. Asking for `ui.selection()` copies all display rows. Use the callback positions for routine navigation.
+**Text commands.** A document inherits the draft’s text commands without a key handler. Its current line stays highlighted until a column motion or visual selection reveals the cursor cell. Local actions take priority in their registered modes. For example, inspect a visual selection with a printable key.
 
-Lua owns projections, default mappings and actions. Both the Inbox and a test report need Rust to supply measured mount sizes, wrap graphemes, publish actions with the rendered scene and move a live leaf while retaining widget focus and terminal input routing. The existing list engine provides paging, row selection, counts on displayed rows and copying. Character motions, unified Vim operators, incremental providers and persistent reader state across restarts are outside this API.
+```lua
+naive.keymap.set("x", "Q", function(ctx)
+  local selected = naive.ui.selection()
+  local text = selected.text(selected.items)
+  if text then naive.notify(ctx.shape .. " · " .. #text .. " bytes") end
+end, { buffer = tests })
+```
+
+- Use `h l`, `w b e`, `W B E`, `0 ^ $`, `f F t T`, `; ,` and `gg G`. Counts address logical lines with `G` or `gg`. Use `j k` for logical lines and `gj gk` for wrapped rows. Vertical movement remembers a display column across short lines.
+- Use `v`, `V` or Ctrl-V to select characters, logical lines or a rectangle. Swap ends with `o`. Escape cancels pending keys or exits selection. Try `viw`, `va(`, `yi"`, `y$`, `yy` or `"a2y3w`. Counts multiply up to 9,999. Logical vertical yanks include whole lines. Display row yanks exclude the destination. Folded children are outside the current projection.
+- `y` copies the selection to the unnamed register. A named yank also updates that register and skips the clipboard. Put in the draft with `p` or `"ap` to preserve the shape. In a reader, `p` appends and `P` prepends to an available draft with undo. Neither submits. Edits and dot replay belong to the draft.
+- Positions use source bytes at grapheme boundaries. Tabs advance to four-column stops. Copies retain tabs and omit soft wraps. A rectangle includes each grapheme it touches. Replacing a snapshot preserves a selection only if all covered lines have the same identity, order and text. Callbacks receive `ctx.shape` during selection.
+
+**Cost and scope.** Each reader caches its wrapped rows and ID index. Ordinary movement and typing in another pane reuse that layout and render the visible range. Replacing a snapshot copies the entire source. A new revision, width change, fold change or remount rebuilds the affected reader’s layout across the document. Memory scales with source bytes, grapheme boundaries and rows across readers. Motions look up offsets in the current revision and scan only the traversed text. Finding a distant delimiter can traverse the entire projection. A yank materializes its selected bytes. Asking for `ui.selection()` copies all display rows. Use the callback positions for routine navigation.
+
+Lua owns projections, default keys, actions and clipboard policy. The Inbox and a test report both need access to the draft’s grapheme boundaries, measured cells and pending input. Lua cannot derive these reliably from rendered rows. Rust supplies those mechanics through the existing document mount, including the mapping between source and screen. The list layer still handles focus, paging and wheel events. Custom operator mappings, recursive expansions, incremental providers, source-aware mouse drags and persistence across restarts remain outside this API.
 
 ### Plugin windows
 

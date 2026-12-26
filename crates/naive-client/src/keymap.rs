@@ -460,8 +460,39 @@ impl PendingKeys {
                 return None;
             }
             self.sequence.pop();
-            if self.list.is_some() {
+            if self.list.is_some() && current.1.is_none() {
                 return binding(self.push(map, ch)?);
+            }
+        }
+        // Reader commands carry the same presentation ticket as local
+        // actions. A shared prefix (e.g. ga and gg) may match either.
+        if let Some(generation) = current.1
+            && !self.global
+            && (self.sequence.is_empty() || self.list.is_some())
+            && let Some(engine) = map.modal.as_ref()
+        {
+            self.sequence.push(ch);
+            match engine.parse_reader(&self.sequence, Mode::indexed(selecting)) {
+                Ok(Some(cmd)) if matches!(cmd.action, Op::Pending(_)) => {
+                    self.list = Some(current);
+                    return None;
+                }
+                Ok(Some(_)) => {
+                    let keys = std::mem::take(&mut self.sequence);
+                    self.clear();
+                    return Some(Command::ListKey(panel, keys, Some(generation)));
+                }
+                Err(error) => {
+                    self.clear();
+                    return Some(Command::ModalError(error));
+                }
+                Ok(None) if self.list.is_some() || (selecting && ch != map.leader()) => {
+                    self.clear();
+                    return None;
+                }
+                Ok(None) => {
+                    self.sequence.pop();
+                }
             }
         }
         if ch == '\t' {
@@ -473,7 +504,9 @@ impl PendingKeys {
                     .sequence(false)
                     .is_some_and(|keys| keys.starts_with(ch))
             });
-            self.modal = (selecting || (!explicit && ch != map.leader())) && map.modal.is_some();
+            self.modal = current.1.is_none()
+                && (selecting || (!explicit && ch != map.leader()))
+                && map.modal.is_some();
         }
         if self.modal {
             let engine = map.modal.as_ref()?;
