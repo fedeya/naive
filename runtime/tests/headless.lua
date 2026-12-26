@@ -1780,6 +1780,16 @@ review:lua([[
           pull.commits = { nodes = { { commit = { statusCheckRollup = { contexts = page(pr.statusCheckRollup[1]) } } } } }
         end
         reply = { data = { repository = { pullRequest = pull } } }
+      elseif input.query:find("updatePullRequestBranch") then
+        assert(vars.input.pullRequestId == "PR12" and vars.input.expectedHeadOid == pr.headRefOid)
+        assert(vars.input.updateMethod == "REBASE")
+        updated = true
+        reply = { data = { updatePullRequestBranch = { pullRequest = { id = "PR12" } } } }
+      elseif input.query:find("ReviewCommits") then
+        reply = { data = { repository = { pullRequest = {
+          headRefOid = pr.headRefOid, baseRefOid = pr.baseRefOid,
+          commits = page({ commit = { oid = pr.headRefOid, messageHeadline = "Preview changes" } }),
+        } } } }
       elseif input.query:find("ReviewStack") then
         assert(vars.owner == "example" and vars.name == "repo" and vars.below == "main" and vars.above == "feature")
         stacks = stacks + 1
@@ -1886,13 +1896,13 @@ assert(review:screen():find("Overview %(gb%)") and review:screen():find("Checks 
 review:resize(116, 24)
 review:lua("assert(files == 0)")
 assert(not review:screen():find("Looks good!"), review:screen())
-review:click(108, 1)
+review:click(98, 1)
 review:lua('assert(naive.ui.cursor().id == "Checks")')
 assert(review:screen():find("1/1 passed", 1, true) and review:screen():find("Build  success"), review:screen())
 assert(not review:screen():find("src/main.lua"), review:screen())
 review:feed("jlh")
 review:lua('assert(naive.ui.cursor().id == 2)')
-review:click(79, 1)
+review:click(74, 1)
 review:click(77, 3)
 assert(review:screen():find("+new", 1, true), review:screen())
 assert(review:screen():find("1 reply") and not review:screen():find("Question"), review:screen())
@@ -1913,7 +1923,7 @@ review:lua("assert(reads == 2 and files == 1 and stacks == 1)")
 assert(review:screen():find("+new", 1, true), review:screen())
 review:click(77, 3)
 assert(not review:screen():find("+new", 1, true), review:screen())
-review:click(92, 1)
+review:click(84, 1)
 assert(review:screen():find("Looks good!") and review:screen():find("src/main.lua:1"), review:screen())
 assert(review:screen():find("Good catch") and review:screen():find("Outdated"), review:screen())
 assert(review:screen():find("▀"), review:screen())
@@ -1955,9 +1965,9 @@ assert(review:screen():find("Preview changes") and not review:screen():find("Old
 review:feed("gd")
 review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua")')
 review:feed("<C-h>")
-review:click(92, 1)
+review:click(84, 1)
 review:lua('assert(naive.ui.cursor().id == "closed:thread2")')
-review:click(79, 1)
+review:click(74, 1)
 review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua")')
 assert(review:screen():find("+new", 1, true), review:screen())
 review:click(110, 22)
@@ -1994,9 +2004,9 @@ review:lua([[
 ]])
 -- Another tab has other rows, so the selection ends with the old ones.
 review:feed("v")
-review:click(92, 1)
+review:click(84, 1)
 review:lua("assert(not naive.ui.cursor().anchor)")
-review:click(79, 1)
+review:click(74, 1)
 review:feed("gg")
 review:lua("another_thread = true")
 review:feed("R")
@@ -2005,6 +2015,24 @@ review:feed("]cjjjjgdgc")
 review:lua('assert(naive.ui.cursor().id == "closed:another")')
 assert(review:screen():find("Already fixed"), review:screen())
 review:feed("h4")
+review:lua([[
+  pr.id, pr.viewerCanUpdateBranch = "PR12", true
+  naive.sessions.follow_up = function(id, text)
+    assert(id == 1 and text:find("https://github.com/example/repo/pull/12", 1, true))
+    assert(text:find(pr.headRefOid, 1, true))
+    sent = true
+  end
+]])
+review:feed("RuRebase<CR><Esc>")
+review:lua("assert(not updated)")
+review:feed("uRebase<CR><CR>")
+review:wait(30)
+review:lua('assert(updated); pr.mergeable = "CONFLICTING"')
+review:feed("Rf<Esc>")
+review:lua("assert(not sent)")
+review:feed("f<CR>")
+review:lua('assert(sent); pr.mergeable = "MERGEABLE"; pr.viewerCanUpdateBranch = false')
+review:feed("R")
 review:feed("c<Esc>a<Esc>ms<Esc>")
 review:lua("assert(posts == 0 and approvals == 0 and merges == 0)")
 review:feed("]cjjjrFixed!<CR>")
