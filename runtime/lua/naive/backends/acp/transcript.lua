@@ -47,6 +47,10 @@ local function tool(state, update)
   end
   if update.status == "completed" or update.status == "failed" then item.status = update.status end
   if type(update.content) == "table" then
+    -- ACP replaces the whole content array, even when it is empty.
+    if item.data then
+      item.data.thumbnail, item.data.thumbnail_index, item.data.images = nil, nil, nil
+    end
     local lines = {}
     local add = images.tool()
     for index, block in ipairs(update.content) do
@@ -65,7 +69,7 @@ local function tool(state, update)
         end
       end
     end
-    if #lines > 0 then item.text = table.concat(lines, "\n") end
+    item.text = table.concat(lines, "\n")
   end
   if own then session(item, item.data.input) end
   if state.run then state.run:item(item) end

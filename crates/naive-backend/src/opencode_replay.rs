@@ -273,6 +273,69 @@ fn antigravity_uses_base_models_and_acp_thinking_levels() {
 }
 
 #[test]
+fn acp_replaces_tool_images_only_when_content_is_present() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "inspect".into()).unwrap();
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), true, &mut ws);
+    send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    let image = |data: &str| json!({"type":"content","content":{"type":"image","mimeType":"image/png","data":data}});
+    let text = json!({"type":"content","content":{"type":"text","text":"done"}});
+    for (i, (replacement, expected)) in [
+        (json!([text]), "done"),
+        (json!([]), ""),
+        (json!([image("!")]), "[Image]"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = format!("read-{i}");
+        update(
+            &mut p,
+            &mut ws,
+            json!({
+                "sessionUpdate":"tool_call","toolCallId":call,"title":"naive_read",
+                "rawInput":{"path":"chart"},"status":"pending",
+                "content":[text,image(TALL_PNG),image(WIDE_PNG),image(TALL_PNG)]
+            }),
+        );
+        update(
+            &mut p,
+            &mut ws,
+            json!({
+                "sessionUpdate":"tool_call_update","toolCallId":call,"status":"in_progress"
+            }),
+        );
+        let data = &ws.get(id).unwrap().latest().unwrap().items[i].info.data;
+        assert_eq!(data["thumbnail_index"], 2);
+        assert_eq!(data["images"][0]["index"], 3);
+        assert_eq!(data["images"][1]["index"], 4);
+        assert_eq!(data["images"][1]["thumbnail"], data["thumbnail"]);
+        update(
+            &mut p,
+            &mut ws,
+            json!({
+                "sessionUpdate":"tool_call_update","toolCallId":call,"status":"completed",
+                "content":replacement
+            }),
+        );
+        let item = &ws.get(id).unwrap().latest().unwrap().items[i];
+        let data = &item.info.data;
+        assert_eq!(data["tool"], "naive_read");
+        assert_eq!(data["input"]["path"], "chart");
+        for key in ["thumbnail", "thumbnail_index", "images"] {
+            assert!(data[key].is_null(), "stale {key} in {call}");
+        }
+        assert_eq!(item.text, expected);
+    }
+}
+
+#[test]
 fn configure_stream_approve_and_cancel() {
     let mut p = Agent::new();
     let mut ws = Workspace::default();
