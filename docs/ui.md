@@ -35,13 +35,15 @@ Type `:plugins` to open the bundled plugin catalog in a centered floating dialog
 
 These keys also work inside the plugin documentation. Agents already running may need a new conversation to receive new tools and instructions.
 
+Try [Worktrees](projects.md#worktrees) to inspect disk usage across linked Git checkouts. Press `e` for inspection only. Cleanup requires explicit configuration per project.
+
 To enable [Epic](projects.md#coordinate-an-epic) before Naive restores your windows, put this in `init.lua`. Remove the line and restart to turn it off. An existing `require("naive.epic").setup()` still works.
 
 ```lua
 naive.pack.add("naive.epic")
 ```
 
-Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. The catalog shows the short directory name, such as `epic`. Pass the full Lua module name (`naive.epic`) to `naive.pack.add`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle a second plugin, create `runtime/pack/opt/board/init.lua` with this content.
+Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. The catalog shows the short directory name, such as `epic`. Pass the full Lua module name (`naive.epic`) to `naive.pack.add`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle another plugin, create `runtime/pack/opt/board/init.lua` with this content.
 
 ```lua
 -- Share notes across sessions
@@ -287,7 +289,7 @@ To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":
 
 ## Lua pickers
 
-The [project and new-session pickers](../runtime/lua/naive/pickers.lua) use [`naive.ui.select`](../runtime/lua/naive/ui/select.lua). Start with the [favorites example](../README.md#lua-keybindings) to change just one shortcut. To change selection across the workspace, assign your function to `naive.ui.select` in `init.lua`. This also affects the first launch, the project path in the status line and the **+** button in the Sessions heading.
+The [project and new-session pickers](../runtime/lua/naive/pickers.lua) use [`naive.ui.select`](../runtime/lua/naive/ui/select.lua). Start with the [favorites example](guide.md#lua-keybindings) to change just one shortcut. To change selection across the workspace, assign your function to `naive.ui.select` in `init.lua`. This also affects the first launch, the project path in the status line and the **+** button in the Sessions heading.
 
 For example, this wrapper changes project search to match anywhere in the full path. It delegates rendering, input and selection to the bundled implementation.
 
@@ -1039,7 +1041,7 @@ end, { desc = "Follow the builds channel" })
 
 ## Text panels available today
 
-Add a panel to [your startup configuration](../README.md#lua-keybindings) with `naive.ui.panel`. Each call registers a separate instance and returns its numeric ID.
+Add a panel to [your startup configuration](guide.md#lua-keybindings) with `naive.ui.panel`. Each call registers a separate instance and returns its numeric ID.
 
 ```lua
 local review = naive.ui.panel {
@@ -1057,7 +1059,7 @@ At 98 columns or wider, the default layout stacks text panels to the right of th
 
 Press `Ctrl-l` from the transcript to focus the first panel, then `Ctrl-j` or `Ctrl-k` to move between panels. Use `j` and `k` to scroll the focused panel and `G` to jump to the end. Clicking focuses a panel. The wheel scrolls the panel under the pointer.
 
-The TUI uses the same panel rectangles for navigation and [focus dimming](../README.md#panel-focus). The prompt and current transcript keep their background together when either has focus. The TUI darkens the background of other inactive panels after drawing their contents, so plugins can use their normal colors regardless of focus. It blends the `base` and `panel` backgrounds toward the background of the `dim` highlight. Text colors, highlights with their own background such as the current session, the header, and the status line stay unchanged.
+The TUI uses the same panel rectangles for navigation and [focus dimming](guide.md#panel-focus). The prompt and current transcript keep their background together when either has focus. The TUI darkens the background of other inactive panels after drawing their contents, so plugins can use their normal colors regardless of focus. It blends the `base` and `panel` backgrounds toward the background of the `dim` highlight. Text colors, highlights with their own background such as the current session, the header, and the status line stay unchanged.
 
 The [registry](../crates/naive-client/src/panels.rs) allocates a `PanelId` for each instance, including Sessions, Transcript, and Prompt. An ID lasts for the instance's lifetime in this client. Titles may repeat. Removing a panel retires its ID, so a late focus command cannot select its replacement. IDs are local to the running client and stay out of SQLite.
 
@@ -1161,7 +1163,7 @@ end)
 
 Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and draft keys remain workspace-wide. Give each session’s draft a distinct key. Use `projection` for a custom transcript projection.
 
-Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](../README.md#conversation-splits).
+Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](guide.md#conversation-splits).
 
 | Function | Result |
 |---|---|
@@ -1784,7 +1786,7 @@ Type `#` at the start of a word at the end of the draft. Choose `#pr:` or `#issu
 
 While a lookup is pending, the composer shows `◌ Loading pull requests…` or `◌ Loading issues…` above the draft. Results replace this hint.
 
-The [GitHub sources](../runtime/lua/naive/sources/github.lua) run `gh pr list` or `gh issue list` in the session directory, using the project root while the checkout is pending. Sign in with `gh auth login` first. Each lookup reads up to 100 open entries and caches them for one minute. Filtering happens locally. Set `naive.g.github = false` to disable the two GitHub sources and automatic GitHub checks.
+The [GitHub sources](../runtime/lua/naive/sources/github.lua) query open PRs and issues through the [shared GitHub client](projects.md#track-github-pull-requests). Sign in with `gh auth login` first. Naive reads Git configuration in the session directory, using the project root while the checkout is pending. It honors `GH_REPO` and `gh repo set-default`, then tries `upstream`, `origin` and the first other github.com remote in that order. Each lookup reads up to 100 open entries and caches them for one minute. Filtering happens locally. Set `naive.g.github = false` to disable the two GitHub sources and automatic GitHub checks.
 
 Plugins can add sources or replace the ordered `sources` array in `init.lua`. For example, this adds `#doc:` to the menu.
 

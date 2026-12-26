@@ -1252,7 +1252,7 @@ mod tests {
                 kind: "prompt".into(),
                 title: String::new(),
                 status: ItemStatus::Completed,
-                data: serde_json::Value::Null,
+                data: SharedValue::Null,
             },
             text: Some(text),
         };

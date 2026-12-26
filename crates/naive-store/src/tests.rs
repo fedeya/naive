@@ -367,19 +367,25 @@ async fn newer_formats_fail_without_resetting_the_database() {
     assert_eq!(version, i64::from(i32::MAX));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn migrations_wait_for_running_clients_and_older_clients_keep_the_database() {
     let dir = tempfile::tempdir().unwrap();
     legacy_database(dir.path(), 2).await;
     let other = private_file(&dir.path().join("naive.lock")).unwrap();
-    let blocked = async || matches!(Store::open(dir.path()).await, Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+    let blocked = async || {
+        let start = Instant::now();
+        assert!(
+            matches!(Store::open(dir.path()).await, Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+        );
+        assert!(start.elapsed() >= LOCK_TIMEOUT);
+    };
     // A client on the current format shares the lock, so the schema cannot move.
     other.try_lock_shared().unwrap();
-    assert!(blocked().await);
+    blocked().await;
     other.unlock().unwrap();
     // Releases that supported a single client hold it exclusively.
     other.try_lock().unwrap();
-    assert!(blocked().await);
+    blocked().await;
     other.unlock().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
     assert_eq!(db.load().await.unwrap().sessions[0].draft, "next draft");
@@ -1057,4 +1063,34 @@ async fn restoring_a_window_across_handovers_reads_each_thread_in_order() {
         reference("claude", "b")
     );
     assert_eq!(submit.text, "café 🍊");
+}
+
+#[tokio::test]
+async fn checking_busy_status_does_not_create_lock_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Client::open(dir.path()).await;
+    first.app.open("/work/a".into());
+    first.save().await;
+    drop(first);
+
+    // Reopen fresh: session 0 is saved in SQLite and has no lock file on disk.
+    let sessions_dir = dir.path().join("sessions");
+    for entry in std::fs::read_dir(&sessions_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "lock") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let second = Client::open(dir.path()).await;
+    let id = second.app.sessions()[0].id;
+    assert!(!second.app.read_only(id));
+    let locks: Vec<_> = std::fs::read_dir(&sessions_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "lock"))
+        .collect();
+    assert!(
+        locks.is_empty(),
+        "read_only check created lock files: {locks:?}"
+    );
 }

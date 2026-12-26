@@ -1,17 +1,10 @@
 -- Discover PRs only for separate checkouts. Sessions in the project itself
 -- can share a branch even when they are working on unrelated tasks.
 local waits = require("naive.waits.pull_request")
+local api = require("naive.github.api")
 local M = {}
 local group = naive.group("github", { clear = true })
-local pr = "^https://github%.com/([%w_.-]+/[%w_.-]+)/pull/(%d+)$"
-
-local function repository(remote)
-  local url = remote:lower():gsub("/$", ""):gsub("%.git$", "")
-  local path = url:match("^https://github%.com/(.+)$")
-    or url:match("^git@github%.com:(.+)$")
-    or url:match("^ssh://git@github%.com/(.+)$")
-  return path and path:match("^[%w_.-]+/[%w_.-]+$")
-end
+local pr = api.pull_url
 
 -- Open PRs that GitHub cannot merge into their base, by lowercase URL. The
 -- link keeps its `open` state. After a restart the next check fills this again.
@@ -19,8 +12,10 @@ local conflicts = {}
 
 ---@param session Naive.Session
 function M.pull_requests(session)
+  local links = session.links
+  if not links or not next(links) then return {} end
   local entries = {}
-  for url, state in pairs(session.links) do
+  for url, state in pairs(links) do
     local _, number = url:match(pr)
     if number and state ~= "unlinked" then
       local conflicting = state == "open" and conflicts[url:lower()] or nil
@@ -30,10 +25,12 @@ function M.pull_requests(session)
       }
     end
   end
-  table.sort(entries, function(a, b)
-    if a.label == b.label then return a.url < b.url end
-    return a.label < b.label
-  end)
+  if #entries > 1 then
+    table.sort(entries, function(a, b)
+      if a.label == b.label then return a.url < b.url end
+      return a.label < b.label
+    end)
+  end
   return entries
 end
 
@@ -53,11 +50,22 @@ local function tracked(session)
   return urls
 end
 
-local function tracking(session) return #tracked(session) > 0 end
+local function tracking(session)
+  local links = session.links
+  if not links or not next(links) then return false end
+  for url, state in pairs(links) do
+    if (state == "open" or state == "linked") and url:match(pr) then return true end
+  end
+  return false
+end
 
 local function conflicting(session)
-  for _, url in ipairs(tracked(session)) do
-    if conflicts[url:lower()] then return true end
+  local links = session.links
+  if not links or not next(links) or not next(conflicts) then return false end
+  for url, state in pairs(links) do
+    if (state == "open" or state == "linked") and url:match(pr) and conflicts[url:lower()] then
+      return true
+    end
   end
   return false
 end
@@ -110,16 +118,16 @@ local function apply(session, states, listed, manual, merges)
 end
 
 -- PRs of this branch and repository, under the spelling the session already uses.
-local function branch_states(session, repo, branch, output)
+local function branch_states(session, repo, branch, pulls)
   local states, listed, merges = {}, {}, {}
-  for line in output:gmatch("[^\r\n]+") do
-    local head, url, state, merge = line:match("^([^\t]+)\t([^\t]+)\t(%u+)\t?(%u*)$")
-    local owner = url and url:match(pr)
-    if head == branch and owner and owner:lower() == repo then
+  for _, pull in ipairs(pulls) do
+    local url = pull.url
+    local owner = url:match(pr)
+    if pull.isCrossRepository == false and pull.headRefName == branch and owner and owner:lower() == repo then
       for key in pairs(session.links) do
         if key:lower() == url:lower() then url = key break end
       end
-      states[url], listed[url], merges[url] = state, true, merge
+      states[url], listed[url], merges[url] = pull.state, true, pull.mergeable
     end
   end
   return states, listed, merges
@@ -147,12 +155,12 @@ naive.group("auto_settle", { clear = true }):on("github.merged", function(event)
 end, { desc = "Settle after the last open PR merges" })
 
 local function check(session, manual, done)
-  local function run(argv, next, fail)
+  local function run(argv, next)
     naive.system(argv, {
-      cwd = session.cwd, timeout = 15000, env = { GH_PROMPT_DISABLED = "1" },
+      cwd = session.cwd, timeout = 15000,
     }, function(result)
       if result.error or result.code ~= 0 then
-        (fail or done)(result.error or result.stderr:match("[^\r\n]+") or "PR lookup failed")
+        done(result.error or result.stderr:match("[^\r\n]+") or "PR lookup failed")
       else
         next((result.stdout:gsub("[\r\n]+$", "")))
       end
@@ -160,18 +168,15 @@ local function check(session, manual, done)
   end
   local branch_command = { "git", "branch", "--show-current" }
   run({ "git", "remote", "get-url", "origin" }, function(remote)
-    local repo = repository(remote)
+    local repo = api.repository(remote)
     if not repo then return done("Expected a github.com origin") end
     run(branch_command, function(branch)
       if branch == "" then return done("No current branch") end
-      run({
-        "gh", "pr", "list", "--repo", "github.com/" .. repo, "--head=" .. branch,
-        "--state", "all", "--limit", "50", "--json", "url,state,headRefName,isCrossRepository,mergeable",
-        "--jq", ".[] | select(.isCrossRepository == false) | [.headRefName, .url, .state, .mergeable] | @tsv",
-      }, function(output)
+      api.branch(repo, branch, function(pulls, err)
+        if err then return done(err) end
         local linked = current(session, manual)
         if not linked then return done("Session or branch changed") end
-        local states, listed, merges = branch_states(linked, repo, branch, output)
+        local states, listed, merges = branch_states(linked, repo, branch, pulls)
         local problem
         local function finish()
           run(branch_command, function(now)
@@ -189,13 +194,9 @@ local function check(session, manual, done)
         local function view(i)
           local url = others[i]
           if not url then return finish() end
-          run({
-            "gh", "pr", "view", url, "--json", "state,mergeable", "--jq", "[.state, .mergeable] | @tsv",
-          }, function(line)
-            states[url], merges[url] = line:match("^(%u+)\t?(%u*)$")
-            view(i + 1)
-          end, function(reason)
-            problem = problem or reason
+          api.pull(url, function(pull, reason)
+            if pull then states[url], merges[url] = pull.state, pull.mergeable
+            else problem = problem or reason end
             view(i + 1)
           end)
         end

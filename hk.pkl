@@ -1,0 +1,12 @@
+amends "hk:/Config.pkl"
+
+steps {
+    ["rustfmt"] {
+        glob = "crates/**/*.rs"
+        check = "cargo fmt --all --check"
+    }
+    ["stylua"] {
+        glob = "**/*.lua"
+        check = "scripts/check-lua {{files}}"
+    }
+}

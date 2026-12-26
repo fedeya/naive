@@ -215,6 +215,13 @@ mod attached {
             self.input.flush().unwrap();
         }
 
+        fn open_project(&mut self) {
+            self.wait("alpha");
+            self.send("\r");
+            // The picker also renders INSERT, sometimes in a later PTY read.
+            self.wait("Write a message");
+        }
+
         fn paste(&mut self, text: &str) {
             self.send(&format!("\x1b[200~{text}\x1b[201~"));
         }
@@ -479,9 +486,7 @@ exec /bin/sh -c "$4"
 
         /// Start a turn and return the PID of its process.
         fn begin(&self, terminal: &mut Terminal) -> String {
-            terminal.wait("alpha");
-            terminal.send("\r");
-            terminal.wait("INSERT");
+            terminal.open_project();
             terminal.paste("hello agent");
             terminal.wait("hello agent");
             terminal.send("\r");
@@ -561,9 +566,7 @@ exec /bin/sh -c "$4"
         fn images(&self, provider: &str) -> Terminal {
             fs::write(self.dir().join("lua/shell.lua"), provider).unwrap();
             let mut terminal = Terminal::start(self.dir(), 110, &["--config", "config.lua"], true);
-            terminal.wait("alpha");
-            terminal.send("\r");
-            terminal.wait("INSERT");
+            terminal.open_project();
             terminal.paste("show images");
             terminal.send("\r");
             terminal

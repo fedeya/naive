@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Share Cargo dependencies, then pin this worktree's executable before unlocking."""
+"""Build with mbx and pin the live-Lua executable for this worktree."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import shutil
@@ -8,31 +9,39 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-
-
-def git_dir(flag):
-    return Path(subprocess.check_output(
-        ["git", "rev-parse", "--path-format=absolute", flag], cwd=root, text=True
-    ).strip())
-
-
-target = Path(os.environ.get("CARGO_TARGET_DIR") or git_dir("--git-common-dir") / "naive-target").resolve()
-target.mkdir(parents=True, exist_ok=True)
-private = git_dir("--git-dir") / "naive-dev"
+git_dir = subprocess.check_output(
+    ["git", "rev-parse", "--absolute-git-dir"], cwd=root, text=True
+).strip()
+private = Path(git_dir) / "naive-dev"
 private.mkdir(mode=0o700, exist_ok=True)
 binary = private / "naive"
-with (target / "naive-build.lock").open("a") as lock:
+
+# Let mbx manage a separate Cargo target per checkout, even when the caller
+# normally points Cargo at a shared directory.
+env = os.environ.copy()
+env.pop("CARGO_TARGET_DIR", None)
+env.pop("CARGO_BUILD_TARGET_DIR", None)
+env.setdefault("MBX_SAVINGS", "off")
+
+with (private / "build.lock").open("a") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
-    # Cargo includes the workspace wrapper path in *local* crate hashes. This
-    # prevents reusing another checkout's Rust code even with older mtimes.
-    wrapper = private / "rustc"
-    if not wrapper.exists():
-        wrapper.write_text('#!/bin/sh\nexec "$@"\n')
-        wrapper.chmod(0o700)
-    subprocess.run(["cargo", "build", "--locked", "--quiet", "--features",
-                    "naive-runtime/live-lua", "--target-dir", target, "--bin", "naive"],
-                   cwd=root, check=True, env=dict(os.environ, RUSTC_WORKSPACE_WRAPPER=str(wrapper)))
-    built = target / "debug/naive"
+    output = subprocess.check_output(
+        [
+            "mise", "exec", "--", "mbx", "build", "--locked", "--quiet",
+            "--features", "naive-runtime/live-lua", "--bin", "naive",
+            "--message-format=json-render-diagnostics",
+        ],
+        cwd=root,
+        env=env,
+        text=True,
+    )
+    artifacts = (json.loads(line) for line in output.splitlines())
+    built = next(
+        Path(item["executable"])
+        for item in artifacts
+        if item["reason"] == "compiler-artifact" and item["executable"]
+        and item["target"]["name"] == "naive"
+    )
     if not binary.exists() or binary.stat().st_mtime_ns != built.stat().st_mtime_ns:
         with tempfile.TemporaryDirectory(dir=private) as tmp:
             copy = Path(tmp) / "naive"

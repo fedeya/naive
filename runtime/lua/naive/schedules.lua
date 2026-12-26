@@ -57,12 +57,19 @@ end
 ---@param session Naive.Session
 ---@return Naive.Schedule[]
 function M.list(session)
+  local links = session.links
+  if not links or not next(links) then return {} end
   local entries = {}
-  for key in pairs(session.links) do entries[#entries + 1] = decode(session, key) end
-  table.sort(entries, function(a, b)
-    if a.next ~= b.next then return (a.next or math.huge) < (b.next or math.huge) end
-    return (tonumber(a.id) or 0) < (tonumber(b.id) or 0)
-  end)
+  for key in pairs(links) do
+    local entry = decode(session, key)
+    if entry then entries[#entries + 1] = entry end
+  end
+  if #entries > 1 then
+    table.sort(entries, function(a, b)
+      if a.next ~= b.next then return (a.next or math.huge) < (b.next or math.huge) end
+      return (tonumber(a.id) or 0) < (tonumber(b.id) or 0)
+    end)
+  end
   return entries
 end
 

@@ -73,6 +73,10 @@ local function tool(state, update)
 end
 
 function M.flush(state)
+  if state.prompt_parts and state.turn then
+    state.turn.prompt = table.concat(state.prompt_parts)
+    state.prompt_parts = nil
+  end
   local item = state.chunk
   if not item then return end
   if state.run then
@@ -94,12 +98,23 @@ function M.update(state, update)
   if event == "user_message_chunk" and not state.run then
     local prompt = text(update.content)
     if not prompt then return end
+    local annotations = update.content.annotations
+    local audience = type(annotations) == "table" and annotations.audience
+    if type(audience) == "table" and #audience == 1 and audience[1] == "assistant" then return end
+    -- The instructions are a second block of the same prompt, before any reply.
+    if not audience and state.prompt_parts and state.prompt_id == update.messageId
+      and state.is_instructions and state.is_instructions(prompt) then
+      M.flush(state)
+      return
+    end
     if state.turn and update.messageId and state.prompt_id == update.messageId then
-      state.turn.prompt = state.turn.prompt .. prompt
+      if not state.prompt_parts then state.prompt_parts = { state.turn.prompt } end
+      state.prompt_parts[#state.prompt_parts + 1] = prompt
       return
     end
     M.flush(state)
     state.turn = { prompt = prompt, items = {}, status = "interrupted" }
+    state.prompt_parts = { prompt }
     table.insert(state.turns, state.turn)
     state.tools, state.serial, state.prompt_id = {}, 0, update.messageId
     return

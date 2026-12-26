@@ -293,6 +293,7 @@ impl Screen {
 pub struct Painter {
     graphics: crate::graphics::Graphics,
     shown: Buffer,
+    scratch: Buffer,
     cursor: Option<Position>,
     cursor_shape: Option<SetCursorStyle>,
     decorations: Decorations,
@@ -318,9 +319,8 @@ impl Painter {
     /// Bytes that turn the current contents into this picture, cropped to `size`.
     pub fn paint(&mut self, picture: &Picture, size: Size) -> io::Result<Vec<u8>> {
         let area = Rect::from((Position::ORIGIN, size));
-        let mut next = crop(&picture.buffer, area);
         let cursor = picture.cursor.filter(|cursor| area.contains(*cursor));
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(256);
         queue!(out, BeginSynchronizedUpdate)?;
         let start = out.len();
         let resized = self.shown.area != area;
@@ -331,14 +331,33 @@ impl Painter {
             queue!(out, Hide, Clear(Erase::All))?;
         }
         let before = out.len();
-        self.graphics
-            .paint(&picture.graphics, &mut next, resized, &mut out)?;
+        let moved = if picture.buffer.area == area && picture.graphics.is_empty() {
+            // Fast path: diff directly against the picture buffer without cloning all cells.
+            self.graphics
+                .paint(&picture.graphics, &mut self.scratch, resized, &mut out)?;
+            let moved = decoration::paint(
+                &mut out,
+                (&self.shown, &self.decorations),
+                (&picture.buffer, &picture.decorations),
+            )?;
+            if moved || resized {
+                self.shown.area = area;
+                self.shown.content.clone_from(&picture.buffer.content);
+            }
+            moved
+        } else {
+            crop_into(&picture.buffer, area, &mut self.scratch);
+            self.graphics
+                .paint(&picture.graphics, &mut self.scratch, resized, &mut out)?;
+            let moved = decoration::paint(
+                &mut out,
+                (&self.shown, &self.decorations),
+                (&self.scratch, &picture.decorations),
+            )?;
+            std::mem::swap(&mut self.shown, &mut self.scratch);
+            moved
+        };
         let placed = out.len() != before;
-        let moved = decoration::paint(
-            &mut out,
-            (&self.shown, &self.decorations),
-            (&next, &picture.decorations),
-        )?;
         if moved || placed || cursor != self.cursor {
             match cursor {
                 Some(at) => queue!(out, MoveTo(at.x, at.y), Show)?,
@@ -352,7 +371,6 @@ impl Painter {
             queue!(out, shape.unwrap_or(SetCursorStyle::DefaultUserShape))?;
         }
         self.decorations.clone_from(&picture.decorations);
-        self.shown = next;
         self.cursor = cursor;
         if out.len() == start {
             return Ok(Vec::new());
@@ -362,22 +380,27 @@ impl Painter {
     }
 }
 
-fn crop(source: &Buffer, area: Rect) -> Buffer {
+fn crop_into(source: &Buffer, area: Rect, dest: &mut Buffer) {
     use unicode_width::UnicodeWidthStr;
     if source.area == area {
-        return source.clone();
+        dest.area = area;
+        dest.content.clone_from(&source.content);
+        return;
     }
-    let mut next = Buffer::empty(area);
+    if dest.area != area {
+        *dest = Buffer::empty(area);
+    } else {
+        dest.reset();
+    }
     let shared = source.area.intersection(area);
     for position in shared.positions() {
         let cell = &source[position];
-        next[position] = cell.clone();
+        dest[position] = cell.clone();
         // Half of a wide character would wrap onto the next row.
         if usize::from(position.x) + cell.symbol().width() > usize::from(area.width) {
-            next[position].set_symbol(" ");
+            dest[position].set_symbol(" ");
         }
     }
-    next
 }
 
 #[cfg(test)]

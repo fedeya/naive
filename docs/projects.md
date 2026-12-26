@@ -12,7 +12,7 @@ Use `<leader>p` or `:projects` to switch among open projects. Each row returns t
 
 The **New session** picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions of a project share one picker entry, even if they run in [different worktrees](#where-new-sessions-run). Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
 
-The [default Lua sidebar](ui.md#lua-workspace) groups open sessions [by project and by what they need](#the-sidebar). Each row shows activity, the session title and the numbers of its open PRs. A background result stays marked across restarts until you open the session. A check mark (✓) means success and an exclamation mark (!) can mean a failure or a pending request. Read results and interruptions use a neutral dot (·). While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short title](../README.md#ai-session-titles) in the language of the prompt. This runs in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
+The [default Lua sidebar](ui.md#lua-workspace) groups open sessions [by project and by what they need](#the-sidebar). Each row shows activity, the session title and the numbers of its open PRs. A background result stays marked across restarts until you open the session. A check mark (✓) means success and an exclamation mark (!) can mean a failure or a pending request. Read results and interruptions use a neutral dot (·). While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short title](guide.md#ai-session-titles) in the language of the prompt. This runs in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
 
 ## Sessions without a project
 
@@ -227,6 +227,8 @@ Codex and Claude Code can [link PRs through MCP](agent-tools.md#pull-requests) a
 
 With GitHub CLI (`gh`) installed and signed in, run `:pr` to link open PRs for the current branch to the active session. The sidebar shows the numbers of the open ones, for example `#42`, and lists the session under **In review**. An open PR that GitHub cannot merge into its base reads `#42!` and moves the session to **Conflicts**. The status line names every linked PR with its state, such as `#42 conflicts`, and marks that one as a warning. Run the command again to refresh immediately or see a lookup error. This uses read-only GitHub queries.
 
+PR tracking, scheduled waits, autocompletion and Review share [Naive’s HTTP client](ui.md#send-http-requests) to reuse connections to `api.github.com`. It reads the active account’s token with `gh auth token` and caches it in memory for one minute. After switching accounts, reads can use the previous account until the cache expires. Review checks the active account before every write. A timed-out read gets one retry after a second. Writes are never retried automatically.
+
 In a [separate worktree](#where-new-sessions-run), Naive discovers PRs automatically after a turn and checks saved sessions at startup and about every two minutes. For five minutes after session activity, Naive checks linked PRs about every 15 seconds while the session is idle. A failed lookup returns that session to the normal schedule. Side chats share their parent's worktree, and sessions in the project directory can share a branch. In either case, use `:pr` or ask the agent to link the PR to choose which session tracks it. Automatic refreshes there only update existing links.
 
 The [GitHub module](../runtime/lua/naive/github.lua) checks up to 50 PRs for the current branch on a github.com `origin`. It skips forks that target another repository. It then checks each linked PR from another branch or repository by its URL. If you remove the directory, the sidebar can retain the last known state. The link itself stays `open` while the PR has conflicts, so plugins and agents that read `session.links` see the same states as before. Naive learns about conflicts again at the first check after a restart.
@@ -413,7 +415,7 @@ step.copy-ignored.exclude = ["target/"]
 
  Worktrunk hooks run without a terminal, so [approve project hooks](https://worktrunk.dev/hook/) beforehand. Hooks that open tmux sessions or editors run too. Use `opts.env` to tell them to skip that.
 
-Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
+Use the optional [Worktrees plugin](#worktrees) to inspect disk usage or run a project’s cache cleaner. Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
 
 `checkouts.worktree(command, opts)` supports any other program that creates a Git worktree for a branch. Naive then asks Git for the path.
 
@@ -448,6 +450,39 @@ naive.commands.add("elsewhere", function()
   end)
 end, { desc = "Work in the other checkout" })
 ```
+
+## Worktrees
+
+In [`:plugins`](ui.md#optional-plugins), select `worktrees` and press `e` to enable it until restart. To enable inspection on every launch, put this in `init.lua`.
+
+```lua
+naive.pack.add("naive.worktrees")
+```
+
+Open a session grouped under the main Git checkout and run `:worktrees`. The picker lists linked worktrees with the oldest idle ones first. Press Enter to measure one checkout, or use `:worktrees size` to measure them all with `du -sk`. This can take a while. The size includes source and ignored files on disk. Shared caches outside the worktree, including the destination of a symlinked `target`, are excluded. Actual savings depend on what the cleaner removes.
+
+### Cleanup
+
+To enable **Run cleanup**, replace the call above with a single call that includes your projects. The [plugin](../runtime/pack/opt/worktrees/init.lua) receives the options through `setup(opts)`. Each key under `cleanup` is the absolute path of a main checkout. For example, if you use Mr. Boxington for Cargo builds, point `command` at your installed `mbx` binary.
+
+```lua
+naive.pack.add("naive.worktrees", {
+  cleanup = {
+    ["/work/app"] = {
+      command = { "/opt/tools/mbx", "clean" },
+      after_days = 7,
+    },
+  },
+})
+```
+
+Omit `after_days` for manual cleanup only. Selecting a worktree opens a second picker with **Close** selected. You can run the cleaner manually on an idle checkout before the automatic deadline.
+
+With a positive integer `after_days`, Naive checks one minute after configuration and then daily while running. It uses the latest session activity in each worktree and its subdirectories. A successful run skips that activity timestamp until the workspace restarts. A failure can retry at the next check. The timer does not keep a detached workspace alive.
+
+- The main checkout, locked or missing worktrees, and directories without a known session stay out of cleanup. Naive also skips a worktree with unknown activity, a session owned elsewhere, a draft, a focused or busy session, pending work, an open Naive terminal or the running workspace executable.
+- Before launching the program, Naive rechecks the repository, Git registration and session state. The command runs in the linked worktree, with the exact arguments you configured and a ten-minute timeout. There is no automatic shell expansion.
+- Choose a trusted, idempotent program outside the checkout that only removes its own generated files. It must handle concurrent builds and external processes itself. The session check cannot reserve the checkout while the program runs. Naive does not remove branches, worktrees or sessions.
 
 ## Modal navigation
 
