@@ -85,6 +85,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | Handler | Responsibility |
 |---|---|
 | `initialize(ready)` | Optional handshake. Call `ready()` on success. The host queues actions until then. |
+| `retire()` | Optional. Called once when a shared host retires after a crash or replacement. Release idle resources such as thread subscriptions or cached shell processes. Finish outstanding work, including queued actions and approvals. A reused host skips this callback. |
 | `submit(run, text, cwd, native_id, options, integration)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. `options` maps each [session option](#session-options) to its value. |
 | `options(publish)` | Optional. Call `publish(specs)` with the [session options](#session-options). Runs once when the connection is ready. |
 | `history(native_id, done, cursor, limit, cwd, follow)` | `cwd` is the session directory, or nil for a non-UTF-8 path. Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |

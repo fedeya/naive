@@ -216,10 +216,15 @@ impl Agents {
         }
     }
 
+    fn retire(&mut self) {
+        self.role = Role::Retiring;
+        self.host.retire();
+    }
+
     fn detach(&mut self) {
         self.client = None;
         if self.role == Role::Current {
-            self.role = Role::Retiring;
+            self.retire();
         }
         self.waiting = Instant::now() + if self.live.is_empty() { START } else { RESULTS };
         // The workspace may have run these already.
@@ -248,7 +253,7 @@ impl Agents {
         match request {
             Request::Stop | Request::StopIfIdle | Request::Attach => {}
             Request::Park => self.role = Role::Parked,
-            Request::Retire => self.role = Role::Retiring,
+            Request::Retire => self.retire(),
             Request::Open(providers) => self.host.registry = providers.into(),
             Request::Connect(name) => {
                 // Sending a prompt reports the same failure without losing it.
@@ -425,8 +430,11 @@ mod tests {
         return {
           capabilities = { respond = true },
           connect = function()
+            local current
             return {
+              retire = function() current:notice("Retiring") end,
               submit = function(run, text, _, _, _, integration)
+                current = run
                 run:started("thread")
                 if integration.server then
                   run:final("env", naive.json.encode(integration.server.env))
@@ -697,6 +705,9 @@ mod tests {
         assert!(offer.executable.is_none());
         assert_eq!(fixture.turns(&mut client).await.len(), 1);
         ask(&mut client, Request::Retire).await;
+        assert!(matches!(next(&mut client).await,
+            Reply::Agent(_, AgentEvent::Turn { change: Change::Notice(text), .. }) if text == "Retiring"
+        ));
         ask(&mut client, fixture.answer()).await;
         while !matches!(
             next(&mut client).await,

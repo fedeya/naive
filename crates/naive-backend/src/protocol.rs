@@ -732,6 +732,13 @@ impl Protocol {
         Ok(self.drain())
     }
 
+    pub fn retire(&mut self) -> Result<Vec<Output>> {
+        if let Some(retire) = self.api.get::<Option<Function>>("retire")? {
+            retire.call::<()>(())?;
+        }
+        Ok(self.drain())
+    }
+
     pub fn command(&mut self, action: Action) -> Result<Vec<Output>> {
         match action {
             Action::Submit(s) => {

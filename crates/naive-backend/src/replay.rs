@@ -701,6 +701,98 @@ fn restored_with_limit(limit: usize) -> (Workspace, SessionId, Protocol) {
 }
 
 #[test]
+fn retiring_codex_releases_each_writer_only_when_its_turn_ends() {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::with_suggestions(true);
+    assert!(
+        p.0.command
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "thread_unload_delay_secs=0")
+    );
+    for thread in ["idle", "busy"] {
+        let session = ws.open(format!("/{thread}").into());
+        let (_, start) = submit(&mut ws, session, &mut p);
+        let out = p.receive(json!({"id":start["id"], "result":{"thread":{"id":thread}}}));
+        let [Output::Send(turn)] = &out[..] else {
+            panic!()
+        };
+        apply(
+            &mut ws,
+            p.receive(json!({"id":turn["id"],"result":{"turn":{"id":"t"}}})),
+        );
+    }
+    let complete = |thread| {
+        json!({"method":"turn/completed","params":{
+            "threadId":thread,"turn":{"id":"t","status":"completed"}
+        }})
+    };
+    let unsubscribe = |out: &Output, thread: &str| {
+        matches!(out, Output::Send(req)
+        if req["method"] == "thread/unsubscribe" && req["params"]["threadId"] == thread)
+    };
+    let out = p.receive(complete("idle"));
+    assert!(
+        matches!(&out[..], [Output::Event(_), Output::Send(req)] if req["method"] == "thread/sample")
+    );
+    let out = p.0.retire().unwrap();
+    assert!(matches!(&out[..], [req] if unsubscribe(req, "idle")));
+    let out = p.receive(complete("busy"));
+    assert!(matches!(&out[..], [req, Output::Event(AgentEvent::Turn {
+        change: Change::Finished(Outcome::Completed), ..
+    })] if unsubscribe(req, "busy")));
+}
+
+#[test]
+fn only_a_refused_resume_can_retry_before_sending_the_prompt() {
+    use crate::process::{Event, Exit, Request};
+    for (cancel, still_locked) in [(false, false), (false, true), (true, false)] {
+        let (mut ws, session, mut p) = restored();
+        apply(&mut ws, p.receive(json!({"id":1,"result":{"data":[]}})));
+        let (run, resume) = submit(&mut ws, session, &mut p);
+        let locked = |id: &Value| {
+            json!({"id":id,"error":{
+                "code":-32600,"message":"thread native already has an active writer"
+            }})
+        };
+        let wait = p.receive(locked(&resume["id"]));
+        let [Output::Process(Request::Start(id, _))] = &wait[..] else {
+            panic!("{wait:?}")
+        };
+        if cancel {
+            assert!(p.command(Action::Interrupt(run)).is_empty());
+        }
+        let out = p.0.process(*id, Event::Exited(Exit::default())).unwrap();
+        if cancel {
+            assert!(matches!(
+                &out[..],
+                [Output::Event(AgentEvent::Turn {
+                    change: Change::Finished(Outcome::Interrupted),
+                    ..
+                })]
+            ));
+            continue;
+        }
+        let [Output::Send(retry)] = &out[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(retry["method"], "thread/resume");
+        assert_eq!(retry["params"], resume["params"]);
+        if still_locked {
+            apply(&mut ws, p.receive(locked(&retry["id"])));
+            assert_eq!(ws.get(session).unwrap().draft, "test");
+        } else {
+            let out = p.receive(json!({"id":retry["id"],"result":{"thread":{"id":"native"}}}));
+            assert!(
+                matches!(&out[..], [Output::Send(req)] if req["method"] == "turn/start"
+                && req["params"]["threadId"] == "native")
+            );
+        }
+    }
+}
+
+#[test]
 fn paged_history_is_read_before_resuming_and_sending() {
     let (mut ws, session, mut p) = restored_with_limit(2);
     let first = p.receive(
