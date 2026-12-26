@@ -170,7 +170,8 @@ fn rows_shared(
                         return Some((
                             *cp,
                             entry.rows[..cp.row_end].to_vec(),
-                            entry.checkpoints
+                            entry
+                                .checkpoints
                                 .iter()
                                 .copied()
                                 .take_while(|c| c.byte_end <= cp.byte_end)

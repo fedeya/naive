@@ -66,6 +66,10 @@ end
 -- Actions run inside the chosen UI state and go through normal dispatch.
 assert(a:lua("probe = 12; print('hi'); return naive.projects.current()") == 'hi\n"/work/project"')
 assert(a:lua("=probe") == "12" and b:lua("=probe") == "nil")
+-- Even a zero-length wait delivers callbacks that were already due.
+a:lua("naive.defer(0, function() probe = 13 end)")
+a:wait(0)
+assert(a:lua("=probe") == "13")
 local before = #a:inspect().windows
 a:lua("naive.windows.split('right')")
 assert(#a:inspect().windows == before + 1)
@@ -2095,7 +2099,7 @@ review:lua([[
   naive.net.request = function(_, _, done) late = done end
   open("https://github.com/example/repo/pull/13")
 ]])
-review:wait(30)
+eventually(review, function() return review:lua("=type(late) == 'function'") == "true" end)
 review:lua([[
   naive.net.request = request
   pr.state = "OPEN"
@@ -2225,7 +2229,7 @@ browser:lua([[
   assert(main.visible and main.resource.kind == "conversation")
   w.open(report(), { tab = true })
 ]])
-browser:wait(25)
+eventually(browser, function() return browser:lua("=registrations") == "3" end)
 browser:feed("jjj")
 browser:lua([[
   saved = w.current()

@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  pull_request:
+    paths-ignore:
+      - 'docs/**/*.md'
+      - '*.md'
+      - LICENSE
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**/*.md'
+      - '*.md'
+      - LICENSE
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: ${{ matrix.task }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      # Hosted runners can be below mbx's free-space threshold on startup.
+      MBX_GC_AUTO: '0'
+      SAVE_TEST_BUILDS: >-
+        ${{ matrix.task == 'test' &&
+            (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      MISE_DISABLE_TOOLS: ${{ matrix.task == 'fmt' && 'zig,mr-boxington' || 'hk,pkl,stylua' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [fmt, lint, test]
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        exclude:
+          - {task: fmt, os: macos-latest}
+          - {task: lint, os: macos-latest}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          cache_key_prefix: mise-v1-${{ matrix.task == 'fmt' && 'fmt' || 'build' }}
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        if: matrix.task == 'lint'
+        with:
+          cache-generation: v1-${{ matrix.task }}
+          save-on-pull-request: true
+      # The pinned sys crate builds libghostty-vt with Zig on Linux. Its
+      # checksum covers both the Ghostty source pin and the build flags.
+      - name: Identify Ghostty build
+        if: runner.os == 'Linux' && matrix.task != 'fmt'
+        id: ghostty
+        continue-on-error: true
+        shell: python
+        run: |
+          import os, tomllib
+          from pathlib import Path
+
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          ghostty, = (p for p in packages if p["name"] == "ghostty-vt-sys")
+          zig = tomllib.loads(Path("mise.toml").read_text())["tools"]["zig"]["version"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"build={zig}-{ghostty['checksum']}", file=out)
+      - name: Restore Ghostty library
+        if: steps.ghostty.outputs.build != ''
+        id: ghostty-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ghostty-vt
+          key: ghostty-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ghostty.outputs.build }}
+      - name: Link cached Ghostty library
+        if: steps.ghostty-cache.outputs.cache-hit == 'true'
+        run: |
+          if ar t "$RUNNER_TEMP/ghostty-vt/libghostty-vt.a" > /dev/null; then
+            echo "GHOSTTY_VT_LIB_DIR=$RUNNER_TEMP/ghostty-vt" >> "$GITHUB_ENV"
+          fi
+      - name: Restore test build
+        continue-on-error: true
+        if: matrix.task == 'test'
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mbx-tests
+          key: tests-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: tests-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Import test build
+        continue-on-error: true
+        if: matrix.task == 'test' && steps.restore.outputs.cache-matched-key != ''
+        run: mise exec -- mbx cache import "$RUNNER_TEMP/mbx-tests"
+      # Save a successful compilation before any test can fail.
+      - name: Compile tests
+        if: matrix.task == 'test'
+        run: mise run test --no-run
+      - name: Collect Ghostty library
+        id: collect-ghostty
+        continue-on-error: true
+        if: >-
+          env.SAVE_TEST_BUILDS == 'true' && steps.ghostty-cache.outputs.cache-primary-key != '' &&
+          steps.ghostty-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/ghostty-vt"
+          cp target/debug/build/ghostty-vt-sys-*/out/zig-out/lib/libghostty-vt.a "$RUNNER_TEMP/ghostty-vt/"
+      - name: Save Ghostty library
+        if: steps.collect-ghostty.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ghostty-vt
+          key: ${{ steps.ghostty-cache.outputs.cache-primary-key }}
+      - name: Export test build
+        continue-on-error: true
+        id: export
+        if: >-
+          env.SAVE_TEST_BUILDS == 'true' && steps.restore.outputs.cache-primary-key != '' &&
+          steps.restore.outputs.cache-hit != 'true'
+        run: mise exec -- mbx cache export --format directory "$RUNNER_TEMP/mbx-tests"
+      - name: Save test build
+        continue-on-error: true
+        if: steps.export.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mbx-tests
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+      # The first parent of a PR merge is the base branch.
+      - run: mise run ${{ matrix.task }}
+        # Tests are already compiled. Fail fast if a subprocess hangs.
+        timeout-minutes: ${{ matrix.task == 'test' && 3 || 20 }}
+        env:
+          LUA_BASE: HEAD^

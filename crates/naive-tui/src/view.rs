@@ -114,8 +114,7 @@ pub fn render(
                     app,
                     editors,
                     &mut hits,
-                    &pane,
-                    area,
+                    (&pane, area),
                     &mut visual,
                 );
             }
@@ -479,7 +478,15 @@ fn workspace(
             hits.targets.push((area, Command::Insert));
             hits.enter.push((id, Command::Insert));
         } else {
-            widget(palette, frame, app, editors, hits, pane, area, &mut visual);
+            widget(
+                palette,
+                frame,
+                app,
+                editors,
+                hits,
+                (pane, area),
+                &mut visual,
+            );
         }
     }
     for (id, content) in conversations {
@@ -521,8 +528,7 @@ fn widget(
     app: &App,
     editors: &mut Editors,
     hits: &mut Hits,
-    pane: &naive_ui::Pane,
-    area: Rect,
+    (pane, area): (&naive_ui::Pane, Rect),
     visual: &mut Option<&'static str>,
 ) {
     let id = pane.id;

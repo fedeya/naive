@@ -1821,7 +1821,9 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     item.raw_set("background", s.background())?;
     // A pending switch starts or resumes another conversation.
     if let Some(context) = s.context
-        && s.conversation.as_ref().is_some_and(|r| r.provider == backend)
+        && s.conversation
+            .as_ref()
+            .is_some_and(|r| r.provider == backend)
     {
         let window = lua.create_table_with_capacity(0, 2)?;
         window.raw_set("used", context.used)?;

@@ -1,0 +1,27 @@
+[tools]
+rust = { version = "1.99.0", components = "rustfmt,clippy" }
+zig = { version = "0.17.1", os = ["linux"] }
+mr-boxington = "2.5.1"
+hk = "2.18.0"
+pkl = "0.33.2"
+stylua = "2.7.0"
+
+[tasks.setup]
+description = "Install the pre-commit hook for this clone"
+run = "hk install --mise"
+
+[tasks.dev]
+run = "scripts/dev"
+
+[tasks.fmt]
+description = "Check Rust formatting and Lua files"
+run = "hk check --all"
+
+[tasks.lint]
+run = "mbx clippy --locked --workspace --all-targets -- -D warnings"
+
+[tasks.test]
+run = "mbx test --locked --workspace"
+
+[tasks.ci]
+run = [{task = "fmt"}, {task = "lint"}, {task = "test"}]

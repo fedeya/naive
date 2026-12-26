@@ -35,7 +35,7 @@ Build a TUI with a project picker, transcript, prompt, and turn status. Two sess
 1. **Send the first prompt from Naive.** Launch `naive` from `~`, open `~/pro/naive` by path, and ask “Which part of the mockup already works in a real terminal?” Read the streaming response and follow up with “How do I try it?” At this point you can use Naive to work on Naive.
 2. **Switch projects during a turn.** Open the picker with `<leader>p` and return with `<leader><leader>`. Run the [two-project test](./docs/projects.md#test-walkthrough). To reproduce the tricky case, delay the acknowledgment of A's prompt until after you've switched to B and started typing. A's acknowledgment must leave B's draft and any new text in A untouched.
 
-**Available now.** Follow the [two-project walkthrough](./README.md#first-walkthrough) to try streaming, interruption, and follow-up prompts. The [first adapter](./runtime/lua/naive/backends/codex/init.lua) uses one App Server and one persistent, read-only thread per session. Pending requests can be declined. [SQLite stores local session metadata](./docs/persistence.md). Quitting closes App Server and the next launch restores the workspace.
+**Available now.** Follow the [two-project walkthrough](./docs/guide.md#first-walkthrough) to try streaming, interruption, and follow-up prompts. The [first adapter](./runtime/lua/naive/backends/codex/init.lua) uses one App Server and one persistent, read-only thread per session. Pending requests can be declined. [SQLite stores local session metadata](./docs/persistence.md). Quitting closes App Server and the next launch restores the workspace.
 
 **Next step.** Try the [first grammar test](#first-grammar-test) with two real conversations. Measure sustained input latency on long transcripts before deciding whether to add reactive subscriptions.
 
@@ -74,7 +74,7 @@ The [editor round trip](./docs/terminal.md#return-to-a-full-screen-editor) works
 - Provide [global navigation](./docs/projects.md#modal-navigation) across projects, sessions, requests that need attention, and the previous session. Remember recent projects and the last view in each one.
 - Highlight code by language in the [formatted transcript](./docs/transcript.md#text-formats). Navigate by turn, item, and reference.
 - Support Vim-style prompt editing, opening the draft in `$EDITOR`, and steering active turns when the agent supports it.
-- Answer agent questions with your own text and MCP forms with fields. [Approvals and questions with options](./docs/render.md#control-and-recovery) already work, along with [model, reasoning and permission choices](./README.md#model-reasoning-and-permissions) per session.
+- Answer agent questions with your own text and MCP forms with fields. [Approvals and questions with options](./docs/render.md#control-and-recovery) already work, along with [model, reasoning and permission choices](./docs/guide.md#model-reasoning-and-permissions) per session.
 - Create, resume, and close sessions.
 - Open file references in a viewer pane.
 - Run commands and attach selected output to a draft. Extend the current full-screen PTYs with split panes, zoom, and focus navigation.
@@ -102,7 +102,7 @@ Update `docs/grammar.md` with what changed during testing.
 
 Use a second agent to identify which operations and events the two integrations share.
 
-**Available now.** [Claude Code](docs/backends.md#claude-code) runs next to Codex, and each session [chooses its agent](README.md#choose-an-agent).
+**Available now.** [Claude Code](docs/backends.md#claude-code) runs next to Codex, and each session [chooses its agent](docs/guide.md#choose-an-agent).
 
 - Refine the [Lua backend contract](docs/backends.md) against the two integrations.
 - Identify the backend for each session in the sidebar and the session picker.

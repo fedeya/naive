@@ -38,7 +38,8 @@ impl TextSpec {
             }
             let start = actions.len();
             let text = styled_text(rows.clone(), bounds.height, actions)?;
-            *self.cached.borrow_mut() = Some((bounds.height, text.clone(), actions[start..].to_vec()));
+            *self.cached.borrow_mut() =
+                Some((bounds.height, text.clone(), actions[start..].to_vec()));
             return Ok(text);
         }
         let mut uses_titles = false;

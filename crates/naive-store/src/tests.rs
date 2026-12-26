@@ -367,19 +367,25 @@ async fn newer_formats_fail_without_resetting_the_database() {
     assert_eq!(version, i64::from(i32::MAX));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn migrations_wait_for_running_clients_and_older_clients_keep_the_database() {
     let dir = tempfile::tempdir().unwrap();
     legacy_database(dir.path(), 2).await;
     let other = private_file(&dir.path().join("naive.lock")).unwrap();
-    let blocked = async || matches!(Store::open(dir.path()).await, Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+    let blocked = async || {
+        let start = Instant::now();
+        assert!(
+            matches!(Store::open(dir.path()).await, Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+        );
+        assert!(start.elapsed() >= LOCK_TIMEOUT);
+    };
     // A client on the current format shares the lock, so the schema cannot move.
     other.try_lock_shared().unwrap();
-    assert!(blocked().await);
+    blocked().await;
     other.unlock().unwrap();
     // Releases that supported a single client hold it exclusively.
     other.try_lock().unwrap();
-    assert!(blocked().await);
+    blocked().await;
     other.unlock().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
     assert_eq!(db.load().await.unwrap().sessions[0].draft, "next draft");
@@ -1083,5 +1089,8 @@ async fn checking_busy_status_does_not_create_lock_files() {
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "lock"))
         .collect();
-    assert!(locks.is_empty(), "read_only check created lock files: {locks:?}");
+    assert!(
+        locks.is_empty(),
+        "read_only check created lock files: {locks:?}"
+    );
 }

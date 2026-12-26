@@ -171,25 +171,34 @@ fn lua_runs_once_in_the_ui_and_replay_cannot_execute_code() {
     }
 }
 
-#[test]
-fn scripts_drive_independent_clients_without_saving() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in [
-        "runtime/tests/headless.lua",
-        "runtime/tests/headless/activity.lua",
-        "runtime/tests/headless/selection.lua",
-        "runtime/tests/headless/mounts.lua",
-        "runtime/tests/headless/footer.lua",
-        "runtime/tests/headless/preview.lua",
-        "runtime/tests/headless/plugins.lua",
-        "runtime/tests/headless/sidebar.lua",
-        "examples/headless.lua",
-    ] {
-        dev(dir.path(), &["run", root.join(file).to_str().unwrap()]);
-    }
-    assert!(!dir.path().join("data/previews").exists());
+// Give each script its own data directory and test slot so the harness can
+// run them concurrently and report failures by scenario.
+macro_rules! headless {
+    ($name:ident, $file:literal) => {
+        #[test]
+        fn $name() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join($file);
+            dev(dir.path(), &["run", path.to_str().unwrap()]);
+            assert!(!dir.path().join("data/previews").exists());
+        }
+    };
 }
+
+headless!(
+    scripts_drive_independent_clients_without_saving,
+    "runtime/tests/headless.lua"
+);
+headless!(activity, "runtime/tests/headless/activity.lua");
+headless!(selection, "runtime/tests/headless/selection.lua");
+headless!(mounts, "runtime/tests/headless/mounts.lua");
+headless!(footer, "runtime/tests/headless/footer.lua");
+headless!(preview, "runtime/tests/headless/preview.lua");
+headless!(plugins, "runtime/tests/headless/plugins.lua");
+headless!(sidebar, "runtime/tests/headless/sidebar.lua");
+headless!(example, "examples/headless.lua");
 
 #[test]
 fn epics_follow_their_tasks_and_share_notes() {

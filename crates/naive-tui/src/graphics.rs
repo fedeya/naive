@@ -75,7 +75,8 @@ pub(crate) fn line(
     use ratatui::style::Stylize;
     let base = palette.base_rgb();
     ratatui::text::Line::from_iter(row.cells.iter().map(|&[top, bottom]| {
-        "▀".fg(Palette::pixel_on(base, top))
+        "▀"
+            .fg(Palette::pixel_on(base, top))
             .bg(Palette::pixel_on(base, bottom))
     }))
 }
