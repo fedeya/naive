@@ -25,7 +25,10 @@ app:lua([[
   local session = naive.sessions.list()[1]
   assert(#naive.sessions.list() == 1 and naive.sessions.turns(1)[2].prompt == "Turn this work into an epic.")
   naive.tools.call(session, nil, "start_epic",
-    { title = "Move login", items = { { section = "Decisions", text = "Opaque tokens" } } })
+    { title = "Move login", items = {
+      { section = "Decisions", text = "Opaque tokens" }, { section = "Open questions", text = "Drop /v1? I recommend keeping it" },
+      { section = "Plan", text = ("Replace the cookie middleware in every service "):rep(3) .. "last" },
+    } })
   naive.on("session.before_submit", function(event) context = event.context end)
 ]])
 shows("◆")
@@ -38,17 +41,31 @@ for _, title in ipairs({ "Port tokens", "Test expiry" }) do
 end
 assert(app:lua("=context"):find("> - Opaque tokens", 1, true))
 app:notify("reply", { session = 2, text = "Ported" })
-shows("1/2 done")
+assert(app:screen():find("◆ [^\n]*1/2"), app:screen())
 app:feed("<Esc>:epics<CR>")
-shows("1 of 2 done · 1 working")
+shows("1 of 2 done · 1 working · 1 question")
+local function hides(text) assert(not app:screen():find(text, 1, true), app:screen()) end
+
+-- Questions and open tasks are on top. Finished tasks, decisions and long items fold.
+assert(app:screen():find("Open questions  1.*Drop /v1.*Tasks  1.*Test expiry.*▸ 1 done.*Plan  1.*▸ Replace.*▸ Decisions  1"),
+  app:screen())
+hides("last")
+hides("Opaque tokens")
+app:feed("G<CR>")
 shows("• Opaque tokens")
-assert(not app:screen():find("Open questions", 1, true))
+app:feed("kk<CR>")
+shows("last")
+-- Any row of an open item folds it again.
+app:feed("j<CR>")
+hides("last")
 
 -- A visible epic follows its tasks. Enter opens the selected one.
 app:notify("approval", { session = 3, text = "Run the tests?" })
 app:wait(1100)
 shows("1 of 2 done · 1 needs you")
-app:feed("j<CR>")
+app:feed("ggjjjj<CR>")
 assert(app:inspect().session == 3)
 app:feed("<Esc>:epics<CR>")
 shows("1 of 2 done")
+app:feed("ggjjjjj<CR>")
+assert(app:screen():find("▾ 1 done[^\n]*\n[^\n]*✓ Port tokens"), app:screen())

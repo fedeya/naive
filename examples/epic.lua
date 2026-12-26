@@ -13,13 +13,17 @@ local github = require("naive.github")
 local organize = require("naive.sessions")
 
 local M = {
-  directory = require("naive.paths").data() .. "/epics",
+  directory = naive.paths.data() .. "/epics",
   sections = { "Plan", "Decisions", "Open questions" },
+  order = { "Open questions", "Plan" }, -- First in the view. The others keep the order of the file.
+  folded = { Decisions = true }, -- Sections that start folded.
+  item_chars = 240, -- Longest item that an agent can write.
   context_bytes = 16000, -- Notes sent to each new task.
   poll_ms = 1000, -- How often a visible epic checks its tasks and file.
 }
 
 local link = "epic:notes"
+local questions = "Open questions"
 
 -- Delegated work, unlike a side chat or a subagent of the provider.
 ---@param session Naive.Session
@@ -29,16 +33,23 @@ local function delegated(session) return session.links["naive:subagent"] == "spa
 M.coordinator = [[
 This session coordinates an epic, which is work that can take days. Its notes outlive this conversation.
 - Call read_epic before you plan and when you return to the work. It returns the notes and the state of every task.
-- Keep the plan, decisions and open questions current with update_epic. Remove plan items once they are done.
 - Delegate the implementation with delegate_task instead of editing files yourself. Use isolation="worktree" when tasks could edit the same files. Each new task starts with these notes, so describe only its own work.
 - Prefer a few independent tasks. Each one uses the user's quota.
-- Review each result before you build on it. Ask the user before merging a pull request and when an open question blocks the work.]]
+- Review each result before you build on it. Ask the user before merging a pull request.
+
+Keep the notes current with update_epic. The user reads them at a glance, so write one sentence per item.
+- Plan: the work that is left, one outcome per item. Remove an item once it is done.
+- Decisions: what was settled and why. Replace a decision that changed.
+- Open questions: only what the user has to decide. Ask one question per item and include your recommendation. Remove it once answered.
+- Results, reviews, progress, commits and test counts are not notes. They stay in the task, which read_session returns, or in its pull request.
+
+An open question does not replace work. If you can find the answer or choose a sensible default, do it and note the decision. Work that is left goes in the plan. Ask the user in the conversation too, and continue with everything that does not depend on the answer.]]
 
 M.offer = [[
 Call start_epic only when the user asks for an epic or accepts your suggestion. Suggest one when the work has grown into several tasks that will take days.]]
 
 M.task = [[
-This task is part of an epic. Do only the task in the prompt. Record decisions that affect other tasks with update_epic. Call read_epic for the latest notes. These are the notes at the start, for reference.]]
+This task is part of an epic. Do only the task in the prompt. Record decisions that affect other tasks with update_epic, one sentence each. Your results go in your reply, not in the notes. Call read_epic for the latest notes. These are the notes at the start, for reference.]]
 
 -- Notes ------------------------------------------------------------------
 
@@ -53,27 +64,17 @@ end
 ---@param id string
 ---@return string?
 local function read(id)
-  local file <close> = io.open(M.path(id), "rb")
-  return file and file:read("a")
+  return (naive.fs.read(M.path(id)))
 end
 
--- Replace the file at once, so an editor never sees half of it.
 ---@param id string
 ---@param text string
 ---@return boolean? written
 ---@return string? reason
 local function write(id, text)
-  local path = M.path(id)
-  local partial = path .. ".partial"
-  local file, reason = io.open(partial, "wb")
-  if not file then return nil, reason end
-  local written, failed = file:write(text)
-  local closed, unclosed = file:close()
-  if not (written and closed) then
-    os.remove(partial)
-    return nil, failed or unclosed
-  end
-  return os.rename(partial, path)
+  local made, reason = naive.fs.mkdir(M.directory, { mode = "700" })
+  if not made then return nil, reason end
+  return naive.fs.write(M.path(id), text)
 end
 
 local function squash(text) return (text:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")) end
@@ -124,6 +125,53 @@ function M.edit(text, section, add, remove)
   return table.concat(lines, "\n") .. "\n"
 end
 
+---@class Epic.Section
+---@field name? string Nil for the text above the first section.
+---@field blocks {item: boolean, text: string}[] List items without their bullet, and the text between them.
+---@field items integer
+
+---Split notes for the view. The user can write any Markdown in them.
+---@param text string
+---@return Epic.Section[] sections Those with content, in the order of the view.
+function M.outline(text)
+  local list, section, block, fence = {}, nil, nil, false
+  local function open(name)
+    section, block = { name = name, blocks = {}, items = 0, at = #list + 1 }, nil
+    list[#list + 1] = section
+  end
+  open()
+  for i, line in ipairs(split(text)) do
+    local item = not fence and line:match("^[-*] +(.*)$")
+    if not fence and line:find("^## ") then
+      open(squash(line:sub(4)))
+    elseif item then
+      block = { item = true, text = item }
+      section.items = section.items + 1
+      table.insert(section.blocks, block)
+    elseif not (i == 1 and line:find("^# ")) then
+      -- What is indented below an item belongs to it.
+      if not fence and line:find("^%S") and block and block.item and block.gap then block = nil end
+      if block then
+        block.text = block.text .. "\n" .. (block.item and line:gsub("^  ", "", 1) or line)
+        block.gap = not line:find("%S")
+      elseif line:find("%S") then
+        block = { item = false, text = line }
+        table.insert(section.blocks, block)
+      end
+      if line:find("^%s*```") then fence = not fence end
+    end
+  end
+  local rank, kept = {}, {}
+  for i, name in ipairs(M.order) do rank[name] = i - #M.order end
+  for _, entry in ipairs(list) do
+    for _, part in ipairs(entry.blocks) do part.text = part.text:gsub("%s+$", "") end
+    if #entry.blocks > 0 then kept[#kept + 1] = entry end
+  end
+  local function place(entry) return not entry.name and -math.huge or rank[entry.name] or entry.at end
+  table.sort(kept, function(a, b) return place(a) < place(b) end)
+  return kept
+end
+
 -- Sessions ---------------------------------------------------------------
 
 ---The coordinator of a session, which can be the session itself.
@@ -143,13 +191,24 @@ end
 
 ---@class Epic.Task
 ---@field session Naive.Session
----@field depth integer
----@field state "waiting"|"working"|"failed"|"stopped"|"done"|"new"
+---@field state "waiting"|"failed"|"review"|"working"|"new"|"done"|"stopped"
 
 local states = {
   needs_input = "waiting", error = "failed", interrupted = "stopped", done = "done", saved = "done",
   preparing = "working", sending = "working", working = "working", loading = "working",
 }
+
+-- A turn that ended with an open pull request still needs a review and a merge.
+---@param session Naive.Session
+---@return string
+local function status(session)
+  local state = session.queued and "working" or states[session.status] or "new"
+  if state ~= "done" or session.stage == "settled" then return state end
+  for _, pull in ipairs(github.pull_requests(session)) do
+    if pull.state == "open" or pull.state == "linked" then return "review" end
+  end
+  return state
+end
 
 ---Delegated sessions below a coordinator, each one after its parent.
 ---@param sessions Naive.Session[]
@@ -163,16 +222,38 @@ function M.tasks(sessions, root)
       table.insert(children[session.parent], session)
     end
   end
-  local function add(parent, depth)
+  local function add(parent)
     table.sort(children[parent] or {}, function(a, b) return a.id < b.id end)
     for _, session in ipairs(children[parent] or {}) do
-      local state = session.queued and "working" or states[session.status] or "new"
-      tasks[#tasks + 1] = { session = session, depth = depth, state = state }
-      add(session.id, depth + 1)
+      tasks[#tasks + 1] = { session = session, state = status(session) }
+      add(session.id)
     end
   end
-  add(root, 0)
+  add(root)
   return tasks
+end
+
+local urgency = { waiting = 1, failed = 2, review = 3, working = 4, new = 5 }
+
+---@param tasks Epic.Task[]
+---@return Epic.Task[] open The ones that need the user first.
+---@return Epic.Task[] finished Latest first.
+function M.split(tasks)
+  local open, finished, at = {}, {}, {}
+  for i, task in ipairs(tasks) do
+    at[task] = i
+    table.insert(urgency[task.state] and open or finished, task)
+  end
+  table.sort(open, function(a, b)
+    if a.state ~= b.state then return urgency[a.state] < urgency[b.state] end
+    return at[a] < at[b]
+  end)
+  table.sort(finished, function(a, b)
+    local first, second = a.session.updated_at or 0, b.session.updated_at or 0
+    if first ~= second then return first > second end
+    return at[a] > at[b]
+  end)
+  return open, finished
 end
 
 ---@param text string
@@ -184,21 +265,26 @@ end
 -- View -------------------------------------------------------------------
 
 local icons = {
-  waiting = ui.span("!", "warning"), failed = ui.span("!", "warning"), working = ui.span("●", "info"),
-  done = ui.span("✓", "accent"), stopped = ui.span("■", "muted"), new = ui.span("·", "muted"),
+  waiting = ui.span("!", "warning"), failed = ui.span("!", "warning"), review = ui.span("◇", "info"),
+  working = ui.span("●", "info"), new = ui.span("·", "muted"),
+  done = ui.span("✓", "accent"), stopped = ui.span("■", "muted"),
 }
-local labels = { waiting = "needs you", failed = "failed", working = "working", stopped = "stopped", new = "new" }
+local labels = {
+  waiting = "needs you", failed = "failed", review = "in review", working = "working", new = "new",
+  done = "done", stopped = "stopped",
+}
 
 ---@param task Epic.Task
 ---@param width integer
 ---@return Naive.Span[]
 local function row(task, width)
   local session = task.session
-  local details = { conversation.agent(session.provider), labels[task.state] }
+  local details = { conversation.agent(session.provider) }
   local pulls = github.label(session)
+  -- The pull request already says that it is open.
+  if task.state ~= "done" and task.state ~= "review" then details[2] = labels[task.state] end
   if pulls ~= "" then details[#details + 1] = pulls end
-  local indent = string.rep("  ", math.min(task.depth, 3))
-  local room = width - naive.str.width(indent) - 5
+  local room = width - 7
   -- Keep the state on a narrow split. The title can take the rest.
   local detail = naive.str.truncate(table.concat(details, " · "), math.max(0, room // 2))
   local title = naive.str.truncate(squash(conversation.title(session)),
@@ -206,46 +292,144 @@ local function row(task, width)
   local gap = room - naive.str.width(title) - naive.str.width(detail)
   local urgent = task.state == "waiting" or task.state == "failed"
   return {
-    ui.span("  " .. indent), icons[task.state], ui.span(" " .. title), ui.span((" "):rep(math.max(1, gap))),
+    ui.span("    "), icons[task.state], ui.span(" " .. title), ui.span((" "):rep(math.max(1, gap))),
     ui.span(detail, urgent and "warning" or "muted"),
   }
 end
 
----Notes without the title and the sections that are still empty.
----@param text string
----@return string
-function M.body(text)
-  local kept, heading = {}, nil
-  for i, line in ipairs(split(text)) do
-    if line:find("^## ") then
-      heading = line
-    elseif not (i == 1 and line:find("^# ")) then
-      if heading and line:find("%S") then
-        if #kept > 0 and kept[#kept] ~= "" then kept[#kept + 1] = "" end
-        table.move({ heading, "" }, 1, 2, #kept + 1, kept)
-        heading = nil
-      end
-      if not heading and (line:find("%S") or #kept > 0 and kept[#kept] ~= "") then kept[#kept + 1] = line end
+---@param tasks Epic.Task[]
+---@param order string[]
+---@return string[]
+local function counts(tasks, order)
+  local count, parts = {}, {}
+  for _, task in ipairs(tasks) do count[task.state] = (count[task.state] or 0) + 1 end
+  for _, state in ipairs(order) do
+    if count[state] then
+      parts[#parts + 1] = count[state] .. " " .. (state == "waiting" and count[state] > 1 and "need you" or labels[state])
     end
   end
-  return (table.concat(kept, "\n"):gsub("\n+$", ""))
+  return parts
 end
 
 ---@param tasks Epic.Task[]
----@param short? boolean
+---@return integer
+local function done(tasks)
+  local count = 0
+  for _, task in ipairs(tasks) do
+    if task.state == "done" then count = count + 1 end
+  end
+  return count
+end
+
+---@param tasks Epic.Task[]
+---@param asked? integer Open questions.
 ---@return string
-local function progress(tasks, short)
-  if #tasks == 0 then return "No tasks yet" end
-  local count = {}
-  for _, task in ipairs(tasks) do count[task.state] = (count[task.state] or 0) + 1 end
-  local parts = { (short and "%d/%d done" or "%d of %d done"):format(count.done or 0, #tasks) }
-  for _, state in ipairs({ "waiting", "failed", "working" }) do
-    if count[state] then
-      local label = state == "waiting" and count[state] > 1 and "need you" or labels[state]
-      parts[#parts + 1] = count[state] .. " " .. label
+local function progress(tasks, asked)
+  local parts = counts(tasks, { "waiting", "failed", "review", "working" })
+  table.insert(parts, 1, #tasks == 0 and "No tasks yet" or ("%d of %d done"):format(done(tasks), #tasks))
+  if asked and asked > 0 then parts[#parts + 1] = asked .. (asked == 1 and " question" or " questions") end
+  return table.concat(parts, " · ")
+end
+
+---@param buf Naive.Buffer
+---@param id string
+---@param label string
+---@param count integer
+---@param style? string
+---@param children fun(buf: Naive.Buffer)
+local function section(buf, id, label, count, style, children)
+  if #buf > 0 then buf:line("") end
+  buf:fold(id, {
+    ui.span(buf:open(id) and "  ▾ " or "  ▸ ", "muted"), ui.span(label, style or "text", true),
+    ui.span(count > 0 and "  " .. count or "", "muted"),
+  }, children)
+end
+
+-- One row per item. Those that need more unfold.
+---@param buf Naive.Buffer
+---@param id string
+---@param text string
+---@param width integer
+local function item(buf, id, text, width)
+  local lines = ui.markdown(text, math.max(1, width - 10))
+  local first = table.remove(lines, 1) or {}
+  if #lines == 0 then
+    table.insert(first, 1, ui.span("    • ", "muted"))
+    return buf:line(first, { id = id })
+  end
+  local open = buf:open(id)
+  table.insert(first, 1, ui.span(open and "    ▾ " or "    ▸ ", "muted"))
+  -- A wrapped line keeps the space where it broke.
+  if not open then first[#first + 1] = ui.span(first[#first].text:find(" $") and "…" or " …", "muted") end
+  buf:fold(id, first, function()
+    for i, line in ipairs(lines) do
+      table.insert(line, 1, ui.span("      "))
+      buf:line(line, { id = id .. ":" .. i, toggle = id })
+    end
+  end)
+end
+
+---@param buf Naive.Buffer
+---@param text string
+---@param tasks Epic.Task[]
+---@param width integer
+local function contents(buf, text, tasks, width)
+  local function rows(list)
+    for _, task in ipairs(list) do
+      buf:line(row(task, width), { id = "task:" .. task.session.uuid, session = task.session.id })
     end
   end
-  return table.concat(parts, " · ")
+  local function notes(part)
+    local seen = {}
+    for _, block in ipairs(part.blocks) do
+      if block.item then
+        -- Follow the text, so a fold stays put when other items change.
+        local id = ("item:%s:%s"):format(part.name or "", block.text)
+        seen[id] = (seen[id] or 0) + 1
+        item(buf, seen[id] > 1 and id .. ":" .. seen[id] or id, block.text, width)
+      else
+        for _, line in ipairs(ui.markdown(block.text, math.max(1, width - 6))) do
+          table.insert(line, 1, ui.span("    "))
+          buf:line(line)
+        end
+      end
+    end
+  end
+  local parts, first = M.outline(text), 1
+  if parts[1] and not parts[1].name then
+    notes(parts[1])
+    first = 2
+  end
+  -- What waits for the user goes above the tasks.
+  if parts[first] and parts[first].name == questions then
+    local part = parts[first]
+    section(buf, "section:" .. questions, questions, part.items, "warning", function() notes(part) end)
+    first = first + 1
+  end
+  local open, finished = M.split(tasks)
+  if #open > 0 then section(buf, "tasks", "Tasks", #open, nil, function() rows(open) end) end
+  if #finished > 0 then
+    local label = table.concat(counts(finished, { "done", "stopped" }), " · ")
+    if #open > 0 then
+      buf:fold("finished", {
+        ui.span(buf:open("finished") and "  ▾ " or "  ▸ ", "muted"), ui.span(label, "muted"),
+      }, function() rows(finished) end)
+    else
+      section(buf, "finished", label, 0, "muted", function() rows(finished) end)
+    end
+  end
+  for i = first, #parts do
+    section(buf, "section:" .. parts[i].name, parts[i].name, parts[i].items, nil, function() notes(parts[i]) end)
+  end
+end
+
+---@param text string
+---@return integer
+local function asked(text)
+  for _, part in ipairs(M.outline(text)) do
+    if part.name == questions then return part.items end
+  end
+  return 0
 end
 
 local function edit(id)
@@ -260,7 +444,7 @@ naive.resources.register("epic", {
     local text = id and read(id)
     if not text then return end
     -- Rendering cannot list sessions or read files, so keep a copy.
-    local tasks, visible = {}, false
+    local tasks, visible, expanded = {}, false, {}
     local function refresh()
       text, tasks = read(id) or text, {}
       local sessions = naive.sessions.list()
@@ -285,29 +469,30 @@ naive.resources.register("epic", {
         resource:on("dispose", function() visible = false end)
       end,
       render = function(win)
-        local buf = ui.buffer()
-        for _, task in ipairs(tasks) do
-          buf:line(row(task, win.width), { id = "task:" .. task.session.uuid, session = task.session.id })
-        end
-        if #tasks > 0 then buf:line("") end
-        for _, line in ipairs(ui.markdown(M.body(text), math.max(1, win.width - 4))) do
-          table.insert(line, 1, ui.span("  "))
-          buf:line(line)
-        end
+        local buf = ui.buffer {
+          expanded = expanded,
+          default_open = function(key)
+            local title = key:match("^section:(.*)$")
+            return key == "tasks" or title ~= nil and not M.folded[title]
+          end,
+        }
+        contents(buf, text, tasks, win.width)
         buf:map("e", function() edit(id) end)
         buf:map("q", function() naive.windows.close(win.id) end)
         return ui.column {
           ui.text({
             { ui.span("  " .. naive.str.truncate(name(text), math.max(0, win.width - 4)), "info", true) },
-            { ui.span("  " .. progress(tasks), "muted") }, "",
+            { ui.span("  " .. naive.str.truncate(progress(tasks, asked(text)), math.max(0, win.width - 4)), "muted") }, "",
           }, { key = "heading", height = 3 }),
           buf:view {
             key = "epic", title = "Epic",
             on_activate = function(item)
-              if item.session then naive.sessions.focus(item.session) end
+              if item.session then return naive.sessions.focus(item.session) end
+              local fold = item.fold or item.toggle
+              if fold then return buf:toggle(fold) end
             end,
           },
-          ui.text({ { ui.span("  Enter open task · e edit notes · q close", "muted") } }, { key = "help", height = 1 }),
+          ui.text({ { ui.span("  Enter open or fold · e edit notes · q close", "muted") } }, { key = "help", height = 1 }),
         }
       end,
     }
@@ -334,12 +519,6 @@ local function create(title, items)
   return nil, reason
 end
 
-local function prepare()
-  naive.system({ "mkdir", "-p", M.directory }, { cwd = "/", timeout = 5000 })
-end
--- A tool cannot run programs, so have the directory ready.
-naive.defer(0, prepare)
-
 ---@return Naive.Session?
 local function active()
   for _, session in ipairs(naive.sessions.list()) do
@@ -363,10 +542,6 @@ local function start(text)
     if text == "" then return naive.notify("Usage: :epic <what you want done>") end
     if not empty then return naive.notify("Send or clear the draft first") end
     local epic, reason = create(text)
-    if not epic then
-      prepare()
-      epic, reason = create(text)
-    end
     if not epic then return naive.notify("Could not save the epic · " .. tostring(reason)) end
     naive.sessions.set_link(id, link, epic)
     return naive.defer(0, function()
@@ -419,11 +594,11 @@ naive.commands.add("epic", function(text) start(text and squash(text) or "") end
 naive.commands.add("epics", show, { desc = "Show the tasks and notes of an epic" })
 
 -- Mark the coordinator in the sidebar. Finished tasks leave that list, so the
--- count is the only trace of them there.
+-- count is the only trace of them there. The rows below show what needs you.
 organize.decorators.epic = function(session, sessions)
   if not session.links[link] then return end
   local tasks = M.tasks(sessions, session.id)
-  return { mark = ui.span("◆", "info"), detail = #tasks > 0 and progress(tasks, true) or nil }
+  return { mark = ui.span("◆", "info"), detail = #tasks > 0 and ("%d/%d"):format(done(tasks), #tasks) or nil }
 end
 
 -- Agents -----------------------------------------------------------------
@@ -469,6 +644,20 @@ local function known(section)
   error("Expected a section: " .. table.concat(M.sections, ", "))
 end
 
+-- Agents tend to file reports and leftover work as notes. Refuse what does not
+-- fit in a glance and say where it belongs.
+---@param section string
+---@param text string
+---@return string
+local function brief(section, text)
+  local size = utf8.len(squash(text)) or #text
+  assert(size <= M.item_chars, ("This item has %d characters and the limit is %d. Write one sentence with the outcome. "
+    .. "Results and details stay in the task, its pull request or a document."):format(size, M.item_chars))
+  assert(section ~= questions or text:find("[?？]"), "Open questions only takes a question for the user. "
+    .. "Work that is left goes in Plan, and what you can settle yourself in Decisions.")
+  return text
+end
+
 ---@param value any
 ---@param label string
 ---@return string
@@ -485,7 +674,7 @@ naive.tools.register("start_epic", {
       title = { type = "string", description = "The outcome in a few words." },
       items = {
         type = "array",
-        description = "What this conversation already settled and what remains, one short item each.",
+        description = ("What this conversation already settled and what remains. One sentence of at most %d characters each."):format(M.item_chars),
         items = {
           type = "object", required = { "section", "text" }, additionalProperties = false,
           properties = { section = { type = "string", enum = M.sections }, text = { type = "string" } },
@@ -500,7 +689,7 @@ naive.tools.register("start_epic", {
     for _, item in ipairs(args.items or {}) do
       assert(type(item) == "table", "Invalid items")
       known(item.section)
-      filled(item.text, "text")
+      brief(item.section, filled(item.text, "text"))
     end
     assert(not M.find(naive.sessions.list(), ctx.session), "This session already belongs to an epic")
     assert(ctx.links["naive:subagent"] ~= "spawn", "A delegated task cannot start an epic")
@@ -537,7 +726,10 @@ naive.tools.register("update_epic", {
     type = "object", required = { "section" }, additionalProperties = false,
     properties = {
       section = { type = "string", enum = M.sections },
-      add = { type = "string", description = "One short item. Include the reason for a decision." },
+      add = {
+        type = "string",
+        description = ("One sentence of at most %d characters. Include the reason for a decision and your recommendation for a question."):format(M.item_chars),
+      },
       remove = { type = "string", description = "Exact text of an existing item, without its bullet." },
     },
   },
@@ -548,6 +740,7 @@ naive.tools.register("update_epic", {
       filled(value, key)
     end
     assert(args.add or args.remove, "Expected add or remove")
+    if args.add then brief(args.section, args.add) end
     -- Read again on every call. Another task or the user may have edited it.
     local _, id, notes = current(ctx)
     assert(write(id, M.edit(notes, args.section, args.add, args.remove)))

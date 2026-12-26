@@ -4,21 +4,13 @@ local epic = dofile(example)
 
 local notes = "# Login\n\n## Plan\n\n- Port tokens\n- Swap middleware\n\n## Decisions\n\n## Open questions\n"
 
--- Keep the notes in memory. The disk is only reached through io and os.
+-- Keep the notes in memory.
 local function files()
   local disk = {}
   epic.directory = "/epics"
-  io.open = function(path, mode)
-    if mode == "rb" and not disk[path] then return nil, "missing" end
-    local file = {
-      read = function() return disk[path] end,
-      write = function(self, text) disk[path] = text return self end,
-      close = function() return true end,
-    }
-    return setmetatable(file, { __close = function() end })
-  end
-  os.rename = function(from, to) disk[to], disk[from] = disk[from], nil return true end
-  os.remove = function(path) disk[path] = nil return true end
+  naive.fs.read = function(path) return disk[path] end
+  naive.fs.write = function(path, text) disk[path] = text return true end
+  naive.fs.mkdir = function() return true end
   return disk
 end
 
@@ -43,10 +35,42 @@ t.it("adds a section that the user removed", function()
   t.eq("# Login\n\n## Decisions\n\n- Keep /v1\n", epic.edit("# Login\n", "Decisions", "Keep /v1"))
 end)
 
-t.it("hides the title and empty sections", function()
-  t.eq("## Plan\n\n- Port tokens\n- Swap middleware", epic.body(notes))
-  t.eq("Why\n\n## Plan\n\n- A", epic.body("# Login\n\nWhy\n\n## Plan\n\n- A\n\n## Decisions\n"))
-  t.eq("", epic.body("# Login\n\n## Plan\n"))
+t.it("splits notes for the view, with questions first", function()
+  local function outline(text)
+    local found = {}
+    for i, part in ipairs(epic.outline(text)) do
+      found[i] = { part.name or "", part.items }
+      for _, block in ipairs(part.blocks) do table.insert(found[i], (block.item and "- " or "") .. block.text) end
+    end
+    return found
+  end
+  t.eq({ { "Plan", 2, "- Port tokens", "- Swap middleware" } }, outline(notes))
+  t.eq({}, outline("# Login\n\n## Plan\n"))
+  -- Text around the items and sections of the user stay.
+  t.eq({
+    { "", 0, "Why\n\nNow" }, { "Open questions", 1, "- Keep /v1?" }, { "Plan", 1, "Soon", "- A\n\n- B\n```\n## C\n```", "Later" },
+    { "Decisions", 1, "- D" }, { "Links", 0, "[x](y)" },
+  }, outline("# Login\n\nWhy\n\nNow\n\n## Decisions\n- D\n\n## Links\n\n[x](y)\n\n## Plan\n\nSoon\n"
+    .. "- A\n\n  - B\n  ```\n## C\n  ```\n\nLater\n\n## Open questions\n\n- Keep /v1?\n"))
+end)
+
+t.it("keeps open tasks first and counts an open pull request as in review", function()
+  local pull = "https://github.com/acme/api/pull/7"
+  local function linked(state) return { ["naive:subagent"] = "spawn", [pull] = state } end
+  local sessions = {
+    session(1, nil, "done", { ["epic:notes"] = "a" }), session(2, 1, "done"), session(3, 1, "interrupted"),
+    session(4, 1, "working"), session(5, 1, "done", linked("open")), session(6, 1, "error"),
+    session(7, 1, "done", linked("merged")), session(8, 1, "needs_input"), session(9, 1, "done", linked("open")),
+  }
+  sessions[2].updated_at, sessions[9].stage = 5, "settled"
+  local function ids(tasks)
+    local found = {}
+    for i, task in ipairs(tasks) do found[i] = task.session.id end
+    return found
+  end
+  local open, finished = epic.split(epic.tasks(sessions, 1))
+  t.eq({ 8, 6, 5, 4 }, ids(open))
+  t.eq({ 2, 9, 7, 3 }, ids(finished))
 end)
 
 t.it("finds the epic of nested tasks and leaves side chats out", function()
@@ -58,8 +82,8 @@ t.it("finds the epic of nested tasks and leaves side chats out", function()
   t.eq({ 1, "a" }, { coordinator.id, id })
   t.eq(nil, epic.find(sessions, 6))
   local found = {}
-  for i, task in ipairs(epic.tasks(sessions, 1)) do found[i] = { task.session.id, task.depth, task.state } end
-  t.eq({ { 2, 0, "done" }, { 4, 1, "working" }, { 3, 0, "waiting" } }, found)
+  for i, task in ipairs(epic.tasks(sessions, 1)) do found[i] = { task.session.id, task.state } end
+  t.eq({ { 2, "done" }, { 4, "working" }, { 3, "waiting" } }, found)
 end)
 
 t.it("shares notes with tasks through tools and their first prompt", function()
@@ -73,9 +97,15 @@ t.it("shares notes with tasks through tools and their first prompt", function()
   assert(result.notes:find("- Opaque tokens", 1, true))
   t.eq("s2", result.tasks[1].session_id)
   for _, args in ipairs({ { section = "Plan" }, { section = "Other", add = "A" }, { section = "Plan", add = " " },
-    { section = "Plan", add = "A", path = "/etc" } }) do
+    { section = "Plan", add = "A", path = "/etc" }, { section = "Plan", add = ("é"):rep(241) },
+    { section = "Open questions", add = "Review of #12: hold, two tests fail" } }) do
     assert(not pcall(call, 1, "update_epic", args), naive.json.encode(args))
   end
+  call(2, "update_epic", { section = "Open questions", add = "Drop /v1? I recommend keeping it" })
+  call(2, "update_epic", { section = "Plan", add = ("é"):rep(240) })
+  -- An agent can always remove what was there before.
+  disk["/epics/a.md"] = disk["/epics/a.md"]:gsub("Port tokens", ("x"):rep(500))
+  call(2, "update_epic", { section = "Plan", remove = ("x"):rep(500) })
   assert(not pcall(call, 3, "read_epic", {}))
 
   local function context(id)
@@ -120,7 +150,8 @@ t.it("turns a conversation into an epic with what it already settled", function(
   naive.sessions.set_link = function(id, key, value) sessions[id].links[key] = value end
   local function start(id, args) return naive.tools.call(sessions[id], nil, "start_epic", args) end
   for _, args in ipairs({ {}, { title = " " }, { title = "A", other = "B" }, { title = "A", items = "B" },
-    { title = "A", items = { { section = "Other", text = "B" } } }, { title = "A", items = { { section = "Plan" } } } }) do
+    { title = "A", items = { { section = "Other", text = "B" } } }, { title = "A", items = { { section = "Plan" } } },
+    { title = "A", items = { { section = "Open questions", text = "Left for later" } } } }) do
     assert(not pcall(start, 3, args), naive.json.encode(args))
   end
   t.eq(nil, next(disk))
@@ -143,7 +174,7 @@ end)
 t.it("marks the coordinator and counts its tasks", function()
   local sessions = { session(1, nil, "done", { ["epic:notes"] = "a" }), session(2, 1, "done"), session(3, 1, "needs_input") }
   local decorate = require("naive.sessions").decorators.epic
-  t.eq("1/2 done · 1 needs you", decorate(sessions[1], sessions).detail)
+  t.eq("1/2", decorate(sessions[1], sessions).detail)
   t.eq(nil, decorate(sessions[2], sessions))
   t.eq(nil, decorate(sessions[1], { sessions[1] }).detail)
 end)

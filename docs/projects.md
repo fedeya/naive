@@ -117,12 +117,17 @@ Ask the agent to "turn this into an epic" at any point of a conversation. It wri
 
 The session is now the coordinator. It plans, [delegates the tasks](agent-tools.md#delegate-tasks) and reviews the results. Its instructions ask it to leave the edits to its tasks, but its permissions do not enforce that. Each task uses your provider's quota.
 
-- **Sidebar.** The coordinator has a `◆` and a count such as `1/3 done · 1 needs you`. The count includes tasks that [left the list](#subagents-in-the-sidebar).
-- **`:epics`.** Shows the tasks, their pull requests and the notes, from the coordinator or any of its tasks. Press `Enter` on a task to open it, `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
+- **Sidebar.** The coordinator has a `◆` and a count of finished tasks such as `1/3`. The count includes tasks that [left the list](#subagents-in-the-sidebar).
+- **`:epics`.** Shows the tasks, their pull requests and the notes, from the coordinator or any of its tasks. Open questions come first, then the tasks that are not finished, with those that need you on top. Finished tasks share one row, decisions start folded and each note takes one line. Press `Enter` on a task to open it, or on a heading or a note that ends in `…` to unfold it. Press `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
+- **Finished.** A task whose turn ended with an open pull request counts as in review. It is done once the pull request merges or closes, or when you settle the session.
 
 The notes are a Markdown file with a plan, decisions and open questions. They live in `epics/` in the [data directory](persistence.md#where-the-data-lives), outside your repository. Agents use `read_epic` and `update_epic`, and every new task starts with a copy. Deleting the coordinator leaves the file on disk.
 
-An epic covers one project. Change `coordinator`, `offer`, `task` and `sections` in the plugin to try another way of working. The `/goal` command of Codex and Claude Code is different. It keeps one agent working until a condition is met.
+An epic survives a restart, with its notes, its tasks and an open `:epics` view. Nothing runs while Naive is stopped.
+
+To keep the notes readable, `update_epic` refuses items longer than 240 characters and open questions without a question mark. The error tells the agent where the text belongs. Open questions are for what you have to decide, each with a recommendation. Results stay in the task or its pull request, and work that is left goes in the plan. You can write anything in the file yourself.
+
+An epic covers one project. Change `coordinator`, `offer`, `task`, `sections`, `folded` and `item_chars` in the plugin to try another way of working. The `/goal` command of Codex and Claude Code is different. It keeps one agent working until a condition is met.
 
 ## The sidebar
 

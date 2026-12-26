@@ -190,8 +190,6 @@ fn scripts_drive_independent_clients_without_saving() {
 fn epic_example_follows_its_tasks_and_shares_notes() {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    // The preview cannot run mkdir.
-    fs::create_dir_all(dir.path().join("data/epics")).unwrap();
     let path = |file| root.join(file).to_str().unwrap().to_owned();
     dev(
         dir.path(),
