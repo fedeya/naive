@@ -46,7 +46,7 @@ pub fn render(
         return hits;
     }
 
-    workspace(
+    let overlays = workspace(
         frame,
         app,
         layout,
@@ -55,7 +55,7 @@ pub fn render(
         &mut hits,
         transcripts,
     );
-    hits.report(app);
+
     for (id, area) in hits.panels.clone() {
         if let Some(live) = app.window_terminal(id)
             && let Some(child) = children.get_mut(&live.resource)
@@ -65,6 +65,58 @@ pub fn render(
             hits.absorb(child.draw(frame, area, captured, palette));
         }
     }
+    // Conversation and terminal rendering is deferred. Paint floating leaves
+    // last, with their hit targets before those of the covered widgets.
+    if !overlays.is_empty() {
+        let mut outlines = std::collections::BTreeMap::<PanelId, Rect>::new();
+        for (pane, area) in &overlays {
+            outlines
+                .entry(app.panels.owner(pane.id))
+                .and_modify(|rect| *rect = rect.union(*area))
+                .or_insert(*area);
+        }
+        for area in outlines.values() {
+            if area.x > 0
+                && area.y > 0
+                && area.right() < frame.area().right()
+                && area.bottom() < frame.area().bottom()
+            {
+                let border = Rect::new(area.x - 1, area.y - 1, area.width + 2, area.height + 2);
+                hits.graphics.retain(|strip| !strip.area.intersects(border));
+                frame.render_widget(ratatui::widgets::Clear, border);
+                frame.render_widget(Block::bordered().border_style(palette.fg("info")), border);
+            }
+        }
+        let targets = hits.targets.len();
+        let panels = hits.panels.len();
+        let mut visual = app.visual_selection().then_some(" VISUAL ");
+        for (pane, area) in overlays {
+            frame.render_widget(ratatui::widgets::Clear, area);
+            frame.render_widget(
+                Block::new().bg(palette.bg("panel")).fg(palette.fg("text")),
+                area,
+            );
+            if let Some(text) = &pane.text {
+                styled_text(frame, palette, &mut hits, pane.id, area, text);
+            } else {
+                hits.panels.push((pane.id, area));
+                widget(
+                    palette,
+                    frame,
+                    app,
+                    editors,
+                    &mut hits,
+                    &pane,
+                    area,
+                    &mut visual,
+                );
+            }
+            hits.targets.push((area, Command::FocusPanel(pane.id)));
+        }
+        hits.targets.rotate_left(targets);
+        hits.panels.rotate_left(panels);
+    }
+    hits.report(app);
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance) {
         // Only the dialog contributes input targets while it is visible.
         hits = Hits {
@@ -301,7 +353,8 @@ fn workspace(
     children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
     hits: &mut Hits,
     transcripts: &mut Transcripts,
-) {
+) -> Vec<(naive_ui::Pane, Rect)> {
+    let mut overlays = Vec::new();
     let palette = &Palette(layout.theme());
     let body = frame.area();
     let cursor = if app.panel() == app.panels.prompt() && app.float().is_none() {
@@ -330,6 +383,14 @@ fn workspace(
             bounds.width,
             bounds.height,
         );
+        if app
+            .panels
+            .window(app.panels.owner(id))
+            .is_some_and(|w| w.floating)
+        {
+            overlays.push((pane.clone(), area));
+            continue;
+        }
         if id == app.panels.header() {
             has_header = true;
             header_line(palette, frame, app, area);
@@ -376,63 +437,8 @@ fn workspace(
             }
             hits.targets.push((area, Command::Insert));
             hits.enter.push((id, Command::Insert));
-        } else if let Some(list) = &pane.list {
-            crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
-        } else if let Some(panel) = app.panels.get(id) {
-            if let Some(view) = &pane.input {
-                if view.vim && id == app.panel() {
-                    visual = editors.vim(app).and_then(|editor| editor.mode_label());
-                }
-                let inner = input_area(palette, frame, app, id, area, view, visual);
-                if let Some(footer) = &view.footer {
-                    let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
-                    input_footer(palette, frame, id, row, footer, hits);
-                }
-                if view.vim {
-                    if app.panels.prompt() == id {
-                        hits.vim = Some(id);
-                    }
-                    if let Some(editor) = editors.vim_for(app, id) {
-                        if editing(app, id)
-                            && let Some(index) = editor.completion_index()
-                        {
-                            if view.margin_top > 0 && !view.completion_hint.is_empty() {
-                                let row = Rect::new(inner.x, area.y, inner.width, 1);
-                                frame.render_widget(palette.line(&view.completion_hint), row);
-                            }
-                            hits.completion = crate::completion::Menu::new(view, area, index);
-                        }
-                        editor.draw(
-                            frame,
-                            inner,
-                            &view.placeholder,
-                            (app.panel() == id && app.float().is_none()).then_some(app.mode()),
-                            &view.conceal,
-                            palette,
-                        );
-                    }
-                } else if let Some(input) = editors.input(app, id) {
-                    field(
-                        palette,
-                        frame,
-                        input,
-                        inner,
-                        &view.placeholder,
-                        editing(app, id),
-                    );
-                }
-                hits.controls
-                    .extend(view.controls.iter().map(|&ch| (id, ch)));
-                hits.targets.push((area, Command::EditField(id)));
-                hits.enter.push((id, Command::EditField(id)));
-            } else {
-                let scroll = text_panel(palette, frame, id, panel, app.panel(), area);
-                if panel.scrollable {
-                    hits.bindings.push((id, Binding::Up, scroll.up.clone()));
-                    hits.bindings.push((id, Binding::Down, scroll.down.clone()));
-                    hits.scrolls.push((id, scroll));
-                }
-            }
+        } else {
+            widget(palette, frame, app, editors, hits, pane, area, &mut visual);
         }
     }
     for (id, content) in conversations {
@@ -463,6 +469,78 @@ fn workspace(
         }
         if let Some(project) = status_line(palette, frame, app, status, has_header) {
             hits.targets.push((project, Command::Pick));
+        }
+    }
+    overlays
+}
+
+fn widget(
+    palette: &Palette,
+    frame: &mut Frame,
+    app: &App,
+    editors: &mut Editors,
+    hits: &mut Hits,
+    pane: &naive_ui::Pane,
+    area: Rect,
+    visual: &mut Option<&'static str>,
+) {
+    let id = pane.id;
+    if let Some(list) = &pane.list {
+        crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
+    } else if let Some(panel) = app.panels.get(id) {
+        if let Some(view) = &pane.input {
+            if view.vim && id == app.panel() {
+                *visual = editors.vim(app).and_then(|editor| editor.mode_label());
+            }
+            let inner = input_area(palette, frame, app, id, area, view, *visual);
+            if let Some(footer) = &view.footer {
+                let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
+                input_footer(palette, frame, id, row, footer, hits);
+            }
+            if view.vim {
+                if app.panels.prompt() == id {
+                    hits.vim = Some(id);
+                }
+                if let Some(editor) = editors.vim_for(app, id) {
+                    if editing(app, id)
+                        && let Some(index) = editor.completion_index()
+                    {
+                        if view.margin_top > 0 && !view.completion_hint.is_empty() {
+                            let row = Rect::new(inner.x, area.y, inner.width, 1);
+                            frame.render_widget(palette.line(&view.completion_hint), row);
+                        }
+                        hits.completion = crate::completion::Menu::new(view, area, index);
+                    }
+                    editor.draw(
+                        frame,
+                        inner,
+                        &view.placeholder,
+                        (app.panel() == id && app.float().is_none()).then_some(app.mode()),
+                        &view.conceal,
+                        palette,
+                    );
+                }
+            } else if let Some(input) = editors.input(app, id) {
+                field(
+                    palette,
+                    frame,
+                    input,
+                    inner,
+                    &view.placeholder,
+                    editing(app, id),
+                );
+            }
+            hits.controls
+                .extend(view.controls.iter().map(|&ch| (id, ch)));
+            hits.targets.push((area, Command::EditField(id)));
+            hits.enter.push((id, Command::EditField(id)));
+        } else {
+            let scroll = text_panel(palette, frame, id, panel, app.panel(), area);
+            if panel.scrollable {
+                hits.bindings.push((id, Binding::Up, scroll.up.clone()));
+                hits.bindings.push((id, Binding::Down, scroll.down.clone()));
+                hits.scrolls.push((id, scroll));
+            }
         }
     }
 }

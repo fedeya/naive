@@ -146,6 +146,7 @@ impl App {
                 area: Bounds::default(),
                 selected: id,
                 zoom: false,
+                overlay: None,
             },
         );
         id
@@ -372,8 +373,15 @@ impl App {
         right: bool,
         collapse_below: u16,
         replace: Option<u64>,
+        placement: Option<&str>,
     ) -> Result<WindowId, &'static str> {
         self.validate_resource(resource)?;
+        if let Some(place) = placement
+            && (!matches!(place, "float" | "maximized")
+                || !matches!(resource, ResourceId::Plugin(..)))
+        {
+            return Err("Expected a floating or maximized plugin window");
+        }
         let focused = self.panels.owner(self.panel());
         let target = self
             .windows
@@ -410,6 +418,7 @@ impl App {
                 .panels
                 .add_window(String::new(), ViewState::new(resource, None));
             *group.tree.leaf(old).unwrap() = Tree::Leaf(next);
+            group.overlay = None;
             group.selected = next;
             group.resume = None;
             group.repair_root(&self.panels);
@@ -420,7 +429,13 @@ impl App {
             next
         } else if let Some(target) = target.filter(|_| !tab) {
             let group = self.windows.tab_mut(target).ok_or("Focus a window first")?;
-            let (next, _) = group.split(&mut self.panels, target, resource, right)?;
+            // A floating or maximized reader needs room for one view, even
+            // when the eventual docked tree would collapse at this width.
+            let next = if placement.is_some() {
+                group.insert_leaf(&mut self.panels, target, resource, right)
+            } else {
+                group.split(&mut self.panels, target, resource, right)?.0
+            };
             group.select(next);
             next
         } else {
@@ -429,6 +444,9 @@ impl App {
         };
         self.panels.window_mut(id).unwrap().collapse_below = collapse_below;
         self.select_window(id);
+        if let Some(place) = placement {
+            self.place_window(id.get(), place)?;
+        }
         Ok(id)
     }
 
@@ -464,6 +482,48 @@ impl App {
             self.remember_terminal(id);
             self.mode = Mode::Terminal;
         }
+    }
+
+    /// Change placement without replacing the leaf or its focused child.
+    pub fn place_window(&mut self, window: u64, placement: &str) -> Result<(), &'static str> {
+        let id = self.resolve_window(window)?;
+        let group = self.windows.tab_mut(id).unwrap();
+        match placement {
+            "right" | "down" => {
+                let Some((
+                    Tree::Split {
+                        side_by_side,
+                        children,
+                        ..
+                    },
+                    side,
+                )) = group.tree.parent(id)
+                else {
+                    return Err("Only one window");
+                };
+                *side_by_side = placement == "right";
+                if side == 0 {
+                    children.swap(0, 1);
+                }
+            }
+            "float"
+                if !matches!(
+                    self.panels.window(id).unwrap().resource,
+                    ResourceId::Plugin(..)
+                ) =>
+            {
+                return Err("Expected a plugin window");
+            }
+            "float" | "maximized" => (),
+            _ => return Err("Unknown placement"),
+        }
+        group.select(id);
+        group.overlay = (placement == "float").then_some(id);
+        group.zoom = placement == "maximized";
+        if self.panels.owner(self.panel()) != id {
+            self.select_window(id);
+        }
+        Ok(())
     }
 
     pub fn focus_window(&mut self, window: u64) -> Result<(), &'static str> {
@@ -607,6 +667,52 @@ mod tests {
     }
 
     #[test]
+    fn overlay_can_open_before_the_tree_has_room_to_dock() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let root = ResourceId::Conversation(app.current().unwrap().id);
+        let mount = |app: &mut App, width| {
+            let layout = app
+                .mount_group(
+                    root,
+                    "work".into(),
+                    String::new(),
+                    None,
+                    Bounds {
+                        width,
+                        height: 20,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            app.reconcile_focus(layout.windows.iter().map(|(id, _)| *id));
+            layout.windows
+        };
+        let first = mount(&mut app, 24)[0].0;
+        let id = app
+            .open_window(
+                ResourceId::Plugin(12, None),
+                false,
+                true,
+                0,
+                None,
+                Some("float"),
+            )
+            .unwrap();
+        let overlay = mount(&mut app, 24);
+        assert_eq!((overlay[0].0, overlay[1].0), (first, id));
+        assert!(overlay[1].1.x > 0 && overlay[1].1.width < overlay[0].1.width);
+        app.place_window(id.get(), "right").unwrap();
+        assert_eq!(mount(&mut app, 24)[0].0, id);
+        assert_eq!(mount(&mut app, 90)[1].0, id);
+        app.place_window(id.get(), "maximized").unwrap();
+        assert_eq!(mount(&mut app, 90).len(), 1);
+        app.close_window(id.get()).unwrap();
+        assert_eq!(mount(&mut app, 90)[0].0, first);
+        assert!(app.place_window(id.get(), "float").is_err());
+    }
+
+    #[test]
     fn rebinding_a_leaf_preserves_geometry_and_retires_old_widgets() {
         let mut app = App::default();
         app.open("/first".into());
@@ -629,7 +735,7 @@ mod tests {
         };
         let left = mount(&mut app).windows[0].0;
         app.reconcile_focus([left].into_iter());
-        let right = app.open_window(first, false, true, 0, None).unwrap();
+        let right = app.open_window(first, false, true, 0, None, None).unwrap();
         let layout = mount(&mut app);
         assert_eq!(
             layout.separators,

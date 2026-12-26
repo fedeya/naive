@@ -49,6 +49,7 @@ fn window_snapshot(
         snapshot.set("following", view.anchor.is_none())?;
     }
     snapshot.set("zoomed", view.zoomed)?;
+    snapshot.set("floating", view.floating)?;
     snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
     snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
     Ok(snapshot)
@@ -161,6 +162,15 @@ impl Scene {
             | Msg::Command(Command::ScrollPanel { .. } | Command::SetField(..))
             | Msg::Terminal(_)
             | Msg::StorageFailed => {}
+            Msg::Command(Command::SelectItem(id, ..) | Command::ScrollList(id, ..))
+                if app
+                    .panels
+                    .get(*id)
+                    .and_then(|p| p.list.as_ref())
+                    .is_some_and(|l| l.document.is_some()) =>
+            {
+                self.size = None
+            }
             Msg::Command(
                 Command::SelectItem(..) | Command::ScrollList(..) | Command::FocusPanel(_),
             ) => self.rows_dirty = true,
@@ -409,6 +419,46 @@ impl Scene {
                     }
                     (id, None, None)
                 }
+                Leaf::Document(key, title, node) => {
+                    let previous = app
+                        .panels
+                        .list_id(&key)
+                        .and_then(|id| app.panels.get(id)?.list.as_ref())
+                        .filter(|l| l.document.is_some());
+                    let old_id = |key: Option<&ItemId>| match key {
+                        Some(ItemId::Integer(i)) => Some(*i),
+                        _ => None,
+                    };
+                    let mount: Function = ui.get("_document")?;
+                    let spec: Table = mount.call((
+                        node,
+                        owner.map(PanelId::get),
+                        key.as_str(),
+                        bounds.width,
+                        bounds.height,
+                        old_id(previous.and_then(|l| l.cursor.as_ref())),
+                        old_id(previous.and_then(|l| l.anchor.as_ref())),
+                        previous.and_then(|l| l.wheel.map(|step| step as i64)),
+                    ))?;
+                    let mut list = ListSpec::parse(&spec, key, title)?;
+                    list.cursor_row = spec.get("cursor_row")?;
+                    list.document = Some(spec.get("document")?);
+                    let id = app.panels.list(
+                        &list.key,
+                        list.title.clone(),
+                        None,
+                        false,
+                        spec.get("normal_keys")?,
+                    );
+                    app.panels.document(
+                        id,
+                        spec.get("generation")?,
+                        spec.get("visual_keys")?,
+                        list.active.take(),
+                        spec.get::<Option<i64>>("anchor")?.map(ItemId::Integer),
+                    );
+                    (id, Some(list), None)
+                }
                 Leaf::List(spec) => {
                     let id = app.panels.list(
                         &spec.key,
@@ -555,6 +605,12 @@ impl Scene {
         }
         // The native fallback has panes but no Lua sources. A covered
         // workspace has neither. Hidden windows stay live in both cases.
+        let frames = lua.create_table()?;
+        for source in &self.sources {
+            if let Some(frame) = source.list.as_ref().and_then(|list| list.document.as_ref()) {
+                frames.raw_push(frame)?;
+            }
+        }
         let drawn = lua.create_table()?;
         for id in self.visible_panels() {
             drawn.raw_set(app.panels.owner(id).get(), true)?;
@@ -578,7 +634,7 @@ impl Scene {
                 Ok(handle.borrow::<Resource>()?.retained(app))
             })?;
             ui.get::<Function>("_finish_windows")?
-                .call::<()>((live, retained, session, drawn))
+                .call::<()>((live, retained, session, drawn, frames))
         })?;
         Ok(())
     }
@@ -1661,6 +1717,7 @@ enum Leaf {
         render: Option<Function>,
         projection: Option<Function>,
     },
+    Document(String, String, Table),
     List(Box<ListSpec>),
     Text {
         key: String,
@@ -1722,6 +1779,7 @@ fn layout_window(
                 mounted = true;
                 None
             }
+            Leaf::Document(key, ..) => Some(key),
             Leaf::List(spec) => Some(&mut spec.key),
             Leaf::Text { key, .. } => Some(key),
             Leaf::Input(input) if input.draft.is_none() => Some(&mut input.key),
@@ -1827,7 +1885,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                 footer: node.get("footer")?,
             },
         )),
-        "list" | "text" | "input" | "windows" | "split" => {
+        "document" | "list" | "text" | "input" | "windows" | "split" => {
             let key = match node.get::<Option<String>>("key")? {
                 Some(key) if !key.is_empty() => key,
                 None if kind == "text" => format!("@text:{}", seen.len()),
@@ -1891,6 +1949,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                         projection: node.get("projection")?,
                     }
                 }
+                "document" => Leaf::Document(key, title, node.clone()),
                 "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
                 "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title, app)?)),
                 _ => Leaf::Text {

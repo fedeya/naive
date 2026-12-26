@@ -395,7 +395,7 @@ pub struct PendingKeys {
     sequence: String,
     global: bool,
     modal: bool,
-    list: Option<crate::PanelId>,
+    list: Option<(crate::PanelId, Option<i64>)>,
 }
 
 impl PendingKeys {
@@ -432,26 +432,31 @@ impl PendingKeys {
         // Local sequences can share a prefix with workspace mappings. A
         // prefix started on one list must never run on a different panel.
         let panel = app.panel();
-        if self.list.is_some_and(|id| id != panel) {
+        let current = (panel, app.focused_list().and_then(|list| list.document));
+        if self.list.is_some_and(|origin| origin != current) {
             self.clear();
             return None;
         }
         let selecting = app.visual_selection();
-        // A shortcut acts on one item, so it would ignore the selection.
+        // Only explicitly visual shortcuts may consume keys during selection.
         if !self.global
-            && !selecting
             && (self.sequence.is_empty() || self.list.is_some())
             && let Some(list) = app.panels.get(panel).and_then(|p| p.list.as_ref())
-            && !list.shortcuts.is_empty()
+            && let shortcuts = if selecting {
+                &list.visual_keys
+            } else {
+                &list.shortcuts
+            }
+            && !shortcuts.is_empty()
         {
             self.sequence.push(ch);
-            if list.shortcuts.contains(&self.sequence) {
+            if shortcuts.contains(&self.sequence) {
                 let keys = std::mem::take(&mut self.sequence);
                 self.clear();
-                return Some(Command::ListKey(panel, keys));
+                return Some(Command::ListKey(panel, keys, list.document));
             }
-            if list.shortcuts.iter().any(|k| k.starts_with(&self.sequence)) {
-                self.list = Some(panel);
+            if shortcuts.iter().any(|k| k.starts_with(&self.sequence)) {
+                self.list = Some(current);
                 return None;
             }
             self.sequence.pop();

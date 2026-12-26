@@ -272,6 +272,23 @@ fn assistant_image_links_render_inside_and_outside_the_project() {
     );
 }
 
+#[test]
+fn inbox_reads_one_document_in_multiple_placements() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    dev(
+        dir.path(),
+        &[
+            "--config",
+            root.join("examples/inbox.lua").to_str().unwrap(),
+            "run",
+            root.join("runtime/tests/headless/inbox.lua")
+                .to_str()
+                .unwrap(),
+        ],
+    );
+}
+
 fn modal_scenario(name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/tests/headless");

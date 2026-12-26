@@ -1987,3 +1987,50 @@ fn failed_styled_text_drops_partial_clicks_and_keeps_other_panes_interactive() {
     assert!(rt.scene.action(good, click.as_ref()).is_some());
     assert!(rt.scene.action(bad, click.as_ref()).is_none());
 }
+
+#[test]
+fn document_actions_require_the_presented_revision_and_reader() {
+    let mut runtime = parse(
+        r#"
+      local ui = naive.ui
+      local resource = naive.resources.create { render = function() error("root only") end }
+      local b = naive.buffers.get_or_create(resource, "decisions")
+      local function item(id) return { id = id, lines = { { id = "title", text = id } } } end
+      b:replace { item("d7"), item("d9") }
+      stale = function() b:replace { item("d9") } end
+      naive.keymap.set("n", "<CR>", function(ctx)
+        assert(not ctx.window and ctx.mount == "inbox")
+        naive.notify(ctx.target.item)
+      end, { buffer = b, target = "item" })
+      ui.root(function() return ui.document { key = "inbox", buffer = b } end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let first = &runtime.compose(&mut app, 80, 20)[0];
+    let panel = first.id;
+    let old = first.list.as_ref().unwrap().rows[0].key.clone();
+    runtime.lua.load("stale()").exec().unwrap();
+    run(
+        &mut runtime,
+        &mut app,
+        Command::Activate(panel, Some(old.clone())),
+    );
+    assert_eq!(notification(&runtime), None);
+    let next = &runtime.compose(&mut app, 70, 20)[0];
+    let fresh = next.list.as_ref().unwrap().rows[0].key.clone();
+    run(
+        &mut runtime,
+        &mut app,
+        Command::Activate(panel, Some(old.clone())),
+    );
+    run(&mut runtime, &mut app, Command::ClickItem(panel, old, 0));
+    assert_eq!(notification(&runtime), None);
+    run(
+        &mut runtime,
+        &mut app,
+        Command::Activate(panel, Some(fresh)),
+    );
+    assert_eq!(notification(&runtime).as_deref(), Some("d9"));
+}

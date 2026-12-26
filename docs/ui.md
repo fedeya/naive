@@ -1219,6 +1219,50 @@ Choose a right split (default), `split = "down"`, `tab = true` or `replace = id`
 
 Use `windows.close(id)` to close a particular view, including a hidden one. This replaces the earlier `close_view(id)` helper for plugins. Closing a replacement in the final workspace slot returns it to the conversation. Set `collapse_below` in columns to show just the selected window when a group gets narrow. `ctx.collapse_below[key]` reports the largest threshold in each split group.
 
+### Shared read-only documents
+
+Try the [decision Inbox](../examples/inbox.lua) with synthetic data. Run these commands from the checkout.
+
+```sh
+scripts/preview --config examples/inbox.lua replay examples/preview.json
+scripts/preview --config examples/inbox.lua keys '<Esc><leader>Djjvj'
+scripts/preview --config examples/inbox.lua keys 's'
+scripts/preview --config examples/inbox.lua keys 'm<Esc>r<CR>'
+```
+
+The first gesture selects both lines of the second decision. Splitting and maximizing keep the same window. Refresh rotates the decisions. Enter opens the detail for the original decision.
+
+```lua
+local ui = require("naive.ui")
+local report = naive.resources.create {
+  render = function(win)
+    return ui.document { key = "body", buffer = win.primary }
+  end,
+}
+local tests = naive.buffers.get_or_create(report, "tests")
+tests:replace {
+  { id = "parser", lines = {
+    { id = "name", text = "Parser", style = "accent" },
+    { id = "result", text = "All cases passed" },
+  } },
+}
+naive.keymap.set("n", "<CR>", function(ctx)
+  naive.notify(ctx.target.item)
+end, { buffer = tests, target = "item" })
+naive.keymap.set({ "n", "x" }, "s", function(ctx)
+  if ctx.window then naive.windows.place(ctx.window.id, { split = "right" }) end
+end, { buffer = tests })
+naive.commands.add("results", function() naive.windows.open(tests, { float = true }) end)
+```
+
+- Create buffers during setup or actions. The same resource instance and key return one handle. Use separate keys for different projections. `buffer:replace(items)` copies a complete ordered snapshot and returns the new `buffer.revision`. Use unique nonempty string item IDs and line IDs unique within each item. Supply at least one UTF-8 line per item, without line breaks. An empty item array clears the document. Validation errors leave the previous revision intact.
+- Compose `ui.document { key = "body", buffer = tests }` in a root or window. Normal sizing options apply. The host, local key and buffer identify a reader. Use distinct keys for simultaneous mounts. Hiding a window retains its readers. Removing a slot from a visible host or closing the host releases its readers, including other projections previously shown there. A named resource disposes after its last owner releases it. Reopening its URI creates fresh handles.
+- `windows.open(buffer, opts)` queues a new window. Its provider receives `win.primary`. Use `windows.place(id, opts)` to float, maximize or dock an existing leaf. Choose one of `float = true`, `maximized = true`, `split = "right"` or `split = "down"`. A float overlays its group and keeps a place in the tree. Maximizing fills the group. Docking uses the parent divider and needs a sibling. Ordinary dialogs still take input priority.
+- Click a row to focus it or use panel navigation. Plain `j` and `k` step by logical line. `za` folds an item to its first line in one reader. The existing list engine provides visual row selection, paging, wheel movement, counts and copying. Wrapped rows carry item, line and zero-based source byte offsets. Reflow resolves cursor, anchor and viewport separately. A missing endpoint cancels selection. A recovered position can only be activated after presentation.
+- Register printable function mappings with `naive.keymap.set` in normal or visual mode (`n`, `x`), including `<leader>`, or use normal `<CR>` for activation. Use `naive.keymap.del` with the same buffer option to remove one. Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Return values are ignored. A plugin scheduling asynchronous work must recheck its own resource and revision.
+
+This first implementation targets small snapshots. Layout scans the snapshot and uses the same Rust grapheme wrapping as drafts. It reuses list rendering and navigation, so visual selection is row-based and counts use displayed rows. Character motions, unified Vim operators, incremental providers and persistent reader state across restarts are outside this API. Lua owns projections, default mappings and actions. The Inbox and a test report both need Rust to supply measured mount sizes, publish actions with the rendered scene, and move a live leaf without replacing its focus or splitting terminal input.
+
 ### Plugin windows
 
 Use `naive.resources.create` to share data across views. Use `ui.buffer` to build the rows for one view. The [test report](../examples/results.lua) and the [PR viewer](../runtime/lua/naive/review/init.lua) both use the same split tree as conversations and terminals.

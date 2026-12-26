@@ -14,6 +14,8 @@ pub(super) struct ListSpec {
     render: Function,
     pub(super) activate: Function,
     row_height: u16,
+    pub(super) cursor_row: Option<usize>,
+    pub(super) document: Option<Table>,
     pub(super) active: Option<ItemId>,
     pub(super) follow_active: bool,
     keys: Vec<ItemId>,
@@ -80,6 +82,8 @@ impl ListSpec {
             items,
             keys,
             row_height,
+            cursor_row: None,
+            document: None,
             render: spec.get("render")?,
             activate: spec.get("on_activate")?,
             active: spec
@@ -135,7 +139,9 @@ impl ListSpec {
             rows: vec![],
             navigation: None,
         };
-        if let Some((nav, range)) = Navigation::window(&self.keys, position, capacity, row) {
+        if let Some((nav, range)) =
+            Navigation::window(&self.keys, position, capacity, self.cursor_row.or(row))
+        {
             let cursor_row = position - range.start;
             for i in range {
                 let key = &self.keys[i];

@@ -54,6 +54,7 @@ pub struct WindowLeaf<'a> {
 pub struct ViewState {
     pub resource: ResourceId,
     pub zoomed: bool,
+    pub floating: bool,
     pub(crate) child: Option<WindowId>,
     pub(crate) collapse_below: u16,
     pub anchor: Option<Anchor>,
@@ -72,6 +73,7 @@ impl ViewState {
         Self {
             resource,
             zoomed: false,
+            floating: false,
             child: None,
             collapse_below: 0,
             anchor,
@@ -155,6 +157,7 @@ struct Tabpage {
     area: Bounds,
     selected: WindowId,
     zoom: bool,
+    overlay: Option<WindowId>,
 }
 
 mod groups;
@@ -162,6 +165,7 @@ mod groups;
 impl Tabpage {
     fn select(&mut self, id: WindowId) {
         if self.selected != id {
+            self.overlay = None;
             self.previous = Some(self.selected);
             self.selected = id;
             self.resume = None;
@@ -169,6 +173,9 @@ impl Tabpage {
     }
 
     fn removed(&mut self, id: WindowId, fallback: WindowId, panels: &Panels) {
+        if self.overlay == Some(id) {
+            self.overlay = None;
+        }
         if self.selected == id {
             self.selected = self
                 .previous
@@ -218,7 +225,30 @@ impl Tabpage {
         self.dividers.clear();
         let (width, height) = self.tree.minimum();
         let mut out = WindowLayout::default();
-        if self.zoom
+        if let Some(id) = self.overlay {
+            // Keep the real leaf in the tree so closing, swapping and hiding
+            // have the same ownership rules in every placement.
+            let mut behind = self.tree.clone();
+            if let Some(other) = behind.remove(id) {
+                let (w, h) = behind.minimum();
+                if area.width >= w && area.height >= h {
+                    behind.layout(area, &mut out, &mut Vec::new());
+                } else {
+                    out.windows.push((other, area));
+                }
+            }
+            let dx = area.width / 10;
+            let dy = area.height / 10;
+            out.windows.push((
+                id,
+                Bounds {
+                    x: area.x + dx,
+                    y: area.y + dy,
+                    width: area.width - 2 * dx,
+                    height: area.height - 2 * dy,
+                },
+            ));
+        } else if self.zoom
             || area.width < self.collapse_below(panels)
             || area.width < width
             || area.height < height
@@ -238,8 +268,25 @@ impl Tabpage {
                 title
             };
             panels.show_window(*id, label, self.zoom);
+            panels.window_mut(*id).unwrap().floating = self.overlay == Some(*id);
         }
         out
+    }
+
+    fn insert_leaf(
+        &mut self,
+        panels: &mut Panels,
+        id: WindowId,
+        resource: ResourceId,
+        side_by_side: bool,
+    ) -> WindowId {
+        let next = panels.add_window(String::new(), ViewState::new(resource, None));
+        *self.tree.leaf(id).unwrap() = Tree::Split {
+            side_by_side,
+            share: Share(1, 2),
+            children: Box::new([Tree::Leaf(id), Tree::Leaf(next)]),
+        };
+        next
     }
 
     fn split(
@@ -249,12 +296,7 @@ impl Tabpage {
         resource: ResourceId,
         side_by_side: bool,
     ) -> Result<(WindowId, Bounds), &'static str> {
-        let next = panels.add_window(String::new(), ViewState::new(resource, None));
-        *self.tree.leaf(id).unwrap() = Tree::Split {
-            side_by_side,
-            share: Share(1, 2),
-            children: Box::new([Tree::Leaf(id), Tree::Leaf(next)]),
-        };
+        let next = self.insert_leaf(panels, id, resource, side_by_side);
         let (width, height) = self.tree.minimum();
         if self.area.width < width || self.area.height < height {
             self.tree.remove(next);
@@ -289,6 +331,7 @@ enum ResizeTarget {
     To(WindowId, u16),
 }
 
+#[derive(Clone)]
 enum Tree {
     Leaf(WindowId),
     Split {
@@ -881,6 +924,7 @@ impl App {
                 if matches!(group.tree, Tree::Leaf(_)) {
                     return Err("Only one window");
                 }
+                group.overlay = None;
                 group.zoom = !group.zoom;
                 // Layout callbacks read the selected window before the next mount.
                 self.panels.window_mut(id).unwrap().zoomed = group.zoom;

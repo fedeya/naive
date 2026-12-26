@@ -13,6 +13,7 @@ local host
 ---@param command? Naive.Mapping|"<Esc>"
 ---@param opts? {desc?: string, scope?: Naive.Scope, expr?: boolean, repeat_ms?: integer}
 local function map(mode, keys, command, opts)
+    if opts and opts.buffer then return naive.buffers._map(mode, keys, command, opts) end
     local batch = startup or assert(host.pending(), "set keymaps in init.lua or an action callback")
     local modes = type(mode) == "table" and mode or { mode }
     assert(#modes > 0, "expected at least one mode")
