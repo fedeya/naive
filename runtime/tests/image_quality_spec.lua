@@ -79,6 +79,7 @@ t.it("follows the visible fallback after a stale result and clears the label on 
   assert(frame().footer:find("Reduced to 1440×1080"))
   available[preview] = nil
   t.eq(" Samples only   Esc close ", frame(30).footer)
+  t.eq(" Samples   Esc ", frame(20).footer)
   app:feed("l")
   assert(not frame().footer:find("Samples"))
   app:feed("T")

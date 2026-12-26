@@ -277,7 +277,7 @@ function M.show(images, index)
       while #hints > first_key and utf8.len(footer()) > columns do table.remove(hints, first_key) end
       if detail and utf8.len(footer()) > columns then hints[2] = "Esc" end
       if detail and utf8.len(footer()) > columns then
-        hints[1] = "Reduced"
+        hints[1] = detail:match("^%S+")
         if utf8.len(footer()) > columns then hints[1] = "Low" end
       end
       return {
