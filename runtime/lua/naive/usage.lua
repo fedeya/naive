@@ -63,6 +63,30 @@ local function claude(result)
   return rows
 end
 
+local function antigravity(result)
+  local rows = {}
+  local data = result.command and result.command.data
+  if not data or type(data.groups) ~= "table" then return rows end
+  for _, group in ipairs(data.groups) do
+    local heading = group.name
+    for _, bucket in ipairs(group.buckets or {}) do
+      local left = bucket.remaining_fraction
+      if type(left) == "number" and type(bucket.window) == "string" then
+        if type(heading) == "string" then
+          rows[#rows + 1] = { text = heading }
+          heading = nil
+        end
+        rows[#rows + 1] = {
+          label = " " .. (bucket.window == "weekly" and "Weekly" or bucket.window),
+          used = (1 - left) * 100,
+          reset = timestamp(bucket.reset_time),
+        }
+      end
+    end
+  end
+  return rows
+end
+
 local function opencode(result)
   local tokens = result.tokens
   if type(tokens) ~= "table" then return {} end
@@ -113,6 +137,10 @@ local providers = {
     end,
   },
   {
+    name = "Antigravity", command = { "agy", "usage", "--json" },
+    parse = antigravity,
+  },
+  {
     name = "OpenCode", detail = "Today · local",
     command = { "opencode", "stats", "--days", "0", "--cost", "--json" },
     parse = opencode,
@@ -126,6 +154,7 @@ local function fetch(provider)
     local ok, rows = pcall(provider.parse, message, state.process)
     if ok and rows then
       state.rows = rows
+      ui.redraw()
       state.status = #rows == 0 and "No limits reported" or nil
       if provider.stdin == true then state.process:close_stdin() end
     end
@@ -142,7 +171,10 @@ local function fetch(provider)
   state.process = naive.system(provider.command, opts, function(result)
     state.process = nil
     if not provider.stdin and result.code == 0 then receive(json.decode(result.stdout)) end
-    if not state.rows then state.status = "Unavailable · check CLI and sign-in" end
+    if not state.rows then
+      state.status = "Unavailable · check CLI and sign-in"
+      ui.redraw()
+    end
   end)
   if provider.start then provider.start(state.process) end
   return state
@@ -162,7 +194,7 @@ local function meter(row, width)
   end
   line[#line + 1] = ui.span((" %3.0f%% left"):format(left), color, true)
   if type(row.reset) == "number" then
-    local prefix = width >= 52 and "   Resets " or "  ↻ "
+    local prefix = width >= 52 and "   Resets " or " ↻ "
     line[#line + 1] = ui.span(prefix .. os.date("%a %H:%M", row.reset), "muted")
   end
   return line

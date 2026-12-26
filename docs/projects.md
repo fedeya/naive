@@ -227,6 +227,8 @@ Codex and Claude Code can [link PRs through MCP](agent-tools.md#pull-requests) a
 
 With GitHub CLI (`gh`) installed and signed in, run `:pr` to link open PRs for the current branch to the active session. The sidebar shows the numbers of the open ones, for example `#42`, and lists the session under **In review**. An open PR that GitHub cannot merge into its base reads `#42!` and moves the session to **Conflicts**. The status line names every linked PR with its state, such as `#42 conflicts`, and marks that one as a warning. Run the command again to refresh immediately or see a lookup error. This uses read-only GitHub queries.
 
+PR tracking, scheduled waits, autocompletion and Review share [Naive’s HTTP client](ui.md#send-http-requests) to reuse connections to `api.github.com`. It reads the active account’s token with `gh auth token` and caches it in memory for one minute. After switching accounts, reads can use the previous account until the cache expires. Review checks the active account before every write. A timed-out read gets one retry after a second. Writes are never retried automatically.
+
 In a [separate worktree](#where-new-sessions-run), Naive discovers PRs automatically after a turn and checks saved sessions at startup and about every two minutes. For five minutes after session activity, Naive checks linked PRs about every 15 seconds while the session is idle. A failed lookup returns that session to the normal schedule. Side chats share their parent's worktree, and sessions in the project directory can share a branch. In either case, use `:pr` or ask the agent to link the PR to choose which session tracks it. Automatic refreshes there only update existing links.
 
 The [GitHub module](../runtime/lua/naive/github.lua) checks up to 50 PRs for the current branch on a github.com `origin`. It skips forks that target another repository. It then checks each linked PR from another branch or repository by its URL. If you remove the directory, the sidebar can retain the last known state. The link itself stays `open` while the PR has conflicts, so plugins and agents that read `session.links` see the same states as before. Naive learns about conflicts again at the first check after a restart.
@@ -249,20 +251,21 @@ Click a GitHub PR URL in an agent reply or a PR number in the status line. You c
 
 Reviews belong to their session. Switch sessions and return to the same thread, cursor and folds. With a review focused, use `<leader>ws` to see the same PR below or `<leader>wv` to see it alongside. Each window has independent navigation and shares the GitHub snapshot. Use `<leader>wz` to zoom, `<leader>wx` to swap and `q` to close one view.
 
-Opening the same PR link again focuses its existing view in this session, preserving the selected tab, thread and folds. A new review opens on **Overview**. Panels wider than 75 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `h` / `l` to cycle through its tabs. Each tab remembers its cursor and folds. Use `j` / `k` to move within a tab. Press Enter or click a fold to toggle it. Press `v` to [select rows](ui.md#select-rows-in-a-list) and `y` to copy them. Use `:review` again for the action menu.
+Opening the same PR link again focuses its existing view in this session, preserving the selected tab, thread and folds. A new review opens on **Overview**. Panels wider than 82 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `h` / `l` to cycle through its tabs. Each tab remembers its cursor and folds. Use `j` / `k` to move within a tab. Press Enter or click a fold to toggle it. Press `v` to [select rows](ui.md#select-rows-in-a-list) and `y` to copy them. Use `:review` again for the action menu.
 
 During an update or `naive.restart`, Naive passes the PR reference and selected tab for each view to the next client. Each restored view fetches fresh data when its session becomes visible. Cursor positions, folds and split sizes reset on restart.
 
-- **Overview** shows the title, author, branches, head commit, change totals, review decision and description. For an open PR it also says whether the head has conflicts with the base, and the header reads **CONFLICTS** on every tab while it does. GitHub works that out in the background after each push, so it can read **Checking conflicts** for a moment. A **Stack** section follows when other open PRs sit below or above this one. The first row merges first, a dot marks the PR on screen, and each row shows conflicts or a draft. Press Enter or click a row to open that PR in the panel. See [stacked pull requests](#stacked-pull-requests).
+- **Overview** shows the title, author, branches, head commit, change totals, review decision and description. For an open PR it also says whether the head has conflicts with the base, and the header reads **CONFLICTS** on every tab while it does. GitHub works that out in the background after each push, so it can read **Checking conflicts** for a moment. A **GitHub stack** or **PR chain** section follows when other open PRs sit below or above this one. The first row merges first, a dot marks the PR on screen, and each row shows conflicts or a draft. Press Enter or click a row to open that PR in the panel. See [stacked pull requests](#stacked-pull-requests).
 - **Diff** shows per-file additions and deletions. Expand a file to read its numbered diff with syntax highlighting for recognized extensions. Current threads appear beneath the last wrapped row of the matching addition, deletion or context line, even when the panel hides line numbers.
 - **Comments** shows open review threads first, with file locations, authors and replies. Resolved and outdated threads start folded. General PR comments and reviews appear below in chronological order.
-- **Checks** lists individual CI results. On wider panels, the tab bar shows the CI status and the number of open threads.
+- **Commits** lists each SHA, author and subject. Press Enter or click a commit to fetch and expand its own patch. The **Diff** tab keeps the full PR diff and discussions.
+- **Checks** groups GitHub Actions jobs by workflow run. Press Enter or click a workflow to expand it, then activate a job with a GitHub Actions link to open its logs in the browser. Other checks appear individually. Durations span the first job start to the last job completion, so parallel jobs count once. Running clocks advance every second between status refreshes. A job without a start time has no duration yet. On wider panels, the tab bar shows the CI status and the number of open threads.
 
 #### Stacked pull requests
 
-A stack is a chain of open PRs where each one targets the branch of the PR below it. Naive follows those branches, so it finds [GitHub's stacks](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) as well as the ones you chain by hand or with another tool. The [review API](../runtime/lua/naive/review/api.lua) walks down from the base branch to the PR that lands first, then up through the PRs that build on this one. It stops at the repository's default branch and leaves out forks whose branch only shares a name with the base.
+For [native GitHub stacks](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs), Naive uses the membership and order returned by GitHub. Press `M` to choose the last PR to merge and a method. Check the destination, PR numbers and commit hashes before pressing Enter. GitHub merges or queues all PRs through the selected one together. Naive checks the selected dependencies again before submitting and sends the target SHA with the request. An incomplete stack, draft or conflict blocks a merge through that PR. See [agent instructions for stacks](agent-tools.md#pull-requests).
 
-A PR outside a stack costs one extra GitHub request, and a stack costs about one per level. Naive repeats the walk when the PR changes, every two minutes while Overview is visible, and when you press `R`. It lists up to 12 PRs and points to GitHub for the rest. A long-lived branch with its own open PR, such as `develop` in front of `main`, appears as the bottom of the stack.
+For other PRs, the [review API](../runtime/lua/naive/review/api.lua) follows base and head branches to show a **PR chain** for navigation. It stops at the default branch and excludes unrelated heads from forks. A long-lived branch such as `develop` can appear at the bottom. The walk costs about one GitHub request per level, or one for a standalone PR. Naive repeats it on a revision change, every two minutes while Overview is visible and when you press `R`. It lists up to 12 PRs and points to GitHub for the rest.
 
 The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. It looks like the Markdown in agent replies, with highlighted code, colored diffs and alerts. Tables wrap to the panel width, details appear expanded, and checklists retain their state. A band marks the main sections. Change its color with the highlight group `review.heading`, and the background of code blocks with `review.code`. If HTML is unavailable, the panel uses the original Markdown. Open GitHub for complex layouts.
 
@@ -279,6 +282,8 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 | `h` / `l` | Previous or next review tab, wrapping at the ends. |
 | `gd` | Switch to Diff. From a thread, reveal its line or file. Outdated threads stay in Comments. |
 | `gc` | Switch to Comments. From a commented line or inline reply, open the corresponding thread. When several threads share a line, return to the one used for `gd`. |
+| `go` | Open the current PR in the browser from any review tab. |
+| `gh` | Switch to Commits. Enter expands or closes the selected patch. |
 | `gs` / `gb` | Switch to Checks or Overview. |
 | `Tab` | Toggle the file list, file, hunk, thread or bot report. Inside a hunk or thread, fold it and return to its header. |
 | `1` / `2` / `3` / `4` | In Diff, fold all files under the summary or show files, hunk headers or full patches. |
@@ -288,12 +293,15 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 | `c` | Write a single-line PR comment. Enter posts it to the conversation. Esc cancels. |
 | `r` | Reply from any row in a review thread. You can also click **r reply**. Enter posts the single-line reply and Esc cancels. |
 | `a` | Review the PR number and commit, then press Enter to submit an approval. |
-| `m` | Open merge options. Resolve conflicts with the base first. |
+| `u` | Update the PR branch from its actual base. GitHub offers this for branches that are behind and writable. Choose merge or rebase, then confirm. |
+| `f` | Confirm sending a conflict resolution request to the idle agent of this session. It asks the agent to verify the checkout, resolve conflicts, test and push without merging the PR. |
+| `M` | Choose and confirm a native stack merge. |
+| `m` | Open merge options for a single PR or the stack picker for a native stack. |
 | `R` / `q` | Refresh or close the panel. |
 
-For a squash merge, press `m` then `s`. The other methods are merge commit (`m`) and rebase (`r`). For merge commits and squash, press `t` to edit the title or `b` to edit the single-line commit message. Enter saves the field and returns to the menu. Leave either field blank for GitHub's default.
+For a single PR squash merge, press `m` then `s`. The other methods are merge commit (`m`) and rebase (`r`). For merge commits and squash, press `t` to edit the title or `b` to edit the single-line commit message. Enter saves the field and returns to the menu. Leave either field blank for GitHub's default.
 
-**Enter in the merge menu requests an immediate merge** using your signed-in `gh` account and the displayed head SHA. Esc cancels. GitHub can reject a changed head, a disallowed method or unmet requirements. Use GitHub for merge queues.
+**Enter in the merge menu requests an immediate merge** using your signed-in `gh` account and the displayed head SHA. Esc cancels. GitHub can reject a changed head, a disallowed method or unmet requirements. For a single PR, use GitHub for merge queues.
 
 ### Read a diff in order
 

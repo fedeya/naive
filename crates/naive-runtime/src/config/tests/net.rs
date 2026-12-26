@@ -46,15 +46,24 @@ fn a_plugin_connects_and_talks_in_bytes() {
         (250, to, &b"hello"[..])
     );
     let id = *id;
-    assert!(send(&mut rt, &mut app, id, NetEvent::Opened(address)).is_empty());
+    assert!(
+        !rt.update(&mut app, Msg::Net(id, NetEvent::Opened(address)))
+            .redraw
+    );
+    assert!(rt.net_requests().is_empty());
+    let data = Msg::Net(id, NetEvent::Data(vec![0, 255, 10]));
+    assert!(!rt.update(&mut app, data).redraw);
     assert_eq!(
-        send(&mut rt, &mut app, id, NetEvent::Data(vec![0, 255, 10])),
+        rt.net_requests(),
         [NetRequest::Write(id, vec![0, 255]), NetRequest::Close(id)]
     );
     // Already on its way when the plugin closed the socket.
     assert!(send(&mut rt, &mut app, id, NetEvent::Data(vec![1])).is_empty());
     assert!(send(&mut rt, &mut app, id, NetEvent::Ended).is_empty());
-    send(&mut rt, &mut app, id, NetEvent::Closed(None));
+    assert!(
+        rt.update(&mut app, Msg::Net(id, NetEvent::Closed(None)))
+            .redraw
+    );
     assert_eq!(notification(&rt).as_deref(), Some("127.0.0.14711 3 nil"));
 }
 

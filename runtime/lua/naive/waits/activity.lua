@@ -16,7 +16,7 @@ local M = {
 }
 local kind = "activity"
 local report = "naive:report"
-local pattern = "^https://github%.com/([%w_.-]+/[%w_.-]+)/pull/(%d+)$"
+local pattern = require("naive.github.api").pull_url
 
 -- What a watch remembers, as JSON.
 ---@class Naive.WatchState

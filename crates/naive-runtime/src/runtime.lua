@@ -7,11 +7,12 @@
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
----@field list fun(key: string): Naive.List?, integer?
+---@field list fun(key: string): Naive.List?, integer?, table?
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
----@field sessions? fun(writable: boolean, link_prefix?: string): Naive.Session[]
+---@field option_snapshot fun(template: Naive.SessionOption[]): table
+---@field sessions? fun(writable: boolean, link_prefix?: string, id?: integer): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean, through: integer): Naive.Turn[]?, string?
 ---@field draft? fun(id: integer): string
 ---@field revision? fun(id: integer): integer
@@ -65,18 +66,23 @@ local function request(key, value)
 end
 
 -- Capture the run that was drawn, even if a new turn starts before a click.
-function lent.interrupt(id, index)
-  return function() request("interrupt", { id = id, index = index }) end
+function lent.interrupt(id, index, draw)
+  return function()
+    if draw.published then request("interrupt", { id = id, index = index }) end
+  end
 end
 
-function lent.follow(target)
-  return function() request("window", { action = "follow", target = target }) end
+function lent.follow(target, draw)
+  return function()
+    if draw.published then request("window", { action = "follow", target = target }) end
+  end
 end
 
 function naive.ui.set_cursor(list, id, anchor)
   request("list_cursor", { list = list, id = id, anchor = anchor })
 end
-naive.ui.selection = require("naive.ui.selection").new(lent.list)
+local list_spec = naive.modal.list.spec
+naive.ui.selection, list_spec.position, list_spec.select = require("naive.ui.selection").new(lent.list)
 
 function naive.quit()
   request("quit", true)
@@ -146,6 +152,13 @@ naive.commands = require("naive.commands")
 naive.agent = require("naive.agent")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
+-- Include changes made by after_action callbacks, after requests are sealed.
+local redraw
+---Schedule a frame when an action changes state read by a Lua renderer.
+function naive.ui.redraw()
+  redraw = true
+end
+
 -- Each passive float has an independent lifetime. Dialogs still own the input field.
 lent.passive = {}
 function naive.ui.float(spec)
@@ -158,9 +171,14 @@ function naive.ui.float(spec)
       "Passive floats cannot own dialog input")
     local function draw(ctx) return render(ctx) end
     table.insert(lent.passive, draw)
+    naive.ui.redraw()
     return function()
       for i, entry in ipairs(lent.passive) do
-        if entry == draw then table.remove(lent.passive, i) return end
+        if entry == draw then
+          table.remove(lent.passive, i)
+          naive.ui.redraw()
+          return
+        end
       end
     end
   end
@@ -569,6 +587,8 @@ naive.tabs = require("naive.tabpages")
 ---@param direction Naive.Split
 function naive.windows.split(direction)
   assert(direction == "right" or direction == "down", "expected right or down")
+  local win = naive.windows.current()
+  if win and win.primary then return naive.windows.open(win.primary, { split = direction }) end
   request("window", { action = direction })
 end
 ---@param cursor integer
@@ -604,11 +624,37 @@ function naive.requests.list()
   return displayed or {}
 end
 
----@param opts? {writable?: boolean, link_prefix?: string}
+-- The sidebar usually reads only the active session's options. Keep one
+-- template per selection, but give each reader its own mutable snapshot.
+function lent.option_snapshot(template)
+  local function options(session)
+    local list = {}
+    for i, item in ipairs(template) do
+      local choices = {}
+      for j, choice in ipairs(item.choices) do
+        choices[j] = { id = choice.id, label = choice.label, detail = choice.detail }
+      end
+      list[i] = { id = item.id, name = item.name, value = item.value, label = item.label, choices = choices }
+    end
+    rawset(session, "options", list)
+    return list
+  end
+  return {
+    __index = function(session, key)
+      if key == "options" then return options(session) end
+    end,
+    __pairs = function(session)
+      if rawget(session, "options") == nil then options(session) end
+      return next, session, nil
+    end,
+  }
+end
+
+---@param opts? {writable?: boolean, link_prefix?: string, id?: integer}
 ---@return Naive.Session[]
 function naive.sessions.list(opts)
   local list = assert(lent.sessions, "sessions are only available while a callback runs")
-  return list(opts and opts.writable or false, opts and opts.link_prefix)
+  return list(opts and opts.writable or false, opts and opts.link_prefix, opts and opts.id)
 end
 
 ---@param item Naive.Request
@@ -904,7 +950,7 @@ function naive.try_action(callback)
   local ok, value = pcall(callback)
   if not ok then pending = previous end
   -- A plugin can also change Lua state read by the root layout.
-  pending.redraw = true
+  naive.ui.redraw()
   local busy = pending.float or pending.window or pending.focus or pending.list_cursor or pending.open
     or pending.discover or pending.draft or pending.response
   return ok, value, not not busy
@@ -927,6 +973,7 @@ end
 ---@param ... unknown
 ---@return Naive.Pending
 local function invoke(callback, requests, float, tool, ...)
+  redraw = false
   pending, displayed, shown = {}, requests, float
   -- Tools use explicit history callbacks. Never suspend a tool on arbitrary tasks.
   local ok, value
@@ -955,6 +1002,7 @@ local function invoke(callback, requests, float, tool, ...)
     naive.emit("terminal.open_requested", { session_id = lent.session })
   end
   for _, commit in ipairs(result.commit or {}) do commit() end
+  if redraw then result.redraw = true end
   result.value = value
   return result
 end

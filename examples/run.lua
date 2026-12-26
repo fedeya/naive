@@ -13,12 +13,14 @@ local function open()
     ---@param more string[]
     local function append(more)
       for _, line in ipairs(more) do lines[#lines + 1] = line end
+      ui.redraw()
     end
     process = naive.system({ "sh", "-c", command }, {
       on_stdout = append, on_stderr = append,
     }, function(result)
       process = nil
       status = result.error or result.code and "exit " .. result.code or "stopped"
+      ui.redraw()
     end)
   end
 

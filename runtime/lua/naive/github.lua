@@ -1,17 +1,10 @@
 -- Discover PRs only for separate checkouts. Sessions in the project itself
 -- can share a branch even when they are working on unrelated tasks.
 local waits = require("naive.waits.pull_request")
+local api = require("naive.github.api")
 local M = {}
 local group = naive.group("github", { clear = true })
-local pr = "^https://github%.com/([%w_.-]+/[%w_.-]+)/pull/(%d+)$"
-
-local function repository(remote)
-  local url = remote:lower():gsub("/$", ""):gsub("%.git$", "")
-  local path = url:match("^https://github%.com/(.+)$")
-    or url:match("^git@github%.com:(.+)$")
-    or url:match("^ssh://git@github%.com/(.+)$")
-  return path and path:match("^[%w_.-]+/[%w_.-]+$")
-end
+local pr = api.pull_url
 
 -- Open PRs that GitHub cannot merge into their base, by lowercase URL. The
 -- link keeps its `open` state. After a restart the next check fills this again.
@@ -101,10 +94,12 @@ end
 local function apply(session, states, listed, manual, merges)
   local merged = {}
   for url, state in pairs(states) do
+    local before = conflicts[url:lower()]
     -- GitHub answers UNKNOWN while it works this out. Keep the last answer.
     if state ~= "OPEN" then conflicts[url:lower()] = nil
     elseif merges[url] == "CONFLICTING" then conflicts[url:lower()] = true
     elseif merges[url] == "MERGEABLE" then conflicts[url:lower()] = nil end
+    if before ~= conflicts[url:lower()] then naive.ui.redraw() end
     local old = session.links[url]
     local known = old == "open" or old == "linked"
     local discover = listed[url] and (manual or dedicated(session) and old ~= "unlinked")
@@ -123,16 +118,16 @@ local function apply(session, states, listed, manual, merges)
 end
 
 -- PRs of this branch and repository, under the spelling the session already uses.
-local function branch_states(session, repo, branch, output)
+local function branch_states(session, repo, branch, pulls)
   local states, listed, merges = {}, {}, {}
-  for line in output:gmatch("[^\r\n]+") do
-    local head, url, state, merge = line:match("^([^\t]+)\t([^\t]+)\t(%u+)\t?(%u*)$")
-    local owner = url and url:match(pr)
-    if head == branch and owner and owner:lower() == repo then
+  for _, pull in ipairs(pulls) do
+    local url = pull.url
+    local owner = url:match(pr)
+    if pull.isCrossRepository == false and pull.headRefName == branch and owner and owner:lower() == repo then
       for key in pairs(session.links) do
         if key:lower() == url:lower() then url = key break end
       end
-      states[url], listed[url], merges[url] = state, true, merge
+      states[url], listed[url], merges[url] = pull.state, true, pull.mergeable
     end
   end
   return states, listed, merges
@@ -141,10 +136,9 @@ end
 -- Re-read the session after I/O. The user may have sent another prompt,
 -- changed stages or deleted the session while GitHub was responding.
 local function current(snapshot, manual)
-  for _, s in ipairs(naive.sessions.list({ writable = true })) do
-    if s.id == snapshot.id and s.cwd == snapshot.cwd and eligible(s, manual)
-      and s.updated_at == snapshot.updated_at and (not s.busy or snapshot.busy) then return s end
-  end
+  local s = naive.sessions.list({ id = snapshot.id, writable = true })[1]
+  if s and s.cwd == snapshot.cwd and eligible(s, manual)
+    and s.updated_at == snapshot.updated_at and (not s.busy or snapshot.busy) then return s end
 end
 
 naive.group("auto_settle", { clear = true }):on("github.merged", function(event)
@@ -161,30 +155,28 @@ naive.group("auto_settle", { clear = true }):on("github.merged", function(event)
 end, { desc = "Settle after the last open PR merges" })
 
 local function check(session, manual, done)
-  local function run(argv, next, fail)
+  local function run(argv, next)
     naive.system(argv, {
-      cwd = session.cwd, timeout = 15000, env = { GH_PROMPT_DISABLED = "1" },
+      cwd = session.cwd, timeout = 15000,
     }, function(result)
       if result.error or result.code ~= 0 then
-        return (fail or done)(result.error or result.stderr:match("[^\r\n]+") or "PR lookup failed")
+        done(result.error or result.stderr:match("[^\r\n]+") or "PR lookup failed")
+      else
+        next((result.stdout:gsub("[\r\n]+$", "")))
       end
-      next((result.stdout:gsub("[\r\n]+$", "")))
     end)
   end
   local branch_command = { "git", "branch", "--show-current" }
   run({ "git", "remote", "get-url", "origin" }, function(remote)
-    local repo = repository(remote)
+    local repo = api.repository(remote)
     if not repo then return done("Expected a github.com origin") end
     run(branch_command, function(branch)
       if branch == "" then return done("No current branch") end
-      run({
-        "gh", "pr", "list", "--repo", "github.com/" .. repo, "--head=" .. branch,
-        "--state", "all", "--limit", "50", "--json", "url,state,headRefName,isCrossRepository,mergeable",
-        "--jq", ".[] | select(.isCrossRepository == false) | [.headRefName, .url, .state, .mergeable] | @tsv",
-      }, function(output)
+      api.branch(repo, branch, function(pulls, err)
+        if err then return done(err) end
         local linked = current(session, manual)
         if not linked then return done("Session or branch changed") end
-        local states, listed, merges = branch_states(linked, repo, branch, output)
+        local states, listed, merges = branch_states(linked, repo, branch, pulls)
         local problem
         local function finish()
           run(branch_command, function(now)
@@ -202,13 +194,9 @@ local function check(session, manual, done)
         local function view(i)
           local url = others[i]
           if not url then return finish() end
-          run({
-            "gh", "pr", "view", url, "--json", "state,mergeable", "--jq", "[.state, .mergeable] | @tsv",
-          }, function(line)
-            states[url], merges[url] = line:match("^(%u+)\t?(%u*)$")
-            view(i + 1)
-          end, function(reason)
-            problem = problem or reason
+          api.pull(url, function(pull, reason)
+            if pull then states[url], merges[url] = pull.state, pull.mergeable
+            else problem = problem or reason end
             view(i + 1)
           end)
         end
@@ -236,6 +224,9 @@ local function advance()
   local job = table.remove(queue, 1)
   if job then
     running = true
+    -- Check ownership only when a queued scan reaches this session. Yield
+    -- between stale entries so one scan cannot monopolize the input loop.
+    if job.scan and not current(job.session) then return naive.defer(0, advance, true) end
     return check(job.session, job.manual, function(err, live)
       local id = job.session.id
       failures[id] = err and (failures[id] or 0) + 1 or nil
@@ -251,11 +242,13 @@ local function advance()
   if naive.g.github == false then return end
   local now = os.time()
   local watch, fast = false, false
-  for _, s in ipairs(naive.sessions.list({ writable = true, link_prefix = "https://github.com/" })) do
+  for _, s in ipairs(naive.sessions.list({ link_prefix = "https://github.com/" })) do
     -- A removed worktree or expired login must not keep the daemon up forever.
-    if eligible(s) and tracking(s) and (failures[s.id] or 0) < 3 then
+    local quick = not s.busy and recent(s, now)
+    if (quick or not watch) and eligible(s) and tracking(s) and (failures[s.id] or 0) < 3
+      and naive.sessions.list({ id = s.id, writable = true })[1] then
       watch = true
-      if not s.busy and recent(s, now) then fast = true end
+      if quick then fast = true break end
     end
   end
   -- A manual check or turn completion can change whether the server should
@@ -271,10 +264,12 @@ group:on("github.scan", function()
   local discover = next_check == next_scan or now >= next_scan
   if discover then next_scan = now + 120 end
   next_check = next_scan
-  for _, s in ipairs(naive.sessions.list({ writable = true })) do
+  -- Filter idle worktrees in memory before probing locks on disk.
+  local opts = not discover and { link_prefix = "https://github.com/" } or nil
+  for _, s in ipairs(naive.sessions.list(opts)) do
     local due = discover and s.saved or (discover or recent(s, now)) and tracking(s)
     if due and eligible(s) and not s.busy then
-      queue[#queue + 1] = { session = s }
+      queue[#queue + 1] = { session = s, scan = true }
     end
   end
   if not running then advance() end
@@ -282,18 +277,13 @@ end, { desc = "Check tracked pull requests" })
 
 local function refresh(id)
   local manual = id == nil
-  for _, s in ipairs(naive.sessions.list({ writable = true })) do
-    if s.id == id or manual and s.active then
-      if eligible(s, manual) and (not s.busy or not manual and tracking(s)) then
-        table.insert(queue, 1, { session = s, manual = manual })
-        if not running then advance() end
-        return
-      end
-      if not manual then return end
-      if s.busy then return naive.notify("Wait for the current turn to finish") end
-    end
+  local s = naive.sessions.list({ id = id or naive.windows.session(), writable = true })[1]
+  if s and eligible(s, manual) and (not s.busy or not manual and tracking(s)) then
+    table.insert(queue, 1, { session = s, manual = manual })
+    if not running then advance() end
+  elseif manual then
+    naive.notify(s and s.busy and "Wait for the current turn to finish" or "Open an active, writable session first")
   end
-  if manual then naive.notify("Open an active, writable session first") end
 end
 
 -- Agent links are visible immediately. Only GitHub can promote a link
@@ -333,11 +323,8 @@ function M.refresh() refresh(nil) end
 -- Viewing a link alone never associates that pull request with the session.
 function M.refresh_link(id, url)
   if naive.g.github == false then return end
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.id == id and (session.links[url] == "open" or session.links[url] == "linked") then
-      return refresh(id)
-    end
-  end
+  local session = naive.sessions.list({ id = id })[1]
+  if session and (session.links[url] == "open" or session.links[url] == "linked") then return refresh(id) end
 end
 
 group:on("github.link", function(event)

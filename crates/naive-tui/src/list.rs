@@ -40,7 +40,11 @@ pub fn draw(
     };
     let select = |key: &ItemId| Command::SelectItem(panel, key.clone());
     let activate = |key: &ItemId| Command::Activate(panel, Some(key.clone()));
-    hits.enter.push((panel, activate(&nav.selected)));
+    let enter = match list.document {
+        Some(generation) => Command::ListKey(panel, "<CR>".into(), Some(generation)),
+        None => activate(&nav.selected),
+    };
+    hits.enter.push((panel, enter));
     for (binding, target) in [
         (Binding::Up, &nav.up),
         (Binding::Down, &nav.down),

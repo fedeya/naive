@@ -1,17 +1,21 @@
+local http = require("naive.github.http")
+local request, graphql = http.request, http.graphql
 local M = {}
--- A link can target a different repository from the active checkout.
-local function run(argv, done, payload)
-  naive.system(argv, {
-    stdin = payload and naive.json.encode(payload),
-    cwd = "/", timeout = 30000, env = { GH_PROMPT_DISABLED = "1", GH_HOST = "github.com" },
-  }, function(result)
-    if result.error or result.code ~= 0 then
-      return done(nil, result.error or result.stderr:match("[^\r\n]+") or "GitHub request failed")
-    end
-    local data = naive.json.decode(result.stdout)
-    if type(data) ~= "table" then return done(nil, "Invalid GitHub response") end
-    done(data)
-  end)
+
+-- Both file endpoints use numbered pages. Keep the original API path even
+-- when GitHub returns a different URL in the Link header.
+local function paginate(path, done)
+  local result = {}
+  local function next_page()
+    local url = path .. "?per_page=100&page=" .. (#result + 1)
+    request("GET", url, nil, function(data, err, headers)
+      if err then return done(nil, err) end
+      result[#result + 1] = data
+      if headers.link and headers.link:find('rel="next"', 1, true) then return next_page() end
+      done(result)
+    end)
+  end
+  next_page()
 end
 
 local function endpoint(pr, resource)
@@ -19,7 +23,7 @@ local function endpoint(pr, resource)
 end
 
 function M.files(pr, done)
-  run({ "gh", "api", endpoint(pr, "files") .. "?per_page=100", "--paginate", "--slurp" }, function(pages, err)
+  paginate(endpoint(pr, "files"), function(pages, err)
     if err then return done(nil, err) end
     local items = {}
     for _, page in ipairs(pages) do
@@ -27,14 +31,6 @@ function M.files(pr, done)
     end
     done(items)
   end)
-end
-
-local function graphql(query, variables, done)
-  run({ "gh", "api", "graphql", "--input", "-" }, function(result, err)
-    if err then return done(nil, err) end
-    if result.errors or type(result.data) ~= "table" then return done(nil, "GitHub query failed") end
-    done(result.data)
-  end, { query = query, variables = variables })
 end
 
 local activity = [[
@@ -74,12 +70,23 @@ function M.activity(pr, done)
 end
 
 -- Request GitHub's rendered bodies and retain Markdown for bot reports and fallback.
+local membership = [[
+  stack {
+    number baseRefName size
+    entries(first:100) { nodes { position pullRequest {
+      number title state isDraft mergeable headRefOid baseRefOid baseRefName
+    } } }
+  }
+]]
+
 local overview = [[
   query ReviewOverview($owner:String!, $name:String!, $number:Int!,
     $comments:String, $reviews:String, $checks:String,
     $withComments:Boolean!, $withReviews:Boolean!, $withChecks:Boolean!) {
     repository(owner:$owner, name:$name) {
       pullRequest(number:$number) {
+        id viewerCanUpdateBranch
+        ]] .. membership .. [[
         title state isDraft author { login } body bodyHTML
         headRefName baseRefName headRefOid baseRefOid additions deletions changedFiles reviewDecision
         mergeable isCrossRepository
@@ -95,7 +102,10 @@ local overview = [[
           nodes { commit { statusCheckRollup { contexts(first:100, after:$checks) {
             pageInfo { hasNextPage endCursor }
             nodes {
-              ... on CheckRun { name status conclusion }
+              ... on CheckRun {
+                name status conclusion startedAt completedAt detailsUrl
+                checkSuite { status conclusion workflowRun { id runNumber workflow { name } } }
+              }
               ... on StatusContext { context state }
             }
           } } } }
@@ -114,6 +124,49 @@ local function valid_page(page)
   if type(page) ~= "table" or type(page.nodes) ~= "table" or type(page.pageInfo) ~= "table" then return false end
   local info = page.pageInfo
   return info.hasNextPage == false or (info.hasNextPage == true and type(info.endCursor) == "string")
+end
+
+function M.commits(pr, done)
+  local vars, items = variables(pr), {}
+  local head, base = pr.data.headRefOid, pr.data.baseRefOid
+  local function page()
+    graphql([[
+      query ReviewCommits($owner:String!, $name:String!, $number:Int!, $after:String) {
+        repository(owner:$owner, name:$name) {
+          pullRequest(number:$number) {
+            headRefOid baseRefOid
+            commits(first:100, after:$after) {
+              pageInfo { hasNextPage endCursor }
+              nodes { commit { oid messageHeadline author { name } } }
+            }
+          }
+        }
+      }
+    ]], vars, function(data, err)
+      if err then return done(nil, err) end
+      local pull = type(data.repository) == "table" and data.repository.pullRequest
+      if type(pull) ~= "table" or not valid_page(pull.commits) then return done(nil, "Incomplete commit list") end
+      if pull.headRefOid ~= head or pull.baseRefOid ~= base then return done(nil, "PR changed · refresh") end
+      for _, node in ipairs(pull.commits.nodes) do items[#items + 1] = node.commit end
+      if not pull.commits.pageInfo.hasNextPage then return done(items) end
+      vars.after = pull.commits.pageInfo.endCursor
+      page()
+    end)
+  end
+  page()
+end
+
+function M.patch(pr, oid, done)
+  local path = "repos/" .. pr.repo .. "/commits/" .. oid
+  paginate(path, function(pages, err)
+    if err then return done(nil, err) end
+    local files = {}
+    for _, page in ipairs(pages) do
+      if page.sha ~= oid or type(page.files) ~= "table" then return done(nil, "Incomplete commit diff") end
+      for _, file in ipairs(page.files) do files[#files + 1] = file end
+    end
+    done(files)
+  end)
 end
 
 function M.read(pr, done)
@@ -235,6 +288,88 @@ function M.threads(pr, done)
   page()
 end
 
+-- A branch walk can find siblings, forks and unrelated PRs. Only GitHub
+-- membership and positions can authorize a prefix for an atomic merge.
+local function native(stack, number)
+  if type(stack) ~= "table" then return end
+  if type(stack.entries) ~= "table" or type(stack.entries.nodes) ~= "table" or not stack.number then
+    return nil, "Incomplete GitHub stack"
+  end
+  local entries, current = {}, false
+  for _, node in ipairs(stack.entries.nodes) do
+    local entry = type(node) == "table" and node.pullRequest
+    if type(entry) ~= "table" or type(entry.headRefOid) ~= "string" or type(node.position) ~= "number"
+      or entries[node.position] then return nil, "Stack member unavailable" end
+    entry.current = entry.number == number
+    current = current or entry.current
+    entries[node.position] = entry
+  end
+  if not current or #entries ~= stack.size then return nil, "Incomplete GitHub stack" end
+  for i = 1, stack.size do
+    if not entries[i] then return nil, "Missing stack position" end
+  end
+  return { number = stack.number, base = stack.baseRefName, entries = entries }
+end
+
+function M.update(payload, done)
+  graphql([[
+    mutation($input:UpdatePullRequestBranchInput!) {
+      updatePullRequestBranch(input:$input) { pullRequest { id } }
+    }
+  ]], { input = payload }, function(data, err)
+    if err then return done(err) end
+    local update = data.updatePullRequestBranch
+    if type(update) ~= "table" or type(update.pullRequest) ~= "table" then return done("Update failed") end
+    done()
+  end)
+end
+
+local function merge_prefix(pr, target, method, done)
+  local path = endpoint({ repo = pr.repo, number = target.number }, "merge-async")
+  local attempts, uuid = 0, nil
+  local function result(reply, err)
+    if err then return done(err) end
+    if reply.status == "merged" then return done(nil, "Stack merged") end
+    if reply.status == "enqueued" then return done(nil, "Stack added to merge queue") end
+    local details = type(reply.details) == "table" and reply.details or {}
+    if reply.status ~= "pending" then return done(details.message or "Stack merge failed") end
+    uuid = uuid or details.uuid
+    if attempts >= 90 or type(uuid) ~= "string" or not uuid:match("^[%x%-]+$") then
+      return done("Merge pending · check GitHub")
+    end
+    attempts = attempts + 1
+    naive.defer(2000, function() request("GET", path .. "/" .. uuid, nil, result) end)
+  end
+  request("PUT", path, { sha = target.headRefOid, merge_method = method }, result)
+end
+
+function M.merge_stack(pr, payload, done)
+  local reviewed, count = payload.stack, payload.count
+  local target = reviewed.entries[count]
+  local vars = variables(pr)
+  vars.number = target.number
+  -- GitHub pins the top SHA. Recheck every dependency before submitting.
+  graphql([[
+    query ReviewMerge($owner:String!, $name:String!, $number:Int!) {
+      repository(owner:$owner, name:$name) { pullRequest(number:$number) { ]] .. membership .. [[ } }
+    }
+  ]], vars, function(data, err)
+    if err then return done(err) end
+    local pull = type(data.repository) == "table" and data.repository.pullRequest
+    local live = type(pull) == "table" and native(pull.stack, target.number)
+    local changed = "Stack changed · review it again"
+    if not live or live.number ~= reviewed.number or live.base ~= reviewed.base then return done(changed) end
+    for i = 1, count do
+      local a, b = reviewed.entries[i], live.entries[i]
+      if not b or b.number ~= a.number or b.headRefOid ~= a.headRefOid or b.baseRefOid ~= a.baseRefOid
+        or b.baseRefName ~= a.baseRefName or b.state ~= "OPEN" or b.isDraft or b.mergeable == "CONFLICTING" then
+        return done(changed)
+      end
+    end
+    merge_prefix(pr, target, payload.method, done)
+  end)
+end
+
 -- Each pull request names the branch it lands on, so a stack is a chain of
 -- open pull requests through those branches. GitHub's own stacks use the same
 -- chain, and so do the ones made by hand or by another tool.
@@ -260,6 +395,7 @@ local stack_limit = 12
 function M.stack(pr, done)
   local data = pr.data
   local vars = variables(pr)
+  if type(data.stack) == "table" then return done(native(data.stack, vars.number)) end
   local number = vars.number
   vars.number = nil
   local entries, seen = { {
@@ -335,20 +471,19 @@ function M.reply(id, body, done)
   end)
 end
 
--- Keep the user's text out of process arguments and gh field expansion.
 function M.write(pr, action, payload, done)
   local path = endpoint(pr, action)
   if action == "comments" then
     path = "repos/" .. pr.repo .. "/issues/" .. pr.number .. "/comments"
   end
   local method = action == "merge" and "PUT" or "POST"
-  run({ "gh", "api", path, "-X", method, "--input", "-" }, function(result, err)
+  request(method, path, payload, function(result, err)
     if err then return done(err) end
     if action == "merge" and result.merged ~= true then
       return done(result.message or "GitHub declined the merge")
     end
     done()
-  end, payload)
+  end)
 end
 
 return M

@@ -181,7 +181,7 @@ pub enum Command {
     ClickItem(PanelId, ItemId, u16),
     ScrollList(PanelId, isize),
     Activate(PanelId, Option<ItemId>),
-    ListKey(PanelId, String),
+    ListKey(PanelId, String, Option<i64>),
     Input(PanelId, InputAction),
     Alternate,
     Insert,
@@ -1298,6 +1298,34 @@ impl App {
         Some(sessions[(index + offset) % sessions.len()])
     }
 
+    /// Index suffixes once when naming an entire workspace. Repeated sessions
+    /// in one project must not make that project's own suffix ambiguous.
+    pub fn project_labels(&self) -> HashMap<&std::path::Path, std::borrow::Cow<'_, str>> {
+        let mut labels = HashMap::new();
+        let mut counts = HashMap::new();
+        for session in self.live_sessions() {
+            let path = session.project();
+            if labels.insert(path, path.to_string_lossy()).is_none() {
+                for base in path.ancestors().skip(1) {
+                    if let Ok(suffix) = path.strip_prefix(base) {
+                        *counts.entry(suffix).or_insert(0usize) += 1;
+                    }
+                }
+            }
+        }
+        for (&path, label) in &mut labels {
+            for base in path.ancestors().skip(1) {
+                if let Ok(suffix) = path.strip_prefix(base)
+                    && counts.get(suffix) == Some(&1)
+                {
+                    *label = suffix.to_string_lossy();
+                    break;
+                }
+            }
+        }
+        labels
+    }
+
     /// Use the shortest distinct suffix, e.g. "client/app" and "server/app".
     pub fn label<'a>(&self, session: &'a Session) -> std::borrow::Cow<'a, str> {
         let path = session.project();
@@ -1828,17 +1856,36 @@ impl App {
             }
             Command::SelectText(text) if text.trim().is_empty() => {}
             Command::SelectText(text) => return Effect::Ui(UiEvent::Selected(text)),
-            Command::ListKey(panel, keys) => {
-                if self.panel() == panel {
+            Command::ListKey(panel, keys, document) => {
+                if self.panel() == panel
+                    && self.focused_list().is_some_and(|list| {
+                        list.document == document
+                            && (document.is_none() || list.wheel.unwrap_or_default() == 0)
+                    })
+                {
                     return Effect::Ui(UiEvent::ListKey(panel, keys));
                 }
             }
             Command::Activate(panel, key) => {
-                self.panels.set_anchor(panel, None);
+                if self
+                    .panels
+                    .get(panel)
+                    .and_then(|p| p.list.as_ref())
+                    .is_none_or(|l| l.document.is_none())
+                {
+                    self.panels.set_anchor(panel, None);
+                }
                 return Effect::Ui(UiEvent::Activate(panel, key, None));
             }
             Command::ClickItem(panel, key, column) => {
-                self.panels.set_anchor(panel, None);
+                if self
+                    .panels
+                    .get(panel)
+                    .and_then(|p| p.list.as_ref())
+                    .is_none_or(|l| l.document.is_none())
+                {
+                    self.panels.set_anchor(panel, None);
+                }
                 return Effect::Ui(UiEvent::Activate(panel, Some(key), Some(column)));
             }
             Command::Float(id, action) => {
@@ -2163,6 +2210,18 @@ mod tests {
             });
         }
         assert!(app.take_draft_edits(app.current().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn bulk_labels_match_individual_labels_for_shared_suffixes() {
+        let mut app = App::default();
+        for path in ["/a/pkg/app", "/b/pkg/app", "/c/app", "/app", "/other", "/"] {
+            app.open(path.into());
+        }
+        let labels = app.project_labels();
+        for s in app.live_sessions() {
+            assert_eq!(labels[s.project()], app.label(s));
+        }
     }
 
     #[test]

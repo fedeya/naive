@@ -1005,15 +1005,20 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
         naive.ui.root(function(ctx)
           return naive.ui.windows { key = "history", resource = ctx.session.conversation, follow = false }
         end)
-        local follow
+        local old, failed
         naive.transcript.footer = function(ctx)
-          follow = ctx.follow
+          if fail then
+            failed = assert(ctx.follow)
+            error("footer failed")
+          end
+          old = old or assert(ctx.follow)
           local turn, id, bytes = ctx.latest_item("message")
           local _, tool = ctx.latest_item("command")
           assert(not tool)
-          return { ("%s %s %s"):format(follow and "paused" or "live", id, bytes) }
+          return { ("%s %s %s"):format(ctx.follow and "paused" or "live", id, bytes) }
         end
-        naive.keymap.set("n", "<leader>r", function() follow() end)
+        naive.keymap.set("n", "<leader>r", function() old() end)
+        naive.keymap.set("n", "<leader>T", function() failed() end)
     "#,
     )
     .unwrap();
@@ -1039,6 +1044,9 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
             .clone()
     };
     assert_eq!(footer(&mut rt, &app), "paused nil nil");
+    rt.lua.load("fail = true").exec().unwrap();
+    assert!(footer(&mut rt, &app).contains("footer failed"));
+    rt.lua.load("fail = false").exec().unwrap();
     rt.update(
         &mut app,
         Msg::Agent(AgentEvent::Turn {
@@ -1050,6 +1058,12 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
         }),
     );
     assert_eq!(footer(&mut rt, &app), "paused answer 3");
+    run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
+    assert_eq!(footer(&mut rt, &app), "paused answer 3");
+    rt.cover(&mut app);
+    run(&mut rt, &mut app, window_key(&config.keymap, " r"));
+    assert!(app.reading(window, session));
+    assert_eq!(rt.compose(&mut app, 100, 20)[0].id, window);
     run(&mut rt, &mut app, window_key(&config.keymap, " r"));
     assert_eq!(footer(&mut rt, &app), "live answer 3");
 }
@@ -1628,6 +1642,15 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
 
 #[test]
 fn plugin_split_survives_the_exit_of_its_terminal_tab_root() {
+    terminal_tab_exit(false);
+}
+
+#[test]
+fn plugin_float_becomes_a_regular_leaf_on_terminal_exit() {
+    terminal_tab_exit(true);
+}
+
+fn terminal_tab_exit(floating: bool) {
     use naive_client::{TerminalPlacement, TerminalSpec};
     let config = parse(include_str!("../../../../../examples/results.lua")).unwrap();
     let mut rt = config.runtime;
@@ -1649,9 +1672,16 @@ fn plugin_split_survives_the_exit_of_its_terminal_tab_root() {
     rt.compose(&mut app, 130, 25);
     let list = app.panel();
     assert!(app.panels.get(list).unwrap().list.is_some());
+    let owner = app.panels.owner(list);
+    if floating {
+        app.place_window(owner.get(), "float").unwrap();
+        rt.compose(&mut app, 131, 25);
+        assert!(app.panels.window(owner).unwrap().floating);
+    }
     assert!(app.terminal_visible(resource));
     app.terminal_exited(resource);
     let panes = rt.compose(&mut app, 130, 25);
+    assert!(!app.panels.window(owner).unwrap().floating);
     assert!(
         panes
             .iter()
@@ -1786,6 +1816,43 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
     );
     assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
     assert!(app.panels.get(app.panel()).unwrap().list.is_some());
+}
+
+#[test]
+fn fallback_visibility_tracks_only_native_panes_with_area() {
+    let config = parse(
+        r#"
+        naive.ui.root(function(ctx)
+          chat, draft = ctx.session.conversation, ctx.session.draft_resource
+          error("bad layout")
+        end)
+        function visibility()
+          return naive.resources.visible(chat), naive.resources.visible(draft)
+        end
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/one".into());
+    let visible = rt
+        .lua
+        .globals()
+        .get::<mlua::Function>("visibility")
+        .unwrap();
+    for (width, height, expected) in [
+        (80, 20, (true, true)),
+        (80, 4, (false, true)),
+        (80, 1, (false, false)),
+        (0, 20, (false, false)),
+        (80, 20, (true, true)),
+    ] {
+        rt.compose(&mut app, width, height);
+        assert!(app.notice().unwrap().contains("bad layout"));
+        assert_eq!(visible.call::<(bool, bool)>(()).unwrap(), expected);
+    }
+    rt.cover(&mut app);
+    assert_eq!(visible.call::<(bool, bool)>(()).unwrap(), (false, false));
 }
 
 #[test]
@@ -1935,4 +2002,206 @@ fn workspace_focus_distinguishes_an_unfocused_client_from_detach() {
         runtime.lua.globals().get::<String>("changes").unwrap(),
         "FUF-"
     );
+}
+
+#[test]
+fn failed_rows_retire_the_last_selection_even_without_rebuilding_layout() {
+    let config = parse(
+        r#"
+        local ui = naive.ui
+        builds = 0
+        ui.root(function()
+          builds = builds + 1
+          return ui.list {
+            key = "results", items = { { id = 1 }, { id = 2 } },
+            render = function() if broken then error("row failed") end return "row" end,
+            on_activate = function() end,
+          }
+        end)
+        function save() saved = ui.selection("results") end
+        "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    let id = rt.compose(&mut app, 80, 20)[0].id;
+    let save = rt.lua.globals().get::<mlua::Function>("save").unwrap();
+    rt.invoke(&mut app, save, false, ()).unwrap();
+    rt.lua
+        .load("assert(saved.text(saved.items) == 'row')")
+        .exec()
+        .unwrap();
+    let builds = rt.lua.globals().get::<usize>("builds").unwrap();
+    rt.lua.load("broken = true").exec().unwrap();
+    run(
+        &mut rt,
+        &mut app,
+        Command::SelectItem(id, ItemId::Integer(2)),
+    );
+    rt.compose(&mut app, 80, 20);
+    assert!(app.notice().unwrap().contains("row failed"));
+    assert_eq!(rt.lua.globals().get::<usize>("builds").unwrap(), builds);
+    rt.lua
+        .load("assert(saved and not saved.text(saved.items))")
+        .exec()
+        .unwrap();
+}
+
+#[test]
+fn failed_styled_text_drops_partial_clicks_and_keeps_other_panes_interactive() {
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        ui.root(function()
+          local function span(text)
+            return { text = text, on_click = function() end }
+          end
+          return ui.row {
+            ui.text({ { span("bad") }, { span(false) } }, { key = "bad" }),
+            ui.text({ { span("good") } }, { key = "good" }),
+            ui.text("focusable"),
+          }
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let panes = rt.compose(&mut app, 80, 20);
+    let (bad, good) = (panes[0].id, panes[1].id);
+    let click = Some(ItemId::Integer(0));
+    assert!(rt.scene.action(good, click.as_ref()).is_some());
+    assert!(rt.scene.action(bad, click.as_ref()).is_none());
+}
+
+#[test]
+fn a_deferred_document_replacement_refreshes_the_same_reader() {
+    let mut runtime = parse(
+        r#"
+        local ui = naive.ui
+        local resource = naive.resources.create { render = function() end }
+        local buffer = naive.buffers.get_or_create(resource, "messages")
+        ui.root(function() return ui.document { key = "inbox", buffer = buffer } end)
+        naive.defer(0, function()
+          naive.after_action(function()
+            buffer:replace { { id = "msg", lines = { { id = "title", text = "Ready" } } } }
+          end)
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let panel = runtime.compose(&mut app, 80, 20)[0].id;
+    assert!(runtime.update(&mut app, Msg::Timer).redraw);
+    let next = &runtime.compose(&mut app, 80, 20)[0];
+    assert_eq!(panel, next.id);
+    assert_eq!(
+        next.list.as_ref().unwrap().rows[0].lines[0].spans[0].text,
+        "Ready"
+    );
+}
+
+#[test]
+fn document_actions_require_the_presented_revision_and_reader() {
+    let mut runtime = parse(
+        r#"
+      local ui = naive.ui
+      local resource = naive.resources.create { render = function() error("root only") end }
+      local b = naive.buffers.get_or_create(resource, "decisions")
+      local function item(id) return { id = id, lines = { { id = "title", text = id } } } end
+      b:replace { item("d7"), item("d9") }
+      stale = function() b:replace { item("d9") } end
+      naive.keymap.set("n", "<CR>", function(ctx)
+        assert(not ctx.window and ctx.mount == "inbox")
+        naive.notify(ctx.target.item)
+      end, { buffer = b, target = "item" })
+      ui.root(function() return ui.document { key = "inbox", buffer = b } end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let first = &runtime.compose(&mut app, 80, 20)[0];
+    let panel = first.id;
+    let old = first.list.as_ref().unwrap().rows[0].key.clone();
+    runtime.lua.load("stale()").exec().unwrap();
+    run(
+        &mut runtime,
+        &mut app,
+        Command::Activate(panel, Some(old.clone())),
+    );
+    assert_eq!(notification(&runtime), None);
+    let next = &runtime.compose(&mut app, 70, 20)[0];
+    let fresh = next.list.as_ref().unwrap().rows[0].key.clone();
+    run(
+        &mut runtime,
+        &mut app,
+        Command::Activate(panel, Some(old.clone())),
+    );
+    run(&mut runtime, &mut app, Command::ClickItem(panel, old, 0));
+    assert_eq!(notification(&runtime), None);
+    run(
+        &mut runtime,
+        &mut app,
+        Command::Activate(panel, Some(fresh)),
+    );
+    assert_eq!(notification(&runtime).as_deref(), Some("d9"));
+}
+
+#[test]
+fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() {
+    let mut runtime = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "large")
+        local items = {}
+        for i=1,10000 do
+          items[i] = {id=tostring(i), lines={{id="name",text="Result "..i},{id="status",text="Passed"}}}
+        end
+        b:replace(items)
+        naive.keymap.set("n", "<CR>", function(ctx) naive.notify(ctx.target.item) end, { buffer=b, target="item" })
+        ui.root(function() return ui.row {
+          ui.document {key="a", buffer=b}, ui.document {key="b", buffer=b}
+        } end)
+    "#).unwrap().runtime;
+    runtime
+        .lua
+        .load(
+            r#"
+        local lent = ...
+        local wrap = lent.wrap_source
+        wraps = 0
+        lent.wrap_source = function(...) wraps = wraps + 1; return wrap(...) end
+    "#,
+        )
+        .call::<()>(runtime.lent.clone())
+        .unwrap();
+    let mut app = App::default();
+    let panes = runtime.compose(&mut app, 100, 25);
+    let (a, b) = (panes[0].id, panes[1].id);
+    run(&mut runtime, &mut app, Command::FocusPanel(a));
+    runtime.compose(&mut app, 100, 25);
+    let start = runtime.lua.globals().get::<usize>("wraps").unwrap();
+    assert!(start >= 40000);
+    let key = |app: &App, keys: &str| {
+        Command::ListKey(a, keys.into(), app.focused_list().unwrap().document)
+    };
+    let delayed = key(&app, "<CR>");
+    for _ in 0..20 {
+        let next = key(&app, "j");
+        run(&mut runtime, &mut app, next);
+        runtime.compose(&mut app, 100, 25);
+    }
+    assert_eq!(runtime.lua.globals().get::<usize>("wraps").unwrap(), start);
+    run(&mut runtime, &mut app, delayed);
+    assert_eq!(notification(&runtime), None);
+    let other = key(&app, "<CR>");
+    run(&mut runtime, &mut app, Command::FocusPanel(b));
+    run(&mut runtime, &mut app, other);
+    assert_eq!(notification(&runtime), None);
+    run(&mut runtime, &mut app, Command::FocusPanel(a));
+    runtime.compose(&mut app, 100, 25);
+    let fresh = key(&app, "<CR>");
+    run(&mut runtime, &mut app, fresh);
+    assert_eq!(notification(&runtime).as_deref(), Some("11"));
 }

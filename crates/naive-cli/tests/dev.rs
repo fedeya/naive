@@ -179,6 +179,8 @@ fn scripts_drive_independent_clients_without_saving() {
         "runtime/tests/headless.lua",
         "runtime/tests/headless/activity.lua",
         "runtime/tests/headless/selection.lua",
+        "runtime/tests/headless/mounts.lua",
+        "runtime/tests/headless/footer.lua",
         "runtime/tests/headless/preview.lua",
         "runtime/tests/headless/plugins.lua",
         "runtime/tests/headless/sidebar.lua",
@@ -266,6 +268,23 @@ fn assistant_image_links_render_inside_and_outside_the_project() {
         &[
             "run",
             root.join("runtime/tests/images.lua").to_str().unwrap(),
+        ],
+    );
+}
+
+#[test]
+fn inbox_reads_one_document_in_multiple_placements() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    dev(
+        dir.path(),
+        &[
+            "--config",
+            root.join("examples/inbox.lua").to_str().unwrap(),
+            "run",
+            root.join("runtime/tests/headless/inbox.lua")
+                .to_str()
+                .unwrap(),
         ],
     );
 }

@@ -436,7 +436,11 @@ impl Runtime {
             "list",
             lua.create_function(|lua, key: String| {
                 let lists = lua.app_data_ref::<Lists>();
-                Ok(lists.and_then(|lists| lists.0.get(&key).cloned()).unzip())
+                let Some(lists) = lists else {
+                    return Ok((None, None, None));
+                };
+                let (spec, width) = lists.by_key.get(&key).cloned().unzip();
+                Ok((spec, width, Some(lists.token.clone())))
             })?,
         )?;
         lent.set(
@@ -458,11 +462,41 @@ impl Runtime {
                 },
             )?,
         )?;
+        lent.set(
+            "source_byte",
+            lua.create_function(|_, (text, byte): (String, usize)| {
+                use unicode_segmentation::UnicodeSegmentation;
+                Ok(text
+                    .grapheme_indices(true)
+                    .map(|(offset, _)| offset)
+                    .take_while(|offset| *offset <= byte)
+                    .last()
+                    .unwrap_or(0))
+            })?,
+        )?;
+        lent.set(
+            "wrap_source",
+            lua.create_function(|lua, (text, width): (String, u16)| {
+                // draft_rows reserves one column for an insertion caret.
+                let rows = lua.create_table()?;
+                for (offset, row) in naive_ui::draft_rows(&text, width.saturating_add(1)) {
+                    let part = lua.create_table()?;
+                    part.set("byte", offset)?;
+                    part.set("text", row)?;
+                    rows.raw_push(part)?;
+                }
+                Ok(rows)
+            })?,
+        )?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")
             .call(&lent)?;
+        lua.set_named_registry_value(
+            "naive.option_snapshot",
+            lent.get::<Function>("option_snapshot")?,
+        )?;
         api.get::<Table>("projects")?.set(
             "current",
             lua.create_function(|lua, ()| {
@@ -796,7 +830,12 @@ impl Runtime {
 
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
-        self.scene.invalidate(app, &msg);
+        // Delivering a callback has no visual effect of its own.
+        let background_callback = matches!(msg, Msg::Timer | Msg::Process(..) | Msg::Net(..));
+        let revision = self.scene.revision;
+        if !background_callback {
+            self.scene.invalidate(app, &msg);
+        }
         let version = |app: &App| {
             let current = app.current().map(|s| {
                 (
@@ -861,6 +900,9 @@ impl Runtime {
             _ => None,
         };
         let mut update = app.update(msg);
+        if background_callback {
+            update.redraw = false;
+        }
         if let Some((index, before)) = background
             && app.sessions()[index].background() != before
         {
@@ -944,6 +986,7 @@ impl Runtime {
                 _ => break,
             };
             update.effect = result.unwrap_or_else(|err| {
+                update.redraw = true;
                 if !background {
                     app.close_float();
                 }
@@ -966,6 +1009,14 @@ impl Runtime {
         }
         update = self.process_submissions(app, update);
         update.persist |= previous != version(app);
+        if background_callback {
+            update.redraw |= update.persist || update.effect != Effect::None;
+            if self.scene.revision != revision {
+                update.redraw = true;
+            } else if update.redraw {
+                self.scene.refresh();
+            }
+        }
         update
     }
 
@@ -1555,6 +1606,7 @@ impl Runtime {
             .map(parse_net)
             .collect::<mlua::Result<Vec<_>>>()?;
         if let Some(setup) = pending.get::<Option<Table>>("setup")? {
+            self.scene.refresh();
             let id = session_id(app, setup.get("id")?)?;
             match setup.get::<Option<String>>("reason")? {
                 Some(reason) => app.fail_setup(id, reason),
@@ -1601,6 +1653,7 @@ impl Runtime {
         }
         let mut acted = true;
         if pending.contains_key("close")? {
+            self.scene.refresh();
             app.close_float();
         }
         if let Some(opts) = pending.get::<Option<Table>>("restart")? {
@@ -1616,11 +1669,6 @@ impl Runtime {
             return Ok(app.dispatch(Command::Quit));
         }
         let promote = pending.get::<Option<usize>>("promote")?;
-        if let Some(id) = promote
-            && !app.promote(session_id(app, id)?)
-        {
-            return Ok(Effect::None);
-        }
         let organized = promote.is_some()
             || !links.is_empty()
             || !stages.is_empty()
@@ -1628,6 +1676,11 @@ impl Runtime {
             || !titles.is_empty();
         if organized {
             self.scene.refresh();
+        }
+        if let Some(id) = promote
+            && !app.promote(session_id(app, id)?)
+        {
+            return Ok(Effect::None);
         }
         // The rest of the callback assumes that these worked. A refusal has
         // already explained itself.
@@ -1666,12 +1719,14 @@ impl Runtime {
         }
         if let Some(key) = pending.get::<Option<String>>("release")? {
             app.release_window(&key).map_err(mlua::Error::runtime)?;
+            self.scene.refresh();
         }
         // First, so that a split, a zoom or a new terminal uses the new focus.
         if let Some(name) = pending.get::<Option<String>>("panel")?
             && let Some(command) = app.navigate(direction(&name)?)
         {
             app.dispatch(command);
+            self.scene.refresh();
         }
         let effect = if pending.get::<bool>("edit")? {
             app.edit_session()
@@ -1772,6 +1827,7 @@ impl Runtime {
                         spec.get("right")?,
                         spec.get("collapse_below")?,
                         spec.get("replace")?,
+                        spec.get::<Option<String>>("placement")?.as_deref(),
                     )
                 }
                 .map_err(mlua::Error::runtime)?;
@@ -1783,6 +1839,10 @@ impl Runtime {
                 } else {
                     Effect::None
                 }
+            } else if action == "place_window" {
+                app.place_window(spec.get("id")?, &spec.get::<String>("placement")?)
+                    .map_err(mlua::Error::runtime)?;
+                Effect::None
             } else if action == "focus_window" {
                 app.focus_window(spec.get("id")?)
                     .map_err(mlua::Error::runtime)?;
@@ -1791,40 +1851,39 @@ impl Runtime {
                 app.close_window(spec.get("id")?)
                     .map_err(mlua::Error::runtime)?;
                 Effect::None
+            } else if action == "follow" {
+                let target = spec.get::<mlua::AnyUserData>("target")?;
+                let (window, session) = *target.borrow::<(naive_client::PanelId, SessionId)>()?;
+                if self.scene.visible_panels().any(|id| id == window) {
+                    app.dispatch(Command::Read {
+                        window,
+                        session,
+                        anchor: None,
+                    })
+                } else {
+                    Effect::None
+                }
             } else {
-                let command = match action.as_str() {
-                    "follow" => {
-                        let target = spec.get::<mlua::AnyUserData>("target")?;
-                        let (window, session) =
-                            *target.borrow::<(naive_client::PanelId, SessionId)>()?;
-                        Command::Read {
-                            window,
-                            session,
-                            anchor: None,
-                        }
-                    }
-                    action => Command::Window(match action {
-                        "right" => WindowAction::SplitRight,
-                        "down" => WindowAction::SplitDown,
-                        "close" => WindowAction::Close,
-                        "zoom" => WindowAction::Zoom,
-                        "swap" => WindowAction::Swap,
-                        "resize" => WindowAction::Resize(spec.get("amount")?),
-                        "resize_cells" => WindowAction::ResizeCells(
-                            direction(&spec.get::<String>("direction")?)?,
-                            spec.get("amount")?,
-                        ),
-                        "previous_turn" => WindowAction::PreviousTurn,
-                        "next_turn" => WindowAction::NextTurn,
-                        "select_turn" => WindowAction::SelectTurn,
-                        "set_turn" => WindowAction::SetTurn {
-                            cursor: spec.get("cursor")?,
-                            selection: spec.get("selection")?,
-                        },
-                        _ => return Err(mlua::Error::runtime("Unknown window action")),
-                    }),
-                };
-                app.dispatch(command)
+                app.dispatch(Command::Window(match action.as_str() {
+                    "right" => WindowAction::SplitRight,
+                    "down" => WindowAction::SplitDown,
+                    "close" => WindowAction::Close,
+                    "zoom" => WindowAction::Zoom,
+                    "swap" => WindowAction::Swap,
+                    "resize" => WindowAction::Resize(spec.get("amount")?),
+                    "resize_cells" => WindowAction::ResizeCells(
+                        direction(&spec.get::<String>("direction")?)?,
+                        spec.get("amount")?,
+                    ),
+                    "previous_turn" => WindowAction::PreviousTurn,
+                    "next_turn" => WindowAction::NextTurn,
+                    "select_turn" => WindowAction::SelectTurn,
+                    "set_turn" => WindowAction::SetTurn {
+                        cursor: spec.get("cursor")?,
+                        selection: spec.get("selection")?,
+                    },
+                    _ => return Err(mlua::Error::runtime("Unknown window action")),
+                }))
             }
         } else if let Some(draft) = draft {
             if focus.is_some() || open.is_some() || float.is_some() || discover.is_some() {
@@ -1993,7 +2052,7 @@ impl Runtime {
                 app.resolve(open.get("path")?, intent)
             }
         } else {
-            acted = organized || pending.contains_key("commit")?;
+            acted = false;
             Effect::None
         };
         if let Some(cursor) = pending.get::<Option<Table>>("list_cursor")?
@@ -2008,7 +2067,7 @@ impl Runtime {
             app.panels.set_anchor(panel, anchor);
             acted = true;
         }
-        if acted || pending.contains_key("redraw")? {
+        if acted || float.is_some() || pending.contains_key("redraw")? {
             self.scene.refresh();
         }
         if let Some((spec, float)) = float {

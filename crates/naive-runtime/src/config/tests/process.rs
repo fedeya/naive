@@ -55,9 +55,11 @@ fn a_dialog_can_follow_a_process_and_stop_it() {
             cwd = "~/app", env = { CI = "1" }, stdin = "y", timeout = 1500,
             on_stdout = function(more)
               for _, line in ipairs(more) do lines[#lines + 1] = line end
+              ui.redraw()
             end,
           }, function(result)
             lines[#lines + 1] = "code " .. result.code .. result.stdout
+            ui.redraw()
           end)
           naive.ui.float({
             mode = "normal",
@@ -83,7 +85,7 @@ fn a_dialog_can_follow_a_process_and_stop_it() {
     assert!(runtime.update(&mut app, Msg::Process(*id, output)).redraw);
     press(&mut runtime, &mut app, "x");
     assert_eq!(runtime.process_requests(), [ProcessRequest::Kill(*id)]);
-    runtime.update(&mut app, exit(*id, "", None));
+    assert!(runtime.update(&mut app, exit(*id, "", None)).redraw);
     let view = runtime.float(&mut app, 80, 24).unwrap();
     let FloatNode::Text { lines, .. } = &view.views[0].1 else {
         panic!()
@@ -483,4 +485,90 @@ fn binary_output_can_be_decoded_and_drawn_in_lists_and_workspace_text() {
         assert_eq!(row.cells.len(), 4);
         assert!(row.graphic.is_some());
     }
+}
+
+#[test]
+fn background_work_is_quiet_until_a_notification_or_error() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.defer(0, function()
+            naive.system({"git"}, {}, function()
+              naive.system({"gh"}, {}, function()
+                naive.notify("Updated")
+              end)
+            end)
+          end)
+        end)
+    "#,
+    );
+    run(&mut rt, &mut app, key);
+    assert!(!rt.update(&mut app, Msg::Timer).redraw);
+    let id = start(&mut rt)[0].0;
+    assert!(!rt.update(&mut app, exit(id, "", None)).redraw);
+    let id = start(&mut rt)[0].0;
+    assert!(rt.update(&mut app, exit(id, "", None)).redraw);
+    assert_eq!(notification(&rt).as_deref(), Some("Updated"));
+    rt.lua
+        .load("naive.defer(0, function() error('failed') end)")
+        .exec()
+        .unwrap();
+    assert!(rt.update(&mut app, Msg::Timer).redraw);
+    assert!(app.notice().unwrap().contains("failed"));
+}
+
+#[test]
+fn a_quiet_callback_preserves_a_pending_layout_change() {
+    use naive_ui::Workspace;
+    let (mut rt, mut app, key) = setup(
+        r#"
+        local ui = naive.ui
+        local label = "before"
+        builds = 0
+        ui.root(function()
+          builds = builds + 1
+          return ui.text(label)
+        end)
+        naive.keymap.set("n", "P", function()
+          naive.defer(0, function()
+            label = "after"
+            ui.redraw()
+            ui.redraw()
+            naive.defer(0, function() naive.after_action(function() end) end)
+          end)
+        end)
+        "#,
+    );
+    app.open("/a".into());
+    run(&mut rt, &mut app, key);
+    rt.compose(&mut app, 40, 8);
+    let builds = rt.lua.globals().get::<usize>("builds").unwrap();
+    assert!(rt.update(&mut app, Msg::Timer).redraw);
+    assert!(!rt.update(&mut app, Msg::Timer).redraw);
+    let panel = rt.compose(&mut app, 40, 8)[0].id;
+    let lines = app.panels.get(panel).unwrap().lines.as_ref().unwrap();
+    assert_eq!(lines, &["after"]);
+    assert_eq!(rt.lua.globals().get::<usize>("builds").unwrap(), builds + 1);
+    assert!(!rt.update(&mut app, Msg::Timer).redraw);
+    rt.compose(&mut app, 40, 8);
+    assert_eq!(rt.lua.globals().get::<usize>("builds").unwrap(), builds + 1);
+}
+
+#[test]
+fn deferred_dialog_actions_request_frames_automatically() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.defer(0, function()
+            naive.ui.float({ view = naive.ui.text("Dialog"), width = 12, height = 2 })
+            naive.defer(0, naive.ui.close)
+          end)
+        end)
+        "#,
+    );
+    run(&mut rt, &mut app, key);
+    assert!(rt.update(&mut app, Msg::Timer).redraw);
+    assert!(app.float().is_some());
+    assert!(rt.update(&mut app, Msg::Timer).redraw);
+    assert!(app.float().is_none());
 }

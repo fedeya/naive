@@ -21,7 +21,7 @@ use std::{
 
 use agents::{Agents, Call};
 use naive_backend::Event as BackendEvent;
-use naive_client::{App, Command, Effect, Msg, ProcessEvent, Setup};
+use naive_client::{App, Command, Effect, Msg, Setup};
 use naive_runtime::{Runtime, config};
 use naive_tui::{Farewell, Tui};
 use tokio::{
@@ -357,9 +357,7 @@ async fn event_loop(
     loop {
         let immediate = !matches!(
             msg,
-            Msg::Agent(_)
-                | Msg::Process(_, ProcessEvent::Output(..) | ProcessEvent::Data(_))
-                | Msg::Net(..)
+            Msg::Agent(_) | Msg::Process(..) | Msg::Net(..) | Msg::Timer
         );
         let command = matches!(msg, Msg::Command(_));
 

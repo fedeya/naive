@@ -38,9 +38,17 @@ local function world()
     return false
   end
   naive.system = function(argv, _, done)
-    gh.calls, gh.url = gh.calls + 1, argv[4]
-    done(gh.fail and { code = 1, stdout = "", stderr = gh.fail .. "\nmore" }
-      or { code = 0, stdout = gh.state .. "\n", stderr = "" })
+    t.eq({ "gh", "auth", "token", "--hostname", "github.com" }, argv)
+    done({ code = 0, stdout = "test-token" })
+  end
+  naive.net.request = function(url, opts, done)
+    t.eq("https://api.github.com/graphql", url)
+    local vars = naive.json.decode(opts.body).variables
+    gh.calls = gh.calls + 1
+    gh.url = "https://github.com/" .. vars.owner .. "/" .. vars.name .. "/pull/" .. vars.number
+    if gh.fail then return done({ error = gh.fail }) end
+    local reply = { data = { repository = { pullRequest = { state = gh.state } } } }
+    done({ status = 200, body = naive.json.encode(reply) })
   end
   naive.notify = function(text) table.insert(gh.notices, text) end
   return session, sent, function(time)

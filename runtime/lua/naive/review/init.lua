@@ -13,6 +13,7 @@ local tabs = {
   { name = "Diff", key = "gd", short = "Diff" },
   { name = "Comments", key = "gc", short = "Chat" },
   { name = "Checks", key = "gs", short = "CI" },
+  { name = "Commits", key = "gh", short = "Log" },
 }
 
 local review_kind = {}
@@ -34,6 +35,7 @@ end
 
 local function invalidate(model)
   for _, view in pairs(resources.states(model.resource)) do view.rows = nil end
+  if resources.visible(model.resource) then ui.redraw() end
 end
 
 -- The files endpoint returns a patch per file. Cache it across check updates,
@@ -62,8 +64,27 @@ local function load(pr, resource)
   end)
 end
 
+-- Tick the elapsed labels locally between GitHub snapshots.
+local function tick(pr)
+  if not pr.checks or not pr.checks.pending or pr.ticking then return end
+  pr.ticking = true
+  naive.defer(1000, function()
+    pr.ticking = nil
+    if pr.closed then return end
+    for _, view in pairs(resources.states(pr.resource)) do
+      if view.tab == "Checks" and active(view) then
+        view.rows = nil
+        ui.redraw()
+        tick(pr)
+      end
+    end
+  end)
+end
+
 local function details(pr)
+  if pr.tab == "Checks" then tick(pr.model) end
   if pr.tab == "Comments" or (pr.tab == "Diff" and pr.expanded.Changes) then load(pr.model, "files") end
+  if pr.tab == "Commits" then load(pr.model, "commits") end
   if pr.tab == "Overview" then load(pr.model, "stack") end
   load(pr.model, "threads")
 end
@@ -80,10 +101,13 @@ local function refresh(pr)
       local changed = not old or old.headRefOid ~= data.headRefOid or old.baseRefOid ~= data.baseRefOid
       if changed then
         pr.files, pr.threads, pr.pending, pr.errors = nil, nil, {}, {}
+        pr.commits, pr.patches = nil, {}
         order.cancel(pr)
         pr.open_threads, pr.guide = nil, nil
         for _, view in pairs(resources.states(pr.resource)) do
-          if view.cursors then view.cursors.Diff, view.last_thread = nil, nil end
+          if view.cursors then
+            view.cursors.Diff, view.cursors.Commits, view.last_thread, view.commit = nil, nil, nil, nil
+          end
           for key in pairs(view.expanded or {}) do
             if key:match("^hunk:") or key:match("^step:") then view.expanded[key] = nil end
           end
@@ -92,8 +116,13 @@ local function refresh(pr)
       -- Other pull requests change the stack without touching this one, so ask
       -- again after a while. A walk costs one request per level.
       local moved = changed or old.state ~= data.state or old.baseRefName ~= data.baseRefName
+      local native = type(data.stack) == "table"
+      if moved or native or (old and type(old.stack) == "table") then
+        pr.pending.stack, pr.stack, pr.stack_at, pr.errors.stack = nil, nil, nil, nil
+      end
       if moved or os.time() - (pr.stack_at or 0) >= 120 then pr.due.stack = true end
-      pr.data, pr.checks, pr.due.threads = data, checks(data), true
+      pr.data, pr.checks, pr.due.threads = data, checks.collect(data), true
+      if native then load(pr, "stack") end
       for _, view in pairs(resources.states(pr.resource)) do
         if view.model and active(view) then details(view) end
       end
@@ -114,14 +143,38 @@ local function conflicting(pr)
   return pr.data and pr.data.state == "OPEN" and pr.data.mergeable == "CONFLICTING"
 end
 
+local function branch_action(pr)
+  if not pr.data or pr.data.state ~= "OPEN" or pr.error or pr.writing then return end
+  if conflicting(pr) then return "fix" end
+  if pr.data.viewerCanUpdateBranch then return "update" end
+end
+
+local function resolve(pr)
+  for _, session in ipairs(naive.sessions.list({ writable = true })) do
+    if session.id == pr.session and session.active and not session.busy then
+      naive.sessions.follow_up(pr.session, ("Resolve merge conflicts for %s (expected head %s). " ..
+        "Verify the repository, PR head and base before editing. Stop if the head changed or the checkout is unsafe. " ..
+        "Merge the current PR base into its head, preserve unrelated work, run relevant tests and push the resolution " ..
+        "to the PR branch without force. Do not merge the PR."):format(pr.url, pr.data.headRefOid))
+      return
+    end
+  end
+  naive.notify("Wait for an idle, writable session")
+end
+
 local function submit(view, reviewed, action, payload)
   local pr = view.model
   if not active(view) or pr.writing or pr.loading or pr.error or pr.data.headRefOid ~= reviewed.headRefOid
     or pr.data.baseRefOid ~= reviewed.baseRefOid or pr.data.baseRefName ~= reviewed.baseRefName
-    or (action ~= "comments" and action ~= "reply" and not mergeable(pr)) then
+    or pr.data.headRefName ~= reviewed.headRefName
+    or (action == "merge" and type(pr.data.stack) == "table")
+    or ((action == "merge" or action == "reviews") and not mergeable(pr))
+    or ((action == "fix" or action == "update") and branch_action(pr) ~= action)
+    or (action == "merge_stack" and (not pr.stack or pr.stack.number ~= payload.stack.number)) then
     naive.notify("PR changed or refreshing · review it again")
     return
   end
+  if action == "fix" then return resolve(pr) end
   if action == "reply" then
     local available = false
     for _, thread in ipairs(pr.threads or {}) do
@@ -133,11 +186,16 @@ local function submit(view, reviewed, action, payload)
     end
   end
   pr.writing, pr.message = action, nil
-  local function finish(err)
+  invalidate(pr)
+  local function finish(err, status)
     pr.writing = nil
-    local success = { merge = "Merged", reviews = "Approved", comments = "Comment posted", reply = "Reply posted" }
+    invalidate(pr)
+    local success = {
+      update = "Branch update requested", merge = "Merged", reviews = "Approved",
+      comments = "Comment posted", reply = "Reply posted",
+    }
     pr.message = err
-    naive.notify(pr.repo .. " #" .. pr.number .. " · " .. (err or success[action]))
+    naive.notify(pr.repo .. " #" .. pr.number .. " · " .. (err or status or success[action]))
     if not err and action == "reply" then
       -- Discard any in-flight snapshot that predates the reply.
       pr.pending.threads = nil
@@ -148,9 +206,17 @@ local function submit(view, reviewed, action, payload)
       pr.data.state = "MERGED"
       require("naive.github").refresh_link(pr.session, pr.url)
     end
+    if not err and action == "merge_stack" then
+      for i = 1, payload.count do
+        local url = "https://github.com/" .. pr.repo .. "/pull/" .. payload.stack.entries[i].number
+        require("naive.github").refresh_link(pr.session, url)
+      end
+    end
     pr.expire()
   end
-  if action == "reply" then api.reply(payload.id, payload.body, finish)
+  if action == "update" then api.update(payload, finish)
+  elseif action == "merge_stack" then api.merge_stack(pr, payload, finish)
+  elseif action == "reply" then api.reply(payload.id, payload.body, finish)
   else api.write(pr, action, payload, finish) end
 end
 
@@ -160,6 +226,7 @@ local function write(pr, action, item)
     return
   end
   local reviewed = pr.data
+  if action == "merge" and type(reviewed.stack) == "table" then action = "merge_stack" end
   local function send(payload) submit(pr, reviewed, action, payload) end
   if action == "reply" then
     local thread = item and item.thread
@@ -178,6 +245,14 @@ local function write(pr, action, item)
   elseif action == "comments" then
     local body = ui.input("Post to " .. pr.repo .. " #" .. pr.number .. " · Enter sends")
     if body and body:find("%S") then send({ body = body }) end
+  elseif action == "fix" or action == "update" then
+    if branch_action(pr) ~= action then return naive.notify("Branch action unavailable") end
+    dialogs.branch(pr, action, send)
+  elseif action == "merge_stack" then
+    if not pr.stack or not pr.stack.number or reviewed.state ~= "OPEN" then
+      return naive.notify(pr.errors.stack or "Open a native GitHub stack first")
+    end
+    dialogs.stack(pr, send)
   elseif not mergeable(pr) then
     naive.notify("Open a non-draft pull request first")
   elseif action == "merge" then
@@ -352,12 +427,22 @@ function M.menu()
     items[#items + 1] = { label, reading_order, "gk" }
   end
   items[#items + 1] = { "Refresh", pr.reload, "R" }
-  items[#items + 1] = { "Open on GitHub", browser }
+  items[#items + 1] = { "Open PR on GitHub", browser, "go" }
   items[#items + 1] = { "Close", close, "q" }
   items[#items + 1] = { "Post comment…", function() write(pr, "comments") end, "c" }
   if mergeable(pr) then
     items[#items + 1] = { "Approve…", function() write(pr, "reviews") end, "a" }
-    if not conflicting(pr) then items[#items + 1] = { "Merge…", function() write(pr, "merge") end, "m" } end
+    if type(pr.data.stack) ~= "table" and not conflicting(pr) then
+      items[#items + 1] = { "Merge…", function() write(pr, "merge") end, "m" }
+    end
+  end
+  local branch = branch_action(pr)
+  if branch then
+    local fix = branch == "fix"
+    items[#items + 1] = { fix and "Resolve with agent…" or "Update branch…", function() write(pr, branch) end, fix and "f" or "u" }
+  end
+  if pr.stack and pr.stack.number and pr.data.state == "OPEN" then
+    items[#items + 1] = { "Merge stack…", function() write(pr, "merge_stack") end, "M" }
   end
   local item = ui.select(items, {
     prompt = pr.repo .. " #" .. pr.number,
@@ -412,8 +497,22 @@ local function go_comments(pr, item)
   return key
 end
 
+local function commit_patch(pr, oid)
+  pr.commit, pr.rows = pr.commit ~= oid and oid or nil, nil
+  local model, patches = pr.model, pr.patches
+  if not pr.commit or (patches[oid] and not patches[oid].error) then return end
+  patches[oid] = {}
+  api.patch(pr, oid, function(files, err)
+    if model.closed or patches ~= model.patches then return end
+    patches[oid] = { files = files, error = err }
+    invalidate(model)
+  end)
+end
+
 local function shortcuts(pr, buffer)
   local keys = {
+    go = function() browser(pr) end,
+    gh = function() return switch(pr, "Commits") end,
     gd = function(item) return go_diff(pr, item) end,
     gc = function(item) return go_comments(pr, item) end,
     gs = function() return switch(pr, "Checks") end,
@@ -427,6 +526,9 @@ local function shortcuts(pr, buffer)
     ["?"] = dialogs.help,
     R = pr.reload, q = function() close(pr) end,
     m = function() write(pr, "merge") end,
+    M = function() write(pr, "merge_stack") end,
+    f = function() write(pr, "fix") end,
+    u = function() write(pr, "update") end,
     c = function() write(pr, "comments") end,
     r = function(item) write(pr, "reply", item) end,
     a = function() write(pr, "reviews") end,
@@ -484,8 +586,8 @@ local function tab_bar(pr, width)
   end
   local labels, remaining = {}, width
   for i, tab in ipairs(tabs) do
-    local name = width < 16 and tab.short:sub(1, 1) or width < 34 and tab.short or tab.name
-    labels[i] = width > 75 and (name .. " (" .. tab.key .. ")") or name
+    local name = width < 21 and tab.short:sub(1, 1) or width < 38 and tab.short or tab.name
+    labels[i] = width > 82 and (name .. " (" .. tab.key .. ")") or name
     local badge = badges[tab.name]
     remaining = remaining - #labels[i] - (badge and naive.str.width(badge.text) or 0)
   end
@@ -515,17 +617,24 @@ local function footer(pr, width)
   local hint = width >= 44 and "  h/l tabs   " or "  "
   if width >= 55 and (pr.tab == "Diff" or pr.tab == "Comments") then hint = hint .. "Tab fold   " end
   local action = pr.loading and "Updating" or "Refresh"
-  local merge = mergeable(pr) and not conflicting(pr) and "Merge…" or pr.writing and "Saving…" or ""
+  local merge = ""
+  if pr.writing then merge = "Saving…"
+  elseif pr.stack and pr.stack.number and pr.data.state == "OPEN" then merge = "Merge stack…"
+  elseif mergeable(pr) and type(pr.data.stack) ~= "table" and not conflicting(pr) then merge = "Merge…" end
   local gap = math.max(1, width - naive.str.width(hint .. "? keys" .. action .. merge) - 5)
   local line = {
     ui.span(hint, "muted"), link("? keys", "info", dialogs.help), ui.span(string.rep(" ", gap)),
     link(action, "muted", pr.reload), background = "prompt",
   }
-  if merge ~= "" then line[#line + 1] = link("   " .. merge, "accent", function() write(pr, "merge") end) end
+  if merge ~= "" then
+    local label = "   " .. merge
+    line[#line + 1] = pr.writing and ui.span(label, "muted") or link(label, "accent", function() write(pr, "merge") end)
+  end
   return bar(line, "footer")
 end
 
 function M.view(pr, width, height)
+  pr.branch_action = branch_action(pr)
   if not pr.rows or pr.width ~= width then pr.rows, pr.width = rows(pr, width), width end
   local buffer = pr.rows
   for key, action in pairs(shortcuts(pr, buffer)) do buffer:map(key, action) end
@@ -540,6 +649,8 @@ function M.view(pr, width, height)
         return { item.line }
       end,
       on_activate = function(item, column)
+        if item.commit then commit_patch(pr, item.commit) return item.id end
+        if item.action then write(pr, item.action) return item.id end
         if item.open_image then item.open_image(column) return item.id end
         if item.url then require("naive.links").open(item.url) return item.id end
         if item.reply then write(pr, "reply", item) end

@@ -5,17 +5,6 @@ local spec = modal.list.spec
 spec.visual.x = "ignore"
 spec.copied = require("naive.clipboard").yanked
 
-function spec.position()
-  local rows = naive.ui.selection()
-  if rows then return rows.cursor, rows.anchor, #rows.all end
-end
-
-function spec.select(cursor, anchor)
-  local rows = naive.ui.selection()
-  if not rows then return end
-  naive.ui.set_cursor(rows.list, rows.all[cursor].id, anchor and rows.all[anchor].id)
-end
-
 function spec.read(first, last)
   local rows = naive.ui.selection()
   if not rows then return end

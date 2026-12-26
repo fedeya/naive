@@ -106,12 +106,15 @@ impl TurnView<'_> {
         status(&ctx, turn)?;
         ctx.set("window", window.get())?;
         ctx.set("session", turn.id.session.index() + 1)?;
+        // A dialog or timer can outlive the draw. Enable its fixed targets
+        // only once the footer and all its visible spans have rendered.
+        let draw = self.lua.create_table()?;
         if app.reading(window, turn.id.session) {
             let target = self.lua.create_any_userdata((window, turn.id.session))?;
             let follow = self
                 .lent
                 .get::<Function>("follow")?
-                .call::<Function>(target)?;
+                .call::<Function>((target, &draw))?;
             ctx.set("follow", follow)?;
         }
         ctx.set("width", width)?;
@@ -135,10 +138,11 @@ impl TurnView<'_> {
         }
         ctx.set("elapsed_ms", start.elapsed().as_millis() as u64)?;
         if let Some(run) = app.interrupt_target() {
-            let interrupt = self
-                .lent
-                .get::<Function>("interrupt")?
-                .call::<Function>((run.session.index() + 1, run.index))?;
+            let interrupt = self.lent.get::<Function>("interrupt")?.call::<Function>((
+                run.session.index() + 1,
+                run.index,
+                &draw,
+            ))?;
             ctx.set("interrupt", interrupt)?;
         }
         let (rows, delay): (Option<Table>, Option<u32>) = self.lua.scope(|scope| {
@@ -159,6 +163,7 @@ impl TurnView<'_> {
         };
         let mut text = text::styled_text(rows, height, actions)?;
         if !text.lines.is_empty() {
+            draw.raw_set("published", true)?;
             text.redraw_after = delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
         }
         Ok(text)
@@ -173,6 +178,7 @@ impl Runtime {
         width: u16,
         height: u16,
     ) -> Result<naive_ui::StyledText> {
+        self.scene.span_actions.remove(&window);
         let render = match self
             .scene
             .sources

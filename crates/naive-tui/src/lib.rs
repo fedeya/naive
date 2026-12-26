@@ -473,6 +473,7 @@ impl Tui {
         }
         let point = Position::new(mouse.column, mouse.row);
         if app.float().is_none()
+            && !self.hits.over_window(point)
             && let Some(divider) = app.divider_at(point.x, point.y)
         {
             self.divider = Some(divider);

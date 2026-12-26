@@ -29,6 +29,9 @@ return function(lent, request)
     return entry
   end
 
+  local documents = require("naive.buffers")(lent, entry_for)
+  naive.buffers = documents.api
+
   function M.create(spec)
     assert(type(spec.render) == "function", "expected render(win)")
     local resource = lent.new_resource()
@@ -100,6 +103,7 @@ return function(lent, request)
     local view = views[win.id]
     win.uri = win.resource.uri
     win.state = view and view.state
+    win.primary = view and view.primary
     return win
   end
 
@@ -128,6 +132,7 @@ return function(lent, request)
     local best
     for _, win in ipairs(windows.list()) do
       if (not filter.group or filter.group == win.group) and (not filter.resource or filter.resource == win.resource)
+          and (not filter.primary or filter.primary == win.primary)
           and (not filter.uri or filter.uri == win.uri)
           and (filter.visible == nil or filter.visible == win.visible) then
         if win.focused then return win end
@@ -181,28 +186,46 @@ return function(lent, request)
 
   function windows.set_resource(id, resource)
     local win = assert(windows.get(id), "window closed")
-    if resource == win.resource then return end
+    local primary = documents.buffer(resource)
+    if primary then resource = primary.resource end
+    if resource == win.resource and (not primary or primary == win.primary) then return end
     ui._check_window(resource, windows.session())
     request {
       action = "set_resource", id = id, resource = resource,
-      mounted = function() attach(id, resource) end,
+      mounted = function() attach(id, resource).primary = primary end,
     }
+  end
+
+  local function placement(opts)
+    assert((opts.split and 1 or 0) + (opts.float and 1 or 0) + (opts.maximized and 1 or 0) <= 1,
+      "choose one placement")
+    assert(not opts.split or opts.split == "right" or opts.split == "down", "expected right or down")
+    return opts.float and "float" or opts.maximized and "maximized" or opts.split
+  end
+
+  function windows.place(id, opts)
+    request { action = "place_window", id = id, placement = assert(placement(opts), "expected a placement") }
   end
 
   function windows.open(resource, opts)
     opts = opts or {}
+    local primary = documents.buffer(resource)
+    if primary then resource = primary.resource end
+    local place = placement(opts)
+    assert(not (opts.float and (opts.tab or opts.replace)), "a float needs a sibling")
+    assert(not opts.float or primary, "expected a buffer for a floating window")
     assert(not (opts.tab and (opts.split or opts.replace)), "choose a tab, a split or a replacement")
-    assert(not opts.split or opts.split == "right" or opts.split == "down", "expected right or down")
     assert(not opts.state or type(opts.state) == "table", "expected initial window state")
     ui._check_window(resource, windows.session())
     if opts.reuse then
-      local win = windows.find { resource = resource }
+      local win = windows.find { resource = resource, primary = primary }
       if win then return windows.focus(win.id) end
     end
     request {
       action = "open_resource", resource = resource, tab = opts.tab, right = opts.split ~= "down",
       collapse_below = opts.collapse_below or 0, replace = opts.replace,
-      mounted = function(id) attach(id, resource, opts.state) end,
+      placement = not opts.split and place or nil,
+      mounted = function(id) attach(id, resource, opts.state).primary = primary end,
     }
   end
 
@@ -217,31 +240,28 @@ return function(lent, request)
 
   -- Reconcile once after composing the complete frame. Hidden leaves
   -- retain their state. The first and last visible views drive events.
-  function ui._finish_windows(live, retained, session, drafts)
-    for id, draft in pairs(drafts) do
-      live[id] = draft
-      attach(id, draft).drawn = true
+  function ui._finish_windows(live, retained, session, drawn, frames, composed)
+    local visible_resources = {}
+    for id, resource in pairs(live) do
+      local view = attach(id, resource)
+      view.visible = drawn[id] == true
+      if view.visible then visible_resources[resource] = true end
     end
-    for id, resource in pairs(live) do attach(id, resource) end
     for id, view in pairs(views) do
-      if not live[id] then
-        detach(id, view)
-      else
-        view.visible, view.drawn = view.drawn == true, nil
-        if view.visible then specs[view.resource].drawn = true end
-      end
+      if not live[id] then detach(id, view) end
     end
+    local pins = documents.publish(live, drawn, frames, mounted, visible_resources, composed)
     for resource, entry in pairs(mounted) do
-      local visible = entry.drawn == true
-      entry.drawn = nil
+      local visible = visible_resources[resource] == true
       if visible ~= entry.visible then
         entry.visible = visible
         entry.events.emit(visible and "visible" or "hidden", { resource = resource })
       end
-      if not next(entry.states) and not retained(resource) then
+      if not next(entry.states) and not pins[resource] and not retained(resource) then
         mounted[resource] = nil
         if entry.key then
           named[entry.key], entry.disposed = nil, true
+          documents.dispose(entry)
         end
         entry.events.emit("dispose", { resource = resource })
       end
@@ -255,12 +275,13 @@ return function(lent, request)
 
   function M._prepare(win)
     local view = attach(win.id, win.resource)
+    win.primary = view.primary
     win.uri, win.state, win.key = win.resource.uri, view.state, key
     local render = specs[win.resource].spec.render
     win.view = function()
       assert(render, "call win:view() once per window")
       local draw = render
-      view.drawn, win.view, render = true, nil, nil
+      win.view, render = nil, nil
       return draw(win)
     end
   end

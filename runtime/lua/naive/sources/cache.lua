@@ -13,6 +13,7 @@ return function(loading, ttl, lookup)
           snapshot.waiting = nil
           naive.defer(items and ttl or 10000, function() cache[key] = nil end)
           for _, update in ipairs(waiting) do update() end
+          naive.ui.redraw()
         end)
       end)
     end

@@ -6,7 +6,7 @@ local rows = require("naive.session_rows")
 ---@param ctx Naive.Context
 ---@return Naive.Node?
 return function(ctx)
-  local settled = organize.outline(ctx.sessions).settled
+  local settled = organize.sidebar_outline(ctx).settled
   if #settled == 0 then return end
   local section = organize.settled
   local folded = organize.folded(section)

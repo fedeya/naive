@@ -216,11 +216,141 @@ https://github.com/demo/naive/blob/abc1234/path.lua#L1-L4
   t.eq("`path.lua:1-4`\n**P1  Check**", preview)
 end)
 
+local origin = "https://api.github.com/"
+local timeout = "error sending request · operation timed out"
+
+local function sign_in()
+  local defer = naive.defer
+  naive.defer = function(ms, ...)
+    if ms ~= 60000 then return defer(ms, ...) end
+  end
+  naive.system = function(argv, _, done)
+    if not done then return end
+    t.eq({ "gh", "auth", "token", "--hostname", "github.com" }, argv)
+    done({ code = 0, stdout = "test-token\n" })
+  end
+end
+
+t.it("keeps file pages on the API host and discards partial results on failure", function()
+  local api = require("naive.review.api")
+  sign_in()
+  local page, result, fail = 0
+  naive.net.request = function(url, opts, done)
+    page = page + 1
+    t.eq(origin .. "repos/demo/app/pulls/1/files?per_page=100&page=" .. page, url)
+    t.eq("GET", opts.method)
+    t.eq(false, opts.redirect)
+    t.eq("Bearer test-token", opts.headers.Authorization)
+    if page == 1 then
+      done({ status = 200, headers = { link = '<https://example.org/>; rel="next"' }, body = '[{"filename":"a"}]' })
+    elseif fail then
+      done({ status = 403, body = '{"message":"Access denied"}' })
+    else
+      done({ status = 200, headers = {}, body = '[{"filename":"b"}]' })
+    end
+  end
+  local function read(files, err) result = files or err end
+  local pr = { repo = "demo/app", number = 1 }
+  api.files(pr, read)
+  t.eq({ { filename = "a" }, { filename = "b" } }, result)
+  fail, page = true, 0
+  api.files(pr, read)
+  t.eq("Access denied", result)
+end)
+
+t.it("shares credentials for reads, refreshes rejected tokens and checks the account before a write", function()
+  local api = require("naive.review.api")
+  local pr = { repo = "demo/app", number = 1 }
+  local tokens, calls, expire = 0, {}
+  naive.defer = function(ms, run)
+    t.eq(60000, ms)
+    expire = run
+  end
+  naive.system = function(_, _, done)
+    tokens = tokens + 1
+    done({ code = 0, stdout = "token" .. tokens .. "\n" })
+  end
+  naive.net.request = function(_, opts, done)
+    calls[#calls + 1] = opts.headers.Authorization
+    if #calls == 2 or opts.method == "POST" then return done({ status = 401, body = '{"message":"Expired"}' }) end
+    done({ status = 200, body = "[]", headers = {} })
+  end
+  local function files(items, err) assert(items, err) end
+  api.files(pr, files)
+  api.files(pr, files)
+  expire()
+  api.files(pr, files)
+  api.write(pr, "comments", { body = "Hello" }, function(err) t.eq("Expired", err) end)
+  t.eq({ "Bearer token1", "Bearer token1", "Bearer token2", "Bearer token3", "Bearer token4" }, calls)
+end)
+
+t.it("stops before HTTP if gh cannot supply a credential", function()
+  naive.system = function(_, _, done) done({ code = 1, stdout = "sensitive", stderr = "sensitive" }) end
+  naive.net.request = function() error("Unexpected HTTP request") end
+  local failure
+  require("naive.review.api").files({ repo = "demo/app", number = 1 }, function(_, err) failure = err end)
+  t.eq("Sign in to GitHub with gh auth login", failure)
+end)
+
+t.it("retries the same GitHub query once after a transport timeout", function()
+  local api = require("naive.review.api")
+  local retry, request, result
+  naive.defer = function(ms, run)
+    assert(ms > 0 and not retry)
+    retry = run
+  end
+  sign_in()
+  naive.net.request = function(url, opts, done)
+    t.eq(origin .. "graphql", url)
+    t.eq("POST", opts.method)
+    t.eq("application/json", opts.headers["Content-Type"])
+    if not request then
+      request = opts.body
+      return done({ error = timeout })
+    end
+    t.eq(request, opts.body)
+    done({ status = 200, headers = {}, body = '{"data":{"repository":{"pullRequest":{"headRefOid":"abc"}}}}' })
+  end
+  api.activity({ repo = "demo/app", number = 1 }, function(pull, err)
+    assert(not result and not err, err)
+    result = pull.headRefOid
+  end)
+  assert(retry and not result)
+  retry()
+  t.eq("abc", result)
+end)
+
+t.it("bounds REST retries and never repeats writes or certificate failures", function()
+  local api = require("naive.review.api")
+  local pr = { repo = "demo/app", number = 1 }
+  local calls, message, errors = 0, timeout, {}
+  naive.defer = function(_, run)
+    t.eq(1, calls)
+    run()
+  end
+  sign_in()
+  naive.net.request = function(_, _, done)
+    calls = calls + 1
+    done({ error = message })
+  end
+  local function failed(err) errors[#errors + 1] = err end
+  local function files(_, err) failed(err) end
+  api.files(pr, files)
+  t.eq(2, calls)
+  api.reply("thread", "Hello", failed)
+  api.write(pr, "comments", { body = "Hello" }, failed)
+  message = "tls: failed to verify certificate"
+  api.files(pr, files)
+  t.eq(5, calls)
+  t.eq({ timeout, timeout, timeout, message }, errors)
+end)
+
 t.it("rejects an incomplete or mixed revision instead of publishing a partial overview", function()
   local api = require("naive.review.api")
   local second = "b"
-  naive.system = function(_, opts, done)
-    local vars = naive.json.decode(opts.stdin).variables
+  sign_in()
+  naive.net.request = function(_, opts, done)
+    local vars = naive.json.decode(opts.body).variables
     local pull = { state = "OPEN", headRefOid = vars.reviews and second or "a", changedFiles = 0 }
     if not vars.reviews then
       pull.comments = { nodes = {}, pageInfo = { hasNextPage = false } }
@@ -229,7 +359,7 @@ t.it("rejects an incomplete or mixed revision instead of publishing a partial ov
     else
       assert(vars.reviews == "next" and not vars.withComments and not vars.withChecks)
     end
-    done({ code = 0, stdout = naive.json.encode({ data = { repository = { pullRequest = pull } } }) })
+    done({ status = 200, headers = {}, body = naive.json.encode({ data = { repository = { pullRequest = pull } } }) })
   end
   local function read()
     local result
@@ -462,10 +592,11 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
     end)
   end
   naive.agent.providers.test = waiting
-  naive.system = function(argv, opts, done)
-    local reply = { files }
-    if argv[3] == "graphql" then
-      local threads = naive.json.decode(opts.stdin).query:find("reviewThreads", 1, true)
+  sign_in()
+  naive.net.request = function(url, opts, done)
+    local reply = files
+    if url == origin .. "graphql" then
+      local threads = naive.json.decode(opts.body).query:find("reviewThreads", 1, true)
       local empty = naive.json.decode("[]")
       reply = { data = { repository = { pullRequest = threads
         and { headRefOid = head, reviewThreads = connection(empty) }
@@ -473,7 +604,7 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
           headRefName = "test", baseRefName = "main", additions = 3, deletions = 0, changedFiles = 3,
           comments = connection(empty), reviews = connection(empty), commits = { nodes = empty } } } } }
     end
-    if done then done({ code = 0, stdout = naive.json.encode(reply), stderr = "" }) end
+    if done then done({ status = 200, headers = {}, body = naive.json.encode(reply) }) end
   end
   app:open("/work/demo")
   local review = require("naive.review")
@@ -594,15 +725,16 @@ t.it("walks a stack through its branches, from the base up to the pull requests 
     pull(12, "main", "release"), pull(5, "unrelated", "main"),
   }
   local requests = {}
-  naive.system = function(_, opts, done)
-    local vars = naive.json.decode(opts.stdin).variables
+  sign_in()
+  naive.net.request = function(_, opts, done)
+    local vars = naive.json.decode(opts.body).variables
     requests[#requests + 1] = (vars.down and vars.below or "-") .. " " .. (vars.up and vars.above or "-")
     local below, above = {}, {}
     for _, item in ipairs(open) do
       if vars.down and item.headRefName == vars.below then below[#below + 1] = item end
       if vars.up and item.baseRefName == vars.above then table.insert(above, 1, item) end
     end
-    done({ code = 0, stdout = naive.json.encode({ data = { repository = {
+    done({ status = 200, headers = {}, body = naive.json.encode({ data = { repository = {
       defaultBranchRef = { name = "main" }, below = { nodes = below }, above = { nodes = above },
     } } }) })
   end
@@ -665,7 +797,7 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
   local screen, found = read()
   assert(screen:find(" Example\n\n @ghost  three → two", 1, true), screen)
   assert(screen:find("✗ Conflicts with two", 1, true), screen)
-  assert(screen:find("Stack on main%s+3 of 4\n"), screen)
+  assert(screen:find("PR chain on main%s+3 of 4\n"), screen)
   assert(screen:find("   #1 First step with a title to…%s+Draft\n"), screen)
   assert(screen:find("   #2 Second%s+✗ Conflicts\n ● #3 Example\n   #4\n"), screen)
   t.eq("https://github.com/demo/app/pull/2", found["stack:2"].url)
@@ -675,4 +807,119 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
   -- A merged pull request no longer has conflicts to report.
   pr.data.state, pr.stack = "MERGED", nil
   assert(not read():find("onflicts"))
+end)
+
+t.it("groups jobs by workflow run and measures overlapping jobs in wall time", function()
+  local checks = require("naive.review.checks")
+  local function job(id, name, start, finish)
+    local run = { id = id, runNumber = id, workflow = { name = "Build" } }
+    local status, conclusion = finish and "COMPLETED" or "IN_PROGRESS", finish and "SUCCESS" or nil
+    return {
+      name = name, status = status, conclusion = conclusion, startedAt = start, completedAt = finish,
+      detailsUrl = "https://github.com/demo/app/actions/runs/1/job/42",
+      checkSuite = { status = status, conclusion = conclusion, workflowRun = run },
+    }
+  end
+  local start = "2026-01-01T10:00:00Z"
+  local data = { statusCheckRollup = {
+    job(1, "Mac", start, "2026-01-01T10:01:15Z"),
+    job(2, "Linux", start), { context = "Preview", state = "SUCCESS" },
+    job(1, "Windows", "2026-01-01T10:00:45Z", "2026-01-01T10:01:30Z"),
+  } }
+  local pr = { tab = "Checks", data = data, checks = checks.collect(data), expanded = {} }
+  local folded = rows(pr, 60)
+  t.eq(4, #folded)
+  t.eq("run:1", folded[2].fold)
+  t.eq("run:2", folded[3].fold)
+  assert(pr.checks.pending and folded[2].line[#folded[2].line].text:find("1m 30s"))
+  pr.expanded["run:1"] = true
+  local open = rows(pr, 60)
+  t.eq(6, #open)
+  t.eq("run:1", open[3].parent)
+  t.eq(data.statusCheckRollup[1].detailsUrl, open[3].url)
+  assert(open[4].line[#open[4].line].text:find("45s"))
+end)
+
+t.it("reads commit pages for one revision and opens a commit patch without touching the PR diff", function()
+  local api = require("naive.review.api")
+  local pr = { tab = "Commits", repo = "demo/app", number = "1", data = { headRefOid = "bbb", baseRefOid = "main" } }
+  local base = "main"
+  sign_in()
+  naive.net.request = function(url, opts, done)
+    local reply
+    if url == origin .. "graphql" then
+      local next_page = naive.json.decode(opts.body).variables.after == "more"
+      local commit = { oid = next_page and "bbb" or "aaa", messageHeadline = "Fix", author = { name = "Jo" } }
+      reply = { data = { repository = { pullRequest = {
+        headRefOid = "bbb", baseRefOid = next_page and base or "main",
+        commits = { nodes = { { commit = commit } }, pageInfo = { hasNextPage = not next_page, endCursor = "more" } },
+      } } } }
+    else
+      t.eq(origin .. "repos/demo/app/commits/aaa?per_page=100&page=1", url)
+      reply = { sha = "aaa", files = {
+        { filename = "a.lua", additions = 1, deletions = 0, patch = "@@ -0,0 +1 @@\n+return 42" },
+      } }
+    end
+    done({ status = 200, headers = {}, body = naive.json.encode(reply) })
+  end
+  api.commits(pr, function(items) pr.commits = items end)
+  t.eq(2, #pr.commits)
+  t.eq("aaa", rows(pr, 48)[2].commit)
+  pr.commit = "aaa"
+  api.patch(pr, pr.commit, function(files) pr.patches = { aaa = { files = files } } end)
+  local expanded = rows(pr, 48)
+  t.eq("diff.added", expanded[6].line.background)
+  t.eq("bbb", expanded[7].commit)
+  base = "changed"
+  api.commits(pr, function(items, err)
+    assert(not items and err:find("PR changed"))
+  end)
+end)
+
+t.it("merges only a confirmed native prefix and refuses shifted dependencies", function()
+  local api = require("naive.review.api")
+  local function member(i)
+    return { position = i, pullRequest = { number = i, state = "OPEN", headRefOid = "abc" .. i } }
+  end
+  local stack = { number = 10, size = 3, baseRefName = "main", entries = { nodes = { member(3), member(1), member(2) } } }
+  local pr = { repo = "demo/app", number = "3", data = { stack = stack } }
+  local payload = { method = "squash", count = 2 }
+  api.stack(pr, function(value) payload.stack = value end)
+  assert(payload.stack.entries[3].current)
+  t.eq(1, payload.stack.entries[1].number)
+  local writes, result, poll = 0
+  naive.defer = function(ms, callback)
+    t.eq(2000, ms)
+    poll = callback
+  end
+  local live = naive.json.decode(naive.json.encode(stack))
+  sign_in()
+  naive.net.request = function(url, opts, done)
+    local reply
+    if url == origin .. "graphql" then
+      t.eq(2, naive.json.decode(opts.body).variables.number)
+      reply = { data = { repository = { pullRequest = { stack = live } } } }
+    elseif url == origin .. "repos/demo/app/pulls/2/merge-async/abcd" then
+      reply = { status = "enqueued" }
+    else
+      writes = writes + 1
+      t.eq(origin .. "repos/demo/app/pulls/2/merge-async", url)
+      t.eq("PUT", opts.method)
+      t.eq({ sha = "abc2", merge_method = "squash" }, naive.json.decode(opts.body))
+      reply = { status = "pending", details = { uuid = "abcd" } }
+    end
+    done({ status = 200, headers = {}, body = naive.json.encode(reply) })
+  end
+  local function finish(err, status) result = err or status end
+  api.merge_stack(pr, payload, finish)
+  t.eq(nil, result)
+  poll()
+  t.eq("Stack added to merge queue", result)
+  live.entries.nodes[2].pullRequest.headRefOid = "changed"
+  api.merge_stack(pr, payload, finish)
+  assert(result:find("Stack changed"))
+  live = naive.json.null
+  api.merge_stack(pr, payload, finish)
+  assert(result:find("Stack changed"))
+  t.eq(1, writes)
 end)

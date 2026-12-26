@@ -1023,6 +1023,87 @@ fn finish_lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &st
     finish_lookup_with(runtime, app, output, &[], branch)
 }
 
+fn git_reply(runtime: &mut Runtime, app: &mut App, stdout: &str) -> naive_client::Update {
+    let mut requests = runtime.process_requests();
+    // An idle worktree can expire the cached token before the next scan.
+    if requests.is_empty() {
+        tick(runtime, app);
+        requests = runtime.process_requests();
+    }
+    let [ProcessRequest::Start(id, spec)] = &requests[..] else {
+        panic!("{requests:?} {:?}", app.notice());
+    };
+    assert_eq!(spec.argv[0], "git");
+    assert_eq!(spec.cwd.as_deref(), Some(Path::new("/work/project-1")));
+    let exit = ProcessEvent::Exited(ProcessResult {
+        code: Some(0),
+        stdout: stdout.into(),
+        ..Default::default()
+    });
+    runtime.update(app, Msg::Process(*id, exit))
+}
+
+fn github_reply(
+    runtime: &mut Runtime,
+    app: &mut App,
+    variables: serde_json::Value,
+    repo: serde_json::Value,
+) {
+    use naive_client::{HttpHead, HttpResult, NetEvent, NetRequest};
+    let requests = runtime.process_requests();
+    if let [ProcessRequest::Start(id, spec)] = &requests[..] {
+        assert_eq!(
+            spec.argv,
+            ["gh", "auth", "token", "--hostname", "github.com"]
+        );
+        let exit = ProcessEvent::Exited(ProcessResult {
+            code: Some(0),
+            stdout: "test-token\n".into(),
+            ..Default::default()
+        });
+        assert!(!runtime.update(app, Msg::Process(*id, exit)).redraw);
+    }
+    let requests = runtime.net_requests();
+    let [NetRequest::Http(id, spec)] = &requests[..] else {
+        panic!("{requests:?}")
+    };
+    assert_eq!(spec.url, "https://api.github.com/graphql");
+    let body: serde_json::Value = serde_json::from_slice(spec.body.as_ref().unwrap()).unwrap();
+    assert_eq!(body["variables"], variables);
+    let event = NetEvent::Done(HttpResult {
+        head: Some(HttpHead {
+            status: 200,
+            ..Default::default()
+        }),
+        body: serde_json::json!({"data":{"repository":repo}})
+            .to_string()
+            .into(),
+        error: None,
+    });
+    assert!(!runtime.update(app, Msg::Net(*id, event)).redraw);
+}
+
+fn branch_lookup(runtime: &mut Runtime, app: &mut App, output: &str) {
+    assert!(!git_reply(runtime, app, "git@github.com:Owner/Project.git\n").redraw);
+    assert!(!git_reply(runtime, app, "feature\n").redraw);
+    let nodes: Vec<_> = output
+        .lines()
+        .map(|line| {
+            let mut fields = line.split('\t');
+            serde_json::json!({
+                "headRefName":fields.next(), "url":fields.next(), "state":fields.next(),
+                "mergeable":fields.next().unwrap_or("UNKNOWN"), "isCrossRepository":false,
+            })
+        })
+        .collect();
+    github_reply(
+        runtime,
+        app,
+        serde_json::json!({"owner":"owner","name":"project","branch":"feature"}),
+        serde_json::json!({"items":{"nodes":nodes}}),
+    );
+}
+
 /// Also answer for each linked PR that the branch does not list.
 fn finish_lookup_with(
     runtime: &mut Runtime,
@@ -1031,50 +1112,23 @@ fn finish_lookup_with(
     others: &[(&str, Option<&str>)],
     branch: &str,
 ) -> bool {
-    let mut persisted = false;
-    let mut steps = vec![
-        ("git", Some("git@github.com:Owner/Project.git\n")),
-        ("git", Some("feature\n")),
-        ("gh", Some(output)),
-    ];
-    steps.extend(others.iter().map(|(url, state)| (*url, *state)));
-    steps.push(("git", Some(branch)));
-    for (program, text) in steps {
-        let requests = runtime.process_requests();
-        let [ProcessRequest::Start(id, spec)] = &requests[..] else {
-            panic!("{requests:?} {:?}", app.notice());
-        };
-        if program.starts_with("https:") {
-            assert_eq!(&spec.argv[..4], ["gh", "pr", "view", program]);
-        } else {
-            assert_eq!(spec.argv[0], program);
-        }
-        assert_eq!(spec.cwd.as_deref(), Some(Path::new("/work/project-1")));
-        if program == "gh" {
-            assert_eq!(
-                &spec.argv[1..6],
-                [
-                    "pr",
-                    "list",
-                    "--repo",
-                    "github.com/owner/project",
-                    "--head=feature"
-                ]
-            );
-            assert!(
-                spec.argv
-                    .last()
-                    .unwrap()
-                    .contains("isCrossRepository == false")
-            );
-        }
-        let exit = ProcessEvent::Exited(ProcessResult {
-            code: Some(i32::from(text.is_none())),
-            stdout: text.unwrap_or_default().into(),
-            ..Default::default()
+    branch_lookup(runtime, app, output);
+    for &(url, state) in others {
+        let path = url.strip_prefix("https://github.com/").unwrap();
+        let (repo, number) = path.split_once("/pull/").unwrap();
+        let (owner, name) = repo.split_once('/').unwrap();
+        let pull = state.map(|text| {
+            let mut fields = text.trim().split('\t');
+            serde_json::json!({"state":fields.next(),"mergeable":fields.next().unwrap_or("UNKNOWN")})
         });
-        persisted |= runtime.update(app, Msg::Process(*id, exit)).persist;
+        github_reply(
+            runtime,
+            app,
+            serde_json::json!({"owner":owner,"name":name,"number":number.parse::<u64>().unwrap()}),
+            serde_json::json!({"pullRequest":pull}),
+        );
     }
+    let persisted = git_reply(runtime, app, branch).persist;
     tick(runtime, app);
     persisted
 }
@@ -1106,6 +1160,7 @@ fn idle_open_pr_settles_before_the_next_worktree_scan() {
     assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
     assert!(runtime.process_requests().is_empty());
     assert!(runtime.keep_alive());
+    tick(&mut runtime, &mut app); // Expire the cached token.
     assert!(runtime.next_timer().unwrap() > Instant::now() + Duration::from_secs(90));
 }
 
@@ -1365,6 +1420,7 @@ fn clearing_the_merge_listener_preserves_github_tracking() {
         .load("naive.group('github'):clear()")
         .exec()
         .unwrap();
+    tick(&mut runtime, &mut app); // Expire the cached token.
     tick(&mut runtime, &mut app);
     assert!(runtime.process_requests().is_empty());
     assert!(runtime.next_timer().is_none());
@@ -1381,6 +1437,7 @@ fn github_settings_and_failed_lookups_leave_sessions_active() {
     let mut runtime = parse("naive.g.auto_settle = false").unwrap().runtime;
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    tick(&mut runtime, &mut app); // Expire the cached token.
     for attempt in 1..=3 {
         tick(&mut runtime, &mut app);
         let requests = runtime.process_requests();
@@ -1985,5 +2042,27 @@ fn a_tool_can_only_create_a_background_child_of_its_caller() {
         let result = rt.call_tool(&mut app, session, "bad", serde_json::json!({}));
         assert!(result.is_err(), "{opts}");
         assert_eq!(app.sessions().len(), 2);
+    }
+}
+
+#[test]
+fn automatic_pr_checks_only_redraw_when_links_or_conflicts_change() {
+    let (mut runtime, mut app) = worktree();
+    for (mergeable, redraw) in [
+        ("MERGEABLE", true),
+        ("MERGEABLE", false),
+        ("CONFLICTING", true),
+        ("UNKNOWN", false),
+        ("MERGEABLE", true),
+    ] {
+        tick(&mut runtime, &mut app);
+        let listing = format!("feature\t{PR}\tOPEN\t{mergeable}\n");
+        branch_lookup(&mut runtime, &mut app, &listing);
+        assert_eq!(
+            git_reply(&mut runtime, &mut app, "feature").redraw,
+            redraw,
+            "{mergeable}"
+        );
+        tick(&mut runtime, &mut app);
     }
 }

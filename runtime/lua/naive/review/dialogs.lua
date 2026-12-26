@@ -110,19 +110,93 @@ function M.approve(pr, reviewed, submit)
   }
 end
 
+local function confirm(title, lines, label, send)
+  local fits
+  local function accept()
+    if not fits then return end
+    ui.close()
+    send()
+  end
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = row("↵", label, true)
+  ui.float {
+    mode = "normal", keys = { n = { ["<CR>"] = accept, q = ui.close } },
+    render = function(ctx)
+      fits = ctx.height >= #lines + 2 and ctx.width >= 34
+      if not fits then
+        return { width = math.min(46, ctx.width), height = 3, view = ui.frame {
+          footer = " Esc cancel ", ui.text({ " Resize to review before confirming" }),
+        } }
+      end
+      return {
+        width = math.min(68, ctx.width), height = #lines + 2,
+        view = ui.frame {
+          title = " " .. title .. " ", footer = " Esc cancel ", style = "warning",
+          ui.text(lines, { on_click = function(i) if i == #lines then accept() end end }),
+        },
+      }
+    end,
+  }
+end
+
+function M.branch(pr, action, submit)
+  local data = pr.data
+  local lines = { "  " .. pr.repo .. " #" .. pr.number .. " · " .. data.headRefOid:sub(1, 12),
+    "  " .. data.baseRefName .. " → " .. data.headRefName }
+  if action == "fix" then
+    lines[#lines + 1] = "  Ask this session’s agent to resolve conflicts,"
+    lines[#lines + 1] = "  run checks and push to the PR branch."
+    return confirm("Resolve conflicts", lines, "Send to agent", function() submit({}) end)
+  end
+  local method = ui.select({ "Merge", "Rebase" }, { header = "Update branch", prompt = "From " .. data.baseRefName })
+  if not method then return end
+  if method == "Rebase" then lines[#lines + 1] = "  Rebase rewrites branch history." end
+  confirm("Update branch", lines, "Confirm " .. method:lower(), function()
+    submit({ pullRequestId = data.id, expectedHeadOid = data.headRefOid, updateMethod = method:upper() })
+  end)
+end
+
+function M.stack(pr, submit)
+  local stack, targets = pr.stack, {}
+  for i, entry in ipairs(stack.entries) do
+    if entry.state ~= "OPEN" or entry.isDraft or entry.mergeable == "CONFLICTING" then break end
+    targets[i] = i
+  end
+  if #targets == 0 then return naive.notify("Resolve conflicts or drafts at the bottom of the stack first") end
+  local count = ui.select(targets, {
+    header = "Merge stack #" .. stack.number .. " into " .. stack.base, prompt = "Through PR",
+    format_item = function(i)
+      local entry = stack.entries[i]
+      return "#" .. entry.number .. " " .. entry.title:gsub("%c", " "), i .. " of " .. #stack.entries
+    end,
+  })
+  if not count then return end
+  local method = ui.select({ "merge", "squash", "rebase" }, { header = "Merge stack", prompt = "Method" })
+  if not method then return end
+  local lines = { "  " .. pr.repo .. " → " .. stack.base, "" }
+  for i = 1, count do
+    local entry = stack.entries[i]
+    lines[#lines + 1] = ("  #%d  %s  %s"):format(entry.number, entry.headRefOid:sub(1, 7), entry.title:gsub("%c", " "))
+  end
+  confirm("Confirm stack merge", lines, ("Confirm %s · %d %s"):format(method, count, count == 1 and "PR" or "PRs"), function()
+    submit({ stack = stack, count = count, method = method })
+  end)
+end
+
 function M.help()
   local lines = {
     row("j/k", "Move down/up"), row("Tab", "Toggle fold"),
     row("h/l", "Previous/next tab"), row("Enter", "Open image or toggle fold"),
-    row("gd", "Diff · follow thread to code"),
+    row("go", "Open PR on GitHub"), row("gd", "Diff · follow thread to code"),
     row("gc", "Comments · follow code to thread"),
-    row("gs", "Checks"), row("gb", "Overview"),
-    row("1–4", "Diff · fold all / files / hunks / patch"),
+    row("gh", "Commits · Enter toggles patch"), row("gs", "Checks · Enter expands workflow"), row("gb", "Overview"),
+    row("1–4", "Diff · all / files / hunks / patch"),
     row("gk", "Diff · reading order from an agent"),
-    row("[k", "Previous step"), row("]k", "Next step"),
-    row("[c", "Previous hunk"), row("]c", "Next hunk"), row("v", "Select rows · y copies"), "",
-    row("c", "Post a comment…"), row("r", "Reply to thread…"), row("a", "Approve…"), row("m", "Merge…"),
-    row("R", "Refresh"), row("q", "Close panel"), row(":review", "Action menu"),
+    row("[k / ]k", "Previous / next step"),
+    row("[c / ]c", "Previous / next hunk"), row("v", "Select rows · y copies"),
+    row("c / r", "Comment / reply to thread…"), row("a / m", "Approve / merge…"),
+    row("u", "Update branch…"), row("f", "Resolve conflicts with agent…"), row("M", "Merge native stack…"),
+    row("R / q", "Refresh / close panel"), row(":review", "Action menu"),
   }
   ui.float {
     mode = "normal", keys = { n = { q = ui.close, ["?"] = ui.close } },
