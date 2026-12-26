@@ -45,7 +45,10 @@ end
 ---Whether a task may use a level, given the most its parent can grant.
 local function allows(ceiling, level)
   local most, wanted = M.levels[ceiling], M.levels[level]
-  return level == ceiling or most ~= nil and wanted ~= nil and wanted <= most
+  -- Native rules are provider-specific. Only a full-access caller can
+  -- choose them instead of a known restriction.
+  return level == ceiling or ceiling == "full" and level == "default"
+    or most ~= nil and wanted ~= nil and wanted <= most
 end
 
 ---The most that the caller can grant to a task run by another agent. Without

@@ -176,3 +176,14 @@ t.it("keeps reports pending when the parent history fails to load", function()
   naive.sessions.follow_up = function() error("parent history unavailable") end
   delegation.deliver(1)
 end)
+
+t.it("respects native approval rules when delegating to an ACP agent", function()
+  local levels = { "default", "full" }
+  local full = fixture("full", levels)
+  t.eq("full", full({}).options.permissions)
+  t.eq("default", full({ options = { permissions = "default" } }).options.permissions)
+  local native = fixture("default", levels)
+  t.eq("default", native({}).options.permissions)
+  assert(not pcall(native, { options = { permissions = "full" } }))
+  assert(not pcall(fixture("workspace", levels), {}))
+end)

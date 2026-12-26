@@ -1852,6 +1852,7 @@ pub(super) fn catalog(models: &[&str], permissions: &[&str]) -> Vec<naive_client
         id: id.into(),
         name: id.into(),
         default: choices[0].into(),
+        strict: false,
         choices: choices
             .iter()
             .map(|id| naive_client::OptionChoice {

@@ -20,6 +20,9 @@ pub struct OptionSpec {
     pub id: String,
     pub name: String,
     pub default: String,
+    /// Pass unsupported values through to the backend for validation.
+    #[serde(default)]
+    pub strict: bool,
     pub choices: Vec<OptionChoice>,
 }
 
@@ -90,6 +93,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             default: default.into(),
+            strict: false,
             choices,
         }
     }

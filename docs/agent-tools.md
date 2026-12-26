@@ -65,7 +65,7 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 | `create_session` | Requires `prompt` and accepts the same options as `delegate_task`. Starts an independent session that does not report back. |
 
 - The child sees only the task text. The child can still ask for approval, and you can interrupt it or talk to it.
-- A task never gets broader permissions than its parent. If the agent lacks the parent's level, Naive picks the broadest one below it. An agent that cannot enforce a restriction, such as OpenCode or Antigravity, only accepts tasks from a parent with full access. If the parent's agent has no permissions option, your default for the target agent is the limit.
+- A task never gets broader permissions than its parent. If the agent lacks the parent's level, Naive picks the broadest one below it. OpenCode and Antigravity accept tasks from a full-access parent or a parent using native agent rules. A parent using native rules cannot grant full access. If the parent's agent has no permissions option, your default for the target agent is the limit.
 - A busy parent receives results after its turn. If you interrupt the parent or its turn fails, results wait until a later turn completes. Results that arrive meanwhile share one message.
 - A report says if the task left commands running in the background. It does not wait for them, because some never end.
 - Naive attempts each report once. If the provider refuses it, `read_session` still returns the result.

@@ -7,6 +7,7 @@ fn spec(id: &str, choices: Vec<OptionChoice>) -> OptionSpec {
         id: id.into(),
         name: id.to_uppercase(),
         default: choices[0].id.clone(),
+        strict: false,
         choices,
     }
 }
@@ -613,4 +614,43 @@ fn session_snapshots_keep_independent_options_across_catalog_changes() {
         .load("assert(saved.options[1].value == 'large')")
         .exec()
         .unwrap();
+}
+
+#[test]
+fn acp_permissions_keep_configured_restrictions_and_prefer_session_choices() {
+    let mut config = parse(
+        r#"
+        naive.backends.setup("*", { permissions = "full" })
+        naive.backends.setup("antigravity", { permissions = "default" })
+    "#,
+    )
+    .unwrap();
+    for (provider, expected) in [("opencode", "full"), ("antigravity", "default")] {
+        let mut app = App::default();
+        app.default_backend = provider.into();
+        app.option_defaults = config.backends.options.clone();
+        app.open("/a".into());
+        let id = app.current().unwrap().id;
+        let mut permissions = spec(
+            "permissions",
+            vec![choice("default", vec![]), choice("full", vec![])],
+        );
+        permissions.strict = true;
+        app.update(Msg::BackendOptions(provider.into(), vec![permissions]));
+        assert_eq!(app.settings(id)["permissions"], expected);
+        app.option_defaults
+            .get_mut(provider)
+            .unwrap()
+            .values
+            .insert("permissions".into(), "read-only".into());
+        assert_eq!(app.settings(id)["permissions"], "read-only");
+        run(
+            &mut config.runtime,
+            &mut app,
+            window_key(&config.keymap, " ap"),
+        );
+        filter(&mut config.runtime, &mut app, "full");
+        press(&mut config.runtime, &mut app, "<CR>");
+        assert_eq!(submit(&mut config.runtime, &mut app)["permissions"], "full");
+    }
 }

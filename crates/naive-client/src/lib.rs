@@ -805,9 +805,7 @@ impl App {
                 if let Some((id, _)) = unknown.filter(|(id, _)| !naive_core::offers(&options, id)) {
                     self.notice = Some(format!("{provider} has no option \"{id}\""));
                 } else if let Some((id, value)) = unknown {
-                    self.notice = Some(format!(
-                        "{provider} has no {id} \"{value}\" · using default"
-                    ));
+                    self.notice = Some(format!("{provider} has no {id} \"{value}\""));
                 }
                 self.options.insert(provider, options);
                 Effect::None
@@ -1262,10 +1260,19 @@ impl App {
             settings.extend(session.options.clone());
         }
         if let Some(specs) = self.options.get(backend) {
-            settings.retain(|option, _| !naive_core::offers(specs, option));
+            let listed = self.options(id);
+            settings.retain(|option, _| {
+                !naive_core::offers(specs, option)
+                    || listed
+                        .iter()
+                        .any(|(spec, _)| spec.strict && spec.id == *option)
+            });
+            for (spec, choice) in listed {
+                settings
+                    .entry(spec.id.clone())
+                    .or_insert_with(|| choice.id.clone());
+            }
         }
-        let listed = self.options(id).into_iter();
-        settings.extend(listed.map(|(spec, choice)| (spec.id.clone(), choice.id.clone())));
         settings
     }
 
