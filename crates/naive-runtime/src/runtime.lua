@@ -19,6 +19,9 @@
 ---@type Naive.Lent
 local lent = ...
 
+local roles = require("naive.roles")
+naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
+
 -- Stage a callback's requests until it returns successfully.
 ---@class Naive.Pending: Naive.KeyBatch
 ---@field float? Naive.Float
@@ -142,12 +145,15 @@ function naive.restart(opts)
   request("restart", { force = opts.force, data = naive.resources._pack(opts.data) })
 end
 
+naive.bridge = require("naive.bridge")
+naive.host = require("naive.host")
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
 naive.skills = require("naive.skills")
 naive.pack = require("naive.pack")(lent.optional)
 local options = require("naive.options")
 naive.o, naive.bo = options.global, options.buffer
+naive.opt = naive.o
 naive.commands = require("naive.commands")
 naive.agent = require("naive.agent")
 naive.ui.command_line = require("naive.ui.command_line")
@@ -582,7 +588,14 @@ naive.terminals.on_toggle = hook("toggle")
 naive.resources = require("naive.resources")(lent, function(spec)
   request("window", spec)
 end)
-naive.tabs = require("naive.tabpages")
+if naive.role == "daemon" then
+  -- Nobody looks at a daemon, so entering a session only connects its agent.
+  hooks.enter = function() return true end
+  hooks.delete = function() return {} end
+  hooks.toggle = function() end
+else
+  naive.tabs = require("naive.tabpages")
+end
 
 ---@param direction Naive.Split
 function naive.windows.split(direction)
@@ -650,11 +663,16 @@ function lent.option_snapshot(template)
   }
 end
 
----@param opts? {writable?: boolean, link_prefix?: string, id?: integer}
+---@param opts? {writable?: boolean, link_prefix?: string, id?: integer, uuid?: string}
 ---@return Naive.Session[]
 function naive.sessions.list(opts)
   local list = assert(lent.sessions, "sessions are only available while a callback runs")
-  return list(opts and opts.writable or false, opts and opts.link_prefix, opts and opts.id)
+  local sessions = list(opts and opts.writable or false, opts and opts.link_prefix, opts and opts.id)
+  if not opts or opts.uuid == nil then return sessions end
+  for _, session in ipairs(sessions) do
+    if session.uuid == opts.uuid then return { session } end
+  end
+  return {}
 end
 
 ---@param item Naive.Request

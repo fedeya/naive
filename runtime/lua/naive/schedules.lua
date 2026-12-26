@@ -154,6 +154,8 @@ function M.cancel(session, id)
 end
 
 local function arm(seconds)
+  -- A client only records a schedule. The daemon runs it.
+  if naive.role == "client" then return naive.bridge.emit("naive.schedules.check") end
   -- Keep a detached workspace running. A closed one cannot do anything.
   naive.defer(math.max(0, seconds) * 1000, M.check, true)
 end
@@ -284,6 +286,7 @@ end
 ---a session opens, when a schedule changes and when the timer fires.
 function M.check()
   if naive.g.schedules == false then return end
+  if naive.role == "client" then return naive.bridge.emit("naive.schedules.check") end
   local now, nearest = os.time(), nil
   for _, session in ipairs(naive.sessions.list({ writable = true, link_prefix = prefix })) do
     for _, entry in ipairs(M.list(session)) do
@@ -337,5 +340,8 @@ function M.pick()
 end
 
 -- Also picks up saved schedules after a restart. Nothing runs without one.
-naive.group("schedules", { clear = true }):on("session.enter", function() M.check() end, { desc = "Resume schedules" })
+local group = naive.group("schedules", { clear = true, role = "daemon" })
+group:on("session.enter", function() M.check() end, { desc = "Resume schedules" })
+group:on("daemon.start", function() M.check() end, { desc = "Resume schedules" })
+naive.on_daemon(function() naive.bridge.on("naive.schedules.check", function() M.check() end) end)
 return M

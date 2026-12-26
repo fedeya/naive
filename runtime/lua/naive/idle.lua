@@ -62,9 +62,22 @@ local function emit(session, ended)
   naive.emit("session.idle", {
     session = session, outcome = ended.outcome, delegated = ended.delegated, announce = announce,
   })
+  if naive.role == "daemon" then
+    naive.bridge.emit("session.idle", {
+      session = session.uuid, outcome = ended.outcome, delegated = ended.delegated, announce = announce,
+    })
+  end
 end
 
-local group = naive.group("idle", { clear = true })
+-- Alerts and sounds of a client listen to the same event as plugins of the daemon.
+if naive.role == "client" then
+  naive.bridge.on("session.idle", function(event)
+    event.session = naive.sessions.list({ uuid = event.session })[1]
+    if event.session then naive.emit("session.idle", event) end
+  end)
+end
+
+local group = naive.group("idle", { clear = true, role = "daemon" })
 group:on("session.finish", function(event)
   local session = event.session
   -- Its agent goes on in another directory, so nobody has to come back yet.

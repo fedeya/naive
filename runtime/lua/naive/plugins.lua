@@ -100,7 +100,7 @@ return function()
     ["<C-d>"] = function() move(math.max(1, page // 2)) end,
     ["<C-u>"] = function() move(-math.max(1, page // 2)) end,
     e = function()
-      if rows[cursor] then naive.pack.add(rows[cursor].plugin.module) end
+      if rows[cursor] then naive.pack.enable(rows[cursor].plugin.module) end
     end,
     y = function()
       if not rows[cursor] then return end

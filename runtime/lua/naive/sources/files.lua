@@ -7,7 +7,7 @@ local function checkout(cwd)
   local search
   local lookup = cache("◌ Searching files…", 3000, function(query, done)
     local ok, paths = pcall(function()
-      search = search or naive.fs.index(cwd)
+      search = search or naive.host.index(cwd)
       return search(query, 50)
     end)
     if not ok then

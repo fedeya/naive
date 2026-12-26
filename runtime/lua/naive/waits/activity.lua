@@ -284,6 +284,8 @@ function M.watch(ctx, args)
   }
 end
 
-naive.group("schedules"):on("session.enter", function() poll.scan() end, { desc = "Check the pull requests that sessions watch" })
+local group = naive.group("schedules", { role = "daemon" })
+group:on("session.enter", function() poll.scan() end, { desc = "Check the pull requests that sessions watch" })
+group:on("daemon.start", function() poll.scan() end, { desc = "Check the pull requests that sessions watch" })
 
 return M

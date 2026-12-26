@@ -43,7 +43,7 @@ To enable [Epic](projects.md#coordinate-an-epic) before Naive restores your wind
 naive.pack.add("naive.epic")
 ```
 
-Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. The catalog shows the short directory name, such as `epic`. Pass the full Lua module name (`naive.epic`) to `naive.pack.add`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle another plugin, create `runtime/pack/opt/board/init.lua` with this content.
+Naive discovers bundled plugins in `runtime/pack/opt/<name>/`, by their `init.lua`, `client.lua` or `daemon.lua`. The catalog shows the short directory name, such as `epic`. Pass the full Lua module name (`naive.epic`) to `naive.pack.add`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle another plugin, create `runtime/pack/opt/board/init.lua` with this content.
 
 ```lua
 -- Share notes across sessions
@@ -61,9 +61,99 @@ Rebuild Naive or run `scripts/preview reload` to see the new entry in `:plugins`
 
 Pressing `e` on Board calls `naive.pack.add("naive.board")`. This requires the module and calls its `setup(opts)` once. Accept nil for the default options. To pass options, use `naive.pack.add("naive.board", { title = "Work" })` in `init.lua`. Repeating the call without options does nothing. Passing options after activation raises an error. A module that also supports direct setup can expose `is_enabled()` so the catalog recognizes it.
 
-The catalog covers bundled plugins. Use [plugin directories](#plugin-directories) for trusted local modules. Naive does not download plugins.
+The catalog covers bundled plugins. `naive.pack.add` also takes any module that `require` finds, such as one in a [plugin directory](#plugin-directories) that you trust. Naive does not download plugins.
 
 If setup fails, the manager reports the error and allows a retry. The plugin is responsible for cleaning up any changes it made before the error.
+
+## Daemon and client
+
+The daemon owns sessions, agents, tools and schedules. A client owns the screen and the keyboard. Both load the same `init.lua`, each in its own Lua state. `naive.role` says which one is running.
+
+| `naive.role` | What it loads |
+|---|---|
+| `"combined"` | Both sides in one process. This is how Naive runs today. |
+| `"daemon"` | Agents, tools, instructions, schedules and checkouts. |
+| `"client"` | Layout, keymaps, commands, dialogs and notifications. |
+
+The separate roles are ready for a daemon that serves local and remote clients. Naive does not start one yet.
+
+Most of `init.lua` needs no changes. Registering something for the other side does nothing, and what would undo it is a harmless function.
+
+- A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.panel`, `naive.ui.highlight`, `naive.resources.register` and `naive.defaults.setup`.
+- A client ignores `naive.backends.register`, `naive.backends.setup`, `naive.tools.register` and `naive.instructions.add`. It also leaves running schedules and preparing checkouts to the daemon.
+- `naive.g`, `naive.opt`, `naive.runtimepath.add` and `naive.pack.add` work on both. Changes to `naive.modal` and `naive.transcript` load on both too, and only a client uses them.
+
+Calling something that the other side has is an error. For example, `naive.windows.open(…)` in a daemon says `naive.windows is only available in a client (current role: daemon); wrap in naive.on_client(...)`. Wrap code that runs while `init.lua` loads.
+
+```lua
+naive.on_client(function() require("my-dashboard").open() end)
+naive.on_daemon(function() require("my-indexer").start() end)
+```
+
+Use `naive.group(name, { role = "daemon" })` for listeners that must run once per workspace, whatever the number of clients. A daemon emits `daemon.start` a second after `init.lua`, to resume saved work.
+
+### Split a plugin
+
+Give a package a `daemon.lua` and a `client.lua`, each with `setup(opts)`. `naive.pack.add` runs the one of its role, or the client half and then the daemon half in a single process. A small plugin can return both functions from `init.lua` instead. A package with a plain `setup` runs on both sides, and relies on the rules above.
+
+```lua
+-- lua/builds/daemon.lua
+local M = {}
+
+function M.setup()
+  naive.bridge.handle("builds.run", function(args)
+    local result = naive.system({ "make", args.target }, { cwd = args.cwd })
+    naive.bridge.emit("builds.finished", { target = args.target, code = result.code })
+    return { code = result.code }
+  end)
+end
+
+return M
+```
+
+```lua
+-- lua/builds/client.lua
+local M = {}
+
+function M.setup()
+  naive.bridge.on("builds.finished", function(event) naive.notify(event.target .. " finished") end)
+  naive.commands.add("build", function(target)
+    local result, reason = naive.bridge.call("builds.run", { target = target, cwd = naive.projects.current() })
+    if not result then naive.notify(reason, { kind = "error" }) end
+  end, { args = true })
+end
+
+return M
+```
+
+Code that both halves need goes in `init.lua`, which they `require`. The halves share no variables, not even in a single process if you want the plugin to work across a connection. [Epic](../runtime/pack/opt/epic/init.lua) and [Worktrees](../runtime/pack/opt/worktrees/init.lua) are split this way.
+
+### Bridge
+
+`naive.bridge` carries text, finite numbers, booleans and tables of them. It copies every payload and refuses anything else, also in a single process. Prefix names with the name of your plugin. Name a session by its `uuid`, because `id` only means something on one side. `naive.sessions.list({ uuid = uuid })[1]` finds it again.
+
+| Function | Use |
+|---|---|
+| `emit(topic, payload)` | Tell the other side. A daemon tells every client. Nobody hears it without a connection. |
+| `on(topic, fn)` | Listen. Returns a function that stops listening. |
+| `handle(method, fn)` | Answer calls. Return a value, or nil and a reason. The function can wait. |
+| `call(method, payload, done)` | Ask. `done` receives the result, or nil and a reason. Without it, wait for the reply in an action. |
+| `shared(name, changed)` | State that the daemon writes with `set(key, value)` and every client reads with `get(key)`. A client that connects later receives what is there. |
+
+In a single process the callback of `call` can run before `call` returns. Across a connection it runs later. A call fails with a reason if the connection ends first.
+
+### Files and programs of the host
+
+`naive.fs` and `naive.system` use the computer where the Lua code runs. A client can be on another one, so use `naive.host` for anything under `session.cwd`.
+
+| Function | Use |
+|---|---|
+| `naive.host.system(command, opts, done)` | Run a program. Takes `cwd`, `env`, `stdin`, `timeout` and `binary`. |
+| `naive.host.read(path)` | Read a file, or return nil and a reason. |
+| `naive.host.index(path)` | Search files like `naive.fs.index`. |
+| `naive.host.remote` | Whether the sessions run on another computer. |
+
+In a daemon and in a single process these are the local functions.
 
 ## Plugin directories
 

@@ -4,6 +4,7 @@ local by_name = {}
 
 ---@class Naive.EventGroup
 ---@field name string
+---@field muted boolean Whether its listeners belong to the other role.
 local Group = {}
 Group.__index = Group
 
@@ -36,11 +37,14 @@ function Group:clear()
 end
 
 ---@param name string
----@param opts? {clear?: boolean}
+---@param opts? {clear?: boolean, role?: "daemon"|"client"} With a role, its listeners only run on that side of the workspace.
 ---@return Naive.EventGroup
 function M.group(name, opts)
   assert(type(name) == "string" and name ~= "", "expected a group name")
-  local group = setmetatable({ name = name }, Group)
+  local role = opts and opts.role
+  assert(role == nil or role == "daemon" or role == "client", "expected daemon or client as the role of a group")
+  local muted = role ~= nil and naive.role ~= "combined" and role ~= naive.role
+  local group = setmetatable({ name = name, muted = muted }, Group)
   if opts and opts.clear then group:clear() end
   return group
 end
@@ -71,6 +75,7 @@ local function subscribe(list, index_map, group, name, callback, opts)
   return entry.stop
 end
 
+---Listen on both sides of the workspace. Use a group with a role for one of them.
 ---@param name string
 ---@param callback function
 ---@param opts? Naive.ListenerOptions
@@ -104,6 +109,7 @@ end
 ---@overload fun(self: Naive.EventGroup, name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun()
 function Group:on(name, callback, opts)
+  if self.muted then return function() end end
   return subscribe(listeners, by_name, self.name, name, callback, opts)
 end
 

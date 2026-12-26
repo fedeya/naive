@@ -1,5 +1,5 @@
 local conversation = require("naive.conversation")
-local group = naive.group("handoff", { clear = true })
+local group = naive.group("handoff", { clear = true, role = "daemon" })
 local M = { max_turns = 32, max_bytes = 48000, resume = true }
 
 group:on("session.before_backend_change", function(event)

@@ -2,7 +2,7 @@
 -- another directory by itself, or ask Naive for a worktree of its own.
 local M = {}
 
-local group = naive.group("moves", { clear = true })
+local group = naive.group("moves", { clear = true, role = "daemon" })
 
 ---@class Naive.WorktreeMove
 ---@field from string
@@ -157,28 +157,6 @@ group:on("session.directory", function(event)
   naive.sessions.move(event.session.id, { cwd = event.cwd, followed = true })
 end, { desc = "Follow agents to other directories" })
 
-group:on("session.moved", function(event)
-  if event.followed then
-    -- Notices are short. The status line has the whole path.
-    local title = not event.session.active and event.session.title
-    naive.notify("Moved to " .. name(event.session.cwd) .. (title and " · " .. title or ""))
-  end
-end, { desc = "Tell when a session follows its agent" })
-
-naive.transcript.origins["naive.move"] = function(item, view)
-  local ui = require("naive.ui")
-  local data = item.data.origin.data
-  local label = data.failed and "Could not move to a worktree  " or "Moved to  "
-  local room = view.width - 2 * naive.transcript.gutter - naive.str.width(label) - 4
-  local detail = data.failed or data.cwd
-  return { ui.fold {
-    key = "move",
-    summary = {
-      ui.span("↳ ", data.failed and "warning" or "info"), ui.span(label, "muted"),
-      ui.span(naive.str.truncate(detail, math.max(0, room), not data.failed and "start" or nil), "text"),
-    },
-    children = { ui.text(view.text(), { key = "text", guide = "muted" }) },
-  } }
-end
+naive.on_client(function() require("naive.moves.client") end)
 
 return M

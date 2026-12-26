@@ -57,9 +57,10 @@ function M.wait(url)
 end
 
 -- The same group as the schedules, so that clearing it stops all of them.
-local group = naive.group("schedules")
+local group = naive.group("schedules", { role = "daemon" })
 -- Also picks up saved waits after a restart and those of a session that was paused.
 group:on("session.enter", function() poll.scan() end, { desc = "Check the pull requests that schedules wait for" })
+group:on("daemon.start", function() poll.scan() end, { desc = "Check the pull requests that schedules wait for" })
 -- The session that owns the pull request already knows. Do not wait for a lookup.
 group:on("github.merged", function(event)
   if naive.g.schedules == false then return end

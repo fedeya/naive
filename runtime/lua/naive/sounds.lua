@@ -83,7 +83,7 @@ local function play(kind, sound)
   end
 end
 
-local group = naive.group("sounds", { clear = true })
+local group = naive.group("sounds", { clear = true, role = "client" })
 group:on("session.request", function()
   play("request", M.request)
 end, { desc = "Play input alert" })

@@ -1,6 +1,5 @@
 -- Send a prompt to a session when one of its schedules is due. This is the
 -- action that agents schedule with `schedule_prompt`.
-local ui = require("naive.ui")
 local schedules = require("naive.schedules")
 local M = {}
 
@@ -36,21 +35,24 @@ schedules.register("prompt", {
   end,
 })
 
--- Nobody typed this prompt now, so it takes one row, named after what it waited for.
-naive.transcript.origins["naive.schedule"] = function(item, view)
-  local data = item.data.origin.data
-  local text = view.text():sub(data.first)
-  local label = (data.label or "Scheduled") .. "  "
-  local room = view.width - 2 * naive.transcript.gutter - naive.str.width(label) - 4
-  return { ui.fold {
-    key = "schedule",
-    summary = {
-      ui.span("◷ ", "info"), ui.span(label, "muted"),
-      ui.span(naive.str.truncate((text:gsub("[%s%c]+", " ")), math.max(0, room)), "text"),
-    },
-    children = { ui.text(text, { key = "text", guide = "muted" }) },
-  } }
-end
+naive.on_client(function()
+  local ui = require("naive.ui")
+  -- Nobody typed this prompt now, so it takes one row, named after what it waited for.
+  naive.transcript.origins["naive.schedule"] = function(item, view)
+    local data = item.data.origin.data
+    local text = view.text():sub(data.first)
+    local label = (data.label or "Scheduled") .. "  "
+    local room = view.width - 2 * naive.transcript.gutter - naive.str.width(label) - 4
+    return { ui.fold {
+      key = "schedule",
+      summary = {
+        ui.span("◷ ", "info"), ui.span(label, "muted"),
+        ui.span(naive.str.truncate((text:gsub("[%s%c]+", " ")), math.max(0, room)), "text"),
+      },
+      children = { ui.text(text, { key = "text", guide = "muted" }) },
+    } }
+  end
+end)
 
 ---@param ctx Naive.AgentContext
 ---@param args {prompt: string, every_minutes?: integer, time?: string, days?: integer[], run_at?: string}

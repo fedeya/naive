@@ -87,10 +87,11 @@ function M.check()
 end
 
 -- The same group as the schedules, so that clearing it stops all of them.
-local group = naive.group("schedules")
+local group = naive.group("schedules", { role = "daemon" })
 group:on("session.finish", function(event)
   if naive.g.schedules ~= false then M.finished(event.session, event.outcome) end
 end, { desc = "Run schedules that waited for a turn" })
 group:on("session.enter", function() M.check() end, { desc = "Check the sessions that schedules wait for" })
+group:on("daemon.start", function() M.check() end, { desc = "Check the sessions that schedules wait for" })
 
 return M

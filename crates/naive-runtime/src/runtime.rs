@@ -7,6 +7,7 @@ use std::{
 
 use crate::agent::ToolStep;
 use crate::float::FloatSpec;
+use crate::role::Role;
 use crate::workspace::{Lists, RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
@@ -65,6 +66,7 @@ struct Timer {
 }
 
 pub struct Runtime {
+    role: Role,
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
     pub(crate) expressions: std::rc::Rc<crate::expression::Expressions>,
     pub(crate) started: Instant,
@@ -76,7 +78,8 @@ pub struct Runtime {
     run: Function,
     session_event: Function,
     hooks: Table,
-    pickers: Table,
+    /// Only a client chooses projects and agents.
+    pickers: Option<Table>,
     checkouts: Table,
     callbacks: HashMap<usize, Function>,
     next_callback: usize,
@@ -196,9 +199,17 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
 }
 
 impl Runtime {
+    /// Load both sides of the workspace in one Lua state.
     pub fn load(lua: Lua) -> mlua::Result<Self> {
+        Self::load_as(lua, Role::Combined)
+    }
+
+    /// Load the bundled modules of one side. The rest of the API either ignores
+    /// what the other side registers or says where the call belongs.
+    pub fn load_as(lua: Lua, role: Role) -> mlua::Result<Self> {
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
+        api.set("role", role.name())?;
         let modal = crate::modal::install(&lua, &api)?;
         api.set(
             "executable",
@@ -500,20 +511,34 @@ impl Runtime {
                 Ok(lua.app_data_ref::<PathBuf>().map(|path| path.clone()))
             })?,
         )?;
-        api.set(
-            "transcript",
-            lua.load("return require('naive.transcript')")
-                .eval::<Table>()?,
-        )?;
+        // From here on, bundled modules see the same API as init.lua.
+        lua.load("require('naive.roles').install()").exec()?;
+        if role.has_client() {
+            api.set(
+                "transcript",
+                lua.load("return require('naive.transcript')")
+                    .eval::<Table>()?,
+            )?;
+        }
         let checkouts = lua.load("return require('naive.checkouts')").eval()?;
-        let pickers = lua.load("return require('naive.pickers')").eval()?;
-        lua.load("require('naive.defaults.instructions')").exec()?;
-        lua.load("require('naive.defaults.tools')").exec()?;
-        lua.load("require('naive.defaults.commands')").exec()?;
-        lua.load("require('naive.defaults.keymaps')").exec()?;
-        lua.load("require('naive.defaults').setup()").exec()?;
+        let pickers = role
+            .has_client()
+            .then(|| lua.load("return require('naive.pickers')").eval())
+            .transpose()?;
+        if role.has_daemon() {
+            lua.load("require('naive.defaults.instructions')").exec()?;
+            lua.load("require('naive.defaults.tools')").exec()?;
+        }
+        if role.has_client() {
+            lua.load("require('naive.defaults.commands')").exec()?;
+            lua.load("require('naive.defaults.keymaps')").exec()?;
+            lua.load("require('naive.defaults').setup()").exec()?;
+        } else {
+            lua.load("require('naive.defaults.daemon')").exec()?;
+        }
         let expressions = crate::expression::Expressions::new(lua.clone(), lent.clone());
         Ok(Self {
+            role,
             modal,
             expressions: expressions.into(),
             started: Instant::now(),
@@ -543,6 +568,17 @@ impl Runtime {
             loads: vec![],
             submissions: vec![],
         })
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    fn picker(&self, name: &str) -> mlua::Result<Function> {
+        self.pickers
+            .as_ref()
+            .ok_or_else(|| mlua::Error::runtime("Pickers are only available in a client"))?
+            .get(name)
     }
 
     /// Agents run in another process, so `naive.restart` leaves them working.
@@ -602,10 +638,14 @@ impl Runtime {
 
     /// Validate the whole batch before replacing the live bindings and hints.
     pub(crate) fn apply_keymaps(&mut self, map: &mut Keymap, edits: Table) -> mlua::Result<()> {
+        // A daemon has no keys. Lua already left out what init.lua maps.
+        if !self.role.has_client() {
+            return Ok(());
+        }
         let mut updated = map.clone();
         let mut added = HashMap::new();
-        let projects = self.pickers.get::<Function>("projects")?;
-        let new_session = self.pickers.get::<Function>("new_session")?;
+        let projects = self.picker("projects")?;
+        let new_session = self.picker("new_session")?;
         for edit in edits.clone().sequence_values::<Table>() {
             let edit = edit?;
             let keys = edit.get::<String>(1)?;
@@ -1373,8 +1413,8 @@ impl Runtime {
                     self.call(app, callback, item)
                 }
             }
-            UiEvent::Projects => self.call(app, self.pickers.get("projects")?, ()),
-            UiEvent::NewSession => self.call(app, self.pickers.get("new_session")?, ()),
+            UiEvent::Projects => self.call(app, self.picker("projects")?, ()),
+            UiEvent::NewSession => self.call(app, self.picker("new_session")?, ()),
             UiEvent::Modal(cmd, selection) => {
                 let args = crate::modal::Invocation {
                     list: app.focused_list().is_some(),

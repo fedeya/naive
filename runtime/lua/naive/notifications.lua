@@ -117,7 +117,7 @@ local function label(session)
   return session.title or session.project or ("Session " .. session.id)
 end
 
-naive.group("notifications", { clear = true }):on("session.idle", function(event)
+naive.group("notifications", { clear = true, role = "client" }):on("session.idle", function(event)
   if not event.announce then return end
   local session = event.session
   local message = "Agent finished"
@@ -127,7 +127,7 @@ naive.group("notifications", { clear = true }):on("session.idle", function(event
   naive.notify(message, { kind = "success" })
 end, { desc = "Show agents that finished" })
 
-naive.group("notifications"):on("terminal.notification", function(event)
+naive.group("notifications", { role = "client" }):on("terminal.notification", function(event)
   -- Whoever is typing in that program already sees it.
   if event.terminal.focused then return end
   local parts = {}
@@ -136,6 +136,21 @@ naive.group("notifications"):on("terminal.notification", function(event)
   end
   if #parts > 0 then naive.notify(table.concat(parts, " · ")) end
 end, { desc = "Show notifications from terminal programs" })
+
+-- What plugins of the daemon notify. Only a loading one waits for an update.
+if naive.role == "client" then
+  local loading = {}
+  naive.bridge.on("naive.notify", function(notice)
+    local toast = loading[notice.id]
+    loading[notice.id] = nil
+    if notice.close then
+      if toast then toast:close() end
+      return
+    end
+    if toast then toast:update(notice.content, notice.opts) else toast = naive.notify(notice.content, notice.opts) end
+    if notice.opts and notice.opts.kind == "loading" then loading[notice.id] = toast end
+  end)
+end
 
 return {
   render = render,

@@ -19,7 +19,7 @@ function M.yanked(value, name)
 end
 
 -- Naive captures the mouse, so the terminal cannot offer its own selection.
-naive.group("clipboard", { clear = true }):on("selection.finish", function(event)
+naive.group("clipboard", { clear = true, role = "client" }):on("selection.finish", function(event)
   M.copy(event.text)
 end, { desc = "Copy text selected with the mouse" })
 

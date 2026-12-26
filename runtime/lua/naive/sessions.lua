@@ -8,7 +8,7 @@ local M = {}
 -- Only consider the first departure from a session created in this client.
 -- Creation of the next session can arrive before its entry event.
 local provisional = {}
-local cleanup = naive.group("empty_sessions", { clear = true })
+local cleanup = naive.group("empty_sessions", { clear = true, role = "client" })
 
 cleanup:on("session.create", function(event)
   local session = event.session
@@ -288,7 +288,7 @@ end
 
 -- Follow the focus to another project. Moving within one keeps the view.
 local entered
-naive.group("session_view", { clear = true }):on("session.enter", function(event)
+naive.group("session_view", { clear = true, role = "client" }):on("session.enter", function(event)
   local key = M.group(event.session)
   if key ~= entered and viewing then
     viewing = nil
