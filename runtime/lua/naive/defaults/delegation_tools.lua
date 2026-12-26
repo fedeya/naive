@@ -55,7 +55,7 @@ register("list_agents", "List the agents, models and options available to delega
 
 register("delegate_task", "Start a task in the background with any agent and model. Returns at once. Naive sends you the result in a new message.",
   target("task", "Complete instructions. The task does not see this conversation."), { "task" }, delegation.delegate,
-  [[Use delegate_task to run a task with another agent or model, or several in parallel. Call list_agents first to choose a model. Tasks share your working directory. When two could edit the same files, pass isolation="worktree", ask each to commit, then review and merge its branch yourself. After delegating, finish other work or end your turn. Naive wakes you with each result. Call wait_task only if you need a result to continue this turn.]])
+  [[Use delegate_task to run a task with another agent or model, or several in parallel. Call list_agents first to choose a model. For @[label](model:agent:id), use the specified agent and model ID when delegating. Tasks share your working directory. When two could edit the same files, pass isolation="worktree", ask each to commit, then review and merge its branch yourself. After delegating, finish other work or end your turn. Naive wakes you with each result. Call wait_task only if you need a result to continue this turn.]])
 
 register("wait_task", "Wait for your running tasks and return the first results. Use it only when you cannot continue without them.", {
   session_ids = { type = "array", items = { type = "string" }, description = "Tasks to wait for. Defaults to all." },

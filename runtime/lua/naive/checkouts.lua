@@ -18,16 +18,6 @@ local M = {}
 
 local function random_id() return ("%08x"):format(math.random(0, 0xffffffff)) end
 
-local accents = {
-  ["á"] = "a", ["é"] = "e", ["í"] = "i", ["ó"] = "o", ["ú"] = "u", ["ü"] = "u", ["ñ"] = "n",
-  ["Á"] = "a", ["É"] = "e", ["Í"] = "i", ["Ó"] = "o", ["Ú"] = "u", ["Ü"] = "u", ["Ñ"] = "n",
-}
-
-local function slug(title)
-  local text = title:gsub(utf8.charpattern, accents):lower():gsub("[^a-z0-9]+", "-"):gsub("^-", ""):sub(1, 48):gsub("-$", "")
-  if text ~= "" then return text end
-end
-
 -- Check local and known remote branches without contacting a remote.
 local function available(cwd, name)
   local refs = naive.system({
@@ -43,11 +33,12 @@ end
 ---@param suggestion? string
 ---@return string branch
 local function default_branch(session, root, suggestion)
-  local name = session and session.title and slug(session.title)
-  if type(suggestion) == "string" and #suggestion <= 48 and slug(suggestion) == suggestion then
-    name = suggestion
+  if type(suggestion) == "string" and #suggestion <= 48
+    and suggestion:match("^[a-z0-9][a-z0-9-]*$") and not suggestion:find("--", 1, true)
+    and suggestion:sub(-1) ~= "-" then
+    local branch = available(root or session.cwd, "naive/" .. suggestion)
+    if branch then return branch end
   end
-  if name then return available(root or session.cwd, "naive/" .. name) or "naive/" .. random_id() end
   return "naive/" .. random_id()
 end
 
@@ -156,7 +147,7 @@ local function source(command, opts, recover)
 
     -- A custom naming rule needs no model request before checkout.
     local naming
-    if M.branch == default_branch and session and session.queued and not session.title then
+    if M.branch == default_branch and session and (session.title or session.queued) then
       naming = require("naive.titles").prepare(session)
     end
     local base, reason = resolve_base(root, opts, report)

@@ -1,6 +1,6 @@
 # Terminal tools in Naive
 
-Naive runs interactive programs in tabs and splits. Each has its own pseudoterminal (PTY), screen, cursor and a scrollback budget of roughly 2,000 lines or 10 MB. Ghostty prunes whole pages, so these are estimates. The [terminal host](../crates/naive-tui/src/terminal/mod.rs) keeps reading output while the process is hidden. Agent events continue to arrive while you edit.
+Naive runs interactive programs in tabs and splits. Each has its own pseudoterminal (PTY), screen, cursor and a scrollback budget of roughly 2,000 lines or 10 MB. Ghostty prunes whole pages, so these are estimates. The [`naive-pty` host](../crates/naive-pty/src/lib.rs) keeps reading output while the process is hidden. Agent events continue to arrive while you edit.
 
 The cursor follows the shape and blinking that the focused program requests, for example from a zsh vi-mode plugin or Neovim. Until a program chooses one, and in Naive's own inputs, your outer terminal's default applies.
 
@@ -188,7 +188,7 @@ end, { desc = "files" })
 
 ## How the terminal works today
 
-- **Process.** The [terminal host](../crates/naive-tui/src/terminal/mod.rs) uses `portable-pty` to launch the command and exchange bytes through bounded queues. Each process has one libghostty-vt instance on the UI thread. After feeding output to Ghostty, Naive routes its PTY replies back to that child, including while the terminal is hidden.
+- **Process.** The [`naive-pty` host](../crates/naive-pty/src/lib.rs) uses `portable-pty` to launch the command and exchange bytes through bounded queues. The [TUI](../crates/naive-tui/src/terminal/mod.rs) keeps one libghostty-vt instance per process on the UI thread. After feeding output to Ghostty, Naive routes its PTY replies back to that child, including while the terminal is hidden.
 - **Display.** The [renderer](../crates/naive-tui/src/terminal/render.rs) reads a Ghostty snapshot into Ratatui cells. A temporary warning can occupy the last row of a split. The PTY and emulator resize together when the view is drawn. A hidden editor receives the new size when it becomes visible again.
 - **Input.** While a terminal has the keyboard, Naive asks the outer terminal to disambiguate escape codes through the Kitty keyboard protocol. The [input adapter](../crates/naive-tui/src/terminal/input.rs) uses Ghostty to encode key events, mouse events and pasted text according to the child's modes. The outer terminal determines which key combinations can be distinguished. Mouse coordinates have cell precision.
 - **Colors.** A pane uses the text and background of Naive's theme, and queries for them (OSC 10, OSC 11 and the light or dark color scheme) get the same answer. Without a theme background, programs get no answer. Colors that a program redefines apply to its own pane.

@@ -1264,10 +1264,24 @@ mentions:feed("<Esc>u")
 assert(mentions:screen():find("Compare src/main.lua with @picker", 1, true), mentions:screen())
 mentions:feed("<C-r>A")
 check_mention()
+mentions:lua([[
+  local options = naive.sessions.options
+  naive.sessions.options = function(agent, ...)
+    if agent == "opencode" then
+      return { { id = "model", choices = { { id = "vendor/opus:latest", label = "Opus" } } } }
+    end
+    return options(agent, ...)
+  end
+]])
+mentions:type("using @opus:open")
+mentions:feed("<Tab>")
+check_mention()
+assert(mentions:screen():find("using @Opus", 1, true), mentions:screen())
+assert(not mentions:screen():find("model:", 1, true), mentions:screen())
 mentions:feed("<CR>")
 mentions:lua([[
   local source, caller = table.unpack(naive.sessions.list())
-  assert(naive.sessions.turns(caller.id)[1].prompt == "Compare src/main.lua with @[Review the picker](session:" .. source.uuid .. ") ")
+  assert(naive.sessions.turns(caller.id)[1].prompt == "Compare src/main.lua with @[Review the picker](session:" .. source.uuid .. ") using @[Opus](model:opencode:vendor/opus:latest) ")
   local result = naive.tools.call(caller, nil, "read_session", { session_id = source.uuid, all_projects = true })
   assert(result.turns[1].text == "User: Review the picker\nAssistant: Looks good", result.turns[1].text)
 ]])
@@ -1800,7 +1814,9 @@ review:lua([[
           assert(vars.withComments and vars.withChecks and vars.withReviews)
           pull.comments = page(nil, "more")
           pull.reviews = page({ state = "APPROVED", body = "", author = { login = "alice" } })
-          pull.commits = { nodes = { { commit = { statusCheckRollup = { contexts = page(pr.statusCheckRollup[1]) } } } } }
+          pull.commits = { nodes = { { commit = { oid = pr.headRefOid, statusCheckRollup = {
+            state = pr.checkState or "SUCCESS", contexts = page(pr.statusCheckRollup[1]),
+          } } } } }
         end
         reply = { data = { repository = { pullRequest = pull } } }
       elseif input.query:find("updatePullRequestBranch") then
@@ -2076,12 +2092,34 @@ review:wait(20)
 review:feed("a<CR>")
 review:wait(20)
 review:lua("assert(posts == 1 and approvals == 1)")
+-- Only a fresh, green snapshot of the confirmed revision can trigger the merge.
+review:lua('pr.checkState = "PENDING"; pr.statusCheckRollup[1].conclusion = "QUEUED"')
+review:feed("msw")
+assert(review:screen():find("Confirm squash after checks"), review:screen())
+review:feed("<CR>")
+eventually(review, function() return review:screen():find("Waiting for checks") end)
+review:feed("m")
+assert(review:screen():find("Merge canceled"), review:screen())
+review:feed("msw<CR>")
+review:lua('pr.checkState = "FAILURE"; poll()')
+eventually(review, function() return review:screen():find("checks failed") end)
+review:lua('pr.checkState = "PENDING"')
+review:feed("mrw<CR>")
+review:lua('pr.baseRefOid = "new"; poll()')
+eventually(review, function() return review:screen():find("Merge canceled · PR changed") end)
+review:feed("mstMy title<CR>bMy message<CR>w<CR>")
+review:lua('pr.statusCheckRollup[1].conclusion = "SUCCESS"; poll()')
+review:wait(20)
+review:lua('assert(merges == 0); pr.checkState = "SUCCESS"; poll()')
+eventually(review, function() return review:screen():find("MERGED") end)
+review:lua('assert(merges == 1); pr.state = "OPEN"; poll()')
+eventually(review, function() return review:screen():find("Merge…") end)
 review:feed("mstMy title<CR>bMy message<CR>")
 assert(review:screen():find("Confirm squash") and review:screen():find("My message"), review:screen())
-review:lua("assert(merges == 0)")
+review:lua("assert(merges == 1)")
 review:feed("<CR>")
 review:wait(20)
-review:lua("assert(merges == 1)")
+review:lua("assert(merges == 2)")
 assert(review:screen():find("MERGED") and not review:screen():find("Merge…"), review:screen())
 review:resize(80, 15)
 assert(review:screen():find("Overview") and not review:screen():find("Overview %(gb%)"), review:screen())
@@ -2138,6 +2176,8 @@ review:lua('assert(naive.windows.current().id == first.id and naive.ui.cursor().
 
 -- The same URL in another session owns an independent instance.
 review:open("/work/other")
+review:submit("Review another PR")
+review:notify("reply", { session = 2, text = "Ready" })
 review:lua([[require("naive.links").open("https://github.com/example/repo/pull/12")]])
 eventually(review, function() return review:screen():find("Preview changes") end)
 review:feed("gs")
@@ -2147,8 +2187,25 @@ review:lua('assert(naive.windows.current().id == first.id and naive.ui.cursor().
 review:feed("gb")
 review:lua("naive.sessions.focus(2)")
 assert(review:screen():find("CI results"), review:screen())
+-- Waiting keeps this review polling while hidden. Closing its last view cancels it.
+review:lua('pr.checkState = "PENDING"')
+review:feed("msw<CR>")
+review:lua("poll_second = poll; before = reads; naive.sessions.focus(1); poll_second()")
+eventually(review, function() return review:lua("=reads > before") == "true" end)
+review:lua("naive.sessions.focus(2)")
+assert(review:screen():find("Waiting for checks"), review:screen())
+-- Deliver a green result only after the user closes the review.
+review:lua([[
+  pr.checkState = "SUCCESS"
+  naive.net.request = function(url, opts, done)
+    naive.net.request = request
+    resume_read = function() request(url, opts, done) end
+  end
+]])
+review:feed("R")
+eventually(review, function() return review:lua("=resume_read ~= nil") == "true" end)
 review:feed("q")
-review:lua("before = reads; poll_first()")
+review:lua('resume_read(); before = reads; poll_second(); poll_first()')
 review:wait(20)
 assert(not review:screen():find("Files %(1%)"), review:screen())
 review:lua([[

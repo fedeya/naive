@@ -89,9 +89,69 @@ local function details(pr)
   load(pr.model, "threads")
 end
 
+local function mergeable(pr)
+  local data = pr.data
+  return data and data.state == "OPEN" and not data.isDraft and not pr.error
+    and not pr.writing and type(data.headRefOid) == "string" and data.headRefOid ~= ""
+end
+
+local function conflicting(pr)
+  return pr.data and pr.data.state == "OPEN" and pr.data.mergeable == "CONFLICTING"
+end
+
+local function perform(pr, action, payload, view)
+  pr.writing, pr.message = action, nil
+  invalidate(pr)
+  local function finish(err, status)
+    pr.writing = nil
+    invalidate(pr)
+    local success = {
+      update = "Branch update requested", merge = "Merged", reviews = "Approved",
+      comments = "Comment posted", reply = "Reply posted",
+    }
+    pr.message = err
+    naive.notify(pr.repo .. " #" .. pr.number .. " · " .. (err or status or success[action]))
+    if not err and action == "reply" then
+      -- Discard any in-flight snapshot that predates the reply.
+      pr.pending.threads = nil
+      view.expanded[payload.fold] = true
+      invalidate(pr)
+    end
+    if not err and action == "merge" then
+      pr.data.state = "MERGED"
+      require("naive.github").refresh_link(pr.session, pr.url)
+    end
+    if not err and action == "merge_stack" then
+      for i = 1, payload.count do
+        local url = "https://github.com/" .. pr.repo .. "/pull/" .. payload.stack.entries[i].number
+        require("naive.github").refresh_link(pr.session, url)
+      end
+    end
+    pr.expire()
+  end
+  if action == "update" then api.update(payload, finish)
+  elseif action == "merge_stack" then api.merge_stack(pr, payload, finish)
+  elseif action == "reply" then api.reply(payload.id, payload.body, finish)
+  else api.write(pr, action, payload, finish) end
+end
+
+local function cancel_merge(pr, reason)
+  pr.waiting = nil
+  pr.message = "Merge canceled" .. (reason and " · " .. reason or "")
+  naive.notify(pr.repo .. " #" .. pr.number .. " · " .. pr.message)
+  invalidate(pr)
+end
+
+-- A session can retain the resource after the last review window closes.
+-- Hidden windows still own their state and can keep a confirmed merge alive.
+local function waiting(pr)
+  if pr.waiting and not next(resources.states(pr.resource)) then pr.waiting = nil end
+  return pr.waiting
+end
+
 local function refresh(pr)
   if pr.closed or pr.loading or pr.writing then return end
-  if not resources.visible(pr.resource) then return end
+  if not resources.visible(pr.resource) and not waiting(pr) then return end
   pr.loading, pr.expired = true, false
   api.read(pr, function(data, err)
     if pr.closed then return end
@@ -128,19 +188,20 @@ local function refresh(pr)
       end
       if not resources.visible(pr.resource) then pr.expired = true end
     end
+    local queued = waiting(pr)
+    if queued then
+      if err then cancel_merge(pr, "refresh failed")
+      elseif not api.same_revision(data, queued.reviewed) or not mergeable(pr) or conflicting(pr)
+        or type(data.stack) == "table" then cancel_merge(pr, "PR changed")
+      elseif pr.checks.failed then cancel_merge(pr, "checks failed")
+      elseif pr.checks.passed then
+        pr.waiting = nil
+        return perform(pr, "merge", queued.payload)
+      end
+    end
     invalidate(pr)
     naive.defer(err and 60000 or 20000, pr.expire)
   end)
-end
-
-local function mergeable(pr)
-  local data = pr.data
-  return data and data.state == "OPEN" and not data.isDraft and not pr.error
-    and not pr.writing and type(data.headRefOid) == "string" and data.headRefOid ~= ""
-end
-
-local function conflicting(pr)
-  return pr.data and pr.data.state == "OPEN" and pr.data.mergeable == "CONFLICTING"
 end
 
 local function branch_action(pr)
@@ -162,12 +223,10 @@ local function resolve(pr)
   naive.notify("Wait for an idle, writable session")
 end
 
-local function submit(view, reviewed, action, payload)
+local function submit(view, reviewed, action, payload, wait)
   local pr = view.model
-  if not active(view) or pr.writing or pr.loading or pr.error or pr.data.headRefOid ~= reviewed.headRefOid
-    or pr.data.baseRefOid ~= reviewed.baseRefOid or pr.data.baseRefName ~= reviewed.baseRefName
-    or pr.data.headRefName ~= reviewed.headRefName
-    or (action == "merge" and type(pr.data.stack) == "table")
+  if not active(view) or pr.writing or pr.loading or pr.error or not api.same_revision(pr.data, reviewed)
+    or (action == "merge" and (pr.waiting or conflicting(pr) or type(pr.data.stack) == "table"))
     or ((action == "merge" or action == "reviews") and not mergeable(pr))
     or ((action == "fix" or action == "update") and branch_action(pr) ~= action)
     or (action == "merge_stack" and (not pr.stack or pr.stack.number ~= payload.stack.number)) then
@@ -185,49 +244,24 @@ local function submit(view, reviewed, action, payload)
       return
     end
   end
-  pr.writing, pr.message = action, nil
-  invalidate(pr)
-  local function finish(err, status)
-    pr.writing = nil
+  if action == "merge" and wait then
+    pr.waiting = { reviewed = reviewed, payload = payload }
+    pr.message = nil
     invalidate(pr)
-    local success = {
-      update = "Branch update requested", merge = "Merged", reviews = "Approved",
-      comments = "Comment posted", reply = "Reply posted",
-    }
-    pr.message = err
-    naive.notify(pr.repo .. " #" .. pr.number .. " · " .. (err or status or success[action]))
-    if not err and action == "reply" then
-      -- Discard any in-flight snapshot that predates the reply.
-      pr.pending.threads = nil
-      view.expanded[payload.fold] = true
-      invalidate(pr)
-    end
-    if not err and action == "merge" then
-      pr.data.state = "MERGED"
-      require("naive.github").refresh_link(pr.session, pr.url)
-    end
-    if not err and action == "merge_stack" then
-      for i = 1, payload.count do
-        local url = "https://github.com/" .. pr.repo .. "/pull/" .. payload.stack.entries[i].number
-        require("naive.github").refresh_link(pr.session, url)
-      end
-    end
-    pr.expire()
+    return refresh(pr)
   end
-  if action == "update" then api.update(payload, finish)
-  elseif action == "merge_stack" then api.merge_stack(pr, payload, finish)
-  elseif action == "reply" then api.reply(payload.id, payload.body, finish)
-  else api.write(pr, action, payload, finish) end
+  perform(pr, action, payload, view)
 end
 
 local function write(pr, action, item)
+  if action == "merge" and pr.waiting and active(pr) then return cancel_merge(pr.model) end
   if not active(pr) or not pr.data or pr.loading or pr.error or pr.writing then
     naive.notify("Wait for a successful PR refresh")
     return
   end
   local reviewed = pr.data
   if action == "merge" and type(reviewed.stack) == "table" then action = "merge_stack" end
-  local function send(payload) submit(pr, reviewed, action, payload) end
+  local function send(payload, wait) submit(pr, reviewed, action, payload, wait) end
   if action == "reply" then
     local thread = item and item.thread
     if not thread then
@@ -290,15 +324,16 @@ local function review(uri)
   end
   model.expire = function()
     model.expired = true
-    if not model.closed and resources.visible(model.resource) then naive.defer(0, model.refresh) end
+    if not model.closed and (model.waiting or resources.visible(model.resource)) then naive.defer(0, model.refresh) end
   end
   return {
     title = "PR #" .. number,
+    on_close = function() waiting(model) end,
     setup = function(resource)
       model.resource = resource
       resource:on("visible", function() if model.expired then refresh(model) end end)
       resource:on("dispose", function()
-        model.closed = true
+        model.closed, model.waiting = true, nil
         -- Stopping a task needs an action.
         naive.defer(0, function() order.cancel(model) end)
         model.gallery.close()
@@ -433,7 +468,7 @@ function M.menu()
   if mergeable(pr) then
     items[#items + 1] = { "Approve…", function() write(pr, "reviews") end, "a" }
     if type(pr.data.stack) ~= "table" and not conflicting(pr) then
-      items[#items + 1] = { "Merge…", function() write(pr, "merge") end, "m" }
+      items[#items + 1] = { pr.waiting and "Cancel merge" or "Merge…", function() write(pr, "merge") end, "m" }
     end
   end
   local branch = branch_action(pr)
@@ -619,6 +654,7 @@ local function footer(pr, width)
   local action = pr.loading and "Updating" or "Refresh"
   local merge = ""
   if pr.writing then merge = "Saving…"
+  elseif pr.waiting then merge = "Cancel merge"
   elseif pr.stack and pr.stack.number and pr.data.state == "OPEN" then merge = "Merge stack…"
   elseif mergeable(pr) and type(pr.data.stack) ~= "table" and not conflicting(pr) then merge = "Merge…" end
   local gap = math.max(1, width - naive.str.width(hint .. "? keys" .. action .. merge) - 5)
@@ -662,6 +698,9 @@ function M.view(pr, width, height)
   local threads = pr.tab == "Diff" or pr.tab == "Comments"
   local message, style = pr.error or (threads and pr.errors.threads), "warning"
   if not message and pr.tab == "Diff" then message, style = order.status(pr) end
+  if pr.waiting then
+    message = "Waiting for checks · " .. pr.waiting.payload.merge_method .. " · m cancels"
+  end
   message = message or pr.message
   if message and height >= 5 then
     local text = naive.str.truncate(" " .. message:gsub("%c", " "), width)

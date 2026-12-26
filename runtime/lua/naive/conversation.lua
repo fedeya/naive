@@ -1,4 +1,5 @@
 -- How a session looks in lists and previews.
+local mentions = require("naive.mentions")
 local ui = require("naive.ui")
 
 local M = {}
@@ -36,7 +37,7 @@ end
 ---@return string
 function M.title(session)
   return session.title or (session.saved and "Saved session")
-    or session.preview or (naive.tabs.shell_only(session.id) and "Shell" or "New session")
+    or (session.preview and mentions.summary(session.preview)) or (naive.tabs.shell_only(session.id) and "Shell" or "New session")
 end
 
 ---@param backend string

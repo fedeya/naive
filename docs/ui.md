@@ -1761,8 +1761,9 @@ The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix wi
 
 ### Chat references
 
-Type `@` at the start of a word to search files and other sessions. Matching agent names appear first and stay in the prompt. Press `Tab` or click to insert a result. For example, type `/spawn codex Review @composer` and choose `composer.lua` to give Codex a relative path in a background task.
+Type `@` at the start of a word to search models, files and other sessions. Matching agent names appear first and stay in the prompt. Press `Tab` or click to insert a result. For example, type `/spawn codex Review @composer` and choose `composer.lua` to give Codex a relative path in a background task.
 
+- [Models](../runtime/lua/naive/sources/agents.lua) appear once you type part of a model name or ID, such as `@neon`, `@astra` or `@opus`. Use `@opus:opencode` to narrow the results to one provider. Only loaded catalogs are searched. Open the agent once if its models are missing. Selecting a match shows a label like `@Opus 5.5` in the draft and sends `@[Opus 5.5](model:claude:claude-opus-5-5)` to the current chat. Ask the agent to delegate work to that model. The mention alone leaves the chat model unchanged and starts no task.
 - [Files](../runtime/lua/naive/sources/files.lua) use [FFF](https://github.com/dmtrKovalenko/fff) to search relative paths in the session directory. For example, `@cmpsr` can find `src/composer.lua`. Naive displays up to 50 matches in FFF order and inserts the path without uploading any contents. The source shares an index per directory, caches results for three seconds and drops its index reference after one idle minute.
 - [Sessions](../runtime/lua/naive/sources/sessions.lua) match a title or project name, most recently updated first. The composer shows `@Review the picker` and stores `@[Review the picker](session:UUID)`. The UUID keeps the reference stable across title changes. Move the cursor into the mention to inspect or edit the full text. The agent can request [recent messages](agent-tools.md#session-references) during this turn. The menu hides sessions when the tool is disabled.
 
