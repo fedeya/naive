@@ -415,7 +415,7 @@ step.copy-ignored.exclude = ["target/"]
 
  Worktrunk hooks run without a terminal, so [approve project hooks](https://worktrunk.dev/hook/) beforehand. Hooks that open tmux sessions or editors run too. Use `opts.env` to tell them to skip that.
 
-Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
+Use the optional [Worktrees plugin](#worktrees) to inspect disk usage or run a project’s cache cleaner. Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
 
 `checkouts.worktree(command, opts)` supports any other program that creates a Git worktree for a branch. Naive then asks Git for the path.
 
@@ -450,6 +450,39 @@ naive.commands.add("elsewhere", function()
   end)
 end, { desc = "Work in the other checkout" })
 ```
+
+## Worktrees
+
+In [`:plugins`](ui.md#optional-plugins), select `worktrees` and press `e` to enable it until restart. To enable inspection on every launch, put this in `init.lua`.
+
+```lua
+naive.pack.add("naive.worktrees")
+```
+
+Open a session grouped under the main Git checkout and run `:worktrees`. The picker lists linked worktrees with the oldest idle ones first. Press Enter to measure one checkout, or use `:worktrees size` to measure them all with `du -sk`. This can take a while. The size includes source and ignored files on disk. Shared caches outside the worktree, including the destination of a symlinked `target`, are excluded. Actual savings depend on what the cleaner removes.
+
+### Cleanup
+
+To enable **Run cleanup**, replace the call above with a single call that includes your projects. The [plugin](../runtime/pack/opt/worktrees/init.lua) receives the options through `setup(opts)`. Each key under `cleanup` is the absolute path of a main checkout. For example, if you use Mr. Boxington for Cargo builds, point `command` at your installed `mbx` binary.
+
+```lua
+naive.pack.add("naive.worktrees", {
+  cleanup = {
+    ["/work/app"] = {
+      command = { "/opt/tools/mbx", "clean" },
+      after_days = 7,
+    },
+  },
+})
+```
+
+Omit `after_days` for manual cleanup only. Selecting a worktree opens a second picker with **Close** selected. You can run the cleaner manually on an idle checkout before the automatic deadline.
+
+With a positive integer `after_days`, Naive checks one minute after configuration and then daily while running. It uses the latest session activity in each worktree and its subdirectories. A successful run skips that activity timestamp until the workspace restarts. A failure can retry at the next check. The timer does not keep a detached workspace alive.
+
+- The main checkout, locked or missing worktrees, and directories without a known session stay out of cleanup. Naive also skips a worktree with unknown activity, a session owned elsewhere, a draft, a focused or busy session, pending work, an open Naive terminal or the running workspace executable.
+- Before launching the program, Naive rechecks the repository, Git registration and session state. The command runs in the linked worktree, with the exact arguments you configured and a ten-minute timeout. There is no automatic shell expansion.
+- Choose a trusted, idempotent program outside the checkout that only removes its own generated files. It must handle concurrent builds and external processes itself. The session check cannot reserve the checkout while the program runs. Naive does not remove branches, worktrees or sessions.
 
 ## Modal navigation
 
