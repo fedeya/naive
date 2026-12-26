@@ -72,13 +72,11 @@ async fn write(
             changed = rx.changed() => if changed.is_err() { return Ok(()) },
             _ = poll.tick() => {
                 if let Some(rows) = store.poll().await.map_err(io::Error::other)? {
-                    // The UI is gone during shutdown, but its last edit still needs saving.
                     let _ = tx.send(SyncEvent::Rows(rows));
                 }
                 continue;
             }
         }
-        // A fixed window bounds the delay even when edits never stop.
         tokio::time::sleep(Duration::from_millis(75)).await;
         let (revision, latest) = rx.borrow_and_update().clone();
         if previous != latest {

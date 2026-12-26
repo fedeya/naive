@@ -50,7 +50,6 @@ pub(super) fn install(runtime: &super::Runtime) -> Result<()> {
     let gutter = transcript.get("gutter")?;
     let prompt = block(blocks.get("prompt")?)?;
     let message = block(blocks.get("message")?)?;
-    // Swap one complete snapshot. Color changes never re-read layout settings.
     let current = runtime.theme.clone();
     let publish = lua.create_function(move |_, groups: Table| {
         let mut styles = std::collections::HashMap::new();

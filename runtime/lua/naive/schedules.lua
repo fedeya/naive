@@ -1,8 +1,3 @@
--- Do something for a session later, repeatedly or once something that it waits
--- for happens. What to do is an action that a plugin registers, such as sending
--- a prompt. Each schedule is a link of its session, so it survives a restart
--- and goes away with the session.
-
 ---What a schedule does when it is due.
 ---@class Naive.ScheduleAction
 ---@field run fun(entry: Naive.Schedule, session: Naive.Session): integer? Do it. Return the seconds to try again in, for a run that could not happen yet.
@@ -97,7 +92,6 @@ end
 ---@return integer?
 function M.after(entry, now)
   if entry.every then
-    -- Skip the runs that were missed while Naive was closed.
     local step = entry.every * 60
     return entry.next and entry.next + step * math.max(1, (now - entry.next) // step + 1) or now + step
   end
@@ -106,7 +100,7 @@ function M.after(entry, now)
   local today = os.date("*t", now)
   for offset = 0, 7 do
     local at = os.time({ year = today.year, month = today.month, day = today.day + offset, hour = hour, min = minute })
-    local day = (os.date("*t", at).wday + 5) % 7 + 1 -- Monday is 1.
+    local day = (os.date("*t", at).wday + 5) % 7 + 1
     local allowed = not entry.days
     for _, wanted in ipairs(entry.days or {}) do allowed = allowed or wanted == day end
     if at > now and allowed then return at end
@@ -154,7 +148,6 @@ function M.cancel(session, id)
 end
 
 local function arm(seconds)
-  -- Keep a detached workspace running. A closed one cannot do anything.
   naive.defer(math.max(0, seconds) * 1000, M.check, true)
 end
 
@@ -267,14 +260,12 @@ local function run(id, schedule)
   local session, entry = find(id, schedule)
   local action, now = entry and actions[entry.action], os.time()
   if not session or not action or not entry.next or entry.next > now or M.paused(session) then return end
-  -- Record the run first. An action that fails must not repeat in a loop.
   local event = entry.event
   entry.next, entry.event = M.after(entry, now), nil
   if entry.next then M.save(id, entry) else naive.sessions.set_link(id, prefix .. schedule) end
   entry.event = event
   local again = action.run(entry, session)
   if type(again) == "number" then
-    -- It could not happen yet, so it is still due.
     entry.next = os.time() + again
     M.save(id, entry)
   end
@@ -287,7 +278,6 @@ function M.check()
   local now, nearest = os.time(), nil
   for _, session in ipairs(naive.sessions.list({ writable = true, link_prefix = prefix })) do
     for _, entry in ipairs(M.list(session)) do
-      -- Whoever watches a wait reports it with `happened`. It has no time before.
       if not entry.next then break end
       if M.paused(session) then
         nearest = nearest or 60
@@ -303,7 +293,6 @@ function M.check()
           break
         end
       end
-      -- A schedule whose plugin is gone stays listed. It runs once the action registers again.
     end
   end
   if nearest then arm(nearest) end
@@ -314,7 +303,6 @@ function M.pick()
   for _, session in ipairs(naive.sessions.list({ link_prefix = prefix })) do
     for _, entry in ipairs(M.list(session)) do rows[#rows + 1] = { session = session, entry = entry } end
   end
-  -- What it does alone does not say whose it is or when it runs.
   local function detail(info)
     return info.when .. (info.next_run and " · next " .. info.next_run or "")
       .. (info.problem and " · " .. info.problem or "")
@@ -336,6 +324,5 @@ function M.pick()
   end)
 end
 
--- Also picks up saved schedules after a restart. Nothing runs without one.
 naive.group("schedules", { clear = true }):on("session.enter", function() M.check() end, { desc = "Resume schedules" })
 return M

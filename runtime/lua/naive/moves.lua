@@ -1,5 +1,3 @@
--- A session can move while its conversation goes on. Its agent may leave for
--- another directory by itself, or ask Naive for a worktree of its own.
 local M = {}
 
 local group = naive.group("moves", { clear = true })
@@ -12,7 +10,6 @@ local group = naive.group("moves", { clear = true })
 ---@field ended? boolean The turn that asked for it is over.
 ---@field moved? boolean The session works there. Its agent has not heard yet.
 
--- Moves that an agent asked for during its current turn.
 ---@type table<Naive.SessionId, Naive.WorktreeMove>
 local jobs = {}
 
@@ -51,7 +48,6 @@ local function create(job, session)
     job.failed = "A worktree needs a Git repository with a commit"
     return
   end
-  -- Delegated tasks and moves share the way to create worktrees.
   require("naive.delegation").checkout(base)(job.from, function(checkout, reason)
     if not checkout then
       job.failed = reason or "unknown error"
@@ -93,12 +89,10 @@ function advance(id)
   if not session then
     jobs[id] = nil
   elseif not session.busy and (job.moved or job.failed) then
-    -- A turn that the user started first keeps the message until it ends.
     continue(id, job)
   elseif job.cwd and not job.moved then
     naive.sessions.move(id, { cwd = job.cwd }, function(moved, reason)
       if moved then job.moved = true else job.failed = reason end
-      -- Other listeners prepare the agent for its new directory first.
       naive.defer(0, function() advance(id) end, true)
     end)
   end
@@ -112,7 +106,6 @@ function M.request(ctx, args)
   local id = ctx.session
   local session = assert(find(id), "Unknown session")
   assert(session.ready, "This session is still preparing its directory")
-  -- An agent that left by itself decides where its next turn runs.
   assert(session.cwd == session.root, "This session already works outside its project directory, in " .. session.cwd)
   assert(not jobs[id], "This session is already moving")
   ---@type Naive.WorktreeMove
@@ -159,7 +152,6 @@ end, { desc = "Follow agents to other directories" })
 
 group:on("session.moved", function(event)
   if event.followed then
-    -- Notices are short. The status line has the whole path.
     local title = not event.session.active and event.session.title
     naive.notify("Moved to " .. name(event.session.cwd) .. (title and " · " .. title or ""))
   end

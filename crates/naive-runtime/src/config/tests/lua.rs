@@ -17,7 +17,6 @@ impl TestApp {
     }
 
     fn apply(&mut self, effect: Effect) -> Result<Option<&'static str>> {
-        // Simulate the layout without starting backend workers or PTYs.
         match effect {
             Effect::None | Effect::Connect(_) => Ok(None),
             Effect::Terminal(
@@ -103,7 +102,6 @@ impl UserData for TestApp {
             this.runtime.scene.refresh();
             Ok(())
         });
-        // Seed the client layout without handling launch effects or starting a PTY.
         methods.add_method_mut("terminal_tab", |_, this, ()| {
             let cwd = this
                 .app
@@ -423,7 +421,6 @@ impl UserData for TestApp {
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/tests");
 
 fn load_spec(path: &Path) -> Result<(TestApp, Table)> {
-    // Like init.lua, the spec can register commands and mappings before configuration finishes.
     let config = parse(&format!(
         "package.path = {DIR:?} .. '/?.lua'; dofile({path:?})"
     ))?;
@@ -455,7 +452,6 @@ fn run_spec(path: &Path, failures: &mut Vec<String>) -> Result<()> {
     }
     names.sort();
     for (index, name) in names.iter().enumerate() {
-        // Re-register in a fresh Lua state so module state never leaks between cases.
         if index > 0 {
             (host, cases) = load_spec(path)?;
         }
@@ -480,8 +476,6 @@ fn lua_specs() {
         .collect::<Vec<_>>();
     specs.sort();
     assert!(!specs.is_empty(), "no Lua specs in {DIR}");
-    // Each spec owns its Lua state. Keep failures in file order even when
-    // independent suites finish out of order.
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     let failures = std::thread::scope(|scope| {
         let jobs: Vec<_> = specs

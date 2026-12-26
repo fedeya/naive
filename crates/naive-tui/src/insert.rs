@@ -79,8 +79,6 @@ impl Tui {
                         return Consumed;
                     }
                     None => {
-                        // Commit only the first character. The rest can start
-                        // another mapping, as in "jjk" with "jk" bound.
                         let mut chars = keys.chars();
                         *event = Event::Paste(chars.next().unwrap().to_string());
                         for c in chars.rev() {

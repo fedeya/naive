@@ -1,7 +1,6 @@
 local cache = require("naive.sources.cache")
 local indexes = {}
 
--- Consumers in the same checkout share a watcher and in-flight searches.
 local function checkout(cwd)
   local function expire() indexes[cwd] = nil end
   local search
@@ -37,7 +36,6 @@ return {
     for _, path in ipairs(paths) do
       local name = path:match("[^/]+$")
       if name and not path:find("%c") then
-        -- Distinguish a path starting with @ from a new mention.
         local insert = path:sub(1, 1) == "@" and "./" .. path or path
         items[#items + 1] = { label = name, detail = path:sub(1, -#name - 1), insert = insert .. space }
       end

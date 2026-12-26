@@ -1,5 +1,3 @@
--- Where Naive and its plugins keep files. Pass a plugin name to get a
--- directory of its own, which exists once the function returns.
 local M = {}
 
 ---@param name string
@@ -27,12 +25,10 @@ local function own(root, name)
   assert(type(name) == "string" and name:find("^[%w_-][%w._-]*$"),
     "expected a plugin name with letters, digits, dots, dashes or underscores")
   local path = root .. "/" .. name
-  -- Prompts and tokens can end up here. Other users have no reason to read it.
   assert(naive.fs.mkdir(path, { mode = "700" }))
   return path
 end
 
--- A workspace with its own data directory, such as a test, shares nothing.
 ---@param variable string
 ---@param default string
 ---@param isolated string

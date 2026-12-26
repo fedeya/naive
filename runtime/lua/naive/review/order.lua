@@ -1,9 +1,8 @@
--- Ask an agent to split a pull request into steps, in the order to read them.
 local M = {
   steps = 7,
-  files = 300,        -- In one question.
-  patch_bytes = 4000, -- Per file. Also limits the description.
-  bytes = 80000,      -- Shared by the patches in one question.
+  files = 300,
+  patch_bytes = 4000,
+  bytes = 80000,
   timeout = 120000,
   other = "Other files",
 }
@@ -18,7 +17,6 @@ M.schema = {
   } } },
 }
 
--- Keep whole characters so the text stays valid UTF-8.
 local function shorten(text, bytes)
   if #text <= bytes then return text end
   return text:sub(1, utf8.offset(text, 0, bytes + 1) - 1)
@@ -80,7 +78,6 @@ function M.find(pr, changed)
   local guide = { status = "loading", agent = naive.agent.default(), started = os.time() }
   local input, partial = M.input(pr)
   pr.guide = guide
-  -- Each tick redraws the elapsed time.
   local function tick()
     if pr.guide ~= guide or guide.status ~= "loading" then return end
     changed()

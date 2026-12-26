@@ -192,13 +192,10 @@ pub fn run() -> Result<()> {
     project_into_outer(&image)
 }
 
-// A single opaque 8x16 test image. Exercise the inner/outer boundary
-// without writing any graphics control sequences to the user's terminal.
 fn project_into_outer(inner: &Terminal) -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use ghostty_vt::{RenderState, kitty::graphics::ImageFormat, render::ImageIterator};
     let mut outer = engine()?;
-    // Simulate a separate image already owned by the transcript, with a colliding ID.
     outer.vt_write(b"\x1b_Ga=T,f=24,s=1,v=1,i=123;AAD/\x1b\\");
     let source = inner.kitty_graphics()?.image(123).ok_or("missing image")?;
     assert_eq!(source.format()?, ImageFormat::Rgba);

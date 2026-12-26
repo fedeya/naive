@@ -190,7 +190,6 @@ mod attached {
             command.env("NAIVE_DATA_DIR", dir.join("data"));
             command.env("NAIVE_PROJECTS", dir.join("projects"));
             command.env_remove("NAIVE_SOCKET");
-            // Never read the directories this user visits.
             let path = std::env::var("PATH").unwrap();
             command.env("PATH", format!("{}:{path}", dir.join("bin").display()));
             let child = pty.slave.spawn_command(command).unwrap();
@@ -218,7 +217,6 @@ mod attached {
         fn open_project(&mut self) {
             self.wait("alpha");
             self.send("\r");
-            // The picker also renders INSERT, sometimes in a later PTY read.
             self.wait("Write a message");
         }
 
@@ -245,7 +243,6 @@ mod attached {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         fs::create_dir(dir.join("bin")).unwrap();
-        // Simulate how SSH interprets the command on the host.
         let ssh = dir.join("bin/ssh");
         fs::write(
             &ssh,
@@ -523,7 +520,6 @@ exec /bin/sh -c "$4"
 
         /// End the workspace without giving it time to clean up.
         fn crash(&self) {
-            // Changes are saved within a fraction of a second.
             std::thread::sleep(Duration::from_millis(500));
             self.kill();
         }
@@ -576,7 +572,6 @@ exec /bin/sh -c "$4"
     impl Terminal {
         fn wait_png(&self, width: u32, height: u32) {
             use base64::{Engine, engine::general_purpose::STANDARD};
-            // Signature and IHDR through height are exactly 24 bytes.
             let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
             header.extend(width.to_be_bytes());
             header.extend(height.to_be_bytes());
@@ -669,8 +664,6 @@ exec /bin/sh -c "$4"
             format!("{original}\nnaive.g.hide_sidebar = true\n"),
         )
         .unwrap();
-        // More than once, so a workspace can also continue what it adopted.
-        // A brief program from a plugin does not hold it back.
         for _ in 0..2 {
             terminal.send(":lua naive.system({'sleep', '0.5'}, {cwd = '/'}, function() end)\r");
             terminal.send(":restart\r");
@@ -681,7 +674,6 @@ exec /bin/sh -c "$4"
         terminal.wait(&format!("end-{pid}"));
         Agent::ends(&pid);
 
-        // Reuse the same host even with no live turns left to adopt.
         terminal.send(":restart\r");
         terminal.wait("first-reply");
         let next = Agent::follow_up(&mut terminal);
@@ -727,7 +719,6 @@ exec /bin/sh -c "$4"
         assert!(agent.stop(false).contains("--force"));
         assert!(Agent::alive(&pid));
 
-        // The row lock died with the workspace, but the turn still owns its session.
         let mut standalone = Terminal::with_args(
             agent.dir(),
             100,
@@ -742,7 +733,6 @@ exec /bin/sh -c "$4"
         terminal.send(" ay");
         terminal.wait(&format!("end-{pid}"));
 
-        // The session continues in the process of the new workspace.
         Agent::follow_up(&mut terminal);
     }
 
@@ -767,7 +757,6 @@ exec /bin/sh -c "$4"
         let agent = Agent::new();
         let mut terminal = agent.open();
         let pid = agent.begin(&mut terminal);
-        // The shell was spawned directly by this test's agent host.
         let parent = Agent::parent(&pid);
         let host = Pid::from_raw(parent.trim().parse().unwrap()).unwrap();
         assert!(host.as_raw_pid() > 1);
@@ -842,8 +831,6 @@ exec /bin/sh -c "$4"
         first.paste("shared");
         second.wait("shared");
 
-        // Start a shell from one terminal, then lose that terminal.
-        // The first Escape leaves the filter and the second one the picker.
         for _ in 0..2 {
             first.send("\x1b");
             std::thread::sleep(Duration::from_millis(200));
@@ -857,7 +844,6 @@ exec /bin/sh -c "$4"
         second.send("echo is-$VALUE\r");
         second.wait("is-kept");
 
-        // Leave with nobody watching. The shell survives and holds back `stop`.
         second.send("\x1b[24~");
         second.wait("NORMAL");
         second.send(":restart\r");
@@ -874,7 +860,6 @@ exec /bin/sh -c "$4"
         third.wait("Naive stopped");
         assert!(third.child.wait().unwrap().success());
 
-        // An idle workspace ends with its last terminal.
         let mut last = Terminal::open(dir, 90);
         last.wait("INSERT");
         last.send("\x03");

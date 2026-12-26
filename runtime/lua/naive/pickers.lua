@@ -8,7 +8,6 @@ local organize = require("naive.sessions")
 ---@field session_order? fun(a: Naive.Session, b: Naive.Session): boolean
 local M = {}
 
--- A path opens a directory outside the list. Anything else matches by name.
 ---@param query string
 ---@return Naive.Project[]?
 local function typed_path(_, query)
@@ -63,7 +62,6 @@ end
 
 function M.new_session(backend, options, path)
   local function create(cwd)
-    -- Custom checkouts decide when to prepare the directory.
     naive.sessions.create({
       cwd = cwd, backend = backend, options = options, prepare = checkouts.create ~= checkouts.directory,
     })
@@ -71,7 +69,6 @@ function M.new_session(backend, options, path)
   if path then return create(path) end
   directories(function(done)
     naive.projects.list(function(items)
-      -- Keep Enter on the first project when one is available.
       table.insert(items, math.min(2, #items + 1), standalone)
       done(items)
     end)
@@ -168,7 +165,6 @@ function M.requests()
   if #pending == 0 then return naive.notify("No pending requests") end
   if dialogs and #pending == 1 then return questions_ui.open(pending[1]) end
 
-  -- Keep all answers to a question or permission request together.
   local choices = {}
   for _, item in ipairs(pending) do
     if questions_ui.handles(item) then

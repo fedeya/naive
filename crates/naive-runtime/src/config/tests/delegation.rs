@@ -193,7 +193,6 @@ fn an_agent_finds_and_imports_conversations_without_changing_focus() {
             .collect::<Vec<_>>()
     };
 
-    // The caller's project, including its worktrees but not a similar path.
     let found = call(&mut team, "find_external_sessions", json!({})).unwrap();
     assert_eq!(ids(&found), ["claude:a", "claude:b", "claude:e"]);
     assert_eq!(found["sessions"][2]["stage"], "settled");
@@ -264,7 +263,6 @@ fn a_cancelled_import_attaches_nothing_else() {
                 effect => panic!("{effect:?}"),
             };
             opened.push(path.clone());
-            // The user interrupts while the first directory resolves.
             team.change(team.turn, Change::Finished(Outcome::Interrupted));
             let resolved = Msg::Resolved(id, Ok(path));
             effects.push(team.rt.update(&mut team.app, resolved).effect);
@@ -376,7 +374,6 @@ fn a_message_joins_a_running_task_or_waits_for_its_turn_to_end() {
         (status, effects),
         (json!("queued until its turn ends"), vec![])
     );
-    // The queued message comes before the result that the parent hears.
     team.finish(second.run, "Done");
     let next = team.submitted();
     assert_eq!(next.run.session, second.run.session);
@@ -431,7 +428,6 @@ fn an_independent_session_never_reports_but_can_answer() {
     team.finish(team.turn, "Created");
     assert_eq!(team.settle(), []);
 
-    // Both sides need a running turn to call tools.
     let Effect::Agent(Action::Submit(work)) = team.app.follow_up(team.lead, "ask it".into(), None)
     else {
         panic!()

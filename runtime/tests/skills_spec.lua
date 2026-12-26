@@ -78,7 +78,6 @@ t.describe("Skills", function()
     end
     local preview = table.concat(dialog.preview, "\n")
     assert(preview:find("A skill needs a description", 1, true), preview)
-    -- The checkout path determines where the inspector wraps the filename.
     assert(table.concat(dialog.preview):find("no-description/SKILL.md", 1, true), preview)
     assert(not preview:find("name:", 1, true), preview)
   end)

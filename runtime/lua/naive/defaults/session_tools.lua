@@ -3,7 +3,6 @@ local conversation = require("naive.conversation")
 local scope = { type = "boolean", description = "Include other projects. Defaults to the calling session's project." }
 local offset = { type = "integer", minimum = 0, description = "Skip this many entries, newest first." }
 
--- Read the checkout's current branch, including Git's linked worktree layout.
 local function first_line(path)
   local file <close> = io.open(path, "rb")
   if file then return (file:read(4096) or ""):match("^[^\r\n]+") end
@@ -109,8 +108,6 @@ register("list_sessions", "List Naive sessions by latest activity. Pass session_
   return { sessions = rows, next_offset = last < #sessions and last or nil }
 end)
 
--- Offsets count from the newest turn. Loading earlier pages prepends turns
--- and changes their in-memory indices.
 local function page(s, skip, count, done)
   local function read(more)
     s.has_older = more
@@ -193,7 +190,6 @@ register("search_sessions", "Find other Naive sessions by literal text in titles
     skip = tonumber(n)
     assert(sessions[index] and math.type(skip) == "integer", "Invalid or expired cursor")
   end
-  -- Bound provider work even when nothing matches.
   local remaining = 8
   local function scan()
     local s = sessions[index]

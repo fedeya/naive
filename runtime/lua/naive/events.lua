@@ -25,7 +25,6 @@ local function remove(list, index, index_map)
       if #bucket == 0 then index_map[entry.name] = nil end
     end
   end
-  -- Queued actions hold the entry until their timer runs.
   entry.callback = nil
 end
 
@@ -117,7 +116,6 @@ local function emit(list, name, event)
   event = event or {}
   for _, entry in ipairs(list) do
     if entry.name == name and not entry.queued then
-      -- Reserve the first emission even if more arrive before the callback runs.
       if entry.once then entry.queued = true end
       naive.defer(0, function()
         local callback = entry.callback
@@ -133,7 +131,6 @@ function M.emit(name, event)
   emit(by_name[name], name, event)
 end
 
--- A resource owns its listeners. The workspace event list must not pin it.
 function M.local_events()
   local list, indexed = {}, {}
   return {

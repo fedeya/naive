@@ -1,5 +1,3 @@
--- Keep one snapshot for the visible checkout. Only an action callback starts
--- processes, and a late result from another checkout never replaces this one.
 local current
 
 naive.on("workspace.focus", function(event)
@@ -9,7 +7,6 @@ end)
 local function refresh()
   local snapshot = current
   if not snapshot then return end
-  -- Later steps get nothing when a command fails.
   local function git(args, done)
     naive.system({ "git", table.unpack(args) }, { cwd = snapshot.cwd, timeout = 2000 }, function(result)
       if current ~= snapshot then return end
@@ -25,7 +22,6 @@ local function refresh()
       return naive.defer(30000, refresh)
     end
     local name = branch:match("^[^\r\n]+") or "HEAD"
-    -- Match the unstaged diff opened by the branch action.
     git({ "diff", "--no-ext-diff", "--no-textconv", "--numstat" }, function(diff)
       if snapshot.branch ~= name then snapshot.ahead = nil end
       snapshot.branch, snapshot.added, snapshot.removed = name, nil, nil
@@ -37,8 +33,6 @@ local function refresh()
         end
         snapshot.added, snapshot.removed = added, removed
       end
-      -- Compare with every remote branch, since a new branch has no upstream.
-      -- Without remotes there is nowhere to push.
       git({ "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes" }, function(remote)
         if not remote or remote == "" then
           snapshot.ahead = nil

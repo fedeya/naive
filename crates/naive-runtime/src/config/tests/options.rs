@@ -78,7 +78,6 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     assert!(app.float().is_none() && notification(&rt).unwrap().contains("not listed"));
 
     rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
-    // The large model has no "high" level, so its own default applies.
     assert_eq!(selected_options(&app), ["large", "low", "workspace"]);
     run(&mut rt, &mut app, model);
     let rows = shown(&mut rt, &mut app).rows;
@@ -90,12 +89,10 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     assert!(update.persist && app.float().is_none());
     assert_eq!(selected_options(&app), ["small", "high", "workspace"]);
 
-    // The picker starts on the current value, so a stray Enter keeps it.
     run(&mut rt, &mut app, window_key(&config.keymap, " am"));
     assert_eq!(shown(&mut rt, &mut app).selected, Some(1));
     press(&mut rt, &mut app, "<C-c>");
 
-    // The general menu leads to the same picker.
     run(&mut rt, &mut app, window_key(&config.keymap, " aa"));
     filter(&mut rt, &mut app, "perm");
     press(&mut rt, &mut app, "<CR>");
@@ -108,8 +105,6 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     );
     assert_eq!(options.len(), 3);
 
-    // Another session keeps the defaults. Values the backend did not list yet
-    // still reach it.
     app.open("/b".into());
     assert!(app.current().unwrap().options.is_empty());
     assert_eq!(selected_options(&app), ["large", "low", "workspace"]);
@@ -180,7 +175,6 @@ fn unlisted_wildcard_restrictions_reach_the_backend_without_catalog_warnings() {
             specs.pop();
             app.update(Msg::BackendOptions(provider.into(), specs));
             assert_eq!(app.notice(), None);
-            // ACP must still be able to reject restrictions it cannot enforce.
             assert_eq!(
                 submit(&mut config.runtime, &mut app)["permissions"],
                 permission
@@ -361,7 +355,6 @@ fn agent_selection_is_locked_during_a_turn() {
     let update = rt.update(&mut app, Msg::Command(command));
     assert!(update.persist && update.effect == Effect::Connect("claude".into()));
     assert_eq!(app.backend(session), "claude");
-    // The other agent cannot understand the earlier choice.
     assert!(submit(&mut rt, &mut app).is_empty());
     assert_eq!(
         app.saved_state().sessions[0].backend.as_deref(),

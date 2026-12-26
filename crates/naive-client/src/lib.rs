@@ -101,12 +101,9 @@ pub struct Anchor {
 }
 
 impl Anchor {
-    // Leave the sign bit free for SQLite. Keyed display blocks live outside
-    // the range of source item indices and survive reordering and wrapping.
     const DISPLAY: usize = 1 << (usize::BITS - 2);
 
     pub fn display_item(key: &str) -> usize {
-        // Stable FNV-1a across launches. The parser rejects duplicate IDs.
         let hash = key.bytes().fold(0xcbf29ce484222325_u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
@@ -306,7 +303,6 @@ pub struct Update {
 
 pub const UNDO_LIMIT: usize = 100;
 
-// Plugin actions can run before the editor sees the next frame.
 struct DraftEdits {
     revision: u64,
     before: Vec<String>,
@@ -357,7 +353,6 @@ struct ClientView {
     windows: Windows,
     /// Focus targets in the last frame.
     displayed: Vec<(PanelId, Bounds)>,
-    // Last durable reading position, also used by the legacy transcript surface.
     anchors: HashMap<SessionId, Anchor>,
     pending_anchor_ids: HashMap<SessionId, String>,
 }
@@ -569,7 +564,6 @@ impl App {
             };
         }
         let mut redraw = true;
-        // Streaming chunks and cursor motion never trigger a database write.
         let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. } | Command::Block { window, session, .. })
             if self.view.active == Some(*session) && *window == self.panels.transcript())
             || matches!(
@@ -707,7 +701,6 @@ impl App {
                     ),
                     AgentEvent::History { session, .. } => (*session, false),
                 };
-                // A dialog can display any session.
                 let visible = self.view.float.is_some()
                     || self.view.active == Some(session)
                     || self
@@ -726,7 +719,6 @@ impl App {
                     .workspace
                     .get(session)
                     .map_or(0, |s| s.turns.len());
-                // An adopted turn can be here before the first page.
                 let empty = self
                     .projection
                     .workspace
@@ -751,8 +743,6 @@ impl App {
                     }
                 );
                 let history_event = matches!(&event, AgentEvent::History { .. });
-                // A reload keeps earlier items in place, so only the first load
-                // has a saved position to translate.
 
                 let applied = self.projection.workspace.apply(event);
                 if applied
@@ -799,7 +789,6 @@ impl App {
                 }
                 redraw = applied && (visible || !content);
                 if applied && loaded {
-                    // Another client may have finished a turn during the request.
                     self.refresh_history()
                 } else {
                     Effect::None
@@ -881,7 +870,6 @@ impl App {
 
     /// Continue a turn that kept running while no client was attached.
     pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
-        // Nothing else resumes this conversation while its agent works.
         if !self.claim_row(id) {
             return None;
         }
@@ -961,7 +949,6 @@ impl App {
         directory: PathBuf,
         new: NewSession,
     ) -> Result<(SessionId, Effect), String> {
-        // Another session can take the conversation while the path resolves.
         if let Some(reference) = &new.conversation {
             self.unowned(reference)?;
         }
@@ -1067,7 +1054,6 @@ impl App {
             Settings::default()
         };
         options.extend(opts.options.clone());
-        // Validate only the new choices. An inherited one can be outdated.
         let resolved = self.preview_options(backend, None, &options);
         if opts.options.iter().any(|(key, value)| {
             !resolved
@@ -1437,8 +1423,6 @@ impl App {
     }
 
     pub fn resolve(&mut self, path: PathBuf, intent: OpenIntent) -> Effect {
-        // The current worktree has already been resolved. Launch before
-        // subsequent keystrokes can reach the previous pane.
         if let OpenIntent::Terminal(argv, placement) = &intent
             && placement.fresh()
             && self
@@ -1453,7 +1437,6 @@ impl App {
                 *placement,
             );
         }
-        // A running shell may have changed directories or lost its original path.
         if let OpenIntent::Terminal(argv, split) = &intent
             && !split.fresh()
             && let Some(live) = self
@@ -1570,8 +1553,6 @@ impl App {
 
     /// Whether another message can join this session's running turn.
     pub fn steerable(&self, id: SessionId) -> bool {
-        // Building the Lua session list checks every session. Leave the
-        // filesystem lock probe until a turn can actually accept input.
         self.projection
             .workspace
             .get(id)
@@ -1607,7 +1588,6 @@ impl App {
         let Some(mut submission) = self.projection.workspace.submit(id) else {
             return Effect::None;
         };
-        // The first prompt can leave before the backend describes its capabilities.
         if self.needs_title(id) {
             submission.title_seed = naive_core::title_from_prompt(&submission.text);
         }
@@ -1678,7 +1658,6 @@ impl App {
         self.view.history_cache.push(id);
         while self.view.history_cache.len() > CAPACITY {
             let Some(i) = self.view.history_cache.iter().position(|&key| {
-                // Let the reader consume the page even when every other entry is busy.
                 key != id
                     && Some(key) != self.view.active
                     && !self
@@ -1706,7 +1685,6 @@ impl App {
                         .get(a.item.checked_sub(1)?)
                 })
                 .map(|i| i.id.clone());
-            // A secondary split can be reading older turns while the primary follows output.
             let positioned = anchor.is_some()
                 || self.panels.views_mut().any(|v| {
                     v.resource == ResourceId::Conversation(key)
@@ -1736,7 +1714,6 @@ impl App {
         if self.projection.offline.contains_key(self.backend(id)) {
             return Effect::None;
         }
-        // The conversation picker previews the latest four turns.
         self.projection
             .workspace
             .load_recent(id, 4)
@@ -1764,15 +1741,12 @@ impl App {
         self.close_float();
         self.panels.select_draft(id);
         if self.view.active != Some(id) {
-            // After a deletion, the earlier session is still the way back.
             let left = self.view.active.replace(id).or(self.view.previous);
             self.view.previous = left.filter(|left| *left != id);
         }
         self.visit(id);
         self.touch_history(id);
         self.mark_current_read();
-        // Lua selects the layout on entry. Restore its selected leaf once
-        // the new tab has been measured, never a view from another tree.
         self.view.windows.visible.clear();
         self.view.windows.pending_prompt = false;
         self.panels.set_transcript(None);
@@ -1921,7 +1895,6 @@ impl App {
             {
                 self.view.mode = Mode::Normal
             }
-            // Leaving a selection keeps the list focused, as in an editor.
             Command::Normal if self.focused_list().is_some() && self.visual_selection() => {
                 self.panels.set_anchor(self.panel(), None);
             }
@@ -2000,7 +1973,6 @@ impl App {
                 let Some(float) = self.view.float.as_mut().filter(|float| float.id == id) else {
                     return Effect::None;
                 };
-                // Any further input cancels a directory that is still opening.
                 self.view.opening = None;
                 match &action {
                     FloatAction::Close => self.close_float(),
@@ -2188,7 +2160,6 @@ impl App {
                 }
             }
             Command::Interrupt(run) => {
-                // The run names its session, so focus can move before this arrives.
                 if self
                     .projection
                     .workspace
@@ -2599,7 +2570,6 @@ mod async_tests {
         assert_eq!(app.backend(sent.run.session), "agent");
         assert_eq!(app.take_launched(), [(now, Ok(sent.run.session))]);
 
-        // The prompt waits for the directory that Lua chooses.
         let update = app.update(Msg::Resolved(later, Ok("/b".into())));
         assert_eq!(update.effect, Effect::None);
         let queued = app.take_launched()[0].1.clone().unwrap();
@@ -2616,7 +2586,6 @@ mod async_tests {
         };
         assert_eq!(sent.directory, PathBuf::from("/tree"));
 
-        // A refusal creates nothing and says why.
         app.update(Msg::Disconnected("gone".into(), "not installed".into()));
         let mut outdated = task("agent", false);
         outdated.options.insert("model".into(), "old".into());
@@ -2968,7 +2937,6 @@ mod async_tests {
         );
         let created = app.update(Msg::Resolved(2, Ok("/work/app".into())));
         assert!(created.persist);
-        // Learn what the backend offers before the first prompt.
         assert_eq!(created.effect, Effect::Connect("".into()));
         assert!(app.float().is_none());
         assert_eq!(app.mode(), Mode::Insert);

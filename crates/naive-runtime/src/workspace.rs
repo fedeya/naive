@@ -117,7 +117,6 @@ pub(crate) struct Scene {
 /// Lists on screen by key, with their width. Actions read them between frames.
 pub(crate) struct Lists {
     pub by_key: HashMap<String, (Table, u16)>,
-    // Saved selections keep only this identity, never the callback registry.
     pub token: Table,
 }
 
@@ -139,7 +138,6 @@ struct Source {
 impl Scene {
     pub fn invalidate(&mut self, app: &App, msg: &Msg) {
         match msg {
-            // Its callbacks refresh the workspace when they act on it.
             Msg::Command(Command::Float(..)) => {}
             Msg::Command(Command::Read {
                 window,
@@ -245,7 +243,6 @@ impl Scene {
         app.remember_capture();
         self.split_focus = None;
         app.clear_layout_splits();
-        // Slots and deletions only add up, so equal counts mean the same sessions.
         let sessions = (app.sessions().len(), app.live_sessions().count());
         if self.labeled != sessions {
             self.labeled = sessions;
@@ -262,8 +259,6 @@ impl Scene {
                 .collect();
         }
         let ctx = context(lua, app, &self.projects, width, height)?;
-        // Action callbacks see the last displayed targets even when an event
-        // has arrived between a draw and a key press.
         self.requests = ctx
             .get::<Option<Table>>("session")?
             .map(|session| session.get("requests"))
@@ -279,7 +274,6 @@ impl Scene {
             .into_iter()
             .map(|(node, bounds)| (node, bounds, None))
             .collect();
-        // Process in display order, expanding groups before their next sibling.
         layout.reverse();
         let mut surfaces: HashMap<_, _> = app
             .panels
@@ -350,7 +344,6 @@ impl Scene {
                     render,
                     projection,
                 } => {
-                    // Keep the root handle alive through its first mount.
                     ui.get::<Function>("_check_window")?.call::<()>(&resource)?;
                     let root = resource.borrow::<Resource>()?.id;
                     if reveal {
@@ -533,7 +526,6 @@ impl Scene {
                     }
                     spec.layout(bounds)?;
                     let id = if let Some(session) = spec.draft {
-                        // Both the legacy surface and a bound input display the same resource.
                         if !drafts.insert(session)
                             || (app.current().is_some_and(|s| s.id == session)
                                 && surfaces.remove(&app.panels.native_prompt().get()).is_none())
@@ -612,16 +604,12 @@ impl Scene {
 
     fn sync_resources(&self, lua: &Lua, app: &App, session: Option<Table>) -> Result<()> {
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
-        // Include hidden trees in all sessions. A closed view and an exited
-        // process are different lifetime events.
         let live = lua.create_table()?;
         for (id, panel) in app.panels.iter() {
             if let Some(view) = &panel.view {
                 live.raw_set(id.get(), Resource::get(lua, app, view.resource)?)?;
             }
         }
-        // The native fallback has panes but no Lua sources. A covered
-        // workspace has neither. Hidden windows stay live in both cases.
         let frames = lua.create_table()?;
         for source in &self.sources {
             if let Some(frame) = source.list.as_ref().and_then(|list| list.document.as_ref()) {
@@ -973,7 +961,6 @@ impl Workspace for Runtime {
         let scene = &mut self.scene;
         scene.covered = None;
         scene.span_actions.clear();
-        // Moving across a concealed boundary can change the measured height.
         if scene.cursor != cursor {
             if scene
                 .panes
@@ -990,7 +977,6 @@ impl Workspace for Runtime {
             }
             scene.cursor = cursor;
         }
-        // The host redraws during setup even when no input or process event arrives.
         let elapsed = app.current().and_then(|s| match &s.setup {
             Some(Setup::Running { since, .. }) => Some(since.elapsed().as_secs()),
             _ => None,
@@ -999,7 +985,6 @@ impl Workspace for Runtime {
             scene.setup_seconds = elapsed;
             scene.size = None;
         }
-        // PTY exits can arrive between commands, even with an unchanged viewport.
         if scene.terminal_revision != app.terminal_revision() {
             scene.terminal_revision = app.terminal_revision();
             scene.size = None;
@@ -1013,8 +998,6 @@ impl Workspace for Runtime {
                     .then(|| scene.rebuild(lua, app, width, height))
                     .transpose()?;
                 scene.render(lua, app)?;
-                // Revealing a hidden tab can restore focus to a different conversation.
-                // Resolving focus can also move it after the separators marked a window.
                 let focused = app.panels.owner(app.panel());
                 if before != app.current().map(|s| s.id)
                     || scene.split_focus.is_some_and(|seen| seen != focused)
@@ -1042,7 +1025,6 @@ impl Workspace for Runtime {
             scene.rows_dirty = false;
             scene.size = size;
             if let Err(error) = result {
-                // A broken plugin must leave a usable composer and a way to quit.
                 app.notify(format!("Lua · {error}"));
                 app.panels.retain_views(None, |_| false);
                 app.clear_layout_splits();
@@ -1075,8 +1057,6 @@ impl Workspace for Runtime {
                     .panes
                     .push(pane(app.panels.statusline(), status, height - status));
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
-                // Even a broken root must release closed windows. Keep the
-                // original layout diagnostic if cleanup itself fails.
                 if let Err(cleanup) = scene.sync_resources(lua, app, None) {
                     app.notify(format!("Lua · {error} (cleanup: {cleanup})"));
                 }
@@ -1235,7 +1215,6 @@ pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
         }
         if let Some(background) = row.background {
             line.raw_set("background", background)?;
-            // Wrapped text only paints behind its characters.
             let space = width.saturating_sub(row.text.width());
             let span = lua.create_table_with_capacity(0, 1)?;
             span.raw_set("text", " ".repeat(space))?;
@@ -1274,7 +1253,6 @@ pub(crate) fn parse_thumbnail(
         rows,
     )
     .ok_or_else(|| Error::runtime("Invalid image body"))?;
-    // Restored placeholders and decoded previews share the original dimensions.
     if let (Ok(w @ 1..), Ok(h @ 1..)) = (source.get("width"), source.get("height")) {
         image.size = (w, h);
     }
@@ -1514,7 +1492,6 @@ pub(super) fn lend<R>(
                 slots
                     .iter()
                     .filter(|s| !s.deleted)
-                    // Check in-memory links before probing ownership on disk.
                     .filter(|s| {
                         prefix
                             .as_ref()
@@ -1691,7 +1668,6 @@ fn turns(
         skip -= skipped;
         for item in &turn.items[skipped..] {
             let entry = transcript_item(lua, item)?;
-            // The output of a tool can be far longer than the conversation.
             if output || !item.info.is_tool() {
                 entry.set("text", item.text.as_str())?;
             }
@@ -1741,7 +1717,6 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
 
 fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Table> {
     let active = app.current().is_some_and(|current| current.id == s.id);
-    // Reserve the common fields up front for each session in the workspace.
     let item = lua.create_table_with_capacity(0, 32)?;
     item.raw_set("id", s.id.index() + 1)?;
     item.raw_set("uuid", s.uuid.to_string())?;
@@ -1819,7 +1794,6 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     item.raw_set("busy", s.busy())?;
     item.raw_set("steerable", app.steerable(s.id))?;
     item.raw_set("background", s.background())?;
-    // A pending switch starts or resumes another conversation.
     if let Some(context) = s.context
         && s.conversation
             .as_ref()
@@ -1985,7 +1959,6 @@ fn separator_lines(
         .call((rects, focused.map(rect).transpose()?))
 }
 
-// Resolve a Lua layout in split-local coordinates while retaining the original view.
 fn layout_window(
     app: &App,
     node: Table,

@@ -7,7 +7,6 @@ local function option(id, value, choices)
   return { id = id, name = id, value = value, choices = list }
 end
 
--- `held` is the caller's level, or false for an agent without permissions.
 local function fixture(held, target)
   local created
   local options = { option("model", "large", { "large", "small" }) }
@@ -42,13 +41,10 @@ t.it("never grants a task more than its parent has", function()
   for _, level in ipairs({ "auto", "full", "unknown" }) do
     assert(not pcall(run, { options = { permissions = level } }), level)
   end
-  -- Fall back to the broadest level that the parent could grant.
   t.eq("read-only", fixture("workspace", { "full", "read-only" })({}).options.permissions)
   assert(not pcall(fixture("workspace", { "full" }), {}))
-  -- An agent that cannot restrict itself only runs under full access.
   assert(not pcall(fixture("workspace"), {}))
   t.eq(nil, fixture("full")({}).options.permissions)
-  -- Without permissions of its own the caller is held to the user's default.
   local free = fixture(false, levels)
   t.eq("read-only", free({}).options.permissions)
   assert(not pcall(free, { options = { permissions = "full" } }))
@@ -90,7 +86,6 @@ t.it("keeps an interrupted parent stopped and reports finished tasks together", 
   assert(sent[2]:find("2 delegated tasks", 1, true) and utf8.len(sent[2]))
   assert(sent[2]:find("task-2) completed, with background work still running:", 1, true) and sent[2]:find("task-3) failed", 1, true))
   assert(sent[2]:find("truncated", 1, true) and not sent[2]:find("progress", 1, true))
-  -- A parent that has already answered must not be woken by the same results.
   sent = nil
   delegation.deliver(1)
   assert(not sent)

@@ -1,6 +1,5 @@
 ---@meta
 
--- Editor declarations for the host. These files are never loaded by Naive.
 
 ---@alias Naive.Status "preparing"|"new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
 ---@alias Naive.Split "right"|"down"

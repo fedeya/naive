@@ -112,8 +112,6 @@ pub fn install_modules(lua: &Lua) -> mlua::Result<()> {
         for (name, source) in include!(concat!(env!("OUT_DIR"), "/modules.rs")) {
             preload.set(name, lua.load(source).set_name(name).into_function()?)?;
         }
-        // Defer compilation too. A syntax error in an unused plugin must not
-        // prevent the workspace from starting.
         const OPTIONAL: &[(&str, &str)] =
             &include!(concat!(env!("OUT_DIR"), "/optional_modules.rs"));
         for &(name, source) in OPTIONAL {
@@ -151,8 +149,6 @@ fn optional_index(lua: &Lua) -> mlua::Result<Table> {
     Ok(index)
 }
 
-// Check the live turn before the update consumes the message. Take the
-// session snapshot afterwards, before a subsequent turn can change it.
 fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
     use naive_client::{AgentEvent, Change, Outcome};
     let Msg::Agent(AgentEvent::Turn { run, change }) = msg else {
@@ -175,7 +171,6 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
             };
             Some(("session.finish", index, status.into()))
         }
-        // A provider can repeat it. Only the first one accepts the prompt.
         Change::Started(_) => {
             if active()?.status != naive_client::Status::Sending {
                 return None;
@@ -423,7 +418,6 @@ impl Runtime {
             })?,
         )?;
         api.set("panels", panels)?;
-        // The host and runtime.lua populate the same namespaces before init.lua runs.
         for namespace in ["projects", "windows", "requests", "sessions"] {
             api.set(namespace, lua.create_table()?)?;
         }
@@ -474,7 +468,6 @@ impl Runtime {
         lent.set(
             "wrap_source",
             lua.create_function(|lua, (text, width): (String, u16)| {
-                // draft_rows reserves one column for an insertion caret.
                 let rows = lua.create_table()?;
                 for (offset, row) in naive_ui::draft_rows(&text, width.saturating_add(1)) {
                     let part = lua.create_table()?;
@@ -620,7 +613,6 @@ impl Runtime {
                     Some(Binding::Expression(id))
                 }
                 Value::Function(callback) => {
-                    // Stock pickers share their actions with mouse and startup events.
                     let binding = if callback == projects {
                         Binding::Pick
                     } else if callback == new_session {
@@ -654,7 +646,6 @@ impl Runtime {
             }
         }
 
-        // Keep only reachable closures. Never reuse an ID from a queued input event.
         let mut callbacks = HashMap::new();
         for id in updated.callback_ids() {
             let function = self
@@ -703,8 +694,6 @@ impl Runtime {
         Ok(())
     }
 
-    // Session changes and PTY exits can happen between runtime updates.
-    // Callbacks receive only values, never a borrowed client or renderer.
     pub fn bind_hooks(&self, app: &mut App) {
         app.keymap.modal.get_or_insert_with(|| self.modal.clone());
         app.keymap
@@ -827,7 +816,6 @@ impl Runtime {
 
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
-        // Delivering a callback has no visual effect of its own.
         let background_callback = matches!(msg, Msg::Timer | Msg::Process(..) | Msg::Net(..));
         let revision = self.scene.revision;
         if !background_callback {
@@ -845,8 +833,6 @@ impl Runtime {
             (current, app.organized())
         };
         let previous = version(app);
-        // Session slots are append-only. Rows arriving from storage already
-        // exist and should not run a plugin's new-session setup a second time.
         let created_from = (!matches!(msg, Msg::Synced(_))).then_some(app.sessions().len());
         if let Msg::Terminal(events) = &msg {
             for event in events {
@@ -879,7 +865,6 @@ impl Runtime {
                 Err(error) => app.notify(format!("Lua · {error}")),
             }
         }
-        // Only the latest run knows where the agent is.
         let reported = match &msg {
             Msg::Agent(naive_client::AgentEvent::Directory { run, path }) => app
                 .sessions()
@@ -909,7 +894,6 @@ impl Runtime {
             self.emit_session(app, "session.directory", index, Some(path));
         }
         for (token, result) in app.take_moves() {
-            // Listeners hear about the move before its callback goes on.
             if let Ok(Some(moved)) = &result
                 && let Err(error) = self.emit_move(app, moved)
             {
@@ -949,7 +933,6 @@ impl Runtime {
                     Err(error) => app.notify(format!("Lua · {error}")),
                 }
             }
-            // Work in the background has no claim on the dialog in use.
             let (result, background) = match update.effect {
                 Effect::Ui(event) => {
                     let background = matches!(
@@ -969,7 +952,6 @@ impl Runtime {
                         Err(error) => return self.finish_locally(app, update, run, Some(error)),
                     }
                 }
-                // One at a time, because each callback can request an effect.
                 Effect::None => match self.tool_ready(app) {
                     Some(result) => (result, true),
                     None => match self.deferred.pop_front() {
@@ -1094,7 +1076,6 @@ impl Runtime {
 
     fn tool_step(&mut self, app: &mut App, step: ToolStep, tool: ToolReader) {
         match step {
-            // The same provider path as a session preview.
             ToolStep::History {
                 session,
                 older,
@@ -1160,7 +1141,6 @@ impl Runtime {
             return Some(Ok(Effect::None));
         }
         let result = self.create_child(app, &open).and_then(|(result, effect)| {
-            // The child exists from here on, whatever its callback does.
             self.deferred.push_back(effect);
             let pending = self.invoke(app, open.get("done")?, true, result)?;
             self.tool_value(pending)
@@ -1326,7 +1306,6 @@ impl Runtime {
                     return Ok(Effect::None);
                 };
                 let pending = self.invoke(app, handler, false, session.draft.clone())?;
-                // Clear only after the callback succeeds, before its action can change focus.
                 if action == naive_client::InputAction::Submit
                     && let mlua::Value::String(result) = pending.get("value")?
                     && result == "consume"
@@ -1403,7 +1382,6 @@ impl Runtime {
             UiEvent::Timer if self.submissions.iter().any(submission::Pending::ready) => {
                 Ok(Effect::None)
             }
-            // This tick belongs to a tool. Lua's next timer may not be due yet.
             UiEvent::Timer if self.wait_due() => Ok(Effect::None),
             UiEvent::Timer => {
                 let timer = self.lua.app_data_mut::<Vec<Timer>>().unwrap().pop();
@@ -1522,7 +1500,6 @@ impl Runtime {
         }
     }
 
-    // Lend the registry only to action callbacks. Building rows is read-only.
     pub(crate) fn invoke(
         &self,
         app: &mut App,
@@ -1679,8 +1656,6 @@ impl Runtime {
         {
             return Ok(Effect::None);
         }
-        // The rest of the callback assumes that these worked. A refusal has
-        // already explained itself.
         for (id, key, state) in links {
             if !app.set_link(id, key, state) {
                 return Ok(Effect::None);
@@ -1718,7 +1693,6 @@ impl Runtime {
             app.release_window(&key).map_err(mlua::Error::runtime)?;
             self.scene.refresh();
         }
-        // First, so that a split, a zoom or a new terminal uses the new focus.
         if let Some(name) = pending.get::<Option<String>>("panel")?
             && let Some(command) = app.navigate(direction(&name)?)
         {
@@ -1765,7 +1739,6 @@ impl Runtime {
                 .iter()
                 .map(|spec| Ok((spec.get("id")?, spec.get("value")?)))
                 .collect::<mlua::Result<Vec<_>>>()?;
-            // In order, because a new model can bring other reasoning levels.
             for (option, value) in choices {
                 app.dispatch(Command::SetOption {
                     session,
@@ -2004,7 +1977,6 @@ impl Runtime {
                 let (result, effect) = self.create_child(app, &open)?;
                 match open.get::<Option<Function>>("done")? {
                     Some(done) => {
-                        // A failing callback must not lose the child's first prompt.
                         self.deferred.push_back(effect);
                         self.call(app, done, result)?
                     }
@@ -2081,7 +2053,6 @@ impl Runtime {
         if let Some(name) = pending.get::<Option<String>>("connect")? {
             self.deferred.push_back(Effect::Connect(name));
         }
-        // After the dialog, so that opening one keeps its own discovery alive.
         let effect = match discover {
             Some(done) => {
                 self.discovery = Some(done);

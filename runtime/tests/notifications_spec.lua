@@ -93,20 +93,17 @@ t.it("keeps subagent results silent even after a report", function()
   local session = { id = 1, title = "Review parser", active = false, background = 0, links = { ["naive:report"] = "pending" } }
   local function finish() naive.emit("session.finish", { session = session, outcome = "completed" }) end
   finish()
-  -- Work that ends after the report does not call the user either.
   session.background = 1
   finish()
   session.links["naive:report"], session.background = "sent", 0
   naive.emit("session.background", { session = session })
   t.eq(nil, render())
-  -- A subagent stays silent even after its first report.
   session.parent, session.links["naive:subagent"] = 2, "spawn"
   finish()
   t.eq(nil, render())
   session.parent, session.links = nil, {}
   finish()
   t.eq("Agent finished · Review parser", render()[1].view[2].text)
-  -- Other listeners hear about every turn.
   t.eq({ true, true, false, false }, delegated)
 end)
 

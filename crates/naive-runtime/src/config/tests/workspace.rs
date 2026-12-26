@@ -171,7 +171,6 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         panic!("expected submission")
     };
     runtime.compose(&mut app, 100, 14);
-    // Initial focus reconciliation can redraw the active split border.
     let builds = runtime.lua.globals().get::<usize>("builds").unwrap();
     assert!((1..=2).contains(&builds));
     for _ in 0..50 {
@@ -192,7 +191,6 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         runtime.lua.globals().get::<usize>("builds").unwrap(),
         builds
     );
-    // The heading and button share a row, leaving twelve rows.
     assert_eq!(
         runtime.lua.globals().get::<usize>("renders").unwrap(),
         builds * 12
@@ -943,7 +941,6 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
         panes.iter().find(|p| p.id == app.panel()).unwrap().bounds
     };
     let mut full = bounds(&mut rt, &mut app);
-    // A zoomed terminal also occupies the rows used by the conversation's draft.
     full.height += rt
         .compose(&mut app, 202, 45)
         .iter()
@@ -975,7 +972,6 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     assert_eq!(resized.y + 3, before.y);
     rt.try_window_action(&mut app, Zoom).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), full);
-    // The outer layout divider is still visible while the inner tree is zoomed.
     rt.try_window_action(&mut app, ResizeCells(Left, 2))
         .unwrap();
     let wider = bounds(&mut rt, &mut app);
@@ -1139,7 +1135,6 @@ fn lua_chooses_formats_and_can_use_them_in_dialogs() {
         panic!()
     };
     assert!(lines[0].spans[1].bold && lines[0].spans[1].text == "b");
-    // The background reaches the edge even if the text later wraps.
     let code = lines.last().unwrap();
     assert_eq!(code.background.as_deref(), Some("code"));
     let text: String = code.spans.iter().map(|s| s.text.as_str()).collect();

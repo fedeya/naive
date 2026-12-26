@@ -1,4 +1,3 @@
--- Each spec registers its cases before the host supplies a fresh app to one of them.
 local M = { cases = {} }
 local prefix = ""
 

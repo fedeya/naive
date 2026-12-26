@@ -38,8 +38,6 @@ local function invalidate(model)
   if resources.visible(model.resource) then ui.redraw() end
 end
 
--- The files endpoint returns a patch per file. Cache it across check updates,
--- but never carry patches or line comments across revisions.
 local function load(pr, resource)
   if not pr.data or pr.pending[resource] then return end
   if pr[resource] and not pr.due[resource] then return end
@@ -64,7 +62,6 @@ local function load(pr, resource)
   end)
 end
 
--- Tick the elapsed labels locally between GitHub snapshots.
 local function tick(pr)
   if not pr.checks or not pr.checks.pending or pr.ticking then return end
   pr.ticking = true
@@ -112,7 +109,6 @@ local function perform(pr, action, payload, view)
     pr.message = err
     naive.notify(pr.repo .. " #" .. pr.number .. " · " .. (err or status or success[action]))
     if not err and action == "reply" then
-      -- Discard any in-flight snapshot that predates the reply.
       pr.pending.threads = nil
       view.expanded[payload.fold] = true
       invalidate(pr)
@@ -142,8 +138,6 @@ local function cancel_merge(pr, reason)
   invalidate(pr)
 end
 
--- A session can retain the resource after the last review window closes.
--- Hidden windows still own their state and can keep a confirmed merge alive.
 local function waiting(pr)
   if pr.waiting and not next(resources.states(pr.resource)) then pr.waiting = nil end
   return pr.waiting
@@ -173,8 +167,6 @@ local function refresh(pr)
           end
         end
       end
-      -- Other pull requests change the stack without touching this one, so ask
-      -- again after a while. A walk costs one request per level.
       local moved = changed or old.state ~= data.state or old.baseRefName ~= data.baseRefName
       local native = type(data.stack) == "table"
       if moved or native or (old and type(old.stack) == "table") then
@@ -334,7 +326,6 @@ local function review(uri)
       resource:on("visible", function() if model.expired then refresh(model) end end)
       resource:on("dispose", function()
         model.closed, model.waiting = true, nil
-        -- Stopping a task needs an action.
         naive.defer(0, function() order.cancel(model) end)
         model.gallery.close()
       end)
@@ -388,8 +379,6 @@ local function close(pr)
 end
 local function browser(pr) require("naive.links").external(pr.url) end
 
--- Keep one focusable list mounted so switching tabs never moves focus to
--- the conversation. Save the row ID, which survives inserts on refresh.
 local function switch(pr, name)
   local cursor = ui.cursor(pr.list)
   if cursor then pr.cursors[pr.tab] = cursor.id end
@@ -408,7 +397,6 @@ local function cycle(pr, step)
   end
 end
 
--- Motions never ask. A question sends the diff and can consume quota.
 local function jump_step(pr, item, step)
   if not order.shown(pr) then
     naive.notify("Press gk for a reading order")
@@ -418,7 +406,6 @@ local function jump_step(pr, item, step)
   return order.jump(pr, item, step)
 end
 
--- Ask once per revision. Afterwards, switch this view between both orders.
 local function reading_order(pr, item)
   local guide = pr.guide
   if not pr.files or not pr.data then
@@ -428,7 +415,6 @@ local function reading_order(pr, item)
   end
   if guide and guide.status == "ready" then
     pr.patch_order, pr.rows = not pr.patch_order, nil
-    -- Titles only exist in one of them.
     return item and item.step and pr.files[item.file].key or nil
   end
   if order.cancel(pr.model) then return invalidate(pr.model) end

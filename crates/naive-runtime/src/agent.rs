@@ -107,8 +107,6 @@ impl Runtime {
         {
             return tool_child(id, run, &pending, open).map(ToolReply::Later);
         }
-        // Unlike a keyboard callback a tool must never act on whichever
-        // session or dialog the user happens to have focused.
         for key in pending.clone().pairs::<String, mlua::Value>() {
             if !matches!(key?.0.as_str(), "links" | "titles" | "value") {
                 return Err(Error::runtime(
@@ -165,7 +163,6 @@ impl Runtime {
         Ok(ToolReply::Value(value))
     }
 
-    // Continuations are strictly read-only, including the last one.
     pub(crate) fn read_reply(&self, app: &App, run: RunId, pending: Table) -> Result<ToolReply> {
         let load = pending.get::<Option<Table>>("load")?;
         let wait = pending.get::<Option<Table>>("wait")?;

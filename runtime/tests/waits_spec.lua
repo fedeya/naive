@@ -7,8 +7,6 @@ local turns = require("naive.waits.session")
 local ctx = { session = 1 }
 local function at(hour, min) return os.time({ year = 2026, month = 3, day = 2, hour = hour, min = min or 0 }) end
 
--- Monday 2026-03-02 at noon, with timers that only run on demand. A second
--- session to wait for and a pull request whose state the test chooses.
 local function world()
   local real, now, timers, sent = os.time, at(12), {}, {}
   os.time = function(date) return date and real(date) or now end
@@ -23,14 +21,12 @@ local function world()
     sent.origin = opts.origin
   end
   local gh = { state = "OPEN", calls = 0, notices = {} }
-  -- Deferring a function again resets its timer.
   naive.defer = function(_, fn, keep)
     for i, timer in ipairs(timers) do
       if timer.fn == fn then table.remove(timers, i) break end
     end
     timers[#timers + 1] = { fn = fn, keep = keep }
   end
-  -- Whether a detached workspace would stay up.
   function gh.held()
     for _, timer in ipairs(timers) do
       if timer.keep then return true end
@@ -53,7 +49,6 @@ local function world()
   naive.notify = function(text) table.insert(gh.notices, text) end
   return session, sent, function(time)
     now = time or now
-    -- Each pass arms the next one, so only run what is due now.
     for _ = 1, 3 do
       local due = timers
       timers = {}
@@ -78,7 +73,6 @@ t.it("waits for a pull request and says how it ended", function()
   t.eq({ "waits #130", true, false }, {
     schedules.label(session), pull_request.awaits(session, (url:gsub("owner", "Owner"))), pull_request.awaits(session, url .. "1"),
   })
-  -- The first lookup does not wait for the interval. The next ones do.
   pass()
   t.eq({ 0, 1, url, true }, { #sent, gh.calls, gh.url, gh.held() })
   pass(at(12, 0) + 30)
@@ -91,7 +85,6 @@ t.it("waits for a pull request and says how it ended", function()
   assert(sent[1]:find("scheduled prompt 1. " .. url .. " was merged.\n\nRebase and continue", 1, true), sent[1])
   t.eq({ 1, "#130 merged  ", nil }, { #sent, label(sent), next(session.links) })
 
-  -- The session that owns a pull request can hear of its end first.
   prompts.add(ctx, { prompt = "Tell the user" }, pull_request.wait(url))
   pull_request.resolved(url, false)
   pass()
@@ -125,7 +118,6 @@ t.it("waits for a turn of another session", function()
   t.eq({ 'when "Parser" (session_id other) finishes a turn', nil, "waits Parser" },
     { item.when, note, schedules.label(session) })
   pass()
-  -- A session that delegated gets another turn with the results.
   sessions[3] = { id = 3, parent = 2, links = { ["naive:report"] = "pending" } }
   turns.finished(sessions[2], "completed")
   pass()
@@ -147,7 +139,6 @@ t.it("notices a turn that ended or a session that went away without an event", f
   turns.check()
   pass()
   assert(sent[1]:find("finished its turn: completed.\n\nFirst", 1, true), sent[1])
-  -- An idle session has no turn to follow, so only its next one counts.
   local idle, note = turns.wait("other", 1)
   prompts.add(ctx, { prompt = "Second" }, idle)
   assert(note:find("idle now", 1, true))

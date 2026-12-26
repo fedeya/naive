@@ -1,4 +1,3 @@
--- Path helpers. They only handle text, except for `root`.
 local fs = ...
 
 ---Join parts with one slash between them. An absolute part starts over.

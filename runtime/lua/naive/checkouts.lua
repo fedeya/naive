@@ -1,5 +1,3 @@
--- Where new sessions run. Replace `create` from init.lua.
-
 ---@class Naive.Checkout
 ---@field cwd string Where the agent runs.
 ---@field project? string Absolute path that groups the session. Defaults to the chosen project.
@@ -18,7 +16,6 @@ local M = {}
 
 local function random_id() return ("%08x"):format(math.random(0, 0xffffffff)) end
 
--- Check local and known remote branches without contacting a remote.
 local function available(cwd, name)
   local refs = naive.system({
     "git", "for-each-ref", "--count=1", "--format=%(refname)",
@@ -97,7 +94,6 @@ end
 local function resolve_base(root, opts, report)
   local remote = opts.remote
   if not remote then return opts.base end
-  -- Nobody can answer a password prompt here.
   local env = { GIT_TERMINAL_PROMPT = "0" }
   for name, value in pairs(opts.env or {}) do env[name] = value end
   local function git(args)
@@ -112,14 +108,12 @@ local function resolve_base(root, opts, report)
   local name = opts.base
   if not name then
     report("Looking for the default branch of " .. remote)
-    -- Ask the remote, because the local copy of its HEAD can be old or missing.
     local refs, err = git({ "ls-remote", "--symref", "--", remote, "HEAD" })
     if not refs then return nil, err end
     name = refs:match("^ref: refs/heads/([^\t\n]+)\tHEAD")
     if not name then return nil, remote .. " has no default branch · set base" end
   end
   report("Fetching " .. remote .. "/" .. name)
-  -- Leave FETCH_HEAD alone, because a pull in the project may be using it.
   local _, err = git({
     "fetch", "--no-tags", "--no-write-fetch-head", "--", remote,
     ("+refs/heads/%s:refs/remotes/%s/%s"):format(name, remote, name),
@@ -131,8 +125,6 @@ end
 local function source(command, opts, recover)
   opts = opts or {}
   return function(path, done, report, session)
-    -- HEAD:./ exists only if Git tracks this directory. An untracked one can
-    -- sit inside an unrelated repository.
     report("Checking repository")
     local repository = naive.system({
       "git", "rev-parse", "--path-format=absolute",
@@ -141,11 +133,9 @@ local function source(command, opts, recover)
     if repository.error then return done(nil, repository.error) end
     if repository.code ~= 0 then return M.directory(path, done) end
     local prefix, root, common = repository.stdout:match("^([^\n]*)\n([^\n]*)\n([^\n]*)\n")
-    -- From another worktree, the project is still the main one.
     root = common:match("^(.+)/%.git$") or root
     local inside = prefix ~= "" and "/" .. prefix:gsub("/$", "") or ""
 
-    -- A custom naming rule needs no model request before checkout.
     local naming
     if M.branch == default_branch and session and (session.title or session.queued) then
       naming = require("naive.titles").prepare(session)
@@ -165,7 +155,6 @@ local function source(command, opts, recover)
           if step then report(step) end
         end,
       })
-      -- Ask Git for the path, so the program can choose it and print anything.
       local list = naive.system({ "git", "worktree", "list", "--porcelain" }, {
         cwd = root, timeout = 10000,
       })
@@ -239,8 +228,6 @@ M.on_create = nil
 ---@type fun(id: Naive.SessionId)?
 M.on_submit = naive.sessions.prepare
 
--- Setup can need input before a backend turn exists. Keep the continuation
--- with its session and ignore callbacks from an earlier attempt.
 local approvals = {}
 
 ---@class Naive.CheckoutApproval: Naive.RequestSpec

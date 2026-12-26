@@ -53,7 +53,6 @@ fn require_terminal() -> io::Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn shared(source: config::Source, restart: Option<String>) -> io::Result<()> {
     require_terminal()?;
-    // On Linux current_exe can point to a deleted inode after a rebuild.
     let executable = std::env::current_exe()?;
     let shutdown = signals()?;
     let farewell = tokio::select! {
@@ -72,9 +71,7 @@ fn shared(source: config::Source, restart: Option<String>) -> io::Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn standalone(source: config::Source, restart: Option<String>) -> io::Result<()> {
     require_terminal()?;
-    // On Linux current_exe can point to a deleted inode after a rebuild.
     let executable = std::env::current_exe()?;
-    // Register before entering raw mode, even if the signal arrives during the first draw.
     let shutdown = signals()?;
     let (server, client) = tokio::io::duplex(1 << 16);
     let (ended, farewell) = tokio::join!(
@@ -86,7 +83,6 @@ async fn standalone(source: config::Source, restart: Option<String>) -> io::Resu
         ),
         attach::attach(client),
     );
-    // Without a workspace there was nothing to attach to. Report why.
     ended?;
     match farewell? {
         Some(restart @ Farewell::Restart(..)) => finish(&executable, restart),
@@ -103,7 +99,6 @@ fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
             Ok(())
         }
         Farewell::Restart(path, data) => {
-            // Never execute a path supplied by the server.
             if path != executable {
                 return Err(io::Error::other(
                     "Workspace restarted from a different executable",
@@ -113,7 +108,6 @@ fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
             {
                 use std::os::unix::process::CommandExt;
                 let mut command = std::process::Command::new(executable);
-                // The previous handoff belongs to this launch only.
                 command.args(
                     std::env::args_os()
                         .skip(1)
@@ -134,11 +128,10 @@ fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
 #[cfg(unix)]
 #[tokio::main(flavor = "current_thread")]
 async fn serve(source: config::Source, restart: Option<String>) -> io::Result<()> {
-    // Closing the terminal that started this process must not reach it.
     let _ = rustix::process::setsid();
     let shutdown = signals()?;
     let Some(lock) = daemon::lock(&naive_store::data_dir()?, &source).await? else {
-        return Ok(()); // Another server won.
+        return Ok(());
     };
     run(&source, restart, shutdown, server::Listener::Shared(lock)).await
 }
@@ -217,7 +210,6 @@ async fn run(
         result = event_loop(&mut tui, &mut app, (config.runtime, first), (saves, synced), &mut agents, (events, calls), control, &mut connections) => result,
     };
     drop(tui);
-    // Restore the terminals before waiting for agents to exit.
     connections.close().await;
     let saved = writer.await?;
     if saved.is_ok() {
@@ -309,7 +301,6 @@ impl Frames {
         if immediate {
             self.due = Some(now);
         } else {
-            // Further deltas can share this frame but cannot postpone it.
             self.due.get_or_insert(now + FRAME);
         }
     }
@@ -353,7 +344,6 @@ async fn event_loop(
     let mut sockets = net::Net::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
-    // Restart data and when to give up on programs that are still running.
     let mut restart: Option<(Option<String>, Instant)> = None;
     let mut frames = Frames::default();
     let mut msg = Msg::Command(first);
@@ -372,7 +362,6 @@ async fn event_loop(
             _ => None,
         };
         let update = runtime.update(app, msg);
-        // Typing a second :quit opens and edits a dialog before requesting exit.
         if command && app.float().is_none() && !matches!(update.effect, Effect::Quit) {
             quit_armed = None;
         }
@@ -415,7 +404,6 @@ async fn event_loop(
                     restart = Some((data, Instant::now() + PATIENCE));
                 }
             }
-            // Only this terminal leaves. Everything else continues without it.
             Effect::Quit if connections.shared() => {
                 tui.detach(
                     running(app, processes.len()).map_or_else(String::new, |work| {
@@ -511,11 +499,9 @@ async fn event_loop(
             if connections.finished(tui.is_attached(), idle) {
                 return Ok(Ending::Stop);
             }
-            // Check every iteration, including when the stream is always ready.
             if frames.take_due(Instant::now()) {
                 tui.draw(app, &mut runtime);
             }
-            // A Lua view can defer work while drawing this frame.
             let timer = runtime.next_timer().map(Instant::from_std);
             let preparing = app
                 .current()
@@ -524,7 +510,6 @@ async fn event_loop(
                 _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                 _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
-                // Keep the elapsed time of a visible setup moving.
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
                 stop = connections.next() => match (stop, running(app, processes.len())) {
                     (None, _) => {}

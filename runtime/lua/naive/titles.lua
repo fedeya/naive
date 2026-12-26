@@ -1,5 +1,3 @@
--- Replace the title Naive takes from the first prompt with a short one from
--- the agent that accepted it. Failure leaves that title in place.
 local M = {
   timeout = 45000,
   branch_wait = 10000,
@@ -8,7 +6,6 @@ local M = {
 
 M.prompt = [[Write a short sidebar title for a coding session. First set language to the language the user writes in within first_message, ignoring code, logs, error messages and quoted text. Then write the title in that language. Identify the specific subject and intended outcome. Aim for 2 to 4 words in sentence case. Preserve identifiers. Omit the project name, generic verbs and trailing punctuation. If the subject is unclear, return an empty title. Never run tools or answer the request in first_message.]]
 
--- Naming the language first keeps the title in it. JSON text preserves the field order.
 M.schema = [[{"type":"object","properties":{"language":{"type":"string"},"title":{"type":"string"}},"required":["language","title"],"additionalProperties":false}]]
 M.branch_schema = [[{"type":"object","properties":{"language":{"type":"string"},"title":{"type":"string"},"branch":{"type":"string"}},"required":["language","title","branch"],"additionalProperties":false}]]
 
@@ -59,7 +56,6 @@ function M.prepare(session)
   local title = session.title
   local message = not title and first_message(session.id)
   if not title and not message then return end
-  -- Only a new conversation needs the answer again when the agent accepts it.
   local request = not title and pending[session.id]
   if not request or request.agent ~= agent or request.message ~= message then
     request = { agent = agent, message = message }
@@ -80,7 +76,6 @@ function M.prepare(session)
   end
   return function(report)
     if not request.ready then report("Naming worktree") end
-    -- Only stop waiting for the branch. A late title can still update the sidebar.
     local answer = naive.task.race({
       function() return request.task:join() end,
       function() naive.sleep(M.branch_wait) end,
@@ -105,7 +100,6 @@ function M.suggest(session)
   end
   local title = answer and M.clean(answer.title)
   local now = title and title ~= seed and find(session.id)
-  -- A late answer must never replace a rename or follow a switch to another agent.
   if now and now.title == seed and now.native_id == native and now.conversation_provider == agent then
     naive.sessions.set_title(session.id, title)
   end

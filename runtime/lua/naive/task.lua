@@ -1,5 +1,3 @@
--- Each resume runs inside a host action. Never retain the host's borrowed
--- session or pending requests across a yield.
 local M = {}
 local Task = {}
 Task.__index = Task
@@ -48,8 +46,6 @@ function M._invoke(fn, ...)
   return resume(task, ...)
 end
 
--- Register one completion and an optional cancellation function. Some
--- providers can answer inline, before the caller has had a chance to yield.
 function M.wait(start)
   local task = running()
   local active, registering, immediate = true, true, nil

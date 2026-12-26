@@ -1,4 +1,3 @@
--- Share a deferred lookup between consumers of the same key.
 return function(loading, ttl, lookup)
   local cache = {}
   return function(key, refresh)

@@ -17,7 +17,6 @@ local function scalar(value)
   if double then return (double:gsub("\\(.)", { n = " ", t = " ", ['"'] = '"', ["\\"] = "\\" })) end
   local single = value:match("^'(.*)'$") or value:match("^'(.*)'%s+#.*$")
   if single then return (single:gsub("''", "'")) end
-  -- A block scalar keeps its text on the lines below.
   if value:match("^[|>][+-]?%d*$") then return "" end
   return (value:gsub("%s+#.*$", ""))
 end
@@ -117,7 +116,6 @@ function M.remove(name) set(name, false) end
 function M.resolve(ctx)
   local skills, seen = {}, {}
   for _, entry in ipairs(entries) do
-    -- An entry decides its name even when it offers nothing to this session.
     seen[entry.name] = true
     local path = entry.source
     if type(path) == "function" then path = path(ctx) end
@@ -155,7 +153,6 @@ function M.show()
       local handle = io.open(skill.path, "rb")
       local text = handle and handle:read(65536) or ""
       if handle then handle:close() end
-      -- The front matter would render as a heading. Its description is quoted instead.
       local body = text:gsub("^\239\187\191", ""):match("^%-%-%-[^\n]*\n.-\n%-%-%-[^\n]*\n(.*)$") or text
       local summary = skill.problem or skill.description
       return naive.ui.markdown(("`%s`\n\n> %s\n\n%s"):format(skill.path, summary, body), size.width)

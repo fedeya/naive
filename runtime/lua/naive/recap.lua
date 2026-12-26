@@ -46,7 +46,6 @@ local function generate(note)
     agent = note.agent, prompt = M.prompt,
     input = { chat = conversation.excerpt(turns, 24000) },
   }
-  -- A prompt or a provider switch can invalidate a suspended request.
   if notes[id] ~= note then return end
   if naive.sessions.revision(id) ~= revision then return clear(id) end
   note.text = clean(answer)
@@ -58,7 +57,6 @@ local function generate(note)
   if note.shown then ui.redraw() end
 end
 
--- A focus change may trigger several independent, suspendable requests.
 local function request(note)
   if note.started then return end
   note.started = true
@@ -105,7 +103,6 @@ group:on("session.backend_changed", reset)
 group:on("session.finish", function(event)
   local session = event.session
   clear(session.id)
-  -- Ignore background sessions the user has never opened.
   if event.outcome ~= "completed" or naive.g.recap == false or session.visited == 0 then return end
   if not naive.agent.providers[session.conversation_provider] then return end
   local latest = naive.sessions.turns(session.id, { last = 1, items = 0 })
@@ -145,7 +142,6 @@ function M.render(ctx)
       lines[#lines + 1] = { label, ui.span(line) }
       break
     end
-    -- Keep words intact where possible, including after a wide character.
     local prefix = line:gsub("…$", "")
     local part = prefix:match("^(.+) ") or prefix
     lines[#lines + 1] = { label, ui.span(part) }

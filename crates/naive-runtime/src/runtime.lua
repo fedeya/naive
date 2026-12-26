@@ -1,4 +1,3 @@
--- What the host lends during a call.
 ---@class Naive.Lent
 ---@field optional table<string, Naive.PluginSource>
 ---@field file_index fun(path: string): fun(query: string, limit: integer): fun(): string[]?
@@ -19,7 +18,6 @@
 ---@type Naive.Lent
 local lent = ...
 
--- Stage a callback's requests until it returns successfully.
 ---@class Naive.Pending: Naive.KeyBatch
 ---@field float? Naive.Float
 ---@field close? boolean
@@ -65,7 +63,6 @@ local function request(key, value)
   pending[key] = value
 end
 
--- Capture the run that was drawn, even if a new turn starts before a click.
 function lent.interrupt(id, index, draw)
   return function()
     if draw.published then request("interrupt", { id = id, index = index }) end
@@ -94,7 +91,6 @@ naive.task = tasks
 function naive.sleep(ms)
   tasks.wait(function(done)
     naive.defer(ms, done, true)
-    -- Reset the same timer so cancellation also releases its keep-alive.
     return function() naive.defer(0, done) end
   end)
 end
@@ -105,13 +101,11 @@ function naive.clipboard.write(text)
   assert(pending, "call this function from an action callback")
   assert(type(text) == "string", "expected text to copy")
   assert(#text <= 1048576, "text is too long to copy")
-  -- The last write of an action wins, as in any clipboard.
   pending.clipboard = text
 end
 
 naive.image = {}
 local function decoded(poll)
-  -- Closing a suspended task releases its result and skips queued work.
   local guard <close> = setmetatable({}, { __close = function() poll(true) end })
   while true do
     local done, image = poll()
@@ -154,14 +148,12 @@ naive.commands = require("naive.commands")
 naive.agent = require("naive.agent")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
--- Include changes made by after_action callbacks, after requests are sealed.
 local redraw
 ---Schedule a frame when an action changes state read by a Lua renderer.
 function naive.ui.redraw()
   redraw = true
 end
 
--- Each passive float has an independent lifetime. Dialogs still own the input field.
 lent.passive = {}
 function naive.ui.float(spec)
   assert(type(spec) == "table", "ui.float needs a view or renderer")
@@ -260,7 +252,6 @@ function naive.system(command, opts, on_exit)
   end)
 end
 
--- Handlers by socket. The host only knows the ID.
 local sockets, opened_sockets = {}, 0
 
 ---@param spec table
@@ -284,7 +275,6 @@ end
 function Socket.close(self)
   if self.closed then return end
   net({ id = self.id, action = "close" })
-  -- Nothing that is already on its way should reach the plugin.
   naive.after_action(function() self.closed = true end)
 end
 
@@ -367,7 +357,6 @@ local function send(url, opts, done)
     method = (opts.method or (opts.body and "POST" or "GET")):upper(),
     timeout = opts.timeout or 30000, max_bytes = opts.max_bytes or 16 * 1024 * 1024,
     redirect = opts.redirect ~= false, stream = opts.on_data ~= nil,
-    -- A reply that someone waits for should not get lost by detaching.
     keep_alive = opts.keep_alive == nil and not opts.on_data or opts.keep_alive == true,
   })
   naive.after_action(function() sockets[handle.id] = { request = handle, on_data = opts.on_data, done = done } end)
@@ -398,7 +387,6 @@ local function respond(id, entry, kind, value)
   end
 end
 
--- A UDP socket has no connection, so each datagram names where it goes.
 local Datagrams = { close = Socket.close }
 Datagrams.__index = Datagrams
 ---@param self Naive.Datagrams
@@ -436,7 +424,6 @@ local function accept(listener, id)
     return handlers and check_handlers(handlers, handler_names)
   end)
   if not ok then
-    -- Discard what it asked for, but never leave the other side waiting.
     pending = {}
     naive.notify("Lua · " .. tostring(handlers))
   end
@@ -495,7 +482,6 @@ function naive.windows.session()
   return (assert(lent.session, "call from an action callback"))
 end
 
--- Keep plugin state changes local until an action has returned successfully.
 function naive.after_action(callback)
   if not pending then return callback() end
   pending.commit = pending.commit or {}
@@ -554,7 +540,6 @@ function hooks.net(id, kind, value, peer)
   end
   if socket.closed then return end
   if kind == "end" then
-    -- Answer everything first, then end this side too.
     if handlers.on_end then return handlers.on_end() end
     return socket:close()
   end
@@ -562,7 +547,6 @@ function hooks.net(id, kind, value, peer)
   if handler then return handler(value, peer) end
 end
 
--- Keep the synchronous layout policy separate from asynchronous observers.
 naive.windows.on_open = hook("open_group")
 naive.windows.on_close = hook("close_group")
 local opened = {}
@@ -626,8 +610,6 @@ function naive.requests.list()
   return displayed or {}
 end
 
--- The sidebar usually reads only the active session's options. Keep one
--- template per selection, but give each reader its own mutable snapshot.
 function lent.option_snapshot(template)
   local function options(session)
     local list = {}
@@ -883,7 +865,6 @@ function naive.sessions.create(opts, done)
     path = opts.cwd, create = true, parent = parent, project = opts.project, native_id = opts.native_id,
     backend = opts.backend, prepare = opts.prepare, options = opts.options, title = opts.title,
     links = opts.links, prompt = opts.prompt, background = opts.background, done = done,
-    -- Typing while the path resolves cancels an empty session, but not work.
     launch = (opts.native_id or opts.prompt or opts.background or done) and true or false,
   })
 end
@@ -940,8 +921,6 @@ function naive.sessions.set_backend(name, options)
   error("Open a session first")
 end
 
--- Run a plugin action before choosing a fallback UI. A failed action
--- discards its requests. A successful one may already own the next view.
 function naive.try_action(callback)
   assert(pending, "call this function from an action callback")
   for key in pairs(pending) do
@@ -951,7 +930,6 @@ function naive.try_action(callback)
   pending = { close = previous.close }
   local ok, value = pcall(callback)
   if not ok then pending = previous end
-  -- A plugin can also change Lua state read by the root layout.
   naive.ui.redraw()
   local busy = pending.float or pending.window or pending.focus or pending.list_cursor or pending.open
     or pending.discover or pending.draft or pending.response
@@ -959,7 +937,6 @@ function naive.try_action(callback)
 end
 
 local calling_tool = false
--- Hold the reply of a tool call without stopping the workspace.
 ---@param ms integer
 ---@param done fun(): unknown
 function naive.tools.wait(ms, done)
@@ -977,7 +954,6 @@ end
 local function invoke(callback, requests, float, tool, ...)
   redraw = false
   pending, displayed, shown = {}, requests, float
-  -- Tools use explicit history callbacks. Never suspend a tool on arbitrary tasks.
   local ok, value
   if tool then
     calling_tool = true
@@ -989,8 +965,6 @@ local function invoke(callback, requests, float, tool, ...)
   local result = pending
   pending, displayed, shown = nil, nil, nil
   if not ok then
-    -- Discard staged work, but a failed group may have cancelled programs or
-    -- requests that are already running from an earlier action.
     for _, spec in ipairs(result.processes or {}) do
       if spec.cancelled then naive.defer(0, function() process(spec) end, true) end
     end
@@ -1021,7 +995,6 @@ function hooks.before_submit(event, state)
   state.done = true
   if not ok and not state.cancelled then
     state.error = tostring(err)
-    -- Fail the host action too, so invoke discards any requests staged on this resume.
     error(err, 0)
   end
 end

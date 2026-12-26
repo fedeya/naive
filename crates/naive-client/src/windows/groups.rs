@@ -205,7 +205,6 @@ impl App {
     }
 
     pub(crate) fn resume_window(&mut self, resource: ResourceId) -> bool {
-        // A PTY may have views in multiple groups. Prefer the one already on screen.
         let Some(view) = self
             .window_leaves()
             .into_iter()
@@ -219,7 +218,6 @@ impl App {
             return false;
         };
         let (id, key) = (view.id, view.group.to_owned());
-        // Save the outgoing draft before the layout retires its input.
         let previous = self.view.active;
         self.remember_capture();
         self.focus_panel(id);
@@ -251,12 +249,9 @@ impl App {
             })
     }
 
-    // Save focus before the layout retires temporary inputs. A remounted
-    // draft has a fresh panel ID, so remember its window and role instead.
     pub fn remember_capture(&mut self) {
         let id = self.panel();
         let owner = self.panels.owner(id);
-        // A new session can request insert mode before its first layout.
         if id == self.panels.native_prompt() && self.view.mode == Mode::Insert {
             self.view.windows.pending_prompt = true;
         }
@@ -293,8 +288,6 @@ impl App {
         }) else {
             return;
         };
-        // A persistent layout widget can outlive a switch between groups.
-        // Keep its focus on redraw, but let a newly displayed group resume.
         if visible.contains(&self.panel())
             && (!self.has_layout_split(self.panel())
                 || previous.iter().any(|&id| tab.tree.contains(id)))
@@ -458,8 +451,6 @@ impl App {
                 .windows
                 .tab_mut(target)
                 .ok_or("Focus a window first")?;
-            // A floating or maximized reader needs room for one view, even
-            // when the eventual docked tree would collapse at this width.
             let next = if placement.is_some() {
                 group.insert_leaf(&mut self.panels, target, resource, right)
             } else {
@@ -585,8 +576,6 @@ impl App {
                 .clone();
             return self.release_window(&key);
         }
-        // The workspace owns its last slot. A replacement can release
-        // that slot back to the conversation without closing the session.
         let target = if let Some(other) = group.tree.remove(id) {
             other
         } else if self.panels.window(id).unwrap().resource != group.root {

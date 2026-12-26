@@ -1,4 +1,3 @@
--- Run with: naive --config examples/composer.lua
 local ui = require("naive.ui")
 
 require("naive.defaults").setup {

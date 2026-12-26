@@ -158,7 +158,6 @@ impl Backend for Canvas {
 pub(crate) struct Screen {
     terminal: Terminal<Canvas>,
     pictures: watch::Sender<Arc<Picture>>,
-    // The most recently used terminal is last. It sets the size for everyone.
     views: Vec<(ClientId, View)>,
 }
 
@@ -250,7 +249,6 @@ impl Screen {
         if latest {
             return (Some(event), false);
         }
-        // Moving the pointer or the focus across another window is not a sign of using it.
         if matches!(event, Event::FocusGained | Event::FocusLost)
             || matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
         {
@@ -258,14 +256,13 @@ impl Screen {
         }
         self.views[index..].rotate_left(1);
         let resized = self.fit();
-        // The pointer referred to a layout that is about to move.
         let stale = resized && matches!(event, Event::Mouse(_));
         ((!stale).then_some(event), resized)
     }
 
     fn fit(&mut self) -> bool {
         let Some(size) = self.latest().map(|view| view.size) else {
-            return false; // Keep the size of running programs until someone returns.
+            return false;
         };
         let changed = self.size() != size;
         self.terminal.backend_mut().size = size;
@@ -332,7 +329,6 @@ impl Painter {
         }
         let before = out.len();
         let moved = if picture.buffer.area == area && picture.graphics.is_empty() {
-            // Fast path: diff directly against the picture buffer without cloning all cells.
             self.graphics
                 .paint(&picture.graphics, &mut self.scratch, resized, &mut out)?;
             let moved = decoration::paint(
@@ -364,7 +360,6 @@ impl Painter {
                 None => queue!(out, Hide)?,
             }
         }
-        // The shape of a hidden cursor can wait until it is shown again.
         if cursor.is_some() && self.cursor_shape != picture.cursor_shape {
             self.cursor_shape = picture.cursor_shape;
             let shape = self.cursor_shape;
@@ -396,7 +391,6 @@ fn crop_into(source: &Buffer, area: Rect, dest: &mut Buffer) {
     for position in shared.positions() {
         let cell = &source[position];
         dest[position] = cell.clone();
-        // Half of a wide character would wrap onto the next row.
         if usize::from(position.x) + cell.symbol().width() > usize::from(area.width) {
             dest[position].set_symbol(" ");
         }
@@ -460,7 +454,6 @@ mod tests {
         screen.attach(2, view(60, 20));
         assert_eq!(screen.size(), Size::new(60, 20));
 
-        // Looking is not using, and resizing an idle window leaves the others alone.
         assert_eq!(
             screen.accept(1, mouse(MouseEventKind::Moved)),
             (None, false)
@@ -468,7 +461,6 @@ mod tests {
         assert_eq!(screen.accept(1, Event::Resize(90, 30)), (None, false));
         assert_eq!(screen.size(), Size::new(60, 20));
 
-        // Keys keep their meaning. A click pointed at the previous layout.
         assert_eq!(screen.accept(1, key()), (Some(key()), true));
         assert_eq!(screen.size(), Size::new(90, 30));
         let click = mouse(MouseEventKind::Down(MouseButton::Left));
@@ -480,7 +472,6 @@ mod tests {
         assert!(screen.detach(2).is_none());
         assert_eq!(screen.accept(2, key()), (None, false));
 
-        // Programs keep their size while nobody watches.
         screen.detach(1).unwrap();
         assert!(screen.is_empty());
         assert_eq!(screen.size(), Size::new(90, 30));
@@ -551,10 +542,8 @@ mod tests {
         assert!(linked.contains("\x1b[4:3m") && linked.contains("ab"));
         assert!(rest.contains('c') && !rest.contains("4:3"));
         assert_eq!(paint("abc", 3, Some("https://a.b")), "");
-        // Only the decoration changes.
         let bytes = paint("abc", 0, None);
         assert!(bytes.contains("ab") && !bytes.contains("]8;;"));
-        // A dialog covered the first cell.
         let bytes = paint("xbc", 3, None);
         assert_eq!(bytes.matches("4:3").count(), 1);
     }
@@ -584,7 +573,6 @@ mod tests {
         assert_eq!(text(&same.1), "hello world\nsecond\nthird");
         assert!(same.0.paint(&first, Size::new(12, 3)).unwrap().is_empty());
 
-        // One client skips a frame and another attaches late.
         let last = draw("hello 世界x\nsecond", None);
         for (client, size) in [
             (&mut same, Size::new(12, 3)),
@@ -596,7 +584,6 @@ mod tests {
         }
         assert_eq!(text(&same.1), "hello 世界x\nsecond");
         assert_eq!(text(&large.1), "hello 世界x\nsecond");
-        // The wide character does not fit in the last column.
         assert_eq!(text(&small.1), "hello\nsecond");
     }
 }
