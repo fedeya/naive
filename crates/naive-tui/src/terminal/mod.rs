@@ -6,11 +6,8 @@ mod title;
 
 use std::{
     cell::RefCell,
-    env,
-    io::{self, Read, Write},
+    io,
     rc::Rc,
-    sync::mpsc as sync,
-    thread,
     time::{Duration, Instant},
 };
 
@@ -21,7 +18,7 @@ use ghostty_vt::{
     terminal::{ClipboardWritePolicy, ColorScheme, CursorStyle, Mode, ScrollViewport},
 };
 use naive_client::{TerminalAlert, TerminalScroll, TerminalSpec};
-use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
+use naive_pty::{PtyEvent, PtyHost, PtySize, PtySpec};
 use ratatui::{
     Frame,
     layout::{Rect, Size},
@@ -68,13 +65,10 @@ pub(super) struct Drawn {
 }
 
 pub(super) struct Terminal {
-    /// Present until the terminal closes.
-    child: Option<Box<dyn Child + Send + Sync>>,
-    foreground: Rc<title::Foreground>,
+    pty: Rc<PtyHost>,
     emulator: Emulator,
     hold: Rc<RefCell<Hold>>,
     input: input::Input,
-    writer: sync::SyncSender<Vec<u8>>,
     size: PtySize,
     /// Pixels per cell of the outer terminal, once one that draws images is known.
     cell: Option<(u16, u16)>,
@@ -154,67 +148,23 @@ impl Terminal {
         let mut emulator = emulator(size).map_err(io::Error::other)?;
         let hold = hold(&mut emulator).map_err(io::Error::other)?;
         let input = input::Input::new().map_err(io::Error::other)?;
-        let pair = native_pty_system()
-            .openpty(size)
-            .map_err(io::Error::other)?;
-        let mut cmd = if let Some((program, args)) = spec.argv.split_first() {
-            let mut cmd = CommandBuilder::new(program);
-            cmd.args(args);
-            cmd
-        } else {
-            let mut cmd =
-                CommandBuilder::new(env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
-            cmd.arg("-i");
-            cmd
+        let spec = PtySpec {
+            cwd: spec.cwd.clone(),
+            argv: spec.argv.clone(),
+            control: control.map(Into::into),
         };
-        cmd.cwd(&spec.cwd);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        cmd.env("PWD", &spec.cwd);
-        for key in [
-            "LINES",
-            "COLUMNS",
-            "TERM_PROGRAM",
-            "NAIVE_GRAPHICS",
-            "KITTY_WINDOW_ID",
-            "KITTY_LISTEN_ON",
-            "TMUX",
-            "TMUX_PANE",
-        ] {
-            cmd.env_remove(key);
-        }
-        if let Some(path) = control {
-            cmd.env("NAIVE_SOCKET", path);
-            cmd.env("NAIVE_TERMINAL_ID", id.to_string());
-            cmd.env("NAIVE_BIN", env::current_exe()?);
-        } else {
-            for key in ["NAIVE_SOCKET", "NAIVE_TERMINAL_ID", "NAIVE_BIN"] {
-                cmd.env_remove(key);
-            }
-        }
-        let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
-        let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
-        let program = cmd
-            .get_argv()
-            .first()
-            .and_then(|path| std::path::Path::new(path).file_name())
-            .map(|name| name.to_string_lossy().into_owned());
-        let child = pair.slave.spawn_command(cmd).map_err(io::Error::other)?;
-        let launched = child
-            .process_id()
-            .zip(program)
-            .map(|(pid, name)| (pid as i32, name));
-        drop(pair.slave);
-
-        // Neither a long paste nor a busy background command should block the UI.
-        let (tx, rx) = sync::sync_channel::<Vec<u8>>(256);
-        let terminal = Self {
-            child: Some(child),
-            foreground: Rc::new(title::Foreground::new(pair.master, launched)),
+        let pty = PtyHost::spawn(id, spec, size, move |id, event| {
+            let bytes = match event {
+                PtyEvent::Output { bytes, .. } => bytes,
+                PtyEvent::Exited => Vec::new(),
+            };
+            let _ = output.blocking_send(TerminalOutput { id, bytes });
+        })?;
+        Ok(Self {
+            pty: Rc::new(pty),
             emulator,
             hold,
             input,
-            writer: tx,
             size,
             cell,
             warning: None,
@@ -224,40 +174,7 @@ impl Terminal {
             alerts: Vec::new(),
             last_bell: None,
             started: Instant::now(),
-        };
-        thread::Builder::new()
-            .name("naive-pty-input".into())
-            .spawn(move || {
-                for bytes in rx {
-                    if writer
-                        .write_all(&bytes)
-                        .and_then(|_| writer.flush())
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })?;
-        thread::Builder::new()
-            .name("naive-pty-output".into())
-            .spawn(move || {
-                let mut buffer = [0; 8192];
-                loop {
-                    let len = match reader.read(&mut buffer) {
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(_) => 0, // A closed slave commonly reports EIO.
-                        Ok(len) => len,
-                    };
-                    let chunk = TerminalOutput {
-                        id,
-                        bytes: buffer[..len].to_vec(),
-                    };
-                    if output.blocking_send(chunk).is_err() || len == 0 {
-                        break;
-                    }
-                }
-            })?;
-        Ok(terminal)
+        })
     }
 
     pub fn process(&mut self, bytes: &[u8], visible: bool) {
@@ -321,7 +238,7 @@ impl Terminal {
         if matches!(self.emulator.mode(mode), Ok(true))
             && let Ok(len) = encode(&mut bytes)
         {
-            let _ = self.writer.try_send(bytes[..len].to_vec());
+            let _ = self.pty.write(bytes[..len].to_vec());
         }
     }
 
@@ -385,7 +302,7 @@ impl Terminal {
                 self.alerts.push(alert);
             }
         }
-        if !bytes.is_empty() && self.writer.try_send(bytes).is_err() {
+        if !bytes.is_empty() && self.pty.write(bytes).is_err() {
             self.warning = Some("Terminal busy · reply not sent".into());
         }
     }
@@ -394,10 +311,7 @@ impl Terminal {
         if self.size == size {
             return Ok(());
         }
-        self.foreground
-            .master
-            .resize(size)
-            .map_err(io::Error::other)?;
+        self.pty.resize(size)?;
         let (width, height) = cell(size);
         self.emulator
             .resize(size.cols, size.rows, width, height)
@@ -508,7 +422,7 @@ impl Terminal {
             }
         };
         if let Action::Write(bytes) = action {
-            if self.writer.try_send(bytes).is_err() {
+            if self.pty.write(bytes).is_err() {
                 self.warning = Some("Terminal busy · input not sent".into());
                 return Action::Redraw;
             }
@@ -574,21 +488,6 @@ fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
         }
     }
     (bytes, alerts)
-}
-
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take()
-            && let Ok(None) = child.try_wait()
-            && child.kill().is_ok()
-        {
-            // The system can hold a killed program until its last output is
-            // read or the PTY closes, which happens after this returns.
-            let _ = thread::Builder::new()
-                .name("naive-pty-exit".into())
-                .spawn(move || child.wait());
-        }
-    }
 }
 
 pub(super) use input::Action;
@@ -827,8 +726,8 @@ mod tests {
     #[test]
     fn closing_does_not_wait_for_output_that_nobody_reads() {
         for script in ["echo ready; sleep 60", "while :; do echo busy; done"] {
-            let (done, closed) = sync::channel();
-            thread::spawn(move || {
+            let (done, closed) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
                 let spec = TerminalSpec {
                     cwd: std::env::temp_dir(),
                     argv: ["/bin/sh", "-c", script].map(Into::into).into(),
@@ -873,5 +772,9 @@ mod tests {
         .await
         .unwrap();
         assert!(text(&terminal.emulator).contains(&format!("cwd={} hello", cwd.display())));
+        let snapshot = terminal.pty.snapshot();
+        let mut attached = emulator(snapshot.size).unwrap();
+        attached.vt_write(&snapshot.bytes);
+        assert_eq!(text(&attached), text(&terminal.emulator));
     }
 }
