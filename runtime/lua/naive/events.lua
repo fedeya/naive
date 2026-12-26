@@ -66,6 +66,7 @@ end
 ---@overload fun(self: Naive.EventGroup, name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.idle", callback: fun(event: Naive.IdleEvent), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "workspace.focus", callback: fun(event: {attached: boolean, focused: boolean}), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.directory", callback: fun(event: Naive.DirectoryEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.signal", callback: fun(event: Naive.SignalEvent), opts?: Naive.ListenerOptions): fun()

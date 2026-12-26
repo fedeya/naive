@@ -1824,3 +1824,26 @@ fn cross_session_windows_keep_the_tree_and_reject_stale_draft_submissions() {
     assert!(app.panels.get(other_input).is_none());
     assert_eq!(app.panels.prompt(), parent_input);
 }
+
+#[test]
+fn workspace_focus_distinguishes_an_unfocused_client_from_detach() {
+    let mut runtime = parse(
+        r#"
+        changes = ""
+        naive.on("workspace.focus", function(event)
+          changes = changes .. (not event.attached and "-" or event.focused and "F" or "U")
+        end)
+        naive.defer = function(_, run) run() end
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    for focus in [None, Some(true), Some(true), Some(false), Some(true), None] {
+        runtime.set_focus(&mut app, focus);
+    }
+    assert_eq!(
+        runtime.lua.globals().get::<String>("changes").unwrap(),
+        "FUF-"
+    );
+}
