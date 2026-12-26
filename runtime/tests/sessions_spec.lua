@@ -250,6 +250,25 @@ t.describe("Session picker", function()
     t.eq(1, app:current().id)
   end)
 
+  t.it("formats repeated replies once per preview width and shows both", function(app)
+    app:open("/work")
+    app:turn("First", "**Done**")
+    app:turn("Second", "**Done**")
+    local markdown = naive.ui.markdown
+    local calls = 0
+    naive.ui.markdown = function(text, ...)
+      if text == "**Done**" then calls = calls + 1 end
+      return markdown(text, ...)
+    end
+    app:feed(" s")
+    local preview = app:dialog(180, 48).preview
+    local _, count = table.concat(preview, "\n"):gsub("Done", "")
+    t.eq(2, count)
+    t.eq(1, calls)
+    app:dialog(80, 24)
+    t.eq(2, calls)
+  end)
+
   t.it("keeps its size while filtering and moves the preview on resize", function(app)
     app:restore(projects(2))
     app:feed(" s")
@@ -316,4 +335,25 @@ t.describe("Agent handoff", function()
     assert(text:find("Fix parser") and text:find("Ready$"))
     assert(not text:find("private") and not text:find("output") and not text:find("unsent"))
   end)
+end)
+
+local matching
+naive.keymap.set("n", "ZL", function()
+  naive.sessions.set_link(1, "example.job:a", "ready")
+  naive.sessions.set_link(1, "other", "kept")
+  naive.sessions.set_link(2, "exampleXjob:b", "ignored")
+  naive.sessions.set_link(3, "example.job:c", "ready")
+end)
+naive.keymap.set("n", "ZF", function()
+  matching = naive.sessions.list({ writable = true, link_prefix = "example.job:" })
+end)
+
+t.it("filters sessions by literal link prefix and keeps all matching owners' links", function(app)
+  app:restore { {}, {}, {}, {} }
+  app:feed("ZL")
+  app:feed("ZF")
+  t.eq(2, #matching)
+  t.eq(1, matching[1].id)
+  t.eq("kept", matching[1].links.other)
+  t.eq(3, matching[2].id)
 end)

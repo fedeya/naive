@@ -175,7 +175,7 @@ local function preview(session, width)
       elseif item.text and item.text:find("%S") then
         block("message")
         if format == "markdown" then
-          local rows = known[item.text] or ui.markdown(item.text, width)
+          local rows = formatted.rows[item.text] or known[item.text] or ui.markdown(item.text, width)
           formatted.rows[item.text] = rows
           table.move(rows, 1, #rows, #lines + 1, lines)
         else
