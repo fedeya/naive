@@ -752,6 +752,7 @@ impl Protocol {
                 conversation,
                 cursor,
                 limit,
+                integration,
             } => {
                 let native_id = conversation.native_id.clone();
                 let root = directory.clone();
@@ -814,7 +815,18 @@ impl Protocol {
                     },
                 )?;
                 if let Some(load) = self.api.get::<Option<Function>>("history")? {
-                    load.call::<()>((native_id, done, cursor, limit, directory.to_str(), follow))?;
+                    let integration = integration
+                        .map(|data| self.lua.to_value(&data))
+                        .transpose()?;
+                    load.call::<()>((
+                        native_id,
+                        done,
+                        cursor,
+                        limit,
+                        directory.to_str(),
+                        follow,
+                        integration,
+                    ))?;
                 } else {
                     done.call::<()>((mlua::Value::Nil, "Backend does not support history"))?;
                 }

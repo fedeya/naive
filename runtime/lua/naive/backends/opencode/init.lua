@@ -273,7 +273,8 @@ local function connect()
     end)
   end
 
-  function api.history(id, done, cursor, limit, cwd)
+  function api.history(id, done, cursor, limit, cwd, _, integration)
+    private.learn(integration)
     if not cwd then return done(nil, "OpenCode requires a UTF-8 project path") end
     history(id, done, cursor, limit, cwd, function() replay(id, done, cwd) end)
   end

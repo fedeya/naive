@@ -79,6 +79,10 @@ t.describe("MCP servers", function()
     end
     -- OpenCode uses one.
     assert(problem("naive_docs", { command = "x" }):find("prefix of the built-in server", 1, true))
+    -- One at either end would join the two that separate a tool.
+    for _, name in ipairs({ "app_", "_app", "_" }) do
+      t.eq("expected a server name that does not start or end with _", (problem(name, { command = "x" }):gsub("^.-:%d+: ", "")))
+    end
     assert(problem("my.docs", { command = "x" }):find("letters, digits", 1, true))
     naive.mcp.add("late", function() return { command = "x", args = "y" } end)
     local ok, message = pcall(naive.mcp.resolve, context(app, "/one"))

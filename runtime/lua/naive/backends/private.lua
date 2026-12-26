@@ -1,23 +1,50 @@
 -- Providers can repeat their configuration in an error. Hide the values that
--- Naive gave them before a person or another agent reads it. Each provider has
--- its own Lua state, so this list only holds what that provider received.
+-- Naive gave them before a person or another agent reads it. This is a best
+-- effort, since an error can hold a value in a form that is not listed here.
+-- Each provider has its own Lua state with the values of its own sessions.
 local worker = naive --[[@as Naive.Worker]]
 local M = {}
 
--- Hiding something as short as a port or a flag would garble any message, and
--- nothing this short is a credential.
-local SHORTEST = 4
+-- A shorter value is rarely a credential and often part of ordinary text.
+local SHORTEST = 8
+-- Every byte of a letter outside ASCII counts as part of a word.
+local WORD = "%w_\128-\255"
 ---@type {size: integer, pattern: string}[], table<string, true>
 local values, known = {}, {}
 
+---@param text string
+---@param pattern string
+local function register(text, pattern)
+  if known[text] then return end
+  known[text] = true
+  values[#values + 1] = { size = #text, pattern = pattern }
+end
+
+---@param text string
+local function literal(text)
+  local pattern = text:gsub("%p", "%%%0")
+  -- A value such as "production" says nothing about "reproductions".
+  if text:find("^[" .. WORD .. "]+$") then pattern = "%f[" .. WORD .. "]" .. pattern .. "%f[^" .. WORD .. "]" end
+  register(text, pattern)
+end
+
+---Register a value once in each form that a message commonly has it.
 ---@param value string
 local function add(value)
   value = value:match("^%s*(.-)%s*$")
-  if #value < SHORTEST or known[value] then return end
-  known[value] = true
-  values[#values + 1] = { size = #value, pattern = (value:gsub("%p", "%%%0")) }
-  -- A message that quotes JSON has it with escapes.
-  add(worker.json.encode(value):sub(2, -2))
+  if #value < SHORTEST then return end
+  literal(value)
+  -- As a JSON string.
+  literal(worker.json.encode(value):sub(2, -2))
+  -- In an address, where the digits of an escape have either case.
+  local encoded, pattern = {}, {}
+  for char in value:gmatch(".") do
+    local plain = char:find("[%w_.~-]") ~= nil
+    encoded[#encoded + 1] = plain and char or ("%%%02X"):format(char:byte())
+    pattern[#pattern + 1] = plain and char:gsub("%p", "%%%0")
+      or "%%" .. ("%02X"):format(char:byte()):gsub("%a", function(digit) return "[" .. digit .. digit:lower() .. "]" end)
+  end
+  if table.concat(encoded) ~= value then register(table.concat(encoded), table.concat(pattern)) end
 end
 
 ---Remember the private values of an integration. Earlier ones stay, since a

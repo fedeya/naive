@@ -68,6 +68,11 @@ function M.describe(session, model)
   return M.list(session.cwd), naive.instructions.resolve(ctx), naive.mcp.prepare(ctx)
 end
 
+---The servers whose private values a saved error of the provider can repeat.
+---The provider never had the ones of a relayed server.
+---@return table<string, Naive.McpServer>? servers
+function M.servers(session, model) return naive.mcp.direct(M.context(session, model)) end
+
 ---The context of the session on screen, for the inspectors.
 ---@return Naive.AgentContext?
 function M.active()

@@ -275,7 +275,8 @@ async fn reopening_restores_navigation_drafts_and_lazy_loading() {
             directory: "/work/app-1".into(),
             cursor: None,
             limit: 0,
-            conversation: reference("codex", "a")
+            conversation: reference("codex", "a"),
+            integration: None,
         })
     );
     assert_eq!(app.current().unwrap().draft, "café 🍊");
@@ -663,6 +664,7 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
         directory: "/work".into(),
         cursor: None,
         limit: 1,
+        integration: None,
         conversation: conversation.clone(),
     });
     a.agent(submission.run, Change::Started(conversation.clone()));

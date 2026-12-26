@@ -83,6 +83,7 @@ function M.add(name, source)
   assert(name ~= "naive", "naive is the name of the built-in server")
   -- Claude Code calls a tool mcp__server__tool and OpenCode server_tool.
   assert(not name:find("__", 1, true), "expected a server name without __, which separates it from its tools")
+  assert(not name:find("^_") and not name:find("_$"), "expected a server name that does not start or end with _")
   assert(not name:find("^naive_"), "naive_ is the prefix of the built-in server")
   if type(source) ~= "function" then check(name, source) end
   for _, entry in ipairs(entries) do
@@ -135,6 +136,18 @@ end
 function M.resolve(ctx)
   local servers, _, problem = read(ctx)
   if problem then error(problem, 0) end
+  return next(servers) and servers or nil
+end
+
+---The servers that the provider of a session reaches without Naive. One that
+---cannot be read is left out, so the rest stays available.
+---@param ctx Naive.AgentContext
+---@return table<string, Naive.McpServer>? servers
+function M.direct(ctx)
+  local servers = {}
+  for name, spec in pairs((read(ctx))) do
+    if not spec.relay then servers[name] = spec end
+  end
   return next(servers) and servers or nil
 end
 

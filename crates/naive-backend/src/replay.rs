@@ -1451,6 +1451,43 @@ fn codex_diagnostics_hide_the_private_values_of_the_servers() {
 }
 
 #[test]
+fn restored_codex_errors_hide_the_private_values_of_the_servers() {
+    let mut ws = Workspace::default();
+    let conversation = Some(ConversationRef {
+        provider: "codex".into(),
+        native_id: "native".into(),
+    });
+    let session = ws.restore(
+        "/app".into(),
+        Record {
+            conversation,
+            ..Default::default()
+        },
+    );
+    let mut p = Protocol::default();
+    let mut load = ws.load_history(session).unwrap();
+    let Action::LoadHistory { integration, .. } = &mut load else {
+        panic!()
+    };
+    *integration = Some(Box::new(json!({"servers":{
+        "db":{"command":"db-mcp","env":{"DATABASE_URL":"postgres://app:pw@db"}},
+    }})));
+    p.command(load);
+    apply(
+        &mut ws,
+        p.receive(json!({"id":1,"result":{"data":[{"status":"failed",
+            "error":{"message":"no route to postgres://app:pw@db"},
+            "items":[{"type":"agentMessage","id":"m","text":"It is postgres://app:pw@db"}]}]}})),
+    );
+    let turn = &ws.get(session).unwrap().turns[0];
+    assert_eq!(
+        turn.status,
+        Status::Finished(Outcome::Failed("no route to [private]".into()))
+    );
+    assert_eq!(turn.items[0].text, "It is postgres://app:pw@db");
+}
+
+#[test]
 fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
     let mut ws = Workspace::default();
     let mut p = Protocol::default();
