@@ -370,6 +370,10 @@ function M.prepare(id, path)
   end, function(step) naive.sessions.report(id, step) end, session)
 end
 
+-- A client keeps the source that init.lua chooses, to tell which sessions need
+-- one, and shows approvals. Only the daemon runs it.
+if naive.role == "client" then M.on_submit, M.created, M.prepare = nil, nil, nil end
+
 ---Stop waiting and use the project itself for the active session.
 function M.here()
   for _, session in ipairs(naive.sessions.list()) do

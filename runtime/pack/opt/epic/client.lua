@@ -236,12 +236,6 @@ local resource = {
         done(latest and latest.text)
       end)
     end
-    read(function(latest)
-      text = latest or text
-    end)
-    if failed then
-      return
-    end
     -- Rendering cannot list sessions or read files, so keep a copy.
     local tasks, visible, expanded = {}, false, {}
     local delivery, tokens = "", ""
@@ -294,18 +288,27 @@ local resource = {
         end
       end
     end
+    ---@param latest? string
+    local function update(latest)
+      if refresh(latest) then
+        ui.redraw()
+      end
+    end
     local function poll()
       if not visible then
         return
       end
       read(function(latest)
-        if refresh(latest) then
-          ui.redraw()
-        end
+        update(latest)
         naive.defer(epic.poll_ms, poll)
       end)
     end
+    -- Show the tasks until the notes arrive.
     refresh()
+    read(update)
+    if failed then
+      return
+    end
     return {
       title = "Epic",
       setup = function(resource)

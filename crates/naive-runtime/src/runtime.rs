@@ -966,6 +966,11 @@ impl Runtime {
         }
         loop {
             for event in app.take_setup_events() {
+                // Only the daemon prepares directories. A client drops these,
+                // even if init.lua sets hooks for them.
+                if !self.role.has_daemon() {
+                    continue;
+                }
                 let (id, result) = match event {
                     SetupEvent::Created(id) => {
                         let args = (id.index() + 1, app.awaiting_terminal(id));
@@ -1983,7 +1988,7 @@ impl Runtime {
             }
         } else if let Some(id) = pending.get::<Option<usize>>("prepare")? {
             let id = session_id(app, id)?;
-            if app.begin_setup(id) {
+            if self.role.has_daemon() && app.begin_setup(id) {
                 self.prepare(app, id).unwrap_or_else(|error| {
                     app.fail_setup(id, error.to_string());
                     Effect::None

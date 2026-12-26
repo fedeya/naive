@@ -167,7 +167,8 @@ end
 function M.register(name, action)
   assert(type(name) == "string" and name ~= "" and type(action) == "table" and type(action.run) == "function",
     "Expected a name and an action with run")
-  actions[name] = action
+  -- A client lists and adds schedules, so it keeps the name and the description.
+  actions[name] = naive.role == "client" and { describe = action.describe } or action
 end
 
 ---Do something for a session at a time, repeatedly or once something happens.

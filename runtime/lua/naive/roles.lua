@@ -138,6 +138,8 @@ local function without_daemon()
   naive.tools.register, naive.tools.remove = nothing, nothing
   guard(naive.tools, "naive.tools", { "call", "describe", "wait" })
   naive.instructions.add, naive.instructions.remove, naive.instructions.clear = nothing, nothing, nothing
+  -- A checkout runs programs next to the sessions.
+  guard(naive.sessions, "naive.sessions", { "prepare", "place", "report", "fail" })
 end
 
 -- Modules that init.lua can also reach without `require`. A daemon loads the

@@ -22,8 +22,12 @@ local listeners, handlers = {}, {}
 local waiting = {}
 ---@type (fun(message: Naive.BridgeMessage, peer?: unknown))?
 local send
----@type Naive.BridgeMessage[]
-local queue = {}
+-- What a client sends before its first connection. Without a queue, a message
+-- that has no connection fails or gets lost.
+---@type Naive.BridgeMessage[]?
+local queue = naive.role == "client" and {} or nil
+-- Changes with each connection, so that an earlier one cannot do anything.
+local connection = 0
 local requests = 0
 -- What a client asks for again whenever it connects.
 ---@type fun()[]
@@ -101,8 +105,7 @@ end
 local function post(message, peer)
   if send then
     send(message, peer)
-  elseif naive.role == "client" and message.type ~= "reply" then
-    -- A client loads before it connects to its daemon.
+  elseif queue then
     queue[#queue + 1] = message
   else
     return false
@@ -215,7 +218,7 @@ function M.call(method, payload, done)
   waiting[id] = done
   if not post { type = "request", id = id, method = method, payload = payload } then
     waiting[id] = nil
-    done(nil, "No client is connected")
+    done(nil, naive.role == "client" and "The connection was lost" or "No client is connected")
   end
 end
 
@@ -285,26 +288,36 @@ function M.shared(name, changed)
   return S
 end
 
+---Fail the calls that a connection leaves without an answer.
+local function abandon()
+  local lost = waiting
+  waiting = {}
+  for _, done in pairs(lost) do
+    naive.defer(0, function()
+      done(nil, "The connection was lost")
+    end, true)
+  end
+end
+
 ---The host connects the other side here. `send` receives each message and, for a
 ---reply, the peer that asked. Call the returned function with each message that
----arrives and who sent it. Without `send`, the connection is over.
+---arrives and who sent it. Without `send`, the connection is over. A new one
+---replaces it, and what arrives from an earlier one is ignored.
 ---@param to? fun(message: Naive.BridgeMessage, peer?: unknown)
 ---@return fun(message: Naive.BridgeMessage, peer?: unknown)?
 function M._attach(to)
   assert(not combined, "a single process needs no connection")
-  send = to
+  -- Calls made before the first connection still wait for it.
+  if send or not to then
+    abandon()
+  end
+  local pending = queue or {}
+  send, queue = to, nil
+  connection = connection + 1
   if not to then
-    local lost = waiting
-    waiting = {}
-    for _, done in pairs(lost) do
-      naive.defer(0, function()
-        done(nil, "The connection was lost")
-      end, true)
-    end
     return
   end
-  local pending = queue
-  queue = {}
+  local current = connection
   for _, load in ipairs(mirrors) do
     load()
   end
@@ -314,11 +327,17 @@ function M._attach(to)
   return function(message, peer)
     -- Messages arrive outside of an action. Each one gets its own.
     naive.defer(0, function()
+      if current ~= connection then
+        return
+      end
       if message.type == "event" then
         deliver(message.topic, message.payload)
       elseif message.type == "request" then
         local result, reason = run(message.method, message.payload)
-        post({ type = "reply", id = message.id, payload = result, error = reason }, peer)
+        -- The handler can wait. Nobody on a later connection asked for this.
+        if current == connection then
+          post({ type = "reply", id = message.id, payload = result, error = reason }, peer)
+        end
       else
         local done = waiting[message.id]
         waiting[message.id] = nil

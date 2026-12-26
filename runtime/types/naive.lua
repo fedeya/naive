@@ -703,7 +703,6 @@
 ---@field on_client fun(fn: fun(): ...): ... Run now if this side has a screen and a keyboard. Otherwise do nothing.
 ---@field bridge Naive.Bridge Messages between the daemon and its clients.
 ---@field host Naive.HostServices Files and programs of the computer where the sessions run.
----@field opt Naive.DraftOptions Another name for `o`.
 ---@field defaults {setup: fun(opts?: Naive.Components)} The bundled layout. Loaded on first use.
 ---@field checkouts table Where new sessions run. The same table as `require("naive.checkouts")`.
 ---@field schedules table The same table as `require("naive.schedules")`.

@@ -6,7 +6,7 @@ const ROLES: [Role; 3] = [Role::Combined, Role::Daemon, Role::Client];
 /// What a user writes, with registrations for both sides at the top level.
 const INIT: &str = r#"
     naive.g.mapleader = ","
-    naive.opt.conceallevel = 0
+    naive.o.conceallevel = 0
     naive.backends.setup("codex", { reasoning = "high" })
     naive.backends.register("echo", "backends.echo")
     naive.g.backend = "echo"
@@ -444,6 +444,127 @@ fn a_lost_connection_fails_calls_and_a_new_one_reloads_shared_state() {
 }
 
 #[test]
+fn a_call_that_failed_with_its_connection_is_never_sent() {
+    let mut pair = Pair::new("");
+    pair.daemon.lua(
+        r#"
+        ran = {}
+        naive.bridge.handle("demo.run", function(name) ran[#ran + 1] = name return name end)
+        naive.bridge.on("demo.event", function(name) ran[#ran + 1] = name end)
+        "#,
+    );
+    pair.client.lua(
+        r#"
+        reasons = {}
+        function ask(name)
+          naive.bridge.call("demo.run", name, function(_, reason) reasons[name] = reason or "answered" end)
+        end
+        naive.bridge._attach(nil)
+        ask("offline")
+        naive.bridge.emit("demo.event", "offline event")
+        naive.bridge._attach(nil)
+        "#,
+    );
+    pair.settle();
+    pair.client
+        .lua(r#"eq({ offline = "The connection was lost" }, reasons)"#);
+    pair.connect();
+    pair.client.lua(r#"ask("online")"#);
+    pair.settle();
+    pair.daemon.lua(r#"eq({ "online" }, ran)"#);
+    pair.client.lua(r#"eq("answered", reasons.online)"#);
+}
+
+#[test]
+fn a_client_queues_calls_only_until_its_first_connection() {
+    let mut pair = Pair {
+        daemon: Side::new("", Role::Daemon),
+        client: Side::new("", Role::Client),
+    };
+    pair.daemon
+        .lua(r#"naive.bridge.handle("demo.run", function(name) return name end)"#);
+    let ask = r#"naive.bridge.call("demo.run", "early", function(...) early = { ... } end)"#;
+    pair.client.lua(ask);
+    pair.connect();
+    pair.client.lua(r#"eq({ "early" }, early)"#);
+
+    // A connection that never opened fails what waited for it.
+    pair.client = Side::new("", Role::Client);
+    pair.client.lua(ask);
+    pair.client.lua("naive.bridge._attach(nil)");
+    pair.connect();
+    pair.client
+        .lua(r#"eq(nil, early[1]) eq("The connection was lost", early[2])"#);
+}
+
+#[test]
+fn an_earlier_connection_cannot_deliver_or_answer_anything() {
+    let mut pair = Pair::new("");
+    pair.daemon.lua(
+        r#"
+        heard = {}
+        naive.bridge.on("demo.event", function(name) heard[#heard + 1] = name end)
+        naive.bridge.handle("demo.slow", function()
+          naive.task.wait(function(done) finish = done end)
+          return "late"
+        end)
+        -- One message is on its way and one arrives after the connection ends.
+        old = receive
+        old({ type = "request", id = 90, method = "demo.slow" }, "client-1")
+        "#,
+    );
+    pair.settle();
+    pair.client.lua(
+        r#"
+        old = receive
+        naive.bridge.call("demo.slow", nil, function(_, reason) lost = reason end)
+        sent = {}
+        old({ type = "reply", id = 1, payload = "in flight" })
+        "#,
+    );
+    pair.daemon.lua(
+        r#"assert(finish) old({ type = "event", topic = "demo.event", payload = "in flight" })"#,
+    );
+    // The new connections replace the old ones without closing them first.
+    pair.connect();
+    pair.daemon.lua(
+        r#"
+        old({ type = "event", topic = "demo.event", payload = "after" })
+        finish()
+        eq({}, sent)
+        receive({ type = "event", topic = "demo.event", payload = "new" }, "client-1")
+        "#,
+    );
+    pair.settle();
+    pair.daemon.lua(r#"eq({ "new" }, heard)"#);
+    pair.client.lua(r#"eq("The connection was lost", lost)"#);
+}
+
+#[test]
+fn clearing_a_group_of_the_other_role_keeps_the_listeners_of_this_one() {
+    let source = r#"
+        heard = {}
+        for _, role in ipairs({ "daemon", "client" }) do
+          naive.group("demo", { role = role }):on("demo", function() heard[#heard + 1] = role end)
+        end
+        cleared = naive.group("demo", { role = other, clear = true })
+        cleared:clear()
+        naive.dispatch("demo")
+    "#;
+    for (role, other, expected) in [
+        (Role::Daemon, "client", r#"{ "daemon" }"#),
+        (Role::Client, "daemon", r#"{ "client" }"#),
+        (Role::Combined, "client", r#"{ "daemon" }"#),
+        (Role::Combined, "daemon", r#"{ "client" }"#),
+        (Role::Daemon, "daemon", "{}"),
+        (Role::Client, "client", "{}"),
+    ] {
+        let mut side = Side::new(&format!("other = {other:?}\n{source}"), role);
+        side.lua(&format!("eq({expected}, heard)"));
+    }
+}
+
+#[test]
 fn a_client_reads_files_and_runs_programs_where_the_sessions_are() {
     let mut pair = Pair::new("");
     pair.daemon.lua(
@@ -587,6 +708,54 @@ fn an_epic_keeps_its_notes_in_the_daemon_and_shows_them_in_the_client() {
         assert(notes.text:find("Move login", 1, true) and notes.text:find("- Port tokens", 1, true))
         eq("/far/epics/" .. epic .. ".md", notes.path)
         assert(missing:find("Notes not found", 1, true))
+        "#,
+    );
+}
+
+#[test]
+fn epic_notes_that_arrive_late_show_their_sections() {
+    let mut pair = Pair::with_sessions(
+        r#"
+        naive.on_client(function()
+          local register = naive.resources.register
+          function naive.resources.register(scheme, provider)
+            if scheme == "epic" then epic_view = provider end
+            return register(scheme, provider)
+          end
+        end)
+        naive.pack.add("naive.epic")
+        "#,
+    );
+    pair.daemon.lua(
+        r##"
+        require("naive.epic").directory = "/far/epics"
+        naive.fs.read = function() return "# Move login\n\n## Plan\n\n- Port tokens\n" end
+        "##,
+    );
+    pair.client.lua(
+        r#"
+        sessions[1].links["epic:notes"] = "a"
+        view = epic_view.open("epic://a")
+        function shown()
+          local found = {}
+          local function walk(value)
+            if type(value) == "string" then found[#found + 1] = value end
+            if type(value) == "table" then for _, item in pairs(value) do walk(item) end end
+          end
+          walk(view.render({ id = 1, width = 80, height = 30 }))
+          return table.concat(found, "\n")
+        end
+        assert(not shown():find("Port tokens", 1, true))
+        "#,
+    );
+    // No poll runs, because nothing shows the resource yet.
+    pair.settle();
+    pair.client.lua(
+        r#"
+        local text = shown()
+        for _, part in ipairs({ "Move login", "Plan", "Port tokens" }) do
+          assert(text:find(part, 1, true), text)
+        end
         "#,
     );
 }
@@ -742,6 +911,80 @@ fn a_client_answers_the_approval_of_a_checkout() {
     pair.daemon.lua(r#"eq("remember", choice)"#);
     pair.client
         .lua("eq(nil, naive.checkouts.pending(sessions[1])) item.open(1)");
+}
+
+#[test]
+fn only_the_daemon_prepares_the_directory_of_a_session() {
+    for role in [Role::Combined, Role::Client] {
+        for hook in ["", "naive.checkouts.on_create = record"] {
+            let mut side = Side::new(
+                &format!(
+                    r#"
+                    ran = {{}}
+                    function record() ran[#ran + 1] = "hook" end
+                    naive.checkouts.create = function(path, done) ran[#ran + 1] = path end
+                    {hook}
+                    naive.checkouts.on_submit = naive.checkouts.on_submit or record
+                    "#
+                ),
+                role,
+            );
+            let new = naive_client::NewSession {
+                prompt: Some("fix it".into()),
+                prepare: true,
+                ..Default::default()
+            };
+            let (token, _) = side.app.launch("/work".into(), new).unwrap();
+            side.runtime
+                .update(&mut side.app, Msg::Resolved(token, Ok("/work".into())));
+            side.check();
+            // The prompt waits for the daemon.
+            let session = side.app.current().unwrap();
+            assert!(session.queued(), "{role:?}");
+            let started = matches!(session.setup, Some(naive_client::Setup::Running { .. }));
+            assert_eq!(started, role.has_daemon(), "{role:?}");
+            side.lua(match (role, hook) {
+                (Role::Client, _) => "eq({}, ran)",
+                (_, "") => r#"eq({ "/work" }, ran)"#,
+                _ => r#"eq({ "hook", "/work" }, ran)"#,
+            });
+            if role == Role::Client {
+                side.lua(
+                    r#"
+                    fails("wrap in naive.on_daemon", naive.sessions.prepare, 1)
+                    fails("wrap in naive.on_daemon", naive.sessions.place, 1, { cwd = "/work" })
+                    eq({}, ran)
+                    "#,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_client_describes_schedules_without_keeping_what_they_run() {
+    let source = r#"
+        kept = setmetatable({}, { __mode = "k" })
+        do
+          local run, ready = function() return kept end, function() return kept end
+          kept[run], kept[ready] = true, true
+          naive.schedules.register("note", {
+            run = run, ready = ready, describe = function(entry) return "Note " .. entry.args.text end,
+          })
+        end
+    "#;
+    for role in ROLES {
+        let mut side = Side::new(source, role);
+        side.lua(
+            r#"
+            collectgarbage() collectgarbage()
+            count = 0
+            for _ in pairs(kept) do count = count + 1 end
+            eq(naive.role == "client" and 0 or 2, count)
+            eq("Note A", naive.schedules.describe({ action = "note", args = { text = "A" }, next = 1 }).what)
+            "#,
+        );
+    }
 }
 
 #[test]

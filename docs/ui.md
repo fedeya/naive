@@ -80,8 +80,8 @@ The separate roles are ready for a daemon that serves local and remote clients. 
 Most of `init.lua` needs no changes. Registering something for the other side does nothing, and what would undo it is a harmless function.
 
 - A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.panel`, `naive.ui.highlight`, `naive.resources.register` and `naive.defaults.setup`.
-- A client ignores `naive.backends.register`, `naive.backends.setup`, `naive.tools.register` and `naive.instructions.add`. It also leaves running schedules and preparing checkouts to the daemon.
-- `naive.g`, `naive.opt`, `naive.runtimepath.add` and `naive.pack.add` work on both. Changes to `naive.modal` and `naive.transcript` load on both too, and only a client uses them.
+- A client ignores `naive.backends.register`, `naive.backends.setup`, `naive.tools.register` and `naive.instructions.add`. It never runs schedules or [checkout sources and hooks](projects.md#where-new-sessions-run). It keeps the `describe` function of a schedule action, because `:schedules` shows it.
+- `naive.g`, `naive.o`, `naive.runtimepath.add` and `naive.pack.add` work on both. Changes to `naive.modal` and `naive.transcript` load on both too, and only a client uses them.
 
 Calling something that the other side has is an error. For example, `naive.windows.open(…)` in a daemon says `naive.windows is only available in a client (current role: daemon); wrap in naive.on_client(...)`. Wrap code that runs while `init.lua` loads.
 
@@ -140,7 +140,7 @@ Code that both halves need goes in `init.lua`, which they `require`. The halves 
 | `call(method, payload, done)` | Ask. `done` receives the result, or nil and a reason. Without it, wait for the reply in an action. |
 | `shared(name, changed)` | State that the daemon writes with `set(key, value)` and every client reads with `get(key)`. A client that connects later receives what is there. |
 
-In a single process the callback of `call` can run before `call` returns. Across a connection it runs later. A call fails with a reason if the connection ends first.
+In a single process the callback of `call` can run before `call` returns. Across a connection it runs later. What a client sends before its first connection waits for it. After that, a call fails with a reason if there is no connection or it ends first, and Naive never sends it again.
 
 ### Files and programs of the host
 
@@ -712,7 +712,7 @@ alerts:on("session.request", function(event)
 end, { desc = "Show background requests" })
 ```
 
-Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ clear = true }` before registering replacements to avoid duplicates on reload. Use `alerts:clear()` to remove the whole group. Both forms of `on` return a function that removes just that registration. Removing a listener cancels queued calls and leaves running actions alone.
+Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ clear = true }` before registering replacements to avoid duplicates on reload. Use `alerts:clear()` to remove the whole group. A group with a [role](#daemon-and-client) only clears the listeners registered with that role. Both forms of `on` return a function that removes just that registration. Removing a listener cancels queued calls and leaves running actions alone.
 
 | Group | What clearing it removes |
 |---|---|

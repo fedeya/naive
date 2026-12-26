@@ -66,7 +66,7 @@ local function command(arg)
     return
   end
   if not row.size then
-    local inspected, why = measured("worktrees.inspect", { root = root, path = row.path })
+    local inspected, why = measured("worktrees.inspect", { root = root, snapshot = row.snapshot })
     if not inspected then
       return naive.notify(why)
     end
@@ -88,7 +88,7 @@ local function command(arg)
     end,
   })
   if choice == "Run cleanup" then
-    local ok, why = naive.bridge.call("worktrees.clean", { root = root, path = row.path })
+    local ok, why = naive.bridge.call("worktrees.clean", { root = root, snapshot = row.snapshot })
     naive.notify(ok and "Cleanup completed" or why, { kind = ok and "success" or "error" })
   end
 end

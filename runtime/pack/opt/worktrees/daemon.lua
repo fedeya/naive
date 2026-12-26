@@ -218,19 +218,37 @@ local function sweep()
   naive.defer(day * 1000, sweep)
 end
 
--- What the user last saw of each worktree, by project and path. A cleanup has
--- to find the same thing.
----@type table<string, table<string, table>>
-local shown = {}
-
+---What a client shows of a worktree. The snapshot says which registration and
+---activity that was, so each client confirms what it saw, whatever others list.
 ---@param row table
 local function view(row)
-  return { path = row.path, branch = row.branch, state = row.state, days = row.days, size = row.size }
+  return {
+    path = row.path,
+    branch = row.branch,
+    state = row.state,
+    days = row.days,
+    size = row.size,
+    snapshot = naive.json.encode { record = row.record, latest = row.latest },
+  }
 end
 
----@param args {root: string, path: string}
+---Find the worktree of a snapshot, unless Git now has something else there.
+---@param args {root: string, snapshot: string}
+---@return table? row With the activity that the client saw.
+---@return string? reason
 local function seen(args)
-  return shown[args.root] and shown[args.root][args.path]
+  local ok, saw = pcall(naive.json.decode, args.snapshot)
+  if not ok or type(saw) ~= "table" then
+    return nil, "Worktree changed"
+  end
+  local rows, reason = linked(args.root)
+  for _, row in ipairs(rows or {}) do
+    if row.record == saw.record then
+      row.latest = saw.latest
+      return row
+    end
+  end
+  return nil, reason or "Worktree changed"
 end
 
 local function answer()
@@ -240,9 +258,7 @@ local function answer()
       return nil, reason
     end
     local views = {}
-    shown[args.root] = {}
     for i, row in ipairs(rows) do
-      shown[args.root][row.path] = row
       views[i] = view(row)
     end
     return { rows = views, policy = worktrees.policies[args.root], problem = reason }
@@ -250,22 +266,29 @@ local function answer()
 
   -- Measure one worktree and check that nobody used it since the list.
   bridge.handle("worktrees.inspect", function(args)
-    local row = seen(args)
+    local row, reason = seen(args)
     if not row then
-      return nil, "Worktree changed"
+      return nil, reason
     end
     local problem = measure(args.root, { row })
     local state, days, latest = snapshot(args.root)(row)
-    if not days or latest ~= row.latest then
-      row.state, row.days = days and "Activity changed" or state, nil
+    row.state = state
+    if days and latest == row.latest then
+      row.days = days
+    elseif days then
+      row.state = "Activity changed"
     end
     return { row = view(row), problem = problem }
   end)
 
   bridge.handle("worktrees.clean", function(args)
-    local row, policy = seen(args), worktrees.policies[args.root]
-    if not row or not policy then
-      return nil, "Worktree changed"
+    local policy = worktrees.policies[args.root]
+    if not policy then
+      return nil, "Cleanup not configured"
+    end
+    local row, reason = seen(args)
+    if not row then
+      return nil, reason
     end
     local ok, why = clean(args.root, row, policy)
     if not ok then
