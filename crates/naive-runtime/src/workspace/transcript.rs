@@ -91,7 +91,7 @@ impl TurnView<'_> {
         render: &Function,
         width: u16,
         height: u16,
-        actions: &mut Vec<Option<Function>>,
+        actions: &mut SpanActions,
     ) -> Result<naive_ui::StyledText> {
         let app = self.app;
         let window = self.window;
@@ -106,12 +106,17 @@ impl TurnView<'_> {
         status(&ctx, turn)?;
         ctx.set("window", window.get())?;
         ctx.set("session", turn.id.session.index() + 1)?;
+        let token = Rc::new(());
+        let weak = Rc::downgrade(&token);
+        let live = self
+            .lua
+            .create_function(move |_, ()| Ok(weak.upgrade().is_some()))?;
         if app.reading(window, turn.id.session) {
             let target = self.lua.create_any_userdata((window, turn.id.session))?;
             let follow = self
                 .lent
                 .get::<Function>("follow")?
-                .call::<Function>(target)?;
+                .call::<Function>((target, &live))?;
             ctx.set("follow", follow)?;
         }
         ctx.set("width", width)?;
@@ -135,10 +140,11 @@ impl TurnView<'_> {
         }
         ctx.set("elapsed_ms", start.elapsed().as_millis() as u64)?;
         if let Some(run) = app.interrupt_target() {
-            let interrupt = self
-                .lent
-                .get::<Function>("interrupt")?
-                .call::<Function>((run.session.index() + 1, run.index))?;
+            let interrupt = self.lent.get::<Function>("interrupt")?.call::<Function>((
+                run.session.index() + 1,
+                run.index,
+                live,
+            ))?;
             ctx.set("interrupt", interrupt)?;
         }
         let (rows, delay): (Option<Table>, Option<u32>) = self.lua.scope(|scope| {
@@ -157,7 +163,8 @@ impl TurnView<'_> {
         let Some(rows) = rows else {
             return Ok(Default::default());
         };
-        let mut text = text::styled_text(rows, height, actions)?;
+        let mut text = text::styled_text(rows, height, &mut actions.clicks)?;
+        actions.turn = Some(token);
         if !text.lines.is_empty() {
             text.redraw_after = delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
         }
@@ -173,6 +180,7 @@ impl Runtime {
         width: u16,
         height: u16,
     ) -> Result<naive_ui::StyledText> {
+        self.scene.span_actions.remove(&window);
         let render = match self
             .scene
             .sources
@@ -195,7 +203,7 @@ impl Runtime {
             }
             _ => return Err(Error::runtime("Expected a footer function or false")),
         };
-        let mut actions = Vec::new();
+        let mut actions = SpanActions::default();
         let text = TurnView {
             lua: &self.lua,
             lent: &self.lent,

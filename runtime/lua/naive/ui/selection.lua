@@ -38,14 +38,15 @@ local function rendered(spec, items, width)
   return M.plain(rows)
 end
 
----@param mounted fun(key: string): Naive.List?, integer?
+---@param mounted fun(key: string): Naive.List?, integer?, table?
 function M.new(mounted)
   ---@param name? string
   ---@return Naive.ListSelection?
   return function(name)
     local at = naive.ui.cursor(name)
     if not at or not at.list then return end
-    local spec, width = mounted(at.list)
+    local key = at.list
+    local spec, _, token = mounted(key)
     if not spec then return end
     local cursor, anchor
     for i, item in ipairs(spec.items) do
@@ -55,11 +56,15 @@ function M.new(mounted)
     if not cursor then return end
     local first, last = math.min(cursor, anchor or cursor), math.max(cursor, anchor or cursor)
     return {
-      list = at.list, cursor = cursor, anchor = anchor, all = spec.items,
+      list = key, cursor = cursor, anchor = anchor,
+      -- The sequence may also be a ui.buffer with local action closures.
+      all = table.move(spec.items, 1, #spec.items, 1, {}),
       items = table.move(spec.items, first, last, 1, {}),
       text = function(items)
-        if spec.copy then return spec.copy(items) end
-        return rendered(spec, items, width)
+        local current, width, scene = mounted(key)
+        if not current or scene ~= token then return nil end
+        if current.copy then return current.copy(items) end
+        return rendered(current, items, width)
       end,
     }
   end

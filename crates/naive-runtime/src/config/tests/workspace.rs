@@ -1008,12 +1008,14 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
         local follow
         naive.transcript.footer = function(ctx)
           follow = ctx.follow
+          if fail then error("footer failed") end
           local turn, id, bytes = ctx.latest_item("message")
           local _, tool = ctx.latest_item("command")
           assert(not tool)
           return { ("%s %s %s"):format(follow and "paused" or "live", id, bytes) }
         end
         naive.keymap.set("n", "<leader>r", function() follow() end)
+        naive.keymap.set("n", "<leader>T", function() old(); failed() end)
     "#,
     )
     .unwrap();
@@ -1039,6 +1041,9 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
             .clone()
     };
     assert_eq!(footer(&mut rt, &app), "paused nil nil");
+    rt.lua.load("old = follow; fail = true").exec().unwrap();
+    assert!(footer(&mut rt, &app).contains("footer failed"));
+    rt.lua.load("failed = follow; fail = false").exec().unwrap();
     rt.update(
         &mut app,
         Msg::Agent(AgentEvent::Turn {
@@ -1049,6 +1054,8 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
             },
         }),
     );
+    assert_eq!(footer(&mut rt, &app), "paused answer 3");
+    run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
     assert_eq!(footer(&mut rt, &app), "paused answer 3");
     run(&mut rt, &mut app, window_key(&config.keymap, " r"));
     assert_eq!(footer(&mut rt, &app), "live answer 3");
@@ -1863,4 +1870,74 @@ fn workspace_focus_distinguishes_an_unfocused_client_from_detach() {
         runtime.lua.globals().get::<String>("changes").unwrap(),
         "FUF-"
     );
+}
+
+#[test]
+fn failed_rows_retire_the_last_selection_even_without_rebuilding_layout() {
+    let config = parse(
+        r#"
+        local ui = naive.ui
+        builds = 0
+        ui.root(function()
+          builds = builds + 1
+          return ui.list {
+            key = "results", items = { { id = 1 }, { id = 2 } },
+            render = function() if broken then error("row failed") end return "row" end,
+            on_activate = function() end,
+          }
+        end)
+        function save() saved = ui.selection("results") end
+        "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    let id = rt.compose(&mut app, 80, 20)[0].id;
+    let save = rt.lua.globals().get::<mlua::Function>("save").unwrap();
+    rt.invoke(&mut app, save, false, ()).unwrap();
+    rt.lua
+        .load("assert(saved.text(saved.items) == 'row')")
+        .exec()
+        .unwrap();
+    let builds = rt.lua.globals().get::<usize>("builds").unwrap();
+    rt.lua.load("broken = true").exec().unwrap();
+    run(
+        &mut rt,
+        &mut app,
+        Command::SelectItem(id, ItemId::Integer(2)),
+    );
+    rt.compose(&mut app, 80, 20);
+    assert!(app.notice().unwrap().contains("row failed"));
+    assert_eq!(rt.lua.globals().get::<usize>("builds").unwrap(), builds);
+    rt.lua
+        .load("assert(saved and not saved.text(saved.items))")
+        .exec()
+        .unwrap();
+}
+
+#[test]
+fn failed_styled_text_drops_partial_clicks_and_keeps_other_panes_interactive() {
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        ui.root(function()
+          local function span(text)
+            return { text = text, on_click = function() end }
+          end
+          return ui.row {
+            ui.text({ { span("bad") }, { span(false) } }, { key = "bad" }),
+            ui.text({ { span("good") } }, { key = "good" }),
+            ui.text("focusable"),
+          }
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let panes = rt.compose(&mut app, 80, 20);
+    let (bad, good) = (panes[0].id, panes[1].id);
+    let click = Some(ItemId::Integer(0));
+    assert!(rt.scene.action(good, click.as_ref()).is_some());
+    assert!(rt.scene.action(bad, click.as_ref()).is_none());
 }

@@ -389,7 +389,11 @@ impl Runtime {
             "list",
             lua.create_function(|lua, key: String| {
                 let lists = lua.app_data_ref::<Lists>();
-                Ok(lists.and_then(|lists| lists.0.get(&key).cloned()).unzip())
+                let Some(lists) = lists else {
+                    return Ok((None, None, None));
+                };
+                let (spec, width) = lists.by_key.get(&key).cloned().unzip();
+                Ok((spec, width, Some(lists.token.clone())))
             })?,
         )?;
         lent.set(

@@ -6,7 +6,7 @@
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
----@field list fun(key: string): Naive.List?, integer?
+---@field list fun(key: string): Naive.List?, integer?, table?
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
@@ -64,12 +64,16 @@ local function request(key, value)
 end
 
 -- Capture the run that was drawn, even if a new turn starts before a click.
-function lent.interrupt(id, index)
-  return function() request("interrupt", { id = id, index = index }) end
+function lent.interrupt(id, index, live)
+  return function()
+    if live() then request("interrupt", { id = id, index = index }) end
+  end
 end
 
-function lent.follow(target)
-  return function() request("window", { action = "follow", target = target }) end
+function lent.follow(target, live)
+  return function()
+    if live() then request("window", { action = "follow", target = target }) end
+  end
 end
 
 function naive.ui.set_cursor(list, id, anchor)
