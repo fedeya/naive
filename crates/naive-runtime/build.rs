@@ -1,5 +1,11 @@
 //! Bundle Lua modules by their require paths so adding a component needs no Rust edits.
-use std::{env, fs, path::Path};
+#[path = "src/optional.rs"]
+mod optional;
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 fn modules(dir: &Path, prefix: &str, sources: &mut String) {
     let mut paths: Vec<_> = fs::read_dir(dir)
@@ -32,14 +38,24 @@ fn main() {
         println!("cargo::rerun-if-changed=build.rs");
         return;
     }
-    let dir = Path::new("../../runtime/lua/naive");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let runtime = Path::new("../../runtime");
+    let dir = runtime.join("lua/naive");
     println!("cargo::rerun-if-changed={}", dir.display());
     let mut sources = String::from("[\n");
-    modules(dir, "naive", &mut sources);
+    modules(&dir, "naive", &mut sources);
     sources.push_str("]\n");
-    fs::write(
-        Path::new(&env::var_os("OUT_DIR").unwrap()).join("modules.rs"),
-        sources,
-    )
-    .unwrap();
+    fs::write(out.join("modules.rs"), sources).unwrap();
+
+    let opt = runtime.join("pack/opt");
+    println!("cargo::rerun-if-changed={}", opt.display());
+    let entries = optional::entries(runtime).unwrap();
+    let mut sources = String::from("[\n");
+    for name in entries.keys() {
+        modules(&opt.join(name), &format!("naive.{name}"), &mut sources);
+    }
+    sources.push_str("]\n");
+    fs::write(out.join("optional_modules.rs"), sources).unwrap();
+    let index = entries.into_iter().collect::<Vec<_>>();
+    fs::write(out.join("optional.rs"), format!("{index:?}")).unwrap();
 }

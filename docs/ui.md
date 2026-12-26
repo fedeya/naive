@@ -22,6 +22,47 @@ The global `naive` defaults to `Naive.Host` in editor tooling. Use `Naive.Contex
 
 Run `lua-language-server --check=. --checklevel=Hint` from the repository root to check the Lua files. Rust still validates plugin input at runtime.
 
+## Optional plugins
+
+Type `:plugins` to open the bundled plugin catalog in a centered floating dialog. A single plugin starts expanded. Move with `j`, `k` or the arrow keys. Scroll with the mouse wheel or use `Ctrl-d` and `Ctrl-u` for half pages.
+
+| Key | Action |
+|---|---|
+| `Enter` | Expand or fold the plugin under the cursor. |
+| `e` | Enable it for the whole workspace until restart, keeping the catalog open. |
+| `y` | Copy the Lua call to paste into `init.lua`. |
+| `q` or `Esc` | Close the catalog and return to the previous view. |
+
+These keys also work inside the plugin documentation. Agents already running may need a new conversation to receive new tools and instructions.
+
+To enable [Epic](projects.md#coordinate-an-epic) before Naive restores your windows, put this in `init.lua`. Remove the line and restart to turn it off. An existing `require("naive.epic").setup()` still works.
+
+```lua
+naive.pack.add("naive.epic")
+```
+
+Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. The catalog shows the short directory name, such as `epic`. Pass the full Lua module name (`naive.epic`) to `naive.pack.add`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle a second plugin, create `runtime/pack/opt/board/init.lua` with this content.
+
+```lua
+-- Share notes across sessions
+local M = {}
+
+function M.setup(opts)
+  local title = opts and opts.title or "Board"
+  naive.commands.add("board", function() naive.notify(title) end)
+end
+
+return M
+```
+
+Rebuild Naive or run `scripts/preview reload` to see the new entry in `:plugins`. A sibling `view.lua` is available as `require("naive.board.view")`. Put a [README.md](../runtime/pack/opt/epic/README.md) beside `init.lua` to show a Markdown guide when the plugin expands. Without a README, the view uses the short description. Naive includes both in the build so browsing runs no plugin code. `naive.pack.list()` returns copies of the entries sorted by name, each with `name`, `module`, `desc`, `readme` and `enabled`. A custom picker can display `entry.name` and call `naive.pack.add(entry.module)`.
+
+Pressing `e` on Board calls `naive.pack.add("naive.board")`. This requires the module and calls its `setup(opts)` once. Accept nil for the default options. To pass options, use `naive.pack.add("naive.board", { title = "Work" })` in `init.lua`. Repeating the call without options does nothing. Passing options after activation raises an error. A module that also supports direct setup can expose `is_enabled()` so the catalog recognizes it.
+
+The catalog covers bundled plugins. Use [plugin directories](#plugin-directories) for trusted local modules. Naive does not download plugins.
+
+If setup fails, the manager reports the error and allows a retry. The plugin is responsible for cleaning up any changes it made before the error.
+
 ## Plugin directories
 
 A plugin is a directory. Add it in `init.lua` and require its module.
@@ -1868,7 +1909,7 @@ require("naive.defaults").setup {
 }
 ```
 
-A plugin can add to the rows of both lists without replacing them. Each entry of `decorators` receives a session and the list of all sessions, and returns an optional `mark` before the title and `detail` at the end of the row. Keep the detail to a few characters, because a narrow row drops it. This example shows the agent of each session. The [epic plugin](../runtime/lua/naive/epic.lua) uses it to count tasks.
+A plugin can add to the rows of both lists without replacing them. Each entry of `decorators` receives a session and the list of all sessions, and returns an optional `mark` before the title and `detail` at the end of the row. Keep the detail to a few characters, because a narrow row drops it. This example shows the agent of each session. The [epic plugin](../runtime/pack/opt/epic/init.lua) uses it to count tasks.
 
 ```lua
 require("naive.sessions").decorators.agent = function(session)

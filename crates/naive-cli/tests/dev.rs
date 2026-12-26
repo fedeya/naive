@@ -181,6 +181,7 @@ fn scripts_drive_independent_clients_without_saving() {
         "runtime/tests/headless/selection.lua",
         "runtime/tests/headless/mounts.lua",
         "runtime/tests/headless/preview.lua",
+        "runtime/tests/headless/plugins.lua",
         "runtime/tests/headless/sidebar.lua",
         "examples/headless.lua",
     ] {
@@ -194,7 +195,7 @@ fn epics_follow_their_tasks_and_share_notes() {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = dir.path().join("epic.lua");
-    fs::write(&config, "require('naive.epic').setup()").unwrap();
+    fs::write(&config, "naive.pack.add('naive.epic')").unwrap();
     dev(
         dir.path(),
         &[

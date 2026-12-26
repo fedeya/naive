@@ -29,6 +29,7 @@ pub struct Graphic {
 pub struct PixelRow {
     pub cells: Box<[[[u8; 4]; 2]]>,
     pub graphic: Option<Arc<Graphic>>,
+    pub cell: (u16, u16),
     pub index: u16,
     pub count: u16,
 }
@@ -36,6 +37,8 @@ pub struct PixelRow {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Thumbnail {
     image: RgbaImage,
+    pub size: (u32, u32),
+    pub cell: (u16, u16),
     pub action: Option<Arc<str>>,
     pub graphic: Option<Arc<Graphic>>,
     columns: u32,
@@ -58,6 +61,8 @@ impl Thumbnail {
         }
         Some(Self {
             graphic: None,
+            size: (width, height),
+            cell: (1, 2),
             action: None,
             image: RgbaImage::from_raw(width, height, bytes)?,
             columns: columns.min(128),
@@ -126,14 +131,25 @@ impl Viewport {
 }
 
 impl Thumbnail {
+    /// Fit the source in whole cells before sampling either half of each row.
+    pub fn fit_cells(
+        (width, height): (u32, u32),
+        (columns, rows): (u16, u16),
+        (cw, ch): (u16, u16),
+    ) -> (u16, u16) {
+        let w = f64::from(width) / f64::from(cw);
+        let h = f64::from(height) / f64::from(ch);
+        let scale = (f64::from(columns) / w).min(f64::from(rows) / h);
+        (
+            ((w * scale).round() as u16).clamp(1, columns),
+            ((h * scale).round() as u16).clamp(1, rows),
+        )
+    }
+
     pub fn fit(&self, width: u32, height: u32) -> Vec<PixelRow> {
-        let width = width.clamp(1, 1000);
-        let height = height.clamp(1, 1000);
-        // A terminal cell holds two vertical samples.
-        let (w, h) = self.image.dimensions();
-        let scale = (width as f64 / w as f64).min((height * 2) as f64 / h as f64);
-        let scaled = |n: u32| ((n as f64 * scale).round() as u32).max(1);
-        self.sample(scaled(w), scaled(h), ResizeOptions::new())
+        let bounds = (width.clamp(1, 1000) as u16, height.clamp(1, 1000) as u16);
+        let (columns, rows) = Self::fit_cells(self.size, bounds, self.cell);
+        self.sample(columns.into(), u32::from(rows) * 2, ResizeOptions::new())
     }
 
     /// Samples for the same region that a terminal with graphics shows.
@@ -167,6 +183,7 @@ impl Thumbnail {
             rows.push(PixelRow {
                 cells,
                 graphic: self.graphic.clone(),
+                cell: self.cell,
                 index: (y / 2) as u16,
                 count: pixels.height().div_ceil(2) as u16,
             });
