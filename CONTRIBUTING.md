@@ -28,6 +28,8 @@ With [Worktrunk](https://worktrunk.dev/), approve the project hook after reviewi
 
 Tests and Clippy use [Mr. Boxington](https://github.com/jdx/mr-boxington) to reuse Cargo builds across worktrees. For a focused run, try `mise exec -- mbx test --locked -p naive-runtime lua_specs`. The [development launcher](scripts/build-dev) keeps its own shared build and pins a separate executable for each worktree.
 
-GitHub Actions runs formatting, Clippy and tests in parallel on Linux for pull requests and pushes to `main`. Only pushes to `main` also run the test suite on macOS. It caches tools separately from Cargo dependencies and compiled artifacts. Pushes to main seed the shared cache. Updates to the same PR can reuse that PR’s cache. Fork PRs only restore the build cache.
+GitHub Actions runs formatting, Clippy and tests in parallel on Linux for pull requests and pushes to `main`. Only pushes to `main` also run the test suite on macOS.
+
+Clippy uses the Mr. Boxington action. For tests, CI restores an mbx bundle, compiles with `mise run test --no-run` and saves the build before running the suite. A failing test still fails the job and the next run can reuse the build. Each platform gets a cache keyed by the tool versions, workspace manifests and lockfile. Main and same-repository PRs can save builds. Fork PRs only restore them.
 
 Use [Conventional Commits](https://www.conventionalcommits.org/) with an English subject. Include tests and describe how you verified the change.
