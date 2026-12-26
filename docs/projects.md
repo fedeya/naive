@@ -460,7 +460,7 @@ A shortcut for the next session needing attention (`ga`) is planned.
 
 ## Find a session
 
-`<leader>s` lists every session with its status, title and project. The project on view in the sidebar comes first, in the order of its sections. The other open sessions follow by activity, then the settled ones and the [subagents that are done](#subagents-in-the-sidebar). The current session keeps its place. Type words from the title or the project in any order to rank matches.
+`<leader>s` lists every session with its status, title and project. Open sessions follow the sidebar's section order across all projects, so **Needs you** comes first even when the project is folded. Within each section, recent activity comes first and tasks stay with their parent. Settled sessions and [subagents that are done](#subagents-in-the-sidebar) come last. Type words from the title or the project in any order to rank matches.
 
 The preview shows the last turns of the highlighted conversation, starting from the end. Replies are [formatted](transcript.md#text-formats) and tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.
 
