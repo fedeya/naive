@@ -36,13 +36,14 @@ local function check(name, spec)
   expect(type(spec.command) == "string" and spec.command ~= "", "set command or url")
   expect(spec.headers == nil, "headers need a url")
   expect(spec.args == nil or type(spec.args) == "table", "args must be a list of text")
-  local args
+  local args, count, last = nil, 0, 0
   for key, value in pairs(spec.args or {}) do
-    expect(math.type(key) == "integer" and key >= 1 and key <= #spec.args and type(value) == "string",
-      "args must be a list of text")
+    expect(math.type(key) == "integer" and key >= 1 and type(value) == "string", "args must be a list of text")
     args = args or {}
-    args[key] = value
+    args[key], count, last = value, count + 1, math.max(last, key)
   end
+  -- The length of a list with a missing entry is not reliable.
+  expect(count == last, "args must be a list of text")
   return { command = spec.command, args = args, env = map("env") }
 end
 
@@ -52,6 +53,9 @@ function M.add(name, source)
   assert(type(name) == "string" and #name <= 64 and name:match("^[%w_-]+$"),
     "expected a server name of letters, digits, _ or -")
   assert(name ~= "naive", "naive is the name of the built-in server")
+  -- Claude Code calls a tool mcp__server__tool and OpenCode server_tool.
+  assert(not name:find("__", 1, true), "expected a server name without __, which separates it from its tools")
+  assert(not name:find("^naive_"), "naive_ is the prefix of the built-in server")
   if type(source) ~= "function" then check(name, source) end
   for _, entry in ipairs(entries) do
     if entry.name == name then

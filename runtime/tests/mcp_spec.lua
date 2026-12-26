@@ -44,8 +44,18 @@ t.describe("MCP servers", function()
     t.eq("MCP server docs · headers need a url", problem("docs", { command = "x", headers = { A = "b" } }))
     t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = { 1 } }))
     t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = { a = "b" } }))
+    -- A missing entry would reach the provider as a null.
+    for _, args in ipairs({ { "a", nil, "c", "d" }, { [2] = "b" }, { nil, "b" }, { "a", [1.5] = "b" } }) do
+      t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = args }))
+    end
     t.eq("MCP server docs · env must map names to text", problem("docs", { command = "x", env = { PORT = 80 } }))
     assert(problem("naive", { command = "x" }):find("built-in server", 1, true))
+    -- Claude Code separates the server and the tool with two underscores.
+    for _, name in ipairs({ "naive__docs", "my__docs", "docs___x" }) do
+      assert(problem(name, { command = "x" }):find("without __", 1, true))
+    end
+    -- OpenCode uses one.
+    assert(problem("naive_docs", { command = "x" }):find("prefix of the built-in server", 1, true))
     assert(problem("my.docs", { command = "x" }):find("letters, digits", 1, true))
     naive.mcp.add("late", function() return { command = "x", args = "y" } end)
     local ok, message = pcall(naive.mcp.resolve, context(app, "/one"))
