@@ -409,6 +409,7 @@
 ---@class Naive.ProcessOptions
 ---@field cwd? string Defaults to the current project.
 ---@field env? table<string, string> Added to the inherited environment.
+---@field stdin_path? string Regular file relative to cwd or absolute. Mutually exclusive with stdin.
 ---@field stdin? string|true Write text once or use true with an exit callback to allow multiple writes.
 ---@field timeout? integer Milliseconds.
 ---@field binary? boolean Preserve raw stdout bytes. With on_stdout, receive them as they arrive.
@@ -706,6 +707,7 @@
 ---@field system (fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult)|(fun(command: string[], opts: Naive.ProcessOptions?, on_exit: fun(result: Naive.ProcessResult)): Naive.Process) Wait for exit or pass a callback for a process handle.
 
 ---@class Naive.ImageSource
+---@field video? boolean The bundled renderer extracts a frame before decoding.
 ---@field path string
 ---@field key string Identifies the file version measured by the worker.
 

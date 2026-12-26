@@ -41,9 +41,14 @@ function M.resolve(thumbnail)
     local entry = { used = generation }
     previews[key] = entry
     naive.defer(0, function()
-      local image = naive.image.decode(source)
-      if image and image.width == thumbnail.width and image.height == thumbnail.height then
-        entry.image = image
+      if source.video then
+        local bytes = require("naive.video").frame(source.path, key)
+        if bytes then entry.image = naive.image.decode(bytes) end
+      else
+        local image = naive.image.decode(source)
+        if image and image.width == thumbnail.width and image.height == thumbnail.height then
+          entry.image = image
+        end
       end
       entry.done, running = true, running - 1
       remember(key)

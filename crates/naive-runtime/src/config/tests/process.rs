@@ -28,6 +28,23 @@ fn exit(id: u64, stdout: &str, error: Option<&str>) -> Msg {
 }
 
 #[test]
+fn a_file_can_replace_piped_input() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          assert(not pcall(naive.system, {"cat"}, {stdin = "x", stdin_path = "/clip"}))
+          naive.system({"cat"}, {stdin_path = "/clip", binary = true})
+        end)
+        "#,
+    );
+    run(&mut runtime, &mut app, key);
+    let started = start(&mut runtime);
+    let [(_, spec)] = &started[..] else { panic!() };
+    assert_eq!(spec.stdin, Some(ProcessInput::File("/clip".into())));
+    assert!(spec.binary);
+}
+
+#[test]
 fn a_dialog_can_follow_a_process_and_stop_it() {
     let (mut runtime, mut app, key) = setup(
         r#"

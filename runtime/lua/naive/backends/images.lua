@@ -3,21 +3,12 @@ local worker = naive --[[@as Naive.Worker]]
 local target = require("naive.link_target")
 local extensions = { png = true, jpg = true, jpeg = true, gif = true, webp = true }
 
-local containers = { mp4 = "mov", m4v = "mov", mov = "mov", mkv = "matroska", webm = "matroska" }
-
--- Composite a play button on the first frame, including for text terminals.
-local poster = table.concat({
-  "[0:V:0]scale=640:360:force_original_aspect_ratio=decrease[frame]",
-  "color=black:s=64x64,format=yuva420p,"
-    .. "geq=lum='if(lte(abs(Y-32)*1.5+X,49)*gte(X,24),235,16)':cb=128:cr=128:"
-    .. "a='if(lte(hypot(X-32,Y-32),31),210,0)'[play]",
-  "[frame][play]overlay=(W-w)/2:(H-h)/2:shortest=1",
-}, ";")
+local video = require("naive.video")
 
 -- Keep a few encoded frames for history reloads. Passing the bytes through
 -- thumbnail again also restores the graphic if the shared cache evicted it.
 local frames = {}
-local function video(path, container)
+local function poster(path, restored)
   if not worker.system then return end
   local stat = worker.fs.stat(path)
   if not stat or stat.type ~= "file" then return end
@@ -32,16 +23,19 @@ local function video(path, container)
     end
   end
 
-  -- Only read the open file descriptor, even for media with external references.
-  local result = worker.system({
-    "ffmpeg", "-nostdin", "-v", "error", "-threads", "2",
-    "-protocol_whitelist", "fd", "-f", container, "-i", "fd:",
-    "-filter_complex", poster, "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1",
-  }, { stdin_path = path, timeout = 1000 })
-  if result.code ~= 0 then return end
-  local thumbnail = worker.thumbnail { bytes = result.stdout }
-  if thumbnail and stat.mtime and #result.stdout <= 1024 * 1024 then
-    table.insert(frames, 1, { path = path, size = stat.size, mtime = stat.mtime, bytes = result.stdout })
+  if restored and stat.mtime then
+    -- Each base64 group holds three muted gray pixels (128, 128, 128, 48).
+    -- Reserve a widescreen frame while the UI waits for the actual aspect ratio.
+    return {
+      width = 640, height = 360, columns = 16, rows = 9, rgba = ("gICAMICAgDCAgIAw"):rep(48),
+      source = { path = path, key = video.key(path, stat), video = true },
+    }
+  end
+  local bytes = video.frame(path)
+  if not bytes then return end
+  local thumbnail = worker.thumbnail { bytes = bytes }
+  if thumbnail and stat.mtime and #bytes <= 1024 * 1024 then
+    table.insert(frames, 1, { path = path, size = stat.size, mtime = stat.mtime, bytes = bytes })
     if #frames > 8 then table.remove(frames) end
   end
   return thumbnail
@@ -62,18 +56,18 @@ function M.message(text, cwd, restored)
       path = cwd and (cwd .. "/" .. path:sub(3))
     end
     local ext = path and path:lower():match("%.([a-z0-9]+)$")
-    local container = containers[ext]
-    if (extensions[ext] or container) and not seen[path] and not path:lower():match("^https?://") then
+    local is_video = video.supports(ext)
+    if (extensions[ext] or is_video) and not seen[path] and not path:lower():match("^https?://") then
       seen[path] = true
       attempts = attempts + 1
       local thumbnail
-      if container then
-        thumbnail = video(path, container)
+      if is_video then
+        thumbnail = poster(path, restored)
       else
         thumbnail = M.file(path, restored)
       end
       if thumbnail then
-        images[#images + 1] = { offset = link.offset, thumbnail = thumbnail, video = container and path }
+        images[#images + 1] = { offset = link.offset, thumbnail = thumbnail, video = is_video and path }
       end
       if attempts == 8 or #images == 4 then break end
     end

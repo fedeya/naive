@@ -213,10 +213,11 @@ local function start(command, opts, on_exit)
   assert(type(command) == "table" and type(command[1]) == "string" and command[1] ~= "",
     "expected a program followed by its arguments")
   opts = opts or {}
+  assert(opts.stdin == nil or opts.stdin_path == nil, "choose either stdin or stdin_path")
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
-    env = opts.env, stdin = opts.stdin, timeout = opts.timeout,
+    env = opts.env, stdin = opts.stdin, stdin_path = opts.stdin_path, timeout = opts.timeout,
     binary = opts.binary, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
     on_exit = on_exit,
   })
