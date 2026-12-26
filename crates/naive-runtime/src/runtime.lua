@@ -452,6 +452,7 @@ function Relay.set(self, spec)
   if self.closed then return false, "The relay is closed" end
   assert(type(spec) ~= "table" or spec.session == nil or spec.session == self.session, "a relay keeps its session")
   local entry, reason = lent.relay("set", self.id, relay_request(spec))
+  if entry then self.generation = self.generation + 1 end
   return entry ~= nil, reason
 end
 
@@ -474,7 +475,7 @@ function naive.net.relay(spec)
   local entry, reason = lent.relay("open", opened_sockets + 1, request)
   if not entry then return nil, reason end
   opened_sockets = opened_sockets + 1
-  local relay = setmetatable({ id = opened_sockets, url = entry.url, token = entry.token, session = spec.session }, Relay)
+  local relay = setmetatable({ id = opened_sockets, generation = 0, url = entry.url, token = entry.token, session = spec.session }, Relay)
   sockets[relay.id] = { socket = relay, handlers = handlers }
   return relay
 end

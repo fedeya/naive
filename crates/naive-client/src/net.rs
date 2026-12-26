@@ -157,6 +157,8 @@ pub struct RelayEntry {
 /// address or a query, and only the header values that its owner asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayResult {
+    /// Number of successful updates when the request took its target.
+    pub generation: u64,
     pub method: String,
     /// What the caller added to the path, for a relay that forwards paths.
     pub path: Option<String>,

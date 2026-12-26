@@ -197,6 +197,7 @@ async fn a_request_reaches_the_upstream_with_its_headers_and_without_the_relay_c
     assert!(!headers.contains_key("set-cookie") && !headers.contains_key("x-internal"));
     assert_eq!(response.text().await.unwrap(), r#"{"result":{}}"#);
     let answered = RelayResult {
+        generation: 0,
         method: "POST".into(),
         path: None,
         status: Some(200),
@@ -716,6 +717,7 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
         (
             2,
             RelayResult {
+                generation: 0,
                 method: "GET".into(),
                 path: None,
                 status: Some(200),
@@ -991,4 +993,23 @@ async fn an_answer_without_changes_is_no_redirect() {
         seen.answer(status, &[("location", "/elsewhere")], "").await;
         assert_eq!(sent.await.unwrap().unwrap().status(), 502, "{status}");
     }
+}
+
+#[tokio::test]
+async fn a_late_result_reports_the_generation_that_sent_the_request() {
+    let (upstream, mut requests) = stub().await;
+    let mut net = Net::new();
+    let relays = net.relays();
+    let entry = relays.open(1, spec(&upstream), None).unwrap();
+    let call = || tokio::spawn(agent().post(&entry.url).bearer_auth(&entry.token).send());
+    let first = call();
+    let delayed = next(&mut requests).await;
+    relays.set(1, spec(&upstream)).unwrap();
+    let second = call();
+    next(&mut requests).await.answer(200, &[], "ok").await;
+    second.await.unwrap().unwrap();
+    assert_eq!(result(&mut net).await.1.generation, 1);
+    delayed.answer(401, &[], "old").await;
+    first.await.unwrap().unwrap();
+    assert_eq!(result(&mut net).await.1.generation, 0);
 }

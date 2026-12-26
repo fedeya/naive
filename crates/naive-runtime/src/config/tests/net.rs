@@ -255,6 +255,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
               report = { "WWW-Authenticate" },
               replace = { [401] = "Sign in first", [403] = { body = "{}", content_type = "application/json" } },
               on_result = function(result)
+                assert(result.generation == 0 and relay.generation == 0)
                 local at = result.method .. (result.path or "")
                 local asked = result.headers["www-authenticate"]
                 note(("%s %s %s"):format(at, tostring(result.status), tostring(result.error or asked)))
@@ -278,6 +279,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
             assert(not pcall(relay.set, relay, { url = "https://example.com/v2", session = 4 }))
             assert(relay:set({ url = "https://example.com/v2", session = 3 }))
             note(table.concat({ relay:set({ url = "file:///etc/passwd" }) }, " ", 2))
+            assert(relay.generation == 2)
             relay:close()
             relay:close()
             note(table.concat({ tostring(relay:set({ url = "https://example.com/v3" })) }, " "))
@@ -340,6 +342,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
 
     let answered = |status: Option<u16>, error: Option<&str>| {
         NetEvent::Relayed(RelayResult {
+            generation: 0,
             path: status.map(|_| "/users".to_owned()),
             headers: status
                 .map(|_| {

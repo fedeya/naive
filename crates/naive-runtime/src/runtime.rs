@@ -1367,6 +1367,7 @@ impl Runtime {
             NetEvent::Closed(reason) => ("close", reason.into_lua(&self.lua)?),
             NetEvent::Relayed(result) => {
                 let table = self.lua.create_table()?;
+                table.set("generation", result.generation)?;
                 table.set("method", result.method)?;
                 table.set("path", result.path)?;
                 table.set("status", result.status)?;

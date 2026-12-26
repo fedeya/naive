@@ -59,6 +59,7 @@ const NEVER: [&str; 10] = [
 ];
 
 struct Target {
+    generation: u64,
     url: Url,
     paths: bool,
     headers: HeaderMap,
@@ -93,6 +94,7 @@ impl Target {
             HeaderName::try_from(name.as_str()).map_err(|_| format!("Invalid header {name}"))
         };
         Ok(Self {
+            generation: 0,
             url,
             paths: spec.paths,
             headers,
@@ -284,13 +286,14 @@ impl Relay for Relays {
     }
 
     fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String> {
-        let target = Arc::new(Target::parse(spec)?);
+        let mut target = Target::parse(spec)?;
         let mut routes = self.0.routes.lock().unwrap();
         let route = routes.get_mut(&id).ok_or("The relay is closed")?;
         if route.target.url != target.url {
             route.claimed = Arc::default();
         }
-        route.target = target;
+        target.generation = route.target.generation + 1;
+        route.target = Arc::new(target);
         Ok(())
     }
 
@@ -543,6 +546,7 @@ async fn forward(
     }
     let result = |status, error, headers| {
         let result = RelayResult {
+            generation: target.generation,
             method: head.method.to_string(),
             path: target.paths.then(|| rest.clone()),
             status,

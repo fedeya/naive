@@ -509,6 +509,7 @@
 ---@field on_close? fun() Naive closed it because its session was deleted.
 
 ---@class Naive.RelayResult
+---@field generation integer The relay generation used for this request.
 ---@field headers table<string, string> Requested response headers by lowercase name.
 ---@field method string
 ---@field path? string What the caller added to the path, without the query. Only with `paths`.
@@ -516,6 +517,7 @@
 ---@field error? string Why there was no answer. It never holds the address, a query or a header value.
 
 ---@class Naive.Relay
+---@field generation integer Starts at zero and increases after every successful set.
 ---@field url string A local address. Give it to the program that calls the upstream.
 ---@field token string Its credential, sent as `Authorization: Bearer <token>`.
 ---@field session? integer
