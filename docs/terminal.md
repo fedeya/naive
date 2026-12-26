@@ -48,8 +48,9 @@ Opening a tab or a fresh split from a full-screen program gives the existing pro
 
 1. Focus a conversation in normal mode. Press `<leader>we` for Neovim on the right or `<leader>wt` for a shell below. Both use the current project directory.
 2. Use `Ctrl-h/j/k/l` to move left, down, up or right while typing in a terminal. Moving into a terminal transfers the keyboard immediately. If there is no neighbor in that direction, the program receives the key. For example, `Ctrl-l` still clears the shell in the rightmost pane.
-3. To stay in the same window in normal mode, press `Ctrl-\` followed by `Ctrl-n`. Use `<leader>wz` to zoom, `<leader>wx` to swap, and `<leader>w+` or `<leader>w-` to resize. Press `i`, `Enter` or click inside the terminal to resume typing.
-4. Press `<leader>wc` in normal mode to close a split. Reopen it with the same shortcut to recover the running process. If the process exits, Naive removes all its windows, including those in other sessions.
+3. Press `Ctrl-a w r` to resize while a program is running. Repeat `h`, `j`, `k` or `l` with or without Ctrl, or use the arrow keys. The nearest divider moves left, down or up by five cells, or right by ten. For example, press `h` twice to widen a shell on the right by ten columns. Press `Esc` or `Enter` to resume typing.
+4. To stay in the same window in normal mode, press `Ctrl-\` followed by `Ctrl-n`. Use `<leader>wz` to zoom, `<leader>wx` to swap, and `<leader>w+` or `<leader>w-` to resize. Press `i`, `Enter` or click inside the terminal to resume typing.
+5. Press `<leader>wc` in normal mode to close a split. Reopen it with the same shortcut to recover the running process. If the process exits, Naive removes all its windows, including those in other sessions.
 
 An interactive program can have one visible size at a time. Repeating the shortcut focuses an existing visible window for that program. Session changes keep the layout and release keyboard capture. The agent can continue streaming throughout.
 

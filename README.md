@@ -206,6 +206,7 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `<leader>gd` | [View unstaged changes](docs/terminal.md#review-a-git-diff) on the right. Press `q` to close. |
 | `<leader>wv` / `<leader>ws` | Open a live conversation view to the right or below. |
 | `<leader>wx` | Swap the focused window with its sibling. |
+| `<leader>wr`, `<prefix>wr`, `:resize` | Move the divider repeatedly with `h/j/k/l` (with or without Ctrl) or the arrow keys. Finish with `Esc` or `Enter`. |
 | `<leader>w+` / `<leader>w-` | Grow or shrink the focused window along its nearest split. |
 | `<leader>wz` | Zoom the focused window inside its group or restore the split tree. |
 | `<prefix>d`, `:quit`, `:qa` | [Detach this terminal](docs/server.md). In standalone mode these exit Naive. |

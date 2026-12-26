@@ -390,6 +390,7 @@
 ---@field current fun(): Naive.Window?
 ---@field split fun(direction: Naive.Split)
 ---@field resize fun(amount: integer)
+---@field resize_cells fun(direction: Naive.Direction, cells: integer) Move the nearest divider on this axis.
 ---@field close fun(id?: integer)
 ---@field swap fun()
 ---@field zoom fun()

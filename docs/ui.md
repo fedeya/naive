@@ -1074,6 +1074,7 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 | `naive.windows.split("right")` or `split("down")` | Duplicate the focused plugin view or open a new view of the group’s conversation. |
 | `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
 | `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |
+| `naive.windows.resize_cells("left", 5)` | Move the nearest divider on that axis by a positive number of cells. Use `left`, `right`, `up` or `down`. Moving left grows the right side. Minimum sizes apply and zoomed or collapsed groups stay unchanged. |
 | `naive.windows.resize(10)` | Increase the window's share of the nearest split by ten percentage points. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
 | `naive.windows.zoom()` | Toggle between the selected window and the group's tree. |
 | `naive.windows.close(id?)` | Retire the named or focused split's ID and expand its sibling. Closing the last window of an independent tab releases its group. |

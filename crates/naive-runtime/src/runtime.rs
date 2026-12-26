@@ -1757,6 +1757,10 @@ impl Runtime {
                         "zoom" => WindowAction::Zoom,
                         "swap" => WindowAction::Swap,
                         "resize" => WindowAction::Resize(spec.get("amount")?),
+                        "resize_cells" => WindowAction::ResizeCells(
+                            direction(&spec.get::<String>("direction")?)?,
+                            spec.get("amount")?,
+                        ),
                         "previous_turn" => WindowAction::PreviousTurn,
                         "next_turn" => WindowAction::NextTurn,
                         "select_turn" => WindowAction::SelectTurn,

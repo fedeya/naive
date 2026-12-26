@@ -673,7 +673,8 @@ impl App {
                     Direction::Down | Direction::Right => i32::from(cells),
                 };
                 match group.tree.resize_cells(id, horizontal, length, delta) {
-                    Some(true) => {}
+                    // Moving a divider leaves the focused input and its mode intact.
+                    Some(true) => return Ok(()),
                     Some(false) => return Err("Split reached its minimum size"),
                     None => return Err("No divider on that axis"),
                 }

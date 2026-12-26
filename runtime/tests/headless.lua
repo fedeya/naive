@@ -800,6 +800,39 @@ assert(not split:screen():find("Codex") and not split:screen():find("keep this d
 split:feed("<prefix>wz")
 assert(split:screen():find("keep this draft") and split:screen():find("Run tests?"))
 
+-- Repeat divider movements without sending keys to the shell or changing focus.
+do
+  local app = naive.headless.new({ width = 70, height = 30 })
+  app:open("/work/chat")
+  app:feed("<Esc>:resize<CR>")
+  assert(app:screen():find("No visible split"), app:screen())
+  app:feed("<prefix>%")
+  local shell = pane(app, "Terminal")
+  app:feed("<prefix>wr<C-h><C-h>")
+  assert(app:screen():find("Resize"), app:screen())
+  app:feed("<Esc>")
+  assert(pane(app, "Terminal").bounds[3] == shell.bounds[3] + 10)
+  assert(app:inspect().mode == "Terminal" and app:inspect().focused == shell.id)
+  app:feed("<C-h>")
+  assert(app:inspect().focused == pane(app, "Transcript").id)
+  app:feed("<leader>wrl<CR>")
+  assert(pane(app, "Terminal").bounds[3] == shell.bounds[3])
+  app:feed("idraft<prefix>wr<Right><Esc>!")
+  assert(app:lua("=naive.sessions.draft(1)") == '"draft!"')
+  assert(pane(app, "Terminal").bounds[3] == shell.bounds[3] - 10)
+end
+
+do
+  local app = naive.headless.new({ width = 36, height = 24 })
+  app:open("/work/chat")
+  app:feed('<prefix>"')
+  local height = pane(app, "Terminal").bounds[4]
+  app:feed("<prefix>wr<C-k><Esc>")
+  assert(pane(app, "Terminal").bounds[4] == height + 5)
+  app:feed("<prefix>wrjjjj<Esc>")
+  assert(pane(app, "Terminal").bounds[4] == 4)
+end
+
 local below = naive.headless.new({ width = 60, height = 24 })
 below:open("/work/chat")
 below:feed('<prefix>"')
