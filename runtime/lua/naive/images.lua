@@ -1,6 +1,58 @@
 local ui = require("naive.ui")
 local M = {}
 
+-- The worker measured restored files without decoding them. Only request
+-- pixels for the part of the transcript being laid out, after this frame.
+local previews, recent, running = {}, {}, 0
+local generation = 0
+
+-- Retain the images still being laid out even in a very large turn.
+-- Otherwise each redraw could evict and request the same files forever.
+local function remember(key)
+  recent[#recent + 1] = key
+  if #recent > 128 then
+    local keep = {}
+    for _, id in ipairs(recent) do
+      if generation - previews[id].used <= 2 then
+        keep[#keep + 1] = id
+      else
+        previews[id] = nil
+      end
+    end
+    recent = keep
+  end
+  generation = generation + 1
+  naive.transcript.invalidate()
+end
+
+local function cached(thumbnail)
+  if not thumbnail.source then return thumbnail end
+  local entry = previews[thumbnail.source.key]
+  if entry and entry.done then return entry.image end
+  return thumbnail
+end
+
+function M.resolve(thumbnail)
+  local source = thumbnail.source
+  if not source then return thumbnail end
+  local key = source.key
+  if not previews[key] and running < 2 then
+    running = running + 1
+    local entry = { used = generation }
+    previews[key] = entry
+    naive.defer(0, function()
+      local image = naive.image.decode(source)
+      if image and image.width == thumbnail.width and image.height == thumbnail.height then
+        entry.image = image
+      end
+      entry.done, running = true, running - 1
+      remember(key)
+    end)
+  end
+  if previews[key] then previews[key].used = generation end
+  return cached(thumbnail)
+end
+
 function M.action(thumbnail)
   return thumbnail.graphic and ("image:" .. thumbnail.graphic) or nil
 end
@@ -9,9 +61,13 @@ end
 local function collect(turns)
   local images, positions = {}, {}
   local function add(thumbnail)
-    if type(thumbnail) ~= "table" or not thumbnail.graphic or positions[thumbnail.graphic] then return end
+    if type(thumbnail) ~= "table" then return end
+    thumbnail = cached(thumbnail)
+    if not thumbnail then return end
+    local key = thumbnail.graphic or (thumbnail.source and thumbnail.source.key)
+    if not key or positions[key] then return end
     images[#images + 1] = thumbnail
-    positions[thumbnail.graphic] = #images
+    positions[key] = #images
   end
   for _, turn in ipairs(turns) do
     for _, item in ipairs(turn.items) do
@@ -117,14 +173,24 @@ function M.show(images, index)
     loading = true
     -- The first frame tells whether this terminal can show more than the preview.
     naive.sleep(10)
-    while cell and ui.is_open(spec) and original_index ~= index do
+    while ui.is_open(spec) and original_index ~= index do
       release()
       local wanted = index
-      local image = naive.image.original(images[wanted])
-      if ui.is_open(spec) then
-        original, original_index = image, wanted
-      elseif image then
-        image.graphic:release()
+      local preview = M.resolve(images[wanted])
+      if not preview then
+        naive.notify("Image unavailable")
+        break
+      elseif preview.source then
+        naive.sleep(10)
+      else
+        images[wanted] = preview
+        if not cell then break end
+        local image = naive.image.original(preview)
+        if ui.is_open(spec) then
+          original, original_index = image, wanted
+        elseif image then
+          image.graphic:release()
+        end
       end
     end
     loading = false

@@ -23,6 +23,8 @@ function M.setup(opts)
       name .. " must be a function or false")
     components[name] = component
   end
+  assert(opts.conversation == nil or type(opts.conversation) == "function", "conversation must be a function")
+  components.conversation = opts.conversation
   naive.transcript.footer = components.activity or nil
   if remove_hints then remove_hints() remove_hints = nil end
   local hints = components.which_key

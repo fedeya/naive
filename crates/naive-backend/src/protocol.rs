@@ -328,7 +328,7 @@ impl UserData for Run {
             run.emit(lua, Change::Delta { item, text })
         });
         methods.add_method("final", |lua, run, (item, text): (String, String)| {
-            if let Some(data) = message_data(lua, &text, run.directory.to_str()) {
+            if let Some(data) = message_data(lua, &text, run.directory.to_str(), false) {
                 let mut info = ItemInfo::message(ItemStatus::Completed);
                 info.data = data;
                 return run.emit(
@@ -442,10 +442,10 @@ impl UserData for Run {
     }
 }
 
-fn message_data(lua: &Lua, text: &str, cwd: Option<&str>) -> Option<Value> {
+fn message_data(lua: &Lua, text: &str, cwd: Option<&str>, restored: bool) -> Option<Value> {
     let api = lua.globals().get::<Table>("naive").ok()?;
     let render = api.get::<Function>("message_data").ok()?;
-    let data = render.call::<Option<Table>>((text, cwd)).ok()??;
+    let data = render.call::<Option<Table>>((text, cwd, restored)).ok()??;
     lua.from_value(mlua::Value::Table(data)).ok()
 }
 
@@ -486,7 +486,7 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
                 if item.info.kind == "message"
                     && item.info.data.is_null()
                     && let Some(text) = &item.text
-                    && let Some(data) = message_data(lua, text, cwd)
+                    && let Some(data) = message_data(lua, text, cwd, true)
                 {
                     item.info.data = data;
                 }

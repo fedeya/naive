@@ -38,7 +38,7 @@ local lent = ...
 ---@field edit? boolean
 ---@field release? string
 ---@field panel? Naive.Direction
----@field window? {action: string, amount?: integer, cursor?: integer, selection?: integer, target?: userdata}
+---@field window? {action: string, amount?: integer, direction?: Naive.Direction, cursor?: integer, selection?: integer, target?: userdata}
 ---@field interrupt? {id: integer, index: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -110,7 +110,7 @@ local function decoded(poll)
     naive.sleep(10)
   end
 end
-function naive.image.decode(bytes) return decoded(lent.decode_image(bytes)) end
+function naive.image.decode(source) return decoded(lent.decode_image(source)) end
 function naive.image.original(thumbnail) return decoded(lent.original_image(thumbnail)) end
 
 naive.paths = require("naive.paths")
@@ -582,6 +582,15 @@ function naive.windows.resize(amount)
     "expected an integer percentage from -100 to 100")
   request("window", { action = "resize", amount = amount })
 end
+
+---@param direction Naive.Direction
+---@param cells integer
+function naive.windows.resize_cells(direction, cells)
+  assert(math.type(cells) == "integer" and cells > 0 and cells <= 65535,
+    "expected an integer cell count from 1 to 65535")
+  request("window", { action = "resize_cells", direction = direction, amount = cells })
+end
+
 for _, action in ipairs({ "swap", "zoom", "previous_turn", "next_turn", "select_turn" }) do
   naive.windows[action] = function() request("window", { action = action }) end
 end

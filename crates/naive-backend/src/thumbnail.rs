@@ -4,7 +4,8 @@ use std::{
     collections::VecDeque,
     fs::File,
     hash::{BuildHasher, RandomState},
-    io::{Cursor, Read},
+    io::{BufReader, Cursor, Read},
+    os::unix::fs::MetadataExt,
     path::Path,
     sync::{Arc, LazyLock, Mutex},
 };
@@ -15,21 +16,24 @@ use image::{DynamicImage, ImageReader, Limits};
 use mlua::{Lua, Result, Table, UserData, UserDataMethods, Value};
 use std::sync::mpsc;
 
+const GRAPHIC_SIZE: (u32, u32) = (1440, 1080);
+const SAMPLE_SIZE: (u32, u32) = (128, 80);
+const MAX_SIDE: u32 = 8192;
 const MAX_BYTES: u64 = 16 << 20;
 // Encoded originals must fit in one frame of a client, next to other images.
 const MAX_ORIGINAL: usize = 24 << 20;
 
-fn read(path: &Path) -> Option<Vec<u8>> {
+fn open(path: &Path) -> Option<File> {
     let meta = path.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return None;
     }
+    File::open(path).ok()
+}
+
+fn read(file: File) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
 
@@ -40,17 +44,64 @@ fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
+
     let mut limits = Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(64 << 20);
     reader.limits(limits);
     reader.decode().ok()
 }
 
+// Identify the same file across history pages without reading its pixels.
+// Check again when the UI requests it, including after a symlink changes.
+fn file_key(file: &File) -> Option<String> {
+    let meta = file.metadata().ok()?;
+    let stamp = (
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.modified().ok()?,
+        meta.ctime(),
+        meta.ctime_nsec(),
+    );
+    Some(format!("{:016x}", HASH.hash_one(stamp)))
+}
+
+fn placeholder(lua: &Lua, path: &Path, file: File, color: [u8; 4]) -> Result<Option<Table>> {
+    let Some(key) = file_key(&file) else {
+        return Ok(None);
+    };
+    // image's JPEG decoder buffers the entire file even for into_dimensions.
+    let Ok(size) = imagesize::reader_size(BufReader::new(file)) else {
+        return Ok(None);
+    };
+    let valid = 1..=MAX_SIDE as usize;
+    if !valid.contains(&size.width) || !valid.contains(&size.height) {
+        return Ok(None);
+    }
+    let (w, h) = (size.width as u32, size.height as u32);
+    let (w1, h1) = scaled_size(w, h, GRAPHIC_SIZE);
+    let (columns, rows) = scaled_size(w1, h1, SAMPLE_SIZE);
+    let source = lua.create_table()?;
+    source.set("path", path)?;
+    source.set("key", key)?;
+    let result = lua.create_table()?;
+    result.set("source", source)?;
+    result.set("width", w)?;
+    result.set("height", h)?;
+    result.set("columns", columns)?;
+    result.set("rows", rows)?;
+    result.set(
+        "rgba",
+        STANDARD.encode(color.repeat((columns * rows) as usize)),
+    )?;
+    Ok(Some(result))
+}
+
 pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
     let bytes = if let Some(path) = source.get::<Option<String>>("path")? {
-        if let Some(root) = source.get::<Option<String>>("root")? {
+        let path = if let Some(root) = source.get::<Option<String>>("root")? {
             let Ok(root) = Path::new(&root).canonicalize() else {
                 return Ok(None);
             };
@@ -60,10 +111,17 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
             if !path.starts_with(root) {
                 return Ok(None);
             }
-            read(&path)
+            path
         } else {
-            read(Path::new(&path))
+            path.into()
+        };
+        let Some(file) = open(&path) else {
+            return Ok(None);
+        };
+        if let Some(color) = source.get::<Option<[u8; 4]>>("placeholder")? {
+            return placeholder(lua, &path, file, color);
         }
+        read(file)
     } else if let Some(data) = source.get::<Option<mlua::LuaString>>("bytes")? {
         let bytes = data.as_bytes();
         (bytes.len() <= MAX_BYTES as usize).then(|| bytes.to_vec())
@@ -113,7 +171,27 @@ fn enqueue<T: Send + 'static>(
     })
 }
 
-pub fn decode_image(lua: &Lua, bytes: mlua::LuaString) -> Result<mlua::Function> {
+pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
+    if let Value::Table(source) = source {
+        let path = source.get::<std::path::PathBuf>("path")?;
+        let key = source.get::<String>("key")?;
+        return enqueue(
+            lua,
+            move || {
+                let file = open(&path)?;
+                if file_key(&file)? != key {
+                    return None;
+                }
+                preview(&read(file)?)
+            },
+            |lua, entry| preview_table(lua, &entry),
+        );
+    }
+    let Value::String(bytes) = source else {
+        return Err(mlua::Error::runtime(
+            "Expected image bytes or a thumbnail source",
+        ));
+    };
     if bytes.as_bytes().len() > MAX_BYTES as usize {
         return lua.create_function(|_, ()| Ok(true));
     }
@@ -191,7 +269,7 @@ fn bounded(mut image: DynamicImage, limit: usize) -> Option<Graphic> {
         }
         let scale = (limit as f64 / graphic.png.len() as f64).sqrt() * 0.95;
         let scaled = |n: u32| ((f64::from(n) * scale) as u32).max(1);
-        image = downsample(&image, scaled(image.width()), scaled(image.height()))?;
+        image = downsample(&image, (scaled(image.width()), scaled(image.height())))?;
     }
     None
 }
@@ -297,29 +375,36 @@ pub fn graphic(key: &str) -> Option<Graphic> {
     cache.iter().find(|entry| entry.key == key)?.graphic.clone()
 }
 
+// Apply the same two rounding steps when only the header is available.
+fn scaled_size(w: u32, h: u32, (width, height): (u32, u32)) -> (u32, u32) {
+    let scale = (width as f64 / w as f64)
+        .min(height as f64 / h as f64)
+        .min(1.0);
+    let scaled = |n: u32| ((n as f64 * scale).round() as u32).max(1);
+    (scaled(w), scaled(h))
+}
+
 // Filter before sampling so fine lines don't disappear at fractional scales.
 // Keep the decoded pixel format until after scaling, especially for grayscale.
-fn downsample(image: &DynamicImage, width: u32, height: u32) -> Option<DynamicImage> {
-    let scale = (width as f64 / image.width() as f64).min(height as f64 / image.height() as f64);
-    if scale >= 1.0 {
+fn downsample(image: &DynamicImage, bounds: (u32, u32)) -> Option<DynamicImage> {
+    let (w, h) = scaled_size(image.width(), image.height(), bounds);
+    if (w, h) == (image.width(), image.height()) {
         return None;
     }
-    let scaled = |n: u32| ((n as f64 * scale).round() as u32).max(1);
-    let mut output =
-        DynamicImage::new(scaled(image.width()), scaled(image.height()), image.color());
+    let mut output = DynamicImage::new(w, h, image.color());
     let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
     if Resizer::new().resize(image, &mut output, &options).is_err() {
-        return Some(image.thumbnail(width, height));
+        return Some(image.thumbnail_exact(w, h));
     }
     Some(output)
 }
 
 fn previews(image: &DynamicImage) -> (image::RgbaImage, Option<Graphic>) {
     // Read a large source only once. Both renditions stay in the worker cache.
-    let scaled = downsample(image, 1440, 1080);
+    let scaled = downsample(image, GRAPHIC_SIZE);
     let image = scaled.as_ref().unwrap_or(image);
     let small =
-        downsample(image, 128, 80).map_or_else(|| image.to_rgba8(), DynamicImage::into_rgba8);
+        downsample(image, SAMPLE_SIZE).map_or_else(|| image.to_rgba8(), DynamicImage::into_rgba8);
     (small, encode(image))
 }
 
@@ -377,6 +462,45 @@ mod tests {
     use image::{Rgba, RgbaImage};
 
     #[test]
+    fn headers_predict_the_samples_before_any_pixels_are_decoded() {
+        let lua = Lua::new();
+        let dir = tempfile::tempdir().unwrap();
+        for (ext, w, h) in [
+            ("png", 1555, 33),
+            ("jpg", 3, 7),
+            ("webp", 351, 190),
+            ("gif", 1, 2),
+        ] {
+            let path = dir.path().join(format!("example.{ext}"));
+            image::RgbImage::new(w, h).save(&path).unwrap();
+            let source = lua.create_table().unwrap();
+            source.set("path", path.as_path()).unwrap();
+            source.set("placeholder", [80u8, 80, 80, 64]).unwrap();
+            let pending = thumbnail(&lua, source.clone()).unwrap().unwrap();
+            let token = pending.get::<Table>("source").unwrap();
+            assert!(!pending.contains_key("graphic").unwrap());
+            let decoded = preview(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(pending.get::<u32>("columns").unwrap(), decoded.size.0);
+            assert_eq!(pending.get::<u32>("rows").unwrap(), decoded.size.1);
+            assert_eq!(
+                token.get::<String>("key").unwrap(),
+                file_key(&open(&path).unwrap()).unwrap()
+            );
+            if ext == "png" {
+                // The header is enough to lay out a file, even if decode will fail.
+                let file = File::options().write(true).open(&path).unwrap();
+                file.set_len(24).unwrap();
+                assert!(thumbnail(&lua, source).unwrap().is_some());
+                assert!(preview(&std::fs::read(&path).unwrap()).is_none());
+                assert_ne!(
+                    token.get::<String>("key").unwrap(),
+                    file_key(&file).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn downsampling_keeps_hidden_colors_out_of_transparent_edges() {
         let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(4, 2, |x, _| {
             if x % 2 == 0 {
@@ -385,7 +509,7 @@ mod tests {
                 Rgba([0, 0, 255, 0])
             }
         }));
-        let pixels = downsample(&source, 2, 2).unwrap().into_rgba8();
+        let pixels = downsample(&source, (2, 2)).unwrap().into_rgba8();
         assert_eq!(pixels.dimensions(), (2, 1));
         for Rgba([red, _, blue, alpha]) in pixels.pixels() {
             assert!(*red >= 254 && *blue == 0 && (1..255).contains(alpha));

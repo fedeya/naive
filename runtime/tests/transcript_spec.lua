@@ -213,6 +213,37 @@ t.describe("Activity footer", function()
 end)
 
 t.describe("Image previews", function()
+  t.it("shares a pending file between Markdown and a tool and only activates decoded pixels", function()
+    local pending, loaded = {}, { width = 640, height = 480, graphic = "abc" }
+    local thumbnail = { width = 640, height = 480, source = { key = "file" } }
+    local item = { data = { images = { { offset = 6, thumbnail = thumbnail } } } }
+    local tool = { data = { thumbnail = thumbnail }, status = "completed" }
+    naive.defer = function(_, run) pending[#pending + 1] = run end
+    naive.image.decode = function(source)
+      t.eq("file", source.key)
+      return loaded
+    end
+    local function message() return transcript.bodies.message(item).images[1] end
+    t.eq({ offset = 6, thumbnail = thumbnail }, message())
+    t.eq(thumbnail, transcript.bodies.tool(tool, { expanded = true }).thumbnail)
+    t.eq(1, #pending)
+    pending[1]()
+    t.eq({ offset = 6, thumbnail = loaded, value = "image:abc" }, message())
+    t.eq(loaded, transcript.bodies.tool(tool, { expanded = true }).thumbnail)
+    t.eq(1, #pending)
+  end)
+
+  t.it("keeps the text when the file disappears after measurement", function()
+    local thumbnail = { source = { key = "gone" } }
+    local item = { data = { images = { { offset = 6, thumbnail = thumbnail } } } }
+    local start
+    naive.defer = function(_, run) start = run end
+    naive.image.decode = function() return nil end
+    t.eq(thumbnail, transcript.bodies.message(item).images[1].thumbnail)
+    start()
+    t.eq({}, transcript.bodies.message(item).images)
+  end)
+
   t.it("opens video posters in the system player and skips them in :images", function(app)
     app:open("/work/project")
     local path = "/work/project/demo clip.mp4"

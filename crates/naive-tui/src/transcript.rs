@@ -33,11 +33,12 @@ struct LayoutKey {
     session: SessionId,
     width: u16,
     window: WindowId,
-    version: TranscriptView,
 }
 
 #[derive(Default)]
 struct Transcript {
+    align_end: bool,
+    version: Option<TranscriptView>,
     history: u64,
     projection: Projection,
     turns: BTreeMap<usize, Layout>,
@@ -552,9 +553,10 @@ impl Transcript {
         position: Option<Anchor>,
         ui: &impl Workspace,
     ) -> Option<(Rows<'_>, &mut Projection, BTreeSet<Anchor>)> {
-        if self.history != session.history_revision {
+        if self.history != session.history_revision || self.version != Some(view.version) {
             *self = Self {
                 history: session.history_revision,
+                version: Some(view.version),
                 ..Self::default()
             };
         }
@@ -665,10 +667,17 @@ impl Transcripts {
             session: session.id,
             width: outer.width,
             window,
-            version,
         };
         let transcript = self.layouts.entry(key).or_default();
+        // Older pages arrive above the visible turns. Leave room there from
+        // the first frame, even if the final page won't fill the window.
+        let align_end = transcript.align_end || (position.is_none() && session.has_older());
         let (rows, projection, open) = transcript.viewport(session, view, page, position, ui)?;
+        let padding = if align_end {
+            page.saturating_sub(rows.len)
+        } else {
+            0
+        };
         // Estimate missing turns from wrapped rows. Splits share one request
         // sized for the largest gap, then remeasure after the page arrives.
         if app.current().is_some_and(|s| s.id == session.id)
@@ -837,7 +846,7 @@ impl Transcripts {
         }
         // Rows of a table follow each other, and their numbers only grow.
         let (mut table, mut table_row) = (0, None);
-        for (index, rect) in area.rows().enumerate() {
+        for (index, rect) in area.rows().skip(padding).enumerate() {
             if top + index >= rows.len {
                 break;
             }
@@ -1007,6 +1016,7 @@ impl Transcripts {
                 }
             }
         }
+        transcript.align_end = padding > 0;
         Some(scroll)
     }
 }
@@ -1165,6 +1175,72 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn older_images_fill_the_space_above_the_latest_turn() {
+        use naive_client::{HistoricalTurn, ItemInfo, ItemSnapshot, Outcome};
+
+        for height in [14, 50] {
+            let mut app = history(1, Some("older".into()));
+            let session = app.current().unwrap().id;
+            let conversation = app.current().unwrap().conversation.clone().unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+            let mut layouts = Transcripts::default();
+            let ui = bundled();
+            let mut draw = |app: &App| {
+                let mut hits = Hits::default();
+                let frame = terminal
+                    .draw(|frame| {
+                        layouts.draw(
+                            frame,
+                            frame.area(),
+                            app,
+                            app.panels.native_transcript(),
+                            &mut hits,
+                            &ui,
+                        );
+                        layouts.finish_frame();
+                    })
+                    .unwrap();
+                let cells = frame.buffer.content();
+                let prompt = cells.iter().position(|cell| cell.symbol() == "0").unwrap();
+                (
+                    prompt,
+                    cells.iter().any(|cell| cell.symbol() == "▀"),
+                    hits.fill_history,
+                )
+            };
+            let (before, false, Some(fill)) = draw(&app) else {
+                panic!("expected a partial page")
+            };
+            assert!(matches!(
+                app.dispatch(fill),
+                Effect::Agent(Action::LoadHistory { .. })
+            ));
+            assert_eq!(draw(&app).0, before);
+            let mut info = ItemInfo::message(ItemStatus::Completed);
+            info.data = serde_json::json!({"images": [{"offset": 6,
+                "thumbnail": {"columns": 1, "rows": 1, "rgba": "/wAA/w=="}}]});
+            app.update(Msg::Agent(AgentEvent::History {
+                session,
+                conversation,
+                older: None,
+                result: Ok(vec![HistoricalTurn {
+                    prompt: "Show the palette".into(),
+                    items: vec![ItemSnapshot {
+                        id: "palette".into(),
+                        info,
+                        text: Some("Sample".into()),
+                    }],
+                    outcome: Outcome::Completed,
+                }]),
+            }));
+            let (after, image, fill) = draw(&app);
+            assert!(image && fill.is_none());
+            assert_eq!(before, after);
+            assert_eq!(draw(&app).0, before);
+        }
     }
 
     #[test]

@@ -48,6 +48,24 @@ async fn next(tui: &mut Tui, app: &mut App) -> Option<Command> {
 }
 
 #[tokio::test]
+async fn repeatable_prefix_keys_expire_and_forward_the_next_character() {
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    app.dispatch(Command::Insert);
+    tui.draw(&mut app, &mut runtime);
+    prefix(&tx);
+    key(&tx, KeyCode::Char('h'));
+    let first = next(&mut tui, &mut app).await.unwrap();
+    tui.draw(&mut app, &mut runtime);
+    key(&tx, KeyCode::Char('h'));
+    assert_eq!(next(&mut tui, &mut app).await, Some(first));
+    tui.repeat_until = Some(Instant::now());
+    key(&tx, KeyCode::Char('h'));
+    let edit = next(&mut tui, &mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(edit));
+    assert_eq!(app.current().unwrap().draft, "h");
+}
+
+#[tokio::test]
 async fn ctrl_c_cancels_editing_before_running_a_custom_normal_binding() {
     let (mut app, mut runtime, mut tui, tx) = setup();
     app.keymap.set("<C-c>", Some("projects.pick")).unwrap();
@@ -325,7 +343,7 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
     for (index, ch) in [(1, 'x'), (0, 'y')] {
         key(&tx, KeyCode::Char(ch));
         prefix(&tx);
-        key(&tx, KeyCode::Char('l'));
+        key(&tx, KeyCode::Char('L'));
         let cmd = next(&mut tui, &mut app).await.unwrap();
         runtime.update(&mut app, Msg::Command(cmd));
         tui.draw(&mut app, &mut runtime);
@@ -393,7 +411,7 @@ async fn creating_a_tab_from_fullscreen_keeps_the_existing_shell_one_switch_away
     assert_eq!(app.terminals().len(), 2);
     let original = app.terminals()[1].resource;
     prefix(&tx);
-    key(&tx, KeyCode::Char('l'));
+    key(&tx, KeyCode::Char('L'));
     let cmd = next(&mut tui, &mut app).await.unwrap();
     runtime.update(&mut app, Msg::Command(cmd));
     tui.draw(&mut app, &mut runtime);

@@ -768,7 +768,7 @@ local branch, status = naive.task.all({
 - With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues bytes exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
 - `opts.binary = true` preserves stdout bytes, including NUL and invalid UTF-8, in the Lua string `result.stdout`. Add `opts.on_stdout` to receive the bytes as they arrive, in one string split anywhere. Protocols such as LSP, whose messages do not end in a newline, need this. Stderr stays text. Use binary capture for Git blobs or screenshots.
-- From a suspendable action or exit callback, `naive.image.decode(bytes)` returns a thumbnail for `ui.image` or `ui.image_rows`. Decoding runs on a worker with the transcript’s [image limits and cache](transcript.md#image-previews). It returns nil for unsupported or oversized data or a full queue. The bytes can come from any source.
+- From a suspendable action or exit callback, `naive.image.decode(bytes)` returns a thumbnail for `ui.image` or `ui.image_rows`. Decoding runs on a worker with the transcript’s [image limits and cache](transcript.md#image-previews). It returns nil for unsupported or oversized data or a full queue. The bytes can come from any source. Pass a [placeholder’s source](transcript.md#image-previews) instead of bytes to read the measured file on the decoder thread.
 - `naive.image.original(thumbnail)` waits in the same way and returns a copy of the thumbnail with all the pixels of its source, for `ui.image` with a `zoom`. Show the preview until it is ready. It returns nil if the workspace no longer has the source. Call `image.graphic:release()` when you finish, because the pixels can take up to 24 MiB. See the [viewer](../runtime/lua/naive/images.lua) for an example.
 - The result contains `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Check `result.error` and `result.code` in either form.
 - The callback form returns a process with a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
@@ -996,7 +996,7 @@ You can register a panel from `init.lua` or an action callback. The current text
 
 ## Initial primitives
 
-Use `local ui = require("naive.ui")` or the equivalent `local ui = naive.ui`. Each constructor returns a Lua table. Set `width` and `height` independently. Whole numbers count terminal cells, including `1` for a single cell. A value strictly between 0 and 1 takes a fraction of the parent’s inner width or height. For example, `ui.row { ui.text("Sidebar", { width = 0.25 }), main }` gives the sidebar a quarter of the row. Flexible siblings share the remaining space along the layout axis.
+Use `local ui = require("naive.ui")` or the equivalent `local ui = naive.ui`. Each constructor returns a Lua table. Set `width` and `height` independently. Whole numbers count terminal cells, including `1` for a single cell. A value strictly between 0 and 1 takes a fraction of the parent’s inner width or height. For example, `ui.row { ui.text("Sidebar", { width = 0.25 }), main }` gives the sidebar a quarter of the row. Flexible siblings share the remaining space along the layout axis. Both `ui.row` and `ui.column` skip nil children, so an optional component can return nil anywhere in a layout.
 
 Sizes are recalculated on resize. Nested views share rounded cell boundaries. For a plugin that needs a cell count before drawing, `ui.cells(value, available)` returns whole sizes unchanged and rounds fractions of `available` to the nearest cell, with ties rounded up. Floats and pickers use this rounding for their outer dimensions and center by default. Their `x` and `y` offsets remain in cells.
 
@@ -1044,7 +1044,7 @@ require("naive.defaults").setup {
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn until the user moves, even while the whole conversation fits, and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
 - Lua controls the outer placement of each group. The client controls its internal splits. Each leaf needs at least 12 columns and four rows. A split reserves one additional column or row between its children. When a resize leaves too little room, the group shows its selected leaf until it fits again.
-- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives the visible dividers of one group as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` while focus is outside the group. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and draws the cells that touch the focused window with `window.separator.active`, which defaults to `accent`. A single visible window has no separator.
+- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives the visible dividers of one group as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` while focus is outside the group. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (default `accent`) to show focus. With two windows the left window lights the top half of a vertical divider, and the right window lights the bottom half. With stacked windows the upper window lights the left half and the lower window lights the right half. With more windows the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A single visible window has no separator.
 - `title` names the window in the status line. The host leaves headings to the Lua renderer. The default layout only shows a position label when reading earlier output, selecting turns or zooming. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
 Use `ui.windows` for a group where Lua composes each visible split. This example puts the same heading above conversations, terminals and plugin views.
@@ -1067,7 +1067,7 @@ ui.root(function(ctx)
 end)
 ```
 
-`render(win, visible)` runs once per visible window in tree order. `win:view()` calls the resource provider. Each window has a stable `id`, a `resource`, its `uri`, a `focused` flag, a local `state` table and its available `width` and `height`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one composer for each visible session. Each leaf also reports `zoomed`, and conversations expose `following`, `cursor` and `selection_start`.
+`render(win, visible)` runs once per visible window in tree order. `win:view()` calls the resource provider. Each window has a stable `id`, a `resource`, its `uri`, a `focused` flag, a local `state` table and its available `width` and `height`. The second argument lists those same windows, including `win`. The [conversation renderer](../runtime/lua/naive/defaults/conversation.lua) uses it with `ctx.last_conversation` to choose one composer for each visible session. Each leaf also reports `zoomed`, and conversations expose `following`, `cursor` and `selection_start`.
 
 Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and draft keys remain workspace-wide. Give each session’s draft a distinct key. Use `projection` for a custom transcript projection.
 
@@ -1079,6 +1079,7 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 | `naive.windows.split("right")` or `split("down")` | Duplicate the focused plugin view or open a new view of the group’s conversation. |
 | `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
 | `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |
+| `naive.windows.resize_cells("left", 5)` | Move the nearest divider on that axis by a positive number of cells. Use `left`, `right`, `up` or `down`. Moving left grows the right side. Minimum sizes apply and zoomed or collapsed groups stay unchanged. |
 | `naive.windows.resize(10)` | Increase the window's share of the nearest split by ten percentage points. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
 | `naive.windows.zoom()` | Toggle between the selected window and the group's tree. |
 | `naive.windows.close(id?)` | Retire the named or focused split's ID and expand its sibling. Closing the last window of an independent tab releases its group. |
@@ -1410,7 +1411,7 @@ naive.transcript.progress.indexing = "Building index…"
 naive.transcript.progress.sending = nil
 ```
 
-Each conversation split has its own fixed footer. Use `require("naive.defaults").setup { activity = false }` to hide it and keep the interrupt shortcut. To replace it, supply a function as `activity` or assign `naive.transcript.footer` directly. For example, this footer keeps a clickable stop action and shows a retry hint after a failure.
+Each default conversation split has its own fixed footer. Use `require("naive.defaults").setup { activity = false }` to hide it and keep the interrupt shortcut. To replace it, supply a function as `activity` or assign `naive.transcript.footer` directly. For example, this footer keeps a clickable stop action and shows a retry hint after a failure.
 
 ```lua
 naive.transcript.footer = function(ctx)
@@ -1706,7 +1707,91 @@ A source waiting on I/O can return `{}, "Loading…", true`. Schedule work with 
 
 ## Lua workspace
 
-Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) before loading your `init.lua`. There are two ways to customize it.
+Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) before loading your `init.lua`.
+
+### Build a conversation from scratch
+
+`conversation(ctx)` runs for each visible conversation window. Return a layout with one `ctx.history()`. It mounts this window's resource, so Lua can choose the blocks for each turn while the host keeps scrolling, folds, selection and streaming anchored to the original items.
+
+```lua
+local ui = naive.ui
+
+local function turn(source)
+  local blocks = { ui.item(source.prompt) }
+  for _, item in ipairs(source.items) do
+    if item.kind == "thinking" then
+      blocks[#blocks + 1] = ui.fold {
+        key = "reasoning-" .. item.id,
+        summary = "Reasoning",
+        children = { ui.item(item) },
+      }
+    else
+      blocks[#blocks + 1] = ui.item(item)
+    end
+  end
+  return blocks
+end
+
+require("naive.defaults").setup {
+  conversation = function(ctx)
+    return ui.column {
+      ui.text(ctx.session.project, { height = 1 }),
+      ctx.activity(),
+      ctx.history { render = turn },
+      ctx.queued(),
+      ctx.requests(),
+      ctx.composer(),
+    }
+  end,
+}
+```
+
+- `ctx.history { render = turn }` selects a [projection](transcript.md#choosing-which-blocks-to-show) for this window. Keep the function stable across draws so the host can reuse completed turns. An omitted renderer inherits the window group's projection, then `naive.transcript.render`. Other windows keep their own settings.
+- `ctx.activity()` puts the configured activity renderer in a single row while the active session works. Move it anywhere or leave it out. For custom live text, `ctx.activity { render = draw, height = 2 }` reserves two rows in the active session even after a turn ends. Return lines and an optional delay in milliseconds from `draw(live)`. Use `live.interrupt` for a stop button, or `live.latest_item("message")` and `live.follow` for a reading indicator. The [full example](../examples/conversation-custom.lua) puts Stop above history.
+- A hand-built history has no implicit footer. To keep the default auto-sized [footer](#conversation-footer), including the new messages notice, use `ctx.history { render = turn, footer = naive.transcript.footer }` and omit the separate activity row.
+- `ctx.queued()`, `ctx.requests()` and `ctx.composer()` call the configured components on the draft owner only. All three can return `nil`. For your own editor use `ui.input` with `buffer = ctx.draft` when `ctx.owns_draft` is true.
+
+The lower-level equivalent of a live row is `ui.text(draw, { context = "turn", height = 1 })` inside a conversation window. The host calls it on each draw with the same context as the footer, including while the layout is cached. It leaves the row blank when the displayed session is inactive or has no turn. Clicks belong to the row that drew them.
+
+### Rearrange the bundled conversation
+
+Each visible conversation gets its own [column of named parts](../runtime/lua/naive/components/conversation.lua). The default order is `subagents`, `position`, `transcript`, `queued`, `requests`, `composer`. The first two can appear together. A plugin can change the order or add a row without taking over the window group.
+
+```lua
+local conversation = require("naive.components.conversation")
+
+conversation:before("transcript", "composer")
+conversation:after("composer", "project", function(ctx)
+  if not ctx.owns_draft then return end
+  return naive.ui.text(ctx.session.root, { height = 1 })
+end)
+```
+
+The [example](../examples/conversation.lua) puts the editor above history and leaves pending approvals below it. Split with `<leader>wv` and switch back with `Ctrl-h`. Both windows show history. Only the window that owns the draft shows the editor, project, queue and approvals.
+
+Each part receives a render context scoped to the window. `ctx.window` is the leaf, `width` and `height` are its size, and `session`, `active` and `draft` refer to its session. `ctx.statusline` says whether the workspace has a status line. The [window renderer](../runtime/lua/naive/defaults/conversation.lua) chooses one draft owner per visible session. Use `ctx.owns_draft` for rows that follow it.
+
+To own the layout of a window, supply `conversation(ctx, parts)`. Rendering all parts respects changes from other plugins. Naming parts explicitly chooses a subset and its order for this window.
+
+```lua
+local ui = naive.ui
+require("naive.defaults").setup {
+  conversation = function(ctx, parts)
+    if ctx.height < 12 then
+      return ui.column(parts:render(ctx, "transcript", "requests", "composer"))
+    end
+    return ui.column(parts:render(ctx))
+  end,
+}
+```
+
+Include `transcript` exactly once to mount `ctx.window:view()`. This is the history of one window, including its [activity footer](#conversation-footer). The outer `setup { transcript = ... }` controls the whole window group. [Turn projections](transcript.md#choosing-which-blocks-to-show) control the messages inside history.
+
+Create an independent collection for another view with `ui.parts { { "title", title }, { "body", body } }`. Configure it before rendering.
+
+- `parts:before(anchor, name, render)` and `parts:after(anchor, name, render)` insert a named renderer or replace and reposition an existing one. Omit the renderer to move a part. Unknown anchors raise an error.
+- `parts:remove(name)` removes a part. A renderer that returns `nil` hides the part for this draw and keeps its name available as an anchor.
+- `parts:render(ctx, ...)` calls the renderers with the same context and returns a dense array for `ui.row` or `ui.column`. With no names it uses the configured order.
 
 ### Customize the defaults
 

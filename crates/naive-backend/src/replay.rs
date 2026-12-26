@@ -1450,7 +1450,7 @@ fn a_thread_can_continue_in_another_session_after_its_turn_ends() {
 }
 
 #[test]
-fn image_previews_match_in_live_and_saved_turns() {
+fn restored_files_reserve_the_same_space_as_live_images() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.png");
@@ -1501,8 +1501,16 @@ fn image_previews_match_in_live_and_saved_turns() {
     let items = &saved.get(id).unwrap().turns[0].items;
     assert_eq!(items.len(), live.len());
     for (a, b) in items.iter().zip(live) {
-        assert_eq!(a.info, b.info);
         assert_eq!(a.text, b.text);
+    }
+    assert_eq!(items[1].info, live[1].info);
+    assert_eq!(items[2].info, live[2].info);
+    let pending = &items[0].info.data["thumbnail"];
+    assert_eq!(items[3].info.data["images"][0]["thumbnail"], *pending);
+    assert_eq!(pending["source"]["path"], path.to_str().unwrap());
+    assert!(pending["graphic"].is_null());
+    for key in ["width", "height", "columns", "rows"] {
+        assert_eq!(pending[key], thumb[key]);
     }
 }
 
@@ -1535,15 +1543,15 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
     let text = format!(
         "{link} {link} [bad](missing.webm) ![web](https://example.org/a.mov) `[code](clip.mkv)`"
     );
-    let data = super::message_data(lua, &text, dir.path().to_str()).unwrap();
+    let data = super::message_data(lua, &text, dir.path().to_str(), false).unwrap();
     assert_eq!(data["images"].as_array().unwrap().len(), 1);
     let entry = &data["images"][0];
     assert_eq!(entry["offset"], link.len());
     assert_eq!(entry["video"], json!(path));
     assert_eq!(entry["thumbnail"]["width"], 64);
-    assert!(super::message_data(lua, link, None).is_none());
+    assert!(super::message_data(lua, link, None, false).is_none());
     assert_eq!(
-        super::message_data(lua, link, dir.path().to_str()).unwrap(),
+        super::message_data(lua, link, dir.path().to_str(), false).unwrap(),
         data
     );
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 1);
@@ -1555,12 +1563,12 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
         .unwrap();
     assert_eq!(
-        super::message_data(lua, link, dir.path().to_str()).unwrap(),
+        super::message_data(lua, link, dir.path().to_str(), false).unwrap(),
         data
     );
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 2);
     std::fs::write(path, b"invalid frame").unwrap();
-    assert!(super::message_data(lua, link, dir.path().to_str()).is_none());
+    assert!(super::message_data(lua, link, dir.path().to_str(), false).is_none());
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 3);
 }
 
