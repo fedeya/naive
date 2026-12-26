@@ -4,9 +4,44 @@ use std::{
     collections::{BTreeMap, HashSet},
     env, fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use mlua::{Lua, LuaString, Result, Table, Value};
+
+/// Files considered by backend workers, including absent overrides that can
+/// appear before a restart. UI-only modules never enter this set.
+#[derive(Default, Clone)]
+pub(crate) struct Sources(Arc<Mutex<BTreeMap<PathBuf, Option<SystemTime>>>>);
+
+impl Sources {
+    fn modified(path: &Path) -> Option<SystemTime> {
+        path.metadata()
+            .ok()
+            .filter(|m| m.is_file())?
+            .modified()
+            .ok()
+    }
+
+    fn file(&self, path: &Path) -> bool {
+        let modified = Self::modified(path);
+        self.0
+            .lock()
+            .unwrap()
+            .entry(path.into())
+            .or_insert(modified);
+        modified.is_some()
+    }
+
+    pub fn unchanged(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, time)| Self::modified(path) == *time)
+    }
+}
 
 /// Stored in the Lua state, in search order.
 #[derive(Default)]
@@ -55,18 +90,36 @@ fn candidates(dir: &Path, module: &str) -> Option<[PathBuf; 2]> {
     ])
 }
 
-fn resolve(dirs: &[PathBuf], module: &str) -> Option<PathBuf> {
+fn resolve(dirs: &[PathBuf], module: &str, sources: Option<&Sources>) -> Option<PathBuf> {
     dirs.iter()
         .filter_map(|dir| candidates(dir, module))
         .flatten()
-        .find(|path| path.is_file())
+        .find(|path| match sources {
+            Some(sources) => sources.file(path),
+            None => path.is_file(),
+        })
 }
 
 /// Follow the contract of `package.searchers`. Return a loader and its file, or
 /// text for the error that `require` raises when nothing matches.
 fn search(lua: &Lua, module: String) -> Result<(Value, Option<LuaString>)> {
     let dirs = dirs(lua);
-    let Some(path) = resolve(&dirs, &module) else {
+    let sources = lua.app_data_ref::<Sources>();
+    let Some(path) = resolve(&dirs, &module, sources.as_deref()) else {
+        // Lua tries package.path next unless this is a bundled module.
+        if let Some(sources) = sources {
+            let package: Table = lua.globals().get("package")?;
+            let preload: Table = package.get("preload")?;
+            if !preload.contains_key(module.as_str())? {
+                let name = module.replace('.', "/");
+                let pattern: String = package.get("path")?;
+                for entry in pattern.split(';').filter(|p| !p.is_empty()) {
+                    if sources.file(Path::new(&entry.replace('?', &name))) {
+                        break;
+                    }
+                }
+            }
+        }
         let tried: Vec<_> = dirs
             .iter()
             .filter_map(|dir| candidates(dir, &module))
@@ -223,7 +276,7 @@ pub fn replacements(lua: &Lua) -> Result<BTreeMap<String, Replacement>> {
         if !name.starts_with("naive.") {
             continue;
         }
-        if let Some(path) = resolve(&dirs, &name) {
+        if let Some(path) = resolve(&dirs, &name, None) {
             let used = !loaded.contains_key(name.as_str())?
                 || lua
                     .app_data_ref::<RuntimePath>()

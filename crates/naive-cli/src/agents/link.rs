@@ -1,6 +1,4 @@
-//! Connections of a workspace to the processes that host its agents. New turns
-//! go to the one it started. Those of earlier workspaces finish what they were
-//! doing, and then exit.
+//! One process accepts new turns. Any others finish their outstanding work.
 use std::{
     collections::{HashMap, HashSet},
     env, io,
@@ -26,7 +24,7 @@ use tokio::{
 
 use super::{
     SHUTDOWN,
-    wire::{Reply, Request, VERSION},
+    wire::{Handoff, Reply, Request, VERSION, compatible},
 };
 use crate::protocol;
 
@@ -61,8 +59,12 @@ struct Link {
 
 pub struct Links {
     names: Shared,
-    /// The last one hosts new turns.
     links: Vec<Link>,
+    current: usize,
+    /// First free turn index on the reused process.
+    offset: usize,
+    /// Connections can cache instructions and MCP servers per conversation.
+    submitted: HashSet<(SessionId, String)>,
     pending: Vec<(u64, RunId)>,
     pub(super) unavailable: bool,
     providers: Arc<Mutex<HashSet<String>>>,
@@ -83,6 +85,7 @@ struct Found {
     stream: UnixStream,
     turns: Vec<(Uuid, LiveTurn)>,
     described: Vec<Msg>,
+    handoff: Option<Handoff>,
 }
 
 /// The sockets of every process that hosts agents for one workspace.
@@ -134,18 +137,20 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
     let Some(mut stream) = dial(path).await? else {
         return Ok(None);
     };
-    if welcome(&mut stream).await? != VERSION {
+    if !compatible(welcome(&mut stream).await?) {
         protocol::send(&mut stream, &Request::Stop).await?;
         return Ok(None);
     }
     protocol::send(&mut stream, &Request::Attach).await?;
     let mut turns = Vec::new();
     let mut described = Vec::new();
+    let mut handoff = None;
     loop {
         match receive(&mut stream).await? {
             Reply::Turn(session, turn) => turns.push((session, *turn)),
             Reply::Capabilities(name, c) => described.push(Msg::BackendCapabilities(name, c)),
             Reply::Options(name, o) => described.push(Msg::BackendOptions(name, o)),
+            Reply::Handoff(offer) => handoff = Some(offer),
             Reply::Ready => break,
             _ => {}
         }
@@ -154,6 +159,7 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
         stream,
         turns,
         described,
+        handoff,
     }))
 }
 
@@ -211,11 +217,15 @@ impl Links {
         let mut links = Self {
             names: Shared::default(),
             links: Vec::new(),
+            current: 0,
+            offset: 0,
+            submitted: HashSet::new(),
             pending: Vec::new(),
             unavailable: false,
             providers: Arc::default(),
         };
         let mut finished = Vec::new();
+        let mut reused = false;
         // Probe concurrently so multiple stalled hosts only cost one timeout.
         // Adopt newest first in case an older result still awaits its save.
         let mut probes = Vec::new();
@@ -235,25 +245,43 @@ impl Links {
                     continue;
                 }
             };
-            for msg in found.described {
-                // Valid until this workspace's own connection replaces it.
-                if let Msg::BackendCapabilities(name, _) = &msg {
-                    lock(&links.providers).insert(name.clone());
-                }
-                app.update(msg);
-            }
             let (out, requests) = mpsc::unbounded_channel();
+            let current = match found.handoff {
+                Some(offer) if !reused && offer.accepts(registry) => {
+                    links.current = links.links.len();
+                    links.offset = offer.next;
+                    true
+                }
+                Some(_) => {
+                    let _ = out.send(Request::Retire);
+                    false
+                }
+                None => false,
+            };
+            // An older snapshot cannot override the current provider's options.
+            if !reused {
+                for msg in found.described {
+                    if let Msg::BackendCapabilities(name, _) = &msg {
+                        lock(&links.providers).insert(name.clone());
+                    }
+                    app.update(msg);
+                }
+            }
+            reused |= current;
             found
                 .turns
                 .sort_by_key(|(_, turn)| std::cmp::Reverse(turn.run().index));
             for (uuid, turn) in found.turns {
                 finished.extend(links.adopt(app, uuid, turn, &out));
             }
-            let reader = links.reader(false, &out, &events, &calls);
+            let reader = links.reader(current, &out, &events, &calls);
             let task = tokio::spawn(pump(found.stream, requests, reader));
             links.links.push(Link { out, task });
         }
-        links.start(registry, prefix, &events, &calls)?;
+        if !reused {
+            links.current = links.links.len();
+            links.start(registry, prefix, &events, &calls)?;
+        }
         if !finished.is_empty() {
             // More than the channel holds could have ended in the meantime.
             tokio::spawn(async move {
@@ -368,7 +396,7 @@ impl Links {
     }
 
     fn current(&self) -> &Link {
-        self.links.last().expect("open starts a process")
+        &self.links[self.current]
     }
 
     /// A subagent runs in the process of the turn that started it.
@@ -395,7 +423,7 @@ impl Links {
     ) -> Result<(), Box<AgentEvent>> {
         let session = action.session();
         let uuid = app.sessions()[session.index()].uuid;
-        let current = self.links.len() - 1;
+        let current = self.current;
         let run = action.run();
         let index = match &action {
             Action::Submit(_) | Action::LoadHistory { follow: false, .. } => current,
@@ -418,10 +446,21 @@ impl Links {
         {
             let mut names = lock(&self.names);
             names.sessions.insert(uuid, session);
-            match &action {
+            match &mut action {
                 Action::Submit(s) => {
-                    names.runs.insert(s.run, (index, s.run.index));
-                    names.latest.insert(session, (index, s.run.index, s.run));
+                    if self.offset > 0
+                        && self.submitted.insert((session, provider.clone()))
+                        && let Some(config) = &mut s.integration
+                    {
+                        config["refresh"] = true.into();
+                    }
+                    let there = self.offset + s.run.index;
+                    names.runs.insert(s.run, (index, there));
+                    names.latest.insert(session, (index, there, s.run));
+                    action.readdress(RunId {
+                        session,
+                        index: there,
+                    });
                 }
                 Action::LoadHistory { conversation, .. } => {
                     names.loads.insert(session, (index, conversation.clone()));
@@ -474,7 +513,9 @@ impl Links {
         let mut tasks = Vec::new();
         for (index, link) in self.links.into_iter().enumerate() {
             let busy = lock(&self.names).runs.values().any(|(i, _)| *i == index);
-            if !(keep && busy) {
+            if keep && index == self.current {
+                let _ = link.out.send(Request::Park);
+            } else if !(keep && busy) {
                 let _ = link.out.send(Request::Stop);
             }
             tasks.push(link.task);
@@ -497,13 +538,12 @@ pub async fn stop(prefix: &Path, force: bool) -> io::Result<bool> {
             continue;
         };
         if !force {
-            if timeout(STATE, welcome(&mut stream)).await.map_err(|_| {
+            if !compatible(timeout(STATE, welcome(&mut stream)).await.map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::TimedOut,
                     "Agent process did not respond · use `naive stop --force` to end its work",
                 )
-            })?? != VERSION
-            {
+            })??) {
                 return Err(io::Error::other(
                     "Unknown agent version · use `naive stop --force` to end its work",
                 ));
@@ -793,6 +833,9 @@ mod tests {
             let mut links = Links {
                 names: Shared::default(),
                 links: Vec::new(),
+                current: 1,
+                offset: 0,
+                submitted: HashSet::new(),
                 pending: Vec::new(),
                 unavailable: false,
                 providers: Arc::default(),
@@ -925,6 +968,23 @@ mod tests {
             follow,
             Request::Action {action,..} if matches!(*action,Action::LoadHistory{..})
         ));
+    }
+
+    #[tokio::test]
+    async fn a_version_three_host_can_finish_its_turns_during_the_upgrade() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("a-1.agents");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            protocol::send(&mut stream, &Reply::Welcome(3))
+                .await
+                .unwrap();
+            assert!(matches!(request(&mut stream).await, Request::Attach));
+            protocol::send(&mut stream, &Reply::Ready).await.unwrap();
+        });
+        assert!(find(&path).await.unwrap().unwrap().handoff.is_none());
+        server.await.unwrap();
     }
 
     #[tokio::test]

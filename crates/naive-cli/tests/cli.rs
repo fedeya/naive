@@ -414,7 +414,7 @@ exec /bin/sh -c "$4"
                           on_line = function(line)
                             if line:find("begin") then
                               run:started("thread")
-                              run:final("begin", line)
+                              run:final("begin", text == "once more" and ("next-" .. line) or line)
                               run:request {
                                 id = "go", kind = "approval", title = "Approval", description = "Continue?",
                                 actions = { { id = "approve", label = "Approve" }, { id = "decline", label = "Decline" } },
@@ -477,13 +477,35 @@ exec /bin/sh -c "$4"
             terminal.paste("hello agent");
             terminal.wait("hello agent");
             terminal.send("\r");
-            let seen = terminal.wait("begin-");
+            Self::pid(terminal, "begin-")
+        }
+
+        fn pid(terminal: &Terminal, prefix: &str) -> String {
+            let seen = terminal.wait(prefix);
             let pid = |seen: &str| {
-                let (_, rest) = seen.split_once("begin-")?;
+                let (_, rest) = seen.split_once(prefix)?;
                 let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
                 (rest.len() > digits.len()).then_some(digits)
             };
             pid(&seen).unwrap_or_else(|| panic!("{seen}"))
+        }
+
+        fn parent(pid: &str) -> String {
+            let output = Command::new("ps")
+                .args(["-o", "ppid=", "-p", pid])
+                .output()
+                .unwrap();
+            let parent = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+            assert!(parent.parse::<u32>().unwrap() > 1);
+            parent
+        }
+
+        fn follow_up(terminal: &mut Terminal) -> String {
+            terminal.send("i");
+            terminal.wait("INSERT");
+            terminal.paste("once more");
+            terminal.send("\r");
+            Self::pid(terminal, "next-begin-")
         }
 
         /// End the workspace without giving it time to clean up.
@@ -536,6 +558,14 @@ exec /bin/sh -c "$4"
             terminal.send("\x1b");
             std::thread::sleep(Duration::from_millis(200));
         }
+        let host = Agent::parent(&pid);
+        let config = agent.dir().join("config.lua");
+        let original = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            format!("{original}\nnaive.g.hide_sidebar = true\n"),
+        )
+        .unwrap();
         // More than once, so a workspace can also continue what it adopted.
         // A brief program from a plugin does not hold it back.
         for _ in 0..2 {
@@ -547,6 +577,41 @@ exec /bin/sh -c "$4"
         terminal.send(" ay");
         terminal.wait(&format!("end-{pid}"));
         Agent::ends(&pid);
+
+        // Reuse the same host even with no live turns left to adopt.
+        terminal.send(":restart\r");
+        terminal.wait("first-reply");
+        let next = Agent::follow_up(&mut terminal);
+        assert_eq!(Agent::parent(&next), host);
+        terminal.send("\x1b");
+        std::thread::sleep(Duration::from_millis(200));
+        terminal.send(" ay");
+        terminal.wait(&format!("end-{next}"));
+    }
+
+    #[test]
+    fn changed_backend_flags_replace_the_host_after_its_last_turn() {
+        let agent = Agent::new();
+        let mut terminal = agent.open();
+        let pid = agent.begin(&mut terminal);
+        let host = Agent::parent(&pid);
+        let config = agent.dir().join("config.lua");
+        let original = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            format!("{original}\nnaive.backends.setup('shell', {{ flag = true }})\n"),
+        )
+        .unwrap();
+        terminal.send("\x1b");
+        std::thread::sleep(Duration::from_millis(200));
+        terminal.send(":restart\r");
+        terminal.wait("first-reply");
+        assert!(Agent::alive(&pid));
+        terminal.send(" ay");
+        terminal.wait(&format!("end-{pid}"));
+        Agent::ends(&host);
+        let next = Agent::follow_up(&mut terminal);
+        assert_ne!(Agent::parent(&next), host);
     }
 
     #[test]
@@ -575,11 +640,7 @@ exec /bin/sh -c "$4"
         terminal.wait(&format!("end-{pid}"));
 
         // The session continues in the process of the new workspace.
-        terminal.send("i");
-        terminal.wait("INSERT");
-        terminal.paste("once more");
-        terminal.send("\r");
-        terminal.wait("begin-");
+        Agent::follow_up(&mut terminal);
     }
 
     #[test]
@@ -604,11 +665,7 @@ exec /bin/sh -c "$4"
         let mut terminal = agent.open();
         let pid = agent.begin(&mut terminal);
         // The shell was spawned directly by this test's agent host.
-        let parent = Command::new("ps")
-            .args(["-o", "ppid=", "-p", &pid])
-            .output()
-            .unwrap();
-        let parent = String::from_utf8(parent.stdout).unwrap();
+        let parent = Agent::parent(&pid);
         let host = Pid::from_raw(parent.trim().parse().unwrap()).unwrap();
         assert!(host.as_raw_pid() > 1);
         let cmd = Command::new("ps")

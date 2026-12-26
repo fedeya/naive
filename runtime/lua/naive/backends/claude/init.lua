@@ -732,7 +732,7 @@ local function connect(_, flags)
     local problem = options.problem(chosen)
     if problem then return run:finish("failed", problem) end
     local conversation = conversations[run.session]
-    if not conversation or conversation.id ~= native_id then
+    if not conversation or conversation.id ~= native_id or (integration and integration.refresh) then
       if conversation and conversation.process then conversation.process:kill() end
       conversation = { id = native_id, cwd = cwd, tasks = {}, used = 0, controls = {} }
       conversation.integration = integration

@@ -1,14 +1,57 @@
 //! Messages between a workspace and a process that hosts its agents. Both use
 //! the frames of `protocol`. Sessions travel by UUID, because each process
 //! numbers them in its own way.
-use naive_backend::Provider;
+use naive_backend::{Provider, Registry};
 use naive_client::{Action, AgentEvent, Capabilities, LiveTurn, OptionSpec, Uuid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. An update cannot continue the turns of another version.
-pub const VERSION: u32 = 3;
+/// carry. Version 4 adds an optional handoff for planned restarts.
+pub const VERSION: u32 = 4;
+
+/// Version 3 still speaks the original attach, action and stop protocol.
+pub fn compatible(version: u32) -> bool {
+    version == VERSION || (VERSION == 4 && version == 3)
+}
+
+/// Capture this at startup, before an update can replace the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Executable(u64, u64, i64, i64);
+
+impl Executable {
+    pub fn current() -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let file = std::env::current_exe().ok()?.metadata().ok()?;
+        Some(Self(
+            file.dev(),
+            file.ino(),
+            file.mtime(),
+            file.mtime_nsec(),
+        ))
+    }
+}
+
+/// A parked process waits for the workspace to decide whether to retire it.
+/// Even an idle process must deliver Ready before it exits.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Handoff {
+    pub executable: Option<Executable>,
+    pub providers: Vec<Provider>,
+    pub next: usize,
+}
+
+impl Handoff {
+    pub fn accepts(&self, registry: &Registry) -> bool {
+        self.executable.is_some()
+            && self.executable == Executable::current()
+            && registry.names().len() == self.providers.len()
+            && self
+                .providers
+                .iter()
+                .all(|p| registry.get(&p.name) == Some(p))
+    }
+}
 
 /// From the workspace.
 #[derive(Debug, Serialize, Deserialize)]
@@ -18,6 +61,10 @@ pub enum Request {
     /// Only a workspace can consume live events and queued calls.
     Attach,
     StopIfIdle,
+    /// Wait briefly for the next workspace even when idle.
+    Park,
+    /// Finish outstanding turns, then exit.
+    Retire,
     /// What the first workspace registered in init.lua. It never changes.
     Open(Vec<Provider>),
     Connect(String),
@@ -37,6 +84,7 @@ pub enum Reply {
     // Always first. Other versions must still understand this one.
     Welcome(u32),
     Busy,
+    Handoff(Handoff),
     /// Everything that happened so far in a turn nobody has settled.
     Turn(Uuid, Box<LiveTurn>),
     /// The state is complete. Events follow.
@@ -117,9 +165,16 @@ mod tests {
             Request::Stop,
             Request::Attach,
             Request::StopIfIdle,
+            Request::Park,
+            Request::Retire,
         ]);
         let received = json!([
             Reply::Welcome(VERSION),
+            Reply::Handoff(Handoff {
+                executable: Some(Executable(1, 2, 3, 4)),
+                providers: vec![],
+                next: 5
+            }),
             Reply::Turn(uuid, Box::new(live)),
             event(AgentEvent::Turn {
                 run,
@@ -142,7 +197,7 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 3);
+        assert_eq!(VERSION, 4);
         assert_eq!(
             sent,
             json!([
@@ -153,13 +208,14 @@ mod tests {
                 act(json!({ "Respond": { "run": at, "request": "r", "action": "a", "text": null } })),
                 act(json!({ "Interrupt": at })),
                 { "Forget": [zero, 0] },
-                "Stop", "Attach", "StopIfIdle",
+                "Stop", "Attach", "StopIfIdle", "Park", "Retire",
             ])
         );
         assert_eq!(
             received,
             json!([
-                { "Welcome": 3 },
+                { "Welcome": 4 },
+                { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },
                 { "Turn": [zero, {
                     "activity":0,"provider": "p", "conversation": thread, "outcome": null,
                     "turn": {
