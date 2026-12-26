@@ -373,6 +373,12 @@ impl Tui {
                 workspace,
                 &mut self.children,
             );
+            if (self.press.is_some() || self.hits.completion.is_some())
+                && let Some(dialog) = &mut self.hits.dialog
+                && let [strip] = dialog.graphics.as_mut_slice()
+            {
+                strip.flush_samples(frame.buffer_mut());
+            }
             self.press.take_if(|press| {
                 self.hits.text_region(press.region.as_position()) != Some(press.region)
             });
@@ -393,6 +399,11 @@ impl Tui {
                     Some(dialog) => &mut dialog.graphics,
                     None => &mut self.hits.graphics,
                 };
+                if !views.is_empty()
+                    && let [strip] = graphics.as_mut_slice()
+                {
+                    strip.flush_samples(frame.buffer_mut());
+                }
                 for view in views {
                     let layer = float::draw(frame, None, &view, &mut self.editors, &palette);
                     self.hits.passive.push(layer.area);
