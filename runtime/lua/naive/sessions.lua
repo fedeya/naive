@@ -348,21 +348,17 @@ local function visible(outline)
   return rows
 end
 
----Every session for a picker: the project on view in sidebar order, then the
----other open sessions, the settled ones and the subagents that are done.
+---Group open sessions by section across all projects in the picker.
 ---@param sessions Naive.Session[]
 ---@return Naive.Session[]
 function M.ordered(sessions)
-  local outline = M.outline(sessions)
-  ---@type Naive.Session[], Naive.Session[]
-  local rows, rest = {}, {}
+  local open, settled, done = M.split(sessions)
+  ---@type Naive.Session[]
+  local rows = {}
   local function append(list) table.move(list, 1, #list, #rows + 1, rows) end
-  for _, project in ipairs(outline.projects) do
-    if project.viewed then append(project.sessions) else table.move(project.sessions, 1, #project.sessions, #rest + 1, rest) end
-  end
-  append(nested(rest))
-  append(outline.settled)
-  append(outline.done)
+  for _, group in ipairs(sectioned(open)) do append(group.sessions) end
+  append(settled)
+  append(done)
   return rows
 end
 

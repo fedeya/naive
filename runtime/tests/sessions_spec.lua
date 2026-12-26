@@ -164,12 +164,13 @@ t.describe("Projects and sections in the sidebar", function()
     }, (shape(sessions)))
   end)
 
-  t.it("start a picker with the project on view", function()
+  t.it("prioritize sessions needing attention across projects in the picker", function()
     local sessions = prepare {
       { root = "/b" }, { root = "/a", active = true }, { root = "/b", status = "working" },
-      { root = "/a", stage = "settled" }, { root = "/a", status = "needs_input" },
+      { root = "/a", stage = "settled" }, { root = "/b", status = "needs_input" },
+      { root = "/a", unread = true },
     }
-    t.eq({ 5, 2, 1, 3, 4 }, ids(organize.ordered(sessions)))
+    t.eq({ 5, 6, 3, 1, 2, 4 }, ids(organize.ordered(sessions)))
   end)
 
   t.it("show another project without leaving the session", function(app)
@@ -201,7 +202,18 @@ t.describe("Session picker", function()
     t.eq("No sessions yet", app:notice())
   end)
 
-  t.it("follows sidebar order and includes folded sessions", function(app)
+  t.it("keeps the most recent session first when browsing another project", function(app)
+    local sessions = projects(3)
+    sessions[1].updated_at = 10
+    app:restore(sessions)
+    t.eq(3, app:current().id)
+    app:feed("[p")
+    app:feed(" s")
+    app:feed("<CR>")
+    t.eq(1, app:current().id)
+  end)
+
+  t.it("keeps children with their parent and includes folded sessions", function(app)
     local sessions = projects(5)
     sessions[1].updated_at = 10
     sessions[2].stage = "settled"
