@@ -563,10 +563,8 @@ impl Runtime {
                 _ => updated.set_binding(&keys, action),
             }
             .map_err(mlua::Error::runtime)?;
-            if mode == "n"
-                && let Some(desc) = edit.get::<Option<String>>(3)?
-            {
-                updated.describe(&keys, desc);
+            if mode == "n" {
+                updated.configure(&keys, edit.get(3)?, edit.get("repeat_ms")?);
             }
         }
 
@@ -1757,6 +1755,10 @@ impl Runtime {
                         "zoom" => WindowAction::Zoom,
                         "swap" => WindowAction::Swap,
                         "resize" => WindowAction::Resize(spec.get("amount")?),
+                        "resize_cells" => WindowAction::ResizeCells(
+                            direction(&spec.get::<String>("direction")?)?,
+                            spec.get("amount")?,
+                        ),
                         "previous_turn" => WindowAction::PreviousTurn,
                         "next_turn" => WindowAction::NextTurn,
                         "select_turn" => WindowAction::SelectTurn,

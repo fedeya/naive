@@ -62,6 +62,7 @@ pub struct Tui {
     children: HashMap<ResourceId, terminal::Terminal>,
     /// The terminal where a mouse button went down.
     dragging: Option<naive_client::PanelId>,
+    divider: Option<naive_client::Divider>,
     /// A click or a selection in progress.
     press: Option<selection::Press>,
     /// Whether the window of whoever uses this workspace is active.
@@ -69,6 +70,7 @@ pub struct Tui {
     pending: PendingKeys,
     float_keys: float::Pending,
     preview_at: Option<Instant>,
+    repeat_until: Option<Instant>,
     last_fill: Option<(SessionId, u64)>,
     prefetch: Option<(naive_client::SessionId, Instant)>,
     editors: Editors,
@@ -87,11 +89,13 @@ impl Tui {
             hits: Hits::default(),
             children: HashMap::new(),
             dragging: None,
+            divider: None,
             press: None,
             focused: true,
             pending: PendingKeys::default(),
             float_keys: float::Pending::default(),
             preview_at: None,
+            repeat_until: None,
             last_fill: None,
             prefetch: None,
             editors: Editors::default(),
@@ -240,6 +244,14 @@ impl Tui {
         }
     }
 
+    fn reset_input(&mut self) {
+        self.cancel_prefix();
+        self.repeat_until = None;
+        self.press = None;
+        self.divider = None;
+        self.dragging = None;
+    }
+
     fn cancel_prefix(&mut self) {
         self.pending.clear();
         self.preview_at = None;
@@ -255,6 +267,37 @@ impl Tui {
             self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
         }
         current != previous && self.preview_at.is_none()
+    }
+
+    // A miss ends repetition and still reaches its usual recipient, including
+    // printable insert mappings. Never replay an old callback after a remap.
+    fn repeat_input(&mut self, app: &App, event: &Event) -> Option<Binding> {
+        match event {
+            Event::Key(k) if k.kind == KeyEventKind::Release => return None,
+            Event::Mouse(m) if m.kind == MouseEventKind::Moved => return None,
+            _ => {}
+        }
+        let repeating = self
+            .repeat_until
+            .take()
+            .is_some_and(|end| Instant::now() < end);
+        let first = self.pending.is_global() && self.pending.prefix().chars().count() == 1;
+        if !repeating && !first {
+            return None;
+        }
+        let Event::Key(key) = event else { return None };
+        let KeyCode::Char(ch) = key.code else {
+            return None;
+        };
+        if !(key.modifiers - KeyModifiers::SHIFT).is_empty()
+            && (key.modifiers != KeyModifiers::CONTROL || Some(ch) == app.keymap.prefix)
+        {
+            return None;
+        }
+        let (binding, ms) = app.keymap.repeatable(ch)?;
+        self.cancel_prefix();
+        self.repeat_until = Some(Instant::now() + Duration::from_millis(ms.into()));
+        Some(binding)
     }
 
     /// Resolve before dialogs, editors and terminals. The original recipient
@@ -318,8 +361,7 @@ impl Tui {
         self.hits.redraw_at = None;
         if self.screen.is_empty() {
             // A half-typed sequence belongs to whoever left.
-            self.cancel_prefix();
-            self.press = None;
+            self.reset_input();
             self.hits.prefix_visible = false;
             self.focus_terminals(app);
             return;
@@ -441,6 +483,13 @@ impl Tui {
             return false;
         }
         let point = Position::new(mouse.column, mouse.row);
+        if app.float().is_none()
+            && self.hits.fullscreen.is_none()
+            && let Some(divider) = app.divider_at(point.x, point.y)
+        {
+            self.divider = Some(divider);
+            return true;
+        }
         let Some(region) = self.hits.text_region(point) else {
             return false;
         };
@@ -556,8 +605,7 @@ impl Tui {
                 }
                 match input {
                     Input::Attach(id, mut view) => {
-                        self.cancel_prefix();
-                        self.press = None;
+                        self.reset_input();
                         if let Some(notice) = view.notice.take() {
                             app.notify(notice);
                         }
@@ -567,8 +615,7 @@ impl Tui {
                     }
                     Input::Detach(id) => {
                         if self.screen.is_latest(id) {
-                            self.cancel_prefix();
-                            self.press = None;
+                            self.reset_input();
                         }
                         self.screen.detach(id);
                         return None;
@@ -583,8 +630,7 @@ impl Tui {
                         let switched = !self.screen.is_latest(id);
                         let accepted = self.screen.accept(id, event);
                         if switched && self.screen.is_latest(id) {
-                            self.cancel_prefix();
-                            self.press = None;
+                            self.reset_input();
                         }
                         match accepted {
                             (event, true) => {
@@ -597,6 +643,24 @@ impl Tui {
                     }
                 }
             };
+            if let Some(divider) = self.divider.take()
+                && app.float().is_none()
+                && self.hits.fullscreen.is_none()
+            {
+                match &event {
+                    Event::Mouse(m) if m.kind == MouseEventKind::Drag(MouseButton::Left) => {
+                        self.divider = Some(divider);
+                        return Some(Command::Window(naive_client::WindowAction::DragDivider(
+                            divider, m.column, m.row,
+                        )));
+                    }
+                    Event::Mouse(m) if m.kind == MouseEventKind::Up(MouseButton::Left) => continue,
+                    Event::Key(k) if k.kind == KeyEventKind::Release => {
+                        self.divider = Some(divider)
+                    }
+                    _ => {}
+                }
+            }
             if let Some(mut press) = self.press.take() {
                 use selection::Follow;
                 match press.follow(&event) {
@@ -616,6 +680,7 @@ impl Tui {
             }
             match event {
                 Event::FocusGained | Event::FocusLost => {
+                    self.repeat_until = None;
                     self.focused = event == Event::FocusGained;
                     self.focus_terminals(app);
                     continue;
@@ -627,6 +692,9 @@ impl Tui {
                     self.focus_terminals(app);
                 }
                 _ => {}
+            }
+            if let Some(binding) = self.repeat_input(app, &event) {
+                return input::binding_command(app, &self.hits, binding);
             }
             match self.insert_input(app, &mut event) {
                 PrefixInput::Forward => {}

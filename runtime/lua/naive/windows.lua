@@ -33,6 +33,48 @@ function M.split_right() split("right") end
 function M.grow() naive.windows.resize(10) end
 function M.shrink() naive.windows.resize(-10) end
 
+local function has_split()
+  local current = naive.windows.current()
+  if not current then return false end
+  for _, win in ipairs(naive.windows.list()) do
+    if win.visible and win.group == current.group and win.id ~= current.id then return true end
+  end
+  return false
+end
+
+local steps = { left = 5, down = 5, up = 5, right = 10 }
+function M.move_divider(direction)
+  naive.windows.resize_cells(direction, steps[direction])
+end
+
+function M.resize()
+  if not has_split() then return naive.notify("No visible split to resize") end
+  local ui = naive.ui
+  local keys = { ["<CR>"] = ui.close }
+  local function bind(key, arrow, direction)
+    local function move() M.move_divider(direction) end
+    keys[key], keys["<C-" .. key .. ">"], keys[arrow] = move, move, move
+  end
+  bind("h", "<Left>", "left")
+  bind("j", "<Down>", "down")
+  bind("k", "<Up>", "up")
+  bind("l", "<Right>", "right")
+  ui.float({
+    mode = "normal",
+    keys = { n = keys },
+    render = function(ctx)
+      local hint = ctx.width >= 50 and " h ←   j ↓   k ↑   l → " or " h  j  k  l "
+      return {
+        anchor = "bottom-left", y = 1, width = naive.str.width(hint) + 2, height = 3,
+        view = ui.frame {
+          title = " Resize ", footer = " Esc done ", style = "accent",
+          ui.text(hint),
+        },
+      }
+    end,
+  })
+end
+
 function M.shell_below()
   naive.terminals.open({ split = "down" })
 end
