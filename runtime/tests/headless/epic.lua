@@ -42,6 +42,14 @@ end
 assert(app:lua("=context"):find("> - Opaque tokens", 1, true))
 app:notify("reply", { session = 2, text = "Ported" })
 assert(app:screen():find("◆ [^\n]*1/2"), app:screen())
+app:lua([[
+  local markdown = naive.ui.markdown
+  wraps = 0
+  naive.ui.markdown = function(text, ...)
+    if text:find("Replace the cookie", 1, true) then wraps = wraps + 1 end
+    return markdown(text, ...)
+  end
+]])
 app:feed("<Esc>:epics<CR>")
 shows("1 of 2 done · 1 working · 1 question")
 local function hides(text) assert(not app:screen():find(text, 1, true), app:screen()) end
@@ -63,6 +71,11 @@ hides("last")
 app:notify("approval", { session = 3, text = "Run the tests?" })
 app:wait(1100)
 shows("1 of 2 done · 1 needs you")
+assert(app:lua("=wraps") == "1")
+app:resize(150, 30)
+assert(app:lua("=wraps") == "2")
+app:resize(130, 30)
+shows("▸ Replace")
 app:feed("ggjjjj<CR>")
 assert(app:inspect().session == 3)
 app:feed("<Esc>:epics<CR>")
