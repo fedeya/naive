@@ -17,7 +17,11 @@ local function gutter(row, parts)
       prefix = prefix .. space
       parts[1] = ui.span(rest, parts[1].style, parts[1].bold)
     end
-    return { open = ui.span(prefix .. "▾ ", "accent"), closed = ui.span(prefix .. "▸ ", "muted") }
+    local open, closed = ui.span(prefix .. "▾ ", "accent"), ui.span(prefix .. "▸ ", "muted")
+    if row.report then
+      open, closed = closed, open
+    end
+    return { open = open, closed = closed }
   end
   if row.source then
     prefix = prefix .. "  " .. row.line.gutter
@@ -61,6 +65,9 @@ function M.get(pr)
     local fold = row.fold
     local closed = fold
       and not (fold == "Changes" or fold:match("^thread:") or fold:match("^hunk:") or fold:match("^step:"))
+    if row.report then
+      closed = row.details
+    end
     if fold and row.thread then
       closed = row.hunk ~= nil or row.thread.isResolved or row.thread.isOutdated
     end

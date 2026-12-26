@@ -2,6 +2,7 @@ local ui = require("naive.ui")
 local api = require("naive.review.api")
 local checks = require("naive.review.checks")
 local document = require("naive.review.document")
+local drafts = require("naive.review.drafts")
 local bind
 local diff = require("naive.review.diff")
 local dialogs = require("naive.review.dialogs")
@@ -61,7 +62,10 @@ local function load(pr, resource)
     pr.pending[resource], pr.due[resource] = nil, nil
     if resource == "stack" then pr.stack_at = os.time() end
     local unchanged = same(items or pr[resource], pr[resource])
-    if pr.errors[resource] == err and unchanged then return end
+    if pr.errors[resource] == err and unchanged then
+      if request.resume then request.resume() end
+      return
+    end
     local inline = resource == "threads" and items and not unchanged
       and (#items > 0 or (pr.threads and #pr.threads > 0))
     if resource == "threads" then
@@ -84,6 +88,7 @@ local function load(pr, resource)
     elseif inline then invalidate(pr, "Comments", "Diff", "Reading")
     elseif not unchanged or not pr.threads then invalidate(pr, "Comments")
     else ui.redraw() end
+    if request.resume then request.resume() end
   end)
 end
 
@@ -122,7 +127,9 @@ local function refresh(pr)
   pr.loading, pr.expired = true, false
   api.read(pr, function(data, err)
     if pr.closed then return end
-    if pr.error ~= err then pr.documents.Overview = nil end
+    if pr.error ~= err then
+      if pr.data then pr.documents.Overview = nil else pr.documents = {} end
+    end
     pr.loading, pr.error = false, err
     if data then
       local old = pr.data
@@ -203,14 +210,46 @@ local function resolve(pr)
   naive.notify("Wait for an idle, writable session")
 end
 
--- Keep rejected replies with the open review, even if GitHub removed the
--- thread. Recovery is local and never chooses a new destination.
-local function rejected(pr, action, payload, reason)
-  if action == "reply" then
-    table.insert(pr.unsent, { target = payload.target, body = payload.body })
-    reason = reason .. " · Reply saved in :review"
+-- Enter authorizes one attempt. If a thread snapshot is already on its
+-- way, finish validation against that snapshot before sending anything.
+local function post(view, draft)
+  local pr = view.model
+  if pr.closed or not active(view) or pr.writing or pr.loading or pr.error or not drafts.valid(view, draft) then
+    return drafts.reject(draft, "PR refreshing or destination changed")
   end
-  naive.notify(reason)
+  pr.writing, pr.message = draft.thread and "reply" or "comments", nil
+  invalidate(pr, "Overview")
+  -- A late HTTP callback can recover the draft without keeping a closed
+  -- window and the entire patch alive.
+  local owner = setmetatable({ model = pr, view = view }, { __mode = "v" })
+  local finished = false
+  local function finish(err, cancelled)
+    if finished then return end
+    finished = true
+    if err then
+      drafts.reject(draft, cancelled and "Thread unavailable" or "Delivery unconfirmed · check GitHub")
+    else
+      drafts.posted(draft)
+      naive.notify(draft.repo .. " #" .. draft.number .. " · " .. draft.kind .. " posted")
+    end
+    local model, origin = owner.model, owner.view
+    if not model or model.closed then return end
+    model.writing = nil
+    invalidate(model, "Overview")
+    if not err and draft.thread and origin and active(origin) then
+      origin.navigation[model.buffers[draft.projection]] = { folds = { [draft.fold] = false } }
+    end
+    if not cancelled or model.expired then model.expire() end
+  end
+  if not draft.thread then return api.write(pr, "comments", { body = draft.body }, finish) end
+  local pending = pr.pending.threads
+  if not pending then return api.reply(draft.thread.id, draft.body, finish) end
+  naive.notify("Validating reply against incoming threads…")
+  pending.resume = function()
+    pending.resume = nil
+    if pr.closed or not active(view) or not drafts.valid(view, draft) then return finish(true, true) end
+    api.reply(draft.thread.id, draft.body, finish)
+  end
 end
 
 local function submit(view, reviewed, action, payload)
@@ -220,23 +259,10 @@ local function submit(view, reviewed, action, payload)
     or ((action == "merge" or action == "reviews") and not mergeable(pr))
     or ((action == "fix" or action == "update") and branch_action(pr) ~= action)
     or (action == "merge_stack" and (not pr.stack or pr.stack.number ~= payload.stack.number)) then
-    rejected(pr, action, payload, "PR changed or refreshing · review it again")
+    naive.notify("PR changed or refreshing · review it again")
     return
   end
   if action == "fix" then return resolve(pr) end
-  if action == "reply" then
-    local available = false
-    for _, thread in ipairs(pr.threads or {}) do
-      if thread.id == payload.id then
-        available = thread.viewerCanReply and document.same_thread(thread, payload.thread)
-        break
-      end
-    end
-    if not available or pr.errors.threads or pr.pending.threads then
-      rejected(pr, action, payload, "Thread unavailable · refresh and try again")
-      return
-    end
-  end
   pr.writing, pr.message = action, nil
   invalidate(pr, "Overview")
   local function finish(err, status)
@@ -244,16 +270,9 @@ local function submit(view, reviewed, action, payload)
     invalidate(pr, "Overview")
     local success = {
       update = "Branch update requested", merge = "Merged", reviews = "Approved",
-      comments = "Comment posted", reply = "Reply posted",
     }
     pr.message = err
-    local message = pr.repo .. " #" .. pr.number .. " · " .. (err or status or success[action])
-    if err then rejected(pr, action, payload, message) else naive.notify(message) end
-    if not err and action == "reply" then
-      -- Discard any in-flight snapshot that predates the reply.
-      pr.pending.threads = nil
-      view.navigation[payload.buffer] = { folds = { [payload.fold] = false } }
-    end
+    naive.notify(pr.repo .. " #" .. pr.number .. " · " .. (err or status or success[action]))
     if not err and action == "merge" then
       pr.data.state = "MERGED"
       require("naive.github").refresh_link(pr.session, pr.url)
@@ -268,7 +287,6 @@ local function submit(view, reviewed, action, payload)
   end
   if action == "update" then api.update(payload, finish)
   elseif action == "merge_stack" then api.merge_stack(pr, payload, finish)
-  elseif action == "reply" then api.reply(payload.id, payload.body, finish)
   else api.write(pr, action, payload, finish) end
 end
 
@@ -281,25 +299,10 @@ local function write(pr, action, item)
   if action == "merge" and type(reviewed.stack) == "table" then action = "merge_stack" end
   local function send(payload) submit(pr, reviewed, action, payload) end
   if action == "reply" then
-    local thread = item and item.thread
-    if not thread then
-      naive.notify("Select a review thread to reply")
-      return
-    end
-    if not thread.viewerCanReply then
-      naive.notify("Replies are unavailable on this thread")
-      return
-    end
-    local line = tonumber(thread.line) or tonumber(thread.originalLine)
-    local target = thread.path:gsub("%c", " ") .. (line and ":" .. line or "")
-    local buffer = pr.document.buffer
-    local body = ui.input("Reply #" .. pr.number .. " · Enter sends · " .. target)
-    if body and body:find("%S") then
-      send({ id = thread.id, thread = thread, body = body, target = target, fold = item.fold or item.parent, buffer = buffer })
-    end
+    if not item then return naive.notify("Select a review thread to reply") end
+    drafts.write(pr, item, post)
   elseif action == "comments" then
-    local body = ui.input("Post to " .. pr.repo .. " #" .. pr.number .. " · Enter sends")
-    if body and body:find("%S") then send({ body = body }) end
+    drafts.write(pr, nil, post)
   elseif action == "fix" or action == "update" then
     if branch_action(pr) ~= action then return naive.notify("Branch action unavailable") end
     dialogs.branch(pr, action, send)
@@ -334,7 +337,7 @@ local function review(uri)
   local repo, number = parse(uri)
   assert(repo and enabled(), "Invalid or disabled GitHub review")
   local model = {
-    documents = {}, buffers = {}, unsent = {}, repo = repo, number = number, url = "https://github.com/" .. repo .. "/pull/" .. number,
+    documents = {}, buffers = {}, repo = repo, number = number, url = "https://github.com/" .. repo .. "/pull/" .. number,
     kind = review_kind, session = windows.session(), pending = {}, errors = {}, due = {}, expired = true,
   }
   model.gallery = images.new(function(key)
@@ -364,6 +367,8 @@ local function review(uri)
       resource:on("visible", function() if model.expired then refresh(model) end end)
       resource:on("dispose", function()
         model.closed = true
+        local pending = model.pending.threads
+        if pending and pending.resume then pending.resume() end
         -- Stopping a task needs an action.
         naive.defer(0, function() order.cancel(model) end)
         model.gallery.close()
@@ -491,14 +496,7 @@ function M.menu()
     local label = asking and "Cancel reading order" or order.shown(pr) and "Patch order" or "Reading order"
     items[#items + 1] = { label, reading_order, "gK" }
   end
-  for index, saved in ipairs(pr.unsent) do
-    local function recover()
-      local body = ui.input("Unsent reply · Enter saves locally · clear to discard", saved.body)
-      if not body then return end
-      if body == "" then table.remove(pr.unsent, index) else saved.body = body end
-    end
-    items[#items + 1] = { "Recover reply " .. index .. " · " .. saved.target, recover }
-  end
+  drafts.menu(pr, items, post)
   items[#items + 1] = { "Refresh", pr.reload, "R" }
   items[#items + 1] = { "Open PR on GitHub", browser, "go" }
   items[#items + 1] = { "Close", close, "q" }
@@ -587,18 +585,26 @@ local function commit_patch(pr, oid, reader)
   end)
 end
 
+local function toggle_report(pr, key, ctx)
+  local show_summary = ctx.reader:folded(key)
+  pr.expanded[key], pr.expanded[key .. ":body"] = show_summary, not show_summary
+  return key
+end
+
 local function activate(pr, item, ctx)
   if item.commit then commit_patch(pr, item.commit, ctx.reader)
   elseif item.action then write(pr, item.action)
   elseif item.open_image then item.open_image(ctx.column)
   elseif item.url then require("naive.links").open(item.url)
   elseif item.reply then write(pr, "reply", item)
+  elseif item.report then return toggle_report(pr, item.report, ctx)
   elseif item.fold then pr.expanded[item.fold] = ctx.reader:folded(item.fold)
   end
 end
 
 local function toggle(pr, item, ctx)
   if item.commit then commit_patch(pr, item.commit, ctx.reader) return item.id end
+  if item.report then return toggle_report(pr, item.report, ctx) end
   local key = item.fold or item.parent
   if key then pr.expanded[key] = ctx.reader:folded(key) return key end
 end
@@ -631,6 +637,7 @@ bind = function(model, buffer, key)
   map("[[", "Previous review tab", function(pr) cycle(pr, -1) end)
   map("]]", "Next review tab", function(pr) cycle(pr, 1) end)
   map("<Tab>", "Toggle fold", toggle)
+  if key == "Comments" then map("za", "Toggle thread or report", toggle) end
   map("<CR>", "Open or toggle fold", activate)
   map("?", "Review keys", dialogs.help)
   map("R", "Refresh review", model.reload)

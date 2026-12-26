@@ -225,3 +225,242 @@ app:lua("assert(at == original and shared.buffer.revision == version)")
 app:resize(120, 36)
 app:feed("<CR>X")
 app:lua("assert(at == original and opened == 3 and shared.buffer.revision == version)")
+
+do
+  -- A report has a shared source with distinct summary and body IDs.
+  local bot = naive.headless.new { width = 120, height = 32 }
+  bot:open("/work/reports")
+  bot:lua([==[
+local vercel = [=[| Project | Deployment | Actions | Updated |
+| :--- | :----- | :------ | :------ |
+| <a href="https://example.org"><sup><img src="icon" alt="" /></sup></a> [demo](https://example.org) | ![Ready](https://example.org/image) [Ready](https://example.org/status) | [Preview](https://example.org/preview) | <relative-time datetime="2026-12-22T21:11:56.919Z">Dec 22</relative-time> |]=]
+local codex = [=[<!-- codex-pull-request-review-summary -->
+<details><summary>Summary</summary>
+
+| Review | Status | Commit | Review trigger |
+| --- | --- | --- | --- |
+| 📝 **Code Review** | ✅ **Completed** <relative-time datetime="2026-12-22T21:11:56Z">Dec 22</relative-time> | `abc1234` | Manual request |
+</details>]=]
+local api = require("naive.review.api")
+api.read = function(_,done)
+  done({ title = "Refresh dashboard builds", headRefName = "feature", baseRefName = "main", headRefOid = "abc1234",
+    baseRefOid = "abc", state = "OPEN", additions = 1, deletions = 0, changedFiles = 1,
+    comments = {
+      { id = "deploy", author = {login = "vercel"}, body = vercel, bodyHTML = "<p>Deployment details</p>", createdAt = "2026-12-22T21:11:56Z" },
+      { id = "checks", author = {login = "chatgpt-codex-connector"}, body = codex, bodyHTML = "<p>Review details</p>", createdAt = "2026-12-22T21:12:56Z" },
+    } })
+end
+api.stack = function(_,done) done({}) end
+api.threads = function(_,done) done({}) end
+
+require("naive.links").open = function(url) opened = url end
+naive.keymap.after_setup(function(buffer)
+  naive.keymap.set("n", "X", function(ctx) at = ctx.cursor.item end, {buffer = buffer})
+end)
+require("naive.review").open("https://github.com/example/demo/pull/37")
+]==])
+  local function folded()
+    local screen = bot:screen()
+    assert(screen:find("Project: demo", 1, true) and screen:find("Status: ✓ Completed", 1, true), screen)
+    assert(not screen:find("| ---", 1, true) and not screen:find("Deployment details"), screen)
+  end
+  bot:feed("Rgcjj")
+  folded()
+  bot:resize(40, 30)
+  folded()
+  bot:feed("jXV3j")
+  bot:lua([[
+  assert(at == "report:deploy:summary:1", at)
+  first = naive.windows.current()
+  snapshot = first.state.document
+  first.state.model.refresh()
+]])
+  bot:resize(120, 44)
+  bot:lua("naive.windows.split('right')")
+  bot:feed("gcjj<CR>")
+  bot:lua("assert(naive.windows.current().state.document == snapshot)")
+  local split = bot:screen()
+  assert(select(2, split:gsub("Project: demo", "")) == 1, split)
+  assert(select(2, split:gsub("Deployment details", "")) == 1, split)
+  bot:feed("5j<CR>yy")
+  bot:lua('assert(opened == "https://example.org/preview", tostring(opened))')
+  assert(bot:inspect().clipboard == "Preview  https://example.org/preview", bot:inspect().clipboard)
+  bot:feed("<Tab>X")
+  bot:lua('assert(at == "report:deploy"); naive.windows.focus(first.id)')
+  bot:feed("y")
+  assert(
+    bot:inspect().clipboard == "Project: demo\nDeployment: ✓ Ready\nActions: Preview\nUpdated: 12-22 21:11Z",
+    bot:inspect().clipboard
+  )
+  bot:feed("za")
+  assert(bot:screen():find("Deployment details"), bot:screen())
+  bot:feed("za")
+  folded()
+end
+
+do
+  -- The first read can finish while a non-Overview projection is mounted.
+  local app = naive.headless.new { width = 120, height = 32 }
+  app:open("/work/recovery")
+  app:lua('naive.sessions.set_draft(1, "private session draft")')
+  app:lua([[
+  local api = require("naive.review.api")
+  local review = require("naive.review")
+  local drafts = require("naive.review.drafts")
+  function menu()
+    local items = {}
+    drafts.menu(naive.windows.current().state, items)
+    return items
+  end
+  function open(n, repo)
+    review.open("https://github.com/" .. (repo or "demo/demo") .. "/pull/" .. (n or 3))
+  end
+  naive.notify = function(text)
+    assert(not text:find("secret"), "notice exposed text")
+    notice = text
+  end
+  head, line, allowed = "aaa", 1, true
+  holdRead = true
+  api.read = function(_, done)
+    function read(err)
+      if err then return done(nil, err) end
+      done({ title = "Recovery", headRefName = "feature", baseRefName = "main", headRefOid = head,
+        baseRefOid = "b", state = "OPEN", additions = 0, deletions = 0, changedFiles = 0 })
+    end
+    if not holdRead then read() end
+  end
+  api.files = function(_, done) done({}) end
+  api.stack = function(_, done) done({}) end
+  api.threads = function(_, done)
+    function threads(err)
+      if err then return done(nil, err) end
+      done({{ id = "original", path = "a.lua", line = line, diffSide = "RIGHT",
+        viewerCanReply = allowed, comments = {nodes = {{id = "a", body = "Original"}}}},
+        { id = "other", path = "a.lua", line = 1, diffSide = "RIGHT",
+        viewerCanReply = true, comments = {nodes = {{id = "b", body = "Other"}}}} })
+    end
+    if not holdThreads then threads() end
+  end
+  sends = 0
+  api.reply = function(id, body, done)
+    assert(id == "original")
+    sends, sent, finish = sends + 1, body, done
+  end
+  api.write = function(_, action, payload, done)
+    assert(action == "comments" and not payload.thread)
+    sends, sent, finish = sends + 1, payload.body, done
+  end
+  open()
+]])
+  local function has(text)
+    assert(app:screen():find(text, 1, true), app:screen())
+  end
+  local function recover(kind)
+    app:feed(":review<CR>Recover " .. kind .. "<CR>")
+    app:wait(30)
+  end
+  local function reopen()
+    app:lua("open()")
+    app:feed("Rgcj")
+    has("Original")
+  end
+  app:feed("Rgd")
+  has("Loading pull request")
+  app:lua('read("Synthetic failure")')
+  has("Could not load pull request")
+  assert(not app:screen():find("Loading pull request"))
+  app:lua("holdRead = false")
+  app:feed("R")
+  has("Files (0)")
+  app:feed("gcjrsecret reply<CR>q")
+  app:lua('assert(sends == 1); finish("secret reply"); finish("duplicate callback")')
+  reopen()
+  app:lua('assert(#menu() == 1 and notice:find("Reply saved"))')
+  recover("reply")
+  has("secret reply")
+  app:feed("s")
+  has("Enter sends")
+  has("secret reply")
+  app:lua("assert(sends == 1)")
+  app:feed("<CR>")
+  app:lua('assert(sends == 2 and sent == "secret reply" and #menu() == 0)')
+  app:feed("q")
+  reopen()
+  app:lua('finish("secret reply"); assert(#menu() == 1)')
+  recover("reply")
+  app:feed("s<CR>")
+  app:lua('assert(sends == 3); finish(); finish("late"); assert(#menu() == 0)')
+  app:wait(30)
+
+  -- Wait for the exact pending request, including the unchanged fast path.
+  app:lua("holdThreads = true")
+  app:feed("Rrsecret pending<CR>")
+  app:lua([[
+  assert(sends == 3)
+  threads()
+  threads()
+  assert(sends == 4 and sent == "secret pending")
+  finish()
+]])
+  app:wait(30)
+  app:feed("rsecret moved<CR>")
+  app:lua("line = 2; threads(); assert(sends == 4 and #menu() == 1)")
+  recover("reply")
+  app:feed("s")
+  app:lua('assert(sends == 4 and notice:find("unavailable"))')
+  recover("reply")
+  app:feed("y")
+  assert(app:inspect().clipboard == "secret moved")
+  app:lua("holdThreads = false; line = 1; allowed = false")
+  app:feed("R")
+  recover("reply")
+  app:feed("s")
+  app:lua('assert(sends == 4 and notice:find("unavailable")); allowed = true')
+  app:feed("R")
+  recover("reply")
+  app:feed("s")
+  app:lua('head = "bbb"; naive.windows.current().state.model.refresh()')
+  app:feed("<CR>")
+  app:lua("assert(sends == 4 and #menu() == 1)")
+
+  -- Poll rejection and a late server error share the same recovery path.
+  app:feed("csecret comment")
+  app:lua("holdRead = true; naive.windows.current().state.model.refresh()")
+  app:feed("<CR>")
+  app:lua("assert(sends == 4 and #menu() == 2); holdRead = false; read()")
+  recover("comment")
+  has("secret comment")
+  app:feed("s<CR>q")
+  app:lua('assert(sends == 5 and sent == "secret comment"); finish("secret comment")')
+  app:lua("open(4)")
+  app:feed("R")
+  app:lua("assert(#menu() == 0)")
+  app:feed("q")
+  app:lua('open(3, "other/repo")')
+  app:feed("R")
+  app:lua("assert(#menu() == 0)")
+  app:feed("q")
+  reopen()
+  app:lua("assert(#menu() == 2); stale = menu()[1][2]")
+  recover("reply")
+  app:feed("e<C-u><CR>")
+  app:lua('assert(#menu() == 1); stale(); assert(menu()[1][1]:find("comment"))')
+  recover("comment")
+  has("secret comment")
+  app:feed("s<CR>")
+  app:lua([[
+  assert(sends == 6 and sent == "secret comment")
+  finish()
+  assert(#menu() == 0 and naive.sessions.draft(1) == "private session draft")
+]])
+  assert(app:inspect().clipboard == "secret moved")
+  app:wait(30)
+  app:lua("holdThreads = true")
+  app:feed("Rrsecret cancelled<CR>q")
+  app:lua("threads(); assert(sends == 6); holdThreads = false")
+  reopen()
+  app:lua("assert(#menu() == 1)")
+  recover("reply")
+  has("secret cancelled")
+  app:feed("<Esc>")
+end

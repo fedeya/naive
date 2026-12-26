@@ -275,7 +275,7 @@ The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s re
 
 The [image loader](../runtime/lua/naive/review/images.lua) uses [`naive.net.request`](ui.md#send-http-requests) to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
 
-In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Long summaries wrap with the panel. Click a marked author row or press `Tab` anywhere in the report to see the full comment, including deployment URLs and timestamps. Codex priority badges appear as text in findings and inline discussions.
+In Comments, recognized Vercel deployment tables and Codex review summaries start as labeled fields you can select and copy. Click the marked author or press `Tab` or `za` in a report to switch between its summary and the full comment in that window. Expanded GitHub reports show deployment URLs alongside their labels. Click a URL row or press Enter on it to open the link. Codex priority badges appear as text in findings and inline discussions.
 
 Click the repository name to open GitHub for missing patches. The panel refreshes about every 20 seconds while visible and retries failed lookups after a minute. **Refresh** checks immediately. The file list stays cached until the head or base commit changes. Click **×** or select **Close** from the action menu to dismiss the panel.
 
@@ -307,7 +307,13 @@ The following shortcuts apply while the review document has focus. Press `?` for
 | `m` | Open merge options for a single PR or the stack picker for a native stack. |
 | `R` / `q` | Refresh or close the panel. |
 
-If the PR or thread changes while you type a reply, Review cancels the send. Use **Recover reply** in `:review` to reopen the text locally. Enter saves edits locally, clearing the field and pressing Enter discards it, and Esc leaves it unchanged. Rejected replies stay in memory until you close the last view of this review or restart. Recovery leaves the session draft and clipboard alone.
+If a thread refresh is already in progress when you submit a reply, Review waits for that snapshot and checks the original thread, location, revision and permissions before sending. Closing the last window during validation cancels the send. A request already sent to GitHub can still finish after you close the window.
+
+**Recover a comment or reply.** If Review cancels a submission or GitHub fails to confirm it, reopen the same repository and PR. Use `:review` and choose **Recover comment** or **Recover reply**. Text stays in memory across window closes until you discard it, send successfully or exit Naive. A restart loses it. Recovery leaves the session draft alone.
+
+- Press `y` to copy the complete text, even when the original thread is gone.
+- Press `e` to edit locally. Enter saves edits, clearing the field and pressing Enter discards the entry, and Esc keeps it unchanged.
+- **Check GitHub before retrying.** A missing response can mean the post already succeeded. Press `s` to review a prefilled message for its original destination. Enter requests one new attempt. Esc cancels. Review checks the target again and never retries automatically.
 
 For a single PR squash merge, press `m` then `s`. The other methods are merge commit (`m`) and rebase (`r`). For merge commits and squash, press `t` to edit the title or `b` to edit the single-line commit message. Enter saves the field and returns to the menu. Leave either field blank for GitHub's default.
 
