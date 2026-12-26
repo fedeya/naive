@@ -30,7 +30,7 @@ Tests, Clippy, `scripts/dev` and `scripts/preview` use [Mr. Boxington](https://g
 
 The [development launcher](scripts/build-dev) lets mbx manage a separate target for each checkout. Automatic garbage collection covers those targets and the shared build cache. Run `mise exec -- mbx gc --dry-run` to preview cleanup. The [private executable and sessions](docs/preview.md#iterate) stay with the worktree. The previous `.git/naive-target` directory is left untouched.
 
-GitHub Actions runs formatting, Clippy and tests in parallel on Linux for pull requests and pushes to `main`. Only pushes to `main` also run the test suite on macOS.
+GitHub Actions runs formatting, Clippy and tests in parallel on Linux for pull requests and pushes to `main`. Only pushes to `main` also run the test suite on macOS. A new push to a PR cancels its previous run. Pushes to `main` run independently so each build can finish and save its cache.
 
 CI skips optimization for workspace tests to speed up rebuilds. Dependencies keep their package-specific settings from `Cargo.toml`. To reproduce the CI profile locally, run `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_OPT_LEVEL=0 mise run test`.
 
