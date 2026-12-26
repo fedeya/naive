@@ -8,7 +8,7 @@ use indexed::Indexed;
 use mlua::{AnyUserData, Function, Lua, Result, Table, UserData};
 use naive_client::{
     Modal, ModalAction, TextSelection,
-    modal::{Mode, Op, Surface, Target},
+    modal::{Mode, Op, Shape, Surface, Target},
 };
 use parse::Parser;
 use std::{
@@ -474,9 +474,10 @@ impl Modal for Grammar {
         cmd: &ModalAction,
         text: &str,
         cursor: usize,
+        visual: Option<(usize, Shape)>,
     ) -> Option<ModalAction> {
         stream::Stream::new(self)
-            .refresh(cmd, text, cursor)
+            .refresh(cmd, text, cursor, visual)
             .ok()
             .flatten()
     }

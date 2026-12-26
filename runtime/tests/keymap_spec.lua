@@ -85,3 +85,5 @@ for _, key in ipairs { "<C-g>", "<CR>", "<Tab>", "<prefix>g" } do
   refuses("printable", "n", key, naive.motions.down)
 end
 map("n", "W", "w.e")
+refuses("printable", "x", "<C-g>", function() end)
+refuses("printable", "o", "<Tab>", function() end)

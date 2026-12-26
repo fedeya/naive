@@ -179,6 +179,7 @@ pub trait Modal {
         cmd: &ModalAction,
         text: &str,
         cursor: usize,
+        visual: Option<(usize, Shape)>,
     ) -> Option<ModalAction>;
     fn stream(self: std::rc::Rc<Self>) -> Box<dyn TextStream>;
     fn parse(

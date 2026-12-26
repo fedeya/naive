@@ -57,7 +57,10 @@ impl Grammar {
             }
         } else {
             for ((default, m, key), entry) in self.layers.borrow().iter() {
-                if m == mode && *default == (layer == 2) && !key.starts_with('<') {
+                if m == mode
+                    && *default == (layer == 2)
+                    && !(key.starts_with('<') && key.contains('>'))
+                {
                     offer(key, entry)
                 }
             }
@@ -252,10 +255,14 @@ fn document_action(
     frame: &Table,
     cmd: ModalAction,
     operator: Option<Function>,
+    resume: Option<Function>,
 ) -> Result<Function> {
-    frame
-        .get::<Function>("input")?
-        .bind((crate::document::Resolved(cmd), Value::Nil, operator))
+    frame.get::<Function>("input")?.bind((
+        crate::document::Resolved(cmd),
+        Value::Nil,
+        operator,
+        resume,
+    ))
 }
 
 impl Stream {
@@ -342,14 +349,19 @@ impl Stream {
         cmd: &ModalAction,
         text: &str,
         cursor: usize,
+        visual: Option<(usize, Shape)>,
     ) -> Result<Option<ModalAction>> {
         let Some((key, id)) = &cmd.reader_key else {
             return Ok(None);
         };
+        let (name, mode) = match visual {
+            Some((_, shape)) => ("x", Mode::Visual(shape)),
+            None => ("o", Mode::OperatorPending),
+        };
         let maps = self.grammar.layers.borrow();
         let Some(entry) = [false, true]
             .iter()
-            .find_map(|d| maps.get(&(*d, "o".into(), key.clone())))
+            .find_map(|d| maps.get(&(*d, name.into(), key.clone())))
         else {
             return Ok(None);
         };
@@ -363,10 +375,10 @@ impl Stream {
                 text,
                 revision: 0,
                 cursor,
-                anchor: None,
+                anchor: visual.map(|v| v.0),
             },
             None,
-            Mode::OperatorPending,
+            mode,
             cmd,
         )?;
         let (value, end) = run.call(ctx.ctx.clone())?;
@@ -384,11 +396,30 @@ impl Stream {
             .replace("<leader>", &self.grammar.bindings.leader.get().to_string())
             .replace("<Esc>", "\x1b")
             .replace("<CR>", "\r")
-            .replace("<C-v>", "\x16");
+            .replace("<C-v>", "\x16")
+            .replace("<C-r>", "\x12");
         for ch in keys.chars().rev() {
             self.queue.push_front((ch, remap));
         }
         Ok(())
+    }
+
+    // Only the mounted reader can tell whether this command found a target.
+    // Keep its suffix inaccessible until that reader reports success.
+    fn continuation(&self, mut tail: VecDeque<(char, bool)>) -> Result<Option<Function>> {
+        if tail.is_empty() {
+            return Ok(None);
+        }
+        let reply = Rc::downgrade(&self.reply);
+        self.grammar
+            .lua
+            .create_function_mut(move |_, ()| {
+                if let Some(reply) = reply.upgrade() {
+                    reply.borrow_mut().tail = std::mem::take(&mut tail);
+                }
+                Ok(())
+            })
+            .map(Some)
     }
 
     fn finish(&mut self, frame: Option<&Table>, mut cmd: ModalAction) -> Result<Step> {
@@ -402,9 +433,9 @@ impl Stream {
             return Ok(Step::Action(ModalAction::new(Op::Ignore)));
         }
         if let Some(frame) = frame {
-            let action = document_action(frame, cmd, run)?;
-            cmd = ModalAction::new(Op::Callback);
-            cmd.target = Target::Deferred(self.grammar.defer(action));
+            let tail = std::mem::take(&mut self.queue);
+            let resume = self.continuation(tail)?;
+            return Ok(self.action(document_action(frame, cmd, run, resume)?));
         } else if let Some(run) = run {
             cmd.callback = Some(self.grammar.defer(run));
         }
@@ -445,7 +476,12 @@ impl Stream {
         let lent = g.lent.borrow().as_ref().unwrap().clone();
         let frame = &ctx.frame;
         let base = self.base.clone();
-        let reply = self.reply.clone();
+        let resume = if frame.is_some() {
+            self.continuation(tail.clone())?
+        } else {
+            None
+        };
+        let reply = Rc::downgrade(&self.reply);
         let table = ctx.ctx.clone();
         let operator = lent.get::<Function>("key_operator")?;
         let valid = frame
@@ -455,6 +491,9 @@ impl Stream {
         let finish = g
             .lua
             .create_function(move |_, (value, last): (Value, Option<usize>)| {
+                let Some(reply) = reply.upgrade() else {
+                    return Ok(None);
+                };
                 if let Value::Table(t) = &value
                     && t.get::<Option<String>>("kind")?.as_deref() == Some("operator")
                     && name == "n"
@@ -468,10 +507,10 @@ impl Stream {
                         default: t.get("default")?,
                     });
                 } else if let Some(target) = ctx.target(value, last, cmd.clone())? {
-                    reply.borrow_mut().tail = tail.clone();
                     if let Some(frame) = &ctx.frame {
-                        return document_action(frame, target, None).map(Some);
+                        return document_action(frame, target, None, resume.clone()).map(Some);
                     }
+                    reply.borrow_mut().tail = tail.clone();
                     reply.borrow_mut().motion = Some(target);
                 }
                 Ok(None)
@@ -540,9 +579,8 @@ impl Stream {
                 && (first != '0' || self.base.ends_with(|c: char| c.is_ascii_digit()));
             let builtin = self.literal
                 || self.register
-                || count
                 || first == '\x1b'
-                || first == '"' && self.base.is_empty();
+                || count && self.base.ends_with(|c: char| c.is_ascii_digit());
             if !builtin && let Some(op) = &self.operator {
                 if op.starts_with(&prefix) && *op != prefix {
                     return Ok(Step::Pending(waiting));
@@ -626,6 +664,9 @@ impl Stream {
                         } else {
                             // Only a successful tagged result may continue an
                             // expansion. A plain action can replace the focus.
+                            if name == "x" && frame.is_none() {
+                                cmd.reader_key = Some((lhs.clone(), entry.get("version")?));
+                            }
                             let tail = std::mem::take(&mut self.queue);
                             return self.defer_mapping(ctx, cmd, run, lhs, name, tail);
                         }
@@ -654,6 +695,10 @@ impl Stream {
                 }
             }
             self.queue.pop_front();
+            if claimed && first == '\x1b' {
+                self.reply.borrow_mut().operator = None;
+                return self.finish(frame.as_ref(), ModalAction::new(Op::Cancel));
+            }
             let register = std::mem::take(&mut self.register);
             self.base.push(first);
             let Some(cmd) = self.parse(&view, mode, &self.base)? else {
@@ -682,6 +727,8 @@ impl Stream {
 impl TextStream for Stream {
     fn key(&mut self, view: TextView, mode: Mode, ch: char) -> std::result::Result<Step, String> {
         if !self.pending() {
+            // A later physical key supersedes any still-suspended action.
+            self.reply = Default::default();
             self.expansions = 0;
         }
         if !self.reply.borrow().tail.is_empty() {

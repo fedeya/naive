@@ -79,12 +79,12 @@ app:lua([[
     assert(got==text,got .. " ~= " .. text)
   end
 ]])
-expect("ys","ys")
-expect("Q<Esc>X","one:0")
-expect("Q<C-c>X","one:0")
-expect("VVX","one:0")
+expect("ys", "ys")
+expect("Q<Esc>X", "one:0")
+expect("Q<C-c>X", "one:0")
+expect("VVX", "one:0")
 app:lua([[naive.keymap.del("n", "j", {default=true})]])
-expect("jX","one:0")
+expect("jX", "one:0")
 app:lua([[naive.keymap.set("n", "j", naive.motions.down, {default=true})]])
 app:feed("yit")
 app:lua([[copied("one two")]])
@@ -94,10 +94,10 @@ app:feed("Y")
 app:lua([[copied("one two")]])
 app:feed("y]d")
 app:lua([[copied("one two\n")]])
-expect('"agQgQ',"a:one two")
-expect("2QQ","one two\nthree four")
-expect("Qiw","one")
-expect("]dX","two:0")
+expect('"agQgQ', "a:one two")
+expect("2QQ", "one two\nthree four")
+expect("Qiw", "one")
+expect("]dX", "two:0")
 app:feed("vity")
 app:lua([[copied("three four")]])
 app:lua([[
@@ -109,16 +109,16 @@ app:lua([[
   map("n","a","b",{remap=true})
   map("n","b","a",{remap=true})
 ]])
-expect("H","local")
+expect("H", "local")
 app:lua([[naive.keymap.del("n","H",{buffer=words})]])
-expect("H","global")
+expect("H", "global")
 app:lua([[naive.keymap.del("n","H")]])
-expect("H","default")
-expect(",dX","two:0")
+expect("H", "default")
+expect(",dX", "two:0")
 app:lua([[copied("three four")]])
-expect("aX","two:0")
+expect("aX", "two:0")
 
-local draft = naive.headless.new{width=90,height=25}
+local draft = naive.headless.new { width = 90, height = 25 }
 draft:open("/work/draft")
 draft:lua([[
   local map = naive.keymap.set
@@ -223,7 +223,7 @@ draft:lua([[check("blue\nnext\nend")]])
 draft:feed("uu")
 draft:lua([[check("aed green blue\nnext\nend")]])
 
-local wrapped = naive.headless.new{width=58,height=19}
+local wrapped = naive.headless.new { width = 58, height = 19 }
 wrapped:open("/work/wrap")
 wrapped:lua([[
   naive.keymap.set("n","j","gj")
@@ -327,3 +327,161 @@ list:lua([[
 ]])
 list:feed("j<CR>")
 list:lua([[assert(activated == "b" and not called, tostring(activated))]])
+
+-- A failed motion must not answer a request, even via a default shortcut.
+local safe = naive.headless.new { width = 110, height = 25 }
+safe:open("/work/chat")
+safe:submit("Check build")
+safe:notify("approval", { session = 1, text = "Run tests?" })
+safe:feed("<Esc>iabc<Esc>gg0yiw")
+local clipboard = safe:inspect().clipboard
+assert(clipboard == "abc")
+safe:lua([[
+  local map = naive.keymap.set
+  function pending()
+    assert(naive.requests.list()[1].id == "approval-1")
+    assert(naive.sessions.draft(1) == "abc")
+    assert(require("naive.objects").get().text == "abc")
+    assert(#naive.sessions.turns(1)==1 and naive.sessions.turns(1)[1].status=="working")
+  end
+  map("n", "H", function(ctx) return ctx:motion(ctx.cursor, "character", "exclusive") end)
+  map("n", "T", function(ctx) return ctx:no_target() end)
+  map("n", "J", function() return "fzn" end, {expr=true})
+  pending()
+]])
+local function failed(rhs)
+  safe:lua(('naive.keymap.set("n","Z",%q,{remap=true})'):format(rhs))
+  local panel = safe:inspect().focused
+  safe:feed("Z")
+  assert(safe:inspect().focused == panel, rhs)
+  safe:lua("pending()")
+  assert(safe:inspect().clipboard == clipboard, rhs)
+end
+for _, rhs in ipairs {
+  "fzn",
+  "di(n",
+  "ci(new",
+  "fzx",
+  "di(x",
+  "fzi!<CR>",
+  "fz<leader>ay",
+  "fz<leader>x",
+  "vfz<Esc>n",
+  "Hn",
+  "Tn",
+  "J",
+  "i<Esc>fzn",
+} do
+  failed(rhs)
+  if rhs:sub(1, 1) == "v" then
+    safe:feed("<Esc>")
+  end
+end
+safe:feed("fzl")
+safe:lua([[
+  naive.keymap.set("n", "X", function(ctx) byte=ctx.cursor end)
+]])
+safe:feed("X")
+safe:lua([[
+  assert(byte==2)
+  local owner = naive.resources.create {
+    render = function(win) return naive.ui.document { key = "safe", buffer = win.primary } end,
+  }
+  doc = naive.buffers.get_or_create(owner, "words")
+  doc:replace { {id="row", lines={{id="a", text="one two"}}} }
+  naive.windows.open(doc, { split = "right" })
+]])
+for _, rhs in ipairs { "fzn", "fzyw", "fz<leader>ay", "fz<leader>x", "Hn", "Tn", "J", "vfz<Esc>n" } do
+  failed(rhs)
+  if rhs:sub(1, 1) == "v" then
+    safe:feed("<Esc>")
+  end
+end
+safe:lua([[naive.keymap.set("n","Z","feyiw")]])
+safe:feed("Z")
+safe:lua([[assert(require("naive.objects").get().text == "one")]])
+
+-- Dot refreshes successful Lua visual targets but never a replacement binding.
+local repeat_edit = naive.headless.new()
+repeat_edit:open("/work/dot")
+repeat_edit:lua([[
+  local map = naive.keymap.set
+  naive.keymap.del("n", "w")
+  map("n", "Z", "jdw")
+  map("n", "X", "wciw")
+  map({"x","o"}, "aw", function(ctx)
+    local _, last = ctx.text:find("%w+%s*", ctx.cursor)
+    return ctx:range(ctx.cursor, last, "character", "inclusive")
+  end)
+  map({"x","o"}, "]w", function(ctx)
+    local _, last = ctx.text:find("%w+%s*", ctx.cursor)
+    return ctx:motion(last, "character", "inclusive")
+  end)
+  function check(expected)
+    local text=naive.sessions.draft(1)
+    assert(text == expected, text)
+  end
+]])
+repeat_edit:feed("ione two three<C-n>red green blue<C-n>last<Esc>gg0Z.")
+repeat_edit:lua([[check("one two three\nblue\nlast")]])
+repeat_edit:feed("uugg0XHi<Esc>0.")
+repeat_edit:lua([[check("Hi Hi three\nred green blue\nlast")]])
+for _, target in ipairs { "aw", "]w" } do
+  repeat_edit:feed("uugg0v" .. target .. "d.")
+  repeat_edit:lua([[check("three\nred green blue\nlast")]])
+end
+repeat_edit:lua([[naive.keymap.set("x","]w",function() error("stale mapping") end)]])
+repeat_edit:feed(".")
+repeat_edit:lua([[check("three\nred green blue\nlast")]])
+
+-- A suspended action cannot resume in a later command on the same draft.
+local delayed = naive.headless.new()
+delayed:open("/work/delayed")
+delayed:lua([[
+  local map = naive.keymap.set
+  map("n","M",function(ctx)
+    naive.sleep(50)
+    motion_done=true
+    return ctx:motion(6,"character","exclusive")
+  end)
+  map("n","Q",function(ctx)
+    naive.sleep(50)
+    op_done=true
+    return ctx:operator(function() error("expired operator") end)
+  end)
+  map("n","Z","Mx",{remap=true})
+  map("n","B","<Esc>x")
+  map("n","R","<C-r>")
+]])
+delayed:feed("ione two three<Esc>gg0Zd")
+delayed:wait(100)
+delayed:feed("w")
+delayed:lua([[assert(motion_done and naive.sessions.draft(1)=="two three")]])
+delayed:feed("u0Qd")
+delayed:wait(100)
+delayed:feed("w")
+delayed:lua([[assert(op_done and naive.sessions.draft(1)=="two three")]])
+delayed:feed("BuR")
+delayed:lua([[assert(naive.sessions.draft(1)=="wo three")]])
+app:lua([[
+  bind("n","1","digit")
+  naive.keymap.set("n",'"',function() hit="quote" end)
+]])
+expect("1", "digit")
+expect('"', "quote")
+
+local chat = naive.headless.new { width = 85, height = 16 }
+chat:open("/work/legacy")
+chat:submit("Scroll this message")
+chat:notify("reply", { session = 1, text = ("line\n"):rep(60) .. "bottom" })
+chat:lua([[
+  naive.keymap.set("n","k",function(ctx)
+    called=true
+    return ctx.count_given and "k" or "gk"
+  end,{expr=true})
+]])
+chat:feed("<Esc><C-k>")
+assert(chat:screen():find("bottom"), chat:screen())
+chat:feed("kkkkkkkk")
+assert(not chat:screen():find("bottom"), chat:screen())
+chat:lua([[assert(not called)]])

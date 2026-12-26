@@ -589,13 +589,20 @@ impl Runtime {
             let edit = edit?;
             let keys = edit.get::<String>(1)?;
             let mode = edit.get::<String>("mode")?;
-            if matches!(mode.as_str(), "x" | "o") || edit.get::<bool>("motion")? {
+            if matches!(mode.as_str(), "x" | "o")
+                || edit.get::<bool>("motion")? && edit.get::<bool>("default")?
+            {
                 continue;
             }
             let action = match edit.get::<Value>(2)? {
                 // Text expressions expand to keys in the modal stream, just
                 // like string destinations. Only terminals choose bindings.
-                Value::Function(_) if mode == "n" && edit.get::<bool>("expr")? => None,
+                Value::Function(_)
+                    if mode == "n"
+                        && (edit.get::<bool>("expr")? || edit.get::<bool>("motion")?) =>
+                {
+                    None
+                }
                 Value::Function(callback) if edit.get::<bool>("expr")? => {
                     let id = self.next_callback + added.len();
                     added.insert(id, callback);
@@ -622,7 +629,7 @@ impl Runtime {
                 }
                 Value::String(command) => {
                     let rhs = command.to_str()?;
-                    if mode == "t" {
+                    if mode == "t" && !rhs.starts_with("<Cmd>") {
                         Some(Binding::named(&rhs).map_err(mlua::Error::runtime)?)
                     } else if let Some(name) = rhs
                         .strip_prefix("<Cmd>")

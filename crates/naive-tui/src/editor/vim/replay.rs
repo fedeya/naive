@@ -50,9 +50,9 @@ impl Vim {
         result
     }
 
-    pub(super) fn repeat_change(&mut self, multiline: bool) {
+    pub(super) fn repeat_change(&mut self, multiline: bool) -> Option<()> {
         if self.changes.last.is_empty() {
-            return;
+            return None;
         }
         let mut trial = Vim {
             state: self.state.clone(),
@@ -69,10 +69,7 @@ impl Vim {
         for step in &self.changes.last {
             match step {
                 Recorded::Event(expected, event) if *expected == inserting => {
-                    let Some(next) = trial.apply_key(inserting, multiline, event) else {
-                        return;
-                    };
-                    inserting = next;
+                    inserting = trial.apply_key(inserting, multiline, event)?;
                 }
                 Recorded::Local(cmd) if !inserting => {
                     use naive_client::modal::{Op, Target};
@@ -80,32 +77,30 @@ impl Vim {
                         cmd.action,
                         Op::Repeat | Op::Operator | Op::Callback | Op::Yank
                     ) {
-                        return;
+                        return None;
                     }
                     let mut cmd = cmd.clone();
                     if matches!(cmd.target, Target::Span { .. }) {
-                        let Some(grammar) = trial.grammar.clone() else {
-                            return;
-                        };
-                        let Some(new) = grammar.refresh(&cmd, &trial.state.text, trial.state.at)
-                        else {
-                            return;
-                        };
-                        cmd = new;
+                        cmd = trial.grammar.clone()?.refresh(
+                            &cmd,
+                            &trial.state.text,
+                            trial.state.at,
+                            trial.visual,
+                        )?;
                     }
                     trial.copy_register = cmd.register;
-                    let Some(next) = trial.execute(&cmd) else {
-                        return;
-                    };
-                    inserting = next;
-                    if !next {
+                    inserting = trial.execute(&cmd)?;
+                    if !inserting {
                         trial.state.at = trial.state.text.normal(trial.state.at);
                     }
                 }
-                _ => return,
+                _ => return None,
             }
         }
-        if !inserting && !trial.busy() && self.state.text != trial.state.text {
+        if inserting || trial.busy() {
+            return None;
+        }
+        if self.state.text != trial.state.text {
             self.inserting = false;
             self.replace(0, self.state.text.len(), &trial.state.text, false);
             self.changes.edited = false;
@@ -115,5 +110,6 @@ impl Vim {
             self.register = trial.register;
             self.register_kind = trial.register_kind;
         }
+        Some(())
     }
 }

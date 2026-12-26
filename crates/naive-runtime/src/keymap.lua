@@ -24,19 +24,21 @@ local function map(mode, keys, command, opts)
     assert(not (opts.scope and (opts.buffer or opts.default)), "scope is for legacy mappings only")
     local modes = type(mode) == "table" and mode or { mode }
     assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
+    local action = type(command) == "string" and command:match("^<Cmd>(.-)<CR>$")
+    local sequence = type(command) == "string" and not action
     for _, name in ipairs(modes) do
         if name ~= "t" and name ~= "i" then
-            local action = type(command) == "string" and command:match("^<Cmd>(.-)<CR>$")
-            local sequence = type(command) == "string" and not action
             if sequence then
                 assert(not command:find("<Cmd>", 1, true), "expected <Cmd>command<CR>")
                 if named_binding(command) or command == "request.decline" then
                     error("command names now require <Cmd>" .. command .. "<CR> or a function")
                 end
             end
-            if not opts.buffer and (sequence or opts.expr or primitive[command]) then
+            local text = sequence or opts.expr or primitive[command]
+            if not opts.buffer and (text or name ~= "n") then
                 local printable = keys:gsub("<leader>", "")
-                assert(not keys:find("%c") and not printable:find("<[^>]+>"),
+                local enter = not text and name == "x" and keys == "<CR>"
+                assert(enter or not (keys:find("%c") or printable:find("<[^>]+>")),
                        "text mappings require printable keys or <leader>")
             end
         end
@@ -74,12 +76,7 @@ local function map(mode, keys, command, opts)
     batch.edits = batch.edits or {}
     for name in pairs(seen) do
         local rhs = command
-        if type(rhs) == "string" and name ~= "i" then
-            local action = rhs:match("^<Cmd>(.-)<CR>$")
-            if name == "t" then rhs = action or rhs
-            elseif action == "request.decline" then rhs = naive.requests.decline
-            end
-        end
+        if action == "request.decline" then rhs = naive.requests.decline end
         version = version + 1
         table.insert(batch.edits, { keys, rhs, opts.desc, mode = name, version = version, default = opts.default,
             motion = primitive[command], remap = opts.remap,

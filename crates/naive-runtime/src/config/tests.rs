@@ -114,6 +114,10 @@ fn text_expressions_leave_workspace_bindings_to_their_own_modes() {
         map("n", "j", function() error("superseded") end)
         map("n", "j", function(ctx) return ctx.count_given and "j" or "gj" end, {expr = true})
         map("n", "K", function() end)
+        map("n", "k", function() error("superseded") end)
+        map("n", "k", naive.motions.up)
+        map({"n","t"}, "<C-e>", "<Cmd>custom<CR>")
+        naive.commands.add("custom", function() end)
         map("t", "<C-g>", function() return "panels.left" end, {expr = true})
     "#,
     )
@@ -121,6 +125,12 @@ fn text_expressions_leave_workspace_bindings_to_their_own_modes() {
     let map = config.keymap;
     let mut pending = PendingKeys::default();
     assert_eq!(pending.push(&map, 'j'), Some(Binding::Down));
+    assert_eq!(pending.push(&map, 'k'), Some(Binding::Up));
+    assert!(matches!(map.control('e'), Some(Binding::Callback(_))));
+    assert!(matches!(
+        map.terminal_control('e'),
+        Some(Binding::Callback(_))
+    ));
     assert!(matches!(
         pending.push(&map, 'K'),
         Some(Binding::Callback(_))
@@ -319,7 +329,7 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
         r#"naive.keymap.set("n", "<prefix>", "<Cmd>quit<CR>")"#,
         r#"naive.keymap.set("n", "a<prefix>b", "<Cmd>quit<CR>")"#,
         r#"naive.keymap.set("n", "<prefix><prefix>", "<Cmd>quit<CR>")"#,
-        r#"naive.keymap.set("n", "p", "unknown.command")"#,
+        r#"naive.keymap.set("n", "p", "transcript.follow")"#,
         r#"naive.keymap.set("i", "p", "projects.pick")"#,
         r#"naive.keymap.set("i", "<C-j>", "<Esc>")"#,
         r#"naive.keymap.set("i", "", "<Esc>")"#,

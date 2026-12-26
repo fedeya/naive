@@ -129,7 +129,11 @@ impl Vim {
         if text == self.state.text
             && let Some(cmd) = self.stream.as_mut().and_then(|s| s.take_motion())
         {
-            self.execute(&cmd);
+            if self.execute(&cmd).is_none() {
+                self.reset_keys();
+            } else if self.visual() {
+                self.changes.recording.push(replay::Recorded::Local(cmd));
+            }
         }
         if self.state.text != text {
             // Submission or an external edit starts a new undo history.
@@ -480,14 +484,24 @@ impl Vim {
                         };
                         self.register = value.text;
                     }
-                    Ok(None) => return Some(false),
+                    Ok(None) => {
+                        self.reset_keys();
+                        return Some(false);
+                    }
                     Err(error) => {
+                        self.reset_keys();
                         self.command = Some(Command::ModalError(error));
                         return Some(false);
                     }
                 }
             }
-            let result = self.execute(&cmd).or(Some(false));
+            let Some(editing) = self.execute(&cmd) else {
+                // The grammar accepted the command but the current draft
+                // has no such target. Never dispatch its remaining keys.
+                self.reset_keys();
+                self.changes.recording.pop();
+                return Some(false);
+            };
             if self.copied.is_some() {
                 let kind = match self.register_kind {
                     Kind::Character => "character",
@@ -504,13 +518,14 @@ impl Vim {
                     self.command = Some(Command::Modal(cmd, Some(value)));
                 } else if let Err(error) = grammar.write(self.copy_register, value.clone(), session)
                 {
+                    self.reset_keys();
                     self.command = Some(Command::ModalError(error));
                 } else if cmd.action == Op::Yank {
                     // Deleted text only goes to the registers.
                     self.command = Some(Command::Modal(cmd, Some(value)));
                 }
             }
-            result
+            Some(editing)
         } else {
             self.execute(&cmd)
         }
@@ -558,7 +573,7 @@ impl Vim {
                 .any(|&p| p > s.len() || boundary_at_or_after(s, p) != p)
             {
                 self.command = Some(Command::ModalError("Mapping splits a grapheme".into()));
-                return Some(false);
+                return None;
             }
             let mut cursor = vim::Cursor {
                 at,
@@ -590,12 +605,9 @@ impl Vim {
                 return Some(false);
             }
             if action == Op::Select {
-                if let Some((from, to)) = self.text_object(cmd)
-                    && from < to
-                {
-                    self.visual = Some((from, Kind::Character));
-                    self.state.at = prev(&self.state.text, to);
-                }
+                let (from, to) = self.text_object(cmd).filter(|(a, b)| a < b)?;
+                self.visual = Some((from, Kind::Character));
+                self.state.at = prev(&self.state.text, to);
                 return Some(false);
             }
             let op = match action {
@@ -635,10 +647,8 @@ impl Vim {
             let s = self.state.text.as_str();
             if let Some(op) = operation {
                 if matches!(cmd.target, Target::Object(_) | Target::Mapping(_)) {
-                    return Some(
-                        self.text_object(cmd)
-                            .is_some_and(|(a, b)| self.operate(op, a, b, false)),
-                    );
+                    let (a, b) = self.text_object(cmd)?;
+                    return Some(self.operate(op, a, b, false));
                 }
                 if op == 'c' && matches!(target, "word" | "WORD") && class(s, at) != 0 {
                     let last = word_motion(s, at, target, count - 1)?;
@@ -653,10 +663,11 @@ impl Vim {
             };
             let range = s.resolve(&mut cursor, cmd);
             self.find = cursor.find;
-            let Some(range) = range else {
-                return Some(false);
-            };
+            let range = range?;
             if let Some(op) = operation {
+                if range.span.is_empty() && range.shape == Kind::Character {
+                    return None;
+                }
                 return Some(self.operate(
                     op,
                     range.span.start,
@@ -714,7 +725,7 @@ impl Vim {
         let i = self.state.at;
         let b = end(s, i);
         if ch.is_control() {
-            return Some(false);
+            return None;
         }
         if let Some((origin, kind)) = self.visual {
             let ranges = if kind == Kind::Block {
@@ -741,6 +752,8 @@ impl Vim {
         } else if let Some((pos, g)) = s[i..b].grapheme_indices(true).nth(count - 1) {
             self.replace(i, i + pos + g.len(), &ch.to_string().repeat(count), false);
             self.state.at = prev(&self.state.text, self.state.at);
+        } else {
+            return None;
         }
         Some(false)
     }
@@ -752,7 +765,7 @@ impl Vim {
         let b = end(s, i);
         let first = b - s[a..b].trim_start().len();
         match ch {
-            "repeat" => self.repeat_change(self.session.is_some()),
+            "repeat" => self.repeat_change(self.session.is_some())?,
             "insert" | "append" | "first_insert" | "end_insert" => {
                 self.state.at = match ch {
                     "append" => next(s, i).min(b),
@@ -776,9 +789,10 @@ impl Vim {
             }
             "backspace" => {
                 let from = repeat(i, count, |p| prev(s, p).max(a));
-                if from < i {
-                    self.operate('d', from, i, false);
+                if from == i {
+                    return None;
                 }
+                self.operate('d', from, i, false);
             }
             "join" if b < s.len() => {
                 let to = end(s, b + 1);
@@ -818,6 +832,8 @@ impl Vim {
                     self.register = s[i..to].into();
                     self.register_kind = Kind::Character;
                     self.replace(i, to, "", change);
+                } else if !change {
+                    return None;
                 }
                 return Some(change);
             }
@@ -844,9 +860,7 @@ impl Vim {
                 } else {
                     (&mut self.redo, &mut self.undo)
                 };
-                if let Some(old) = src.pop() {
-                    dst.push(std::mem::replace(&mut self.state, old));
-                }
+                dst.push(std::mem::replace(&mut self.state, src.pop()?));
             }
             _ => return None,
         }

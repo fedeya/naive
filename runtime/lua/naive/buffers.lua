@@ -418,7 +418,7 @@ return function(lent, entry_for)
 
     spec.keys["<CR>"] = spec.on_activate
 
-    function spec.input(sequence, row, operator)
+    function spec.input(sequence, row, operator, resume)
       if not valid() or row and row.id ~= reader.selected then return end
       local result = lent.source_input(view.source, reader, sequence)
       if not valid() then return end
@@ -426,6 +426,7 @@ return function(lent, entry_for)
         row = rows[at]
         folds[row.item] = not folds[row.item]
         reader.fold_changed = true
+        if resume then resume() end
         return
       end
       if not result then return end
@@ -456,6 +457,7 @@ return function(lent, entry_for)
         require("naive.clipboard").yanked(value, result.register)
         result.text = nil
       end
+      if resume then resume() end
     end
 
     frame.input = spec.input

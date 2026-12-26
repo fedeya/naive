@@ -1318,6 +1318,8 @@ In a draft, `Z` above changes the current word to `NEW` and moves to the next wo
 
 Strings and synchronous `expr` results expand through defaults only. Set `remap = true` to resolve user and local bindings too. Expansion stops at 64 substitutions or a 4096-key queue. Keep expressions and readers free of side effects. Counts are applied by the engine once. `ctx.count` defaults to one and `ctx.count_given` distinguishes an explicit one. Arguments after `f F t T r` and the register prefix are literal. Terminal expressions retain their [action contract](terminal.md#choose-an-action-when-a-key-is-pressed).
 
+When a command fails or loses its target, the stream discards the remaining mapped keys. The next physical key starts fresh. A callback that returns a motion or operator after another command has started cannot change that command. Dot repeats the last successful edit, excluding preceding navigation. It resolves a Lua motion or object against the new cursor and cancels if the binding changed or the target is missing.
+
 **Migration.** Replace command strings like `"transcript.follow"` with `"<Cmd>transcript.follow<CR>"` or functions. Use `{default = true}` when removing a bundled binding. Indexed lists and conversations still use their existing adapters. Keep `scope` only for legacy callbacks.
 
 ```lua
