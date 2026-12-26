@@ -22,6 +22,12 @@ async fn opencode_two_projects_and_followup() {
     two_projects_and_followup("opencode", &[]).await;
 }
 
+#[tokio::test]
+#[ignore = "runs three model turns and saves two sessions in the current Antigravity profile"]
+async fn antigravity_two_projects_and_followup() {
+    two_projects_and_followup("antigravity", &[]).await;
+}
+
 async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
     let root = tempfile::tempdir().unwrap();
     let mut workspace = Workspace::default();

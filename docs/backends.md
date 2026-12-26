@@ -1,6 +1,6 @@
 # Lua backends
 
-The bundled [Codex](../runtime/lua/naive/backends/codex/init.lua), [Claude Code](../runtime/lua/naive/backends/claude/init.lua) and [OpenCode](../runtime/lua/naive/backends/opencode/init.lua) adapters use the same interface as a user module. A backend can share one JSON-RPC subprocess between its sessions or [start its own processes](#processes). Both speak newline-delimited JSON over stdio. The interface is experimental. HTTP and WebSocket are still future work.
+The bundled [Codex](../runtime/lua/naive/backends/codex/init.lua), [Claude Code](../runtime/lua/naive/backends/claude/init.lua), [OpenCode](../runtime/lua/naive/backends/opencode/init.lua) and [Antigravity](../runtime/lua/naive/backends/antigravity.lua) adapters use the same interface as a user module. A backend can share one JSON-RPC subprocess between its sessions or [start its own processes](#processes). Both speak newline-delimited JSON over stdio. The interface is experimental. HTTP and WebSocket are still future work.
 
 ## Try a backend without an agent
 
@@ -145,7 +145,7 @@ For each option, Naive uses the first value the backend offers from this list.
 4. The option's `default`.
 5. The first choice.
 
-Reuse the IDs of the bundled adapters where the meaning matches, so that a default for every backend also reaches yours. All three use `model` and `reasoning`. Codex and Claude Code also use `permissions` with the levels `read-only`, `workspace` and `full`.
+Reuse the IDs of the bundled adapters where the meaning matches, so that a default for every backend also reaches yours. All four use `model` and `reasoning`. Codex and Claude Code also use `permissions` with the levels `read-only`, `workspace` and `full`.
 
 The connection opens when a session without a conversation gets focus, so the options are ready before the first prompt. If a prompt leaves before the backend publishes them, `submit` receives the saved and configured values unchecked. Validate any value that grants permissions and fail the turn if it is unknown.
 
@@ -306,6 +306,15 @@ The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.
 
 **Not yet available.** You cannot choose several options for one question. MCP forms are declined. When a background command wakes Claude between turns, its reply appears after the history reloads, and it cannot ask for permission. The completion sound waits for that reply. A command that never ends, such as a development server, silences the turn that started it but not later ones. The work of subagents shows as one item.
 
+## Antigravity
+
+Install the Antigravity CLI, run `agy login` and check that `agy acp --help` works on your `PATH`. Choose **Antigravity** in `:agent` or set `naive.g.backend = "antigravity"`. The [adapter](../runtime/lua/naive/backends/antigravity.lua) uses the same [ACP client](../runtime/lua/naive/backends/acp/init.lua) as OpenCode. Each turn gets a private `agy acp` process with its own [Naive tools and instructions](agent-tools.md).
+
+- **Model and mode.** Before the first prompt, Naive reads `agy models` and groups thinking levels under their base model. Once a session opens, ACP supplies the choices for `model`, `mode` and `reasoning` (Antigravity’s `thought_level`). Select **Current** to leave a setting unchanged.
+- **Permissions.** Antigravity decides when to ask. Answer its requests in Naive. Use `mode=default` for your normal rules or `mode=plan` for planning. The `accept-edits` and `auto` modes can approve actions automatically. A shared `permissions` setting other than `full` blocks submission because the adapter cannot enforce it. Even with `full`, Naive keeps Antigravity’s own checks enabled.
+- **History.** Naive restores the full conversation with `session/load` without attaching tools. The next prompt resumes the saved ID. Follow-ups wait for the current answer when the CLI lacks steering.
+- **Scope.** You can reopen Antigravity sessions started in Naive. External import and the usage dialog do not include Antigravity.
+
 ## OpenCode
 
 Select **OpenCode** in `:agent` before sending a prompt. The [adapter](../runtime/lua/naive/backends/opencode/init.lua) runs `opencode acp` on your `PATH`. It uses OpenCode's account, project configuration and tools. Run `naive doctor` to check the executable.
@@ -321,4 +330,4 @@ Select **OpenCode** in `:agent` before sending a prompt. The [adapter](../runtim
 
 ## Verification
 
-Run `cargo test --locked -p naive-backend -p naive-cli -p naive-runtime -p naive-client`. The [replay](../crates/naive-backend/src/replay.rs) checks interleaved Codex responses. The [Claude Code replay](../crates/naive-backend/src/claude_replay.rs) follows messages recorded from the CLI, and its [process test](../crates/naive-backend/tests/claude.rs) runs a stand-in for it. The [OpenCode replay](../crates/naive-backend/src/opencode_replay.rs) checks ACP options, streaming, approvals, cancellation, history, follow-up delivery and MCP isolation. The [stdio test](../crates/naive-backend/tests/stdio.rs) replaces the program from Lua. The [configuration tests](../crates/naive-runtime/src/config/tests.rs) load a user module, submit a prompt and restore the saved provider after the default changes. The [live test](render.md#what-we-verified) requires explicit opt-in.
+Run `cargo test --locked -p naive-backend -p naive-cli -p naive-runtime -p naive-client`. The [replay](../crates/naive-backend/src/replay.rs) checks interleaved Codex responses. The [Claude Code replay](../crates/naive-backend/src/claude_replay.rs) follows messages recorded from the CLI, and its [process test](../crates/naive-backend/tests/claude.rs) runs a stand-in for it. The [OpenCode and Antigravity replay](../crates/naive-backend/src/opencode_replay.rs) checks ACP options, streaming, approvals, cancellation, history, follow-up delivery and MCP isolation. The [stdio test](../crates/naive-backend/tests/stdio.rs) replaces the program from Lua. The [configuration tests](../crates/naive-runtime/src/config/tests.rs) load a user module, submit a prompt and restore the saved provider after the default changes. The [live test](render.md#what-we-verified) requires explicit opt-in.

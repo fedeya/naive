@@ -57,7 +57,7 @@ fn doctor_uses_the_selected_configuration_and_its_lua_directory() {
     fs::write(dir.join("naive/init.lua"), "error('broken')").unwrap();
     assert!(naive(dir, &["doctor"], 1).contains("broken"));
     let report = naive(dir, &["doctor", "--clean"], 0);
-    for backend in ["codex", "claude", "opencode"] {
+    for backend in ["codex", "claude", "opencode", "antigravity"] {
         assert!(report.contains(&format!("Backend {backend}")));
     }
 

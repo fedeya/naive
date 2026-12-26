@@ -32,7 +32,7 @@ local function tool(state, update)
   local output = update.rawOutput
   local metadata = type(output) == "table" and output.metadata
   local child = type(metadata) == "table" and str(metadata.sessionId)
-  if child and child:match("^ses_[%w_%-]+$") then
+  if state.program == "opencode" and child and child:match("^ses_[%w_%-]+$") then
     item.data = item.data or {}
     item.data.agent = { id = child, title = item.title, provider = "opencode", spawn = true }
   end

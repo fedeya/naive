@@ -1,7 +1,7 @@
 -- OpenCode v2 exposes the session API through the CLI. Let it select the
 -- local database and handle authentication without opening a listening port.
 local worker = naive --[[@as Naive.Worker]]
-local transcript = require("naive.backends.opencode.transcript")
+local transcript = require("naive.backends.acp.transcript")
 local json = worker.json
 
 local function encode(value)
@@ -33,7 +33,7 @@ end
 
 -- Feed the same transcript builder as ACP to retain block IDs and folding.
 local function decode(messages)
-  local state = { turns = {} }
+  local state = { turns = {}, program = "opencode" }
   for i = #messages, 1, -1 do
     local message = messages[i]
     if message.type == "user" then

@@ -329,8 +329,16 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/opencode/history.lua"),
             ),
             (
-                "naive.backends.opencode.transcript",
-                include_str!("../../../runtime/lua/naive/backends/opencode/transcript.lua"),
+                "naive.backends.acp",
+                include_str!("../../../runtime/lua/naive/backends/acp/init.lua"),
+            ),
+            (
+                "naive.backends.acp.transcript",
+                include_str!("../../../runtime/lua/naive/backends/acp/transcript.lua"),
+            ),
+            (
+                "naive.backends.antigravity",
+                include_str!("../../../runtime/lua/naive/backends/antigravity.lua"),
             ),
             (
                 "naive.backends.questions",
