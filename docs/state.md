@@ -17,8 +17,8 @@ Keyboard, mouse, macros, plugins             Codex and filesystem
                   ┌──────────────┼──────────────┐
                   ▼              ▼              ▼
               Workspace       Client          View
-              sessions        mode            selection
-              drafts          focus           scroll
+              sessions        mode and focus  selection
+              submissions     drafts          scroll
               turns           history         follow output
                   └──────────────┼──────────────┘
                                  ▼
@@ -61,17 +61,20 @@ These are observations from source code at specific revisions. They show how eac
 
 | Owner | State | Lifetime |
 |---|---|---|
-| `naive-core` | Sessions, working directories, draft text and revision, pending submissions, and a local view of backend turns and items | Workspace |
-| `naive-client` | Mode, pending key sequence, active and previous session, dialog text and mode, navigation history, and unread state | Client |
+| `naive-core` | Sessions, working directories, submitted prompts, backend turns and items, and read acknowledgments | Workspace |
+| `SessionLocal` in `naive-core` | Draft text and revision, failed send flag and history restore limit | Session in one client |
+| `naive-client` | Mode, pending key sequence, active and previous session, dialog text and mode, navigation history, and draft undo | Client |
 | A view in `naive-client` | Selected object, reading position, and whether to follow new output | View instance, even while hidden |
 | `naive-tui` | Draft cursor per view and session, measured rows, render caches, and the last presented frame's click targets | Frontend |
 | Host and adapter tasks | Processes, connections, file handles, queues, and timers | Operation or connection |
 
-Two panes can show the same conversation. They share the draft and turn data, but one can follow the latest token while the other stays anchored to a hunk. Store the reading position as an item ID plus an offset into its content. The renderer maps that position to rows at the current width.
+Each client keeps its own drafts and reading positions. The [daemon protocol](../crates/naive-protocol/src/lib.rs) shares submitted prompts and session metadata. A client can acknowledge results through the last completion it saw with `MarkRead` without moving anyone else’s scroll position. Local SQLite saves drafts and anchors for local sessions only.
 
-The [current editor](../crates/naive-tui/src/editor.rs) keys its cursor by session. That works for one pane switching between projects. If we add multiple simultaneous draft editors, key it by `(WindowId, SessionId)` so each pane remembers where the user left off. Moving a cursor stays local. Editing text updates the shared draft.
+Two panes in the same client can show the same conversation. They share the draft and turn data, but one can follow the latest token while the other stays anchored to a hunk. Store the reading position as an item ID plus an offset into its content. The renderer maps that position to rows at the current width.
 
-One background process keeps the workspace and [persists metadata through SQLite](persistence.md). [Every attached terminal](server.md) sends input to it and shows the same frames, so navigation and focus are shared too. Separate workspaces can [use the same database](persistence.md#separate-workspaces), with one writer per session. Each backend remains authoritative for the conversation it ran.
+The [current editor](../crates/naive-tui/src/editor.rs) keys its cursor by session. That works for one pane switching between projects. If we add multiple simultaneous draft editors, key it by `(WindowId, SessionId)` so each pane remembers where the user left off. Moving a cursor stays local. Editing text updates that client’s draft.
+
+Today, one background process keeps the workspace and [persists metadata through SQLite](persistence.md). [Terminals attached to that process](server.md) still share one UI client. They send input to the same view and see the same frames, navigation and focus. Separate workspaces can [use the same database](persistence.md#separate-workspaces), with one writer per session. Each backend remains authoritative for the conversation it ran.
 
 The [keymap](../crates/naive-client/src/keymap.rs) resolves normal-mode sequences to native actions or callback IDs. Each input stream holds its own partial sequence. The leader is a configurable key. A dialog has its own mode and key sequences. Dismissing it drops its pending filesystem requests and leaves the editing mode intact.
 

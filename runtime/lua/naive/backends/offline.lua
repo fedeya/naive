@@ -1,5 +1,3 @@
--- Local preview reader. Only the selected thread IDs come from the workspace.
--- Never start a provider, resume a thread or execute a recorded command.
 local worker = naive --[[@as Naive.Worker]]
 local json = worker.json
 
@@ -14,8 +12,6 @@ local function locate(dir, depth, suffix)
   end
 end
 
--- Rollout item_completed records use the internal names for the public
--- thread items. Reuse the same Codex decoder for folds, tools and media.
 local function normalize(item)
   local kind = item.type
   item.type = kind:sub(1, 1):lower() .. kind:sub(2)
@@ -75,7 +71,6 @@ return {
   capabilities = { history = true },
   connect = function()
     local files, logs = {}, {}
-    -- Materialize video posters in the reader. The UI still has no processes.
     local images = require("naive.backends.images")
     worker.message_data = function(text, cwd) return images.message(text, cwd, false) end
     return {

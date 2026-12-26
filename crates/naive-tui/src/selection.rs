@@ -118,7 +118,6 @@ impl Press {
             MouseEventKind::Up(MouseButton::Left) => {
                 self.click.take().map_or(Follow::Cancel, Follow::Run)
             }
-            // The release never arrived.
             MouseEventKind::Moved | MouseEventKind::Down(_) => Follow::Cancel,
             _ => Follow::Consumed,
         }
@@ -133,7 +132,6 @@ impl Press {
         } else {
             (head, self.origin)
         };
-        // A drag that stays in one column of a table leaves the others out.
         let cell = |at: Position| {
             let found = self.lines.iter().find(|line| line.area.contains(at));
             found.and_then(|line| line.cell)
@@ -146,7 +144,6 @@ impl Press {
             let (mut left, mut right) = (area.left(), area.right());
             if area.y == from.y {
                 left = left.max(from.x).min(right);
-                // The second half of a wide character belongs to the first.
                 if left > area.left() && self.cells[(left - 1, area.y)].symbol().width() > 1 {
                     left -= 1;
                 }
@@ -178,7 +175,6 @@ impl Press {
                 ));
             }
         }
-        // A row of a table reads cell by cell, each from its first line.
         let mut starts: Vec<(Cell, u16)> = Vec::new();
         for (area, line) in &rows {
             if let Some(cell) = line.and_then(|line| line.cell)
@@ -219,7 +215,6 @@ impl Press {
             let cell = line.and_then(|line| line.cell);
             let before = std::mem::replace(&mut last, cell);
             match (before, cell) {
-                // The cell continues on this row. Its alignment is not text.
                 (Some(a), Some(b)) if a == b => {
                     let row = row.trim();
                     if !row.is_empty() && !text.ends_with(['\t', '\n']) && !text.is_empty() {
@@ -242,7 +237,6 @@ impl Press {
             };
             text.push_str(row);
         }
-        // A line break at the end would run a command pasted into a shell.
         text.truncate(text.trim_end().len());
         text
     }
@@ -302,7 +296,6 @@ mod tests {
         assert_eq!(drag(&mut down, 9, 0), Follow::Consumed);
         assert_eq!(drag(&mut down, 11, 0), Follow::Redraw);
         assert_eq!(down.text(), "one");
-        // Leaving the region selects up to its edge.
         assert_eq!(drag(&mut down, 0, 1), Follow::Redraw);
         assert_eq!(down.text(), "one two");
         assert_eq!(drag(&mut down, 90, 90), Follow::Redraw);
@@ -326,7 +319,6 @@ mod tests {
         assert_eq!(press.text(), "one two three\n日本");
         assert_eq!(drag(&mut press, 10, 2), Follow::Redraw);
         assert_eq!(press.text(), "one two three\n日");
-        // Starting on the second half still takes the whole character.
         let mut half = super::tests::press((10, 2), &lines);
         drag(&mut half, 12, 2);
         assert_eq!(half.text(), "日本");
@@ -374,17 +366,13 @@ mod tests {
         };
         let (text, areas) = select((0, 0), (12, 8));
         assert_eq!(text, "intro\na b c\t1\n\t22\nz");
-        // Borders and margins stay out of the highlight too.
         assert!(areas.contains(&Rect::new(2, 3, 3, 1)));
         assert!(areas.iter().all(|area| area.y == 0 || area.x >= 2));
-        // The ends of a selection cut the rows they touch, not the cells between.
         assert_eq!(select((4, 2), (8, 5)).0, "b c\t1\n\t2");
         assert_eq!(select((9, 2), (2, 3)).0, "c\t1");
-        // One column, across the rows of a cell and of the table.
         assert_eq!(select((2, 2), (2, 3)).0, "a b c");
         assert_eq!(select((9, 2), (9, 5)).0, "1\n22");
         assert_eq!(select((9, 5), (8, 2)).0, "1\n22");
-        // Another table has its own columns.
         assert_eq!(select((2, 5), (2, 8)).0, "\t22\nz");
         assert_eq!(select((0, 1), (12, 1)).0, "");
     }

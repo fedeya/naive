@@ -1,4 +1,3 @@
--- Build independent tables so legacy draft extensions cannot mutate readers.
 return function(text)
   text.normal = text.normal or {}
   text.visual = text.visual or {}

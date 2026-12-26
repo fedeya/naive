@@ -139,7 +139,6 @@ async fn tab_previews_and_pickers_return_to_the_same_pty() {
     tui.draw(&mut app, &mut runtime);
     assert!(tui.hits.dialog.is_some());
     assert!(!tui.pictures().borrow().terminal_keys);
-    // The prefix also owns its Escape inside a picker.
     tui.appearance.key_preview_delay = Duration::from_millis(300);
     prefix(&tx);
     key(&tx, KeyCode::Esc);
@@ -545,7 +544,6 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
             mouse(MouseEventKind::Down(left), area.x + 2, area.y + 1),
             "\x1b[<0;3;2M",
         ),
-        // The release lands on the conversation.
         (
             mouse(MouseEventKind::Up(left), 0, area.y + 1),
             "\x1b[<0;1;2m",
@@ -563,7 +561,6 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
         };
         assert_eq!(String::from_utf8(echo.bytes).unwrap(), expected);
     }
-    // Typing means that some window has the focus, even if it never said so.
     tx.try_send(Input::Event(1, Event::FocusLost)).ok().unwrap();
     assert!(next(&mut tui, &mut app).await.is_none());
     tui.draw(&mut app, &mut runtime);
@@ -635,7 +632,6 @@ async fn dragging_over_a_program_without_mouse_support_selects_its_unwrapped_lin
         };
         let panel = app.panel();
         let area = tui.hits.panels.iter().find(|(p, _)| *p == panel).unwrap().1;
-        // The first line wraps after its spaces and later inside a wide character.
         let width = usize::from(area.width);
         let long = format!("{}  {}界tail", "x".repeat(width - 2), "y".repeat(width - 1));
         let bytes = format!("\x1b[H\x1b[2J{long}\r\nnext\r\n").into_bytes();
@@ -681,7 +677,6 @@ async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
     tui.draw(&mut app, &mut runtime);
     let chat = app.panel();
     let (output, mut rx) = mpsc::channel(8);
-    // Job control gives each command its own foreground process group.
     let script = "stty raw -echo; set -m; head -c 1; cat";
     let spec = TerminalSpec {
         cwd: std::env::temp_dir(),

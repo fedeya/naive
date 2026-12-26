@@ -60,8 +60,6 @@ impl ListSpec {
         if row_height == 0 {
             return Err(Error::runtime("Lists need a positive row height"));
         }
-        // Only document layouts provide immutable rows. Re-parse handlers
-        // every scene, but reuse the index while that layout is current.
         let source = spec.get::<Table>("items")?;
         let rows = if let Some(old) =
             previous.filter(|old| old.document.is_some() && old.rows.source == source)
@@ -137,7 +135,6 @@ impl ListSpec {
         let selected = state
             .and_then(|state| {
                 let key = state.cursor.as_ref()?;
-                // Acting on an item can remove it. Stay where it was.
                 let next = || self.rows.keys.get(state.position).or(self.rows.keys.last());
                 let gone = !self.rows.items.contains_key(key);
                 if gone { next() } else { Some(key) }
@@ -154,8 +151,6 @@ impl ListSpec {
             .min(self.rows.keys.len().saturating_sub(1));
         let row = state.and_then(|list| {
             list.wheel?;
-            // Wheel movement keeps the cursor on its screen row. When switching
-            // back to keys, approach the center without scrolling backwards.
             let center = capacity / 2;
             let moved = current.saturating_sub(list.position.saturating_sub(list.row));
             Some(moved.clamp(list.row.min(center), list.row.max(center)))

@@ -84,7 +84,6 @@ end
 register("command", tool)
 register("tool", tool)
 register("agent", function(item, view)
-  -- A delegated task can outlive the turn that created it.
   local agent = type(item.data) == "table" and item.data.agent
   if type(agent) == "table" and colors[agent.status] then item.status = agent.status end
   return tool(item, view)
@@ -96,11 +95,9 @@ register("thinking", function(item, view)
   return { summary = { ui.span(icon .. title, "thinking") } }
 end)
 
--- How to display the text of each kind. The others show it unchanged.
 ---@type table<string, Naive.TextFormat>
 local formats = { message = "markdown", thinking = "markdown", edit = "diff" }
 
--- Choose a native formatter using metadata alone, even for very large logs.
 ---@type table<string, Naive.BodyRenderer>
 local bodies = {}
 
@@ -157,12 +154,9 @@ function bodies.tool(item, view)
   if data.tool == "Grep" then return { format = "search" } end
 end
 
--- Compose an item from blocks instead of drawing it as usual. The key is the
--- kind of the item. Return nil to leave one alone.
 ---@type table<string, Naive.ItemRenderer>
 local items = {}
 
--- A prompt that a plugin sent says where it comes from. The key is that kind.
 ---@type table<string, Naive.ItemRenderer>
 local origins = {}
 
@@ -194,7 +188,6 @@ function items.prompt(item, view)
   if not data then return end
   local origin = data.origin
   local render = origin and origins[origin.kind]
-  -- Never hide the text of a prompt that did not arrive.
   if item.status ~= "running" and item.status ~= "completed" then return end
   local blocks = render and render(item, view)
   if data.previous_provider and data.provider and data.previous_provider ~= data.provider then
@@ -222,7 +215,6 @@ function items.prompt(item, view)
   return blocks
 end
 
--- Adjacent gaps collapse to the larger of the two.
 local blocks = {
   prompt = {
     background = "prompt", prefix = ui.span("› ", "muted", true),
@@ -231,7 +223,6 @@ local blocks = {
   message = { margin = 2, before = 1, after = 1 },
 }
 
--- Keep the spinner to one cell so narrow splits have room for the stop action.
 ---@type Naive.Line[]
 local frames = {}
 for i, dot in ipairs({ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }) do
@@ -245,7 +236,6 @@ local function render(turn)
   return blocks
 end
 
--- Also returns whether to ask the function. Skip the one that changes nothing.
 local function version(fn)
   if not versions[fn] then
     serial = serial + 1
@@ -273,6 +263,7 @@ return {
   spinner = { interval = 90, frames = frames },
   progress = {
     sending = { ui.span("Sending…", "muted") },
+    handoff = { ui.span("Handing off…", "muted") },
     connecting = { ui.span("Connecting…", "muted") },
     resuming = { ui.span("Resuming…", "muted") },
     working = { ui.span("Working…", "muted") },

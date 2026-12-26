@@ -17,8 +17,6 @@ local function heading(plugin, open, cells)
   }
 end
 
--- Align short lists of commands when they fit. Keep the Markdown wrapping
--- and bullets on narrower screens.
 local function align_commands(lines, cells)
   local commands, left, right = {}, 0, 0
   for _, line in ipairs(lines) do
@@ -38,7 +36,6 @@ end
 local function details(plugin, cells)
   local text = plugin.readme ~= "" and plugin.readme or plugin.desc
   local lines = ui.markdown(text, cells, { styles = { text = "muted", ["markdown.heading"] = "text" } })
-  -- The plugin name already heads the expanded section.
   local title = lines[1]
   if title and title.heading == 1 and #title == 1 and title[1].text:lower() == plugin.name:lower() then
     table.remove(lines, 1)
@@ -136,7 +133,6 @@ return function()
           end
           if plugin ~= plugins[#plugins] then add({}) end
         end
-        -- Reflowing an earlier README must not move the cursor to another plugin.
         if selected and selected.plugin.module == module then
           cursor = math.min(#rows, header + cursor - selected.header)
         end

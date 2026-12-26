@@ -1,10 +1,7 @@
--- A resource owns snapshots and mappings. A slot owns reading positions,
--- including the last position in each projection it has shown.
 return function(lent, entry_for)
   local api, ui = {}, naive.ui
   local keys = lent.reader_keys
   require("naive.text_keys")(keys)
-  -- Consume edit attempts before workspace fallbacks (notably interrupt).
   keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
   keys.motions.za = "fold"
   keys.operators.d, keys.operators.c = "delete", "change"
@@ -92,13 +89,17 @@ return function(lent, entry_for)
 
   local hooks, waiting = {}, {}
   function naive.keymap.after_setup(run)
+    lent.outside_render("naive.keymap.after_setup")
     assert(type(run) == "function")
     local hook = { run = run }
     hooks[#hooks + 1] = hook
     for buffer, data in pairs(models) do
       if data.ready and not data.entry.disposed then run(buffer) end
     end
-    return function() hook.run = nil end
+    return function()
+      lent.outside_render("removing a keymap setup hook")
+      hook.run = nil
+    end
   end
 
   function lent.finish_buffers(value)
@@ -131,6 +132,7 @@ return function(lent, entry_for)
   end
 
   function api._map(mode, keys, callback, opts, motion)
+    lent.outside_render("changing buffer mappings")
     local data = model(opts.buffer)
     assert(not opts.expr or type(callback) == "function", "expr mappings require a function")
     assert(not opts.target or opts.target == "item", "expected item target")
@@ -159,8 +161,6 @@ return function(lent, entry_for)
     if row then return { item = row.item, line = row.line, byte = row.byte } end
   end
 
-  -- Split the source runs at the reader's byte boundaries, never at
-  -- character counts or the display width of a preceding wide glyph.
   local function fragments(line, source)
     if not line.spans then return end
     local part, base = 1, 0
@@ -187,8 +187,6 @@ return function(lent, entry_for)
     end
   end
 
-  -- A layout contains only data. Never retain the renderer or action
-  -- closures of an earlier scene. A fold changes just this reader's layout.
   local function layout(data, width, folds)
     local source = lent.source()
     local rows, by_id, lines, logical, first = {}, {}, {}, {}, {}
@@ -210,8 +208,6 @@ return function(lent, entry_for)
         local indent = gutter + inset
         local room = math.max(1, width - indent)
         local text, suffix = line.text
-        -- A closed preview indexes only the visible prefix. Use the same
-        -- grapheme boundaries as normal layout, including wide characters.
         if item.preview and folded then
           can_fold = can_fold or naive.str.width(text) > room
           if not can_fold and text:find("%c") then
@@ -285,8 +281,6 @@ return function(lent, entry_for)
     return wraps[lo].index
   end
 
-  -- Refresh may reorder unrelated items. Only keep a selection if every
-  -- covered line survives, in order, with the same source bytes.
   local function unchanged(prior, view, at, start)
     local before = prior.layout
     if not at or not prior.marked then return false end
@@ -323,7 +317,6 @@ return function(lent, entry_for)
       view = layout(data, width, folds)
     end
     local rows = view.rows
-    -- Adopt pending motion only from this reader's last published rows.
     local old, mark = prior.cursor, prior.anchor
     if prior.layout and prior.layout.by_id[cursor] then
       if cursor ~= prior.selected then old = prior.layout.by_id[cursor] end
@@ -332,7 +325,6 @@ return function(lent, entry_for)
     local motion = prior.motion
     if motion then old, mark = motion.cursor, motion.anchor end
     local at, start = locate(view, old), locate(view, mark)
-    -- If an edit shortened a line, keep a valid grapheme boundary.
     local function clamp(pos, index)
       if not index then return end
       local row = rows[index]
@@ -341,11 +333,8 @@ return function(lent, entry_for)
       result.byte = lent.source_byte(view.source, index, pos.byte)
       return result
     end
-    -- A resize can change a closed preview's visible prefix without
-    -- changing its logical identity. Reproject the endpoints in that case.
     if start and (prior.fold_changed or prior.layout.revision ~= view.revision)
       and not unchanged(prior, view, at, start) then
-      -- Never export a range covering replacement text.
       start = nil
     end
     if at then old = clamp(old, at) end
@@ -368,7 +357,6 @@ return function(lent, entry_for)
     if reveal then
       scrolling = true
     elseif start and (scrolling or (prior.scrolled and not motion and cursor == prior.selected)) then
-      -- The active end may be offscreen until the next keyboard motion.
       scrolling = true
     elseif scrolling and at > 0 then
       local visible = math.max(top, math.min(top + height - 1, at))
@@ -376,8 +364,6 @@ return function(lent, entry_for)
     else
       top = math.max(1, math.min(top, at), at - height + 1)
     end
-    -- A wider row can start before the original viewport byte. Keep
-    -- that byte so narrowing again restores the same portion of the line.
     local origin = top == previous_top and clamp(prior.top, top) or rows[top]
     local state = motion or prior
     local reader = {
@@ -615,8 +601,6 @@ return function(lent, entry_for)
     return spec
   end
 
-  -- Commit only mounts from the last successful pass. A hidden host still
-  -- owns its slots, but no action can use its old presentation.
   local function publish(live, drawn, frames, mounted, visible, composed)
     presented = {}
     for _, frame in ipairs(frames) do
@@ -629,8 +613,6 @@ return function(lent, entry_for)
     end
     local pins = {}
     for key, slot in pairs(slots) do
-      -- No layout was published during cover or error recovery. Real window
-      -- closure still releases every slot even if the root keeps failing.
       local closed = slot.host and live[slot.host] ~= slot.resource
       local removed = composed and (not slot.host or drawn[slot.host]) and not presented[key]
       if closed or removed then

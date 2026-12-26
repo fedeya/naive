@@ -534,7 +534,9 @@ Use `naive.sessions.list({ link_prefix = "my-plugin:", writable = true })` to ch
 
 The session may have changed by the time a background lookup returns. Read `naive.sessions.list({ id = id, writable = true })[1]` before applying a change. The ID filter selects a single local slot before checking ownership or copying session data. The result is empty if the session is missing, deleted, held by another workspace or excluded by `link_prefix`. Each snapshot includes `busy` and `has_draft`.
 
-`naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
+Use `naive.sessions.list({ active = true })[1]` for the current session or `naive.sessions.list({ uuid = uuid })[1]` for a persistent session ID. The host filters before copying snapshots. All supplied filters must match. An invalid UUID or a missing active session produces an empty list. Omitting `active` or setting it to false leaves the selection unrestricted by focus.
+
+`naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach. Call `naive.cancel_timer(callback)` with the same function to remove its pending timer. A callback that already started can still finish. Check the owner or request identity before applying late results. Stop subscriptions and cancel timers when the owner is disposed.
 
 Timer, process and network callbacks run without requesting a frame. This includes event listeners dispatched by a timer and actions resumed after I/O. Naive redraws for changes to sessions, windows and dialogs, for notifications and for callback errors.
 
@@ -547,6 +549,30 @@ naive.system({ "git", "branch", "--show-current" }, { cwd = cwd }, function(resu
   naive.ui.redraw()
 end)
 ```
+
+### Loading data for renderers
+
+**Migration for plugins** — Calling `naive.defer`, `naive.ui.redraw`, listener registration, filesystem I/O, image decoding, `naive.system` or network setup during rendering now raises a Lua error. This includes workspace and row renderers, floats, previews and transcript components. Use an action or a resource lifecycle callback when you know when to start work. For data discovered while drawing, create a loader during setup and return cached content while it runs.
+
+```lua
+local ui = naive.ui
+local cache = {}
+local request = ui.loader(function(path)
+  if cache[path] then return end
+  cache[path] = naive.fs.read(path) or "Unavailable"
+  ui.redraw()
+end)
+
+local function preview(path)
+  if cache[path] then return cache[path] end
+  request(path)
+  return "Loading…"
+end
+```
+
+`local request, pending = ui.loader(load, limit)` creates a queue for one loader. A successful render callback publishes its requests. If the callback fails, its requests are discarded. Outside rendering, requests enter the queue immediately. Each key schedules a separate action. Calling `request(key, value)` again before that action starts replaces its value. Keys can be strings or integers. The optional positive integer limit drops additional distinct keys when the queue is full. Retry on the next redraw.
+
+`pending(key)` reports queued work until the action starts. It excludes requests still inside the current render and work already running. Track in-flight I/O separately, check that the owner is still live, and request a redraw when the result changes. Scope caches to their owner or bound their size. The render checks cover common APIs and leave ordinary Lua state under plugin control.
 
 ### Schedules
 
@@ -626,7 +652,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 
 | Group | What clearing it removes |
 |---|---|
-| `handoff` | [Agent handoffs](backends.md#switching-agents), including context, thread resumption, option recall and resume labels. |
+| `handoff` | [Agent handoffs](backends.md#switching-agents), including context, thread resumption and option recall. |
 | `idle` | `session.idle`, along with the completion sounds and notices that listen to it. |
 | `moves` | [Following agents](projects.md#when-a-session-moves) to other directories, and the move after `move_to_worktree`. Remove that tool too. |
 | `opencode_moves` | Moving the OpenCode session after Naive moves its own. |
@@ -718,7 +744,7 @@ Use `naive.dispatch(name, event)` when you need the result before continuing. It
 | Event | Writable fields | When it runs |
 |---|---|---|
 | `session.before_backend_change` | `remember`, `cancelled` | Before changing from `event.from` to `event.to`. Set `remember` to save and restore options by provider. |
-| `session.agent_label` | `label` | While rendering a pending switch. Keep this callback synchronous and free of side effects. |
+| `session.agent_label` | `label` | While rendering a pending switch. The label defaults to the selected agent’s name. Keep this callback synchronous and free of side effects. |
 | `session.before_prepare` | `source` | Before choosing the directory of a session. Replace the [checkout source](projects.md#where-new-sessions-run) for that session only. |
 | `session.before_submit` | `text`, `context`, `resume`, `cancelled` | Before sending a new turn, including background follow-ups. A cancelled or failed listener stops delivery and preserves an untouched draft. |
 
@@ -769,6 +795,7 @@ end
   - To put several images on one line, reserve spaces in its text and set `line.graphics = { { column = 0, pixels = left[i].pixels }, { column = 24, pixels = right[i].pixels } }`. These strips draw over the text at zero-based columns. A file browser can show adjacent thumbnails and use the click column to open one.
 - `ui.image { thumbnail = image, on_click = callback }` centers a [thumbnail](transcript.md#image-previews) in the available space, preserving its aspect ratio. A plugin can use it in a full-screen viewer or next to text in a report dialog. The optional callback receives the one-based image row.
   - Set `zoom` to choose the scale in terminal pixels per pixel of the original file. `zoom = 1` shows the actual size. `x` and `y` choose the image point at the center, from 0 to 1. The view stops at the edges of the image and centers a side that fits. Without `ctx.cell` there are no pixels to measure, so the image fits the view.
+  - A small scaled image may need less than one terminal cell. For example, `ui.image { thumbnail = icon, zoom = 0.75 }` draws a 16×16 icon at 12×12 pixels. For a fully visible image that needs fractional cells, the native painter can resample the thumbnail colors and place the result at pixel offsets. It limits each extra raster to 10,240 pixels (the thumbnail sample budget). Larger scaled placements use whole cells and reuse the transmitted graphic. The original at 100% uses its own pixels directly.
   - `on_scroll(step, at)` works as in `ui.text`, also on the margins. `on_drag(columns, rows)` reports the cells moved since the last call with the left button down and continues outside the view. The plugin decides what each gesture does.
 - `ui.field { placeholder = ... }` places the text field. A dialog can have one.
 - `ui.rule()` draws a line that joins the frame around it.
@@ -839,8 +866,9 @@ local branch, status = naive.task.all({
 - With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues bytes exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
 - `opts.binary = true` preserves stdout bytes, including NUL and invalid UTF-8, in the Lua string `result.stdout`. Add `opts.on_stdout` to receive the bytes as they arrive, in one string split anywhere. Protocols such as LSP, whose messages do not end in a newline, need this. Stderr stays text. Use binary capture for Git blobs or screenshots.
-- From a suspendable action or exit callback, `naive.image.decode(bytes)` returns a thumbnail for `ui.image` or `ui.image_rows`. Decoding runs on a worker with the transcript’s [image limits and cache](transcript.md#image-previews). It returns nil for unsupported or oversized data or a full queue. The bytes can come from any source. Pass a [placeholder’s source](transcript.md#image-previews) instead of bytes to read the measured file on the decoder thread.
+- From a suspendable action or exit callback, `naive.image.decode(bytes)` returns a thumbnail for `ui.image` or `ui.image_rows`. Decoding runs on a worker with the transcript’s [image limits and cache](transcript.md#image-previews). If the shared queue is full, the action stays suspended until a slot opens. Unsupported, oversized, missing or changed inputs return nil. The bytes can come from any source. Pass a [placeholder’s source](transcript.md#image-previews) instead of bytes to read the measured file on the decoder thread.
 - `naive.image.original(thumbnail)` waits in the same way and returns a copy of the thumbnail with all the pixels of its source, for `ui.image` with a `zoom`. Show the preview until it is ready. It returns nil if the workspace no longer has the source. Call `image.graphic:release()` when you finish, because the pixels can take up to 24 MiB. See the [viewer](../runtime/lua/naive/images.lua) for an example.
+- Both image calls share one decoder per workspace with four queue slots. Cancelling the calling task stops it from waiting and skips work that has not started. An active decode can finish, but its result is discarded. The viewer cancels its original image request on close and leaves shared thumbnail loads running.
 - The result contains `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Check `result.error` and `result.code` in either form.
 - The callback form returns a process with a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
 
@@ -1365,7 +1393,7 @@ Document actions can move the active reader with `ctx.reader:move(pos)`, select 
 
 Document positions use zero-based byte columns. `ctx.document:slice(first, last)` reads a half-open interval up to 64 KiB. `ctx.document:advance_bytes(first, offset)` converts a byte displacement to a position in the same snapshot. Draft readers use one-based byte indices into `ctx.text`. A draft edit resolves its target again for dot replay. User actions and yanks are never repeated.
 
-Use `naive.keymap.after_setup(function(buf) ... end)` to match `buf.key` and `buf.resource` after the owner installs local mappings. It runs once per buffer, including existing ones, and returns an unsubscribe function.
+Use `naive.keymap.after_setup(function(buf) ... end)` to match `buf.key` and `buf.resource` after the owner installs local mappings. It runs once per buffer, including existing ones, and returns an unsubscribe function. Register and remove hooks and change buffer mappings outside render callbacks.
 
 ### Plugin windows
 
@@ -1629,7 +1657,7 @@ naive.transcript.spinner = {
 }
 ```
 
-Set `naive.transcript.progress` entries in `init.lua` to customize the activity row. Each [backend progress or activity key](backends.md#turn-events) can have a string or an array of spans. Keys without an entry have no label. [Custom projections](transcript.md#choosing-which-blocks-to-show) can still read delivery progress through `turn.progress` and temporary activity through `turn.activity`. The default footer shows `reconnecting`, `retrying` or `compacting` beside the spinner when no prompt is awaiting delivery.
+Set `naive.transcript.progress` entries in `init.lua` to customize the activity row. Each [backend progress or activity key](backends.md#turn-events) can have a string or an array of spans. During a switch, the footer uses `naive.transcript.progress.handoff` in place of the delivery label until the selected agent accepts the prompt. Keys without an entry have no label. [Custom projections](transcript.md#choosing-which-blocks-to-show) can still read delivery progress through `turn.progress` and temporary activity through `turn.activity`. The default footer shows `reconnecting`, `retrying` or `compacting` beside the spinner when no prompt is awaiting delivery.
 
 ```lua
 naive.transcript.progress.resuming = { naive.ui.span("Reopening session…", "info") }
@@ -1846,8 +1874,9 @@ The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix wi
 
 ### Chat references
 
-Type `@` at the start of a word to search files and other sessions. Matching agent names appear first and stay in the prompt. Press `Tab` or click to insert a result. For example, type `/spawn codex Review @composer` and choose `composer.lua` to give Codex a relative path in a background task.
+Type `@` at the start of a word to search models, files and other sessions. Matching agent names appear first and stay in the prompt. Press `Tab` or click to insert a result. For example, type `/spawn codex Review @composer` and choose `composer.lua` to give Codex a relative path in a background task.
 
+- [Models](../runtime/lua/naive/sources/agents.lua) appear once you type part of a model name or ID, such as `@neon`, `@astra` or `@opus`. Use `@opus:opencode` to narrow the results to one provider. Only loaded catalogs are searched. Open the agent once if its models are missing. Selecting a match shows a label like `@Opus 5.5` in the draft and sends `@[Opus 5.5](model:claude:claude-opus-5-5)` to the current chat. Ask the agent to delegate work to that model. The mention alone leaves the chat model unchanged and starts no task.
 - [Files](../runtime/lua/naive/sources/files.lua) use [FFF](https://github.com/dmtrKovalenko/fff) to search relative paths in the session directory. For example, `@cmpsr` can find `src/composer.lua`. Naive displays up to 50 matches in FFF order and inserts the path without uploading any contents. The source shares an index per directory, caches results for three seconds and drops its index reference after one idle minute.
 - [Sessions](../runtime/lua/naive/sources/sessions.lua) match a title or project name, most recently updated first. The composer shows `@Review the picker` and stores `@[Review the picker](session:UUID)`. The UUID keeps the reference stable across title changes. Move the cursor into the mention to inspect or edit the full text. The agent can request [recent messages](agent-tools.md#session-references) during this turn. The menu hides sessions when the tool is disabled.
 
@@ -1868,7 +1897,7 @@ table.insert(require("naive.references").sources, {
 })
 ```
 
-The composer matches a label prefix or text anywhere in the detail. It replaces the last word with the chosen `text` and a space. The `items` callback runs during rendering. Return cached rows and an optional empty-list hint, and use `naive.defer` to schedule any I/O. An optional `enabled()` callback can hide a source.
+The composer matches a label prefix or text anywhere in the detail. It replaces the last word with the chosen `text` and a space. The `items` callback runs during rendering. Return cached rows and an optional empty-list hint, and request missing data with a [loader](#loading-data-for-renderers). An optional `enabled()` callback can hide a source.
 
 ### Search files from Lua
 
@@ -1933,7 +1962,7 @@ display(engine:complete(ctx, display))
 
 The first call immediately returns `items`, `range`, `pending` and an optional `hint`. When a pending source refreshes its cache, the engine repeats the query and passes the new result to the callback. A newer query on the same engine supersedes earlier callbacks. Use a fresh context for each edit.
 
-A source waiting on I/O can return `{}, "Loading…", true`. Schedule work with `naive.defer`, store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback and should call `naive.ui.redraw()` when results arrive. Cache in-flight lookups to avoid starting a process for each frame.
+A source waiting on I/O can return `{}, "Loading…", true`. Request work with a [loader](#loading-data-for-renderers), store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback and should call `naive.ui.redraw()` when results arrive. Cache in-flight lookups to avoid starting a process for each frame.
 
 ## Lua workspace
 

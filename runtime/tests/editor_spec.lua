@@ -2,8 +2,6 @@ local t = require("test")
 local editor = require("naive.editor")
 local links = require("naive.links")
 
--- Run the real actions with synthetic processes. `files` maps a path to its
--- first bytes, or to false for a directory.
 local function setup(app, files)
   app:open("/work/project")
   local seen = { terminals = {}, remote = {}, external = {}, shown = {} }
@@ -36,7 +34,6 @@ naive.keymap.set("n", "Q", function()
   for _, action in ipairs(links.actions("message", text)) do links.open(action.value) end
 end)
 
--- Click every link in a reply, from an action as the transcript does.
 local function click(app, reply)
   text = reply
   app:feed("Q")

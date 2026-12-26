@@ -43,7 +43,7 @@ Naive uses the configured default until a turn is acknowledged. SQLite then reco
 
 Call `naive.sessions.set_backend(name)` between turns. The picker changes the selected provider and restores its options. The last agent to accept a prompt remains `session.conversation_provider` until the next acceptance. A returning provider gets its own most recent native ID. Always verify that ID before sending, and start a fresh thread when it is nil even if the adapter has a cached thread for this session.
 
-The [handoff plugin](../runtime/lua/naive/handoff.lua) listens for [ordered events](ui.md#ordered-events). Choosing an agent sets the option policy and updates the label. Only `session.before_submit` selects a thread and requests earlier pages. A returning agent receives up to `session.unseen_turns` accepted turns. If the previous send failed before acknowledgement, `session.send_failed` lets the plugin start a fresh thread on the next explicit send.
+The [handoff plugin](../runtime/lua/naive/handoff.lua) listens for [ordered events](ui.md#ordered-events). Choosing an agent sets the option policy. Only `session.before_submit` selects a thread and requests earlier pages. A returning agent receives up to `session.unseen_turns` accepted turns. If the previous send failed before acknowledgement, `session.send_failed` lets the plugin start a fresh thread on the next explicit send.
 
 Configure the defaults in `init.lua`. The byte budget applies to chat before quoting. Tool output and reasoning are excluded.
 

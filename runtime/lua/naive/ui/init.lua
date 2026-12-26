@@ -6,14 +6,13 @@ ui.highlight = require("naive.ui.theme")
 ---@type Naive.Root
 local root
 
--- Return the installed function so plugins can wrap an existing view.
 ---@overload fun(): Naive.Root
 ---@param render Naive.Root
 function ui.root(render)
   if render == nil then return root end
   assert(type(render) == "function", "ui.root expects a render function")
-  root = render
   ui.redraw()
+  root = render
 end
 
 ---@param kind "row"|"column"|"list"|"input"|"split"|"windows"|"frame"|"field"|"image"
@@ -25,8 +24,6 @@ local function constructor(kind)
   end
 end
 
--- An optional component may return nil in the middle of a table literal.
--- Lua's length operator can stop at any hole, so collect the actual indices.
 local function container(kind)
   return function(spec)
     local count, last = 0, 0

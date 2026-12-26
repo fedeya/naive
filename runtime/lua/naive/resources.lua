@@ -1,5 +1,3 @@
--- Rust owns the split trees. Lua pins mounted handles, including hidden
--- windows, and owns the model and the private state of each view.
 return function(lent, request)
   local M, ui, windows = {}, naive.ui, naive.windows
   local events = require("naive.events")
@@ -18,8 +16,6 @@ return function(lent, request)
     return entry
   end
 
-  -- Handles first seen in a session or terminal snapshot already have an
-  -- owner. Their provider supplies the same view contract as a Lua factory.
   local function entry_for(resource)
     local entry = specs[resource]
     if entry then return entry end
@@ -238,8 +234,6 @@ return function(lent, request)
   local restart = require("naive.resources_restart")(provider_for, specs, views)
   M._pack, M._unpack = restart.pack, restart.unpack
 
-  -- Reconcile once after composing the complete frame. Hidden leaves
-  -- retain their state. The first and last visible views drive events.
   function ui._finish_windows(live, retained, session, drawn, frames, composed)
     local visible_resources = {}
     for id, resource in pairs(live) do

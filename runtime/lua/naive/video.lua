@@ -1,6 +1,5 @@
 local containers = { mp4 = "mov", m4v = "mov", mov = "mov", mkv = "matroska", webm = "matroska" }
 
--- Composite a play button on the first frame, including for text terminals.
 local poster = table.concat({
   "[0:V:0]scale=640:360:force_original_aspect_ratio=decrease[frame]",
   "color=black:s=64x64,format=yuva420p,"
@@ -22,11 +21,9 @@ function M.key(path, stat)
 end
 
 function M.frame(path, key)
-  -- A restored message can outlive the file the worker measured.
   if key and key ~= M.key(path, naive.fs.stat(path)) then return end
   local container = containers[path:lower():match("%.([a-z0-9]+)$")]
   if not container then return end
-  -- Only read the open file descriptor, even for media with external references.
   local result = naive.system({
     "ffmpeg", "-nostdin", "-v", "error", "-threads", "2",
     "-protocol_whitelist", "fd", "-f", container, "-i", "fd:",

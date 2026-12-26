@@ -34,8 +34,6 @@ enum Match {
 }
 
 impl Grammar {
-    // Inspect only keys here. Which-key and stale input must never call an
-    // expression, an object reader or a command to find out what may follow.
     fn visit(
         &self,
         frame: Option<&Table>,
@@ -404,8 +402,6 @@ impl Stream {
         Ok(())
     }
 
-    // Only the mounted reader can tell whether this command found a target.
-    // Keep its suffix inaccessible until that reader reports success.
     fn continuation(&self, mut tail: VecDeque<(char, bool)>) -> Result<Option<Function>> {
         if tail.is_empty() {
             return Ok(None);
@@ -616,8 +612,6 @@ impl Stream {
                     return Ok(Step::Pending(waiting));
                 }
                 if let Match::Complete(lhs, entry) = found {
-                    // Single workspace defaults on an empty prompt stay available
-                    // to the client, which may have rebound them independently.
                     if !claimed
                         && matches!(view, TextView::Draft { text: "", .. })
                         && name == "n"
@@ -662,8 +656,6 @@ impl Stream {
                             };
                             return self.finish(frame.as_ref(), target);
                         } else {
-                            // Only a successful tagged result may continue an
-                            // expansion. A plain action can replace the focus.
                             if name == "x" && frame.is_none() {
                                 cmd.reader_key = Some((lhs.clone(), entry.get("version")?));
                             }
@@ -727,7 +719,6 @@ impl Stream {
 impl TextStream for Stream {
     fn key(&mut self, view: TextView, mode: Mode, ch: char) -> std::result::Result<Step, String> {
         if !self.pending() {
-            // A later physical key supersedes any still-suspended action.
             self.reply = Default::default();
             self.expansions = 0;
         }

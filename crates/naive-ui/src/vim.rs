@@ -36,7 +36,6 @@ pub trait Source {
         let span = if shape == Shape::Line {
             self.line_start(a)..self.line_end(b)
         } else if shape == Shape::Character {
-            // On a blank line the character under the cursor is the newline.
             a..self.after(b)
         } else {
             a..self.after(b).min(self.line_end(b))
@@ -132,8 +131,6 @@ pub trait Source {
             }
         };
         let at = self.normal(dest);
-        // Only relative cursor steps need to advance. Operators still use
-        // the raw endpoint, and an adjacent till can succeed in place.
         if cmd.action == Op::Move {
             match target {
                 "left" | "back" | "BACK" if at >= i => return None,
@@ -414,7 +411,6 @@ pub fn word(s: &(impl Source + ?Sized), i: usize, motion: char) -> usize {
     }
 }
 
-// Both operator-pending and visual mode use half-open grapheme ranges.
 pub fn object(
     s: &(impl Source + ?Sized),
     i: usize,
@@ -451,8 +447,6 @@ pub fn object(
     };
     let mut stack = Vec::new();
     let mut escaped = false;
-    // Scan out from the cursor for pairs. A quote needs escape parity
-    // from the beginning of this line only.
     let mut from = i;
     if open == close {
         from = s.line_start(i);

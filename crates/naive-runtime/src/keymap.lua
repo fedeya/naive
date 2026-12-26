@@ -1,4 +1,3 @@
--- Record edits in order. Rust resolves <leader> and <prefix> using the final startup settings.
 ---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"t"|"x"|"o", expr: boolean, repeat_ms?: integer, object?: boolean, scope?: Naive.Scope }
 ---@class Naive.KeyBatch
 ---@field edits? Naive.KeyEdit[]
@@ -99,7 +98,6 @@ naive = { g = settings, motions = motions, keymap = {
     hint = function(action) return host and host.hints[action] end,
 } }
 
--- Commands and mappings can be registered in either order.
 ---@param edits Naive.KeyEdit[]
 local function resolve(edits)
     local labels = {}

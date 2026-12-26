@@ -1,8 +1,5 @@
 local import = require("naive.import")
 
--- A tool cannot start programs or attach a conversation itself, so do that in an
--- action of its own. `after` only runs while the call is alive, so a cancelled
--- call starts nothing else. It receives nothing if the time runs out.
 ---@param deadline integer
 ---@param work fun(done: fun(...))
 ---@param after fun(...): table
@@ -17,7 +14,6 @@ local function step(deadline, work, after)
   return check()
 end
 
--- Shorter than the host's limit for a tool, to answer with what is done.
 local function deadline() return os.time() + 40 end
 
 local function check_text(args, name)
@@ -86,7 +82,6 @@ naive.tools.register("find_external_sessions", {
           id = id(item), title = item.title and import.clean(item.title), source = item.source,
           backend = item.backend, cwd = item.cwd, project = item.project,
           stage = item.stage,
-          -- The same unit as list_sessions.
           updated_at = item.updated and math.floor(item.updated) * 1000000,
         }
       end
@@ -124,7 +119,6 @@ naive.tools.register("import_sessions", {
       for _, item in ipairs(items) do
         if wanted[id(item)] then
           wanted[id(item)] = nil
-          -- The last one created leads the sidebar, so finish with the most recent.
           table.insert(chosen, 1, item)
         end
       end

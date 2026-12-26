@@ -8,11 +8,8 @@ local windows = naive.windows
 
 local modal = require("naive.modal")
 local spec = modal.workspace.spec
--- A selected turn is read-only. Do not fall through to the normal interrupt.
 spec.visual.x = "ignore"
 
--- Conversation copies exclude tool logs and private reasoning. A diff is
--- available separately when the backend supplies an edit body.
 local function messages(kind)
   return function(turns)
     local lines = {}

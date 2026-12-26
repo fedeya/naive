@@ -91,7 +91,6 @@ impl FloatSpec {
             ),
             FloatAction::Scroll { view, step, at } => {
                 let pointer = lua.create_table()?;
-                // The center of the cell is the best guess within it.
                 pointer.set("x", f64::from(at.column) + 0.5)?;
                 pointer.set("y", f64::from(at.row) + 0.5)?;
                 pointer.set("width", at.width)?;
@@ -204,7 +203,6 @@ fn layout(
         list.clear();
     }
     for ((node, target), mut area) in tree.layout(columns, rows).map_err(Error::external)? {
-        // A view that does not fit is hidden instead of spilling out.
         if area.x >= columns || area.y >= rows {
             area = Bounds::default();
         }
@@ -279,7 +277,7 @@ fn parse(
             };
             let source = node.get("thumbnail")?;
             let image = FloatNode::Image {
-                thumbnail: crate::workspace::parse_thumbnail(&source, 128, 40)?,
+                thumbnail: crate::workspace::parse_thumbnail(&source, 128, 40)?.into(),
                 viewport: viewport(&node, &source, cell)?,
                 clickable: target.click.is_some(),
                 scrollable: target.scroll.is_some(),
@@ -347,7 +345,6 @@ fn viewport(node: &Table, source: &Table, cell: Option<(u16, u16)>) -> Result<Op
 }
 
 fn text_lines(value: Value, rows: u16) -> Result<Vec<Line>> {
-    // A wrapped preview can be longer than the dialog. Its owner bounds it.
     let limit = rows.max(1000);
     let Value::Table(_) = &value else {
         let Value::String(text) = &value else {
