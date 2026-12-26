@@ -303,12 +303,11 @@ Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace.
 cargo run --locked -- --config examples/browser.lua
 cargo run --locked -- --config examples/board.lua
 cargo run --locked -- --config examples/run.lua
-cargo run --locked -- --config examples/epic.lua
 cargo run --locked -- --config examples/net.lua
 cargo run --locked -- --config examples/websocket.lua
 ```
 
-The [epic plugin](examples/epic.lua) turns a session into the [coordinator of a larger piece of work](docs/projects.md#coordinate-an-epic). It delegates the work and keeps shared notes. Tell the agent to turn the conversation into an epic, or type `:epic` and what you want done in a new session.
+Naive also has optional plugins that you turn on in `init.lua`. `require("naive.epic").setup()` lets you turn a session into the [coordinator of a larger piece of work](docs/projects.md#coordinate-an-epic). It delegates the work and keeps shared notes. Tell the agent to turn the conversation into an epic, or type `:epic` and what you want done in a new session.
 
 ### Panel focus
 

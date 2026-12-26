@@ -1,6 +1,16 @@
 local t = require("test")
-local example = package.searchpath("test", package.path):gsub("runtime/tests/test%.lua$", "examples/epic.lua")
-local epic = dofile(example)
+local epic = require("naive.epic")
+
+local function enabled()
+  for _, tool in ipairs(naive.tools.list("/work")) do
+    if tool.name:find("epic", 1, true) then return true end
+  end
+  return require("naive.sessions").decorators.epic ~= nil
+end
+local before = enabled()
+epic.setup()
+
+t.it("stays off until setup", function() t.eq({ false, true }, { before, enabled() }) end)
 
 local notes = "# Login\n\n## Plan\n\n- Port tokens\n- Swap middleware\n\n## Decisions\n\n## Open questions\n"
 

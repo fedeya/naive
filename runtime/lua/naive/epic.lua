@@ -1,4 +1,4 @@
--- Run with: naive --config examples/epic.lua
+-- Off until init.lua calls require("naive.epic").setup().
 -- "Turn this into an epic"      the agent starts one from the current session.
 -- :epic Move login to the API   does the same from a command, or from scratch.
 -- :epics                        shows the tasks and notes, or lists every epic.
@@ -549,7 +549,7 @@ local function edit(id)
   end
 end
 
-naive.resources.register("epic", {
+local resource = {
   open = function(uri)
     local id = uri:match("^epic://([%w-]+)$")
     local text = id and read(id)
@@ -610,7 +610,7 @@ naive.resources.register("epic", {
   end,
   save = function() return true end,
   restore = function() return { split = "right", collapse_below = 100 } end,
-})
+}
 
 -- Start ------------------------------------------------------------------
 
@@ -700,13 +700,11 @@ local function show()
   end)
 end
 
-naive.commands.add("epic", function(text) start(text and squash(text) or "") end,
-  { desc = "Turn this session into an epic", args = "optional" })
-naive.commands.add("epics", show, { desc = "Show the tasks and notes of an epic" })
-
 -- Mark the coordinator in the sidebar. Finished tasks leave that list, so the
 -- count is the only trace of them there. The rows below show what needs you.
-organize.decorators.epic = function(session, sessions)
+---@param session Naive.Session
+---@param sessions Naive.Session[]
+local function decorate(session, sessions)
   if not session.links[link] then return end
   local tasks = M.tasks(sessions, session.id)
   return { mark = ui.span("◆", "info"), detail = #tasks > 0 and ("%d/%d"):format(done(tasks), #tasks) or nil }
@@ -714,10 +712,12 @@ end
 
 -- Agents -----------------------------------------------------------------
 
-naive.instructions.add("epic", function(ctx)
+---@param ctx Naive.AgentContext
+---@return string?
+local function instruct(ctx)
   if ctx.links[link] then return ctx.tools.update_epic and guide(M.coordinator, "coordinator", ctx.cwd) .. "\n\n" .. M.staffing() end
   if ctx.tools.start_epic and ctx.links["naive:subagent"] ~= "spawn" then return M.offer end
-end)
+end
 
 ---@param text string
 ---@return string
@@ -728,7 +728,8 @@ end
 
 -- A task starts without its parent's conversation, so its first prompt has the
 -- notes. Later prompts of the coordinator and its tasks have what changed.
-naive.group("epic", { clear = true }):on("session.before_submit", function(event)
+---@param event Naive.SubmitEvent
+local function inform(event)
   local session = event.session
   if event.cancelled or not (delegated(session) or session.links[link]) then return end
   local _, id = M.find(naive.sessions.list(), session.id)
@@ -743,7 +744,7 @@ naive.group("epic", { clear = true }):on("session.before_submit", function(event
   end
   if now ~= known then naive.sessions.set_link(session.id, known_link, now) end
   if context then event.context = event.context and event.context .. "\n\n" .. context or context end
-end, { desc = "Give each task the notes of its epic" })
+end
 
 -- A decision can change what a running task should do, so do not wait for its
 -- next turn. Several changes in a row arrive together.
@@ -912,17 +913,18 @@ local function register()
     end,
   })
 end
-register()
 
 -- Setup ------------------------------------------------------------------
 
 local options = {
   directory = "string", sections = "table", order = "table", folded = "table",
   item_chars = "number", context_bytes = "number", poll_ms = "number", preferences = "string",
-  coordinator = "string", offer = "string", task = "string",
+  coordinator = "string", offer = "string", task = "string", watch = "table",
 }
+local enabled = false
 
----Change the options at the top of this file. The plugin also works without it.
+---Turn epics on, with any of the options at the top of this file. Call it
+---again to change them.
 ---@param opts? table
 function M.setup(opts)
   for name, value in pairs(opts or {}) do
@@ -931,6 +933,15 @@ function M.setup(opts)
   end
   for name, value in pairs(opts or {}) do M[name] = value end
   register()
+  if enabled then return end
+  enabled = true
+  naive.resources.register("epic", resource)
+  naive.commands.add("epic", function(text) start(text and squash(text) or "") end,
+    { desc = "Turn this session into an epic", args = "optional" })
+  naive.commands.add("epics", show, { desc = "Show the tasks and notes of an epic" })
+  organize.decorators.epic = decorate
+  naive.instructions.add("epic", instruct)
+  naive.group("epic", { clear = true }):on("session.before_submit", inform, { desc = "Give each task the notes of its epic" })
 end
 
 return M

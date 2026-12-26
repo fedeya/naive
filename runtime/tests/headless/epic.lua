@@ -1,4 +1,4 @@
--- Runs with examples/epic.lua as its configuration.
+-- Runs with require("naive.epic").setup() as its configuration.
 local app = naive.headless.new({ width = 130, height = 30 })
 local function shows(text) assert(app:screen():find(text, 1, true), app:screen()) end
 

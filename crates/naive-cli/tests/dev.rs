@@ -188,17 +188,20 @@ fn scripts_drive_independent_clients_without_saving() {
 }
 
 #[test]
-fn epic_example_follows_its_tasks_and_shares_notes() {
+fn epics_follow_their_tasks_and_share_notes() {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let path = |file| root.join(file).to_str().unwrap().to_owned();
+    let config = dir.path().join("epic.lua");
+    fs::write(&config, "require('naive.epic').setup()").unwrap();
     dev(
         dir.path(),
         &[
             "--config",
-            &path("examples/epic.lua"),
+            config.to_str().unwrap(),
             "run",
-            &path("runtime/tests/headless/epic.lua"),
+            root.join("runtime/tests/headless/epic.lua")
+                .to_str()
+                .unwrap(),
         ],
     );
 }
