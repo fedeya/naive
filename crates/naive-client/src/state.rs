@@ -74,13 +74,13 @@ impl App {
             session.map(|s| s.id)
         };
         let previous = state.previous.and_then(id_at);
-        app.active = state.active.and_then(id_at);
-        app.previous = previous;
+        app.view.active = state.active.and_then(id_at);
+        app.view.previous = previous;
         if let Some(id) = previous {
             app.visit(id);
         }
         // Another client may have deleted the active one.
-        let first = app.active.or_else(|| app.recent());
+        let first = app.view.active.or_else(|| app.recent());
         let first = first.map_or(Command::NewSession, Command::Focus);
         (app, first)
     }
@@ -93,7 +93,7 @@ impl App {
         let parent = record
             .parent_uuid
             .and_then(|uuid| self.session_by_uuid(uuid));
-        let id = self.workspace.restore(
+        let id = self.projection.workspace.restore(
             record.directory,
             Record {
                 uuid: Some(record.uuid),
@@ -117,11 +117,12 @@ impl App {
             },
         );
         if let Some(anchor) = record.anchor {
-            self.workspace
+            self.projection
+                .workspace
                 .restore_window(id, record.anchor_window.unwrap_or_default());
-            self.anchors.insert(id, anchor);
+            self.view.anchors.insert(id, anchor);
             if let Some(item_id) = record.anchor_item_id {
-                self.pending_anchor_ids.insert(id, item_id);
+                self.view.pending_anchor_ids.insert(id, item_id);
             }
         }
         id
@@ -143,7 +144,9 @@ impl App {
                 if locks.owned(index) {
                     // A read-only viewer can acknowledge our latest result.
                     if record.summary.read_at > s.summary.read_at {
-                        self.workspace.mark_read(id, record.summary.read_at);
+                        self.projection
+                            .workspace
+                            .mark_read(id, record.summary.read_at);
                         changed = true;
                     }
                     continue;
@@ -151,7 +154,7 @@ impl App {
                 if record.deleted {
                     self.forget(id);
                     changed = true;
-                } else if self.workspace.sync(
+                } else if self.projection.workspace.sync(
                     id,
                     record.directory,
                     Record {
@@ -192,12 +195,16 @@ impl App {
 
     /// Read turns that another client finished while this session was visible.
     pub(super) fn refresh_history(&mut self) -> Effect {
-        self.active
+        self.view
+            .active
             .filter(|&id| {
-                self.workspace.get(id).is_some_and(|s| s.outdated())
-                    && !self.offline.contains_key(self.backend(id))
+                self.projection
+                    .workspace
+                    .get(id)
+                    .is_some_and(|s| s.outdated())
+                    && !self.projection.offline.contains_key(self.backend(id))
             })
-            .and_then(|id| self.workspace.load_history(id))
+            .and_then(|id| self.projection.workspace.load_history(id))
             .map_or(Effect::None, Effect::Agent)
     }
 
@@ -206,6 +213,7 @@ impl App {
         self.locks.as_ref().is_some_and(|locks| {
             !locks.owned(id.index())
                 && self
+                    .projection
                     .workspace
                     .get(id)
                     .is_some_and(|s| locks.reserved(s.uuid))
@@ -214,7 +222,7 @@ impl App {
 
     pub(super) fn claim(&mut self, session: SessionId) -> bool {
         if self.reserved(session) {
-            self.notice = Some(IN_USE.into());
+            self.view.notice = Some(IN_USE.into());
             return false;
         }
         self.claim_row(session)
@@ -226,14 +234,14 @@ impl App {
             .as_ref()
             .is_none_or(|locks| locks.acquire(session.index()));
         if !owned {
-            self.notice = Some(IN_USE.into());
+            self.view.notice = Some(IN_USE.into());
         }
         owned
     }
 
     /// Reloaded turns can hold fewer items than an interrupted live view.
     pub(super) fn prune_views(&mut self, session: SessionId) {
-        let Some(session) = self.workspace.get(session) else {
+        let Some(session) = self.projection.workspace.get(session) else {
             return;
         };
         let exists = |a: &Anchor| {
@@ -267,7 +275,7 @@ impl App {
             turn: a.turn + count,
             ..a
         };
-        if let Some(a) = self.anchors.get_mut(&session) {
+        if let Some(a) = self.view.anchors.get_mut(&session) {
             *a = shift(*a);
         }
         for view in self.panels.views_mut() {
@@ -282,8 +290,8 @@ impl App {
     }
 
     pub(super) fn resolve_anchor(&mut self, session: SessionId) {
-        let id = self.pending_anchor_ids.remove(&session);
-        let Some(anchor) = self.anchors.get_mut(&session) else {
+        let id = self.view.pending_anchor_ids.remove(&session);
+        let Some(anchor) = self.view.anchors.get_mut(&session) else {
             return;
         };
         let old = *anchor;
@@ -291,6 +299,7 @@ impl App {
             return;
         }
         let Some(turn) = self
+            .projection
             .workspace
             .get(session)
             .and_then(|s| s.turns.get(old.turn))
@@ -321,10 +330,18 @@ impl App {
     }
 
     pub fn saved_state(&self) -> SavedState {
+        // Focus indices refer to the compacted local list, not workspace slots.
+        let saved_index = |id| {
+            self.sessions()
+                .iter()
+                .filter(|s| s.host.is_none())
+                .position(|s| s.id == id)
+        };
         SavedState {
             sessions: self
                 .sessions()
                 .iter()
+                .filter(|s| s.host.is_none())
                 .map(|s| SavedSession {
                     directory: s.directory.clone(),
                     project: s.project.clone(),
@@ -347,7 +364,11 @@ impl App {
                     options: s.options.clone(),
                     backend: s.backend.clone(),
                     uuid: s.uuid,
-                    parent_uuid: s.parent.map(|id| self.sessions()[id.index()].uuid),
+                    parent_uuid: s
+                        .parent
+                        .map(|id| &self.sessions()[id.index()])
+                        .filter(|parent| parent.host.is_none())
+                        .map(|parent| parent.uuid),
                     stage: s.stage.clone(),
                     links: s.links.clone(),
                     context: s.context,
@@ -359,13 +380,13 @@ impl App {
                             .get(a.turn)
                             .and_then(|turn| turn.items.get(index))
                             .map(|item| &item.id)
-                            .or_else(|| self.pending_anchor_ids.get(&s.id))
+                            .or_else(|| self.view.pending_anchor_ids.get(&s.id))
                             .cloned()
                     }),
                 })
                 .collect(),
-            active: self.active.map(SessionId::index),
-            previous: self.previous.map(SessionId::index),
+            active: self.view.active.and_then(saved_index),
+            previous: self.view.previous.and_then(saved_index),
         }
     }
 }
@@ -375,6 +396,29 @@ mod tests {
     use super::*;
     use crate::{AgentEvent, Bounds, ItemStatus, Msg, Outcome};
     use naive_core::{HistoricalTurn, ItemInfo, ItemSnapshot};
+
+    #[test]
+    fn saved_state_skips_remote_slots_and_remaps_focus() {
+        let mut app = App::default();
+        let remote = app.projection.workspace.restore_on_host(
+            Some("lab".into()),
+            "/work".into(),
+            Record::default(),
+        );
+        let local = app.projection.workspace.create("/work".into());
+        app.view.active = Some(local);
+        app.view.previous = Some(remote);
+        let saved = app.saved_state();
+        assert_eq!(saved.sessions.len(), 1);
+        assert_eq!(saved.sessions[0].uuid, app.sessions()[local.index()].uuid);
+        assert_eq!(saved.active, Some(0));
+        assert_eq!(saved.previous, None);
+        app.view.active = Some(remote);
+        app.view.previous = Some(local);
+        let saved = app.saved_state();
+        assert_eq!(saved.active, None);
+        assert_eq!(saved.previous, Some(0));
+    }
 
     #[test]
     fn resolve_legacy_and_id_anchors_after_a_window_has_mounted() {

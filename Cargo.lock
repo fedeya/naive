@@ -2245,6 +2245,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "naive-protocol"
+version = "0.1.0"
+dependencies = [
+ "naive-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "naive-pty"
 version = "0.1.0"
 dependencies = [

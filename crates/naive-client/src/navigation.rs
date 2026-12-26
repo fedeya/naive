@@ -15,13 +15,18 @@ impl Bounds {
 impl App {
     /// The frontend reports the panels that can take focus, as it drew them.
     pub fn set_displayed(&mut self, panels: Vec<(PanelId, Bounds)>) {
-        self.displayed = panels;
+        self.view.displayed = panels;
     }
 
     /// The closest panel in that direction. Prefer the last conversation on ties.
     pub fn neighbor(&self, direction: Direction) -> Option<PanelId> {
-        let (_, from) = self.displayed.iter().find(|(p, _)| *p == self.panel())?;
-        self.displayed
+        let (_, from) = self
+            .view
+            .displayed
+            .iter()
+            .find(|(p, _)| *p == self.panel())?;
+        self.view
+            .displayed
             .iter()
             .filter(|(panel, _)| self.panel_available(*panel))
             .filter_map(|(panel, to)| {
