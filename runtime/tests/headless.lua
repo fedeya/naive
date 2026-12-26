@@ -1282,8 +1282,17 @@ tasks:lua([[
 tasks:lua([[
   local system = naive.system
   naive.system = function(argv, opts, done)
+    if argv[1] == "git" and argv[2] == "config" then
+      return done({ code = 0, stdout = "remote.origin.url git@github.com:demo/app.git" })
+    end
     if argv[1] ~= "gh" then return system(argv, opts, done) end
-    done({ code = 0, stdout = '[{"number":2,"title":"Add tabs","url":"https://github.com/demo/app/pull/2"}]' })
+    assert(argv[2] == "auth")
+    done({ code = 0, stdout = "test-token" })
+  end
+  naive.net.request = function(url, opts, done)
+    assert(url == "https://api.github.com/graphql" and opts.headers.Authorization == "Bearer test-token")
+    local items = { nodes = { { number = 2, title = "Add tabs", url = "https://github.com/demo/app/pull/2" } } }
+    done({ status = 200, body = naive.json.encode({ data = { repository = { items = items } } }) })
   end
 ]])
 tasks:feed("<Esc>i")
@@ -1740,7 +1749,8 @@ review:lua([[
   pr.comments[1].bodyHTML = pr.comments[1].bodyHTML .. screenshot
   downloads, lookups = 0, 0
   reads, files, merges, approvals, posts, replies, stacks = 0, 0, 0, 0, 0, 0, 0
-  naive.net.request = function(url, opts, done)
+  local function image(url, opts, done)
+    assert(not opts.headers)
     assert(opts.redirect == false)
     if opts.method == "HEAD" then
       assert(url == asset)
@@ -1752,13 +1762,19 @@ review:lua([[
     return done({ status = 200, headers = {}, body = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
   end
   naive.system = function(argv, opts, done)
-    assert(argv[1] == "gh" and opts.env.GH_HOST == "github.com")
+    assert(argv[1] == "gh" and argv[2] == "auth" and argv[3] == "token" and argv[5] == "github.com")
+    done({ code = 0, stdout = "test-token\n" })
+  end
+  naive.net.request = function(url, opts, done)
+    local path = url:match("^https://api%.github%.com/(.+)$")
+    if not path then return image(url, opts, done) end
+    assert(opts.redirect == false and opts.headers.Authorization == "Bearer test-token")
     local reply
-    if argv[3]:match("/files%?") then
+    if path:match("/files%?") then
       files = files + 1
-      reply = { { { filename = "src/main.lua", additions = 1, deletions = 1, patch = "@@ -1 +1 @@\n-old\n+new = function() return 42 end\n@@ -9 +9 @@\n-x\n+y" } } }
-    elseif argv[3] == "graphql" then
-      local input = naive.json.decode(opts.stdin)
+      reply = { { filename = "src/main.lua", additions = 1, deletions = 1, patch = "@@ -1 +1 @@\n-old\n+new = function() return 42 end\n@@ -9 +9 @@\n-x\n+y" } }
+    elseif path == "graphql" then
+      local input = naive.json.decode(opts.body)
       local vars = input.variables
       local function page(item, cursor)
         return { nodes = { item }, pageInfo = { hasNextPage = cursor ~= nil, endCursor = cursor } }
@@ -1833,22 +1849,21 @@ review:lua([[
         reply = { data = { repository = { pullRequest = { headRefOid = pr.headRefOid, reviewThreads = threads } } } }
       end
     else
-      assert(argv[6] == "--input" and argv[7] == "-")
-      local payload = naive.json.decode(opts.stdin)
-      if argv[3] == "repos/example/repo/issues/12/comments" then
-        assert(argv[5] == "POST" and payload.body == "Nice work!")
+      local payload = naive.json.decode(opts.body)
+      if path == "repos/example/repo/issues/12/comments" then
+        assert(opts.method == "POST" and payload.body == "Nice work!")
         posts, reply = posts + 1, { id = 99 }
-      elseif argv[3] == "repos/example/repo/pulls/12/reviews" then
-        assert(argv[5] == "POST" and payload.event == "APPROVE" and payload.commit_id == pr.headRefOid)
+      elseif path == "repos/example/repo/pulls/12/reviews" then
+        assert(opts.method == "POST" and payload.event == "APPROVE" and payload.commit_id == pr.headRefOid)
         approvals, reply = approvals + 1, { state = "APPROVED" }
       else
-        assert(argv[3] == "repos/example/repo/pulls/12/merge" and argv[5] == "PUT")
+        assert(path == "repos/example/repo/pulls/12/merge" and opts.method == "PUT")
         assert(payload.sha == pr.headRefOid and payload.merge_method == "squash")
         assert(payload.commit_title == "My title" and payload.commit_message == "My message")
         merges, pr.state, reply = merges + 1, "MERGED", { merged = true }
       end
     end
-    done({ code = 0, stdout = naive.json.encode(reply) })
+    done({ status = 200, headers = {}, body = naive.json.encode(reply) })
   end
 ]])
 review:click(41, 4)
@@ -2076,18 +2091,18 @@ assert(not review:screen():find("Files %(1%)") and review:screen():find("PR #12"
 -- selection, and a failed refresh keeps the previous snapshot read-only.
 review:lua([[
   local open = require("naive.links").open
-  system = naive.system
-  naive.system = function(_, _, done) late = done end
+  request = naive.net.request
+  naive.net.request = function(_, _, done) late = done end
   open("https://github.com/example/repo/pull/13")
 ]])
 review:wait(30)
 review:lua([[
-  naive.system = system
+  naive.net.request = request
   pr.state = "OPEN"
   require("naive.links").open("https://github.com/example/repo/pull/12")
 ]])
 eventually(review, function() return review:screen():find("Preview changes") end)
-review:lua([[late({ code = 1, stderr = "Stale failure" })]])
+review:lua([[late({ error = "Stale failure" })]])
 assert(review:screen():find("Preview changes") and not review:screen():find("Stale failure"), review:screen())
 -- Two windows share the snapshot and load different tabs independently.
 review:resize(116, 24)
@@ -2131,7 +2146,7 @@ review:wait(20)
 assert(not review:screen():find("Files %(1%)"), review:screen())
 review:lua([[
   assert(reads == before)
-  naive.system = function(_, _, done) done({ code = 1, stderr = "Login expired" }) end
+  naive.net.request = function(_, _, done) done({ status = 401, body = '{"message":"Login expired"}' }) end
   naive.sessions.focus(1)
 ]])
 eventually(review, function() return review:screen():find("Login expired") end)

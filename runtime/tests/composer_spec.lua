@@ -83,20 +83,23 @@ t.describe("Chat references", function()
     naive.g.statusline_git = false
     local start, finish, count
     naive.defer = function(ms, fn) if ms == 0 then start = fn end end
+    os.getenv = function() return nil end
     naive.system = function(argv, opts, done)
-      t.eq("pr", argv[2])
+      t.eq("git", argv[1])
       t.eq("/work", opts.cwd)
+      done({ code = 0, stdout = "remote.origin.url https://github.com/a/b.git" })
+    end
+    require("naive.github.api").references = function(repo, kind, done)
+      t.eq("pr", kind)
+      t.eq("a/b", repo)
       count = (count or 0) + 1
       finish = done
     end
     t.eq({}, completions(app, "See #pr:"))
     start()
     t.eq({}, completions(app, "See #pr:2"))
-    finish({ code = 0, stdout = [[
-      [{"number":23,"title":"Fix [UI]","url":"https://github.com/a/b/pull/23"},
-       {"number":2,"title":"Build","url":"https://github.com/a/b/pull/2"}]
-    ]] })
     local url = "https://github.com/a/b/pull/"
+    finish({ { number = 23, title = "Fix [UI]", url = url .. "23" }, { number = 2, title = "Build", url = url .. "2" } })
     t.eq({ "See " .. url .. "2 ", "See " .. url .. "23 " }, completions(app, "See #pr:2"))
     t.eq({ "@codex Review\n" .. url .. "23 " }, completions(app, "@codex Review\n#pr:[ui"))
     t.eq({}, completions(app, "#pr:missing"))
@@ -109,8 +112,12 @@ t.describe("Chat references", function()
     naive.defer = function(ms, fn)
       if ms == 0 then start = fn elseif ms == 10000 then retry = fn end
     end
-    naive.system = function(argv, _, done)
-      t.eq("issue", argv[2])
+    naive.system = function(_, opts, done)
+      local repo = opts.cwd == "/a" and "a/b" or "b/c"
+      done({ code = 0, stdout = "remote.origin.url https://github.com/" .. repo })
+    end
+    require("naive.github.api").references = function(_, kind, done)
+      t.eq("issue", kind)
       finish = done
     end
     local session = { cwd = "/a", ready = true }
@@ -120,15 +127,15 @@ t.describe("Chat references", function()
     session.cwd = "/b"
     complete("#issue:", session)
     start()
-    finish({ code = 1 })
-    late({ code = 0, stdout = '[{"number":1,"title":"Old","url":"https://github.com/a/b/issues/1"}]' })
+    finish(nil, "Access denied")
+    late({ { number = 1, title = "Old", url = "https://github.com/a/b/issues/1" } })
     local items, hint = complete("#issue:", session)
     t.eq({}, items)
     assert(hint:find("failed"))
     retry()
     complete("#issue:", session)
     start()
-    finish({ code = 0, stdout = '[{"number":3,"title":"New","url":"https://github.com/b/c/issues/3"}]' })
+    finish({ { number = 3, title = "New", url = "https://github.com/b/c/issues/3" } })
     t.eq("https://github.com/b/c/issues/3 ", complete("#issue:", session)[1].text)
   end)
 end)
