@@ -16,7 +16,19 @@ end
 
 local function session(id, parent, status, links)
   return { id = id, uuid = "s" .. id, parent = parent, status = status, provider = "codex",
-    title = "Task " .. id, links = links or { ["naive:subagent"] = "spawn" } }
+    title = "Task " .. id, links = links or { ["naive:subagent"] = "spawn" }, cwd = "/work" }
+end
+
+-- Links are only written after an action. Write them at once.
+local function use(sessions)
+  naive.sessions.list = function() return sessions end
+  naive.sessions.set_link = function(id, key, value) sessions[id].links[key] = value end
+end
+
+local function context(target)
+  local event = { session = target, text = "Work", context = "Earlier chat" }
+  naive.dispatch("session.before_submit", event)
+  return event.context
 end
 
 t.it("edits one section and leaves the rest of the notes alone", function()
@@ -90,7 +102,7 @@ t.it("shares notes with tasks through tools and their first prompt", function()
   local disk = files()
   disk["/epics/a.md"] = notes
   local sessions = { session(1, nil, "working", { ["epic:notes"] = "a" }), session(2, 1, "new"), session(3, nil, "new", {}) }
-  naive.sessions.list = function() return sessions end
+  use(sessions)
   local function call(id, name, args) return naive.tools.call(sessions[id], nil, name, args) end
   call(2, "update_epic", { section = "Decisions", add = "Opaque tokens" })
   local result = call(1, "read_epic", {})
@@ -113,22 +125,103 @@ t.it("shares notes with tasks through tools and their first prompt", function()
   call(2, "update_epic", { section = "Plan", remove = ("x"):rep(500) })
   assert(not pcall(call, 3, "read_epic", {}))
 
-  local function context(id)
-    local event = { session = sessions[id], text = "Work", context = "Earlier chat" }
-    naive.dispatch("session.before_submit", event)
-    return event.context
-  end
-  local text = context(2)
+  local text = context(sessions[2])
   assert(text:find("^Earlier chat\n\n") and text:find("> - Opaque tokens", 1, true), text)
-  t.eq("Earlier chat", context(1))
-  t.eq("Earlier chat", context(3))
+  assert(text:find("call watch_pull_request", 1, true), text)
+  naive.tools.remove("watch_pull_request")
+  assert(not context(sessions[2]):find("watch_pull_request", 1, true))
+  t.eq("Earlier chat", context(sessions[3]))
   epic.context_bytes = 40
   disk["/epics/a.md"] = ("é"):rep(100)
-  text = context(2)
+  text = context(sessions[2])
   assert(utf8.len(text) and text:find("truncated", 1, true), text)
-  -- A later prompt can rely on the conversation of the task.
-  sessions[2].saved = true
-  t.eq("Earlier chat", context(2))
+end)
+
+t.it("tells a session what changed in the notes since it last saw them", function()
+  local disk = files()
+  disk["/epics/a.md"] = notes
+  local sessions = { session(1, nil, "done", { ["epic:notes"] = "a" }), session(2, 1, "done"), session(3, 1, "new") }
+  sessions[1].saved, sessions[2].saved = true, true
+  use(sessions)
+  -- The start of the news, without the chat that another plugin added.
+  local function news(id)
+    return (context(sessions[id]):gsub("^Earlier chat\n*", ""):gsub("^The notes of this epic changed[^\n]*\n", ""))
+  end
+  local function update(id, section, add, remove)
+    naive.tools.call(sessions[id], nil, "update_epic", { section = section, add = add, remove = remove })
+  end
+  -- Sessions from before Naive kept track do not get everything as news.
+  t.eq({ "", "" }, { news(1), news(2) })
+  t.eq("", news(2))
+  update(1, "Decisions", "Opaque tokens")
+  update(1, "Plan", nil, "Port tokens")
+  -- Not its own changes, and only once.
+  t.eq("", news(1))
+  t.eq("- Decisions: Opaque tokens\n- 1 earlier note was changed or removed. Call read_epic if you relied on the old notes.", news(2))
+  t.eq("", news(2))
+  -- A change by hand counts. One that a session has not seen survives its own.
+  disk["/epics/a.md"] = disk["/epics/a.md"]:gsub("Swap middleware", "Swap  it\n  soon")
+  update(2, "Open questions", "Keep /v1?")
+  t.eq("- Plan: Swap it soon\n- 1 earlier note was changed or removed. Call read_epic if you relied on the old notes.", news(2))
+  assert(news(1):find("^%- Open questions: Keep /v1%?\n%- Plan: Swap it soon\n"))
+  -- Reading the notes is enough.
+  update(1, "Decisions", "Keep /v1")
+  naive.tools.call(sessions[2], nil, "read_epic", {})
+  t.eq("", news(2))
+  -- A first prompt has all the notes, and what came with it is not news later.
+  assert(news(3):find("> - Keep /v1", 1, true))
+  sessions[3].saved = true
+  t.eq("", news(3))
+  -- Notes without items, and a prompt that another plugin stopped.
+  disk["/epics/a.md"] = "# Login\n"
+  assert(news(2):find("^%- 4 earlier notes were"), news(2))
+  t.eq("", news(2))
+  disk["/epics/a.md"] = notes
+  local event = { session = sessions[2], text = "Work", cancelled = true }
+  local before = sessions[2].links["naive:epic:known"]
+  naive.dispatch("session.before_submit", event)
+  t.eq({ nil, before }, { event.context, sessions[2].links["naive:epic:known"] })
+end)
+
+t.it("tells running tasks at once about a new decision", function()
+  local disk = files()
+  disk["/epics/a.md"] = notes
+  local sessions = { session(1, nil, "working", { ["epic:notes"] = "a" }) }
+  for id = 2, 6 do
+    sessions[id] = session(id, 1, "working", { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" })
+    sessions[id].busy, sessions[id].steerable, sessions[id].saved = true, true, true
+  end
+  sessions[4].busy = false -- Done, so it hears with its next prompt.
+  sessions[5].links["naive:report"] = "stopped"
+  sessions[6].steerable = false
+  use(sessions)
+  for _, target in ipairs(sessions) do context(target) end
+  local timer, sent = nil, {}
+  naive.defer = function(_, fn) timer = fn end
+  local fail
+  require("naive.delegation").send = function(ctx, args)
+    assert(args.session_id ~= fail, "Not now")
+    sent[#sent + 1] = { ctx.session, args.session_id, args.message:match("\n(.*)$") }
+  end
+  local function update(id, section, add)
+    naive.tools.call(sessions[id], nil, "update_epic", { section = section, add = add })
+  end
+  update(1, "Plan", "Write docs")
+  t.eq(nil, timer)
+  -- Changes in a row arrive in one message, and not to the task that made them.
+  update(2, "Decisions", "Opaque tokens")
+  update(2, "Decisions", "Keep /v1")
+  timer()
+  t.eq({ { 1, "s3", "- Decisions: Opaque tokens\n- Decisions: Keep /v1" } }, sent)
+  -- The plan waits for the next prompt, without repeating the decisions.
+  t.eq("- Plan: Write docs", context(sessions[3]):match("last saw them:\n(.*)$"))
+  assert(context(sessions[4]):find("- Decisions: Keep /v1", 1, true))
+  -- A message that could not be sent is not lost.
+  sent, fail = {}, "s3"
+  update(1, "Decisions", "Drop cookies")
+  timer()
+  t.eq({ { 1, "s2", "- Decisions: Drop cookies" } }, sent)
+  assert(context(sessions[3]):find("- Decisions: Drop cookies", 1, true))
 end)
 
 t.it("instructs the coordinator and offers an epic elsewhere", function()
@@ -172,8 +265,7 @@ end)
 t.it("turns a conversation into an epic with what it already settled", function()
   local disk = files()
   local sessions = { session(1, nil, "working", {}), session(2, 1, "done"), session(3, nil, "working", {}) }
-  naive.sessions.list = function() return sessions end
-  naive.sessions.set_link = function(id, key, value) sessions[id].links[key] = value end
+  use(sessions)
   local function start(id, args) return naive.tools.call(sessions[id], nil, "start_epic", args) end
   for _, args in ipairs({ {}, { title = " " }, { title = "A", other = "B" }, { title = "A", items = "B" },
     { title = "A", items = { { section = "Other", text = "B" } } }, { title = "A", items = { { section = "Plan" } } },
@@ -189,7 +281,7 @@ t.it("turns a conversation into an epic with what it already settled", function(
   } })
   local text = "# Move login\n\n## Plan\n\n- Port tokens\n- Test expiry\n\n## Decisions\n\n- Keep /v1\n\n## Open questions\n"
   t.eq(text, result.notes)
-  t.eq(epic.coordinator .. "\n\n" .. epic.staffing(), result.instructions)
+  t.eq(table.concat({ epic.coordinator, epic.watch.coordinator, epic.staffing() }, "\n\n"), result.instructions)
   t.eq(text, disk["/epics/" .. sessions[1].links["epic:notes"] .. ".md"])
   -- Work that it delegated before counts too.
   t.eq("s2", naive.tools.call(sessions[1], nil, "read_epic", {}).tasks[1].session_id)

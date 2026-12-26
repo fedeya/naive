@@ -69,3 +69,28 @@ app:feed("<Esc>:epics<CR>")
 shows("1 of 2 done")
 app:feed("ggjjjjj<CR>")
 assert(app:screen():find("▾ 1 done[^\n]*\n[^\n]*✓ Port tokens"), app:screen())
+
+-- The next prompt of a task has what changed in the notes, once.
+local notes = naive.headless.new()
+notes:open("/work/api")
+notes:submit("Explain the login")
+notes:notify("reply", { session = 1, text = "It uses cookies" })
+notes:lua([[
+  naive.tools.call(naive.sessions.list()[1], nil, "start_epic", { title = "Move login" })
+  naive.on("session.before_submit", function(event) context = event.context end)
+  naive.sessions.create({ parent = 1, background = true, prompt = "Port tokens", title = "Port tokens",
+    links = { ["naive:subagent"] = "spawn" } })
+]])
+notes:notify("reply", { session = 2, text = "Ported" })
+notes:lua([[naive.tools.call(naive.sessions.list()[1], nil, "update_epic", { section = "Decisions", add = "Keep /v1" })]])
+local function prompt()
+  notes:lua([[
+    context = nil
+    naive.sessions.follow_up(2, "Go on")
+  ]])
+  notes:notify("reply", { session = 2, text = "Done" })
+end
+prompt()
+notes:lua([[assert(context:find("changed since you last saw them:\n%- Decisions: Keep /v1$"), context)]])
+prompt()
+notes:lua("assert(context == nil, context)")

@@ -123,6 +123,10 @@ The session is now the coordinator. It plans, [delegates the tasks](agent-tools.
 
 The notes are a Markdown file with a plan, decisions and open questions. They live in `epics/` in the [data directory](persistence.md#where-the-data-lives), outside your repository. Agents use `read_epic` and `update_epic`, and every new task starts with a copy. Deleting the coordinator leaves the file on disk.
 
+The coordinator and its tasks also hear what changed. Their next prompt includes the items that are new since they last saw the notes, whether an agent or you wrote them, and how many were removed. A new decision does not wait for that. A task that is running gets it as a message within a few seconds, if its agent accepts messages during a turn. Decisions that you write in the file yourself arrive with the next prompt.
+
+A task that opens a pull request is told to [watch it](agent-tools.md#watch-a-pull-request) and fix its checks. The coordinator hears when they pass or when the task is stuck.
+
 An epic survives a restart, with its notes, its tasks and an open `:epics` view. Nothing runs while Naive is stopped.
 
 To keep the notes readable, `update_epic` refuses items longer than 240 characters and open questions without a question mark. The error tells the agent where the text belongs. Open questions are for what you have to decide, each with a recommendation. Results stay in the task or its pull request, and work that is left goes in the plan. You can write anything in the file yourself.

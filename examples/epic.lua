@@ -24,6 +24,8 @@ local M = {
 }
 
 local link = "epic:notes"
+-- Which notes a session knows. The prefix keeps it out of the links that agents list.
+local known_link = "naive:epic:known"
 local questions = "Open questions"
 
 -- Delegated work, unlike a side chat or a subagent of the provider.
@@ -65,7 +67,24 @@ M.offer = [[
 Call start_epic only when the user asks for an epic or accepts your suggestion. Suggest one when the work has grown into several tasks that will take days.]]
 
 M.task = [[
-This task is part of an epic. Do only the task in the prompt. Record decisions that affect other tasks with update_epic, one sentence each. Your results go in your reply, not in the notes. Call read_epic for the latest notes. These are the notes at the start, for reference.]]
+This task is part of an epic. Do only the task in the prompt. Record decisions that affect other tasks with update_epic, one sentence each. Your results go in your reply, not in the notes. Naive tells you when the notes change.]]
+
+-- Added when the workspace has watch_pull_request.
+M.watch = {
+  coordinator = "A task that opens a pull request watches it and fixes its checks. You hear when they pass or when the task is stuck.",
+  task = "If you open a pull request, call watch_pull_request, so that you fix its checks yourself.",
+}
+
+---@param text string
+---@param role "coordinator"|"task"
+---@param cwd string
+---@return string
+local function guide(text, role, cwd)
+  for _, tool in ipairs(naive.tools.list(cwd)) do
+    if tool.name == "watch_pull_request" then return text .. "\n\n" .. M.watch[role] end
+  end
+  return text
+end
 
 -- Notes ------------------------------------------------------------------
 
@@ -186,6 +205,71 @@ function M.outline(text)
   local function place(entry) return not entry.name and -math.huge or rank[entry.name] or entry.at end
   table.sort(kept, function(a, b) return place(a) < place(b) end)
   return kept
+end
+
+-- What each session knows --------------------------------------------------
+
+-- A short name for a text, to tell which notes are new.
+---@param text string
+---@return string
+local function fingerprint(text)
+  local hash = 5381
+  for i = 1, #text do hash = (hash * 33 + text:byte(i)) & 0xffffffff end
+  return ("%08x"):format(hash)
+end
+
+---@param notes string
+---@param only? string Section.
+---@return {id: string, section: string, text: string}[]
+local function pieces(notes, only)
+  local list = {}
+  for _, part in ipairs(M.outline(notes)) do
+    for _, block in ipairs((not only or part.name == only) and part.blocks or {}) do
+      local section = part.name or "Notes"
+      list[#list + 1] = { id = fingerprint(section .. "\n" .. block.text), section = section, text = block.text }
+    end
+  end
+  return list
+end
+
+---What changed in the notes since a session last knew them.
+---@param known string "seen:" and the fingerprints, each one followed by a comma.
+---@param notes string
+---@param only? string Section. Nothing counts as removed then.
+---@return string? changes Nil when nothing did.
+---@return string known
+function M.changes(known, notes, only)
+  local lines, kept, count = {}, only and known or "seen:", 0
+  for _, piece in ipairs(pieces(notes, only)) do
+    local old = known:find(piece.id, 1, true)
+    if not old then lines[#lines + 1] = ("- %s: %s"):format(piece.section, squash(piece.text)) end
+    if not only or not old then kept = kept .. piece.id .. "," end
+    if old then count = count + 1 end
+  end
+  local removed = only and 0 or select(2, known:gsub(",", "")) - count
+  if removed > 0 then
+    lines[#lines + 1] = ("- %d earlier %s changed or removed. Call read_epic if you relied on the old notes."):format(
+      removed, removed == 1 and "note was" or "notes were")
+  end
+  return #lines > 0 and table.concat(lines, "\n") or nil, kept
+end
+
+-- A session knows what it writes itself.
+---@param known? string
+---@param before string
+---@param after string
+---@return string
+local function learned(known, before, after)
+  if not known then return (select(2, M.changes("", after))) end
+  local old, new = {}, {}
+  for _, piece in ipairs(pieces(before)) do old[piece.id] = true end
+  for _, piece in ipairs(pieces(after)) do new[piece.id] = true end
+  -- `seen:` has no comma after it, so the pattern skips it.
+  known = known:gsub("(%x+),", function(id) return old[id] and not new[id] and "" or nil end)
+  for id in pairs(new) do
+    if not old[id] then known = known .. id .. "," end
+  end
+  return known
 end
 
 -- Sessions ---------------------------------------------------------------
@@ -631,24 +715,60 @@ end
 -- Agents -----------------------------------------------------------------
 
 naive.instructions.add("epic", function(ctx)
-  if ctx.links[link] then return ctx.tools.update_epic and M.coordinator .. "\n\n" .. M.staffing() end
+  if ctx.links[link] then return ctx.tools.update_epic and guide(M.coordinator, "coordinator", ctx.cwd) .. "\n\n" .. M.staffing() end
   if ctx.tools.start_epic and ctx.links["naive:subagent"] ~= "spawn" then return M.offer end
 end)
 
--- A task starts without its parent's conversation. Later prompts can rely on
--- its own history, and on read_epic for what changed since.
+---@param text string
+---@return string
+local function shortened(text)
+  if #text <= M.context_bytes then return text end
+  return text:sub(1, utf8.offset(text, 0, M.context_bytes + 1) - 1) .. "\n[… truncated, call read_epic …]"
+end
+
+-- A task starts without its parent's conversation, so its first prompt has the
+-- notes. Later prompts of the coordinator and its tasks have what changed.
 naive.group("epic", { clear = true }):on("session.before_submit", function(event)
   local session = event.session
-  if session.saved or not delegated(session) then return end
+  if event.cancelled or not (delegated(session) or session.links[link]) then return end
   local _, id = M.find(naive.sessions.list(), session.id)
   local notes = id and read(id)
   if not notes then return end
-  if #notes > M.context_bytes then
-    notes = notes:sub(1, utf8.offset(notes, 0, M.context_bytes + 1) - 1) .. "\n[… truncated, call read_epic …]"
+  local known, context = session.links[known_link], nil
+  local changes, now = M.changes(known or "", notes)
+  if delegated(session) and not session.saved then
+    context = guide(M.task, "task", session.cwd) .. "\n\nThe notes at the start, for reference:\n> " .. shortened(notes):gsub("\n*$", ""):gsub("\n", "\n> ")
+  elseif known and changes then
+    context = "The notes of this epic changed since you last saw them:\n" .. shortened(changes)
   end
-  local context = M.task .. "\n> " .. notes:gsub("\n*$", ""):gsub("\n", "\n> ")
-  event.context = event.context and event.context .. "\n\n" .. context or context
+  if now ~= known then naive.sessions.set_link(session.id, known_link, now) end
+  if context then event.context = event.context and event.context .. "\n\n" .. context or context end
 end, { desc = "Give each task the notes of its epic" })
+
+-- A decision can change what a running task should do, so do not wait for its
+-- next turn. Several changes in a row arrive together.
+local decided = {}
+local function announce()
+  local epics, sessions = decided, naive.sessions.list({ writable = true })
+  decided = {}
+  for _, coordinator in ipairs(sessions) do
+    local id = coordinator.links[link]
+    local notes = id and epics[id] and read(id)
+    for _, task in ipairs(notes and M.tasks(sessions, coordinator.id) or {}) do
+      local session = task.session
+      local known = session.links[known_link]
+      local changes, now = M.changes(known or "", notes, "Decisions")
+      if known and changes and session.busy and session.steerable and session.links["naive:report"] == "pending" then
+        local sent = pcall(require("naive.delegation").send, { session = coordinator.id }, {
+          session_id = session.uuid,
+          message = "The decisions of this epic changed. Check whether they affect your task, and continue.\n" .. shortened(changes),
+        })
+        -- Otherwise its next prompt has them.
+        if sent then naive.sessions.set_link(session.id, known_link, now) end
+      end
+    end
+  end
+end
 
 ---@param ctx Naive.AgentContext
 ---@return Naive.Session coordinator
@@ -729,9 +849,10 @@ local function register()
       assert(ctx.links["naive:subagent"] ~= "spawn", "A delegated task cannot start an epic")
       local id = assert(create(args.title, args.items))
       naive.sessions.set_link(ctx.session, link, id)
+      naive.sessions.set_link(ctx.session, known_link, (select(2, M.changes("", assert(read(id))))))
       -- A running conversation only gets new instructions when it restarts.
       return {
-        notes = read(id), instructions = M.coordinator .. "\n\n" .. M.staffing(),
+        notes = read(id), instructions = guide(M.coordinator, "coordinator", ctx.cwd) .. "\n\n" .. M.staffing(),
         next = "Tell the user what you noted and which tasks you propose. Wait for their answer before you delegate.",
       }
     end,
@@ -751,6 +872,7 @@ local function register()
           state = task.state, pull_requests = pulls ~= "" and pulls or nil,
         }
       end
+      naive.sessions.set_link(ctx.session, known_link, (select(2, M.changes("", notes))))
       -- Repeat it where the next tasks are planned. The instructions can be days old.
       return { notes = notes, tasks = rows, staffing = coordinator.id == ctx.session and M.staffing() or nil }
     end,
@@ -779,7 +901,13 @@ local function register()
       if args.add then brief(args.section, args.add) end
       -- Read again on every call. Another task or the user may have edited it.
       local _, id, notes = current(ctx)
-      assert(write(id, M.edit(notes, args.section, args.add, args.remove)))
+      local edited = M.edit(notes, args.section, args.add, args.remove)
+      assert(write(id, edited))
+      naive.sessions.set_link(ctx.session, known_link, learned(ctx.links[known_link], notes, edited))
+      if args.section == "Decisions" and args.add then
+        decided[id] = true
+        naive.defer(2000, announce, true)
+      end
       return { section = args.section, updated = true }
     end,
   })
