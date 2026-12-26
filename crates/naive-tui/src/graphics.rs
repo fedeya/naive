@@ -519,9 +519,6 @@ impl Graphics {
         self.cell = cell.filter(|&(w, h)| w > 0 && h > 0);
     }
 
-    /// A resize frees obsolete uploads before sending replacements, so only IDs
-    /// visible across it survive. It can move a placement even if our coordinates
-    /// stayed the same, so it also rebuilds every placement for the same ID.
     pub fn paint(
         &mut self,
         strips: &[Strip],

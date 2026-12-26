@@ -314,10 +314,6 @@ impl Painter {
     }
 
     /// Bytes that turn the current contents into this picture, cropped to `size`.
-    ///
-    /// ED 2 also frees uploaded images in Ghostty and Kitty. With images on
-    /// screen, a resize uses ED 0 from home, which clears the text and leaves
-    /// placements to [`Graphics`](crate::graphics::Graphics).
     pub fn paint(&mut self, picture: &Picture, size: Size) -> io::Result<Vec<u8>> {
         let area = Rect::from((Position::ORIGIN, size));
         let cursor = picture.cursor.filter(|cursor| area.contains(*cursor));
