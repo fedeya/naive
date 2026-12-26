@@ -640,7 +640,11 @@ impl Workspace for Runtime {
             api.get::<Function>("_version")?.call(render)
         };
         let (version, custom) = version().unwrap_or_default();
-        naive_ui::TranscriptView { version, custom }
+        naive_ui::TranscriptView {
+            version,
+            custom,
+            cell: self.cell,
+        }
     }
 
     fn transcript_footer(
@@ -753,12 +757,15 @@ impl Workspace for Runtime {
         let select = || -> Result<ToolBody> {
             let result = render_tool(&self.lua, "bodies", item, mode, width)?;
             Ok(match result.get::<String>("format")?.as_str() {
-                "image" => ToolBody::Image(thumbnail(&result, &result)?),
+                "image" => ToolBody::Image(thumbnail(&result, &result, self.cell)?),
                 "markdown" if result.contains_key("images")? => {
                     let mut images = Vec::new();
                     for entry in result.get::<Table>("images")?.sequence_values::<Table>() {
                         let entry = entry?;
-                        images.push((entry.get::<usize>("offset")?, thumbnail(&entry, &result)?));
+                        images.push((
+                            entry.get::<usize>("offset")?,
+                            thumbnail(&entry, &result, self.cell)?,
+                        ));
                     }
                     images.sort_by_key(|entry| entry.0);
                     ToolBody::Illustrated(images)
@@ -1109,12 +1116,16 @@ pub(super) fn styled_rows(
     Ok(lines)
 }
 
-fn thumbnail(entry: &Table, bounds: &Table) -> Result<naive_ui::Thumbnail> {
-    let mut image = parse_thumbnail(
-        &entry.get("thumbnail")?,
-        bounds.get("columns")?,
-        bounds.get("rows")?,
-    )?;
+fn thumbnail(
+    entry: &Table,
+    bounds: &Table,
+    cell: Option<(u16, u16)>,
+) -> Result<naive_ui::Thumbnail> {
+    let source: Table = entry.get("thumbnail")?;
+    let mut image = parse_thumbnail(&source, bounds.get("columns")?, bounds.get("rows")?)?;
+    if let Some(cell) = cell {
+        image.cell = cell;
+    }
     image.action = entry.get::<Option<String>>("value")?.map(Into::into);
     Ok(image)
 }
@@ -1133,6 +1144,10 @@ pub(crate) fn parse_thumbnail(
         rows,
     )
     .ok_or_else(|| Error::runtime("Invalid image body"))?;
+    // Restored placeholders and decoded previews share the original dimensions.
+    if let (Ok(w @ 1..), Ok(h @ 1..)) = (source.get("width"), source.get("height")) {
+        image.size = (w, h);
+    }
     let graphic = match source.get("graphic")? {
         Value::String(key) => {
             let key = key.to_string_lossy();

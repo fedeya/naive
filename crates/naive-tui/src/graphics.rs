@@ -20,10 +20,22 @@ pub(crate) struct Strip {
 
 #[derive(Debug)]
 enum Layout {
-    Inline { first: u16, total: u16 },
-    Centered { bounds: Rect },
-    Viewport { bounds: Rect, view: Viewport },
-    Embedded { pane: Rect, placed: Embedded },
+    Inline {
+        first: u16,
+        total: u16,
+        cell: (u16, u16),
+    },
+    Centered {
+        bounds: Rect,
+    },
+    Viewport {
+        bounds: Rect,
+        view: Viewport,
+    },
+    Embedded {
+        pane: Rect,
+        placed: Embedded,
+    },
 }
 
 /// Where an embedded program put an image, measured in the pixels of its cells.
@@ -106,6 +118,7 @@ pub(crate) fn record(strips: &mut Vec<Strip>, area: Rect, row: &PixelRow) {
         layout: Layout::Inline {
             first: row.index,
             total: row.count,
+            cell: row.cell,
         },
     });
 }
@@ -306,16 +319,20 @@ impl Strip {
             }
             _ => {}
         }
-        // Fit within the shared cell layout even when clients use different fonts.
-        let (first, total) = match self.layout {
-            Layout::Inline { first, total } => (first, total),
-            _ => (0, self.area.height),
+        // The layout client already rounded the image to whole cells. Fitting
+        // again can lose rows when a tall image rounded down in width.
+        let (first, total, (w, h)) = match self.layout {
+            Layout::Inline { first, total, cell } => (first, total, cell),
+            // Centered previews use the default half-block aspect.
+            _ => (0, self.area.height, (1, 2)),
         };
-        let w = self.image.width as f64 / f64::from(cw);
-        let h = self.image.height as f64 / f64::from(ch);
-        let scale = (f64::from(self.area.width) / w).min(f64::from(total) / h);
-        let columns = ((w * scale).round() as u16).clamp(1, self.area.width);
-        let rows = ((h * scale).round() as u16).clamp(1, total);
+        let same_aspect = u32::from(w) * u32::from(ch) == u32::from(h) * u32::from(cw);
+        let bounds = (self.area.width, total);
+        let (columns, rows) = if same_aspect {
+            bounds
+        } else {
+            naive_ui::Thumbnail::fit_cells((self.image.width, self.image.height), bounds, (cw, ch))
+        };
         // Center once against the original bounds to avoid accumulating rounding
         // errors. Keep the placement inside the shared click and fallback area.
         let mut cells = match self.layout {
@@ -598,6 +615,7 @@ mod tests {
                     graphic: Some(graphic.clone()),
                     index,
                     count: 4,
+                    cell: (1, 2),
                 };
                 record(&mut strips, Rect::new(x, index - 1, 4, 1), &pixels);
             }
@@ -621,6 +639,31 @@ mod tests {
     }
 
     #[test]
+    fn scrolled_portrait_keeps_the_last_row_for_the_layout_client() {
+        // At 8x16, ten rows of this portrait round to two columns.
+        // Fitting again into two columns would leave only eight rows.
+        let strip = Strip {
+            image: Arc::new(Graphic {
+                width: 12,
+                height: 100,
+                ..Default::default()
+            }),
+            area: Rect::new(1, 0, 2, 1),
+            layout: Layout::Inline {
+                first: 9,
+                total: 10,
+                cell: (8, 16),
+            },
+        };
+        let screen = Rect::new(0, 0, 20, 10);
+        let last = strip.place(screen, (8, 16)).unwrap();
+        assert_eq!(last.cells, strip.area);
+        assert_eq!((last.y, last.height), (90, 10));
+        // Another client's taller font still fits within the shared layout.
+        assert!(strip.place(screen, (8, 20)).is_none());
+    }
+
+    #[test]
     fn inline_images_survive_scrolling_offscreen_until_eviction_or_resize() {
         use ghostty_vt::kitty::graphics::{RustPngDecoder, set_png_decoder};
         set_png_decoder(Some(Box::new(RustPngDecoder::new()))).unwrap();
@@ -633,7 +676,7 @@ mod tests {
                 key:"sample".into(), width:1,height:2, pixels: Pixels::Png,
                 data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==".into(),
             }),
-            area: Rect::new(5,2,8,8), layout: Layout::Inline { first:0, total:8 },
+            area: Rect::new(5,2,8,8), layout: Layout::Inline { first:0, total:8, cell: (1, 2) },
         };
         let mut graphics = Graphics::new(Some((8, 16)));
         let mut paint = |strips: &[Strip]| {
@@ -776,7 +819,11 @@ mod tests {
                 data: "A".repeat(4100).into(),
             }),
             area: Rect::new(5, 0, 16, 3),
-            layout: Layout::Inline { first: 2, total: 5 },
+            layout: Layout::Inline {
+                first: 2,
+                total: 5,
+                cell: (1, 2),
+            },
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, 13, 2));
         let mut out = Vec::new();

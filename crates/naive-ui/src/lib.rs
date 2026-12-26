@@ -60,6 +60,8 @@ pub struct TranscriptText {
 /// Which blocks a window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TranscriptView {
+    /// Pixel dimensions used to measure inline images.
+    pub cell: Option<(u16, u16)>,
     /// Changes with the function that chooses the blocks.
     pub version: u64,
     /// Whether to ask Lua. Otherwise every item shows in its original order.

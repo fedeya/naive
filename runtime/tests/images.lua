@@ -198,3 +198,29 @@ for _, width in ipairs({ 120, 50 }) do
   saved:click(x, y)
   assert(saved:screen():find("Esc close"), saved:screen())
 end
+
+-- The fallback and native placement must end on the same row, even when
+-- half-block rounding would add a row or the terminal has taller cells.
+for _, height in ipairs({ 0, 18, 24 }) do
+  local cell = height > 0 and { 9, height } or nil
+  local inline = naive.headless.new({ width = 94, height = 24, cell = cell })
+  inline:open("/work/example")
+  inline:submit("Show the color palette")
+  inline:notify("image", {
+    session = 1, name = "palette.png",
+    base64 = "iVBORw0KGgoAAAANSUhEUgAAAFAAAAAcCAIAAAB56a/tAAAAU0lEQVR4nO3PIRWAMAAFwJVZAUJMz4NemjkkNEJTA40kw0ffe1fgSm1bZDmPyHvPyLOPyNXXSBEWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhb+G/4AOIDTRJex3k8AAAAASUVORK5CYII=",
+  })
+  local left, top, right, bottom
+  for x, y, symbol in inline:cells() do
+    if symbol == "▀" then
+      left, top = left or x, top or y
+      right, bottom = x, y
+    end
+  end
+  local cw, ch = table.unpack(cell or { 9, 18 })
+  assert(bottom - top + 1 == (ch == 18 and 8 or 6), inline:screen())
+  local _, layers = inline:native()
+  local x, y, w, h = table.unpack(layers[1].destination)
+  assert(x == left * cw and y == top * ch)
+  assert(w == (right - left + 1) * cw and h == (bottom - top + 1) * ch, inline:screen())
+end
