@@ -64,7 +64,7 @@ function M.directory(path, done) done({ cwd = path }) end
 local function failure(result, stderr)
   if result.error then return result.error end
   local last
-  local text = stderr and table.concat(stderr, "\n") or result.stderr
+  local text = stderr and #stderr > 0 and table.concat(stderr, "\n") or result.stderr
   for line in text:gsub("\27%[[%d;]*m", ""):gmatch("[^\r\n]+") do
     local message = line:match("^✗%s*(.+)") or line:match("^fatal: (.+)") or line:match("^error: (.+)")
     if message then return message end
@@ -137,12 +137,7 @@ local function resolve_base(root, opts, report)
   return remote .. "/" .. name
 end
 
----Use any program that creates a Git worktree for a new branch. Directories
----without a commit to start from are used as they are.
----@param command fun(root: string, branch: string, base?: string): string[] Runs in root.
----@param opts? Naive.WorktreeOptions
----@return Naive.CheckoutSource
-function M.worktree(command, opts)
+local function source(command, opts, recover)
   opts = opts or {}
   return function(path, done, report, session)
     -- HEAD:./ exists only if Git tracks this directory. An untracked one can
@@ -167,29 +162,51 @@ function M.worktree(command, opts)
     local base, reason = resolve_base(root, opts, report)
     if reason then return done(nil, reason) end
     local branch = M.branch(session, root, naming and naming(report))
-    report("Creating worktree " .. branch)
-    ---@type string[]
-    local stderr = {}
-    local created = naive.system(command(root, branch, base), {
-      cwd = root, env = opts.env, timeout = opts.timeout or 600000,
-      on_stderr = function(lines)
-        table.move(lines, 1, #lines, #stderr + 1, stderr)
-        local step = latest_step(lines)
-        if step then report(step) end
-      end,
-    })
-    -- Ask Git for the path, so the program can choose it and print anything.
-    local list = naive.system({ "git", "worktree", "list", "--porcelain" }, {
-      cwd = root, timeout = 10000,
-    })
-    local worktree = find(list.stdout, branch)
-    if created.code ~= 0 or created.error then
-      local why = failure(created, stderr)
-      return done(nil, worktree and ("%s · kept %s"):format(why, worktree) or why)
+    local function create(argv)
+      report("Creating worktree " .. branch)
+      ---@type string[]
+      local stderr = {}
+      local created = naive.system(argv, {
+        cwd = root, env = opts.env, timeout = opts.timeout or 600000,
+        on_stderr = function(lines)
+          table.move(lines, 1, #lines, #stderr + 1, stderr)
+          local step = latest_step(lines)
+          if step then report(step) end
+        end,
+      })
+      -- Ask Git for the path, so the program can choose it and print anything.
+      local list = naive.system({ "git", "worktree", "list", "--porcelain" }, {
+        cwd = root, timeout = 10000,
+      })
+      local worktree = find(list.stdout, branch)
+      if created.code ~= 0 or created.error then
+        local why = failure(created, stderr)
+        if worktree then return nil, ("%s · kept %s"):format(why, worktree) end
+        return nil, why, list.code == 0 and not list.error
+      end
+      return worktree
     end
+
+    local argv = command(root, branch, base)
+    local worktree, why, absent = create(argv)
+    if absent and recover then
+      local retry, problem = recover(why, argv, root, opts, report, session)
+      if not retry then return done(nil, problem) end
+      worktree, why = create(retry)
+    end
+    if why then return done(nil, why) end
     if not worktree then return done(nil, "No worktree for " .. branch) end
     done({ cwd = worktree .. inside, project = root .. inside })
   end
+end
+
+---Use any program that creates a Git worktree for a new branch. Directories
+---without a commit to start from are used as they are.
+---@param command fun(root: string, branch: string, base?: string): string[] Runs in root.
+---@param opts? Naive.WorktreeOptions
+---@return Naive.CheckoutSource
+function M.worktree(command, opts)
+  return source(command, opts)
 end
 
 ---Use Git alone. Worktrees start at the commit checked out in the project,
@@ -210,14 +227,17 @@ end
 ---@param opts? Naive.WorktreeOptions
 ---@return Naive.CheckoutSource
 function M.worktrunk(opts)
-  return M.worktree(function(_, branch, base)
+  return source(function(_, branch, base)
     local command = { "wt", "switch", "--create", branch, "--no-cd" }
     if base then
       command[#command + 1] = "--base"
       command[#command + 1] = base
     end
     return command
-  end, opts)
+  end, opts, function(reason, ...)
+    if not reason:match("^Cannot prompt for approvals? in non%-interactive environment") then return nil, reason end
+    return require("naive.worktrunk").review(...)
+  end)
 end
 
 ---@type Naive.CheckoutSource
@@ -227,6 +247,49 @@ M.create = M.directory
 M.on_create = nil
 ---@type fun(id: Naive.SessionId)?
 M.on_submit = naive.sessions.prepare
+
+-- Setup can need input before a backend turn exists. Keep the continuation
+-- with its session and ignore callbacks from an earlier attempt.
+local approvals = {}
+
+---@class Naive.CheckoutApproval: Naive.RequestSpec
+---@field session Naive.SessionId
+---@field description string
+---@field open fun(index?: integer)
+
+---@param session? Naive.Session
+---@return Naive.CheckoutApproval?
+function M.pending(session)
+  return session and session.status == "preparing" and approvals[session.id] or nil
+end
+
+---Pause a checkout for an inline choice. The detail view can be closed and reopened.
+---@param session Naive.Session
+---@param title string
+---@param actions Naive.RequestAction[]
+---@param review fun(answer: fun(index: integer))
+---@return string
+function M.approval(session, title, actions, review)
+  local id = session.id
+  return naive.task.wait(function(done)
+    local item = { id = "checkout", kind = "approval", session = id, title = title, description = "", actions = actions }
+    local function clear()
+      if approvals[id] == item then approvals[id] = nil end
+    end
+    local function answer(index)
+      if approvals[id] ~= item or not actions[index] then return end
+      clear()
+      done(actions[index].id)
+    end
+    function item.open(index)
+      if approvals[id] ~= item then return end
+      if index then return answer(index) end
+      review(answer)
+    end
+    approvals[id] = item
+    return clear
+  end)
+end
 
 ---A program needs its working directory before the first prompt.
 ---@param id Naive.SessionId
@@ -241,6 +304,7 @@ end
 ---@param id Naive.SessionId
 ---@param path string
 function M.prepare(id, path)
+  approvals[id] = nil
   local session
   for _, item in ipairs(naive.sessions.list()) do
     if item.id == id then session = item end
@@ -256,6 +320,7 @@ end
 function M.here()
   for _, session in ipairs(naive.sessions.list()) do
     if session.active and not session.ready then
+      approvals[session.id] = nil
       return naive.sessions.place(session.id, { cwd = session.root })
     end
   end

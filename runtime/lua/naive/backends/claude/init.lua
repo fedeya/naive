@@ -75,6 +75,8 @@
 ---@field activity? string
 ---@field interrupted boolean
 ---@field spoke boolean
+---@field tokens? integer
+---@field message_tokens? integer
 ---@field message? string The message that is arriving.
 ---@field streaming? string The text or thinking block that is arriving.
 ---@field thoughts table<string, Naive.Thought>
@@ -218,6 +220,7 @@ local function connect(_, flags)
       end
     end
     conversation.suggest = conversation.suggest and status == "completed"
+    if turn.tokens then turn.run:signal { kind = "token_usage", tokens = turn.tokens } end
     turn.run:finish(status, reason)
     retire()
   end
@@ -290,16 +293,23 @@ local function connect(_, flags)
     local turn = assert(conversation.turn)
     if event.type == "message_delta" then
       local usage = type(event.usage) == "table" and event.usage or {}
+      -- Deltas carry running totals for the current message, including consultations.
+      local function count(key) return type(usage[key]) == "number" and usage[key] or 0 end
+      local fresh = count("input_tokens") + count("cache_creation_input_tokens")
+      if fresh + count("cache_read_input_tokens") > 0 then
+        local tokens = fresh + count("output_tokens")
+        turn.tokens = (turn.tokens or 0) - (turn.message_tokens or 0) + tokens
+        turn.message_tokens = tokens
+      end
       -- The totals of a message that consulted another model repeat its context.
       for _, step in ipairs(worker.json.is_array(usage.iterations) and usage.iterations or {}) do
         if step.type == "message" then usage = step end
       end
-      local function count(key) return type(usage[key]) == "number" and usage[key] or 0 end
       local input = count("input_tokens") + count("cache_creation_input_tokens") + count("cache_read_input_tokens")
       -- Without input this is a placeholder.
       if input > 0 then context(conversation, input + count("output_tokens")) end
     elseif event.type == "message_start" then
-      turn.message = event.message.id
+      turn.message, turn.message_tokens = event.message.id, nil
     elseif event.type == "content_block_start" then
       local block = event.content_block
       turn.streaming = nil

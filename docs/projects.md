@@ -121,13 +121,17 @@ naive.pack.add("naive.epic")
 
 Ask the agent to "turn this into an epic" at any point of a conversation. It writes down what you settled and what remains, proposes the first tasks and waits for your answer. The session keeps its history, and tasks that it already delegated become part of the epic. `:epic` sends the same request. In a new session, type `:epic Move login to the new API` to start from scratch. The agent can suggest an epic, but its instructions ask it to wait until you agree.
 
-The session is now the coordinator. It plans, [delegates the tasks](agent-tools.md#delegate-tasks) and reviews the results. Its instructions ask it to leave the edits to its tasks, but its permissions do not enforce that. Each task uses your provider's quota.
+The session is now the coordinator. It [delegates independent deliverables](agent-tools.md#delegate-tasks) with acceptance criteria. Each owner handles implementation, tests, fixes and authorized publication through CI. The coordinator checks the evidence and sends follow-ups to the same session with `send_message`. It can look up a PR URL with `search_sessions` to find existing work across epics. These are instructions for agents. Each task uses your provider's quota.
 
 - **Sidebar.** The coordinator has a `◆` and a count of finished tasks such as `1/3`. The count includes tasks that [left the list](#subagents-in-the-sidebar).
 - **`:epics`.** Shows the tasks with their pull requests, models and agents, and the notes, from the coordinator or any of its tasks. Open questions come first, then the tasks that are not finished, with those that need you on top. The model appears once the agent connects. Finished tasks share one row, decisions start folded and each note takes one line. Click or press `Enter` on a task to open it, or on a heading or long note to toggle its fold. Each window keeps its own folds and selection. Use `j` and `k` for logical lines, `gj` and `gk` for wrapped rows and `viwy` to copy a word. Press `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
 - **Finished.** A task whose turn ended with an open pull request counts as in review. It is done once the pull request merges or closes, or when you settle the session.
 
+The heading counts distinct linked PRs across the coordinator and its tasks. For new epics, **first link** measures minutes from epic creation to the first explicit PR link, even for an existing PR. **Tokens** includes uncached input and output reported by Codex and Claude at the end of turns, with the coordinator’s share shown separately. These are partial counts when a provider omits usage or tracking started mid-epic. There is no historical backfill. Cache reads and pricing are excluded.
+
 The notes are a Markdown file with a plan, decisions and open questions. They live in `epics/` in the [data directory](persistence.md#where-the-data-lives), outside your repository. Agents use `read_epic` and `update_epic`, and every new task starts with a copy. Deleting the coordinator leaves the file on disk.
+
+`read_epic()` returns open tasks (including failed tasks and PRs in review), the count omitted and unseen note changes. A session without a record of the notes gets them in full. Use `read_epic({ full = true })` to recover all notes, past owners and the coordinator’s staffing guidance.
 
 The coordinator and its tasks also hear what changed. Their next prompt includes the items that are new since they last saw the notes, whether an agent or you wrote them, and how many were removed. A new decision does not wait for that. A task that is running gets it as a message within a few seconds, if its agent accepts messages during a turn. Decisions that you write in the file yourself arrive with the next prompt.
 
@@ -137,7 +141,7 @@ With the plugin enabled at startup, an epic survives a restart, with its notes, 
 
 To keep the notes readable, `update_epic` refuses items longer than 240 characters and open questions without a question mark. The error tells the agent where the text belongs. Open questions are for what you have to decide, each with a recommendation. Results stay in the task or its pull request, and work that is left goes in the plan. You can write anything in the file yourself.
 
-The coordinator is told that tasks can run on any agent and model, and to add a review by another provider for changes that matter. Without your preferences it uses the default model of each agent, because agents know little about recent models. To set preferences, replace the call above with one that describes how you want work delegated.
+The coordinator is told that tasks can run on any agent and model, and to request independent review when required or for a specific risk such as data loss or breaking an API. Without your preferences it uses the default model of each agent, because agents know little about recent models. To set preferences, replace the call above with one that describes how you want work delegated.
 
 ```lua
 naive.pack.add("naive.epic", {
@@ -413,9 +417,19 @@ Files that a hook copies can take most of that time. Worktrunk's `copy-ignored` 
 step.copy-ignored.exclude = ["target/"]
 ```
 
- Worktrunk hooks run without a terminal, so [approve project hooks](https://worktrunk.dev/hook/) beforehand. Hooks that open tmux sessions or editors run too. Use `opts.env` to tell them to skip that.
+When Worktrunk needs [approval](https://worktrunk.dev/hook/) but cannot prompt in a terminal, Naive shows a request above the draft and marks the session under **Needs you**. You can keep typing or switch sessions while the request waits. Click an option in the conversation, or press `<leader>r` in normal mode to review the commands with the keyboard.
+
+When the full list or the buttons do not fit, click **Review →**. Worktrunk can include commands for other operations, such as merging. Page through the list with `Ctrl-f` and `Ctrl-b`, choose with the arrow keys and press `Enter`. Press `Esc` to close the details and leave the request pending.
+
+- **Cancel** returns the prompt to the composer.
+- **Skip hooks** skips project and user hooks for this worktree only.
+- **Approve and remember** saves all the displayed commands in Worktrunk after checking that they have not changed.
+
+Both ways to continue retry the original checkout and send the queued prompt when it is ready. If Naive cannot read the approval list, run `wt config approvals add` in a terminal from the project directory to review it manually. Hooks that open tmux sessions or editors run too. Use `opts.env` to tell them to skip that.
 
 Use the optional [Worktrees plugin](#worktrees) to inspect disk usage or run a project’s cache cleaner. Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
+
+A custom checkout source can pause for a choice with `checkouts.approval(session, title, actions, review)`. Pass the session supplied to the source, the full text to review and a list of `{ id, label }` actions. Naive returns the chosen ID. When the user opens the details, `review(answer)` can show a dialog and call `answer(index)` with a one-based action index. Closing it without answering leaves the request available. A custom requests component can read `checkouts.pending(ctx.session)` and call its `open()` for details or `open(index)` to choose a visible action.
 
 `checkouts.worktree(command, opts)` supports any other program that creates a Git worktree for a branch. Naive then asks Git for the path.
 

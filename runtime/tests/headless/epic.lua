@@ -78,9 +78,14 @@ app:feed("gj<CR>")
 hides("last")
 
 -- A visible epic follows its tasks. Enter opens the selected one.
+app:lua([[
+  naive.emit("session.signal", { session = naive.sessions.list({ id = 1 })[1], data = { kind = "token_usage", tokens = 1200 } })
+  naive.emit("session.signal", { session = naive.sessions.list({ id = 2 })[1], data = { kind = "token_usage", tokens = 5000 } })
+]])
 app:notify("approval", { session = 3, text = "Run the tests?" })
 app:wait(1100)
 shows("1 of 2 done · 1 needs you")
+shows("6.2k tokens · 1.2k coordinator")
 assert(app:lua("=wraps") == "1")
 app:resize(150, 30)
 assert(app:lua("=wraps") == "1")
