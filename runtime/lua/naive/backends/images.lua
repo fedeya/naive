@@ -47,7 +47,13 @@ local function video(path, container)
   return thumbnail
 end
 
-return function(text, cwd)
+local M = {}
+
+function M.file(path, restored)
+  return worker.thumbnail { path = path, placeholder = restored and { 128, 128, 128, 48 } or nil }
+end
+
+function M.message(text, cwd, restored)
   if not text:find("[", 1, true) then return end
   local images, seen, attempts = {}, {}, 0
   for _, link in ipairs(worker.markdown_links(text)) do
@@ -64,7 +70,7 @@ return function(text, cwd)
       if container then
         thumbnail = video(path, container)
       else
-        thumbnail = worker.thumbnail { path = path }
+        thumbnail = M.file(path, restored)
       end
       if thumbnail then
         images[#images + 1] = { offset = link.offset, thumbnail = thumbnail, video = container and path }
@@ -74,3 +80,5 @@ return function(text, cwd)
   end
   if #images > 0 then return { images = images } end
 end
+
+return M
