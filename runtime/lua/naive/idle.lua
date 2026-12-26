@@ -4,14 +4,56 @@
 local waiting = {}
 
 local moves = require("naive.moves")
+local schedules = require("naive.schedules")
 local M = {}
 
----Whether another session is waiting for this turn instead of the user. Once a
----task has reported, only the user can be waiting for another turn.
+---Whether another session is waiting for this turn.
 ---@param session Naive.Session
 ---@return boolean
 function M.delegated(session)
   return session.links ~= nil and session.links["naive:report"] == "pending"
+end
+
+---@param session Naive.Session
+function M.subagent(session)
+  return session.parent ~= nil and session.links ~= nil and session.links["naive:subagent"] ~= nil
+end
+
+---Index before splitting sessions by visibility or project.
+---@param sessions Naive.Session[]
+---@return table<Naive.SessionId, true>
+function M.pending(sessions)
+  local parents = {}
+  for _, child in ipairs(sessions) do
+    if child.parent and M.delegated(child) then parents[child.parent] = true end
+  end
+  return parents
+end
+
+---Work that continues automatically, even between turns. Timers and
+---recurring watches can outlive a task and do not hold up its result.
+---@param session Naive.Session
+---@param pending table<Naive.SessionId, true>
+function M.waiting(session, pending)
+  if session.send_failed or session.status == "needs_input" or session.status == "error"
+    or session.status == "interrupted" then return false end
+  if pending[session.id] or (session.background or 0) > 0 then return true end
+  if session.links and naive.g.schedules ~= false and not schedules.paused(session) then
+    for _, entry in ipairs(schedules.list(session)) do
+      if entry.action == "prompt" and entry.wait then return true end
+    end
+  end
+  return false
+end
+
+-- Decide once, before the listeners run. A task may deliver its report
+-- and start a new turn in the meantime.
+local function emit(session, ended)
+  local announce = ended.outcome == "completed" and not ended.delegated and not M.subagent(session)
+    and not M.waiting(session, M.pending(naive.sessions.list()))
+  naive.emit("session.idle", {
+    session = session, outcome = ended.outcome, delegated = ended.delegated, announce = announce,
+  })
 end
 
 local group = naive.group("idle", { clear = true })
@@ -27,7 +69,7 @@ group:on("session.finish", function(event)
     waiting[session.id] = ended
   else
     waiting[session.id] = nil
-    naive.emit("session.idle", { session = session, outcome = ended.outcome, delegated = ended.delegated })
+    emit(session, ended)
   end
 end, { desc = "Report agents without background work" })
 
@@ -37,7 +79,7 @@ group:on("session.background", function(event)
   -- A new prompt reports its own end.
   if not ended or session.busy or session.background > 0 then return end
   waiting[session.id] = nil
-  naive.emit("session.idle", { session = session, outcome = ended.outcome, delegated = ended.delegated })
+  emit(session, ended)
 end, { desc = "Report agents whose background work ended" })
 
 return M

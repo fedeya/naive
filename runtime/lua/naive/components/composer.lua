@@ -2,6 +2,7 @@ local conversation = require("naive.conversation")
 local engine = require("naive.defaults.completion")
 local pickers = require("naive.pickers")
 local side = require("naive.side")
+local suggestions = require("naive.suggestions")
 local ui = require("naive.ui")
 
 ---@param ctx Naive.Context
@@ -11,6 +12,7 @@ return function(ctx)
   if not id then return nil end
   local session = ctx.session
   ---@cast session Naive.ActiveSession
+  local suggestion, keys = suggestions.for_draft(session)
   -- Keep permissions visible when other panes leave little room.
   ---@param width integer
   ---@return Naive.InputFooter
@@ -34,6 +36,9 @@ return function(ctx)
       first = first - 1
     end
     fields[first].style = "special"
+    if first == 1 and (not session.conversation_provider or session.conversation_provider == session.provider) then
+      fields[first].style = "agent." .. session.provider
+    end
     local right = { fields[first] }
     for i = first + 1, #fields do
       right[#right + 1] = ui.span(" · ", "muted")
@@ -56,7 +61,8 @@ return function(ctx)
     key = "composer-" .. id,
     buffer = ctx.draft,
     title = "Prompt",
-    placeholder = "Write a message…",
+    placeholder = suggestion or "Write a message…",
+    insert_keys = keys,
     vim = true,
     height = margin + top + 2,
     padding = 2,

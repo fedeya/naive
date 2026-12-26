@@ -69,11 +69,14 @@
 ---@field text? string Replace output when present, preserve it when omitted.
 
 ---@class Naive.Run
+---@field from_draft boolean Whether the submission came from the session draft.
+---@field signal fun(self: Naive.Run, data: table) Send temporary JSON data to session.signal listeners.
 ---@field wants_title boolean Whether the first prompt can receive a native title.
 ---@field title fun(self: Naive.Run, text: string) Suggest a title after started, even after finish.
 ---@field item fun(self: Naive.Run, snapshot: Naive.ItemSnapshot)
 ---@field session integer Zero-based worker session index.
 ---@field progress fun(self: Naive.Run, key: string) Report progress without confirming delivery.
+---@field activity fun(self: Naive.Run, key: string?) Set or clear temporary activity during a running turn.
 ---@field started fun(self: Naive.Run, native_id: string)
 ---@field delta fun(self: Naive.Run, item: string, text: string)
 ---@field final fun(self: Naive.Run, item: string, text: string)
@@ -130,4 +133,4 @@
 ---@field program? string What `naive doctor` looks for. Defaults to the first word of `command`.
 ---@field command? string[]
 ---@field capabilities? {history?: boolean, interrupt?: boolean, steer?: boolean, respond?: boolean, decline?: boolean}
----@field connect fun(rpc: Naive.Rpc): Naive.Handlers
+---@field connect fun(rpc: Naive.Rpc, flags: table<string, boolean>): Naive.Handlers

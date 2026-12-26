@@ -26,9 +26,15 @@ pub(super) fn prompt(lua: &Lua, turn: &Turn) -> Result<Table> {
     prompt.set("id", "")?;
     prompt.set("foldable", false)?;
     prompt.set("status", super::item_status(turn.prompt_status))?;
-    if let Some(origin) = &turn.origin {
+    if turn.origin.is_some() || turn.provider_change.is_some() {
         let data = lua.create_table()?;
-        data.set("origin", lua.to_value(&origin.0)?)?;
+        if let Some(origin) = &turn.origin {
+            data.set("origin", lua.to_value(&origin.0)?)?;
+        }
+        if let Some((from, to)) = &turn.provider_change {
+            data.set("previous_provider", from.as_str())?;
+            data.set("provider", to.as_str())?;
+        }
         prompt.set("data", data)?;
     }
     Ok(prompt)
@@ -64,6 +70,7 @@ pub(super) fn status(spec: &Table, turn: &Turn) -> Result<()> {
     };
     spec.set("status", status)?;
     spec.set("progress", turn.progress.as_deref())?;
+    spec.set("activity", turn.activity.as_deref())?;
     spec.set("error", error)
 }
 
@@ -293,13 +300,31 @@ fn parse(
         blocks.push(match kind.as_str() {
             "item" => TranscriptBlock::Item(id),
             "text" => {
+                let text = node.get::<mlua::Value>("text")?;
                 let format: Option<String> = node.get("format")?;
-                TranscriptBlock::Text(Rc::new(TranscriptText {
-                    id,
-                    text: node.get("text")?,
-                    format: super::text_body(format.as_deref().unwrap_or("text"), &node)?,
-                    guide: node.get("guide")?,
-                }))
+                let guide: Option<String> = node.get("guide")?;
+                if text.is_table() {
+                    if format.is_some() || guide.is_some() {
+                        return Err(Error::runtime(
+                            "Preformatted lines cannot use format or guide",
+                        ));
+                    }
+                    let lines = list::lines(text, u16::MAX)?;
+                    if lines.is_empty() || lines.iter().any(|line| line.pixels.is_some()) {
+                        return Err(Error::runtime("Expected one or more transcript text lines"));
+                    }
+                    TranscriptBlock::Lines {
+                        id,
+                        lines: lines.into(),
+                    }
+                } else {
+                    TranscriptBlock::Text(Rc::new(TranscriptText {
+                        id,
+                        text: node.get("text")?,
+                        format: super::text_body(format.as_deref().unwrap_or("text"), &node)?,
+                        guide,
+                    }))
+                }
             }
             "fold" => TranscriptBlock::Fold {
                 id,

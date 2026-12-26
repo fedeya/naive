@@ -126,11 +126,18 @@ impl InputSpec {
         if let Some(keys) = node.get::<Option<Table>>("insert_keys")? {
             for pair in keys.pairs::<String, Function>() {
                 let (key, callback) = pair?;
-                let ch = Keymap::control_chord(&key)
-                    .ok_or_else(|| Error::runtime("Input shortcuts must use <C-letter>"))?;
-                if matches!(ch, 'c' | 'i' | 'm') {
-                    return Err(Error::runtime("Ctrl-c, Tab and Enter are reserved"));
-                }
+                let ch = match key.as_str() {
+                    "<Tab>" => '\t',
+                    "<Esc>" => '\x1b',
+                    _ => match Keymap::control_chord(&key) {
+                        Some('c' | 'i' | 'm') | None => {
+                            return Err(Error::runtime(
+                                "Use <Tab>, <Esc> or a control chord other than Ctrl-c, Ctrl-i or Ctrl-m",
+                            ));
+                        }
+                        Some(ch) => ch,
+                    },
+                };
                 if controls.insert(ch, callback).is_some() {
                     return Err(Error::runtime("Duplicate input shortcut"));
                 }

@@ -246,6 +246,7 @@
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
+---@field settled? Naive.Component|false Sessions that are settled, below the sidebar.
 ---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
 ---@field queued? Naive.Component|false
 ---@field requests? Naive.Component|false
@@ -448,7 +449,7 @@ function ui.select(items, opts, choose) end
 ---@field kind string
 ---@field title string
 ---@field status Naive.ItemStatus
----@field data? table
+---@field data? table Prompt metadata can include origin, previous_provider and provider at a conversation boundary.
 
 ---@class Naive.TranscriptView
 ---@field live_preview boolean True for the folded tool at the end of an active turn.
@@ -503,6 +504,7 @@ function ui.select(items, opts, choose) end
 ---@field requests? Naive.Request[] Only for a turn in progress.
 ---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string Delivery progress key until the agent confirms the prompt or follow-up.
+---@field activity? string Temporary activity key during a running turn.
 ---@field error? string
 
 ---@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
@@ -514,6 +516,7 @@ function ui.select(items, opts, choose) end
 ---@field height integer Available rows below the window heading and notices.
 ---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string
+---@field activity? string
 ---@field error? string
 ---@field waiting boolean The turn has pending requests.
 ---@field follow? fun() Return this window to live output. Absent while the latest row is visible.

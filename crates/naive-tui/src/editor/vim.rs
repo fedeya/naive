@@ -901,7 +901,9 @@ impl Vim {
             .min(lines.len().saturating_sub(h))
             .max((cursor.0 + 1).saturating_sub(h));
         if self.state.text.is_empty() {
-            frame.render_widget(hint.fg(palette.fg("muted")), area);
+            for ((_, line), row) in naive_ui::draft_rows(hint, area.width).zip(area.rows()) {
+                frame.render_widget(line.fg(palette.fg("muted")), row);
+            }
         }
         let selection = self.selection(at);
         let block = self

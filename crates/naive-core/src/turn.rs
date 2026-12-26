@@ -47,6 +47,7 @@ pub struct Submission {
     pub directory: PathBuf,
     pub text: String,
     pub origin: Option<Origin>,
+    pub from_draft: bool,
     pub options: Settings,
     /// The local title a native suggestion may replace on a new conversation.
     pub title_seed: Option<String>,
@@ -163,6 +164,11 @@ pub enum AgentEvent {
         run: RunId,
         count: usize,
     },
+    /// Ephemeral backend data for plugins. Never part of the transcript.
+    Signal {
+        run: RunId,
+        data: serde_json::Value,
+    },
     /// Where the agent of this run works now, as the backend reports it.
     Directory {
         run: RunId,
@@ -186,6 +192,7 @@ pub enum Change {
     /// Attach to an already accepted prompt without consuming a local draft.
     Joined(ConversationRef, String),
     Progress(String),
+    Activity(Option<String>),
     Started(ConversationRef),
     Steered(Result<(), String>),
     Item(ItemSnapshot),
@@ -287,6 +294,8 @@ pub enum Status {
 pub struct Turn {
     pub id: RunId,
     pub prompt: String,
+    /// Providers on either side of a native conversation boundary.
+    pub provider_change: Option<(String, String)>,
     pub origin: Option<Origin>,
     pub prompt_status: ItemStatus,
     pub status: Status,
@@ -297,6 +306,8 @@ pub struct Turn {
     pub notice: Option<String>,
     /// A backend-defined key while the initial prompt or follow-up awaits confirmation.
     pub progress: Option<String>,
+    /// Temporary backend activity independent of prompt delivery.
+    pub activity: Option<String>,
     draft_revision: Option<u64>,
     // Draft revision and index of the unacknowledged prompt item.
     /// The draft revision to restore on rejection, if it came from there.
@@ -336,6 +347,7 @@ impl Turn {
         Self {
             id,
             prompt,
+            provider_change: None,
             origin: None,
             prompt_status: ItemStatus::Running,
             status: Status::Queued,
@@ -346,6 +358,7 @@ impl Turn {
             draft_revision,
             steering: None,
             progress: None,
+            activity: None,
         }
     }
 
@@ -402,6 +415,7 @@ impl Turn {
         self.item_index = HashMap::new();
         self.status = Status::Finished(outcome);
         self.progress = None;
+        self.activity = None;
         self.requests.clear();
         self.notice = None;
     }
@@ -526,6 +540,7 @@ impl Session {
             directory: self.directory.clone(),
             text: turn.prompt.clone(),
             origin: turn.origin.clone(),
+            from_draft: turn.draft_revision.is_some(),
             options: self.options.clone(),
             title_seed: None,
             integration: None,
@@ -593,21 +608,25 @@ impl Session {
         match change {
             Change::Progress(key) if turn.progress.is_some() => turn.progress = Some(key),
             Change::Progress(_) => return false,
+            Change::Activity(key) if turn.status == Status::Running => turn.activity = key,
+            Change::Activity(_) => return false,
             Change::Started(reference) if turn.status == Status::Sending => {
                 if self.title.is_none() {
                     self.title = crate::title_from_prompt(&turn.prompt);
                 }
                 self.send_failed = false;
                 self.updated_at = crate::now_micros();
-                if let Some(old) = self.conversation.replace(reference)
-                    && self.conversation.as_ref() != Some(&old)
+                if let Some(old) = &self.conversation
+                    && old != &reference
                 {
+                    turn.provider_change = Some((old.provider.clone(), reference.provider.clone()));
                     self.previous_conversations.push(Segment {
-                        conversation: old,
+                        conversation: old.clone(),
                         end: self.activity,
                     });
                     self.context = None;
                 }
+                self.conversation = Some(reference);
                 turn.status = Status::Running;
                 turn.progress = None;
                 turn.prompt_status = ItemStatus::Completed;

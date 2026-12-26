@@ -650,6 +650,37 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
 }
 
 #[test]
+fn projections_can_mix_preformatted_spans_with_wrapped_text() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        naive.transcript.render = function(turn)
+          return {
+            ui.item(turn.prompt),
+            ui.text({
+              { ui.span("Tests ", "muted"), ui.span("passed", "accent", true) },
+              string.rep("x", 100) .. "clipped",
+            }, { key = "results" }),
+            ui.text("Next step", { key = "next" }),
+          }
+        end
+        "#,
+    );
+    let run = screen.start("Review");
+    screen.confirm(run);
+    for width in [60, 28] {
+        let (_, rows) = screen.render(width);
+        let i = rows
+            .iter()
+            .position(|row| row.trim() == "Tests passed")
+            .unwrap();
+        assert!(rows[i + 1].trim().starts_with("xxxx"));
+        assert_eq!(rows[i + 2].trim(), "Next step");
+        assert!(!rows.join("").contains("clipped"));
+    }
+}
+
+#[test]
 fn progress_reaches_the_activity_row_and_custom_projection_without_persisting() {
     let mut screen = projected_screen(
         r#"
@@ -1835,6 +1866,47 @@ fn scrolling_to_a_display_key_survives_expansion_and_updates_to_a_later_turn() {
     let lines = screen.render(120).1;
     assert_eq!(row(&lines), before);
     assert!(!lines.join("").contains("Read alpha"));
+}
+
+#[tokio::test]
+async fn draft_placeholder_wraps_and_local_insert_keys_leave_the_draft_editable() {
+    use futures_util::FutureExt;
+    let source = r#"
+        require("naive.defaults").setup {
+          composer = function(ctx)
+            if not ctx.active then return end
+            local sample = "A long entry from the history of this conversation"
+            return naive.ui.input {
+              key = "history", buffer = ctx.draft, vim = true, max_rows = 3,
+              placeholder = sample, on_submit = function() end,
+              insert_keys = {
+                ["<Tab>"] = function(text)
+                  naive.sessions.set_draft(ctx.active, text .. sample, { undo = true })
+                end,
+                ["<Esc>"] = function() naive.notify("dismissed") end,
+              },
+            }
+          end,
+        }
+    "#;
+    let mut screen = projected_screen(source);
+    let (_, lines) = screen.render(30);
+    assert!(lines.join("").contains("conversation"), "{lines:?}");
+    let (mut app, _, mut tui, send) = scrolling_tui(24).await;
+    let runtime = &mut screen.runtime;
+    tui.draw(&mut app, runtime);
+    let panel = app.panels.prompt();
+    runtime.update(&mut app, Msg::Command(Command::EditField(panel)));
+    tui.draw(&mut app, runtime);
+    for key in [KeyCode::Esc, KeyCode::Tab] {
+        send(Event::Key(KeyEvent::from(key)));
+        let cmd = tui.next_command(&mut app).now_or_never().unwrap().unwrap();
+        assert!(matches!(cmd, Command::Input(..)));
+        runtime.update(&mut app, Msg::Command(cmd));
+        assert_eq!(app.mode(), Mode::Insert);
+        tui.draw(&mut app, runtime);
+    }
+    assert!(app.current().unwrap().draft.ends_with("conversation"));
 }
 
 #[tokio::test]

@@ -22,6 +22,13 @@ function M.label(session)
   return scratch(session.root) and "No project" or session.project
 end
 
+---What sessions of one project have in common. Those without a project share one.
+---@param session Naive.Session
+---@return string
+function M.key(session)
+  return scratch(session.root) and "" or session.root
+end
+
 ---Give a standalone conversation a persistent directory of its own.
 function M.scratch(backend, options)
   local path, reason = naive.fs.tempdir(naive.paths.data(), prefix)

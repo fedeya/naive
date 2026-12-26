@@ -1,5 +1,8 @@
 local delegation = require("naive.delegation")
-local schedules = require("naive.schedules")
+local prompts = require("naive.scheduled_prompts")
+local pull_request = require("naive.waits.pull_request")
+local turns = require("naive.waits.session")
+local activity = require("naive.waits.activity")
 local moves = require("naive.moves")
 
 local function text(description) return { type = "string", description = description } end
@@ -75,16 +78,44 @@ register("move_to_worktree", "Move this session to a new Git branch and worktree
   {}, nil, moves.request,
   [[When the user wants your work isolated in a worktree, call move_to_worktree instead of creating one yourself, so that Naive follows you there. Use delegate_task with isolation="worktree" for a task that another agent runs.]])
 
-register("schedule_prompt", "Send a prompt to this session later or repeatedly. Use it only when the user asks. Pass exactly one of every_minutes, time or run_at.", {
+-- A prompt runs at a time or once something happens. The modules that watch
+-- pull requests and sessions say what to wait for, and this tool only chooses.
+local function schedule(ctx, args)
+  local count = 0
+  for _, name in ipairs({ "every_minutes", "time", "run_at", "pull_request", "session_id" }) do
+    if args[name] then count = count + 1 end
+  end
+  assert(count == 1, "Choose one of every_minutes, time, run_at, pull_request or session_id")
+  assert(not args.days or args.time, "Days require a time")
+  local wait, note
+  if args.pull_request then
+    wait = pull_request.wait(args.pull_request)
+  elseif args.session_id then
+    wait, note = turns.wait(args.session_id, ctx.session)
+  end
+  local reply = prompts.add(ctx, args, wait)
+  reply.note = note
+  return reply
+end
+
+register("schedule_prompt", "Send a prompt to this session later, repeatedly, or once a pull request merges or another session finishes a turn. Returns at once. Pass exactly one of every_minutes, time, run_at, pull_request or session_id.", {
   prompt = text("What to do on each run."),
   every_minutes = { type = "integer", minimum = 1, description = "Interval in minutes." },
   time = text("Local time as HH:MM, every day or on the given days."),
   days = { type = "array", items = { type = "integer", minimum = 1, maximum = 7 }, description = "1 is Monday and 7 is Sunday. Requires time." },
   run_at = text("Run once at a local time, as YYYY-MM-DD HH:MM."),
-}, { "prompt" }, schedules.add)
+  pull_request = text("Run once when this pull request merges or closes. Full https://github.com/owner/repo/pull/number URL."),
+  session_id = text("Run once when this session finishes a turn. From list_sessions or an @ mention."),
+}, { "prompt" }, schedule,
+  [[Use schedule_prompt with every_minutes, time or run_at only when the user asks. When the work cannot continue until a pull request merges or another session finishes, pass pull_request or session_id with what to do next, then end your turn. Naive wakes you with that prompt. Do not poll or sleep.]])
 
-register("list_schedules", "List this session's scheduled prompts and the current local time.", {}, nil, schedules.show)
+register("watch_pull_request", "Watch an open pull request for this session, and link it. Naive wakes you when its checks fail or pass, somebody comments or reviews, or it conflicts with its base. The watch stays on until the pull request merges or closes. Stop it with cancel_schedule.", {
+  url = text("Full https://github.com/owner/repo/pull/number URL."),
+}, { "url" }, activity.watch,
+  [[When the user wants a pull request seen through, such as until its checks pass or its review is answered, call watch_pull_request after you push and end your turn. Do not poll or sleep. Call it once per pull request, not on each wake.]])
 
-register("cancel_schedule", "Cancel a scheduled prompt of this session.", {
+register("list_schedules", "List this session's schedules and the current local time.", {}, nil, prompts.show)
+
+register("cancel_schedule", "Cancel a schedule of this session.", {
   schedule_id = text("From schedule_prompt or list_schedules."),
-}, { "schedule_id" }, schedules.cancel)
+}, { "schedule_id" }, prompts.cancel)

@@ -744,6 +744,23 @@ impl Tui {
                     _ => continue,
                 }
             }
+            // Completion menus get first refusal on Tab. Leave Ctrl-c as an escape hatch.
+            if let Event::Key(key) = &event
+                && key.kind != KeyEventKind::Release
+                && key.modifiers.is_empty()
+                && app.mode() == Mode::Insert
+                && let Some(ch) = match key.code {
+                    KeyCode::Tab => Some('\t'),
+                    KeyCode::Esc => Some('\x1b'),
+                    _ => None,
+                }
+                && self.hits.controls.contains(&(app.panel(), ch))
+            {
+                return Some(Command::Input(
+                    app.panel(),
+                    naive_client::InputAction::Control(ch),
+                ));
+            }
             // Cancel local editing or a partial sequence before normal mappings run.
             if let Event::Key(key) = &mut event
                 && key.code == KeyCode::Char('c')

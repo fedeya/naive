@@ -18,6 +18,7 @@
 ---@field lines string[]
 
 ---@class Naive.ClaudeMessage
+---@field suggestion? string
 ---@field type string
 ---@field subtype? string
 ---@field content? unknown
@@ -46,8 +47,6 @@
 ---@field state? string
 ---@field tasks? {task_id?: string}[]
 ---@field permissionMode? string
----@field attempt? integer
----@field max_retries? integer
 ---@field status? string
 ---@field request_id? string
 ---@field request? Naive.ClaudeRequest
@@ -73,6 +72,7 @@
 ---@field sent boolean
 ---@field steering? {uuid: string, done: fun(error?: string), previous?: Naive.ClaudeMessage}
 ---@field begun boolean
+---@field activity? string
 ---@field interrupted boolean
 ---@field spoke boolean
 ---@field message? string The message that is arriving.
@@ -84,6 +84,7 @@
 ---@field moves table<string, true> Calls that enter or leave a worktree.
 
 ---@class Naive.ClaudeConversation
+---@field suggest? boolean Expect one suggestion after a successful result.
 ---@field integration? Naive.AgentIntegration
 ---@field id? string
 ---@field cwd string Where Naive last asked it to work.
@@ -105,6 +106,8 @@
 ---@field controls table<string, fun(reply: table?, err: string?)>
 
 local worker = naive --[[@as Naive.Worker]]
+local activity = require("naive.backends.activity")
+local compaction = require("naive.backends.compaction")
 local ordered = require("naive.backends.servers")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
@@ -145,8 +148,9 @@ local function session_rules(request)
   return #modes > 0 and modes or nil
 end
 
+---@param flags table<string, boolean>
 ---@return Naive.Handlers
-local function connect()
+local function connect(_, flags)
   ---@type table<integer, Naive.ClaudeConversation>, integer
   local conversations, clock = {}, 0
   local program = assert(backend.program)
@@ -214,6 +218,7 @@ local function connect()
         if item then turn.run:item(item) end
       end
     end
+    conversation.suggest = conversation.suggest and status == "completed"
     turn.run:finish(status, reason)
     retire()
   end
@@ -539,6 +544,12 @@ local function connect()
         end
       end
       return
+    elseif kind == "prompt_suggestion" then
+      if not turn and conversation.suggest and message.session_id == conversation.id and str(message.suggestion) then
+        conversation.suggest = false
+        conversation.run:signal { kind = "prompt_suggestion", text = message.suggestion }
+      end
+      return
     elseif kind == "result" then
       return result(conversation, message)
     elseif kind == "system" and message.subtype == "background_tasks_changed" then
@@ -547,6 +558,7 @@ local function connect()
     elseif not turn and kind == "system"
         and (message.subtype == "task_notification" or message.subtype == "init") then
       -- The notification precedes the empty task list and the answer.
+      conversation.suggest = false
       conversation.woken = true
       return background(conversation)
     end
@@ -580,8 +592,10 @@ local function connect()
       -- Another turn, or a subagent that has its own item.
       return
     elseif kind == "stream_event" then
+      if message.event.type ~= "ping" then activity(turn, nil) end
       stream(conversation, message.event)
     elseif kind == "assistant" then
+      activity(turn, nil)
       assistant(turn, message)
     elseif kind == "user" then
       results(conversation, turn, message)
@@ -594,10 +608,16 @@ local function connect()
         turn.run:notice("Claude Code is using other permissions · " .. tostring(message.permissionMode))
       end
     elseif kind == "system" and message.subtype == "api_retry" then
-      turn.run:notice(("Claude is not responding · retry %d of %d"):format(message.attempt, message.max_retries))
-    elseif kind == "system" and message.subtype == "status" and message.status == "compacting" then
-      turn.run:notice("Compacting the conversation")
+      activity(turn, "retrying")
+    elseif kind == "system" and message.subtype == "status" then
+      if message.status == "compacting" then
+        activity(turn, "compacting")
+      elseif turn.activity == "compacting" then
+        activity(turn, nil)
+      end
     elseif kind == "system" and message.subtype == "compact_boundary" then
+      activity(turn, nil)
+      turn.run:item(compaction(str(message.uuid) or uuid()))
       local tokens = type(message.compact_metadata) == "table" and message.compact_metadata.post_tokens
       if type(tokens) == "number" then context(conversation, tokens) end
     end
@@ -762,7 +782,11 @@ local function connect()
       run = run, text = text, uuid = uuid(), sent = false, begun = false, interrupted = false, spoke = false,
       counts = {}, items = {}, requests = {}, thoughts = {}, moves = {},
     }
-    local launch = options.launch(chosen)
+    local suggest = run.from_draft and flags.prompt_suggestions == true
+    -- Changing this CLI flag restarts Claude. Keep its background commands alive.
+    if conversation.process and #conversation.tasks > 0 then suggest = conversation.launch.suggest end
+    conversation.suggest = run.from_draft and suggest
+    local launch = options.launch(chosen, suggest)
     if not conversation.process then
       start(conversation, launch)
       send(conversation)
