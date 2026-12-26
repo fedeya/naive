@@ -32,4 +32,6 @@ GitHub Actions runs formatting, Clippy and tests in parallel on Linux for pull r
 
 Clippy uses the Mr. Boxington action. For tests, CI restores an mbx bundle, compiles with `mise run test --no-run` and saves the build before running the suite. A failing test still fails the job and the next run can reuse the build. Each platform gets a cache keyed by the tool versions, workspace manifests and lockfile. Main and same-repository PRs can save builds. Fork PRs only restore them.
 
+Linux builds `libghostty-vt` from source with Zig. After compiling tests, CI saves the static library separately so both Clippy and tests can reuse it via `GHOSTTY_VT_LIB_DIR`. This cache requires an exact match on platform, architecture, Zig version and the `ghostty-vt-sys` checksum from `Cargo.lock`. On a miss, the crate builds the library as usual.
+
 Use [Conventional Commits](https://www.conventionalcommits.org/) with an English subject. Include tests and describe how you verified the change.
