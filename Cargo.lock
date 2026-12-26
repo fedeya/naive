@@ -2172,6 +2172,7 @@ name = "naive-backend"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "fast_image_resize",
  "image",
  "imagesize",
@@ -2189,6 +2190,7 @@ dependencies = [
 name = "naive-cli"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "clap_complete",
  "crossterm",

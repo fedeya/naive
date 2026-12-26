@@ -10,7 +10,9 @@ mod transport;
 pub use fs::fs_api;
 pub use process::file_stdin;
 pub use protocol::InMemory;
-pub use thumbnail::{OriginalImage, decode_image, graphic, original_image};
+pub use thumbnail::{
+    ImageHeader, OriginalImage, decode_image, export_image, graphic, original_image, reuse_image,
+};
 pub use transport::{Event, Host, failure};
 
 use std::{

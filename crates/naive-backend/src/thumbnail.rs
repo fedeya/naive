@@ -3,11 +3,10 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     fs::File,
-    hash::{BuildHasher, RandomState},
     io::{BufReader, Cursor, Read},
     os::unix::fs::MetadataExt,
     path::Path,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, Mutex},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -18,6 +17,7 @@ use std::sync::mpsc;
 
 const GRAPHIC_SIZE: (u32, u32) = (1440, 1080);
 const SAMPLE_SIZE: (u32, u32) = (128, 80);
+const CACHE_BYTES: usize = 32 << 20;
 const MAX_SIDE: u32 = 8192;
 const MAX_BYTES: u64 = 16 << 20;
 // Encoded originals must fit in one frame of a client, next to other images.
@@ -57,15 +57,20 @@ fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
 // Check again when the UI requests it, including after a symlink changes.
 fn file_key(file: &File) -> Option<String> {
     let meta = file.metadata().ok()?;
-    let stamp = (
-        meta.dev(),
-        meta.ino(),
-        meta.len(),
-        meta.modified().ok()?,
+    // The worker and the decoder can be different processes and builds.
+    let mut hash = blake3::Hasher::new();
+    hash.update(&meta.dev().to_le_bytes());
+    hash.update(&meta.ino().to_le_bytes());
+    hash.update(&meta.len().to_le_bytes());
+    for time in [
+        meta.mtime(),
+        meta.mtime_nsec(),
         meta.ctime(),
         meta.ctime_nsec(),
-    );
-    Some(format!("{:016x}", HASH.hash_one(stamp)))
+    ] {
+        hash.update(&time.to_le_bytes());
+    }
+    Some(hash.finalize().to_hex().to_string())
 }
 
 fn placeholder(lua: &Lua, path: &Path, file: File, color: [u8; 4]) -> Result<Option<Table>> {
@@ -242,12 +247,17 @@ impl UserData for OriginalImage {
     }
 }
 
+fn source(key: &str) -> Option<Arc<[u8]>> {
+    let mut sources = SOURCES.lock().ok()?;
+    let index = sources.iter().position(|(other, _)| other == key)?;
+    let entry = sources.remove(index)?;
+    let bytes = entry.1.clone();
+    sources.push_back(entry);
+    Some(bytes)
+}
+
 fn original(key: &str) -> Option<(String, Graphic)> {
-    let source = SOURCES.lock().ok().and_then(|sources| {
-        let (_, bytes) = sources.iter().find(|(other, _)| other == key)?;
-        Some(bytes.clone())
-    });
-    let Some(source) = source else {
+    let Some(source) = source(key) else {
         // A small image was never scaled down, so its preview is complete.
         let cache = CACHE.lock().ok()?;
         let entry = cache.iter().find(|entry| entry.key == key)?;
@@ -290,18 +300,31 @@ fn remember(key: &str, bytes: &[u8]) {
     }
 }
 
+fn cached(key: &str) -> Option<Arc<Entry>> {
+    let mut cache = CACHE.lock().ok()?;
+    let index = cache.iter().position(|entry| entry.key == key)?;
+    let entry = cache.remove(index)?;
+    cache.push_back(entry.clone());
+    Some(entry)
+}
+
+fn cache_preview(entry: Arc<Entry>) {
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.retain(|old| old.key != entry.key);
+        cache.push_back(entry);
+        let mut size = cache.iter().map(|entry| entry.bytes()).sum::<usize>();
+        while size > CACHE_BYTES || cache.len() > 128 {
+            size -= cache.pop_front().unwrap().bytes();
+        }
+    }
+}
+
 fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
     if bytes.len() > MAX_BYTES as usize {
         return None;
     }
-    let key = format!("{:016x}", HASH.hash_one(bytes));
-    let cached = CACHE.lock().ok().and_then(|mut cache| {
-        let index = cache.iter().position(|entry| entry.key == key)?;
-        let entry = cache.remove(index)?;
-        cache.push_back(entry.clone());
-        Some(entry)
-    });
-    let entry = match cached {
+    let key = blake3::hash(bytes).to_hex().to_string();
+    let entry = match cached(&key) {
         Some(entry) => entry,
         None => {
             let image = decode(bytes)?;
@@ -313,13 +336,7 @@ fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
                 rgba: STANDARD.encode(small.as_raw()),
                 graphic,
             });
-            if let Ok(mut cache) = CACHE.lock() {
-                cache.push_back(entry.clone());
-                let mut size = cache.iter().map(|entry| entry.bytes()).sum::<usize>();
-                while size > 32 << 20 || cache.len() > 128 {
-                    size -= cache.pop_front().unwrap().bytes();
-                }
-            }
+            cache_preview(entry.clone());
             entry
         }
     };
@@ -368,11 +385,124 @@ pub struct Graphic {
 
 static CACHE: Mutex<VecDeque<Arc<Entry>>> = Mutex::new(VecDeque::new());
 static SOURCES: Mutex<VecDeque<(String, Arc<[u8]>)>> = Mutex::new(VecDeque::new());
-static HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 pub fn graphic(key: &str) -> Option<Graphic> {
     let cache = CACHE.lock().ok()?;
     cache.iter().find(|entry| entry.key == key)?.graphic.clone()
+}
+
+/// Refresh both LRU entries on a hit. A scaled preview alone cannot
+/// satisfy a subsequent request for the original.
+pub fn reuse_image(key: &str) -> bool {
+    let Some(entry) = cached(key) else {
+        return false;
+    };
+    let Some(graphic) = &entry.graphic else {
+        return false;
+    };
+    entry.original == (graphic.width, graphic.height) || source(key).is_some()
+}
+
+/// A cache transfer on the private agent connection. The PNG is already
+/// terminal-ready. Only scaled previews need a second, compressed source.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ImageHeader {
+    key: String,
+    original: (u32, u32),
+    size: (u32, u32),
+    rgba: String,
+    dimensions: (u32, u32),
+    png: usize,
+    source: usize,
+}
+
+pub struct ImageTransfer {
+    pub header: ImageHeader,
+    pub png: Arc<str>,
+    pub source: Option<Arc<[u8]>>,
+}
+
+pub fn export_image(key: &str) -> Option<ImageTransfer> {
+    let entry = cached(key)?;
+    let graphic = entry.graphic.as_ref()?;
+    let source = source(key);
+    Some(ImageTransfer {
+        header: ImageHeader {
+            key: entry.key.clone(),
+            original: entry.original,
+            size: entry.size,
+            rgba: entry.rgba.clone(),
+            dimensions: (graphic.width, graphic.height),
+            png: graphic.png.len(),
+            source: source.as_ref().map_or(0, |bytes| bytes.len()),
+        },
+        png: graphic.png.clone(),
+        source,
+    })
+}
+
+impl ImageHeader {
+    pub async fn receive(
+        self,
+        input: &mut (impl tokio::io::AsyncRead + Unpin),
+    ) -> std::io::Result<()> {
+        use std::io::ErrorKind::InvalidData;
+        use tokio::io::AsyncReadExt;
+        let (w, h) = self.original;
+        if !(1..=MAX_SIDE).contains(&w)
+            || !(1..=MAX_SIDE).contains(&h)
+            || self.dimensions != scaled_size(w, h, GRAPHIC_SIZE)
+            || self.size != scaled_size(self.dimensions.0, self.dimensions.1, SAMPLE_SIZE)
+            || self.rgba.len() != ((self.size.0 * self.size.1 * 4) as usize).div_ceil(3) * 4
+            || self.png == 0
+            || self.png > CACHE_BYTES
+            || self.source > MAX_BYTES as usize
+        {
+            return Err(InvalidData.into());
+        }
+        let mut png = vec![0; self.png];
+        input.read_exact(&mut png).await?;
+        let mut source = vec![0; self.source];
+        input.read_exact(&mut source).await?;
+        // A workspace runs its socket and input handlers on one thread.
+        // Keep large scans and copies off that thread, preserving event order.
+        if png.len() + source.len() >= 256 << 10 {
+            tokio::task::spawn_blocking(move || self.install(&png, &source))
+                .await
+                .map_err(std::io::Error::other)?
+        } else {
+            self.install(&png, &source)
+        }
+    }
+
+    fn install(self, png: &[u8], source: &[u8]) -> std::io::Result<()> {
+        use std::io::ErrorKind::InvalidData;
+        let png = std::str::from_utf8(png).map_err(|_| InvalidData)?;
+        if !png
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return Err(InvalidData.into());
+        }
+        if !source.is_empty() {
+            if blake3::hash(source).to_hex().as_str() != self.key {
+                return Err(InvalidData.into());
+            }
+            remember(&self.key, source);
+        }
+        cache_preview(Arc::new(Entry {
+            key: self.key,
+            original: self.original,
+            size: self.size,
+            rgba: self.rgba,
+            graphic: Some(Graphic {
+                width: self.dimensions.0,
+                height: self.dimensions.1,
+                png: png.into(),
+            }),
+        }));
+        Ok(())
+    }
 }
 
 // Apply the same two rounding steps when only the header is available.
@@ -498,6 +628,68 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_retargeted_symlink_invalidates_a_measured_file_even_at_the_same_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link.png");
+        let replace = |name: &str| {
+            let target = dir.path().join(name);
+            image::RgbImage::new(4, 4).save(&target).unwrap();
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            file_key(&open(&link).unwrap()).unwrap()
+        };
+        let key = replace("first.png");
+        std::fs::remove_file(&link).unwrap();
+        assert_ne!(key, replace("second.png"));
+    }
+
+    #[test]
+    fn cache_answers_require_both_preview_and_zoom_pixels() {
+        let make = |w| {
+            let image = encode(&DynamicImage::new_rgb8(w, 17)).unwrap();
+            preview(&STANDARD.decode(&*image.png).unwrap()).unwrap()
+        };
+        assert!(reuse_image(&make(77).key));
+        let large = make(1601);
+        assert!(reuse_image(&large.key));
+        SOURCES.lock().unwrap().retain(|(key, _)| key != &large.key);
+        assert!(graphic(&large.key).is_some());
+        assert!(!reuse_image(&large.key));
+
+        let other = make(1602);
+        CACHE.lock().unwrap().retain(|entry| entry.key != other.key);
+        assert!(source(&other.key).is_some());
+        assert!(!reuse_image(&other.key));
+    }
+
+    #[tokio::test]
+    async fn reject_oversized_truncated_or_unsafe_image_transfers() {
+        use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+        let image = encode(&DynamicImage::new_rgb8(11, 7)).unwrap();
+        let entry = preview(&STANDARD.decode(&*image.png).unwrap()).unwrap();
+        let header = || export_image(&entry.key).unwrap().header;
+        let mut oversized = header();
+        oversized.source = MAX_BYTES as usize + 1;
+        assert_eq!(
+            oversized.receive(&mut &[][..]).await.unwrap_err().kind(),
+            InvalidData
+        );
+        assert_eq!(
+            header().receive(&mut &[][..]).await.unwrap_err().kind(),
+            UnexpectedEof
+        );
+        let mut unsafe_png = image.png.as_bytes().to_vec();
+        unsafe_png[0] = 0x1b;
+        assert_eq!(
+            header()
+                .receive(&mut unsafe_png.as_slice())
+                .await
+                .unwrap_err()
+                .kind(),
+            InvalidData
+        );
     }
 
     #[test]
