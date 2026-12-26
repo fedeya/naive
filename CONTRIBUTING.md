@@ -28,6 +28,8 @@ With [Worktrunk](https://worktrunk.dev/), approve the project hook after reviewi
 
 Tests, Clippy, `scripts/dev` and `scripts/preview` use [Mr. Boxington](https://github.com/jdx/mr-boxington) to reuse builds across worktrees. For a focused run, try `mise exec -- mbx test --locked -p naive-runtime lua_specs`.
 
+With [`shared_incremental_any_path`](.mbx.toml), the first edit in a new worktree can reuse incremental state from a cached build. Later edits stay private to that worktree. This uses extra cache space and requires Rust 1.100 or newer. On stable Rust, mbx sets `RUSTC_BOOTSTRAP=1` for affected compiler processes. Set `MBX_SHARED_INCREMENTAL_ANY_PATH=0` to opt out.
+
 The [development launcher](scripts/build-dev) lets mbx manage a separate target for each checkout. Automatic garbage collection covers those targets and the shared build cache. Run `mise exec -- mbx gc --dry-run` to preview cleanup. The [private executable and sessions](docs/preview.md#iterate) stay with the worktree. The previous `.git/naive-target` directory is left untouched.
 
 GitHub Actions runs formatting, Clippy and tests in parallel on Linux for pull requests and pushes to `main`. Only pushes to `main` also run the test suite on macOS. A new push to a PR cancels its previous run. Pushes to `main` run independently so each build can finish and save its cache.

@@ -1,7 +1,7 @@
 [tools]
-rust = { version = "1.99.0", components = "rustfmt,clippy" }
+rust = { version = "1.100.1", components = "rustfmt,clippy" }
 zig = { version = "0.17.1", os = ["linux"] }
-mr-boxington = "2.5.1"
+mr-boxington = "2.6.0"
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154"
 hk = "2.18.0"
 pkl = "0.33.2"
