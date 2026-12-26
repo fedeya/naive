@@ -33,6 +33,7 @@ struct Table<'a> {
     alignments: Vec<Alignment>,
     /// The first row names the columns.
     header: bool,
+    header_image: bool,
     rows: Vec<Vec<Vec<Run<'a>>>>,
 }
 
@@ -265,7 +266,16 @@ impl<'a> Renderer<'a> {
             Tag::Emphasis => self.italic += 1,
             Tag::Strong => self.bold += 1,
             Tag::Strikethrough => self.muted += 1,
-            Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+            Tag::Link { dest_url, .. } => {
+                self.links.push((dest_url.into_string(), self.runs.len()));
+            }
+            Tag::Image { dest_url, .. } => {
+                if let Some(table) = &mut self.table
+                    && table.header
+                    && table.rows.len() == 1
+                {
+                    table.header_image = true;
+                }
                 self.links.push((dest_url.into_string(), self.runs.len()));
             }
             _ => {}
@@ -649,8 +659,11 @@ impl<'a> Renderer<'a> {
     /// A table too narrow for its columns lists the cells of each row under the
     /// name of their column.
     fn records(&mut self, table: &Table, source: usize) {
+        // Repeated labels are synthetic and cannot carry an image target.
         let (labels, body) = match table.rows.split_first() {
-            Some((labels, body)) if table.header && !body.is_empty() => (&labels[..], body),
+            Some((labels, body)) if table.header && !table.header_image && !body.is_empty() => {
+                (&labels[..], body)
+            }
             _ => (&[][..], &table.rows[..]),
         };
         let mut at = source;

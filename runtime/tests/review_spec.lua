@@ -327,6 +327,56 @@ t.it("places previews after wrapped captions and browses images in document orde
   t.eq(2, count)
 end)
 
+t.it("keeps each table preview under its own heading even when the captions wrap differently", function()
+  local gallery = require("naive.review.images").new(function() end)
+  local opened
+  require("naive.images").show = function(_, index) opened = index end
+  naive.image.decode = function() return { columns = 2, rows = 1, width = 2, height = 1, rgba = "/wAA/wAA//8=" } end
+  naive.defer = function(_, run) run() end
+  naive.net.request = function(_, _, done) done({ status = 200, headers = {}, body = "test" }) end
+  local pr = { gallery = gallery, tab = "Overview", data = {
+    title = "Comparison", headRefName = "feature", baseRefName = "main", headRefOid = "abc",
+    additions = 1, deletions = 0, changedFiles = 1,
+    bodyHTML = [[<table><thead><tr><th>Before</th><th>After</th></tr></thead>
+      <tr><td><a href="x"><img src="https://github.com/user-attachments/assets/a" alt="Expanded"></a></td>
+      <td><img src="https://user-images.githubusercontent.com/1/b.png" alt="Only show the unfinished tasks"></td></tr></table>
+      <table><tr><td><img src="https://example.org/logo" alt="Badge"></td></tr></table>]],
+  } }
+  for _, item in ipairs(rows(pr, 64)) do
+    if item.line.images then gallery.load(item) end
+  end
+  for _, width in ipairs({ 64, 50, 36 }) do
+    local items = rows(pr, width)
+    local heights, columns = { 0, 0 }, nil
+    for i, item in ipairs(items) do
+      local strips = item.line.graphics
+      if strips then
+        assert(item.line[1].text:match("│ +│ +│$"))
+        if not columns then
+          local caption = items[i - 1]
+          columns = caption.line.cells
+          t.eq(2, #strips)
+          t.eq(8, columns[1].width) -- As wide as "Expanded", even in the wide view.
+          assert(columns[2].width > columns[1].width)
+          caption.open_image(strips[2].column)
+          t.eq(2, opened)
+          opened = nil
+          item.open_image()
+          t.eq(2, opened)
+        end
+        for _, strip in ipairs(strips) do
+          local n = strip.column == columns[1].column + 1 and 1 or 2
+          t.eq(columns[n].column + 1, strip.column)
+          heights[n] = heights[n] + 1
+          item.open_image(strip.column)
+          t.eq(n, opened)
+        end
+      end
+    end
+    assert(heights[1] > 0 and heights[2] > heights[1])
+  end
+end)
+
 local order = require("naive.review.order")
 
 t.it("limits the diff in a question without splitting characters", function()

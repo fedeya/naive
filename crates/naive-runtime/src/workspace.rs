@@ -608,7 +608,7 @@ impl Workspace for Runtime {
         self.footer(app, window, width, height)
             .unwrap_or_else(|error| naive_ui::StyledText {
                 lines: vec![naive_ui::Line {
-                    pixels: None,
+                    graphics: vec![],
                     spans: vec![Span {
                         text: format!("Lua · {error}").replace(char::is_control, " "),
                         style: "warning".into(),
@@ -966,8 +966,52 @@ pub(super) fn option_list<'a>(
     Ok(items)
 }
 
+/// Wrapped lines share one set of cell bounds and image sources. A plugin
+/// can extend the row after its last line even when captions differ in height.
+pub(super) fn html_lines(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) -> Result<Table> {
+    let lines = styled_rows(lua, &rows, width)?;
+    let mut offset = 0;
+    for group in rows.chunk_by(|a, b| a.cells == b.cells) {
+        let first = offset;
+        offset += group.len();
+        let Some(bounds) = &group[0].cells else {
+            continue;
+        };
+        if bounds.columns.is_empty() || group.iter().all(|r| r.actions.is_empty()) {
+            continue;
+        }
+        let cells = lua.create_table()?;
+        for range in &bounds.columns {
+            let cell = lua.create_table()?;
+            cell.set("column", range.start)?;
+            cell.set("width", range.len())?;
+            let mut sources = Vec::new();
+            for image in group.iter().flat_map(|r| &r.actions) {
+                if range.contains(&image.range.start)
+                    && sources.last() != Some(&image.value.as_ref())
+                {
+                    sources.push(image.value.as_ref());
+                }
+            }
+            cell.set("images", sources)?;
+            cells.raw_push(cell)?;
+        }
+        for index in first..offset {
+            lines
+                .raw_get::<Table>(index + 1)?
+                .set("cells", cells.clone())?;
+        }
+    }
+    Ok(lines)
+}
+
 /// Rows that fit the width, for Lua to place in a dialog.
-pub(super) fn styled_rows(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) -> Result<Table> {
+pub(super) fn styled_rows(
+    lua: &Lua,
+    rows: impl AsRef<[naive_ui::TextRow]>,
+    width: usize,
+) -> Result<Table> {
+    let rows = rows.as_ref();
     let lines = lua.create_table_with_capacity(rows.len(), 0)?;
     for row in rows {
         let line = lua.create_table()?;

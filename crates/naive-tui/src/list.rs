@@ -92,25 +92,13 @@ pub fn draw(
                 frame.render_widget(Block::new().bg(color), rect);
             }
             let text = palette.line(&line.spans).bg(color);
-            let prefix = text.width().min(usize::from(rect.width)) as u16;
             frame.render_widget(text, rect);
-            if let Some(pixels) = &line.pixels
-                && prefix < rect.width
-            {
-                let image = Rect::new(rect.x + prefix, rect.y, rect.width - prefix, 1);
-                crate::graphics::record(&mut hits.graphics, image, pixels);
-                frame.render_widget(crate::graphics::line(pixels, palette), image);
-            }
             if row.marked {
-                let width = if line.pixels.is_some() {
-                    prefix
-                } else {
-                    rect.width
-                };
-                for at in Rect::new(rect.x, rect.y, width, 1).positions() {
+                for at in rect.positions() {
                     palette.select(&mut frame.buffer_mut()[at]);
                 }
             }
+            crate::graphics::draw_line(frame, &mut hits.graphics, rect, line, palette);
         }
         // Show which end moves while extending a selection.
         if row.marked && selected && !area.is_empty() {

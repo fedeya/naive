@@ -614,6 +614,36 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
     }
 
     #[test]
+    fn table_images_use_the_same_column_widths_as_their_labels() {
+        let grid = "<table><tr><th>Before</th><th>After</th></tr><tr><td>old</td><td>new layout with notes</td></tr></table>";
+        let pictures = grid.replace(">old<", "><img src='a' alt='old'><").replace(
+            ">new layout with notes<",
+            "><img src='b' alt='new layout with notes'><",
+        );
+        for width in [20, 28, 46, 80] {
+            let table = render(&pictures, width);
+            assert_eq!(texts(&table.rows), texts(&render(grid, width).rows));
+            let first = &table.rows[3];
+            let columns = &first.cells.as_ref().unwrap().columns;
+            assert_eq!(columns.len(), 2);
+            assert_eq!(first.actions[0].range.start, columns[0].start);
+            assert_eq!(first.actions[1].range.start, columns[1].start);
+        }
+    }
+
+    #[test]
+    fn records_keep_a_header_image_once() {
+        let html = r#"<table><tr><th><img src="icon" alt="key"></th></tr>
+            <tr><td>one</td></tr><tr><td>two</td></tr></table>"#;
+        let result = render(html, 6);
+        assert_eq!(result.images[&0], ["icon"]);
+        assert_eq!(
+            texts(&result.rows),
+            ["key", "──────", "one", "──────", "two"]
+        );
+    }
+
+    #[test]
     fn untrusted_markup_renders_at_any_width() {
         let open = "<div><blockquote><ul><li><b>".repeat(400);
         let table = format!(

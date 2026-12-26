@@ -82,7 +82,7 @@ local function message(item, cells, emit, guide, label, report)
     for _, line in ipairs(ui.markdown(report.links, available)) do table.insert(lines, line) end
   end
   for i, line in ipairs(lines) do
-    if line.images then line.indent = prefix end
+    if line.images or line.cells then line.indent = prefix end
     table.insert(line, 1, span(prefix, "muted"))
     emit(line, i)
   end

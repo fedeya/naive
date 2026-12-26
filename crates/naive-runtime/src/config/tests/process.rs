@@ -454,8 +454,9 @@ fn binary_output_can_be_decoded_and_drawn_in_lists_and_workspace_text() {
     let list = &panes[1].list.as_ref().unwrap().rows[0].lines;
     assert_eq!(list[0].spans[0].text, "  ");
     for index in 0..2 {
-        let text = lines[index].pixels.as_ref().unwrap();
-        let row = list[index].pixels.as_ref().unwrap();
+        let (column, text) = &lines[index].graphics[0];
+        assert_eq!(*column, if index == 0 { 2 } else { 0 });
+        let row = &list[index].graphics[0].1;
         assert!(std::sync::Arc::ptr_eq(text, row));
         assert_eq!(row.index as usize, index);
         assert_eq!(row.cells.len(), 4);

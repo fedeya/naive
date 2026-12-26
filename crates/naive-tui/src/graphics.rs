@@ -67,12 +67,33 @@ pub(crate) fn line(
     )
 }
 
+pub(crate) fn draw_line(
+    frame: &mut ratatui::Frame,
+    strips: &mut Vec<Strip>,
+    area: Rect,
+    content: &naive_ui::Line,
+    palette: &crate::palette::Palette,
+) {
+    for (column, pixels) in &content.graphics {
+        if *column >= area.width {
+            continue;
+        }
+        let width = (area.width - column).min(pixels.cells.len() as u16);
+        let rect = Rect::new(area.x + column, area.y, width, 1);
+        record(strips, rect, pixels);
+        frame.render_widget(line(pixels, palette), rect);
+    }
+}
+
 pub(crate) fn record(strips: &mut Vec<Strip>, area: Rect, row: &PixelRow) {
     let Some(image) = &row.graphic else { return };
-    if let Some(last) = strips.last_mut()
-        && Arc::ptr_eq(&last.image, image)
-        && last.area.x == area.x
-        && last.area.bottom() == area.y
+    // Neighbouring images interleave their strips as we draw successive rows.
+    if row.index > 0
+        && let Some(last) = strips.iter_mut().rev().find(|strip| {
+            strip.area.x == area.x
+                && strip.area.bottom() == area.y
+                && Arc::ptr_eq(&strip.image, image)
+        })
         && let Layout::Inline { first, .. } = last.layout
         && first + last.area.height == row.index
     {
@@ -462,6 +483,33 @@ fn transmit(out: &mut Vec<u8>, id: u32, image: &Graphic) -> io::Result<()> {
 mod tests {
     use super::*;
     use ghostty_vt::{RenderState, Terminal, TerminalOptions, render::ImageIterator};
+
+    #[test]
+    fn adjacent_previews_keep_independent_native_placements_after_scrolling() {
+        let mut strips = Vec::new();
+        let graphic = Arc::new(Graphic {
+            width: 32,
+            height: 64,
+            ..Default::default()
+        });
+        for index in 1..4 {
+            for x in [3, 10] {
+                let pixels = PixelRow {
+                    cells: vec![[[0; 4]; 2]; 4].into(),
+                    graphic: Some(graphic.clone()),
+                    index,
+                    count: 4,
+                };
+                record(&mut strips, Rect::new(x, index - 1, 4, 1), &pixels);
+            }
+        }
+        assert_eq!(strips.len(), 2);
+        for (strip, x) in strips.iter().zip([3, 10]) {
+            let placed = strip.place(Rect::new(0, 0, 20, 10), (8, 16)).unwrap();
+            assert_eq!(placed.cells, Rect::new(x, 0, 4, 3));
+            assert_eq!((placed.y, placed.height), (16, 48));
+        }
+    }
 
     #[test]
     fn placement_moves_without_retransmission_and_is_released() {
