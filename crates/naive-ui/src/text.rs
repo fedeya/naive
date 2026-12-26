@@ -68,6 +68,8 @@ pub struct TextRow {
     pub heading: Option<u8>,
     /// Leading columns added by the layout, such as line numbers.
     pub inset: usize,
+    /// A horizontal separator sized by the reader.
+    pub rule: bool,
     /// Columns where a tab of the source became `TAB`.
     pub tabs: Vec<usize>,
     /// Blanks where wrapping broke the line before this row. None starts a line
@@ -159,6 +161,12 @@ impl TextFormat {
             "diff" => Self::Diff,
             _ => return None,
         })
+    }
+
+    /// A reader supplies its own width, so keep logical lines and their
+    /// structural decorations separate until it mounts the document.
+    pub fn markdown_lines(text: &str) -> Vec<TextRow> {
+        markdown::logical_lines(text)
     }
 
     pub fn markdown_tail(

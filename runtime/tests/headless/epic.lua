@@ -170,6 +170,13 @@ readers:lua([[
   revision = buffer.revision
 ]])
 assert(readers:screen():find("• Keep tokens", 1, true) and readers:screen():find("▸ Risks", 1, true))
+readers:feed("gg4jV")
+readers:resize(190, 18)
+readers:lua("assert(naive.ui.selection().anchor)")
+readers:feed("y")
+assert(readers:screen():find("Copied visible preview only", 1, true), readers:screen())
+assert(readers:inspect().clipboard:find("^Check the login") and not readers:inspect().clipboard:find("…"))
+readers:resize(170, 18)
 readers:feed("gg4j<CR>JX")
 readers:lua("assert(state.cursor.byte > 0 and state.window == second); wrapped = state.cursor")
 readers:feed("gkX")
@@ -241,3 +248,115 @@ readers:lua("naive.sessions.focus(1)")
 readers:lua("naive.windows.focus(first)")
 readers:feed("q")
 readers:lua("assert(not naive.windows.get(first) and naive.windows.get(second))")
+
+-- Header-only updates preserve pending commands, visual endpoints and the
+-- source revision. Invalid intermediate saves leave the last good text live.
+local outline = naive.headless.new { width = 108, height = 30 }
+outline:open("/work/reports")
+outline:submit("Review rollout")
+outline:notify("reply", { session = 1, text = "Ready" })
+outline:lua([[
+  require("naive.epic").setup { poll_ms = 60 }
+  naive.tools.call(naive.sessions.list()[1], nil, "start_epic", { title = "Rollout" })
+]])
+outline:lua([=[
+  local path = require("naive.epic").path(naive.sessions.list()[1].links["epic:notes"])
+  function save(text) assert(naive.fs.write(path, "# Rollout\n## Plan\n" .. text)) end
+  save([[> Keep **login** available while the new token service rolls out across every region.
+
+1. Check the status of each replica before routing live traffic.
+2. Confirm the migration.
+
+---
+
+| Region | Deployment | Next step |
+| --- | --- | --- |
+| East | Ready | Switch traffic after the approval |
+| West | Running | Wait for the last replica to catch up |
+
+```make
+	build
+```]])
+]=])
+outline:feed("<Esc>:epics<CR>jza")
+local screen = outline:screen()
+assert(screen:find("▎ Keep login") and screen:find("▎  rolls") and screen:find("        live traffic"), screen)
+assert(not screen:find("┌") and screen:find("Deployment: Ready") and screen:find("Region: West"), screen)
+local _, rules = screen:gsub(("─"):rep(50), "")
+assert(rules == 2, screen)
+outline:feed("0wviw")
+outline:lua([[
+  local resource = naive.windows.current().resource
+  doc = naive.buffers.get_or_create(resource, "outline")
+  revision = doc.revision
+  function tokens()
+    naive.emit("session.signal", { session = naive.sessions.list()[1], data = { kind = "token_usage", tokens = 1200 } })
+  end
+  tokens()
+]])
+outline:wait(150)
+assert(outline:screen():find("1.2k tokens"), outline:screen())
+outline:lua("assert(doc.revision == revision and naive.ui.selection().anchor)")
+outline:feed("y")
+assert(outline:inspect().clipboard == "login")
+outline:feed("0y")
+outline:lua("tokens()")
+outline:wait(150)
+outline:feed("iw")
+assert(outline:inspect().clipboard == "Keep")
+outline:feed("gg0jVy")
+assert(outline:inspect().clipboard == "Keep login available while the new token service rolls out across every region.")
+outline:feed("gg10j03wviw")
+outline:resize(140, 30)
+outline:feed("y")
+assert(outline:inspect().clipboard == "Switch")
+outline:feed("GVy")
+assert(outline:inspect().clipboard == "\tbuild", outline:inspect().clipboard)
+outline:lua([[save("bad " .. string.char(255))]])
+outline:wait(150)
+outline:lua("assert(doc.revision == revision)")
+outline:lua([[save("- Recovered after the next valid save")]])
+outline:wait(150)
+assert(outline:screen():find("Recovered after the next valid save"), outline:screen())
+
+-- Revalidate only the presented task. Another task can finish before the
+-- next poll, while a missing or rebound target must cancel the action.
+local function task_client()
+  local client = naive.headless.new { width = 120, height = 20 }
+  client:open("/work/api")
+  client:submit("Start")
+  client:notify("reply", { session = 1, text = "Ready" })
+  client:lua([[
+    require("naive.epic").setup { poll_ms = 60000 }
+    naive.tools.call(naive.sessions.list()[1], nil, "start_epic", { title = "Launch" })
+    function spawn(title)
+      naive.sessions.create { parent = 1, background = true, prompt = title, title = title,
+        links = { ["naive:subagent"] = "spawn" } }
+    end
+  ]])
+  client:lua([[spawn("One task")]])
+  client:lua([[spawn("Other task")]])
+  client:feed("<Esc>:epics<CR>")
+  return client
+end
+for _, click in ipairs({ false, true }) do
+  local client = task_client()
+  client:feed("j")
+  client:notify("reply", { session = 3, text = "Done" })
+  if click then client:click(70, 4) else client:feed("<CR>") end
+  assert(client:inspect().session == 2, client:screen())
+end
+for _, field in ipairs({ "id", "uuid" }) do
+  local client = task_client()
+  client:feed("j")
+  client:lua(([[
+    local tasks = require("naive.epic").tasks
+    require("naive.epic").tasks = function(...)
+      local result = tasks(...)
+      result[1].session.%s = %s
+      return result
+    end
+  ]]):format(field, field == "id" and "3" or '"another-uuid"'))
+  client:feed("<CR>")
+  assert(client:inspect().session == 1, client:screen())
+end

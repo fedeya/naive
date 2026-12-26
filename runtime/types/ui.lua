@@ -20,6 +20,9 @@
 ---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
 
 ---@class Naive.StyledLine
+---@field prefix? string Structural prefix on a logical Markdown line.
+---@field continuation? string Equal-width prefix after a soft break.
+---@field rule? boolean A horizontal line sized by the reader.
 ---@field images? string[] Image source URLs reported by ui.html.
 ---@field heading? integer Level of the Markdown or HTML heading on this row, from 1 to 6.
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
@@ -431,7 +434,7 @@
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer): Naive.StyledLine[] Sized image for workspace text and lists.
 ---@field html fun(html: string, width: integer): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
----@field markdown fun(text: string, width: integer, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean}): Naive.StyledLine[]
+---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(patch: string|Naive.DiffLine[], width: integer, opts?: {path?: string, language?: string, numbers?: boolean}): Naive.DiffRow[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node

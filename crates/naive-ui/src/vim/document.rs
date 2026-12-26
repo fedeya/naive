@@ -150,7 +150,7 @@ impl Document {
             if x > 0 && x + w > width {
                 let (end, cut, cells) = boundary
                     .take()
-                    .filter(|&(_, _, cells)| x - cells + w <= width)
+                    .filter(|&(_, _, cells)| g != " " && x - cells + w <= width)
                     .unwrap_or((b, display.len(), x));
                 self.rows.push(base + start..base + end);
                 let rest = display.split_off(cut);
@@ -168,7 +168,7 @@ impl Document {
             }
             x += w;
             col += w;
-            if words && g == " " {
+            if words && g == " " && x > 1 {
                 boundary = Some((b + 1, display.len(), x));
             }
         }
@@ -190,6 +190,15 @@ impl Document {
     }
     pub fn position(&self, p: usize) -> (usize, usize) {
         (self.row(p), p - self.line_start(p))
+    }
+    /// Map a styled source boundary into a rendered row after tab expansion.
+    pub fn row_column(&self, row: usize, byte: usize) -> Option<usize> {
+        let r = self.rows.get(row)?;
+        let line = self.line(r.start);
+        let pos = self.checked_offset(row, byte)?;
+        (r.start..=r.end)
+            .contains(&pos)
+            .then(|| line.col(pos) - line.col(r.start))
     }
     pub fn checked_offset(&self, row: usize, byte: usize) -> Option<usize> {
         let l = self.line(self.rows.get(row)?.start);
@@ -376,6 +385,13 @@ mod tests {
     }
 
     #[test]
+    fn a_trailing_separator_does_not_push_a_fitting_word_to_the_next_row() {
+        let mut doc = Document::default();
+        let rows = doc.append_wrapped("one two three".into(), 7, true);
+        assert_eq!(rows, [(0, "one two".into()), (7, " three".into())]);
+    }
+
+    #[test]
     fn tabs_and_graphemes_share_intervals_across_soft_wraps() {
         let mut doc = Document::default();
         let text = "a\t界e\u{301}👩‍💻";
@@ -385,6 +401,8 @@ mod tests {
         assert_eq!(doc.paint(0, Some(2), Some(&sel)), (Some(4..6), Some(1..6)));
         assert_eq!(doc.paint(1, Some(8), Some(&sel)), (Some(1..3), Some(0..1)));
         assert_eq!(doc.copy(&sel), "\t界e\u{301}");
+        assert_eq!(doc.row_column(0, 2), Some(4));
+        assert_eq!(doc.row_column(1, 8), Some(1));
         assert_eq!(doc.offset(1, 10), Some(8));
         assert_eq!(doc.before(doc.size()), 8);
     }

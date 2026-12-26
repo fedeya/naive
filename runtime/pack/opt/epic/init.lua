@@ -497,8 +497,13 @@ local bullet = {
 local function markdown(block)
   if block.lines then return block.lines end
   local lines = {}
-  for i, spans in ipairs(ui.markdown(block.text, 120, { logical = true })) do
-    lines[i] = { id = tostring(i), spans = spans }
+  for i, spans in ipairs(ui.markdown(block.text, nil, { logical = true })) do
+    lines[i] = {
+      id = tostring(i), spans = spans,
+      prefix = spans.prefix and ui.span(spans.prefix, "muted"),
+      continuation = spans.continuation and ui.span(spans.continuation, "muted"),
+      fill = spans.rule and ui.span("─", "muted"),
+    }
   end
   if #lines == 0 then lines[1] = { id = "1", text = "" } end
   block.lines = lines
@@ -541,7 +546,8 @@ local function contents(parts, tasks)
       -- section, distinguishing equal siblings without using display rows.
       local id = unique(naive.json.encode({ parent or "", block.item, block.text }))
       folds[id] = block.item
-      items[#items + 1] = { id = id, parent = parent, lines = markdown(block), folded = block.item, wrap_words = true,
+      items[#items + 1] = { id = id, parent = parent, lines = markdown(block), wrap_words = true,
+        folded = block.item, foldable = block.item,
         gutter = block.item and bullet or { open = ui.span("    ") },
         preview = block.item and ui.span("…", "muted") or nil }
     end
@@ -588,6 +594,9 @@ local resource = {
     local id = uri:match("^epic://([%w-]+)$")
     local text = id and read(id)
     if not text then return end
+    -- A file being saved can be temporarily incomplete. Keep the last
+    -- readable projection and retry on the next poll, even on first open.
+    if not utf8.len(text) then text = "# Epic" end
     -- Rendering cannot list sessions or read files, so keep a copy.
     local delivery, tokens = "", ""
     local tasks, visible, parts = {}, false, M.outline(text)
@@ -601,7 +610,7 @@ local resource = {
       local previous, before = text, tasks
       local previous_delivery, previous_tokens = delivery, tokens
       local latest = read(id)
-      if latest and latest ~= text then
+      if latest and latest ~= text and utf8.len(latest) then
         text, parts = latest, M.outline(latest)
       end
       tasks, delivery, tokens = {}, "", ""
@@ -615,16 +624,26 @@ local resource = {
       end
       if previous_delivery ~= delivery or previous_tokens ~= tokens then ui.redraw() end
       if previous ~= text or #before ~= #tasks then return true end
+      local check_order = false
       for i, task in ipairs(tasks) do
         local old, new = before[i].session, task.session
+        if not urgency[task.state] and old.updated_at ~= new.updated_at then check_order = true end
         if before[i].state ~= task.state or old.id ~= new.id or old.uuid ~= new.uuid
-          or (not urgency[task.state] and old.updated_at ~= new.updated_at)
           or conversation.title(old) ~= conversation.title(new) or old.provider ~= new.provider
           or github.label(old) ~= github.label(new) then
           return true
         end
         local a, b = model(old), model(new)
         if (a and (a.label or a.value)) ~= (b and (b.label or b.value)) then return true end
+      end
+      -- A metrics update can also advance a session timestamp. Only a
+      -- change in the order of finished tasks affects the outline.
+      if check_order then
+        local _, old = M.split(before)
+        local _, new = M.split(tasks)
+        for i, task in ipairs(old) do
+          if task.session.id ~= new[i].session.id then return true end
+        end
       end
     end
     local function poll()
@@ -640,10 +659,13 @@ local resource = {
         publish()
         naive.keymap.set("n", "<CR>", function(ctx)
           local key = ctx.target.item
-          if targets[key] then
-            -- The session list can change between paint and the next poll.
-            if refresh() then publish(); return ctx:no_target() end
-            naive.sessions.focus(targets[key])
+          local session = targets[key]
+          if session then
+            -- The key includes the presented UUID. A reorder or an unrelated
+            -- task finishing must not consume this activation.
+            if refresh() then publish() end
+            if targets[key] ~= session then return ctx:no_target() end
+            naive.sessions.focus(session)
           elseif folds[key] then
             ctx.reader:fold(key, not ctx.reader:folded(key))
           else

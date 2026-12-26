@@ -1240,8 +1240,7 @@ pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     project_rows(lua, rows, Some(width))
 }
 
-// A logical projection joins soft breaks and omits layout margins before
-// another reader reflows the spans. A display projection keeps the grid.
+// Keep Markdown prefixes out of the logical text and its byte offsets.
 pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     lua: &Lua,
     rows: impl AsRef<[R]>,
@@ -1251,35 +1250,35 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     let lines = lua.create_table_with_capacity(rows.len(), 0)?;
     for row in rows {
         let row = row.borrow();
-        let join = row
-            .join
-            .as_ref()
-            .filter(|_| grid.is_none() && lines.raw_len() > 0);
-        let line = if let Some(space) = join {
-            let line: Table = lines.raw_get(lines.raw_len())?;
-            if !space.is_empty() {
-                let span = lua.create_table()?;
-                span.raw_set("text", space.as_str())?;
-                line.raw_push(span)?;
+        let line = lua.create_table()?;
+        let mut skip = 0;
+        if grid.is_none() {
+            if row.rule {
+                line.raw_set("rule", true)?;
             }
-            line
-        } else {
-            lua.create_table()?
-        };
-        let mut inset = if grid.is_none() { row.inset } else { 0 };
-        let mut remaining = if grid.is_none() {
-            row.text.trim_end().len()
-        } else {
-            row.text.len()
-        };
+            if row.inset > 0 {
+                let mut rest = String::new();
+                let mut cells = 0;
+                for glyph in row.text.graphemes(true) {
+                    if cells >= row.inset {
+                        break;
+                    }
+                    skip += glyph.len();
+                    cells += glyph.width();
+                    if glyph == "▎" {
+                        rest.push_str(glyph);
+                    } else {
+                        rest.push_str(&" ".repeat(glyph.width()));
+                    }
+                }
+                line.raw_set("prefix", &row.text[..skip])?;
+                line.raw_set("continuation", rest)?;
+            }
+        }
         for (text, style) in row.spans() {
-            let mut text = &text[..remaining.min(text.len())];
-            remaining -= text.len();
-            while inset > 0 && !text.is_empty() {
-                let glyph = text.graphemes(true).next().unwrap();
-                inset = inset.saturating_sub(glyph.width());
-                text = &text[glyph.len()..];
-            }
+            let cut = skip.min(text.len());
+            skip -= cut;
+            let text = &text[cut..];
             if text.is_empty() {
                 continue;
             }
@@ -1307,9 +1306,7 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
             span.raw_set("text", " ".repeat(space))?;
             line.raw_push(span)?;
         }
-        if join.is_none() {
-            lines.raw_push(line)?;
-        }
+        lines.raw_push(line)?;
     }
     Ok(lines)
 }

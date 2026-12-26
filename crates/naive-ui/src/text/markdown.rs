@@ -42,6 +42,7 @@ struct Renderer<'a> {
     actions: &'a [TextAction],
     /// Show where a link leads when its label does not.
     urls: bool,
+    logical: bool,
     writer: Writer,
     width: usize,
     containers: Vec<Container>,
@@ -130,6 +131,19 @@ pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<Text
         .into_iter()
         .map(|row| Rc::try_unwrap(row).unwrap_or_else(|row| (*row).clone()))
         .collect()
+}
+
+pub(super) fn logical_lines(text: &str) -> Vec<TextRow> {
+    let mut renderer = Renderer {
+        urls: true,
+        logical: true,
+        width: usize::MAX,
+        ..Default::default()
+    };
+    for (event, range) in parse_events(text) {
+        renderer.event(event, range);
+    }
+    renderer.writer.rows
 }
 
 pub(super) fn rows_tail(text: &str, width: usize, tail: Option<usize>) -> Vec<Rc<TextRow>> {
@@ -381,8 +395,7 @@ impl<'a> Renderer<'a> {
             Event::Rule => {
                 self.separate();
                 let (_, rest) = self.prefixes();
-                let line = "─".repeat(self.width.saturating_sub(cells(&rest)));
-                self.push(range.start, &rest, [(line.as_str(), MUTED)], None);
+                self.rule(range.start, &rest);
                 self.gap = true;
             }
             // The box takes the place of the bullet.
@@ -526,6 +539,9 @@ impl<'a> Renderer<'a> {
                 {
                     let (first, _) = self.prefixes();
                     self.push(range.start, &first, [], None);
+                    if self.logical {
+                        self.writer.rows.last_mut().unwrap().inset = cells(&first);
+                    }
                 }
                 self.containers.pop();
             }
@@ -632,6 +648,18 @@ impl<'a> Renderer<'a> {
         if indent + 8 > self.width { 0 } else { indent }
     }
 
+    fn rule(&mut self, source: usize, prefix: &[Part]) {
+        if self.logical {
+            self.push(source, prefix, [], None);
+            let row = self.writer.rows.last_mut().unwrap();
+            row.inset = cells(prefix);
+            row.rule = true;
+        } else {
+            let line = "─".repeat(self.width.saturating_sub(cells(prefix)));
+            self.push(source, prefix, [(line.as_str(), MUTED)], None);
+        }
+    }
+
     fn push<'b>(
         &mut self,
         source: usize,
@@ -681,7 +709,7 @@ impl<'a> Renderer<'a> {
             super::syntax::highlight(&mut glyphs, language);
         }
         // Code has a margin on both sides of its background.
-        let margin = usize::from(code.is_some());
+        let margin = usize::from(code.is_some() && !self.logical);
         let first_cells = cells(&first);
         let rest_cells = cells(&rest);
         let first_quoted = quoted(&first);
@@ -707,16 +735,24 @@ impl<'a> Renderer<'a> {
                 (&rest, rest_cells, rest_quoted)
             };
             let padding = [(" ", TextStyle::default())].into_iter().take(margin);
+            let logical = self.logical;
             self.push(
                 at,
                 prefix,
-                padding.chain(line.iter().map(|g| (g.text, g.style))),
+                padding.chain(line.iter().map(|g| {
+                    let text = if logical && g.text == super::TAB {
+                        "\t"
+                    } else {
+                        g.text
+                    };
+                    (text, g.style)
+                })),
                 code.map(|_| diff.unwrap_or("code")),
             );
             let row = self.writer.rows.last_mut().unwrap();
             row.tabs = tabs(line, prefix_cells + margin);
             // Copied prose keeps its list markers. Code has to run as it is.
-            row.inset = if join.is_some() || code.is_some() {
+            row.inset = if self.logical || join.is_some() || code.is_some() {
                 prefix_cells + margin
             } else {
                 prefix_quoted
@@ -739,6 +775,11 @@ impl<'a> Renderer<'a> {
     }
 
     fn draw_table(&mut self, table: Table, source: usize) {
+        // The grid can change its row count and cell order at each width.
+        // Use the narrow table representation for a stable reading order.
+        if self.logical {
+            return self.records(&table, source);
+        }
         let mut rows: Vec<Vec<Vec<Glyph>>> = Vec::new();
         for row in &table.rows {
             rows.push(row.iter().map(|cell| glyphs(cell)).collect());
@@ -903,8 +944,7 @@ impl<'a> Renderer<'a> {
         for (index, row) in body.iter().enumerate() {
             if index > 0 {
                 let (_, rest) = self.prefixes();
-                let line = "─".repeat(self.width.saturating_sub(cells(&rest)));
-                self.push(at, &rest, [(line.as_str(), MUTED)], None);
+                self.rule(at, &rest);
             }
             for (column, cell) in row.iter().enumerate() {
                 at = cell.first().map_or(at, |run| run.source.start);
@@ -1049,6 +1089,17 @@ mod tests {
         let rows = render("## one two\ntext\n#### deep", 5);
         let levels: Vec<_> = rows.iter().map(|row| row.heading).collect();
         assert_eq!(levels, [Some(2), Some(2), None, None, Some(4)]);
+    }
+
+    #[test]
+    fn logical_markdown_retains_structure_before_reflow() {
+        let rows = logical_lines(
+            "> 1. hello\n\n---\n\n| A | B |\n| --- | --- |\n| one | two |\n\n```make\n\tbuild\n```",
+        );
+        assert_eq!(rows[0].inset, 5);
+        assert!(rows.iter().any(|r| r.rule && r.text.is_empty()));
+        assert!(rows.iter().any(|r| r.text == "B: two"));
+        assert_eq!(rows.last().unwrap().text, "\tbuild");
     }
 
     #[test]

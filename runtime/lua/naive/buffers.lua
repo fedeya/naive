@@ -62,6 +62,14 @@ return function(lent, entry_for)
           source = span(line)
         end
         source.id = name
+        source.prefix, source.continuation, source.fill = span(line.prefix), span(line.continuation), span(line.fill)
+        if source.continuation then
+          assert(source.prefix and naive.str.width(source.prefix.text) == naive.str.width(source.continuation.text),
+            "expected equal prefix widths")
+        end
+        if source.fill then
+          assert(source.text == "" and naive.str.width(source.fill.text) == 1, "expected a one-cell fill on an empty line")
+        end
         lines[#lines + 1] = source
       end
       assert(#lines > 0, "expected at least one line")
@@ -74,7 +82,7 @@ return function(lent, entry_for)
       end
       local copy = { id = key, lines = lines, parent = item.parent, folded = item.folded == true,
         prefix = span(gutter.open), closed = span(gutter.closed), leaf = span(gutter.leaf),
-        preview = span(item.preview), wrap_words = item.wrap_words == true }
+        preview = span(item.preview), wrap_words = item.wrap_words == true, foldable = item.foldable ~= false }
       seen[key], snapshot[#snapshot + 1] = copy, copy
     end
     data.items, data.revision = snapshot, data.revision + 1
@@ -153,20 +161,25 @@ return function(lent, entry_for)
 
   -- Split the source runs at the reader's byte boundaries, never at
   -- character counts or the display width of a preceding wide glyph.
-  local function fragments(line)
+  local function fragments(line, source)
     if not line.spans then return end
     local part, base = 1, 0
     return function(spans, row, stop)
       local expanded = row.text ~= line.text:sub(row.byte + 1, stop)
+      local drawn = 0
       while part <= #line.spans and base < stop do
         local run = line.spans[part]
         local last = base + #run.text
         if last > row.byte then
-          local chunk = line.text:sub(math.max(base, row.byte) + 1, math.min(stop, last))
-          -- A tab or replacement character can change display byte lengths.
-          if expanded then chunk = row.text end
-          spans[#spans + 1] = { text = chunk, style = run.style, bold = run.bold, italic = run.italic }
-          if expanded then break end
+          local finish = math.min(stop, last)
+          local edge = finish - row.byte
+          if expanded then
+            edge = finish == stop and #row.text or lent.display_byte(source, row.index, finish, row.text)
+          end
+          if edge then
+            spans[#spans + 1] = { text = row.text:sub(drawn + 1, edge), style = run.style, bold = run.bold, italic = run.italic }
+            drawn = edge
+          end
         end
         if last > stop then break end
         base, part = last, part + 1
@@ -179,28 +192,32 @@ return function(lent, entry_for)
   local function layout(data, width, folds)
     local source = lent.source()
     local rows, by_id, lines, logical, first = {}, {}, {}, {}, {}
-    local hidden, closed, rendered, starts = {}, {}, {}, {}
+    local hidden, closed, rendered, starts, foldable = {}, {}, {}, {}, {}
     local function append(item)
       local item_lines = {}
       first[item.id], starts[item.id] = #logical + 1, #rows + 1
       lines[item.id] = item_lines
       local folded = folds[item.id]
       if folded == nil then folded = item.folded end
+      folded = item.foldable and folded
       local prefix = item.prefix
-      local indent = prefix and math.min(math.max(0, width - 1), naive.str.width(prefix.text)) or 0
-      local room = math.max(1, width - indent)
-      local foldable = item.children or #item.lines > 1
+      local gutter = prefix and math.min(math.max(0, width - 1), naive.str.width(prefix.text)) or 0
+      local can_fold = item.children or #item.lines > 1
       for n, line in ipairs(item.lines) do
         if n > 1 and folded then break end
+        local inset = line.prefix and naive.str.width(line.prefix.text) or 0
+        if inset >= width - gutter then inset = 0 end
+        local indent = gutter + inset
+        local room = math.max(1, width - indent)
         local text, suffix = line.text
         -- A closed preview indexes only the visible prefix. Use the same
         -- grapheme boundaries as normal layout, including wide characters.
         if item.preview and folded then
-          foldable = foldable or naive.str.width(text) > room
-          if not foldable and text:find("%c") then
-            foldable = #lent.wrap_source(text, room, lent.source(), item.wrap_words) > 1
+          can_fold = can_fold or naive.str.width(text) > room
+          if not can_fold and text:find("%c") then
+            can_fold = #lent.wrap_source(text, room, lent.source(), item.wrap_words) > 1
           end
-          if foldable then
+          if can_fold then
             suffix = item.preview
             local limit = math.max(1, room - naive.str.width(suffix.text))
             local cut = lent.wrap_source(text, limit, lent.source(), item.wrap_words)[2]
@@ -209,24 +226,30 @@ return function(lent, entry_for)
         end
         logical[#logical + 1] = { item = item.id, line = line.id, text = text }
         local wraps = lent.wrap_source(text, room, source, item.wrap_words)
-        if item.preview and #wraps > 1 then foldable = true end
+        if item.preview and #wraps > 1 then can_fold = true end
         item_lines[line.id] = wraps
-        local add = fragments(line)
+        local add = fragments(line, source)
         for i, row in ipairs(wraps) do
           serial = serial + 1
           row.item, row.line, row.number = item.id, line.id, #logical
           row.id, row.index = serial, #rows + 1
           rows[row.index], by_id[serial] = row, row
           row.indent, row.style = indent, line.style
-          if add or indent > 0 or suffix then
+          row.preview = suffix ~= nil
+          if add or indent > 0 or suffix or line.fill then
             local spans = {}
             rendered[row.index] = spans
-            if indent > 0 then
-              local marker = not foldable and item.leaf or folded and item.closed or prefix
-              if n > 1 or i > 1 or naive.str.width(marker.text) > indent then marker = ui.span((" "):rep(indent)) end
+            if gutter > 0 then
+              local marker = not can_fold and item.leaf or folded and item.closed or prefix
+              if n > 1 or i > 1 or naive.str.width(marker.text) > gutter then marker = ui.span((" "):rep(gutter)) end
               spans[1] = marker
             end
-            if add then
+            if inset > 0 then
+              spans[#spans + 1] = i == 1 and line.prefix or line.continuation or ui.span((" "):rep(inset))
+            end
+            if line.fill then
+              spans[#spans + 1] = ui.span(line.fill.text:rep(room), line.fill.style)
+            elseif add then
               add(spans, row, wraps[i + 1] and wraps[i + 1].byte or #text)
             else
               spans[#spans + 1] = ui.span(row.text, line.style)
@@ -235,6 +258,7 @@ return function(lent, entry_for)
           end
         end
       end
+      foldable[item.id] = item.foldable and can_fold
       closed[item.id] = folded
     end
     for _, item in ipairs(data.items) do
@@ -246,7 +270,7 @@ return function(lent, entry_for)
       end
     end
     return { source = source, first = first, logical = logical, revision = data.revision, width = width,
-      rows = rows, by_id = by_id, lines = lines, hidden = hidden, closed = closed, rendered = rendered, starts = starts }
+      rows = rows, by_id = by_id, lines = lines, hidden = hidden, closed = closed, rendered = rendered, starts = starts, foldable = foldable }
   end
 
   local function locate(view, pos)
@@ -317,7 +341,9 @@ return function(lent, entry_for)
       result.byte = lent.source_byte(view.source, index, pos.byte)
       return result
     end
-    if start and prior.layout ~= view
+    -- A resize can change a closed preview's visible prefix without
+    -- changing its logical identity. Reproject the endpoints in that case.
+    if start and (prior.fold_changed or prior.layout.revision ~= view.revision)
       and not unchanged(prior, view, at, start) then
       -- Never export a range covering replacement text.
       start = nil
@@ -498,7 +524,7 @@ return function(lent, entry_for)
       function access:fold(item, closed)
         writable()
         assert(view.first[item] and type(closed) == "boolean", "expected item and fold state")
-        folds[item], reader.fold_changed = closed, true
+        if view.foldable[item] then folds[item], reader.fold_changed = closed, true end
       end
       ctx.reader = access
       return ctx, offset
@@ -531,6 +557,7 @@ return function(lent, entry_for)
       if not valid() then return end
       if sequence == "za" or result and result.fold then
         row = rows[at]
+        if not row or not view.foldable[row.item] then return end
         folds[row.item] = not view.closed[row.item]
         reader.fold_changed = true
         if resume then resume() end
@@ -555,13 +582,19 @@ return function(lent, entry_for)
         point.byte = pos.byte
         return point
       end
+      local partial = false
+      if result.last_row then
+        for i = result.cursor.index, result.last_row do
+          if rows[i].preview then partial = true; break end
+        end
+      end
       result.cursor, result.anchor = resolve(result.cursor), resolve(result.anchor)
       result.column = reader.column or result.anchor ~= nil or (result.target and not vertical[result.target])
       reader.motion = result
       if result.text then
         local value = { text = result.text, kind = result.kind, session = naive.windows.session() }
         modal.yank(value, result.register)
-        require("naive.clipboard").yanked(value, result.register)
+        require("naive.clipboard").yanked(value, result.register, partial)
         result.text = nil
       end
       if resume then resume() end
