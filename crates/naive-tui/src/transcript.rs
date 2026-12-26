@@ -33,12 +33,12 @@ struct LayoutKey {
     session: SessionId,
     width: u16,
     window: WindowId,
-    version: TranscriptView,
 }
 
 #[derive(Default)]
 struct Transcript {
     align_end: bool,
+    version: Option<TranscriptView>,
     history: u64,
     projection: Projection,
     turns: BTreeMap<usize, Layout>,
@@ -553,9 +553,10 @@ impl Transcript {
         position: Option<Anchor>,
         ui: &impl Workspace,
     ) -> Option<(Rows<'_>, &mut Projection, BTreeSet<Anchor>)> {
-        if self.history != session.history_revision {
+        if self.history != session.history_revision || self.version != Some(view.version) {
             *self = Self {
                 history: session.history_revision,
+                version: Some(view.version),
                 ..Self::default()
             };
         }
@@ -666,7 +667,6 @@ impl Transcripts {
             session: session.id,
             width: outer.width,
             window,
-            version,
         };
         let transcript = self.layouts.entry(key).or_default();
         // Older pages arrive above the visible turns. Leave room there from

@@ -110,7 +110,7 @@ local function decoded(poll)
     naive.sleep(10)
   end
 end
-function naive.image.decode(bytes) return decoded(lent.decode_image(bytes)) end
+function naive.image.decode(source) return decoded(lent.decode_image(source)) end
 function naive.image.original(thumbnail) return decoded(lent.original_image(thumbnail)) end
 
 naive.paths = require("naive.paths")

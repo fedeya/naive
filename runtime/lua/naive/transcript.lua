@@ -104,6 +104,8 @@ end
 
 local function image(thumbnail, view)
   if not (view.expanded or view.live_preview) then return nil end
+  thumbnail = images.resolve(thumbnail)
+  if not thumbnail then return nil end
   return {
     format = "image", thumbnail = thumbnail, value = images.action(thumbnail),
     columns = 48, rows = 10,
@@ -114,9 +116,12 @@ function bodies.message(item)
   if formats.message == "markdown" and type(item.data) == "table" and item.data.images then
     local previews = {}
     for _, entry in ipairs(item.data.images) do
-      previews[#previews + 1] = {
-        offset = entry.offset, thumbnail = entry.thumbnail, value = entry.video or images.action(entry.thumbnail),
-      }
+      local thumbnail = images.resolve(entry.thumbnail)
+      if thumbnail then
+        previews[#previews + 1] = {
+          offset = entry.offset, thumbnail = thumbnail, value = entry.video or images.action(thumbnail),
+        }
+      end
     end
     return { format = "markdown", images = previews, columns = 88, rows = 22 }
   end

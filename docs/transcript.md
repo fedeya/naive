@@ -304,6 +304,8 @@ When Codex opens an image, a thumbnail appears under the tool header until the n
 
 On Kitty and Ghostty, Naive sends a PNG up to 1440 × 1080 for each preview to the terminal using the [Kitty graphics protocol](terminal.md#images-and-the-kitty-graphics-protocol). Other terminals show a preview with two color samples per cell. Use `NAIVE_GRAPHICS=text naive` to force the fallback or `NAIVE_GRAPHICS=kitty naive` to opt in on another compatible terminal.
 
+On reopening a session, local images in Markdown and Codex `imageView` results start as muted rectangles sized from the file headers. Naive reads and decodes the files in the background as it lays out the surrounding turns or opens the image viewer. The rectangles and the previews use the same sample dimensions, so they wrap and resize together. Video posters and embedded image data still arrive with their pixels.
+
 Codex reports a path for `imageView`. Reloading history resolves paths again and shows the files as they exist now. Missing files, unsupported formats and oversized images keep their text fallback. The backend decodes PNG, JPEG, GIF and WebP as still images, with limits of 16 MiB of input, 8192 pixels per side and a 64 MiB decoder allocation budget.
 
 ### Plugin API
@@ -320,9 +322,21 @@ end
 
 A backend plugin can call `naive.thumbnail { path = absolute_path }`, `naive.thumbnail { base64 = encoded_bytes }` or `naive.thumbnail { bytes = raw_bytes }`. Pass `root = cwd` with a relative or absolute path to limit reads to that directory after resolving symlinks. The result is `nil` on failure or a JSON-compatible table with the original `width` and `height`, up to 128 × 80 RGBA samples and a cache handle. Attach it as `data.thumbnail` to a completed `tool` item.
 
+To reserve space before decoding a file, a worker can supply a placeholder color as four RGBA bytes. The resulting thumbnail has a `source` instead of a `graphic`. The UI can draw it immediately and decode the source from an action.
+
+```lua
+-- Backend worker
+local thumbnail = naive.thumbnail { path = path, placeholder = { 128, 128, 128, 48 } }
+
+-- UI action, after receiving the thumbnail in item.data
+local preview = naive.image.decode(item.data.thumbnail.source)
+```
+
+The source refers to the measured file version in this workspace. A missing, replaced or undecodable file returns nil. The bundled renderers share decoded previews by source key and call `naive.transcript.invalidate()` to replace the rectangles. A custom renderer can use `require("naive.images").resolve(thumbnail)` to get the placeholder while waiting, the decoded thumbnail when ready, or nil on failure.
+
 The [bundled worker](../runtime/lua/naive/backends/images.lua) uses [`naive.system`](backends.md#processes) to capture the first frame from FFmpeg, then passes the PNG bytes to `naive.thumbnail`. Lua keeps up to eight frames of at most 1 MiB each per worker. A change to the file size or modification time invalidates the cached frame.
 
-A worker can override `naive.message_data(text, cwd)` to change how final replies and restored messages without metadata acquire images. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry pairs an `offset` with a `thumbnail`. A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target.
+A worker can override `naive.message_data(text, cwd, restored)` to change how final replies and restored messages without metadata acquire images. The third argument is true for history. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry pairs an `offset` with a `thumbnail`. A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target.
 
 A custom body renderer can also show an image for another kind of item, such as a chart from a test report.
 

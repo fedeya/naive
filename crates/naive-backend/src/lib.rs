@@ -331,6 +331,10 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/thinking.lua"),
             ),
             (
+                "naive.backends.images",
+                include_str!("../../../runtime/lua/naive/backends/images.lua"),
+            ),
+            (
                 "naive.backends.diff",
                 include_str!("../../../runtime/lua/naive/backends/diff.lua"),
             ),
@@ -347,17 +351,10 @@ impl Provider {
         )?;
         api.set("version", env!("CARGO_PKG_VERSION"))?;
         lua.globals().set("naive", &api)?;
-        let images = lua
-            .load(include_str!(
-                "../../../runtime/lua/naive/backends/images.lua"
-            ))
-            .set_name("naive.backends.images")
-            .eval::<mlua::Function>()?;
-        api.set("message_data", images)?;
-        let module = lua
-            .globals()
-            .get::<mlua::Function>("require")?
-            .call::<Table>(self.module.clone())?;
+        let require = lua.globals().get::<mlua::Function>("require")?;
+        let images = require.call::<Table>("naive.backends.images")?;
+        api.set("message_data", images.get::<mlua::Function>("message")?)?;
+        let module = require.call::<Table>(self.module.clone())?;
         Ok((lua, module))
     }
 }
