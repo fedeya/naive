@@ -66,8 +66,7 @@ return function(entries)
   end
 
   function M.show()
-    local resource = naive.resources.get_or_create { uri = "plugins://all", scope = "client" }
-    naive.windows.open(resource, { tab = true, reuse = true })
+    require("naive.plugins")()
   end
 
   return M

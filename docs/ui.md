@@ -24,14 +24,14 @@ Run `lua-language-server --check=. --checklevel=Hint` from the repository root t
 
 ## Optional plugins
 
-Type `:plugins` to open the bundled plugin catalog in its own tab. The command reuses the `plugins://all` view. Move with `j` and `k`. A single plugin starts expanded.
+Type `:plugins` to open the bundled plugin catalog in a centered floating dialog. A single plugin starts expanded. Move with `j`, `k` or the arrow keys. Scroll with the mouse wheel or use `Ctrl-d` and `Ctrl-u` for half pages.
 
 | Key | Action |
 |---|---|
 | `Enter` | Expand or fold the plugin under the cursor. |
 | `e` | Enable it for the whole workspace until restart, keeping the catalog open. |
 | `y` | Copy the Lua call to paste into `init.lua`. |
-| `q` | Close the catalog. |
+| `q` or `Esc` | Close the catalog and return to the previous view. |
 
 These keys also work inside the plugin documentation. Agents already running may need a new conversation to receive new tools and instructions.
 

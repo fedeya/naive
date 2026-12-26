@@ -12,7 +12,11 @@ app:lua([[
     error("missing epic")
   end
 ]])
-app:feed("<Esc>:plugins<CR>")
+app:feed("iKeep my draft<Esc>")
+local before = app:inspect()
+local windows = app:lua("=#naive.windows.list()")
+app:feed(":plugins<CR>")
+assert(app:inspect().dialog == "" and app:lua("=#naive.windows.list()") == windows)
 shows("○ Inactive")
 shows("Coordinate work across sessions")
 shows('naive.pack.add("epic")')
@@ -33,13 +37,21 @@ app:lua([[
   for _, tool in ipairs(naive.tools.list("/work")) do tools[tool.name] = true end
   assert(tools.start_epic and tools.read_epic and tools.update_epic)
 ]])
+app:feed("<Esc>")
+assert(app:inspect().dialog == before.dialog and app:inspect().focused == before.focused)
+shows("Keep my draft")
 app:feed(":plugins<CR>")
-assert(app:inspect().focused == focused)
-app:resize(80, 24)
+shows("● Active")
+app:resize(40, 16)
+shows("q close")
+app:scroll(15, 6, "down")
+assert(not app:screen():find("▾ epic", 1, true), app:screen())
 app:feed("G")
 shows('naive.pack.add("epic")')
 app:feed("q")
-shows("Write a message")
+assert(app:inspect().dialog == before.dialog and app:inspect().focused == before.focused)
+shows("Keep my draft")
+app:resize(80, 24)
 
 -- Two collapsed entries, including one without a README.
 app:lua([[
