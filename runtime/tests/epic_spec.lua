@@ -143,10 +143,25 @@ t.it("instructs the coordinator and offers an epic elsewhere", function()
   assert(text({ ["epic:notes"] = "a" }):find(epic.coordinator, 1, true))
   assert(text({ ["epic:notes"] = "a" }):find("This workspace has " .. table.concat(agents, ", "), 1, true))
   assert(not text({ ["epic:notes"] = "a" }):find("which come first", 1, true))
-  epic.preferences = "- Reviews: claude"
+  epic.setup({ preferences = "- Reviews: claude" })
   assert(text({ ["epic:notes"] = "a" }):find("which come first:\n- Reviews: claude", 1, true))
   assert(not text({}):find(epic.coordinator, 1, true) and text({}):find(epic.offer, 1, true))
   assert(not text({ ["naive:subagent"] = "spawn" }):find(epic.offer, 1, true))
+end)
+
+t.it("takes options through setup and tells agents about them", function()
+  for _, opts in ipairs({ { model = "opus" }, { preferences = { "opus" } }, { item_chars = 10, other = 1 } }) do
+    assert(not pcall(epic.setup, opts), naive.json.encode(opts))
+  end
+  t.eq(240, epic.item_chars)
+  epic.setup()
+  epic.setup({ item_chars = 80, sections = { "Plan", "Decisions", "Open questions", "Risks" } })
+  local found
+  for _, tool in ipairs(naive.tools.list("/work")) do
+    if tool.name == "update_epic" then found = tool.inputSchema.properties end
+  end
+  assert(found.add.description:find("at most 80 characters", 1, true), found.add.description)
+  t.eq("Risks", found.section.enum[4])
 end)
 
 t.it("rejects URIs that leave the notes directory", function()

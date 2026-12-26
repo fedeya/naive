@@ -693,88 +693,116 @@ local function filled(value, label)
   return value
 end
 
-naive.tools.register("start_epic", {
-  description = "Turn this session into the coordinator of an epic. Its earlier tasks become part of it.",
-  input_schema = {
-    type = "object", required = { "title" }, additionalProperties = false,
-    properties = {
-      title = { type = "string", description = "The outcome in a few words." },
-      items = {
-        type = "array",
-        description = ("What this conversation already settled and what remains. One sentence of at most %d characters each."):format(M.item_chars),
+-- The options are part of what the tools tell agents, so `setup` adds them again.
+local function register()
+  local function add(name, spec)
+    naive.tools.remove(name)
+    naive.tools.register(name, spec)
+  end
+
+  add("start_epic", {
+    description = "Turn this session into the coordinator of an epic. Its earlier tasks become part of it.",
+    input_schema = {
+      type = "object", required = { "title" }, additionalProperties = false,
+      properties = {
+        title = { type = "string", description = "The outcome in a few words." },
         items = {
-          type = "object", required = { "section", "text" }, additionalProperties = false,
-          properties = { section = { type = "string", enum = M.sections }, text = { type = "string" } },
+          type = "array",
+          description = ("What this conversation already settled and what remains. One sentence of at most %d characters each."):format(M.item_chars),
+          items = {
+            type = "object", required = { "section", "text" }, additionalProperties = false,
+            properties = { section = { type = "string", enum = M.sections }, text = { type = "string" } },
+          },
         },
       },
     },
-  },
-  run = function(ctx, args)
-    for key in pairs(args) do assert(key == "title" or key == "items", "Unknown argument: " .. key) end
-    filled(args.title, "title")
-    assert(args.items == nil or type(args.items) == "table", "Invalid items")
-    for _, item in ipairs(args.items or {}) do
-      assert(type(item) == "table", "Invalid items")
-      known(item.section)
-      brief(item.section, filled(item.text, "text"))
-    end
-    assert(not M.find(naive.sessions.list(), ctx.session), "This session already belongs to an epic")
-    assert(ctx.links["naive:subagent"] ~= "spawn", "A delegated task cannot start an epic")
-    local id = assert(create(args.title, args.items))
-    naive.sessions.set_link(ctx.session, link, id)
-    -- A running conversation only gets new instructions when it restarts.
-    return {
-      notes = read(id), instructions = M.coordinator .. "\n\n" .. M.staffing(),
-      next = "Tell the user what you noted and which tasks you propose. Wait for their answer before you delegate.",
-    }
-  end,
-})
-
-naive.tools.register("read_epic", {
-  description = "Read the notes of the epic that this session works on and the state of its tasks.",
-  run = function(ctx, args)
-    assert(next(args) == nil, "This tool takes no arguments")
-    local coordinator, _, notes, sessions = current(ctx)
-    local rows = naive.json.decode("[]")
-    for _, task in ipairs(M.tasks(sessions, coordinator.id)) do
-      local pulls, chosen = github.label(task.session), model(task.session)
-      rows[#rows + 1] = {
-        session_id = task.session.uuid, title = conversation.title(task.session), agent = task.session.provider,
-        model = chosen and chosen.value or nil,
-        state = task.state, pull_requests = pulls ~= "" and pulls or nil,
+    run = function(ctx, args)
+      for key in pairs(args) do assert(key == "title" or key == "items", "Unknown argument: " .. key) end
+      filled(args.title, "title")
+      assert(args.items == nil or type(args.items) == "table", "Invalid items")
+      for _, item in ipairs(args.items or {}) do
+        assert(type(item) == "table", "Invalid items")
+        known(item.section)
+        brief(item.section, filled(item.text, "text"))
+      end
+      assert(not M.find(naive.sessions.list(), ctx.session), "This session already belongs to an epic")
+      assert(ctx.links["naive:subagent"] ~= "spawn", "A delegated task cannot start an epic")
+      local id = assert(create(args.title, args.items))
+      naive.sessions.set_link(ctx.session, link, id)
+      -- A running conversation only gets new instructions when it restarts.
+      return {
+        notes = read(id), instructions = M.coordinator .. "\n\n" .. M.staffing(),
+        next = "Tell the user what you noted and which tasks you propose. Wait for their answer before you delegate.",
       }
-    end
-    -- Repeat it where the next tasks are planned. The instructions can be days old.
-    return { notes = notes, tasks = rows, staffing = coordinator.id == ctx.session and M.staffing() or nil }
-  end,
-})
+    end,
+  })
 
-naive.tools.register("update_epic", {
-  description = "Add or remove one item in the notes of the epic that this session works on. Pass both to replace an item.",
-  input_schema = {
-    type = "object", required = { "section" }, additionalProperties = false,
-    properties = {
-      section = { type = "string", enum = M.sections },
-      add = {
-        type = "string",
-        description = ("One sentence of at most %d characters. Include the reason for a decision and your recommendation for a question."):format(M.item_chars),
+  add("read_epic", {
+    description = "Read the notes of the epic that this session works on and the state of its tasks.",
+    run = function(ctx, args)
+      assert(next(args) == nil, "This tool takes no arguments")
+      local coordinator, _, notes, sessions = current(ctx)
+      local rows = naive.json.decode("[]")
+      for _, task in ipairs(M.tasks(sessions, coordinator.id)) do
+        local pulls, chosen = github.label(task.session), model(task.session)
+        rows[#rows + 1] = {
+          session_id = task.session.uuid, title = conversation.title(task.session), agent = task.session.provider,
+          model = chosen and chosen.value or nil,
+          state = task.state, pull_requests = pulls ~= "" and pulls or nil,
+        }
+      end
+      -- Repeat it where the next tasks are planned. The instructions can be days old.
+      return { notes = notes, tasks = rows, staffing = coordinator.id == ctx.session and M.staffing() or nil }
+    end,
+  })
+
+  add("update_epic", {
+    description = "Add or remove one item in the notes of the epic that this session works on. Pass both to replace an item.",
+    input_schema = {
+      type = "object", required = { "section" }, additionalProperties = false,
+      properties = {
+        section = { type = "string", enum = M.sections },
+        add = {
+          type = "string",
+          description = ("One sentence of at most %d characters. Include the reason for a decision and your recommendation for a question."):format(M.item_chars),
+        },
+        remove = { type = "string", description = "Exact text of an existing item, without its bullet." },
       },
-      remove = { type = "string", description = "Exact text of an existing item, without its bullet." },
     },
-  },
-  run = function(ctx, args)
-    known(args.section)
-    for key, value in pairs(args) do
-      assert(key == "section" or key == "add" or key == "remove", "Unknown argument: " .. key)
-      filled(value, key)
-    end
-    assert(args.add or args.remove, "Expected add or remove")
-    if args.add then brief(args.section, args.add) end
-    -- Read again on every call. Another task or the user may have edited it.
-    local _, id, notes = current(ctx)
-    assert(write(id, M.edit(notes, args.section, args.add, args.remove)))
-    return { section = args.section, updated = true }
-  end,
-})
+    run = function(ctx, args)
+      known(args.section)
+      for key, value in pairs(args) do
+        assert(key == "section" or key == "add" or key == "remove", "Unknown argument: " .. key)
+        filled(value, key)
+      end
+      assert(args.add or args.remove, "Expected add or remove")
+      if args.add then brief(args.section, args.add) end
+      -- Read again on every call. Another task or the user may have edited it.
+      local _, id, notes = current(ctx)
+      assert(write(id, M.edit(notes, args.section, args.add, args.remove)))
+      return { section = args.section, updated = true }
+    end,
+  })
+end
+register()
+
+-- Setup ------------------------------------------------------------------
+
+local options = {
+  directory = "string", sections = "table", order = "table", folded = "table",
+  item_chars = "number", context_bytes = "number", poll_ms = "number", preferences = "string",
+  coordinator = "string", offer = "string", task = "string",
+}
+
+---Change the options at the top of this file. The plugin also works without it.
+---@param opts? table
+function M.setup(opts)
+  for name, value in pairs(opts or {}) do
+    assert(options[name], "Unknown epic option: " .. tostring(name))
+    assert(type(value) == options[name], ("Expected a %s for the epic option %s"):format(options[name], name))
+  end
+  for name, value in pairs(opts or {}) do M[name] = value end
+  register()
+end
 
 return M

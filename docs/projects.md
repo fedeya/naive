@@ -111,7 +111,7 @@ naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
 
 ## Coordinate an epic
 
-Some work takes several tasks and days, such as a migration. The [epic plugin](../examples/epic.lua) is an example that keeps it together. To use it, copy the file to `lua/epic.lua` next to your `init.lua`, add `require("epic")` and restart the workspace.
+Some work takes several tasks and days, such as a migration. The [epic plugin](../examples/epic.lua) is an example that keeps it together. To use it, copy the file to `lua/epic.lua` next to your `init.lua`, add `require("epic").setup()` and restart the workspace.
 
 Ask the agent to "turn this into an epic" at any point of a conversation. It writes down what you settled and what remains, proposes the first tasks and waits for your answer. The session keeps its history, and tasks that it already delegated become part of the epic. `:epic` sends the same request. In a new session, type `:epic Move login to the new API` to start from scratch. The agent can suggest an epic, but its instructions ask it to wait until you agree.
 
@@ -130,14 +130,16 @@ To keep the notes readable, `update_epic` refuses items longer than 240 characte
 The coordinator is told that tasks can run on any agent and model, and to add a review by another provider for changes that matter. Without your preferences it uses the default model of each agent, because agents know little about recent models. Tell it how you want work delegated, in your own words:
 
 ```lua
-require("epic").preferences = [[
+require("epic").setup({
+  preferences = [[
 - Implementation: codex with its default model on high reasoning
 - Interface work: claude with its default model
 - Reviews: claude for work by codex, codex for work by claude
-]]
+]],
+})
 ```
 
-An epic covers one project. Change `coordinator`, `staffing`, `offer`, `task`, `sections`, `folded` and `item_chars` in the plugin to try another way of working. The `/goal` command of Codex and Claude Code is different. It keeps one agent working until a condition is met.
+An epic covers one project. To try another way of working, pass `setup` other `sections`, `item_chars` or instructions for agents. The [top of the plugin](../examples/epic.lua) has every option with its default. The `/goal` command of Codex and Claude Code is different. It keeps one agent working until a condition is met.
 
 ## The sidebar
 
