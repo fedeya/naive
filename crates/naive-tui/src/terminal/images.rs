@@ -571,7 +571,15 @@ mod tests {
         // The program uses the id that the outer terminal gave to the reply.
         send(&mut program, "a=T,f=32,s=8,v=16,i=1", &[90; 8 * 16 * 4]);
         let frame = |outer: &mut Outer, program: &Terminal| {
-            let mut strips = vec![Strip::centered(reply.clone(), transcript, transcript)];
+            let samples = naive_ui::Thumbnail::new(b"AAAAAAAAAAA=", 1, 2, 1, 1).unwrap();
+            let mut strips = vec![Strip::viewport(
+                reply.clone(),
+                transcript,
+                transcript,
+                None,
+                samples.into(),
+                ratatui::style::Color::Reset,
+            )];
             strips.extend(outer.renderer.capture(program).unwrap().images(pane));
             let mut shown = outer.paint(&strips);
             shown.sort_by_key(|placement| placement.viewport_col);

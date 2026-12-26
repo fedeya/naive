@@ -402,7 +402,7 @@ impl Tui {
                 for view in views {
                     let layer = float::draw(frame, None, &view, &mut self.editors, &palette);
                     self.hits.passive.push(layer.area);
-                    graphics.retain(|strip| !strip.area.intersects(layer.area));
+                    graphics.retain(|strip| !strip.bounds().intersects(layer.area));
                     graphics.extend(layer.graphics);
                 }
             }
@@ -617,11 +617,21 @@ impl Tui {
                     }
                     Input::Event(id, event) => {
                         let switched = !self.screen.is_latest(id);
-                        let accepted = self.screen.accept(id, event);
+                        let cell = self.screen.cell();
+                        let (event, resized) = self.screen.accept(id, event);
                         if switched && self.screen.is_latest(id) {
                             self.reset_input();
                         }
-                        match accepted {
+                        // Rebuild image hit targets and Lua gesture scales before
+                        // the first input from a different font on the same grid.
+                        let remeasure = switched
+                            && cell != self.screen.cell()
+                            && self
+                                .hits
+                                .dialog
+                                .as_ref()
+                                .is_some_and(|dialog| dialog.has_image);
+                        match (event, resized || remeasure) {
                             (event, true) => {
                                 self.deferred.extend(event);
                                 return None;

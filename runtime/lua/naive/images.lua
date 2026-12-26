@@ -119,7 +119,7 @@ function M.show(images, index)
 
   local function fit()
     local image = images[index]
-    return supported(math.min(columns * cell.width / image.width, rows * cell.height / image.height))
+    return math.min(columns * cell.width / image.width, rows * cell.height / image.height)
   end
 
   -- Stop at the edges of the image. A side that fits stays centered.
@@ -285,7 +285,8 @@ function M.show(images, index)
         view = ui.frame {
           ui.image {
             thumbnail = original_index == index and original or image,
-            zoom = scale, x = x, y = y,
+            -- A numeric scale would lock every client to this terminal's fit.
+            zoom = zoom, x = x, y = y,
             on_scroll = function(steps, at)
               if not cell then return end
               local now = zoom or fit()

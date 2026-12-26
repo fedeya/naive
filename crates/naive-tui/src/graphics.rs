@@ -26,12 +26,9 @@ enum Layout {
         total: u16,
         cell: (u16, u16),
     },
-    Centered {
-        bounds: Rect,
-    },
     Viewport {
         bounds: Rect,
-        view: Viewport,
+        view: Option<Viewport>,
         thumbnail: Arc<Thumbnail>,
         background: Color,
     },
@@ -144,19 +141,24 @@ struct Placement {
 }
 
 impl Strip {
-    pub(crate) fn centered(image: Arc<Graphic>, area: Rect, bounds: Rect) -> Self {
-        Self {
-            image,
-            area,
-            layout: Layout::Centered { bounds },
+    /// Another font can put the native image outside its fallback cells.
+    pub(crate) fn bounds(&self) -> Rect {
+        match self.layout {
+            Layout::Viewport { bounds, .. } => bounds,
+            _ => self.area,
         }
+    }
+
+    pub(crate) fn hit_area(&self, cell: (u16, u16)) -> Rect {
+        self.place(self.bounds(), cell)
+            .map_or(self.area, |p| p.cells)
     }
 
     pub(crate) fn viewport(
         image: Arc<Graphic>,
         area: Rect,
         bounds: Rect,
-        view: Viewport,
+        view: Option<Viewport>,
         thumbnail: Arc<Thumbnail>,
         background: Color,
     ) -> Self {
@@ -289,28 +291,48 @@ impl Strip {
         })
     }
 
-    /// Keep the scale on clients with other fonts. They show more or less of the image.
-    fn zoomed(
+    fn viewport_placement(
         &self,
         bounds: Rect,
-        view: &Viewport,
+        view: Option<Viewport>,
+        size: (u32, u32),
         screen: Rect,
         cell: (u16, u16),
     ) -> Option<Placement> {
+        // (1, 2) describes only an aspect ratio. Pixel offsets and manual
+        // zoom need a measured font.
+        let measured = cell != (1, 2);
+        let view = view.filter(|_| measured);
+        let bounds = if view.is_some() {
+            bounds
+        } else {
+            bounds.intersection(screen)
+        };
+        if bounds.is_empty() {
+            return None;
+        }
+        let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
+        let (room_w, room_h) = (u32::from(bounds.width) * cw, u32::from(bounds.height) * ch);
+        // Only manual zoom is shared. Fit from the original dimensions,
+        // never the rounded fallback or a lower-resolution preview.
+        let zoom = view.map_or_else(
+            || (f64::from(room_w) / f64::from(size.0)).min(f64::from(room_h) / f64::from(size.1)),
+            |v| v.zoom,
+        );
         // Kitty's c/r stretch to whole cells. For small images even a
         // single cell can be larger than the requested zoom on both axes.
         // Bound extra uploads to the size of the UI color sample buffer.
-        let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
-        let scaled = |n| ((f64::from(n) * view.zoom).round() as u32).max(1);
-        let (w, h) = (scaled(view.size.0), scaled(view.size.1));
-        let (room_w, room_h) = (u32::from(bounds.width) * cw, u32::from(bounds.height) * ch);
-        let actual = view.zoom == 1.0 && view.size == (self.image.width, self.image.height);
-        if w <= room_w
+        let scaled = |n| ((f64::from(n) * zoom).round() as u32).max(1);
+        let (w, h) = (scaled(size.0), scaled(size.1));
+        let small = u64::from(w) * u64::from(h) <= 128 * 80;
+        let actual = (view.is_some() || small)
+            && zoom == 1.0
+            && size == (self.image.width, self.image.height);
+        if measured
+            && w <= room_w
             && h <= room_h
             && bounds.intersection(screen) == bounds
-            && (actual
-                || (u64::from(w) * u64::from(h) <= 128 * 80
-                    && (!w.is_multiple_of(cw) || !h.is_multiple_of(ch))))
+            && (actual || (small && (!w.is_multiple_of(cw) || !h.is_multiple_of(ch))))
         {
             let (left, top) = ((room_w - w) / 2, (room_h - h) / 2);
             return Some(Placement {
@@ -333,6 +355,24 @@ impl Strip {
                 z: 0,
             });
         }
+        let Some(view) = view else {
+            let (columns, rows) = Thumbnail::fit_cells(size, (bounds.width, bounds.height), cell);
+            return Some(Placement {
+                cells: Rect::new(
+                    bounds.x + (bounds.width - columns) / 2,
+                    bounds.y + (bounds.height - rows) / 2,
+                    columns,
+                    rows,
+                ),
+                x: 0,
+                y: 0,
+                width: self.image.width,
+                height: self.image.height,
+                fit: Fit::Cells,
+                offset: (0, 0),
+                z: 0,
+            });
+        };
         let (x, y) = view.sections((bounds.width, bounds.height), cell);
         let area = Rect::new(bounds.x + x.offset, bounds.y + y.offset, x.cells, y.cells);
         let cells = area.intersection(screen);
@@ -361,22 +401,22 @@ impl Strip {
     }
 
     fn place(&self, screen: Rect, (cw, ch): (u16, u16)) -> Option<Placement> {
-        match &self.layout {
-            Layout::Viewport { bounds, view, .. } => {
-                return self.zoomed(*bounds, view, screen, (cw, ch));
+        let (first, total, (w, h)) = match &self.layout {
+            Layout::Viewport {
+                bounds,
+                view,
+                thumbnail,
+                ..
+            } => {
+                let size = view.map_or(thumbnail.size, |v| v.size);
+                return self.viewport_placement(*bounds, *view, size, screen, (cw, ch));
             }
             Layout::Embedded { pane, placed } => {
                 return self.clipped(*pane, placed, screen, (cw, ch));
             }
-            _ => {}
-        }
-        // The layout client already rounded the image to whole cells. Fitting
-        // again can lose rows when a tall image rounded down in width.
-        let (first, total, (w, h)) = match self.layout {
-            Layout::Inline { first, total, cell } => (first, total, cell),
-            // Centered previews use the default half-block aspect.
-            _ => (0, self.area.height, (1, 2)),
+            Layout::Inline { first, total, cell } => (*first, *total, *cell),
         };
+        // Inline rows have already been fitted by the layout client.
         let same_aspect = u32::from(w) * u32::from(ch) == u32::from(h) * u32::from(cw);
         let bounds = (self.area.width, total);
         let (columns, rows) = if same_aspect {
@@ -384,18 +424,7 @@ impl Strip {
         } else {
             naive_ui::Thumbnail::fit_cells((self.image.width, self.image.height), bounds, (cw, ch))
         };
-        // Center once against the original bounds to avoid accumulating rounding
-        // errors. Keep the placement inside the shared click and fallback area.
-        let mut cells = match self.layout {
-            Layout::Inline { .. } | Layout::Viewport { .. } | Layout::Embedded { .. } => self.area,
-            Layout::Centered { bounds } => Rect::new(
-                bounds.x + (bounds.width - columns) / 2,
-                bounds.y + (bounds.height - rows) / 2,
-                columns,
-                rows,
-            ),
-        }
-        .intersection(screen);
+        let mut cells = self.area.intersection(screen);
         cells.width = cells.width.min(columns);
         cells.height = cells.height.min(rows.saturating_sub(first));
         if cells.is_empty() {
@@ -826,11 +855,23 @@ mod tests {
             data: "".into(),
         });
         let bounds = Rect::new(3, 4, 101, 40);
-        let strip = Strip::centered(image, Rect::new(13, 4, 80, 40), bounds);
+        let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap();
+        thumbnail.size = (400, 400);
+        let strip = Strip::viewport(
+            image,
+            Rect::new(13, 4, 80, 40),
+            bounds,
+            None,
+            thumbnail.into(),
+            Color::Blue,
+        );
         for (cell, expected) in [
             ((8, 16), Rect::new(13, 4, 80, 40)),
             ((10, 16), Rect::new(21, 4, 64, 40)),
-            ((8, 20), Rect::new(13, 8, 80, 32)),
+            ((8, 20), Rect::new(3, 4, 100, 40)),
+            ((10, 24), Rect::new(5, 4, 96, 40)),
+            ((20, 40), Rect::new(13, 4, 80, 40)),
+            ((1, 2), Rect::new(13, 4, 80, 40)),
         ] {
             let placement = strip.place(bounds, cell).unwrap();
             assert_eq!(placement.cells, expected);
@@ -838,6 +879,50 @@ mod tests {
                 (placement.y, placement.width, placement.height),
                 (0, 400, 400)
             );
+        }
+    }
+
+    #[test]
+    fn fitted_preview_and_original_share_destinations_and_hit_rows() {
+        let bounds = Rect::new(1, 1, 120, 40);
+        let fallback = Rect::new(21, 1, 80, 40);
+        let make = |width, height| {
+            let graphic = Arc::new(Graphic {
+                width,
+                height,
+                ..Default::default()
+            });
+            let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap();
+            thumbnail.size = (1600, 1601);
+            Strip::viewport(
+                graphic,
+                fallback,
+                bounds,
+                None,
+                thumbnail.into(),
+                Color::Blue,
+            )
+        };
+        // Even a rounded preview must use the proportions of the original.
+        let preview = make(80, 81);
+        let original = make(1600, 1601);
+        for (cell, screen, expected) in [
+            ((1, 2), bounds, fallback),
+            ((20, 40), bounds, fallback),
+            ((10, 24), bounds, Rect::new(13, 1, 96, 40)),
+            ((10, 24), Rect::new(0, 0, 61, 41), Rect::new(1, 8, 60, 25)),
+        ] {
+            for strip in [&preview, &original] {
+                let p = strip.place(screen, cell).unwrap();
+                assert_eq!(p.cells, expected);
+                assert_eq!(
+                    (p.x, p.y, p.width, p.height),
+                    (0, 0, strip.image.width, strip.image.height)
+                );
+                if screen == bounds {
+                    assert_eq!(strip.hit_area(cell), expected);
+                }
+            }
         }
     }
 
@@ -873,7 +958,7 @@ mod tests {
                     image.clone(),
                     bounds,
                     bounds,
-                    view,
+                    Some(view),
                     samples.clone(),
                     Color::Blue,
                 )];
@@ -926,7 +1011,7 @@ mod tests {
                 image.clone(),
                 bounds,
                 bounds,
-                view,
+                Some(view),
                 samples.clone(),
                 Color::Reset,
             )];
@@ -961,7 +1046,14 @@ mod tests {
         let bounds = Rect::new(1, 1, 100, 40);
         let place = |image, zoom, screen, cell| {
             let thumbnail = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap());
-            let strip = Strip::viewport(image, bounds, bounds, view(zoom), thumbnail, Color::Reset);
+            let strip = Strip::viewport(
+                image,
+                bounds,
+                bounds,
+                Some(view(zoom)),
+                thumbnail,
+                Color::Reset,
+            );
             strip.place(screen, cell).unwrap()
         };
         let all = Rect::new(0, 0, 102, 42);
