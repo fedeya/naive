@@ -2245,6 +2245,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "naive-pty"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "portable-pty",
+ "rustix",
+ "serde",
+]
+
+[[package]]
 name = "naive-runtime"
 version = "0.1.0"
 dependencies = [
@@ -2281,9 +2291,9 @@ dependencies = [
  "ghostty-vt",
  "libc",
  "naive-client",
+ "naive-pty",
  "naive-runtime",
  "naive-ui",
- "portable-pty",
  "ratatui",
  "serde_json",
  "tempfile",
@@ -2772,6 +2782,8 @@ dependencies = [
  "libc",
  "log",
  "nix 0.28.0",
+ "serde",
+ "serde_derive",
  "serial2",
  "shared_library",
  "shell-words",

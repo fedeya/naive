@@ -21,6 +21,7 @@ naive-core = { path = "crates/naive-core" }
 naive-client = { path = "crates/naive-client" }
 naive-runtime = { path = "crates/naive-runtime" }
 naive-ui = { path = "crates/naive-ui" }
+naive-pty = { path = "crates/naive-pty" }
 naive-tui = { path = "crates/naive-tui" }
 
 clap = { version = "4.6", features = ["derive"] }
