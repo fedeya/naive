@@ -300,13 +300,31 @@ fn parse(
         blocks.push(match kind.as_str() {
             "item" => TranscriptBlock::Item(id),
             "text" => {
+                let text = node.get::<mlua::Value>("text")?;
                 let format: Option<String> = node.get("format")?;
-                TranscriptBlock::Text(Rc::new(TranscriptText {
-                    id,
-                    text: node.get("text")?,
-                    format: super::text_body(format.as_deref().unwrap_or("text"), &node)?,
-                    guide: node.get("guide")?,
-                }))
+                let guide: Option<String> = node.get("guide")?;
+                if text.is_table() {
+                    if format.is_some() || guide.is_some() {
+                        return Err(Error::runtime(
+                            "Preformatted lines cannot use format or guide",
+                        ));
+                    }
+                    let lines = list::lines(text, u16::MAX)?;
+                    if lines.is_empty() || lines.iter().any(|line| line.pixels.is_some()) {
+                        return Err(Error::runtime("Expected one or more transcript text lines"));
+                    }
+                    TranscriptBlock::Lines {
+                        id,
+                        lines: lines.into(),
+                    }
+                } else {
+                    TranscriptBlock::Text(Rc::new(TranscriptText {
+                        id,
+                        text: node.get("text")?,
+                        format: super::text_body(format.as_deref().unwrap_or("text"), &node)?,
+                        guide,
+                    }))
+                }
             }
             "fold" => TranscriptBlock::Fold {
                 id,

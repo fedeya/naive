@@ -33,8 +33,11 @@ t.describe("Conversation boundaries", function()
       t.eq(marker, blocks[3].source)
       t.eq(after, blocks[4].source)
     end
-    t.eq("─── Context compacted ───", transcript.items.compaction(marker, { width = 50 })[1].text)
-    t.eq("Context compacted", transcript.items.compaction(marker, { width = 22 })[1].text)
+    local line = transcript.items.compaction(marker, { width = 50 })[1].text[1]
+    t.eq("border", line[1].style)
+    t.eq(naive.ui.span("Context compacted", "special"), line[2])
+    t.eq(46, naive.str.width(line[1].text .. line[2].text .. line[3].text))
+    t.eq("Context compacted", transcript.items.compaction(marker, { width = 22 })[1].text[1][1].text)
   end)
 
   t.it("keeps the original prompt or its plugin renderer after a provider change", function()
@@ -42,7 +45,17 @@ t.describe("Conversation boundaries", function()
     local item = { kind = "prompt", status = "completed", data = data }
     local view = { width = 60 }
     local blocks = transcript.items.prompt(item, view)
-    t.eq("─── Codex → OpenCode ───", blocks[1].text)
+    local line = blocks[1].text[1]
+    t.eq(naive.ui.span("Codex", "info"), line[2])
+    t.eq(naive.ui.span(" → ", "muted"), line[3])
+    t.eq(naive.ui.span("OpenCode", "accent"), line[4])
+    for width = 5, 65 do
+      local cells = 0
+      local row = transcript.items.prompt(item, { width = width })[1].text[1]
+      for _, part in ipairs(row) do cells = cells + naive.str.width(part.text) end
+      assert(cells > 0 and cells <= width - 4)
+      if width >= 24 then t.eq(width - 4, cells) end
+    end
     t.eq(naive.ui.item(item), blocks[2])
     data.origin = { kind = "build" }
     transcript.origins.build = function() return { naive.ui.text("Build finished", { key = "build" }) } end

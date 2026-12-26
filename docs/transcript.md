@@ -140,6 +140,7 @@ Return an array in display order. Leaving out a source hides it. An empty array 
 
 - `ui.item(item)` keeps the original formatting, previews and expansion behavior. Use each reference at most once within its turn, including inside folds.
 - `ui.text("Review complete", { key = "note" })` adds wrapped text. `format` accepts `"markdown"`, `"diff"`, `"shell"`, `"search"`, `"code"` (with a `language`) or `"text"`, the default. `guide = "muted"` draws a line of that color on its left, like the one beside the output of a tool.
+- `ui.text({ { ui.span("Tests ", "muted"), ui.span("passed", "accent") } }, { key = "result" })` adds preformatted lines. Pass a nonempty array of strings or span arrays. Each line occupies one row and clips at the transcript gutters. Use this for colored separators or status summaries. These lines support a background and omit links and click actions. Leave `format` and `guide` unset.
 - `ui.fold { key = "activity", summary = "Activity", children = blocks }` adds a collapsed header. The summary accepts a string or a line of spans. Children can include folds, up to 32 levels deep. Click the header or press `za` to toggle it. Use `[i` and `]i` to jump between visible folds and expandable items.
 
 Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, duplicate key or invalid item reference shows a diagnostic and the original turn.

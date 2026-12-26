@@ -154,17 +154,27 @@ local items = {}
 ---@type table<string, Naive.ItemRenderer>
 local origins = {}
 
-local function separator(key, label, width)
-  local room = width - 2 * naive.transcript.gutter - naive.str.width(label) - 2
+local function columns(view)
+  return math.max(1, view.width - 2 * naive.transcript.gutter)
+end
+
+local function separator(key, line, width)
+  local room = width
+  for _, span in ipairs(line) do room = room - naive.str.width(span.text) end
   if room >= 2 then
-    local bar = string.rep("─", math.min(3, room // 2))
-    label = bar .. " " .. label .. " " .. bar
+    local pad = room >= 12 and "  " or " "
+    local left = room // 2
+    table.insert(line, 1, ui.span(string.rep("─", left - #pad) .. pad, "border"))
+    line[#line + 1] = ui.span(pad .. string.rep("─", room - left - #pad), "border")
   end
-  return ui.text(label, { key = key })
+  return ui.text({ line }, { key = key })
 end
 
 function items.compaction(item, view)
-  return { separator("compaction", item.title, view.width) }
+  local width = columns(view)
+  local label = width < naive.str.width(item.title) and "Compacted" or item.title
+  local line = { ui.span(naive.str.truncate(label, width), "special") }
+  return { separator("compaction", line, width) }
 end
 
 function items.prompt(item, view)
@@ -177,8 +187,19 @@ function items.prompt(item, view)
   local blocks = render and render(item, view)
   if data.previous_provider and data.provider and data.previous_provider ~= data.provider then
     local agent = require("naive.conversation").agent
-    local label = agent(data.previous_provider) .. " → " .. agent(data.provider)
-    local result = { separator("naive.handoff", label, view.width) }
+    local width = columns(view)
+    local from, to = agent(data.previous_provider), agent(data.provider)
+    local line = {}
+    if width >= 7 then
+      local room = width - 3
+      local left = math.max(room // 2, room - naive.str.width(to))
+      from = naive.str.truncate(from, left)
+      to = naive.str.truncate(to, room - naive.str.width(from))
+      line = { ui.span(from, "info"), ui.span(" → ", "muted"), ui.span(to, "accent") }
+    else
+      line = { ui.span(naive.str.truncate(to, width), "accent") }
+    end
+    local result = { separator("naive.handoff", line, width) }
     blocks = blocks or { ui.item(item) }
     return table.move(blocks, 1, #blocks, 2, result)
   end

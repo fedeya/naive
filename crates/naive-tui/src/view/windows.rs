@@ -650,6 +650,37 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
 }
 
 #[test]
+fn projections_can_mix_preformatted_spans_with_wrapped_text() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        naive.transcript.render = function(turn)
+          return {
+            ui.item(turn.prompt),
+            ui.text({
+              { ui.span("Tests ", "muted"), ui.span("passed", "accent", true) },
+              string.rep("x", 100) .. "clipped",
+            }, { key = "results" }),
+            ui.text("Next step", { key = "next" }),
+          }
+        end
+        "#,
+    );
+    let run = screen.start("Review");
+    screen.confirm(run);
+    for width in [60, 28] {
+        let (_, rows) = screen.render(width);
+        let i = rows
+            .iter()
+            .position(|row| row.trim() == "Tests passed")
+            .unwrap();
+        assert!(rows[i + 1].trim().starts_with("xxxx"));
+        assert_eq!(rows[i + 2].trim(), "Next step");
+        assert!(!rows.join("").contains("clipped"));
+    }
+}
+
+#[test]
 fn progress_reaches_the_activity_row_and_custom_projection_without_persisting() {
     let mut screen = projected_screen(
         r#"

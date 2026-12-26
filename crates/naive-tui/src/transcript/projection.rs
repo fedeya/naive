@@ -45,6 +45,7 @@ struct Composed {
 pub(super) enum Content {
     Item(usize),
     Text(Rc<TranscriptText>),
+    Lines(Rc<[naive_ui::Line]>),
     Fold(Rc<[naive_ui::Span]>),
 }
 
@@ -138,6 +139,7 @@ impl Plan {
                     (*source, Content::Item(*source))
                 }
                 TranscriptBlock::Text(text) => (text.id, Content::Text(text.clone())),
+                TranscriptBlock::Lines { id, lines } => (*id, Content::Lines(lines.clone())),
                 TranscriptBlock::Fold { id, summary, .. } => (*id, Content::Fold(summary.clone())),
             };
             let slot = self.visible.len();
@@ -145,7 +147,7 @@ impl Plan {
                 self.hidden.insert(id, parent);
             } else {
                 let foldable = match content {
-                    Content::Item(0) | Content::Text(_) => false,
+                    Content::Item(0) | Content::Text(_) | Content::Lines(_) => false,
                     Content::Item(i) => turn.items[i - 1].is_foldable(),
                     Content::Fold(_) => true,
                 };
@@ -341,6 +343,12 @@ pub(super) fn measure_block(
                 frame_rows(&mut rows);
             }
             rows[0].anchor.offset = 0;
+        }
+        Content::Lines(lines) => {
+            rows.extend(
+                (0..lines.len())
+                    .map(|offset| Row::plain(Anchor { offset, ..anchor }, String::new())),
+            );
         }
         Content::Fold(_) => rows.push(Row {
             part: Part::Fold,
