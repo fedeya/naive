@@ -73,7 +73,7 @@ end
 ---@param backend? string
 ---@param options? table<string, string>
 ---@param path? string
----@param host? string|false Offer the projects of one computer. Without it, a chosen agent means the primary.
+---@param host? string|false Offer the projects of one computer. Without it, a chosen agent or option means the primary.
 function M.new_session(backend, options, path, host)
   local asking = false
   local function create(cwd, on)
@@ -87,7 +87,7 @@ function M.new_session(backend, options, path, host)
     naive.sessions.create({ cwd = cwd, host = on or nil, backend = backend, options = options, prepare = prepare })
   end
   if path then return create(path, host) end
-  if host == nil then host = type(backend) ~= "string" end
+  if host == nil then host = type(backend) ~= "string" and not (type(options) == "table" and next(options)) end
   local hosts = projects.hosts(host)
   directories(function(done)
     naive.projects.list(function(items)

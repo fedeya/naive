@@ -606,3 +606,50 @@ t.it("asks the computer of an epic and of a project for their state", function()
   t.eq(nil, request("worktrees.list"))
   t.eq({ root = "/work", sizes = false }, request("worktrees.list", "studio").payload)
 end)
+
+t.it("follows an epic request to its own computer when a copy has the same sessions", function()
+  local receive = client()
+  local epic = require("naive.epic")
+  local requests = require("naive.epic.requests")
+  naive.hosts._changed("studio", "Studio")
+  local function copy(id, host)
+    return {
+      id = id,
+      uuid = "same",
+      host = host,
+      status = "done",
+      conversation = "chat:" .. id,
+      links = { [epic.links.notes] = "e1" },
+    }
+  end
+  local here, there = copy(1), copy(2, "studio")
+  naive.sessions.list = function(filter)
+    local found = {}
+    for _, session in ipairs { here, there } do
+      if not filter or (filter.uuid or session.uuid) == session.uuid and (filter.id or session.id) == session.id then
+        found[#found + 1] = session
+      end
+    end
+    return found
+  end
+  naive.windows.find = function() end
+  naive.windows.open = function(conversation)
+    here.opened = conversation
+  end
+  naive.sessions.turns = function()
+    return {}
+  end
+  local replied
+  local notes = { text = "## " .. epic.questions .. "\n\n- Ship it?\n" }
+  for _, case in ipairs { { there, "studio" }, { here } } do
+    local target = requests.target(case[1], epic.questions, "Ship it?")
+    naive.task._invoke(requests.jump, target)
+    receive({ type = "reply", id = request("epic.notes", case[2]).id, payload = notes }, case[2])
+    t.eq(case[1].conversation, here.opened)
+    naive.task._invoke(requests.reply, target, function(session)
+      replied = session.id
+    end)
+    receive({ type = "reply", id = request("epic.notes", case[2]).id, payload = notes }, case[2])
+    t.eq(case[1].id, replied)
+  end
+end)

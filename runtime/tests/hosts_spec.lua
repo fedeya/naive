@@ -273,6 +273,29 @@ t.describe("Projects", function()
     t.eq(nil, created.host)
   end)
 
+  t.it("offers projects here for options that were checked against the agent here", function(app)
+    app:mount("studio")
+    projects.sources = {
+      projects.on_hosts(function(done, opts)
+        done { opts.host and "/there" or "/here" }
+      end),
+    }
+    naive.sessions.options = function()
+      return { { id = "model", name = "Model", value = "fast", choices = { { id = "fast", label = "Fast" } } } }
+    end
+    capture()
+    run(app, "new model=fast")
+    assert(rows(app):find("/here", 1, true), rows(app))
+    assert(not rows(app):find("studio", 1, true), rows(app))
+    app:filter("here")
+    app:feed("<CR>")
+    t.eq({ "/here", nil, { model = "fast" } }, { created.cwd, created.host, created.options })
+    app:close()
+    run(app, "new agent=codex model=fast host=studio")
+    assert(rows(app):find("/there", 1, true), rows(app))
+    assert(not rows(app):find("/here", 1, true), rows(app))
+  end)
+
   t.it("keeps the list of one computer for callers that did not ask for more", function(app)
     app:mount("studio", { { cwd = "/remote" } })
     projects.sources = {
