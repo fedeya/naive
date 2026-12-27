@@ -5,17 +5,17 @@ local sessions = require("naive.sessions")
 
 local M = { name = "sessions", trigger = "@" }
 
-function M.enabled()
-  return naive.tools.has("read_session")
+function M.enabled(ctx)
+  return naive.tools.has("read_session", nil, ctx and ctx.session and ctx.session.host)
 end
 
 function M.complete(ctx)
   local query = naive.str.lower(ctx.query)
   local items = {}
   local space = ctx.cursor == #ctx.text and " " or ""
-  local candidates = {}
+  local candidates, host = {}, ctx.session and ctx.session.host
   for _, session in ipairs(ctx.sessions or {}) do
-    if session.id ~= (ctx.session and ctx.session.id) and (session.saved or session.busy or session.finished) then
+    if session.host == host and session.id ~= (ctx.session and ctx.session.id) and (session.saved or session.busy or session.finished) then
       candidates[#candidates + 1] = session
     end
   end

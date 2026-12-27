@@ -35,6 +35,7 @@ local prefix = ""
 ---@field terminal_tab fun(self: TestApp) Add a terminal tab without launching a process.
 ---@field window_terminal fun(self: TestApp, key: string): integer?
 ---@field restore fun(self: TestApp, sessions: {parent?: integer, updated_at?: integer, stage?: string, title?: string}[])
+---@field mount fun(self: TestApp, host: string, sessions?: {cwd: string, title?: string}[]): integer[] Simulate another computer with these sessions and return their IDs.
 ---@field current fun(self: TestApp): Naive.Session?
 ---@field feed fun(self: TestApp, keys: string): "quit"?
 ---@field notice fun(self: TestApp): string?

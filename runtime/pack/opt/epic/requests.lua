@@ -17,6 +17,7 @@ function M.target(coordinator, section, text)
     raw = raw,
     epic = coordinator.links[epic.links.notes],
     coordinator = coordinator.uuid,
+    host = coordinator.host,
     uuid = not raw and coordinator.uuid or source.uuid,
     anchor = source.anchor,
     blocks = type(source.blocks) == "string" and source.blocks or nil,
@@ -30,12 +31,17 @@ local function resolve(target)
   if type(target.uuid) ~= "string" then
     return
   end
-  local notes = naive.bridge.call("epic.notes", target.epic)
+  local notes = naive.bridge.call("epic.notes", target.epic, nil, { host = target.host })
   if not notes or not utf8.len(notes.text) then
     return
   end
-  local session = naive.sessions.list({ uuid = target.uuid })[1]
-  if not session or session.uuid ~= target.uuid then
+  local session
+  for _, candidate in ipairs(naive.sessions.list { uuid = target.uuid }) do
+    if candidate.uuid == target.uuid and candidate.host == target.host then
+      session = candidate
+    end
+  end
+  if not session then
     return
   end
   local coordinator, id = epic.find(naive.sessions.list(), session.id)
@@ -58,7 +64,7 @@ local function changed()
 end
 
 local function accepts(session)
-  local writable = naive.sessions.list({ uuid = session.uuid, writable = true })[1]
+  local writable = naive.sessions.list({ id = session.id, writable = true })[1]
   if not writable or session.queued or session.status == "needs_input" or session.busy and not session.steerable then
     naive.notify("Session cannot accept a reply · use gd to open it")
     return false
@@ -67,8 +73,8 @@ local function accepts(session)
 end
 
 local function delivery(session, token)
-  local current = naive.sessions.list({ uuid = session.uuid })[1]
-  if not current or current.id ~= session.id then
+  local current = naive.sessions.list({ id = session.id })[1]
+  if not current or current.uuid ~= session.uuid then
     return
   end
   local turns = naive.sessions.turns(current.id, session.busy and { last = 1 } or { last = 1, items = 0 })
@@ -225,7 +231,7 @@ function M.open(target)
   if path:sub(1, 2) == "./" then
     path = session.cwd .. path:sub(2)
   end
-  links.open(path)
+  links.open(path, { host = session.host or false })
 end
 
 return M

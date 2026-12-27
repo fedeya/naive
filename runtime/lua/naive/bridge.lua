@@ -17,8 +17,10 @@ local combined = naive.role == "combined"
 local listeners, handlers = {}, {}
 local daemon = naive.role == "daemon"
 local peers = {}
+local client = naive.role == "client"
 local function scope(name, host)
-  if host and not daemon then return #host .. ":" .. host .. name end
+  if host == true and client then return "*" .. name end
+  if host and not daemon and host ~= true then return #host .. ":" .. host .. name end
   return ":" .. name
 end
 ---@type table<integer, {done: function, targets?: table<string, boolean>}>
@@ -29,7 +31,7 @@ local send
 local queue = naive.role == "client" and {} or nil
 local connection = 0
 local requests = 0
----@type fun()[]
+---@type {load: fun(host?: string), clear: fun(host: string)}[]
 local mirrors = {}
 
 local array = getmetatable(naive.json.decode("[]"))
@@ -84,9 +86,14 @@ end
 
 ---@param topic string
 ---@param payload unknown
-local function deliver(topic, payload, ...)
-  for _, listener in ipairs { table.unpack(listeners[topic] or {}) } do
-    local ok, err = pcall(tasks._invoke, listener, plain(payload), ...)
+---@param peer? string
+local function deliver(topic, payload, peer)
+  local heard = { table.unpack(listeners[scope(topic, peer)] or {}) }
+  if client then
+    for _, listener in ipairs(listeners[scope(topic, true)] or {}) do heard[#heard + 1] = listener end
+  end
+  for _, listener in ipairs(heard) do
+    local ok, err = pcall(tasks._invoke, listener, plain(payload), peer)
     if not ok then
       naive.defer(0, function()
         error(err, 0)
@@ -118,12 +125,12 @@ end
 ---@return unknown result
 ---@return string? reason
 ---@return boolean? unhandled
-local function run(method, payload, ...)
-  local handler = handlers[scope(method, ...)]
+local function run(method, payload, peer)
+  local handler = handlers[scope(method, peer)] or client and handlers[scope(method, true)]
   if not handler then
     return nil, "Nothing answers " .. method, true
   end
-  local ok, result, reason = pcall(handler, payload, ...)
+  local ok, result, reason = pcall(handler, payload, peer)
   if ok then
     ok, result = pcall(plain, result)
   end
@@ -137,11 +144,12 @@ end
 ---nobody hears it while none is connected.
 ---@param topic string
 ---@param payload? unknown Text, numbers, booleans, and tables of them.
+---@param opts? {host?: string} A mounted host, from a client.
 function M.emit(topic, payload, opts)
   named(topic, "a topic")
   payload = plain(payload)
   if combined then
-    return deliver(scope(topic), payload)
+    return deliver(topic, payload)
   end
   post({ type = "event", topic = topic, payload = payload }, opts and opts.host)
 end
@@ -149,6 +157,7 @@ end
 ---Listen to what the other side emits. Each call runs as an action.
 ---@param topic string
 ---@param fn fun(payload: any, peer?: string)
+---@param opts? {host?: string|true} On a client, a mounted host, or true for the primary and every mounted one.
 ---@return fun() remove
 function M.on(topic, fn, opts)
   named(topic, "a topic")
@@ -175,6 +184,7 @@ end
 ---nil and a reason. An error also reaches the caller as a reason.
 ---@param method string
 ---@param fn fun(payload: any, peer?: string): unknown, string?
+---@param opts? {host?: string|true} On a client, a mounted host, or true for the primary and every mounted one.
 ---@return fun() remove
 function M.handle(method, fn, opts)
   named(method, "a method")
@@ -239,23 +249,33 @@ function M.call(method, payload, done, peer)
   end
 end
 
+---What identifies the current connection to a host.
+---@param host? string
+local function link(host)
+  return host and peers[host] or connection
+end
+
 ---A table that the daemon writes and every client reads, for state that a client
----draws. A client that connects later receives what is there.
+---draws. A client that connects later receives what is there. It also mirrors
+---the table of each mounted host until that host disconnects.
 ---@generic V
 ---@param name string
----@param changed? fun(key: string|integer, value?: any) Runs in the clients.
----@return {get: (fun(key: string|integer): any), set: fun(key: string|integer, value?: any), dispose: fun()}
+---@param changed? fun(key: string|integer, value?: any, host?: string) Runs in the clients.
+---@return {get: (fun(key: string|integer, host?: string): any), set: fun(key: string|integer, value?: any), dispose: fun()}
 function M.shared(name, changed)
-  local values = {}
+  ---@type table<string|false, table<string|integer, any>> The primary is false.
+  local tables = { [false] = {} }
   local S = {}
-  local remove, reload, disposed
-  function S.get(key)
-    return values[key]
+  local remove, mirror, disposed
+  function S.get(key, host)
+    local values = tables[host or false]
+    return values and values[key]
   end
   function S.set(key, value)
     assert(not disposed, "disposed " .. name)
-    assert(naive.role ~= "client", "only the daemon writes " .. name)
+    assert(not client, "only the daemon writes " .. name)
     assert(type(key) == "string" or math.type(key) == "integer", "expected a text or integer key")
+    local values = tables[false]
     values[key] = plain(value)
     if combined then
       if changed then
@@ -265,60 +285,76 @@ function M.shared(name, changed)
       M.emit(name, { key = key, value = value })
     end
   end
-  if naive.role == "daemon" then
+  if daemon then
     remove = M.handle(name, function()
       local entries = {}
-      for key, value in pairs(values) do
+      for key, value in pairs(tables[false]) do
         entries[#entries + 1] = { key = key, value = value }
       end
       return entries
     end)
-  elseif naive.role == "client" then
-    local function apply(entry)
-      values[entry.key] = entry.value
+  elseif client then
+    local function apply(entry, host)
+      tables[host or false] = tables[host or false] or {}
+      tables[host or false][entry.key] = entry.value
       if changed then
-        changed(entry.key, entry.value)
+        changed(entry.key, entry.value, host)
       end
     end
-    remove = M.on(name, apply)
-    local function load()
-      local current = connection
+    remove = M.on(name, apply, { host = true })
+    mirror = {}
+    function mirror.load(host)
+      local current = link(host)
       M.call(name, nil, function(entries)
-        if disposed or connection ~= current then
+        if disposed or link(host) ~= current then
           return
         end
-        local old = values
-        values = {}
+        local old = tables[host or false] or {}
+        tables[host or false] = {}
         for _, entry in ipairs(entries or {}) do
-          apply(entry)
+          apply(entry, host)
         end
         for key in pairs(old) do
-          if values[key] == nil and changed then
-            changed(key)
+          if S.get(key, host) == nil and changed then
+            changed(key, nil, host)
           end
         end
-      end)
+      end, { host = host })
     end
-    reload = load
-    mirrors[#mirrors + 1] = load
+    function mirror.clear(host)
+      local old = tables[host]
+      tables[host] = nil
+      if not old or not changed then
+        return
+      end
+      naive.defer(0, function()
+        for key in pairs(old) do
+          if not disposed and S.get(key, host) == nil then
+            changed(key, nil, host)
+          end
+        end
+      end, true)
+    end
+    mirrors[#mirrors + 1] = mirror
     if send then
-      load()
+      mirror.load()
+      for host in pairs(peers) do
+        mirror.load(host)
+      end
     end
   end
   function S.dispose()
     if disposed then return end
     disposed = true
     if remove then remove() end
-    if reload then
-      for i, load in ipairs(mirrors) do
-        if load == reload then
-          table.remove(mirrors, i)
-          break
-        end
+    for i, other in ipairs(mirrors) do
+      if other == mirror then
+        table.remove(mirrors, i)
+        break
       end
     end
-    local old = values
-    values = {}
+    local old = tables[false]
+    tables = { [false] = {} }
     if daemon then
       for key in pairs(old) do
         M.emit(name, { key = key })
@@ -353,6 +389,9 @@ function M._host(host, connected)
   assert(not daemon)
   peers[host] = connected and {remote=true} or nil
   if not connected then abandon(host) end
+  for _, mirror in ipairs(mirrors) do
+    if connected then mirror.load(host) else mirror.clear(host) end
+  end
 end
 
 function M._peer(peer, connected, remote)
@@ -394,7 +433,11 @@ function M._attach(to)
   assert(not combined, "a single process needs no connection")
   if send or not to then
     abandon()
+    local hosts = client and peers or {}
     peers = {}
+    for host in pairs(hosts) do
+      for _, mirror in ipairs(mirrors) do mirror.clear(host) end
+    end
     if send and not daemon then
       naive.emit("bridge.disconnect")
     end
@@ -406,8 +449,8 @@ function M._attach(to)
     return
   end
   local current = connection
-  for _, load in ipairs(mirrors) do
-    load()
+  for _, mirror in ipairs(mirrors) do
+    mirror.load()
   end
   for _, message in ipairs(pending) do
     to(message)
@@ -424,7 +467,7 @@ function M._attach(to)
         return
       end
       if message.type == "event" then
-        deliver(scope(message.topic, peer), message.payload, peer)
+        deliver(message.topic, message.payload, peer)
       elseif message.type == "request" then
         local result, reason, unhandled = run(message.method, message.payload, peer)
         if live() then

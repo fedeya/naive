@@ -280,7 +280,7 @@ impl Scene {
                 .iter()
                 .map(|s| {
                     labels
-                        .get(s.project())
+                        .get(&(s.host.as_deref(), s.project()))
                         .map(ToString::to_string)
                         .unwrap_or_default()
                 })
@@ -1779,7 +1779,7 @@ pub(super) fn lend<R>(
                             return session_item(lua, app, s, &app.label(s));
                         }
                         let labels = labels.get_or_insert_with(|| app.project_labels());
-                        options.item(lua, app, s, &labels[s.project()])
+                        options.item(lua, app, s, &labels[&(s.host.as_deref(), s.project())])
                     })
                     .collect::<Result<Vec<_>>>()
             },
@@ -1789,10 +1789,11 @@ pub(super) fn lend<R>(
             "options",
             scope.create_function(
                 |lua,
-                 (backend, overrides, id): (
+                 (backend, overrides, id, host): (
                     Option<String>,
                     Option<naive_client::Settings>,
                     Option<usize>,
+                    Option<String>,
                 )| {
                     let (name, id) = match backend.as_deref() {
                         Some(name) => (name, id.map(session).transpose()?.map(|s| s.id)),
@@ -1803,7 +1804,11 @@ pub(super) fn lend<R>(
                             (app.backend(current.id), Some(current.id))
                         }
                     };
-                    let choices = app.preview_options(name, id, &overrides.unwrap_or_default());
+                    let overrides = overrides.unwrap_or_default();
+                    let choices = match (id, host) {
+                        (None, Some(host)) => app.preview_options_on(&host, name, &overrides),
+                        _ => app.preview_options(name, id, &overrides),
+                    };
                     option_list(
                         lua,
                         choices

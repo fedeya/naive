@@ -9,7 +9,7 @@ end
 local function interrupted_sessions()
   local ids = {}
   for _, session in ipairs(naive.sessions.list()) do
-    if session.saved and session.status == "working" then
+    if not session.host and session.saved and session.status == "working" then
       ids[#ids + 1] = session.uuid
     end
   end
@@ -41,9 +41,11 @@ naive.on_restart(function(data)
 end)
 
 local function busy()
-  if #naive.terminals.list() > 0 then return "Open terminals" end
+  for _, terminal in ipairs(naive.terminals.list()) do
+    if not terminal.host then return "Open terminals" end
+  end
   for _, session in ipairs(naive.sessions.list()) do
-    if session.busy and not (naive.keeps_agents and session.status ~= "preparing") then
+    if not session.host and session.busy and not (naive.keeps_agents and session.status ~= "preparing") then
       return "Active sessions"
     end
   end

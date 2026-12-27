@@ -11,7 +11,7 @@ function M.pull_requests(session)
   for url, state in pairs(links) do
     local _, number = url:match(pr)
     if number and state ~= "unlinked" then
-      local conflicting = state == "open" and M.conflicts.get(url:lower()) or nil
+      local conflicting = state == "open" and M.conflicts.get(url:lower(), session.host) or nil
       entries[#entries + 1] = {
         url = url, number = number, state = state,
         label = "#" .. number .. " " .. (conflicting and "conflicts" or state), conflicting = conflicting,

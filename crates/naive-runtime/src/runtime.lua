@@ -261,7 +261,7 @@ end
 naive.bridge = require("naive.bridge")
 guard(naive.bridge, "naive.bridge", { "emit", "on", "handle", "call", "shared" })
 naive.host = require("naive.host")
-if naive.role == "client" then
+if naive.role ~= "daemon" then
   naive.hosts = require("naive.hosts")
   guard(naive.hosts, "naive.hosts", { "connect", "disconnect" })
 end
@@ -569,10 +569,11 @@ end
 
 local list = require("naive.projects").list
 ---@param done? fun(projects: Naive.Project[])
+---@param opts? { host?: string|boolean }
 ---@return Naive.Project[]?
-function naive.projects.list(done)
-  if done then return list(done) end
-  return tasks.wait(list)
+function naive.projects.list(done, opts)
+  if done then return list(done, opts) end
+  return tasks.wait(function(resume) return list(resume, opts) end)
 end
 
 ---@param done? fun(paths: string[])
@@ -983,9 +984,10 @@ local function check_backend(name, host)
   error("unknown backend: " .. tostring(name))
 end
 
-function naive.sessions.options(backend, overrides, session)
+---@param opts? {host?: string|false}
+function naive.sessions.options(backend, overrides, session, opts)
   if not lent.options then return {} end
-  return lent.options(backend, overrides, session)
+  return lent.options(backend, overrides, session, opts and opts.host or nil)
 end
 
 function naive.sessions.connect(name, opts)

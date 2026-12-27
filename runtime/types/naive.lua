@@ -106,12 +106,13 @@
 ---@field name string
 ---@field path string
 ---@field open? boolean
+---@field host? string Mounted computer that has it. Nil for the primary.
 
 ---@class Naive.Projects
 ---@field current fun(): string? Where the active session runs.
----@field list (fun(): Naive.Project[])|(fun(done: fun(projects: Naive.Project[]))) Open projects first, then every source in `require("naive.projects")`.
----@field scan (fun(): string[])|(fun(done: fun(paths: string[]))) Directories directly under the search roots.
----@field open fun(path: string)
+---@field list (fun(): Naive.Project[])|(fun(done: fun(projects: Naive.Project[]), opts?: {host?: string|boolean})) Open projects first, then every source in `require("naive.projects")`. The primary by default, a mounted computer by name, or true for all of them.
+---@field scan (fun(): string[])|(fun(done: fun(paths: string[]), opts?: {host?: string})) Directories directly under the search roots.
+---@field open fun(path: string, opts?: {host?: string})
 
 ---@class Naive.Session
 ---@field conversation Naive.Conversation
@@ -121,6 +122,7 @@
 ---@field native_id? string
 ---@field id Naive.SessionId
 ---@field uuid string Stable UUIDv7 across clients and restarts.
+---@field host? string Mounted computer that runs it. Nil for the primary.
 ---@field parent? Naive.SessionId Direct parent in this client.
 ---@field depth? integer Indentation assigned by the bundled session list.
 ---@field waiting? boolean Work continues automatically, assigned by the bundled session list.
@@ -197,6 +199,7 @@
 ---@field title? string Initial title.
 ---@field links? table<string,string> Initial links.
 ---@field cwd? string Omit with parent to inherit its checkout, agent and options.
+---@field host? string Mounted computer that runs it. A child uses the one of its parent.
 ---@field parent? Naive.SessionId
 ---@field project? string
 ---@field backend? string
@@ -238,7 +241,7 @@
 ---@field submit fun(id: Naive.SessionId)
 ---@field draft fun(id: Naive.SessionId): string
 ---@field set_draft fun(id: Naive.SessionId, text: string, opts?: {undo?: boolean})
----@field options fun(backend?: string, overrides?: table<string,string>, session?: Naive.SessionId): Naive.SessionOption[] Preview backend choices or read the active session.
+---@field options fun(backend?: string, overrides?: table<string,string>, session?: Naive.SessionId, opts?: {host?: string|false}): Naive.SessionOption[] Preview backend choices, of a mounted computer with host, or read the active session.
 ---@field connect fun(name: string, opts?: {host?: string|false}) Request a catalog on the active host, a named mount or the primary (false).
 ---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
 
@@ -303,6 +306,7 @@
 ---@field tab? boolean Alias for window.
 ---@field fresh? boolean Launch an independent process for a split.
 ---@field cwd? string
+---@field host? string|false Mounted computer that runs it. Defaults to that of the active session. False is the primary.
 ---@field command? string[] Program followed by arguments. Empty starts the shell.
 ---@field split? Naive.Split
 
@@ -882,6 +886,7 @@
 ---@field on_daemon fun(fn: fun(): ...): ... Run now if this side has the sessions, agents and tools. Otherwise do nothing.
 ---@field on_client fun(fn: fun(): ...): ... Run now if this side has a screen and a keyboard. Otherwise do nothing.
 ---@field bridge Naive.Bridge Messages between the daemon and its clients.
+---@field hosts Naive.Hosts The computers in this workspace. Not available in the daemon.
 ---@field host Naive.HostServices Files and programs of the computer where the sessions run.
 ---@field defaults {setup: fun(opts?: Naive.Components)} The bundled layout. Loaded on first use.
 ---@field checkouts table Where new sessions run. The same table as `require("naive.checkouts")`.
