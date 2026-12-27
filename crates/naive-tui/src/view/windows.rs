@@ -1030,6 +1030,7 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
         .app
         .show_terminal(
             TerminalSpec {
+                host: None,
                 cwd: "/other/checkout".into(),
                 argv: vec![],
             },

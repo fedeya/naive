@@ -5,6 +5,7 @@ use std::{fmt, path::PathBuf, rc::Rc};
 /// A live, client-local terminal. Its process never enters the saved agent workspace.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TerminalSpec {
+    pub host: Option<String>,
     pub cwd: PathBuf,
     /// Empty launches the user's interactive shell.
     pub argv: Vec<String>,

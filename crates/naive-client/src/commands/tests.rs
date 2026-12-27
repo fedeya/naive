@@ -43,6 +43,7 @@ fn opening_and_importing_emit_only_new_sessions_with_their_initial_metadata() {
     assert_eq!(
         app.take_workspace_commands(),
         [CreateSession {
+            host: None,
             uuid,
             cwd: "/tree".into(),
             project: Some("/work".into()),
@@ -409,4 +410,60 @@ fn attached_clients_cannot_place_a_checkout_locally() {
     assert!(app.notice().unwrap().contains("wrap in naive.on_daemon"));
     assert_eq!(app.current().unwrap().directory, PathBuf::from("/work"));
     assert!(app.take_workspace_commands().is_empty());
+}
+
+#[test]
+fn mounted_sessions_keep_their_catalog_and_never_claim_local_rows() {
+    struct LocalOnly;
+    impl SessionLocks for LocalOnly {
+        fn reserved(&self, _: Uuid) -> bool {
+            panic!("remote reservation")
+        }
+        fn acquire(&self, _: Uuid) -> bool {
+            panic!("remote acquisition")
+        }
+        fn owned(&self, _: Uuid) -> bool {
+            panic!("remote ownership")
+        }
+        fn busy(&self, _: Uuid) -> bool {
+            panic!("remote lock")
+        }
+        fn bind(&self, _: Uuid, _: i64) {
+            panic!("remote binding")
+        }
+    }
+    let mut app = client();
+    app.locks = Some(Box::new(LocalOnly));
+    app.default_backend = "local".into();
+    app.remote_default("studio", Some("other".into()));
+    app.remote_provider(
+        "studio",
+        "other".into(),
+        Capabilities {
+            history: true,
+            interrupt: true,
+            respond: true,
+            steer: false,
+        },
+        vec![],
+        None,
+    );
+    let (id, _) = app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                host: Some("studio".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(app.backend(id), "other");
+    assert!(app.capabilities(id).unwrap().interrupt);
+    assert!(app.set_title(id, "remote".into()));
+    let uuid = app.sessions()[id.index()].uuid;
+    assert!(
+        matches!(app.take_workspace_commands().as_slice(),[CreateSession{host:Some(name),uuid:u,..},SetTitle{session,..}] if name=="studio" && *u==uuid && *session==uuid)
+    );
+    assert!(app.saved_state().sessions.is_empty());
 }

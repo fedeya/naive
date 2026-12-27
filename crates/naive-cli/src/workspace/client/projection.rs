@@ -21,6 +21,7 @@ impl Client {
             },
         };
         let record = naive_core::Record {
+            draft: self.drafts.remove(&s.uuid).unwrap_or_default(),
             uuid: Some(s.uuid),
             project: s.project.map(|p| p.0),
             pending: matches!(s.status, S::Pending | S::Preparing | S::Queued)
@@ -34,7 +35,10 @@ impl Client {
             backend: s.backend,
             stage: s.stage,
             links: s.links,
-            parent: s.parent_uuid.and_then(|uuid| app.session_by_uuid(uuid)),
+            parent: s
+                .parent_uuid
+                .and_then(|uuid| app.session_by_uuid(uuid))
+                .filter(|id| app.sessions()[id.index()].host == self.host),
             context: s.context,
             ..naive_core::Record::new()
         };
@@ -42,7 +46,8 @@ impl Client {
             app.workspace_mut().project(id, s.cwd.0, record);
             id
         } else {
-            app.workspace_mut().restore(s.cwd.0, record)
+            app.workspace_mut()
+                .restore_on_host(self.host.clone(), s.cwd.0, record)
         };
         let advertised = match s.status {
             S::Queued => Some(AdvertisedTurn::Queued),

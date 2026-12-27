@@ -1,4 +1,8 @@
+mod pool;
 mod projection;
+mod stream;
+use pool::Pool;
+use stream::Incoming;
 
 use super::*;
 use crate::{Frames, server};
@@ -14,6 +18,9 @@ use tokio::{
 const REQUEST_WINDOW: usize = 64;
 
 struct Client {
+    host: Option<String>,
+    ids: pool::TerminalIds,
+    drafts: HashMap<Uuid, String>,
     tx: mpsc::UnboundedSender<Vec<u8>>,
     next: u64,
     focus: Option<Uuid>,
@@ -21,6 +28,7 @@ struct Client {
     runs: HashMap<Uuid, usize>,
     pending: HashMap<u64, Pending>,
     viewing: HashSet<u64>,
+    failed_attach: HashSet<u64>,
     in_flight: HashSet<u64>,
     backlog: VecDeque<(Option<u64>, Vec<u8>)>,
     colors: Option<[Option<[u8; 3]>; 2]>,
@@ -29,10 +37,11 @@ struct Client {
 enum Pending {
     History(Uuid),
     Prefetch { session: Uuid, picker: bool },
-    ExpiredHistory,
+    Expired,
     Discover(u64),
     Open(u64),
     Terminal(TerminalPlacement),
+    Attach(u64),
     Submit(RunId),
     Steer(RunId, Option<Box<naive_core::PendingSteer>>),
 }
@@ -109,51 +118,17 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         .live_sessions()
         .max_by_key(|s| s.updated_at)
         .map_or(Command::NewSession, |s| Command::Focus(s.id));
-    let (mut reader, writer) = tokio::io::split(stream);
     let (incoming, mut events) = mpsc::channel(64);
-    let connection = async move {
-        let receive = async {
-            loop {
-                let event = wire::read::<E>(&mut reader).await?;
-                let len = match &event {
-                    E::Reply {
-                        result: Ok(R::TerminalOpened(t)),
-                        ..
-                    }
-                    | E::TerminalReset(t) => t.len,
-                    E::Reply {
-                        result: Ok(R::File { len, .. }),
-                        ..
-                    }
-                    | E::TerminalOutput { len, .. } => *len,
-                    E::Image(h) => h.png.saturating_add(h.source),
-                    _ => 0,
-                };
-                let bytes = wire::payload(&mut reader, len).await?;
-                if let E::Image(h) = &event {
-                    naive_protocol::frame::image(&mut bytes.as_slice(), h)?;
-                    let header: naive_backend::ImageHeader =
-                        serde_json::from_value(serde_json::to_value(h)?)?;
-                    header.receive(&mut bytes.as_slice()).await?;
-                }
-                let ending = matches!(event, E::Bye(_) | E::Restart(..));
-                if incoming.send((event, bytes)).await.is_err() {
-                    return Ok::<_, io::Error>(());
-                }
-                if ending {
-                    return std::future::pending().await;
-                }
-            }
-        };
-        tokio::select! {r=receive=>r,r=wire::write(writer,rx)=>r}
-    };
+    let connection = stream::drive(stream, 0, &incoming, rx);
     let (server_side, console) = tokio::io::duplex(65536);
     let (mut connections, mut tui) =
         server::Connections::open(server::Listener::Once(Some(server_side)), None)?;
     tui.appearance = config.appearance;
+    let mut pool = Pool::new(client, &app);
     for t in terminals {
-        register(&mut app, &mut tui, t);
+        pool.register(0, &mut app, &mut tui, t);
     }
+    let mut queued = VecDeque::new();
     let (mut processes, jobs) = crate::process::Processes::interactive();
     let ui = async {
         let mut frames = Frames::default();
@@ -182,12 +157,7 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             {
                 app.notify(reason.into());
             }
-            let colors = Tui::terminal_colors(&runtime);
-            if client.colors != Some(colors) {
-                client.colors = Some(colors);
-                client.request(C::TerminalColors(colors), None)?;
-            }
-            client.sync(&mut app, &update.effect)?;
+            pool.sync(&mut app, &update.effect, Tui::terminal_colors(&runtime))?;
             match update.effect {
                 Effect::Restart { .. } if remote => {
                     app.notify("Restart is only available on the local computer".into());
@@ -196,18 +166,31 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 Effect::Restart { force: false, data } if processes.len() > 0 => {
                     restart = Some((Instant::now() + crate::PATIENCE, data))
                 }
-                effect => client.effect(&mut app, &mut tui, effect)?,
+                effect => pool.effect(&mut app, &mut tui, effect, &mut queued)?,
             }
             for message in runtime.drain_plugins() {
-                client.send(ClientFrame::Plugin(message.message), &[])?;
+                if let Some(client) = pool.get(message.host.as_deref()) {
+                    client.send(ClientFrame::Plugin(message.message), &[])?;
+                }
+            }
+            for (name, target) in runtime.host_requests().map_err(other)? {
+                if let Some(target) = target {
+                    pool.connect(name, target, incoming.clone());
+                } else if let Some(id) = pool.id(Some(&name)) {
+                    pool.detach(id, &mut app, &mut runtime, &mut tui, &mut queued, None)?;
+                }
             }
             msg = loop {
+                if let Some(msg) = queued.pop_front() {
+                    break msg;
+                }
                 if let Some((deadline, _)) = &restart
                     && (*deadline <= Instant::now() || processes.len() == 0)
                 {
                     if processes.len() == 0 {
                         let data = restart.take().and_then(|(_, data)| data);
-                        client.request(C::Restart { force: false, data }, None)?;
+                        pool.primary()
+                            .request(C::Restart { force: false, data }, None)?;
                     } else {
                         restart = None;
                         app.notify("Cannot restart · client processes still running".into());
@@ -219,7 +202,7 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 }
                 if frames.take_due(Instant::now()) {
                     tui.draw(&mut app, &mut runtime);
-                    client.sync_terminals(&app, &mut tui)?;
+                    pool.sync_terminals(&app, &mut tui)?;
                 }
                 let timer = runtime.next_timer().map(Instant::from_std);
                 tokio::select! {
@@ -229,13 +212,31 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                     (id, event) = processes.next() => break Msg::Process(id, event),
                     (id, event) = sockets.next() => break Msg::Net(id, event),
-                    1.. = input.recv_many(&mut batch, REQUEST_WINDOW) => client.terminal_batch(&mut batch)?,
-                    Some((event, bytes)) = events.recv() => match event {
-                        E::Bye(text) => return Ok(Some(Farewell::Bye(text))),
-                        E::Window { .. } if remote => continue,
-                        E::Restart(..) if remote => return Err(other("Remote workspace restarted")),
-                        E::Restart(path, data) => return Ok(Some(Farewell::Restart(path.0, data))),
-                        event => break client.event(&mut app, &mut runtime, &mut tui, event, bytes)?
+                    1.. = input.recv_many(&mut batch, REQUEST_WINDOW) => pool.input(&mut batch)?,
+                    Some((id, event)) = events.recv() => {
+                        if !pool.contains(id) {
+                            continue;
+                        }
+                        let result = match event {
+                            Incoming::Lost(e) => Err(e),
+                            Incoming::Ready(welcome) => pool.mount(id, *welcome, &mut app, &mut runtime, &mut tui),
+                            Incoming::Frame(event, bytes) => match *event {
+                                E::Bye(text) if id == 0 => return Ok(Some(Farewell::Bye(text))),
+                                E::Bye(text) => Err(other(text)),
+                                E::Window { .. } if remote || id != 0 => continue,
+                                E::Restart(..) if remote || id != 0 => Err(other("Remote workspace restarted")),
+                                E::Restart(path, data) => return Ok(Some(Farewell::Restart(path.0, data))),
+                                event => pool.event(id, &mut app, &mut runtime, &mut tui, event, bytes),
+                            },
+                        };
+                        match result {
+                            Ok(msg) => break msg,
+                            Err(e) if id == 0 => return Err(e),
+                            Err(e) => {
+                                pool.detach(id, &mut app, &mut runtime, &mut tui, &mut queued, Some(e.to_string()))?;
+                                break Msg::Timer;
+                            }
+                        }
                     },
                     command = tui.next_command(&mut app), if !tui.awaiting_terminal(&app) => match command {
                         Some(command) => break Msg::Command(command),
@@ -256,10 +257,11 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     })
     .await
 }
-fn register(app: &mut App, tui: &mut Tui, t: Terminal) {
+fn register(app: &mut App, tui: &mut Tui, t: Terminal, host: Option<String>) {
     app.register_terminal(
         t.id,
         TerminalSpec {
+            host,
             cwd: t.cwd.0,
             argv: t.argv,
         },
@@ -279,6 +281,9 @@ impl Client {
     ) -> (Self, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let client = Self {
+            host: None,
+            ids: Default::default(),
+            drafts: HashMap::new(),
             tx,
             next: 0,
             focus: None,
@@ -286,6 +291,7 @@ impl Client {
             runs: HashMap::new(),
             pending: HashMap::new(),
             viewing: Default::default(),
+            failed_attach: HashSet::new(),
             in_flight: HashSet::new(),
             backlog: VecDeque::new(),
             colors: None,
@@ -316,7 +322,9 @@ impl Client {
             if let Some(id) = id {
                 self.in_flight.insert(id);
             }
-            self.tx.send(bytes).map_err(other)?;
+            if self.tx.send(bytes).is_err() && self.host.is_none() {
+                return Err(other("Workspace disconnected"));
+            }
         }
         Ok(())
     }
@@ -382,13 +390,27 @@ impl Client {
             let ResourceId::Terminal(id) = terminal.resource else {
                 continue;
             };
+            let Some(&wire) = self.ids.wire.get(&id) else {
+                continue;
+            };
             if app.terminal_visible(terminal.resource) {
-                if self.viewing.insert(id) {
-                    self.request(C::AttachTerminal(id), None)?;
+                if !self.failed_attach.contains(&id) && self.viewing.insert(id) {
+                    self.request(C::AttachTerminal(wire), Some(Pending::Attach(id)))?;
+                    if self.host.is_some() {
+                        tui.begin_terminal_attach(id);
+                    }
                 }
-            } else if self.viewing.remove(&id) {
-                tui.detach_terminal(id);
-                self.request(C::DetachTerminal(id), None)?;
+            } else {
+                self.failed_attach.remove(&id);
+                if self.viewing.remove(&id) {
+                    tui.detach_terminal(id);
+                    for pending in self.pending.values_mut() {
+                        if matches!(pending, Pending::Attach(tid) if *tid == id) {
+                            *pending = Pending::Expired;
+                        }
+                    }
+                    self.request(C::DetachTerminal(wire), None)?;
+                }
             }
         }
         Ok(())
@@ -406,6 +428,7 @@ impl Client {
         use WorkspaceCommand as W;
         let request = match command {
             W::CreateSession {
+                host: _,
                 uuid,
                 cwd,
                 project,
@@ -486,12 +509,19 @@ impl Client {
         self.request(request, None)
     }
 
+    #[cfg(test)]
     fn sync(&mut self, app: &mut App, effect: &Effect) -> io::Result<()> {
         app.mark_focused_read();
         for command in app.take_workspace_commands() {
             self.command(command)?;
         }
-        let focus = app.current().map(|s| s.uuid);
+        self.sync_view(app, effect)
+    }
+    fn sync_view(&mut self, app: &mut App, effect: &Effect) -> io::Result<()> {
+        let focus = app
+            .current()
+            .filter(|s| s.host == self.host)
+            .map(|s| s.uuid);
         if focus != self.focus {
             self.focus = focus;
             self.request(C::SetFocus { session: focus }, None)?;
@@ -502,6 +532,7 @@ impl Client {
     fn sync_subscriptions(&mut self, app: &mut App, effect: &Effect) -> io::Result<()> {
         let visible: HashSet<_> = app
             .visible_sessions()
+            .filter(|id| app.sessions()[id.index()].host == self.host)
             .map(|id| app.sessions()[id.index()].uuid)
             .collect();
         let candidate = app
@@ -524,10 +555,10 @@ impl Client {
             for pending in self.pending.values_mut() {
                 match pending {
                     Pending::History(session) if *session == uuid => {
-                        *pending = Pending::ExpiredHistory;
+                        *pending = Pending::Expired;
                     }
                     Pending::Prefetch { session, .. } if *session == uuid => {
-                        *pending = Pending::ExpiredHistory;
+                        *pending = Pending::Expired;
                         canceled = true;
                     }
                     _ => {}
@@ -561,14 +592,14 @@ impl Client {
             Effect::Restart { force, data } => self.request(C::Restart { force, data }, None),
             Effect::Discover(id) => self.request(C::ListProjects, Some(Pending::Discover(id))),
             Effect::Open(id, path) => {
-                let path = if path.starts_with("~") {
+                let path = if self.host.is_some() || path.starts_with("~") {
                     path
                 } else {
                     std::env::current_dir()?.join(path)
                 };
                 self.request(C::ResolvePath(HostPath(path)), Some(Pending::Open(id)))
             }
-            Effect::Connect(name) => self.request(C::Connect(name), None),
+            Effect::Connect(name, _) => self.request(C::Connect(name), None),
             Effect::Terminal(spec, placement) => {
                 let existing = match placement {
                     TerminalPlacement::Resume(resource, _) => Some(resource),
@@ -683,11 +714,18 @@ impl Client {
             size,
             title,
         } = terminal;
-        let spec = TerminalSpec { cwd: cwd.0, argv };
+        let spec = TerminalSpec {
+            host: self.host.clone(),
+            cwd: cwd.0,
+            argv,
+        };
         if let Some(Pending::Terminal(placement)) = pending {
             if let Err(reason) = app.show_new_terminal(id, spec, placement) {
                 app.notify(reason.into());
-                return self.request(C::CloseTerminal(id), None);
+                return self.request(
+                    C::CloseTerminal(self.ids.wire.get(&id).copied().unwrap_or(id)),
+                    None,
+                );
             }
             self.viewing.insert(id);
         } else if self.viewing.contains(&id) {
@@ -710,7 +748,11 @@ impl Client {
         match event {
             E::SessionReset(snapshot) => self.snapshot(app, *snapshot),
             E::TerminalReset(snapshot) => {
-                self.replay(app, tui, snapshot.terminal, &bytes, None)?;
+                if !self.pending.values().any(
+                    |pending| matches!(pending, Pending::Attach(id) if *id == snapshot.terminal.id),
+                ) {
+                    self.replay(app, tui, snapshot.terminal, &bytes, None)?;
+                }
             }
             E::Reply { id, result } => {
                 self.acknowledge(id)?;
@@ -721,7 +763,14 @@ impl Client {
                 };
                 let mut reply = None;
                 match (result, pending) {
-                    (_, Some(Pending::ExpiredHistory)) => return Ok(Msg::Wake),
+                    (_, Some(Pending::Expired)) => return Ok(Msg::Wake),
+                    (Err(reason), Some(Pending::Attach(tid))) => {
+                        if self.viewing.remove(&tid) {
+                            tui.detach_terminal(tid);
+                            self.failed_attach.insert(tid);
+                        }
+                        app.notify(reason);
+                    }
                     (Ok(R::Projects(paths)), Some(Pending::Discover(token))) => {
                         return Ok(Msg::Discovered(
                             token,
@@ -730,6 +779,10 @@ impl Client {
                     }
                     (Ok(R::ResolvedPath(path)), Some(Pending::Open(token))) => {
                         return Ok(Msg::Resolved(token, Ok(path.0)));
+                    }
+                    (Err(reason), Some(Pending::Discover(token))) => {
+                        app.notify(reason);
+                        return Ok(Msg::Discovered(token, vec![]));
                     }
                     (Err(reason), Some(Pending::Open(token))) => {
                         return Ok(Msg::Resolved(token, Err(reason)));
@@ -839,7 +892,14 @@ impl Client {
                     app.forget(id);
                 }
             }
-            E::ProviderUpdated(p) => provider(runtime, app, p),
+            E::ProviderUpdated(p) => {
+                if let Some(host) = &self.host {
+                    runtime
+                        .host_providers(host, vec![p.name.clone()])
+                        .map_err(other)?;
+                }
+                self.provider(runtime, app, p);
+            }
             E::TurnStarted(uuid, live) => {
                 if let Some(id) = app.session_by_uuid(uuid) {
                     self.withdraw_pending(app, id);
@@ -920,6 +980,9 @@ impl Client {
                     return Ok(Msg::Command(cmd));
                 }
             }
+            E::StorageFailed if self.host.is_some() => {
+                app.notify("Remote workspace storage failed".into())
+            }
             E::StorageFailed => return Ok(Msg::StorageFailed),
             E::TerminalAlert(id, alert) => {
                 return Ok(Msg::Terminal(vec![naive_client::TerminalEvent {
@@ -931,10 +994,12 @@ impl Client {
             }
             E::Notice(text) => app.notify(text),
             E::Plugin(message) => {
-                runtime.receive_plugin(None, &message).map_err(other)?;
+                runtime
+                    .receive_host_plugin(self.host.as_deref(), &message)
+                    .map_err(other)?;
                 return Ok(Msg::Timer);
             }
-            E::TerminalOpened(t) => register(app, tui, t),
+            E::TerminalOpened(t) => register(app, tui, t, self.host.clone()),
             E::TerminalTitle { id, title } => tui.terminal_process(app, id, title),
             E::TerminalOutput { id, .. } => {
                 tui.feed_terminal(app, id, bytes);
@@ -942,6 +1007,7 @@ impl Client {
             }
             E::TerminalResized { id, size, .. } => tui.resize_terminal(id, terminal::grid(size))?,
             E::TerminalExited { id, .. } => {
+                self.failed_attach.remove(&id);
                 self.viewing.remove(&id);
                 tui.feed_terminal(app, id, vec![]);
             }

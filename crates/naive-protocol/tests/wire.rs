@@ -314,6 +314,7 @@ fn plugins_use_the_same_messages_both_ways() {
         json!({"PluginReply":{"id":2,"result":"Empty"}}),
         json!({"PluginReply":{"id":2,"result":{"Ok":null}}}),
         json!({"PluginReply":{"id":2,"result":{"Err":"failed"}}}),
+        json!({"PluginReply":{"id":2,"result":{"Err":"Nothing answers demo"},"unhandled":true}}),
         json!({"PluginReply":{"id":2,"result":{"Ok":[{"key":"v"}]}}}),
     ] {
         golden::<ClientFrame>(json!({"Plugin":message}));

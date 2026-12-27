@@ -93,6 +93,23 @@ remote.origin.gh-resolved base]] })
     t.eq("github", second.items[1].source)
   end)
 
+  t.it("looks up git remotes separately for identical paths on different hosts", function()
+    local source = require("naive.sources.github").entries[1]
+    local calls = {}
+    naive.defer = function(ms, run) if ms == 0 then run() end end
+    os.getenv = function() return nil end
+    naive.host.system = function(argv, opts, done)
+      t.eq("git", argv[1])
+      t.eq("/work", opts.cwd)
+      calls[#calls + 1] = opts.host or "local"
+      done({ code = 1 })
+    end
+    source.items({ root = "/work" })
+    source.items({ root = "/work", host = "studio" })
+    source.items({ root = "/work", host = "studio" })
+    t.eq({ "local", "studio" }, calls)
+  end)
+
   t.it("uses GH_REPO for issues and rejects a host other than github.com", function()
     local source = require("naive.sources.github").entries[2]
     local override = "github.com/demo/app"

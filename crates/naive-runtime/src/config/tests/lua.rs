@@ -18,7 +18,7 @@ impl TestApp {
 
     fn apply(&mut self, effect: Effect) -> Result<Option<&'static str>> {
         match effect {
-            Effect::None | Effect::Connect(_) => Ok(None),
+            Effect::None | Effect::Connect(..) => Ok(None),
             Effect::Terminal(
                 spec,
                 placement @ (TerminalPlacement::Window
@@ -113,7 +113,11 @@ impl UserData for TestApp {
                 .map_or_else(|| "/work".into(), |s| s.directory.clone());
             this.app
                 .show_terminal(
-                    TerminalSpec { cwd, argv: vec![] },
+                    TerminalSpec {
+                        host: None,
+                        cwd,
+                        argv: vec![],
+                    },
                     TerminalPlacement::Window,
                 )
                 .map_err(Error::runtime)?;

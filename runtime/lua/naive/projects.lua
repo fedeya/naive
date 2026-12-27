@@ -3,6 +3,19 @@
 
 local M = {}
 
+function M.resume(host, path)
+  local best
+  for _, s in ipairs(naive.sessions.list()) do
+    if s.host == host and (s.root == path or s.cwd == path) then
+      if not best or s.visited > best.visited or (s.visited == best.visited and s.updated_at >= best.updated_at) then
+        best = s
+      end
+    end
+  end
+  if best then return naive.sessions.focus(best.id) end
+  naive.sessions.create { host = host, cwd = path }
+end
+
 local prefix = ".naive-scratch-"
 local length = #prefix + 8
 

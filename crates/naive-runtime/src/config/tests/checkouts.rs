@@ -20,7 +20,7 @@ fn choose(source: &str) -> (Runtime, App) {
     let effect = press(&mut runtime, &mut app, "<CR>");
     assert!(runtime.process_requests().is_empty());
     let effect = resolve(&mut runtime, &mut app, effect);
-    assert!(matches!(effect, Effect::Connect(_)));
+    assert!(matches!(effect, Effect::Connect(..)));
     assert!(app.float().is_none());
     (runtime, app)
 }
@@ -440,7 +440,7 @@ fn shell_first_waits_for_the_checkout_and_connects_only_when_opening_chat() {
     let agent = window_key(&config.keymap, " ac");
     assert_eq!(
         run(&mut runtime, &mut app, agent),
-        Effect::Connect(app.default_backend.clone())
+        Effect::Connect(app.default_backend.clone(), None)
     );
     assert!(!app.terminal_layout());
     assert_eq!(app.terminal_windows().count(), 1);

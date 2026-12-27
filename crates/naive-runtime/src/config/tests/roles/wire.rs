@@ -304,6 +304,7 @@ fn a_departing_peer_only_abandons_its_own_calls() {
         ClientFrame::Plugin(PluginMessage::PluginReply {
             id,
             result: PluginResult::Ok(true.into()),
+            unhandled: false,
         }),
     );
     timers(&mut daemon);
@@ -332,6 +333,7 @@ fn a_departing_peer_only_abandons_its_own_calls() {
         ClientFrame::Plugin(PluginMessage::PluginReply {
             id,
             result: PluginResult::Ok(true.into()),
+            unhandled: false,
         }),
     );
     timers(&mut daemon);
@@ -369,4 +371,355 @@ fn native_events_use_the_local_session_in_each_role() {
         timers(&mut side);
         side.lua(r#"eq({request="r1", finish="interrupted", move={"/old", true, "/work"}}, seen)"#);
     }
+}
+
+#[test]
+fn mounted_hosts_isolate_topics_replies_and_service_failures() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime.drain_plugins();
+    side.lua(
+        r#"
+ eq(1,#naive.hosts.list())
+ naive.hosts.connect({name="studio",command={"pipe"},key="key"},function(ok) ready=ok end)
+ "#,
+    );
+    let requests = side.runtime.host_requests().unwrap();
+    assert_eq!(requests[0].0, "studio");
+    assert_eq!(requests[0].1.as_ref().unwrap()["command"][0], "pipe");
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    side.lua(
+        r#"
+ assert(ready and naive.hosts.list()[2].name=="studio")
+ local opts={host="studio"}
+ naive.bridge.on("test.topic",function() wrong=true end)
+ naive.bridge.on("test.topic",function(_,host) origin=host end,opts)
+ naive.bridge.handle("test.answer",function(_,host) return host end,opts)
+ naive.bridge.emit("test.emit",{},opts)
+ naive.host.system({"pwd"},opts,function(result) failure=result.error or "wrong reply" end)
+ "#,
+    );
+    let sent = side.runtime.drain_plugins();
+    assert!(sent.iter().any(|m| m.host.as_deref() == Some("studio")
+        && matches!(&m.message,PluginMessage::PluginEvent{topic,..} if topic=="test.emit")));
+    let id = sent
+        .iter()
+        .find_map(|m| match &m.message {
+            PluginMessage::PluginRequest { id, method, .. }
+                if method == "naive.host.system" && m.host.as_deref() == Some("studio") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    side.runtime
+        .receive_plugin(
+            None,
+            &PluginMessage::PluginReply {
+                id,
+                result: PluginResult::Empty,
+                unhandled: false,
+            },
+        )
+        .unwrap();
+    for msg in [
+        PluginMessage::PluginEvent {
+            topic: "test.topic".into(),
+            payload: None,
+        },
+        PluginMessage::PluginRequest {
+            id: 42,
+            method: "test.answer".into(),
+            payload: None,
+        },
+    ] {
+        side.runtime
+            .receive_host_plugin(Some("studio"), &msg)
+            .unwrap();
+    }
+    timers(&mut side);
+    side.lua(r#"assert(not wrong and not failure and origin=="studio"); naive.hosts.disconnect("studio")"#);
+    assert!(side.runtime.drain_plugins().iter().any(|m| {
+        m.host.as_deref() == Some("studio")
+            && matches!(&m.message, PluginMessage::PluginReply {
+                id: 42, result: PluginResult::Ok(v), unhandled: false
+            } if v == "studio")
+    }));
+    assert_eq!(
+        side.runtime.host_requests().unwrap(),
+        [("studio".into(), None)]
+    );
+    side.runtime.host_changed("studio", None, None).unwrap();
+    timers(&mut side);
+    side.lua(r#"eq("The connection was lost",failure)"#);
+}
+
+#[test]
+fn lua_creates_a_session_on_the_requested_host_after_resolution() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    side.app.record_workspace_commands(true);
+    side.lua(
+        r#"
+        package.loaded.mounted = { create = function()
+          naive.sessions.create { host = "studio", cwd = "/work", backend = "remote-only" }
+          return ""
+        end }
+    "#,
+    );
+    let (update, _) = side
+        .runtime
+        .run_action(&mut side.app, "mounted", "create", "")
+        .unwrap();
+    let Effect::Open(token, path) = update.effect else {
+        panic!()
+    };
+    assert_eq!(side.app.open_host(token), Some("studio"));
+    side.runtime
+        .update(&mut side.app, Msg::Resolved(token, Ok(path)));
+    side.lua(
+        r#"
+        local s = naive.sessions.list({active=true})[1]
+        assert(s.host == "studio" and s.provider == "remote-only")
+        naive.sessions.set_title(s.id, "on studio")
+    "#,
+    );
+    assert!(matches!(side.app.take_workspace_commands().as_slice(),[
+        naive_client::WorkspaceCommand::CreateSession{uuid,host:Some(host),..},
+        naive_client::WorkspaceCommand::SetTitle{session,..}
+    ] if host=="studio" && session==uuid));
+}
+
+#[test]
+fn invalid_pinned_keys_do_not_block_other_hosts() {
+    let mut daemon = Side::new("", Role::Daemon);
+    daemon.lua(r#"fails("wrap in naive.on_client",naive.hosts.list)"#);
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.lua(
+        r#"
+      naive.hosts.connect({name="invalid",command={"pipe"},key=string.char(255)},function(ok,reason)
+        failed = not ok and reason
+      end)
+      naive.hosts.connect({name="studio",command={"pipe"},key="key"})
+    "#,
+    );
+    let requests = side.runtime.host_requests().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].0, "studio");
+    for name in ["studio", "lab"] {
+        side.runtime.host_changed(name, Some(name), None).unwrap();
+    }
+    timers(&mut side);
+    side.lua(
+        r#"
+      assert(failed)
+      local hosts=naive.hosts.list()
+      assert(hosts[2].name=="lab" and hosts[3].name=="studio")
+    "#,
+    );
+}
+
+#[test]
+fn backend_connections_use_the_active_sessions_catalog() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    side.runtime
+        .host_providers("studio", vec!["remote-only".into()])
+        .unwrap();
+    timers(&mut side);
+    let id = side.app.workspace_mut().restore_on_host(
+        Some("studio".into()),
+        "/work".into(),
+        Default::default(),
+    );
+    side.app.dispatch(Command::Focus(id));
+    side.lua(
+        r#"
+      eq({"remote-only"},naive.backends.list("studio"))
+      fails("unknown backend",naive.sessions.connect,"codex")
+      package.loaded.multi = {
+        connect=function()
+          naive.sessions.connect("remote-only")
+          return ""
+        end,
+        on_host=function()
+          naive.sessions.connect("remote-only", {host="studio"})
+          return ""
+        end,
+        primary=function()
+          naive.sessions.connect("codex", {host=false})
+          return ""
+        end,
+      }
+    "#,
+    );
+    let connect = |side: &mut Side, method| {
+        side.runtime
+            .run_action(&mut side.app, "multi", method, "")
+            .unwrap()
+            .0
+            .effect
+    };
+    let remote = Effect::Connect("remote-only".into(), Some("studio".into()));
+    assert_eq!(connect(&mut side, "connect"), remote);
+    assert_eq!(
+        connect(&mut side, "primary"),
+        Effect::Connect("codex".into(), None)
+    );
+    side.app.open("/local".into());
+    assert_eq!(connect(&mut side, "on_host"), remote);
+}
+
+#[test]
+fn simultaneous_project_scans_can_finish_in_reverse_order() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    side.lua(
+        r#"
+      package.loaded.multi = { scans = function()
+        naive.projects.scan(function(paths) here=paths[1] end)
+        naive.projects.scan(function(paths) there=paths[1] end,{host="studio"})
+        return ""
+      end }
+    "#,
+    );
+    let (update, _) = side
+        .runtime
+        .run_action(&mut side.app, "multi", "scans", "")
+        .unwrap();
+    let Effect::Discover(local) = update.effect else {
+        panic!()
+    };
+    assert!(
+        side.runtime
+            .next_timer()
+            .is_some_and(|due| due <= std::time::Instant::now())
+    );
+    let Effect::Discover(remote) = side.runtime.update(&mut side.app, Msg::Timer).effect else {
+        panic!()
+    };
+    assert_eq!(side.app.scan_host(remote), Some("studio"));
+    side.runtime.update(
+        &mut side.app,
+        Msg::Discovered(remote, vec!["/there".into()]),
+    );
+    side.runtime
+        .update(&mut side.app, Msg::Discovered(local, vec!["/here".into()]));
+    side.lua(r#"assert(here=="/here" and there=="/there")"#);
+}
+
+#[test]
+fn lua_resumes_the_mounted_project_after_directory_resolution() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    let id = side.app.workspace_mut().restore_on_host(
+        Some("studio".into()),
+        "/work".into(),
+        Default::default(),
+    );
+    side.app.open("/work".into());
+    side.lua(
+        r#"
+      package.loaded.multi = { project = function()
+        naive.projects.open("work",{host="studio"})
+        return ""
+      end }
+    "#,
+    );
+    let (update, _) = side
+        .runtime
+        .run_action(&mut side.app, "multi", "project", "")
+        .unwrap();
+    let Effect::Open(token, _) = update.effect else {
+        panic!()
+    };
+    side.runtime
+        .update(&mut side.app, Msg::Resolved(token, Ok("/work".into())));
+    side.check();
+    assert_eq!(side.app.current().unwrap().id, id);
+}
+
+#[test]
+fn mounted_clients_decline_missing_methods_without_racing_other_handlers() {
+    let mut daemon = Side::new("", Role::Daemon);
+    daemon.runtime.attach_bridge().unwrap();
+    daemon.runtime.connect_scoped_peer(1, true).unwrap();
+    daemon.runtime.connect_peer(2).unwrap();
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    side.runtime.drain_plugins();
+    daemon.lua(
+        r#"
+        replies = {}
+        for _, name in ipairs({"other", "missing", "target"}) do
+          naive.bridge.call(name, nil, function(value, reason)
+            assert(not replies[name])
+            replies[name] = value or reason
+          end, name == "target" and "1" or nil)
+        end
+    "#,
+    );
+    let requests = daemon.runtime.drain_plugins();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        side.runtime
+            .receive_host_plugin(Some("studio"), &request.message)
+            .unwrap();
+    }
+    timers(&mut side);
+    let declines = side.runtime.drain_plugins();
+    assert_eq!(declines.len(), 3);
+    for decline in declines {
+        assert_eq!(decline.host.as_deref(), Some("studio"));
+        assert!(matches!(
+            decline.message,
+            PluginMessage::PluginReply {
+                unhandled: true,
+                ..
+            }
+        ));
+        send(&mut daemon, 1, ClientFrame::Plugin(decline.message));
+    }
+    timers(&mut daemon);
+    daemon.lua(r#"eq({target="Nothing answers target"}, replies)"#);
+    let mut other = Side::new("", Role::Client);
+    other.runtime.attach_bridge().unwrap();
+    other.runtime.drain_plugins();
+    other.lua(r#"naive.bridge.handle("other", function() return "answered" end)"#);
+    for request in requests.iter().filter(|req| req.peer_id.is_none()) {
+        other
+            .runtime
+            .receive_plugin(None, &request.message)
+            .unwrap();
+    }
+    timers(&mut other);
+    for reply in other.runtime.drain_plugins() {
+        send(&mut daemon, 2, ClientFrame::Plugin(reply.message));
+    }
+    timers(&mut daemon);
+    daemon.lua(r#"eq({target="Nothing answers target", missing="Nothing answers missing", other="answered"}, replies)"#);
 }

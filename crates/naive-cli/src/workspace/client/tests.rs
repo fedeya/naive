@@ -198,6 +198,7 @@ fn split_checks_room_before_open_and_closes_a_late_reply() {
                 &mut v.tui,
                 Effect::Terminal(
                     TerminalSpec {
+                        host: None,
                         cwd: "/work".into(),
                         argv: vec![],
                     },
