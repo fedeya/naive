@@ -287,6 +287,12 @@ for _, cell in ipairs({ { 20, 40 }, { 10, 24 } }) do
   app:feed("0")
   full(percent, width, height)
 
+  app:feed("2")
+  app:resize(82, 32)
+  app:feed("0")
+  app:resize(122, 42)
+  full(percent, width, height)
+
   app:scroll(90, 20, "up")
   local crop = layer(app).source
   assert(math.abs(crop[1] + 89.5 / 120 * (crop[3] - 800)) <= 1)

@@ -295,7 +295,9 @@ A [PTY](https://man7.org/linux/man-pages/man7/pty.7.html) connects the program t
 
 ## Images and the Kitty graphics protocol
 
-[Transcript images](transcript.md#image-previews) use the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) on supported outer terminals. The attaching client checks `TERM` and `TERM_PROGRAM` for Kitty, Ghostty or WezTerm and reports the cell dimensions. It reports them again when the font size changes the grid. This is an environment check. It sends no terminal query. Inside tmux or screen the default is the Unicode fallback. `NAIVE_GRAPHICS=kitty` and `NAIVE_GRAPHICS=text` override the choice for an attachment.
+[Transcript images](transcript.md#image-previews) use the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) on supported outer terminals. The attaching client checks `TERM` and `TERM_PROGRAM` for Kitty, Ghostty or WezTerm and reports the cell dimensions. This is an environment check. It sends no terminal query. Inside tmux or screen the default is the Unicode fallback. `NAIVE_GRAPHICS=kitty` and `NAIVE_GRAPHICS=text` override the choice for an attachment.
+
+On resize the client measures the cells again, even when the row and column counts stay the same. Pressing `0` in the image viewer during a font change fits the whole image to the new cell dimensions.
 
 The agent host and workspace each cache up to 128 previews within 32 MiB and up to 64 MiB of compressed sources for images that the previews scaled down. Standalone mode uses one cache. In shared mode the host checks which images the workspace still has before sending previews and compressed sources over the private socket. A scaled preview needs its source for zoom. If either was evicted, the host sends the available pixels again. While reconnecting, the host sends each referenced image once across all replayed turns without waiting for cache checks. Only handles and color samples travel in item data. Restored file placeholders stay lazy. The workspace checks the file version again on the decoder thread before reading pixels.
 

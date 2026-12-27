@@ -165,7 +165,7 @@ mod attached {
         child: Box<dyn Child + Send + Sync>,
         input: Box<dyn Write + Send>,
         output: Receiver<Vec<u8>>,
-        _master: Box<dyn MasterPty + Send>,
+        master: Box<dyn MasterPty + Send>,
     }
 
     impl Terminal {
@@ -184,7 +184,6 @@ mod attached {
                 pixel_width: if graphics { cols * 9 } else { 0 },
                 pixel_height: if graphics { 24 * 18 } else { 0 },
             };
-            let pty = native_pty_system().openpty(size).unwrap();
             let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_naive"));
             command.args(args);
             if graphics {
@@ -196,6 +195,11 @@ mod attached {
             command.env_remove("NAIVE_SOCKET");
             let path = std::env::var("PATH").unwrap();
             command.env("PATH", format!("{}:{path}", dir.join("bin").display()));
+            Self::spawn(command, size)
+        }
+
+        fn spawn(command: CommandBuilder, size: PtySize) -> Self {
+            let pty = native_pty_system().openpty(size).unwrap();
             let child = pty.slave.spawn_command(command).unwrap();
             let mut reader = pty.master.try_clone_reader().unwrap();
             let (tx, output) = channel();
@@ -209,7 +213,7 @@ mod attached {
                 child,
                 input: pty.master.take_writer().unwrap(),
                 output,
-                _master: pty.master,
+                master: pty.master,
             }
         }
 
@@ -253,6 +257,77 @@ mod attached {
                 seen.extend(bytes);
             }
             String::from_utf8_lossy(&seen).into_owned()
+        }
+    }
+
+    #[tokio::main(flavor = "current_thread")]
+    async fn read_pending_events() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+        let (_console, mut events) = naive_tui::Console::open().unwrap();
+        let gate = tokio::net::UnixListener::bind("gate").unwrap();
+        println!("console ready");
+        gate.accept().await.unwrap();
+        let pair = tokio::time::timeout(Duration::from_secs(3), async {
+            let first = events.next().await.unwrap().unwrap();
+            println!("First event {first:?}");
+            [first, events.next().await.unwrap().unwrap()]
+        })
+        .await
+        .unwrap();
+        assert!(pair.contains(&Event::Resize(102, 42)));
+        assert!(pair.contains(&Event::Key(KeyEvent::new(
+            KeyCode::Char('0'),
+            KeyModifiers::NONE
+        ))));
+        assert_eq!(naive_tui::Console::kitty_cell(), Some((20, 40)));
+    }
+
+    #[test]
+    fn resize_and_input_pending_together_reach_the_console() {
+        use std::os::unix::net::UnixStream;
+
+        if std::env::var_os("NAIVE_TEST_CONSOLE").is_some() {
+            return read_pending_events();
+        }
+        for resize_first in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut command = CommandBuilder::new(std::env::current_exe().unwrap());
+            command.args([
+                "--nocapture",
+                "resize_and_input_pending_together_reach_the_console",
+            ]);
+            command.env("NAIVE_TEST_CONSOLE", "1");
+            command.env("NAIVE_GRAPHICS", "kitty");
+            command.cwd(tmp.path());
+            let size = PtySize {
+                cols: 102,
+                rows: 42,
+                pixel_width: 1020,
+                pixel_height: 1008,
+            };
+            let mut terminal = Terminal::spawn(command, size);
+            terminal.wait("console ready");
+            if !resize_first {
+                terminal.send("0");
+            }
+            terminal
+                .master
+                .resize(PtySize {
+                    pixel_width: 2040,
+                    pixel_height: 1680,
+                    ..size
+                })
+                .unwrap();
+            if resize_first {
+                terminal.send("0");
+            }
+            UnixStream::connect(tmp.path().join("gate")).unwrap();
+            let report = terminal.wait("test result:");
+            assert!(
+                terminal.child.wait().unwrap().success(),
+                "resize_first={resize_first}: {report}"
+            );
         }
     }
 
@@ -884,7 +959,7 @@ exec /bin/sh -c "$4"
     fn restored(mut nested: Terminal) {
         assert!(nested.child.wait().unwrap().success());
         use nix::sys::termios::LocalFlags;
-        let flags = nested._master.get_termios().unwrap().local_flags;
+        let flags = nested.master.get_termios().unwrap().local_flags;
         assert!(
             flags.contains(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG),
             "{flags:?}"
