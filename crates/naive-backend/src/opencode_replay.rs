@@ -2232,3 +2232,43 @@ fn antigravity_early_steer_preserves_initial_prompt_failure() {
         Status::Finished(Outcome::Failed("Sign in".into()))
     );
 }
+
+#[test]
+fn antigravity_interrupt_with_outstanding_steer_closes_connection() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "first".into());
+    let sub1 = ws.submit(id).unwrap();
+    let run1 = sub1.run;
+    let new = p.begin(Action::Submit(sub1), false, &mut ws);
+    let first_process = p.process;
+    let first = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    ws.set_draft(id, "follow-up".into());
+    let steer_action = ws.steer(id, None, None).unwrap();
+    let _steer = send(&mut ws, p.command(steer_action).unwrap());
+
+    let cancel = send(&mut ws, p.command(Action::Interrupt(run1)).unwrap());
+    assert_eq!(cancel["method"], "session/cancel");
+    let interrupted = p
+        .receive(json!({"id":first["id"],"result":{"stopReason":"cancelled"}}))
+        .unwrap();
+    assert!(interrupted.iter().any(|o| matches!(
+        o,
+        Output::Process(process::Request::Close(pid)) if *pid == first_process
+    )));
+    apply(&mut ws, interrupted);
+    assert_eq!(
+        ws.get(id).unwrap().latest().unwrap().status,
+        Status::Finished(Outcome::Interrupted)
+    );
+
+    ws.set_draft(id, "next".into());
+    let resume = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    assert_eq!(resume["method"], "session/resume");
+    assert_ne!(p.process, first_process);
+}

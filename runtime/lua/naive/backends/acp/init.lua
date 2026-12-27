@@ -572,7 +572,7 @@ local function connect(agent, flags)
         run:signal { kind = "token_usage", tokens = total_tokens }
       end
       run:finish(status, reason)
-      if status == "failed" then
+      if status == "failed" or turn.inflight > 0 or (turn.pending and turn.pending.waiting) then
         close_conv(conv, cleanup)
         return
       end
