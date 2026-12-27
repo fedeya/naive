@@ -211,4 +211,9 @@ fn main() {
         &linked,
         "[reply]: https://example.com/a",
     );
+    let word = "x".repeat(1 << 20);
+    late("text after a word", &format!("{word}\n\n"), "y");
+    let url = "x".repeat(500);
+    let references = format!("{}\n[a]: http://{url}\n", "[a]\n\n".repeat(1600));
+    late("references run out", &references, "\nend");
 }

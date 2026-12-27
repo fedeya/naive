@@ -81,6 +81,28 @@ struct Code<'a> {
     runs: Vec<Run<'a>>,
 }
 
+impl<'a> Table<'a> {
+    /// The names of the columns and the rows of a table drawn as a list.
+    fn records(&self) -> (&[Vec<Run<'a>>], &[Vec<Vec<Run<'a>>>]) {
+        match self.rows.split_first() {
+            Some((labels, body)) if self.header && !self.header_image && !body.is_empty() => {
+                (labels, body)
+            }
+            _ => (&[], &self.rows),
+        }
+    }
+}
+
+/// Without enough room for some text, containers leave no indentation.
+fn indent(width: usize, indent: usize) -> usize {
+    if indent + 8 > width { 0 } else { indent }
+}
+
+/// What the borders and margins of a box leave for the text of its columns.
+fn box_room(width: usize, indent: usize, columns: usize) -> usize {
+    width.saturating_sub(indent + 3 * columns + 1)
+}
+
 type Part = (String, TextStyle);
 
 #[derive(Clone, Copy)]
@@ -101,6 +123,12 @@ struct PrefixCache {
 }
 
 const PREFIX_CACHE_LIMIT: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    /// How many texts this thread wrapped.
+    pub(super) static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 thread_local! {
     static PREFIXES: RefCell<Vec<PrefixCache>> = const { RefCell::new(Vec::new()) };
@@ -240,6 +268,102 @@ pub(super) fn block_layout<'a>(
         ..Default::default()
     };
     renderer.draw(events)
+}
+
+/// A table without text only has rows when its box fits, so it needs a width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct EmptyTable {
+    /// The columns that the quotes around it take.
+    indent: usize,
+    columns: usize,
+}
+
+impl EmptyTable {
+    fn fits(self, width: usize) -> bool {
+        let indent = indent(width, self.indent);
+        box_room(width, indent, self.columns) >= self.columns
+    }
+}
+
+/// At which widths a block has any rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Drawn {
+    Always,
+    /// Where one of these fits, or never without them. Sorted.
+    Tables(Arc<[EmptyTable]>),
+}
+
+impl Default for Drawn {
+    fn default() -> Self {
+        Self::Tables(Arc::default())
+    }
+}
+
+impl Drawn {
+    pub(super) fn at(&self, width: Option<usize>) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Tables(tables) => {
+                width.is_some_and(|width| tables.iter().any(|table| table.fits(width)))
+            }
+        }
+    }
+
+    /// Whether either has rows.
+    pub(super) fn or(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Tables(a), Self::Tables(b)) => {
+                if b.iter().all(|table| a.binary_search(table).is_ok()) {
+                    return self.clone();
+                }
+                let mut tables = [&a[..], &b[..]].concat();
+                tables.sort_unstable();
+                tables.dedup();
+                Self::Tables(tables.into())
+            }
+            _ => Self::Always,
+        }
+    }
+}
+
+/// Find whether a top-level block has rows, without wrapping its text. This stops
+/// at the first text, whatever its size.
+pub(super) fn drawn<'a>(
+    events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
+    source: &'a str,
+) -> Drawn {
+    let mut renderer = Renderer {
+        source: Some(source),
+        logical: true,
+        width: usize::MAX,
+        ..Default::default()
+    };
+    let mut tables = Vec::new();
+    for (event, range) in events {
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::Item) | Event::Rule => return Drawn::Always,
+            Event::End(TagEnd::Table) => {
+                if let Some(table) = renderer.table.take() {
+                    if table.records().1.len() > 1 {
+                        return Drawn::Always;
+                    }
+                    tables.push(EmptyTable {
+                        indent: 2 * renderer.containers.len(),
+                        columns: table.alignments.len(),
+                    });
+                }
+            }
+            _ => {}
+        }
+        renderer.event(event, range);
+        let text = |run: &Run| renderer.table.is_some() || !run.text.trim().is_empty();
+        if !renderer.writer.rows.is_empty() || renderer.runs.last().is_some_and(text) {
+            return Drawn::Always;
+        }
+    }
+    tables.sort_unstable();
+    tables.dedup();
+    Drawn::Tables(tables.into())
 }
 
 pub(super) fn rows_tail(text: &str, width: usize, tail: Option<usize>) -> Vec<Rc<TextRow>> {
@@ -773,8 +897,7 @@ impl<'a> Renderer<'a> {
             Container::Quote(_) => 2,
             Container::Item { width, .. } => *width,
         };
-        let indent = self.containers.iter().map(width).sum::<usize>();
-        if indent + 8 > self.width { 0 } else { indent }
+        indent(self.width, self.containers.iter().map(width).sum())
     }
 
     fn rule(&mut self, source: usize, prefix: &[Part]) {
@@ -829,6 +952,8 @@ impl<'a> Renderer<'a> {
     }
 
     fn block(&mut self, runs: &[Run], source: usize, code: Option<&str>) {
+        #[cfg(test)]
+        LAYOUTS.with(|layouts| layouts.set(layouts.get() + 1));
         let (first, rest) = self.prefixes();
         let mut glyphs = glyphs(runs);
         let is_diff = matches!(code, Some("diff" | "patch"));
@@ -935,7 +1060,7 @@ impl<'a> Renderer<'a> {
                 }
             }
         }
-        let room = self.width.saturating_sub(self.indent() + 3 * columns + 1);
+        let room = box_room(self.width, self.indent(), columns);
         if words.iter().sum::<usize>() > room {
             return self.records(&table, source);
         }
@@ -1081,12 +1206,7 @@ impl<'a> Renderer<'a> {
     /// A table too narrow for its columns lists the cells of each row under the
     /// name of their column.
     fn records(&mut self, table: &Table, source: usize) {
-        let (labels, body) = match table.rows.split_first() {
-            Some((labels, body)) if table.header && !table.header_image && !body.is_empty() => {
-                (&labels[..], body)
-            }
-            _ => (&[][..], &table.rows[..]),
-        };
+        let (labels, body) = table.records();
         let mut at = source;
         let header = table.rows.len() - body.len();
         for (index, row) in body.iter().enumerate() {

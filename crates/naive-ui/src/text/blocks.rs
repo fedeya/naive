@@ -7,7 +7,7 @@ use pulldown_cmark::{BrokenLink, CowStr, DefaultBrokenLinkCallback, Event, LinkT
 
 use super::{
     TextAction, TextRow,
-    markdown::{block_layout, events, parse_events, parser},
+    markdown::{Drawn, block_layout, drawn, events, parse_events, parser},
 };
 
 /// The parser stops resolving references after they add this many bytes, or as
@@ -36,7 +36,8 @@ pub struct MarkdownBlock {
     /// Changes whenever the rows of this block can change.
     pub revision: u64,
     pub kind: BlockKind,
-    /// Zero-based bytes of the message, without the indentation of the first line.
+    /// Zero-based bytes of the message. Only a list has the indentation of its first
+    /// line.
     /// Definitions of links between two blocks belong to neither.
     pub range: Range<usize>,
     /// Where the parser can start to find it, usually at its first line.
@@ -50,8 +51,11 @@ pub struct MarkdownBlock {
     /// the definition of a link needs them, because an empty list item is a
     /// paragraph in that place.
     skip: usize,
-    /// What is above its first row.
-    above: Above,
+    drawn: Drawn,
+    /// Whether any block above has rows.
+    above: Drawn,
+    /// The block right above is a heading, which leaves no gap.
+    heading: bool,
     /// It can have references, which depend on definitions anywhere in the message.
     brackets: bool,
     /// Unset until the message defines a link.
@@ -81,9 +85,8 @@ pub struct BlockDelta {
 
 /// The empty row between two blocks belongs to the one below. Inside a quote, the
 /// rows also depend on whether the message has any above.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Above {
-    #[default]
     Nothing,
     Rows,
     Gap,
@@ -97,13 +100,13 @@ struct Definition {
     start: usize,
 }
 
-impl Definition {
-    fn size(&self) -> usize {
-        self.url.len() + self.title.len()
-    }
-}
+type Placed = (Event<'static>, Range<usize>);
 
-type Found = (BlockKind, Range<usize>);
+struct Found {
+    kind: BlockKind,
+    range: Range<usize>,
+    drawn: Drawn,
+}
 
 /// How the references of a block resolve against the whole message.
 #[derive(Clone, Debug, Default)]
@@ -111,10 +114,16 @@ struct Links {
     found: HashMap<String, Option<Arc<Definition>>>,
     /// At least one reference has a definition.
     linked: bool,
-    /// Bytes that its references add, or more if it is shadowed.
+    /// Bytes that its references add.
     expanded: usize,
-    /// It defines a link that an earlier block defines in another way.
-    shadowed: bool,
+    /// The block alone does not give the links of the message. It defines one that
+    /// an earlier block defines in another way, or the parser may stop resolving
+    /// references at another place.
+    partial: bool,
+    /// Whether the block alone has rows.
+    drawn: Drawn,
+    /// The block in the whole message, when a block alone can be `partial`.
+    events: Option<Arc<[Placed]>>,
 }
 
 /// The top-level blocks of one message. Together, their rows are the rows of the
@@ -126,10 +135,8 @@ pub struct MarkdownBlocks {
     blocks: Vec<MarkdownBlock>,
     /// In the order of the source. The first one with a label wins.
     definitions: Vec<Arc<Definition>>,
-    /// The first block with rows. No block before it has a gap below.
-    first: usize,
-    /// The parser may stop resolving references at some point of the message.
-    exhausted: bool,
+    /// Blocks with links have their events in the whole message.
+    whole: bool,
     next: u64,
 }
 
@@ -185,36 +192,33 @@ impl MarkdownBlocks {
         actions: &[TextAction],
         above: Option<&TextRow>,
     ) -> Vec<TextRow> {
-        self.layout(
-            index,
-            self.blocks[index].above,
-            Some(width.max(1)),
-            actions,
-            above,
-        )
+        self.layout(index, Some(width.max(1)), actions, above)
     }
 
     /// The logical lines of a block, for a reader that wraps them itself. The row
     /// above matters as in `rows`.
     pub fn lines(&self, index: usize, above: Option<&TextRow>) -> Vec<TextRow> {
-        self.layout(index, self.blocks[index].above, None, &[], above)
+        self.layout(index, None, &[], above)
     }
 
     fn layout(
         &self,
         index: usize,
-        place: Above,
         width: Option<usize>,
         actions: &[TextAction],
         above: Option<&TextRow>,
     ) -> Vec<TextRow> {
         let block = &self.blocks[index];
+        let place = if !block.above.at(width) {
+            Above::Nothing
+        } else if block.heading {
+            Above::Rows
+        } else {
+            Above::Gap
+        };
         let links = block.links.as_ref();
-        if links.is_some_and(|links| links.shadowed || (self.exhausted && links.linked)) {
-            let events = numbered(parse_events(&self.text))
-                .skip_while(|(number, ..)| *number < index)
-                .take_while(|(number, ..)| *number == index)
-                .map(|(_, event, range)| (event, range));
+        if let Some(events) = links.and_then(|links| links.events.as_ref()) {
+            let events = events.iter().cloned();
             return block_layout(events, width, place, above, actions, &self.text);
         }
         let text = self.source(block);
@@ -236,14 +240,15 @@ impl MarkdownBlocks {
     /// so that the parser can start here without knowing them.
     fn settled(&self, index: usize, shared: usize) -> bool {
         let (above, block) = (&self.blocks[index - 1], &self.blocks[index]);
-        if block.range.start >= shared || block.skip > 0 || above.reach > shared {
+        let after = &self.text.as_bytes()[block.from.min(shared)..shared];
+        let started = after.iter().any(|byte| !b" \t\r\n".contains(byte));
+        if !started || block.skip > 0 || above.reach > shared {
             return false;
         }
         let blank = blank_above(&self.text[..block.from]);
         if !blank && self.below_definition(index, block.kind, block.from) {
             return false;
         }
-        let after = &self.text.as_bytes()[block.from..shared];
         let complete = |lines| memchr::memchr_iter(b'\n', after).take(lines).count() == lines;
         let marker = |byte: &u8| byte.is_ascii_digit() || b" \t.)-+*_".contains(byte);
         match above.kind {
@@ -277,7 +282,7 @@ impl MarkdownBlocks {
             && self.below_definition(index, kind, line)
         {
             let (found, _) = parse(&self.text[..to], line);
-            if found.first() != Some(&(kind, range.clone())) {
+            if found.first().map(|found| (found.kind, &found.range)) != Some((kind, range)) {
                 let above = index.checked_sub(1).map(|index| &self.blocks[index]);
                 return above.map_or((0, 0), |above| (above.from, above.skip + 1));
             }
@@ -304,7 +309,7 @@ impl MarkdownBlocks {
             ..Default::default()
         };
         let mut old = self.blocks.split_off(kept).into_iter().peekable();
-        for (kind, range) in found {
+        for Found { kind, range, drawn } in found {
             while let Some(gone) = old.next_if(|block| block.range.start < range.start) {
                 delta.removed.push(gone.id);
             }
@@ -325,15 +330,15 @@ impl MarkdownBlocks {
                 continue;
             }
             let brackets = memchr::memchr(b'[', &self.text.as_bytes()[from..range.end]).is_some();
-            let (id, revision, above) = match previous {
+            let (id, revision, above, heading) = match previous {
                 Some(block) => {
                     delta.updated.push(index);
-                    (block.id, block.revision + 1, block.above)
+                    (block.id, block.revision + 1, block.above, block.heading)
                 }
                 None => {
                     delta.inserted.push(index);
                     self.next += 1;
-                    (self.next, 1, Above::Nothing)
+                    (self.next, 1, Drawn::default(), false)
                 }
             };
             self.blocks.push(MarkdownBlock {
@@ -345,15 +350,17 @@ impl MarkdownBlocks {
                 to,
                 reach,
                 skip,
+                drawn,
                 above,
+                heading,
                 brackets,
                 links: None,
             });
         }
         delta.removed.extend(old.map(|block| block.id));
 
-        self.resolve(kept, from, tail, &mut delta);
-        self.space(kept, &mut delta);
+        let first = self.resolve(kept, from, tail, &mut delta);
+        self.space(first, &mut delta);
         let changed = delta.updated.iter().chain(&delta.inserted);
         delta.unchanged = changed.clone().min().copied().unwrap_or(self.blocks.len());
         delta.pending = changed.map(|index| self.blocks[*index].range.len()).sum();
@@ -370,21 +377,21 @@ impl MarkdownBlocks {
     }
 
     /// Follow the definitions that start at a byte, and the references that they
-    /// change in any block.
+    /// change in any block. Return the first block that can have other rows.
     fn resolve(
         &mut self,
         kept: usize,
         from: usize,
         tail: Vec<Arc<Definition>>,
         delta: &mut BlockDelta,
-    ) {
+    ) -> usize {
         let at = self.definitions.partition_point(|old| old.start < from);
         let changed = self.definitions[at..] != tail;
         if changed {
             self.definitions.truncate(at);
             self.definitions.extend(tail);
         } else if self.definitions.is_empty() {
-            return;
+            return kept;
         }
         let mut list = String::new();
         for (index, definition) in self.definitions.iter().enumerate() {
@@ -395,82 +402,102 @@ impl MarkdownBlocks {
             let definition = list.reference_definitions().get(label)?;
             self.definitions.get(definition.dest.parse::<usize>().ok()?)
         };
-        let sizes = self.definitions.iter().map(|definition| definition.size());
-        let longest = sizes.max().unwrap_or(0);
         let mut resolved = Vec::new();
         for index in if changed { 0 } else { kept }..self.blocks.len() {
             let block = &self.blocks[index];
             let current = match &block.links {
                 Some(links) => {
-                    !links.shadowed
+                    !links.partial
                         && (links.found.iter()).all(|(label, old)| find(label) == old.as_ref())
                 }
                 None => !block.brackets || self.definitions.is_empty(),
             };
             if !current {
-                resolved.push((index, links(self.source(block), block.skip, longest, find)));
+                resolved.push((index, links(self.source(block), block.skip, find)));
             }
         }
-        for (index, links) in resolved {
+        let mut first = kept;
+        for (index, mut links) in resolved {
+            first = first.min(index);
             let block = &mut self.blocks[index];
-            let before = block.links.replace(links);
-            let links = block.links.as_ref();
-            let linked = |links: Option<&Links>| links.is_some_and(|links| links.linked);
-            if linked(before.as_ref()) || linked(links) {
+            block.drawn = links.drawn.clone();
+            let linked = links.linked;
+            let before = block.links.take();
+            links.events = before.as_ref().and_then(|before| before.events.clone());
+            block.links = Some(links);
+            if linked || before.is_some_and(|before| before.linked) {
                 self.touch(index, delta);
             }
         }
 
         let links = || self.blocks.iter().filter_map(|block| block.links.as_ref());
         let expanded: usize = links().map(|links| links.expanded).sum();
-        let exhausted = expanded >= self.text.len().max(EXPANSION);
-        if std::mem::replace(&mut self.exhausted, exhausted) || exhausted {
-            for index in 0..self.blocks.len() {
-                if (self.blocks[index].links.as_ref()).is_some_and(|links| links.linked) {
-                    self.touch(index, delta);
+        let whole =
+            expanded >= self.text.len().max(EXPANSION) || links().any(|links| links.partial);
+        if std::mem::replace(&mut self.whole, whole) || whole {
+            first = first.min(self.place(delta));
+        }
+        first
+    }
+
+    /// Give the blocks with links their events in the whole message, or remove them
+    /// if every block alone is enough. This parses the message once for all.
+    fn place(&mut self, delta: &mut BlockDelta) -> usize {
+        let mut found: Vec<Option<(Arc<[Placed]>, Drawn)>> = vec![None; self.blocks.len()];
+        if self.whole {
+            let mut events = numbered(parse_events(&self.text)).peekable();
+            for (index, block) in self.blocks.iter().enumerate() {
+                let own = std::iter::from_fn(|| events.next_if(|event| event.0 == index));
+                if block.links.as_ref().is_some_and(|links| links.linked) {
+                    let own: Arc<[Placed]> = own
+                        .map(|(_, event, range)| (event.into_static(), range))
+                        .collect();
+                    let drawn = drawn(own.iter().cloned(), &self.text);
+                    found[index] = Some((own, drawn));
+                } else {
+                    own.for_each(drop);
                 }
             }
         }
-    }
-
-    /// Find which blocks have a gap above. Some have no rows, such as an image
-    /// without a description, and the first rows never have a gap.
-    fn space(&mut self, kept: usize, delta: &mut BlockDelta) {
-        let before = self.first;
-        if kept <= before || delta.updated.first().is_some_and(|index| *index <= before) {
-            let last = self.blocks.len().saturating_sub(1);
-            self.first = (0..last).find(|index| self.drawn(*index)).unwrap_or(last);
-        }
-        let from = if self.first == before {
-            kept
-        } else {
-            kept.min(before).min(self.first)
-        };
-        for index in from..self.blocks.len() {
-            let above = if index <= self.first {
-                Above::Nothing
-            } else if self.blocks[index - 1].kind == BlockKind::Heading {
-                Above::Rows
-            } else {
-                Above::Gap
+        let mut first = self.blocks.len();
+        for (index, found) in found.into_iter().enumerate() {
+            let block = &mut self.blocks[index];
+            let Some(links) = &mut block.links else {
+                continue;
             };
-            if std::mem::replace(&mut self.blocks[index].above, above) != above {
+            let (events, drawn) = found.unzip();
+            let drawn = drawn.unwrap_or_else(|| links.drawn.clone());
+            let changed = links.events != events;
+            links.events = events;
+            if block.drawn != drawn {
+                block.drawn = drawn;
+                first = first.min(index);
+            }
+            if changed {
                 self.touch(index, delta);
             }
         }
+        first
     }
 
-    /// Whether a block that is not the last one has rows. HTML can be only line
-    /// breaks, and other text is enough to know without a layout.
-    fn drawn(&self, index: usize) -> bool {
-        let block = &self.blocks[index];
-        let word = |byte: u8| byte.is_ascii_graphic() && !b"<bBrR/>".contains(&byte);
-        let known = match block.kind {
-            BlockKind::Code | BlockKind::List | BlockKind::Table | BlockKind::Rule => true,
-            BlockKind::Html => self.text[block.range.clone()].bytes().any(word),
-            _ => false,
-        };
-        known || !(self.layout(index, Above::Nothing, None, &[], None)).is_empty()
+    /// Find what is above each block, from the first one that changed. Some blocks
+    /// have no rows, such as an image without a description, and the first rows of
+    /// a message never have a gap.
+    fn space(&mut self, first: usize, delta: &mut BlockDelta) {
+        for index in first..self.blocks.len() {
+            let (above, heading) = match index.checked_sub(1).map(|index| &self.blocks[index]) {
+                Some(block) => (
+                    block.above.or(&block.drawn),
+                    block.kind == BlockKind::Heading,
+                ),
+                None => Default::default(),
+            };
+            let block = &mut self.blocks[index];
+            if (&block.above, block.heading) != (&above, heading) {
+                (block.above, block.heading) = (above, heading);
+                self.touch(index, delta);
+            }
+        }
     }
 }
 
@@ -489,11 +516,17 @@ fn parse(text: &str, from: usize) -> (Vec<Found>, Vec<Arc<Definition>>) {
         .collect();
     definitions.sort_unstable_by_key(|definition| definition.start);
     let mut blocks = Vec::new();
-    for (number, event, range) in numbered(parser.into_offset_iter()) {
-        if number == blocks.len() {
-            let range = from + range.start..from + range.end;
-            blocks.push((kind(&event), range));
-        }
+    let mut events = numbered(parser.into_offset_iter()).peekable();
+    while let Some((_, event, range)) = events.peek() {
+        let number = blocks.len();
+        let (kind, range) = (kind(event), from + range.start..from + range.end);
+        let mut own = std::iter::from_fn(|| events.next_if(|event| event.0 == number));
+        let drawn = drawn(
+            own.by_ref().map(|(_, event, range)| (event, range)),
+            &text[from..],
+        );
+        own.for_each(drop);
+        blocks.push(Found { kind, range, drawn });
     }
     (blocks, definitions)
 }
@@ -532,12 +565,11 @@ fn target(definition: &Definition) -> Option<(CowStr<'_>, CowStr<'_>)> {
     Some((url.into(), title.into()))
 }
 
-/// Resolve the references of a block. It keeps the ones without a definition too,
+/// Resolve the references of a block and find if it has rows. It keeps the ones without a definition too,
 /// because a later one can add it.
 fn links<'a>(
     text: &'a str,
     skip: usize,
-    longest: usize,
     find: impl Fn(&str) -> Option<&'a Arc<Definition>>,
 ) -> Links {
     let mut found = HashMap::new();
@@ -554,43 +586,43 @@ fn links<'a>(
         find(label).is_none_or(|first| (&*own.dest, title) != (&*first.url, &*first.title))
     });
     let (mut linked, mut expanded) = (false, 0);
-    for (number, event, _) in numbered(parser.into_offset_iter()) {
-        if number > skip {
-            break;
-        }
-        if let Event::Start(
-            Tag::Link {
-                link_type,
-                dest_url,
-                title,
-                ..
+    let mut own = numbered(parser.into_offset_iter())
+        .skip_while(|(number, ..)| *number < skip)
+        .take_while(|(number, ..)| *number == skip)
+        .map(|(_, event, range)| {
+            if let Event::Start(
+                Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    ..
+                }
+                | Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    ..
+                },
+            ) = &event
+                && !matches!(
+                    link_type,
+                    LinkType::Inline | LinkType::Autolink | LinkType::Email
+                )
+            {
+                linked = true;
+                expanded += dest_url.len() + title.len();
             }
-            | Tag::Image {
-                link_type,
-                dest_url,
-                title,
-                ..
-            },
-        ) = event
-            && number == skip
-            && !matches!(
-                link_type,
-                LinkType::Inline | LinkType::Autolink | LinkType::Email
-            )
-        {
-            linked = true;
-            expanded += if shadowed {
-                longest
-            } else {
-                dest_url.len() + title.len()
-            };
-        }
-    }
+            (event, range)
+        });
+    let drawn = drawn(own.by_ref(), text);
+    own.for_each(drop);
     Links {
         found,
         linked,
         expanded,
-        shadowed,
+        partial: shadowed || expanded >= text.len().max(EXPANSION),
+        drawn,
+        events: None,
     }
 }
 
@@ -626,7 +658,7 @@ fn line_start(text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::super::markdown::{layout, logical_lines};
+    use super::super::markdown::{LAYOUTS, layout, logical_lines};
     use super::*;
 
     const WIDTHS: [usize; 3] = [60, 13, 5];
@@ -657,7 +689,9 @@ mod tests {
 
         fn update(&mut self, text: &str) -> BlockDelta {
             let before = states(self.shown.iter().map(|shown| (shown.0, shown.1)));
+            let layouts = LAYOUTS.get();
             let delta = self.blocks.update(text);
+            assert_eq!(LAYOUTS.get(), layouts, "{text:?}");
             self.shown.retain(|shown| !delta.removed.contains(&shown.0));
             self.gone.extend(&delta.removed);
             for index in &delta.inserted {
@@ -876,9 +910,9 @@ mod tests {
             text.push_str("- [a] two\n\nthree\n\n");
             reader.update(&text);
         }
-        assert!(reader.blocks.exhausted);
+        assert!(reader.blocks.whole);
         reader.update(&text[..text.len() - 90]);
-        assert!(!reader.blocks.exhausted);
+        assert!(!reader.blocks.whole);
     }
 
     #[test]
@@ -951,6 +985,89 @@ mod tests {
         ] {
             reader.update(text);
         }
+        for (before, after) in [
+            ("    x\n - a", "    x\n    y"),
+            ("\tx\n  # a", "\tx\n  \ty"),
+            ("- x\n\n - a", "- x\n\n   y"),
+            ("> x\n\n   ---", "> x\n\n    y"),
+        ] {
+            let mut reader = Reader::default();
+            reader.update(before);
+            reader.update(after);
+            reader.update(before);
+        }
+    }
+
+    #[test]
+    fn an_empty_table_has_rows_only_where_its_box_fits() {
+        for text in [
+            "||\n|-|\n\nx",
+            "||\n|-|\n||\n\nx",
+            "||\n|-|\n||\n||\n\nx",
+            "|![](x)|\n|-|\n||\n\nx",
+            "||||\n|-|-|-|\n\n![](x)\n\n||\n|-|\n\n# x\ny",
+            "> > ||\n> > |-|\n>\n> ||\n> |-|\n\nx",
+            "> > > |||\n> > > |-|-|\n\nx",
+        ] {
+            stream(text);
+        }
+    }
+
+    #[test]
+    fn an_update_leaves_the_layout_of_long_blocks_to_the_reader() {
+        let word = "x".repeat(1 << 20);
+        for start in [format!("{word}\n\n"), format!("> {word}\n\n")] {
+            let mut blocks = MarkdownBlocks::new(&start);
+            let layouts = LAYOUTS.get();
+            let delta = blocks.append("y");
+            assert_eq!(LAYOUTS.get(), layouts);
+            assert_eq!((delta.unchanged, delta.inserted), (1, vec![1]));
+            let rows = blocks.rows(1, 60, &[], None);
+            assert_eq!(
+                rows.iter().map(|row| &*row.text).collect::<Vec<_>>(),
+                ["", "y"]
+            );
+        }
+    }
+
+    #[test]
+    fn one_block_can_use_up_the_references_before_the_message_does() {
+        let title = "x".repeat(99_998);
+        for text in [
+            format!("[a] [b]\n\n[a]: /x \"{title}\"\n"),
+            format!("[a]\n\n![][b]\n\n[b] [c]\n\n[a]: /x \"{title}\"\n[c]: <>\n"),
+        ] {
+            let mut reader = Reader::default();
+            reader.update(&text);
+            for more in ["[b]: http://z", "[b]: http://z\n\nend [a] [b]", "", "end"] {
+                reader.update(&format!("{text}{more}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_longer_message_resolves_references_that_had_run_out() {
+        let title = "x".repeat(60_000);
+        let text = format!("[a]: /x \"{title}\"\n[b]: /y\n\n![][a]\n\n![][a]\n\n![][b]\n\none\n\n");
+        let mut reader = Reader::default();
+        reader.update(&text);
+        assert!(reader.blocks.whole);
+        let delta = reader.update(&format!("{text}{}", "y".repeat(80_000)));
+        assert!(!reader.blocks.whole);
+        assert!(delta.updated.ends_with(&[2, 3]));
+    }
+
+    #[test]
+    fn references_that_run_out_keep_the_blocks_above() {
+        let url = "x".repeat(500);
+        let text = format!("{}\n[a]: http://{url}\n", "[a]\n\n".repeat(1600));
+        let mut blocks = MarkdownBlocks::new(&text);
+        assert!(blocks.whole);
+        let delta = blocks.append("\nend");
+        assert_eq!((delta.updated, delta.inserted), (vec![], vec![1600]));
+        let rows = |index| blocks.rows(index, 600, &[], None).pop().unwrap().text;
+        assert_eq!(rows(0), format!("a (http://{url})"));
+        assert_eq!(rows(1599), "[a]");
     }
 
     /// Join random pieces of syntax, and send them in random parts. Some parts
@@ -1027,6 +1144,9 @@ mod tests {
             "[a]: http://x/a\n",
             "> [a]: http://x/b\n",
             "\r# one\n",
+            "||\n|-|\n",
+            "> |||\n> |-|-|\n",
+            "![ ](http://x)",
             "[l](http://x/y)",
             "[l](http",
             "http://one",
@@ -1062,10 +1182,54 @@ mod tests {
             while end + 1 < ends.len() {
                 end = (end + 1 + random(6)).min(ends.len() - 1);
                 reader.update(&text[..ends[end]]);
+                if random(8) == 0 {
+                    let start = ends[end - random(end + 1)];
+                    let other: String = (0..random(6))
+                        .map(|_| PIECES[random(PIECES.len())])
+                        .collect();
+                    reader.update(&format!("{}{other}", &text[..start]));
+                }
                 if random(12) == 0 {
                     end -= random(end + 1);
                     reader.update(&text[..ends[end]]);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn random_references_run_out_like_in_the_whole_message() {
+        let long = |label: &str, size| format!("\n\n[{label}]: /x \"{}\"\n\n", "x".repeat(size));
+        let pieces = [
+            long("a", 99_998),
+            long("b", 50_000),
+            long("c", 33_000),
+            "\n\n[b]: http://z\n\n".into(),
+            "\n\n[d]: <>\n\n".into(),
+            "> [a]: http://y\n>\n> [a] ".into(),
+            "[a] ".into(),
+            "[b] ".into(),
+            "[c] ".into(),
+            "[d] ".into(),
+            "![][b]\n\n".into(),
+            "![][d]\n\n".into(),
+            "\n\n".into(),
+            "one".into(),
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % limit as u64) as usize
+        };
+        for _ in 0..12 {
+            let mut reader = Reader::default();
+            let mut parts: Vec<&str> = Vec::new();
+            for _ in 0..12 {
+                parts.truncate(parts.len() - random(12) / 9 * random(parts.len() + 1));
+                parts.extend((0..1 + random(2)).map(|_| pieces[random(pieces.len())].as_str()));
+                reader.update(&parts.concat());
             }
         }
     }
