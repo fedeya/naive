@@ -4,6 +4,8 @@ use mlua::{AnyUserData, Lua, Result, Table, UserData};
 use naive_client::modal::{Mode, Op, Shape};
 use naive_ui::vim::{Cursor, Selection, Source, document::Document};
 use std::rc::Rc;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub(crate) struct Resolved(pub naive_client::ModalAction);
 impl UserData for Resolved {}
@@ -120,6 +122,9 @@ fn input(
                     return Ok(None);
                 }
                 out.set("text", doc.copy(&range))?;
+                if range.shape == Shape::Line {
+                    out.set("last_row", doc.position(range.span.end).0 + 1)?;
+                }
                 if cmd.action == Op::Operator {
                     let span = lua.create_table()?;
                     span.set("start", range.span.start)?;
@@ -165,16 +170,40 @@ pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
     )?;
     lent.set(
         "wrap_source",
-        lua.create_function(|lua, (text, width, index): (String, usize, AnyUserData)| {
-            let rows = lua.create_table()?;
-            for (offset, row) in index.borrow_mut::<Index>()?.0.append(text, width) {
-                let part = lua.create_table()?;
-                part.set("byte", offset)?;
-                part.set("text", row)?;
-                rows.raw_push(part)?;
-            }
-            Ok(rows)
-        })?,
+        lua.create_function(
+            |lua, (text, width, index, words): (String, usize, AnyUserData, Option<bool>)| {
+                let rows = lua.create_table()?;
+                for (offset, row) in index.borrow_mut::<Index>()?.0.append_wrapped(
+                    text,
+                    width,
+                    words.unwrap_or(false),
+                ) {
+                    let part = lua.create_table()?;
+                    part.set("byte", offset)?;
+                    part.set("text", row)?;
+                    rows.raw_push(part)?;
+                }
+                Ok(rows)
+            },
+        )?,
+    )?;
+    lent.set(
+        "display_byte",
+        lua.create_function(
+            |_, (index, row, byte, text): (AnyUserData, usize, usize, mlua::BorrowedStr)| {
+                let source = index.borrow::<Index>()?;
+                let Some(mut cells) = source.0.row_column(row - 1, byte) else {
+                    return Ok(None);
+                };
+                for (offset, glyph) in text.grapheme_indices(true) {
+                    if cells == 0 {
+                        return Ok(Some(offset));
+                    }
+                    cells = cells.saturating_sub(glyph.width());
+                }
+                Ok(Some(text.len()))
+            },
+        )?,
     )?;
     lent.set(
         "source_byte",

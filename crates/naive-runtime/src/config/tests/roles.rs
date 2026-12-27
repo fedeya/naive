@@ -717,18 +717,7 @@ fn an_epic_keeps_its_notes_in_the_daemon_and_shows_them_in_the_client() {
 
 #[test]
 fn epic_notes_that_arrive_late_show_their_sections() {
-    let mut pair = Pair::with_sessions(
-        r#"
-        naive.on_client(function()
-          local register = naive.resources.register
-          function naive.resources.register(scheme, provider)
-            if scheme == "epic" then epic_view = provider end
-            return register(scheme, provider)
-          end
-        end)
-        naive.pack.add("naive.epic")
-        "#,
-    );
+    let mut pair = Pair::with_sessions(r#"naive.pack.add("naive.epic")"#);
     pair.daemon.lua(
         r##"
         require("naive.epic").directory = "/far/epics"
@@ -738,46 +727,61 @@ fn epic_notes_that_arrive_late_show_their_sections() {
     pair.client.lua(
         r#"
         sessions[1].links["epic:notes"] = "a"
-        view = epic_view.open("epic://a")
-        function shown()
-          local found = {}
-          local function walk(value)
-            if type(value) == "string" then found[#found + 1] = value end
-            if type(value) == "table" then for _, item in pairs(value) do walk(item) end end
-          end
-          walk(view.render({ id = 1, width = 80, height = 30 }))
-          return table.concat(found, "\n")
-        end
-        assert(not shown():find("Port tokens", 1, true))
+        local resource = naive.resources.get_or_create { uri = "epic://a", scope = "client" }
+        naive.ui.root(function() return naive.ui.windows { key = "notes", resource = resource } end)
         "#,
     );
+    let shown = |client: &mut Side| {
+        let panes = client.runtime.compose(&mut client.app, 80, 30);
+        let mut text = String::new();
+        for pane in panes {
+            let heading = pane.text.iter().flat_map(|t| &t.lines);
+            let rows = pane
+                .list
+                .iter()
+                .flat_map(|l| &l.rows)
+                .flat_map(|r| &r.lines);
+            for line in heading.chain(rows) {
+                for span in &line.spans {
+                    text.push_str(&span.text);
+                }
+                text.push('\n');
+            }
+        }
+        text
+    };
+    assert!(!shown(&mut pair.client).contains("Port tokens"));
     pair.settle();
+    let text = shown(&mut pair.client);
+    for part in ["Move login", "Plan", "Port tokens"] {
+        assert!(text.contains(part), "{text}");
+    }
+    let edit = |client: &mut Side| {
+        let cmd = PendingKeys::default()
+            .push_for(&client.app, 'e', |_| panic!("expected a buffer mapping"))
+            .unwrap();
+        run(&mut client.runtime, &mut client.app, cmd);
+        client.check();
+    };
     pair.client.lua(
         r#"
-        local text = shown()
-        for _, part in ipairs({ "Move login", "Plan", "Port tokens" }) do
-          assert(text:find(part, 1, true), text)
-        end
-        local function edit()
-          local function find(node)
-            if type(node) ~= "table" then return end
-            if type(node.keys) == "table" and node.keys.e then return node.keys.e end
-            for _, item in pairs(node) do
-              local key = find(item)
-              if key then return key end
-            end
-          end
-          find(view.render({ id = 1, width = 80, height = 30 }))()
-        end
-        local opened, notices = {}, {}
+        opened, notices = {}, {}
         require("naive.editor").open = function(path) opened[#opened + 1] = path return true end
         naive.notify = function(text) notices[#notices + 1] = text end
         naive.host.remote = true
-        edit()
+        "#,
+    );
+    edit(&mut pair.client);
+    pair.client.lua(
+        r#"
         eq({ "These notes are on another computer · /far/epics/a.md" }, notices)
         eq(0, #opened)
         naive.host.remote = false
-        edit()
+        "#,
+    );
+    edit(&mut pair.client);
+    pair.client.lua(
+        r#"
         eq({ "/far/epics/a.md" }, opened)
         "#,
     );
@@ -785,18 +789,7 @@ fn epic_notes_that_arrive_late_show_their_sections() {
 
 #[test]
 fn a_hidden_epic_cancels_its_poll() {
-    let mut pair = Pair::with_sessions(
-        r#"
-        naive.on_client(function()
-          local register = naive.resources.register
-          function naive.resources.register(scheme, provider)
-            if scheme == "epic" then epic_view = provider end
-            return register(scheme, provider)
-          end
-        end)
-        naive.pack.add("naive.epic")
-        "#,
-    );
+    let mut pair = Pair::with_sessions(r#"naive.pack.add("naive.epic")"#);
     pair.daemon
         .lua(r##"naive.fs.read = function() return "# Move login\n" end"##);
     pair.client.lua(
@@ -812,7 +805,13 @@ fn a_hidden_epic_cancels_its_poll() {
           armed[callback] = nil
           return cancel(callback)
         end
-        epic_view.open("epic://a").setup({ on = function(_, name, callback) on[name] = callback end })
+        local listen = naive.resources.on
+        function naive.resources.on(resource, name, callback, ...)
+          on[name] = callback
+          return listen(resource, name, callback, ...)
+        end
+        resource = naive.resources.get_or_create { uri = "epic://a", scope = "client" }
+        naive.resources.on = listen
         on.visible()
         "#,
     );

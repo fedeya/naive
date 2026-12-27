@@ -124,6 +124,17 @@ impl Source for Document {
 
 impl Document {
     pub fn append(&mut self, text: String, width: usize) -> Vec<(usize, String)> {
+        self.append_wrapped(text, width, false)
+    }
+
+    /// Keep separators in the source and in the row that owns their cells.
+    pub fn append_wrapped(
+        &mut self,
+        text: String,
+        width: usize,
+        words: bool,
+    ) -> Vec<(usize, String)> {
+        let mut boundary = None;
         let base = self.lines.last().map_or(0, |l| l.end() + 1);
         let mut stops = Vec::new();
         let mut rows = Vec::new();
@@ -136,10 +147,15 @@ impl Document {
                 g.width().max(1)
             };
             if x > 0 && x + w > width {
-                self.rows.push(base + start..base + b);
-                rows.push((start, std::mem::take(&mut display)));
-                start = b;
-                x = 0;
+                let (end, cut, cells) = boundary
+                    .take()
+                    .filter(|&(_, _, cells)| g != " " && x - cells + w <= width)
+                    .unwrap_or((b, display.len(), x));
+                self.rows.push(base + start..base + end);
+                let rest = display.split_off(cut);
+                rows.push((start, std::mem::replace(&mut display, rest)));
+                start = end;
+                x -= cells;
             }
             stops.push((base + b, col));
             if g == "\t" {
@@ -151,6 +167,9 @@ impl Document {
             }
             x += w;
             col += w;
+            if words && g == " " && x > 1 {
+                boundary = Some((b + 1, display.len(), x));
+            }
         }
         stops.push((base + text.len(), col));
         self.rows.push(base + start..base + text.len());
@@ -170,6 +189,15 @@ impl Document {
     }
     pub fn position(&self, p: usize) -> (usize, usize) {
         (self.row(p), p - self.line_start(p))
+    }
+    /// Map a styled source boundary into a rendered row after tab expansion.
+    pub fn row_column(&self, row: usize, byte: usize) -> Option<usize> {
+        let r = self.rows.get(row)?;
+        let line = self.line(r.start);
+        let pos = self.checked_offset(row, byte)?;
+        (r.start..=r.end)
+            .contains(&pos)
+            .then(|| line.col(pos) - line.col(r.start))
     }
     pub fn checked_offset(&self, row: usize, byte: usize) -> Option<usize> {
         let l = self.line(self.rows.get(row)?.start);
@@ -331,6 +359,38 @@ mod tests {
     }
 
     #[test]
+    fn word_wrap_keeps_byte_offsets_and_display_columns() {
+        let mut doc = Document::default();
+        let text = "one 界ab xy";
+        let rows = doc.append_wrapped(text.into(), 6, true);
+        assert_eq!(
+            rows,
+            [(0, "one ".into()), (4, "界ab ".into()), (10, "xy".into())]
+        );
+        assert_eq!(
+            doc.position(
+                doc.destination(
+                    &mut Cursor {
+                        at: 2,
+                        ..Default::default()
+                    },
+                    &command("row_down")
+                )
+                .unwrap()
+            ),
+            (1, 7)
+        );
+        assert_eq!(doc.copy(&doc.visual(0, doc.size() - 1, Shape::Line)), text);
+    }
+
+    #[test]
+    fn a_trailing_separator_does_not_push_a_fitting_word_to_the_next_row() {
+        let mut doc = Document::default();
+        let rows = doc.append_wrapped("one two three".into(), 7, true);
+        assert_eq!(rows, [(0, "one two".into()), (7, " three".into())]);
+    }
+
+    #[test]
     fn tabs_and_graphemes_share_intervals_across_soft_wraps() {
         let mut doc = Document::default();
         let text = "a\t界e\u{301}👩‍💻";
@@ -340,6 +400,8 @@ mod tests {
         assert_eq!(doc.paint(0, Some(2), Some(&sel)), (Some(4..6), Some(1..6)));
         assert_eq!(doc.paint(1, Some(8), Some(&sel)), (Some(1..3), Some(0..1)));
         assert_eq!(doc.copy(&sel), "\t界e\u{301}");
+        assert_eq!(doc.row_column(0, 2), Some(4));
+        assert_eq!(doc.row_column(1, 8), Some(1));
         assert_eq!(doc.offset(1, 10), Some(8));
         assert_eq!(doc.before(doc.size()), 8);
     }

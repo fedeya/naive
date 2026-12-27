@@ -26,23 +26,61 @@ return function(lent, entry_for)
     return value
   end
 
+  local function span(part)
+    if not part then return end
+    assert(type(part.text) == "string" and utf8.len(part.text) and not part.text:find("[\r\n]"),
+      "expected a UTF-8 source line")
+    assert(part.style == nil or type(part.style) == "string", "expected a highlight name")
+    return { text = part.text, style = part.style, bold = part.bold, italic = part.italic }
+  end
+
   local function replace(buffer, items)
     local data, snapshot, seen = model(buffer), {}, {}
     for _, item in ipairs(items) do
       local key, lines, ids = id(item.id), {}, {}
       assert(not seen[key], "duplicate item ID")
-      seen[key] = true
+      if item.parent then
+        assert(seen[item.parent], "parent must precede its children")
+        seen[item.parent].children = true
+      end
       for _, line in ipairs(item.lines) do
         local name = id(line.id)
         assert(not ids[name], "duplicate line ID")
         ids[name] = true
-        assert(type(line.text) == "string" and utf8.len(line.text) and not line.text:find("[\r\n]"),
-          "expected a UTF-8 source line")
-        assert(line.style == nil or type(line.style) == "string", "expected a highlight name")
-        lines[#lines + 1] = { id = name, text = line.text, style = line.style }
+        local source
+        if line.spans then
+          assert(not line.text, "supply text or spans")
+          local parts, text = {}, {}
+          for i, part in ipairs(line.spans) do
+            parts[i], text[i] = span(part), part.text
+          end
+          source = { text = table.concat(text), spans = parts }
+        else
+          source = span(line)
+        end
+        source.id = name
+        source.prefix, source.continuation, source.fill = span(line.prefix), span(line.continuation), span(line.fill)
+        if source.continuation then
+          assert(source.prefix and naive.str.width(source.prefix.text) == naive.str.width(source.continuation.text),
+            "expected equal prefix widths")
+        end
+        if source.fill then
+          assert(source.text == "" and naive.str.width(source.fill.text) == 1, "expected a one-cell fill on an empty line")
+        end
+        lines[#lines + 1] = source
       end
       assert(#lines > 0, "expected at least one line")
-      snapshot[#snapshot + 1] = { id = key, lines = lines }
+      local gutter = item.gutter or {}
+      if item.gutter then
+        local width = naive.str.width(gutter.open.text)
+        for _, marker in pairs(gutter) do
+          assert(naive.str.width(marker.text) == width, "expected equal gutter widths")
+        end
+      end
+      local copy = { id = key, lines = lines, parent = item.parent, folded = item.folded == true,
+        prefix = span(gutter.open), closed = span(gutter.closed), leaf = span(gutter.leaf),
+        preview = span(item.preview), wrap_words = item.wrap_words == true, foldable = item.foldable ~= false }
+      seen[key], snapshot[#snapshot + 1] = copy, copy
     end
     data.items, data.revision = snapshot, data.revision + 1
     ui.redraw()
@@ -123,28 +161,112 @@ return function(lent, entry_for)
     if row then return { item = row.item, line = row.line, byte = row.byte } end
   end
 
+  local function fragments(line, source)
+    if not line.spans then return end
+    local part, base = 1, 0
+    return function(spans, row, stop)
+      local expanded = row.text ~= line.text:sub(row.byte + 1, stop)
+      local drawn = 0
+      while part <= #line.spans and base < stop do
+        local run = line.spans[part]
+        local last = base + #run.text
+        if last > row.byte then
+          local finish = math.min(stop, last)
+          local edge = finish - row.byte
+          if expanded then
+            edge = finish == stop and #row.text or lent.display_byte(source, row.index, finish, row.text)
+          end
+          if edge then
+            spans[#spans + 1] = { text = row.text:sub(drawn + 1, edge), style = run.style, bold = run.bold, italic = run.italic }
+            drawn = edge
+          end
+        end
+        if last > stop then break end
+        base, part = last, part + 1
+      end
+    end
+  end
+
   local function layout(data, width, folds)
     local source = lent.source()
     local rows, by_id, lines, logical, first = {}, {}, {}, {}, {}
-    for _, item in ipairs(data.items) do
+    local hidden, closed, rendered, starts, foldable = {}, {}, {}, {}, {}
+    local function append(item)
       local item_lines = {}
-      first[item.id] = #logical + 1
+      first[item.id], starts[item.id] = #logical + 1, #rows + 1
       lines[item.id] = item_lines
+      local folded = folds[item.id]
+      if folded == nil then folded = item.folded end
+      folded = item.foldable and folded
+      local prefix = item.prefix
+      local gutter = prefix and math.min(math.max(0, width - 1), naive.str.width(prefix.text)) or 0
+      local can_fold = item.children or #item.lines > 1
       for n, line in ipairs(item.lines) do
-        if n > 1 and folds[item.id] then break end
-        logical[#logical + 1] = { item = item.id, line = line.id, text = line.text }
-        local wraps = lent.wrap_source(line.text, width, source)
+        if n > 1 and folded then break end
+        local inset = line.prefix and naive.str.width(line.prefix.text) or 0
+        if inset >= width - gutter then inset = 0 end
+        local indent = gutter + inset
+        local room = math.max(1, width - indent)
+        local text, suffix = line.text
+        if item.preview and folded then
+          can_fold = can_fold or naive.str.width(text) > room
+          if not can_fold and text:find("%c") then
+            can_fold = #lent.wrap_source(text, room, lent.source(), item.wrap_words) > 1
+          end
+          if can_fold then
+            suffix = item.preview
+            local limit = math.max(1, room - naive.str.width(suffix.text))
+            local cut = lent.wrap_source(text, limit, lent.source(), item.wrap_words)[2]
+            if cut then text = text:sub(1, cut.byte) end
+          end
+        end
+        logical[#logical + 1] = { item = item.id, line = line.id, text = text }
+        local wraps = lent.wrap_source(text, room, source, item.wrap_words)
+        if item.preview and #wraps > 1 then can_fold = true end
         item_lines[line.id] = wraps
-        for _, row in ipairs(wraps) do
+        local add = fragments(line, source)
+        for i, row in ipairs(wraps) do
           serial = serial + 1
-          row.item, row.line, row.style = item.id, line.id, line.style
-          row.number = #logical
+          row.item, row.line, row.number = item.id, line.id, #logical
           row.id, row.index = serial, #rows + 1
           rows[row.index], by_id[serial] = row, row
+          row.indent, row.style = indent, line.style
+          row.preview = suffix ~= nil
+          if add or indent > 0 or suffix or line.fill then
+            local spans = {}
+            rendered[row.index] = spans
+            if gutter > 0 then
+              local marker = not can_fold and item.leaf or folded and item.closed or prefix
+              if n > 1 or i > 1 or naive.str.width(marker.text) > gutter then marker = ui.span((" "):rep(gutter)) end
+              spans[1] = marker
+            end
+            if inset > 0 then
+              spans[#spans + 1] = i == 1 and line.prefix or line.continuation or ui.span((" "):rep(inset))
+            end
+            if line.fill then
+              spans[#spans + 1] = ui.span(line.fill.text:rep(room), line.fill.style)
+            elseif add then
+              add(spans, row, wraps[i + 1] and wraps[i + 1].byte or #text)
+            else
+              spans[#spans + 1] = ui.span(row.text, line.style)
+            end
+            if suffix then spans[#spans + 1] = suffix end
+          end
         end
       end
+      foldable[item.id] = item.foldable and can_fold
+      closed[item.id] = folded
     end
-    return { source = source, first = first, logical = logical, revision = data.revision, width = width, rows = rows, by_id = by_id, lines = lines }
+    for _, item in ipairs(data.items) do
+      local parent = item.parent
+      if parent and (hidden[parent] or closed[parent]) then
+        hidden[item.id] = hidden[parent] or parent
+      else
+        append(item)
+      end
+    end
+    return { source = source, first = first, logical = logical, revision = data.revision, width = width,
+      rows = rows, by_id = by_id, lines = lines, hidden = hidden, closed = closed, rendered = rendered, starts = starts, foldable = foldable }
   end
 
   local function locate(view, pos)
@@ -236,11 +358,7 @@ return function(lent, entry_for)
     mark = clamp(mark, start)
     if not at then
       start = nil
-      if old and view.lines[old.item] then
-        for i, row in ipairs(rows) do
-          if row.item == old.item then at = i break end
-        end
-      end
+      if old then at = view.starts[view.hidden[old.item] or old.item] end
       at = at or math.min(prior.index or 1, #rows)
       old = rows[at]
     end
@@ -291,9 +409,10 @@ return function(lent, entry_for)
       keys = {}, normal_keys = {}, visual_keys = {}, top = top - 1, document = frame,
     }
     function spec.render(row, flags)
-      local result = { { ui.span(row.text, row.style) } }
+      local result = { view.rendered[row.index] or { ui.span(row.text, row.style) } }
       if reader.anchor or (flags.selected and reader.column) then
         result.cells = lent.source_paint(view.source, reader, row.index, flags.focused)
+        for k, x in pairs(result.cells) do result.cells[k] = x + row.indent end
       end
       return result
     end
@@ -407,11 +526,12 @@ return function(lent, entry_for)
         assert(valid() and view.first[item], "unknown or stale item")
         local change = updates[ctx]
         if change and change.folds and change.folds[item] ~= nil then return change.folds[item] end
-        return not not folds[item]
+        return view.closed[item]
       end
       function access:fold(item, closed)
         local change = writable()
         assert(view.first[item] and type(closed) == "boolean", "expected item and fold state")
+        if not view.foldable[item] then return end
         change.folds = change.folds or {}
         change.folds[item] = closed
       end
@@ -421,7 +541,15 @@ return function(lent, entry_for)
     function spec.on_activate(row, column)
       if not valid() then return end
       if not row then return end
-      if column then ui.set_cursor(key, row.id); return row.id end
+      if column then
+        ui.set_cursor(key, row.id)
+        local mapping = data.maps.n["<CR>"]
+        if node.activate_on_click and not reader.marked and mapping and mapping.target then
+          frame.enter(mapping, row)
+          return
+        end
+        return row.id
+      end
       local focused = ui.cursor()
       if focused and focused.list == key and focused.id == row.id and row.id == reader.selected then
         if focused.anchor ~= reader.marked then return end
@@ -438,7 +566,8 @@ return function(lent, entry_for)
       if not valid() then return end
       if sequence == "za" or result and result.fold then
         row = rows[at]
-        folds[row.item] = not folds[row.item]
+        if not row or not view.foldable[row.item] then return end
+        folds[row.item] = not view.closed[row.item]
         reader.fold_changed = true
         if resume then resume() end
         return
@@ -458,6 +587,12 @@ return function(lent, entry_for)
         point.byte = pos.byte
         return point
       end
+      local partial = false
+      if not operator and result.last_row then
+        for i = result.cursor.index, result.last_row do
+          if rows[i].preview then partial = true; break end
+        end
+      end
       local motion = result
       if operator and result.text then
         motion = { shape = result.shape, find = result.find, goal = result.goal, display = result.display }
@@ -473,20 +608,24 @@ return function(lent, entry_for)
       if result.text then
         local value = { text = result.text, kind = result.kind, session = naive.windows.session() }
         modal.yank(value, result.register)
-        require("naive.clipboard").yanked(value, result.register)
+        require("naive.clipboard").yanked(value, result.register, partial)
         result.text = nil
       end
       if resume then resume() end
     end
 
     frame.input = spec.input
-    function frame.enter(mapping)
+    function frame.enter(mapping, row)
       local cb = mapping[2]
-      if type(cb) == "function" then
-        local ctx = frame.context()
-        cb(ctx)
-        if valid() then lent.commit_reader(ctx) end
+      if type(cb) ~= "function" then return end
+      local ctx = frame.context()
+      if row then
+        ctx.cursor, ctx.target = position(row), position(row)
+        ctx.target.revision = frame.revision
       end
+      ctx.mode, ctx.count, ctx.count_given = reader.marked and "x" or "n", 1, false
+      cb(lent.key_context(ctx))
+      if valid() then lent.commit_reader(ctx) end
     end
     return spec
   end

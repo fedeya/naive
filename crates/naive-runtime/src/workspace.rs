@@ -1265,12 +1265,50 @@ pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     rows: impl AsRef<[R]>,
     width: usize,
 ) -> Result<Table> {
+    project_rows(lua, rows, Some(width))
+}
+
+pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
+    lua: &Lua,
+    rows: impl AsRef<[R]>,
+    grid: Option<usize>,
+) -> Result<Table> {
     let rows = rows.as_ref();
     let lines = lua.create_table_with_capacity(rows.len(), 0)?;
     for row in rows {
         let row = row.borrow();
         let line = lua.create_table()?;
+        let mut skip = 0;
+        if grid.is_none() {
+            if row.rule {
+                line.raw_set("rule", true)?;
+            }
+            if row.inset > 0 {
+                let mut rest = String::new();
+                let mut cells = 0;
+                for glyph in row.text.graphemes(true) {
+                    if cells >= row.inset {
+                        break;
+                    }
+                    skip += glyph.len();
+                    cells += glyph.width();
+                    if glyph == "▎" {
+                        rest.push_str(glyph);
+                    } else {
+                        rest.push_str(&" ".repeat(glyph.width()));
+                    }
+                }
+                line.raw_set("prefix", &row.text[..skip])?;
+                line.raw_set("continuation", rest)?;
+            }
+        }
         for (text, style) in row.spans() {
+            let cut = skip.min(text.len());
+            skip -= cut;
+            let text = &text[cut..];
+            if text.is_empty() {
+                continue;
+            }
             let span = lua.create_table_with_capacity(0, 2)?;
             span.raw_set("text", text)?;
             if !style.tone.is_empty() {
@@ -1287,7 +1325,7 @@ pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
         if let Some(level) = row.heading {
             line.raw_set("heading", level)?;
         }
-        if let Some(background) = row.background {
+        if let (Some(width), Some(background)) = (grid, row.background) {
             line.raw_set("background", background)?;
             let space = width.saturating_sub(row.text.width());
             let span = lua.create_table_with_capacity(0, 1)?;

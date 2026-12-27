@@ -1433,6 +1433,24 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
 
+**Styled outlines.** A report can keep one snapshot for readers of different widths. The transient list builder shares expansion state and has no source positions. Plain document lines alone cannot express groups of independently actionable items or keep markers out of a selection.
+
+```lua
+local marker = { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted") }
+tests:replace {
+  { id = "suite", gutter = marker, lines = { { id = "title", text = "Unit tests" } } },
+  { id = "failure", parent = "suite", folded = true, wrap_words = true,
+    gutter = marker, preview = ui.span("…", "muted"),
+    lines = { { id = "reason", spans = { ui.span("Expected ", "muted"), ui.span("42", "warning") } } } },
+}
+```
+
+- A line supplies either `text` or `spans`. The concatenated span text is its source. A span carries a style, bold and italic. Use equal-width `gutter.open`, optional `closed` and optional `leaf` spans. Continuations align under the text. Gutters and preview suffixes stay outside the source.
+- Give a child the ID of an earlier item as `parent`. Closing a parent hides descendants and preserves each child's fold. `folded` supplies a default until that reader sets a value. With `preview`, closing an item shows only its first display row and adds the supplied suffix if content is hidden. Commands see only the visible prefix. Open the item before copying its entire text. A linewise yank that includes a preview reports that limitation. Use `foldable = false` for multiline text without a fold action.
+- `wrap_words` lets the shared grapheme index prefer spaces without losing their bytes. For prose in Epic, Review comments or Inbox details, `ui.markdown(text, nil, { logical = true })` returns styled source lines without wrapping or code margins. This mode ignores width. The Markdown parser supplies the strings `prefix` and `continuation` for quotes and lists, and marks horizontal rules with `rule = true`. Tables use labeled records at every width to keep cell order stable.
+- A document line can supply a `prefix` span, an equal-width `continuation` span (spaces by default) and, for an empty line, a one-cell `fill` span repeated to the reader's width. Epic turns the Markdown strings into muted spans and uses `ui.span("─", "muted")` for rule fills. Only source text goes into the register.
+- Set `activate_on_click = true` on `ui.document` to invoke a normal `<CR>` function mapped with `target = "item"` when clicking a row in normal mode. The callback receives the clicked item and the byte at the start of that row. Use `ctx.reader:fold(id, not ctx.reader:folded(id))` to toggle a group.
+
 **Text commands.** A document inherits the draft’s text commands without a key handler. Its current line stays highlighted until a column motion or visual selection reveals the cursor cell. The reader checks buffer actions for the current mode, then explicit global actions, then its own defaults. For example, a local `gq`, a global `gx` and native `gg` can share a prefix. With `naive.g.mapleader = ","`, a normal mapping for `<leader>g` takes precedence over reverse find. Here is a local visual action.
 
 ```lua
@@ -1498,7 +1516,7 @@ end, opts)
 
 A motion moves the cursor, extends the current selection or supplies an operator target. A range replaces a visual selection or supplies an object. Use `character`, `line` or `block` with `inclusive` or `exclusive` for the higher end. Return `ctx:no_target()` to cancel or `ctx:handled()` to consume an action. Double the entire binding (`gQgQ`) to apply the default object, or counted logical lines without a default. Operators receive the selected source in `text` and `source`, its `kind`, the requested `register`, the combined `count` and a zero-based half-open byte `range` with `start` and `end`.
 
-Document actions can move the active reader with `ctx.reader:move(pos)`, select an object with `:select(ctx:range(...))`, reveal a position with `:reveal(pos)`, and query or set folds with `:folded(item)` and `:fold(item, closed)`. You can combine these calls in one action. Positions refer to the presented document and the handles expire with the reader. The last move or selection wins, and `:folded()` sees pending fold changes. If the reader expires before the action finishes, the pending changes are discarded. A click places the cursor on the row. Press Enter to run its `<CR>` mapping. Use `naive.motions.down`, `up`, `row_down` or `row_up` directly as a key destination to bind a primitive.
+Document actions can move the active reader with `ctx.reader:move(pos)`, select an object with `:select(ctx:range(...))`, reveal a position with `:reveal(pos)`, and query or set folds with `:folded(item)` and `:fold(item, closed)`. You can combine these calls in one action. Positions refer to the presented document and the handles expire with the reader. The last move or selection wins, and `:folded()` sees pending fold changes. If the reader expires before the action finishes, the pending changes are discarded. By default, a click places the cursor on the row. Press Enter to run its `<CR>` mapping, or enable `activate_on_click` for item actions. Use `naive.motions.down`, `up`, `row_down` or `row_up` directly as a key destination to bind a primitive.
 
 Document positions use zero-based byte columns. `ctx.document:slice(first, last)` reads a half-open interval up to 64 KiB. `ctx.document:advance_bytes(first, offset)` converts a byte displacement to a position in the same snapshot. Draft readers use one-based byte indices into `ctx.text`. A draft edit resolves its target again for dot replay. User actions and yanks are never repeated.
 

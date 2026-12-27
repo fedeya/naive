@@ -54,7 +54,7 @@ ui.buffer = require("naive.ui.buffer")
 ui.diff = require("naive.ui.diff")
 
 function ui.markdown(text, width, opts)
-  local lines = naive.markdown.layout(text, width, opts and opts.tail)
+  local lines = naive.markdown.layout(text, width, opts and opts.tail, opts and opts.logical)
   if opts and (opts.bold or opts.styles) then
     for _, line in ipairs(lines) do
       for _, part in ipairs(line) do

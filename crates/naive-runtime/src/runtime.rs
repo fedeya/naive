@@ -389,9 +389,23 @@ impl Runtime {
         markdown.set(
             "layout",
             lua.create_function(
-                |lua, (text, width, tail): (mlua::BorrowedStr, usize, Option<usize>)| {
-                    let rows = TextFormat::markdown_tail(&text, width, tail);
-                    styled_rows(lua, &rows, width)
+                |lua,
+                 (text, width, tail, logical): (
+                    mlua::BorrowedStr,
+                    Option<usize>,
+                    Option<usize>,
+                    Option<bool>,
+                )| {
+                    if logical.unwrap_or(false) {
+                        let lines = TextFormat::markdown_lines(&text);
+                        let start = lines.len().saturating_sub(tail.unwrap_or(usize::MAX));
+                        crate::workspace::project_rows(lua, &lines[start..], None)
+                    } else {
+                        let width = width
+                            .ok_or_else(|| mlua::Error::runtime("expected a Markdown width"))?;
+                        let rows = TextFormat::markdown_tail(&text, width, tail);
+                        styled_rows(lua, &rows, width)
+                    }
                 },
             )?,
         )?;
