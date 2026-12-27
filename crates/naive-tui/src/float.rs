@@ -80,16 +80,24 @@ pub fn draw(
                 draggable,
             } => {
                 use crate::graphics::Strip;
+                let single = float.is_some()
+                    && !dialog.has_image
+                    && index + 1 == view.views.len()
+                    && view.views[..index].iter().all(|(bounds, node)| {
+                        matches!(node, FloatNode::Frame { .. }) || !place(bounds).intersects(area)
+                    });
                 dialog.has_image = true;
-                let rows = match viewport {
+                let (width, height) = match viewport {
                     Some(view) => {
-                        let bounds = (area.width, area.height);
-                        thumbnail.view(view, view.sections(bounds, view.cell))
+                        let (x, y) = view.sections((area.width, area.height), view.cell);
+                        (x.cells, y.cells)
                     }
-                    None => thumbnail.fit(area.width.into(), area.height.into()),
+                    None => naive_ui::Thumbnail::fit_cells(
+                        thumbnail.size,
+                        (area.width.min(1000), area.height.min(1000)),
+                        thumbnail.cell,
+                    ),
                 };
-                let width = rows[0].cells.len() as u16;
-                let height = rows.len() as u16;
                 let image = Rect::new(
                     area.x + (area.width - width) / 2,
                     area.y + (area.height - height) / 2,
@@ -97,8 +105,10 @@ pub fn draw(
                     height,
                 );
                 let mut hit = image;
+                let mut deferred = false;
+                let base = palette.base_rgb();
                 if let Some(graphic) = thumbnail.graphic.clone() {
-                    let strip = Strip::viewport(
+                    let mut strip = Strip::viewport(
                         graphic,
                         image,
                         area,
@@ -109,10 +119,18 @@ pub fn draw(
                     if *clickable {
                         hit = strip.hit_area(thumbnail.cell);
                     }
+                    deferred = single && strip.defer_samples(base);
                     dialog.graphics.push(strip);
                 }
-                for (rect, row) in image.rows().zip(&rows) {
-                    frame.render_widget(crate::graphics::line(row, palette), rect);
+                if !deferred {
+                    crate::graphics::draw_samples(
+                        frame.buffer_mut(),
+                        thumbnail,
+                        *viewport,
+                        area,
+                        image,
+                        base,
+                    );
                 }
                 if *clickable {
                     dialog.clicks.push((hit, index));

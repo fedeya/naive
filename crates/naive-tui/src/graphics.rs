@@ -32,6 +32,7 @@ enum Layout {
         view: Option<Viewport>,
         thumbnail: Arc<Thumbnail>,
         background: Color,
+        deferred: Option<[u8; 3]>,
     },
     Embedded {
         pane: Rect,
@@ -74,9 +75,12 @@ pub(crate) fn line(
     row: &PixelRow,
     palette: &crate::palette::Palette,
 ) -> ratatui::text::Line<'static> {
+    pixel_line(row, palette.base_rgb())
+}
+
+fn pixel_line(row: &PixelRow, base: [u8; 3]) -> ratatui::text::Line<'static> {
     use crate::palette::Palette;
     use ratatui::style::Stylize;
-    let base = palette.base_rgb();
     ratatui::text::Line::from_iter(row.cells.iter().map(|&[top, bottom]| {
         "▀"
             .fg(Palette::pixel_on(base, top))
@@ -140,7 +144,74 @@ struct Placement {
     z: i32,
 }
 
+const UPLOAD_BUDGET: usize = 32 << 20;
+
+pub(crate) fn draw_samples(
+    buffer: &mut Buffer,
+    thumbnail: &Thumbnail,
+    view: Option<Viewport>,
+    area: Rect,
+    image: Rect,
+    base: [u8; 3],
+) {
+    use ratatui::widgets::Widget;
+    let rows = match view {
+        Some(v) => thumbnail.view(&v, v.sections((area.width, area.height), v.cell)),
+        None => thumbnail.fit(area.width.into(), area.height.into()),
+    };
+    for (rect, row) in image.rows().zip(&rows) {
+        pixel_line(row, base).render(rect, buffer);
+    }
+}
+
 impl Strip {
+    pub(crate) fn defer_samples(&mut self, base: [u8; 3]) -> bool {
+        if let Layout::Viewport { deferred, .. } = &mut self.layout
+            && self.image.pixels == Pixels::Png
+            && !self.image.data.is_empty()
+            && self.image.data.len() <= UPLOAD_BUDGET
+        {
+            *deferred = Some(base);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn deferred(&self) -> bool {
+        matches!(
+            self.layout,
+            Layout::Viewport {
+                deferred: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn can_place(&self, screen: Rect, cell: Option<(u16, u16)>) -> bool {
+        self.area.intersection(screen) == self.area
+            && cell.is_some_and(|(w, h)| w > 0 && h > 0 && self.place(screen, (w, h)).is_some())
+    }
+
+    pub(crate) fn draw_deferred(&self, buffer: &mut Buffer) {
+        if let Layout::Viewport {
+            fallback,
+            view,
+            ref thumbnail,
+            deferred: Some(base),
+            ..
+        } = self.layout
+        {
+            draw_samples(buffer, thumbnail, view, self.area, fallback, base);
+        }
+    }
+
+    pub(crate) fn flush_samples(&mut self, buffer: &mut Buffer) {
+        self.draw_deferred(buffer);
+        if let Layout::Viewport { deferred, .. } = &mut self.layout {
+            *deferred = None;
+        }
+    }
+
     fn fallback(&self) -> Rect {
         match self.layout {
             Layout::Viewport { fallback, .. } => fallback,
@@ -169,6 +240,7 @@ impl Strip {
                 view,
                 thumbnail,
                 background,
+                deferred: None,
             },
         }
     }
@@ -456,7 +528,7 @@ fn placements<'a>(
     cell: (u16, u16),
 ) -> BTreeMap<String, (&'a Strip, Vec<Placement>)> {
     let mut wanted = BTreeMap::new();
-    let mut budget = 32 << 20;
+    let mut budget = UPLOAD_BUDGET;
     for strip in strips {
         let Some(place) = strip.place(buffer.area, cell) else {
             continue;
@@ -535,6 +607,10 @@ impl Graphics {
         let mut graphics = Self::default();
         graphics.set_cell(cell);
         graphics
+    }
+
+    pub fn cell(&self) -> Option<(u16, u16)> {
+        self.cell
     }
 
     pub fn visible_images(&self) -> usize {
