@@ -512,12 +512,13 @@ const MAX_CACHED_PIXELS: u64 = (6 << 20) / 4;
 pub(crate) struct Graphics {
     cell: Option<(u16, u16)>,
     next: u32,
-    visible: BTreeMap<String, Upload>,
+    active: BTreeMap<String, Upload>,
     recent: VecDeque<(String, u32)>,
 }
 
 struct Upload {
     id: u32,
+    bytes: usize,
     places: Vec<Placement>,
     reusable: bool,
 }
@@ -548,23 +549,36 @@ pub(crate) fn resolve(
     });
 }
 
-fn placements<'a>(
-    strips: &'a [Strip],
-    buffer: &mut Buffer,
-    cell: (u16, u16),
-) -> BTreeMap<String, (&'a Strip, Vec<Placement>)> {
+impl Strip {
+    pub(crate) fn keep_when_covered(&self) -> bool {
+        !matches!(self.layout, Layout::Embedded { .. })
+    }
+
+    fn upload(&self, screen: Rect, cell: (u16, u16)) -> Option<(String, usize, Placement)> {
+        let place = self.place(screen, cell)?;
+        let (key, bytes) = match place.fit {
+            Fit::Raster(w, h) => (
+                format!("raster:{w}x{h}:{}", self.image.key),
+                (w * h * 4).div_ceil(3) as usize * 4,
+            ),
+            _ => (self.image.key.clone(), self.image.data.len()),
+        };
+        Some((key, bytes, place))
+    }
+}
+
+#[derive(Default)]
+struct Plan<'a> {
+    visible: BTreeMap<String, (&'a Strip, usize, Vec<Placement>)>,
+    remaining: usize,
+}
+
+fn placements<'a>(strips: &'a [Strip], buffer: &mut Buffer, cell: (u16, u16)) -> Plan<'a> {
     let mut wanted = BTreeMap::new();
     let mut budget = UPLOAD_BUDGET;
     for strip in strips {
-        let Some(place) = strip.place(buffer.area, cell) else {
+        let Some((key, bytes, place)) = strip.upload(buffer.area, cell) else {
             continue;
-        };
-        let (key, bytes) = match place.fit {
-            Fit::Raster(w, h) => (
-                format!("raster:{w}x{h}:{}", strip.image.key),
-                (w * h * 4).div_ceil(3) as usize * 4,
-            ),
-            _ => (strip.image.key.clone(), strip.image.data.len()),
         };
         if !wanted.contains_key(&key) {
             if bytes > budget {
@@ -582,11 +596,14 @@ fn placements<'a>(
         }
         wanted
             .entry(key)
-            .or_insert_with(|| (strip, Vec::new()))
-            .1
+            .or_insert_with(|| (strip, bytes, Vec::new()))
+            .2
             .push(place);
     }
-    wanted
+    Plan {
+        visible: wanted,
+        remaining: budget,
+    }
 }
 
 pub struct NativeImage {
@@ -600,7 +617,7 @@ pub struct NativeImage {
 pub(super) fn layers(strips: &[Strip], buffer: &mut Buffer, cell: (u16, u16)) -> Vec<NativeImage> {
     let mut layers = Vec::new();
     let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
-    for (strip, places) in placements(strips, buffer, cell).into_values() {
+    for (strip, _, places) in placements(strips, buffer, cell).visible.into_values() {
         let image = &strip.image;
         if !matches!(image.pixels, Pixels::Png) {
             continue;
@@ -640,7 +657,14 @@ impl Graphics {
     }
 
     pub fn visible_images(&self) -> usize {
-        self.visible.len()
+        self.active
+            .values()
+            .filter(|upload| !upload.places.is_empty())
+            .count()
+    }
+
+    pub fn has_active_uploads(&self) -> bool {
+        !self.active.is_empty()
     }
 
     pub fn set_cell(&mut self, cell: Option<(u16, u16)>) {
@@ -650,15 +674,39 @@ impl Graphics {
     pub fn paint(
         &mut self,
         strips: &[Strip],
+        covered: &[Strip],
         buffer: &mut Buffer,
         resized: bool,
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
-        let wanted = self
+        let Plan {
+            visible: wanted,
+            mut remaining,
+        } = self
             .cell
             .map(|cell| placements(strips, buffer, cell))
             .unwrap_or_default();
-        let mut old = std::mem::take(&mut self.visible);
+        let mut old = std::mem::take(&mut self.active);
+        if let Some(cell) = self.cell {
+            for strip in covered {
+                if let Some((key, _, _)) = strip.upload(buffer.area, cell)
+                    && !wanted.contains_key(&key)
+                    && let Some(mut upload) = old.remove(&key)
+                {
+                    if upload.bytes > remaining {
+                        write!(out, "\x1b_Ga=d,d=I,i={},q=2\x1b\\", upload.id)?;
+                        continue;
+                    }
+                    remaining -= upload.bytes;
+                    if !upload.places.is_empty() {
+                        write!(out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", upload.id)?;
+                        upload.places.clear();
+                    }
+                    upload.reusable = false;
+                    self.active.insert(key, upload);
+                }
+            }
+        }
         if resized || self.cell.is_none() {
             let gone = old
                 .extract_if(.., |key, _| !wanted.contains_key(key))
@@ -668,14 +716,14 @@ impl Graphics {
                 write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
             }
         }
-        for (key, (strip, places)) in wanted {
+        for (key, (strip, bytes, places)) in wanted {
             let image = &strip.image;
             let reusable = matches!(strip.layout, Layout::Inline { .. })
                 && u64::from(image.width) * u64::from(image.height) <= MAX_CACHED_PIXELS;
             let id = if let Some(previous) = old.remove(&key) {
                 let id = previous.id;
                 if !resized && places == previous.places {
-                    self.visible.insert(
+                    self.active.insert(
                         key,
                         Upload {
                             reusable,
@@ -684,7 +732,9 @@ impl Graphics {
                     );
                     continue;
                 }
-                write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
+                if !previous.places.is_empty() {
+                    write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
+                }
                 id
             } else if let Some(index) = self.recent.iter().position(|(k, _)| k == &key) {
                 self.recent.remove(index).unwrap().1
@@ -735,10 +785,11 @@ impl Graphics {
                 }
                 write!(out, "\x1b\\")?;
             }
-            self.visible.insert(
+            self.active.insert(
                 key,
                 Upload {
                     id,
+                    bytes,
                     places,
                     reusable,
                 },
@@ -896,6 +947,51 @@ mod tests {
     }
 
     #[test]
+    fn covered_handles_cost_the_bytes_already_uploaded() {
+        let area = Rect::new(0, 0, 4, 1);
+        let row = |key: &str, data: &str| Strip {
+            image: Arc::new(Graphic {
+                key: key.into(),
+                width: 1,
+                height: 1,
+                pixels: Pixels::Rgb,
+                data: data.into(),
+            }),
+            area,
+            layout: Layout::Inline {
+                first: 0,
+                total: 1,
+                cell: (8, 16),
+            },
+        };
+        let mut graphics = Graphics::new(Some((8, 16)));
+        let mut buffer = Buffer::empty(area);
+        let mut out = Vec::new();
+        graphics
+            .paint(&[row("image", "AAAA")], &[], &mut buffer, false, &mut out)
+            .unwrap();
+        graphics
+            .paint(&[], &[row("image", "")], &mut buffer, false, &mut out)
+            .unwrap();
+        assert_eq!(graphics.active["image"].bytes, 4);
+        assert_eq!(graphics.visible_images(), 0);
+        graphics.active.get_mut("image").unwrap().bytes = UPLOAD_BUDGET;
+        out.clear();
+        graphics
+            .paint(
+                &[row("panel", "AQID")],
+                &[row("image", "")],
+                &mut buffer,
+                false,
+                &mut out,
+            )
+            .unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("d=I,i=1,"));
+        assert_eq!(graphics.visible_images(), 1);
+        assert!(!graphics.active.contains_key("image"));
+    }
+
+    #[test]
     fn inline_images_survive_scrolling_offscreen_until_eviction_or_resize() {
         use ghostty_vt::kitty::graphics::{RustPngDecoder, set_png_decoder};
         set_png_decoder(Some(Box::new(RustPngDecoder::new()))).unwrap();
@@ -914,7 +1010,7 @@ mod tests {
         let mut paint = |strips: &[Strip]| {
             let mut out = vec![];
             graphics
-                .paint(strips, &mut buffer, false, &mut out)
+                .paint(strips, &[], &mut buffer, false, &mut out)
                 .unwrap();
             out
         };
@@ -962,7 +1058,9 @@ mod tests {
         assert!(term.kitty_graphics().unwrap().image(1).is_none());
         assert!(term.kitty_graphics().unwrap().image(2).is_some());
         let mut reset = vec![];
-        graphics.paint(&[], &mut buffer, true, &mut reset).unwrap();
+        graphics
+            .paint(&[], &[], &mut buffer, true, &mut reset)
+            .unwrap();
         term.vt_write(&reset);
         assert!(term.kitty_graphics().unwrap().image(2).is_none());
     }
@@ -1092,7 +1190,7 @@ mod tests {
                 let pixels = (f64::from(side) * zoom).round() as u32;
                 let mut bytes = vec![];
                 graphics
-                    .paint(&strips, &mut buffer, false, &mut bytes)
+                    .paint(&strips, &[], &mut buffer, false, &mut bytes)
                     .unwrap();
                 assert_eq!(buffer[(39, 11)].bg, Color::Blue);
                 term.vt_write(&bytes);
@@ -1107,7 +1205,7 @@ mod tests {
                 assert_eq!(top, (24 * u32::from(cell.1) - pixels) / 2);
                 bytes.clear();
                 graphics
-                    .paint(&strips, &mut buffer, false, &mut bytes)
+                    .paint(&strips, &[], &mut buffer, false, &mut bytes)
                     .unwrap();
                 assert!(bytes.is_empty());
             }
@@ -1144,7 +1242,7 @@ mod tests {
             )];
             let mut bytes = vec![];
             graphics
-                .paint(&strips, &mut buffer, false, &mut bytes)
+                .paint(&strips, &[], &mut buffer, false, &mut bytes)
                 .unwrap();
             assert_eq!(
                 String::from_utf8_lossy(&bytes).contains("a=t,"),
@@ -1228,11 +1326,11 @@ mod tests {
         let mut out = Vec::new();
         let strips = [strip];
         Graphics::default()
-            .paint(&strips, &mut buffer, false, &mut out)
+            .paint(&strips, &[], &mut buffer, false, &mut out)
             .unwrap();
         assert!(out.is_empty());
         Graphics::new(Some((8, 16)))
-            .paint(&strips, &mut buffer, false, &mut out)
+            .paint(&strips, &[], &mut buffer, false, &mut out)
             .unwrap();
         let data = String::from_utf8(out).unwrap();
         assert!(data.contains(&format!(
