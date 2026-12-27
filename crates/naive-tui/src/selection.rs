@@ -32,6 +32,13 @@ impl Gesture {
         }))
     }
 
+    pub fn active_document(&self) -> Option<(naive_client::PanelId, i64)> {
+        match self {
+            Self::Document(d) => d.active(),
+            Self::Screen(_) => None,
+        }
+    }
+
     pub fn valid(&self, hits: &Hits) -> bool {
         match self {
             Self::Screen(p) => hits.text_region(p.region.as_position()) == Some(p.region),

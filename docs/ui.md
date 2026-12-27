@@ -1582,7 +1582,7 @@ Use `ui.document { key = "live", buffer = log, follow = true }` to start at the 
 
 Lua owns projections, default keys, actions and clipboard policy. Inbox and Review both need source positions after wrapping, even with gutters, tabs and wide text. Rust supplies a native document view with cell intervals for those positions.
 
-**Mouse selection.** Drag with the left mouse button to select source characters. Releasing copies the same text as a characterwise visual yank to the unnamed register and clipboard, leaving the reader in Visual mode. Extend with `j`, `k` or `w`, swap ends with `o`, yank to a register with `"ay` or clear with `Esc`. A drag skips gutters, prefixes, fills and suffixes and includes an image label once across all its rows. It emits [`yank`](#registers) and bypasses `selection.finish`. Escape or loss of focus during a drag cancels it. If the presented reader or buffer revision changes, the drag expires.
+**Mouse selection.** Drag with the left mouse button to select source characters. Releasing copies the same text as a characterwise visual yank to the unnamed register and clipboard, leaving the reader in Visual mode. Extend with `j`, `k` or `w`, swap ends with `o`, yank to a register with `"ay` or clear with `Esc`. A drag skips gutters, prefixes, fills and suffixes and includes an image label once across all its rows. Dragging entirely in empty space leaves the selection and registers unchanged. A new drag temporarily hides the previous highlight in that reader. A successful drag focuses the document before emitting [`yank`](#registers) and bypasses `selection.finish`. Escape or loss of focus during a drag cancels it. If the presented reader or buffer revision changes, the drag expires.
 
 ### Text mappings
 

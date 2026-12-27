@@ -356,7 +356,6 @@ return function(lent, entry_for)
       policies[view] = nil
       motion.kind, motion.find = motion.shape, reader.find
       apply(motion)
-      return motion.selected
     end
 
     function spec.input(sequence, row, operator, resume, range)

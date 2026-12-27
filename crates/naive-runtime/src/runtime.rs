@@ -1602,7 +1602,8 @@ impl Runtime {
                 let Some((callback, motion)) = doc.drag(&self.lua, &range)? else {
                     return Ok(Effect::None);
                 };
-                self.list_action(app, panel, callback, motion)
+                app.dispatch(Command::FocusPanel(panel));
+                self.call(app, callback, motion)
             }
             UiEvent::ReaderAction(id) => {
                 let run = self.modal.take_action(id)?;

@@ -241,7 +241,6 @@ impl Mount {
         motion.set("cursor", layout.point(lua, &cursor)?)?;
         motion.set("shape", name(selection.shape))?;
         motion.set("text", layout.source.copy(&selection))?;
-        motion.set("selected", layout.key(cursor.row))?;
         Ok(Some((self.frame.get("drag")?, motion)))
     }
 

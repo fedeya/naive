@@ -326,3 +326,86 @@ find("XXX")
 app:drag(0, 0, 6, 0)
 eq("changed", copied())
 visual("changed")
+
+app = naive.headless.new({ width = 48, height = 12 })
+app:open("/work/space")
+app:feed("<Esc>")
+app:lua([[
+  local ui = naive.ui
+  local res = naive.resources.create { render = function() end }
+  local doc = naive.buffers.get_or_create(res, "short")
+  doc:replace {
+    { id = "short", lines = {
+      { id = "first", text = "PRECIOUS" },
+      { id = "second", text = "line" },
+      { id = "blank", text = "" },
+      { id = "last", text = "end" },
+    } },
+  }
+  ui.root(function() return ui.document { key = "short", buffer = doc } end)
+]])
+app:feed("gg0v$y")
+eq("PRECIOUS", copied())
+local function empty_drag(x, y, tx, ty)
+  app:drag(x, y, tx, ty)
+  eq("PRECIOUS", copied())
+  app:lua('assert(not naive.ui.cursor().anchor and naive.registers.get().text == "PRECIOUS")')
+end
+empty_drag(0, 5, 1, 5)
+empty_drag(7, 1, 4, 1)
+empty_drag(4, 3, 6, 6)
+empty_drag(0, 2, 3, 2)
+app:drag(3, 1, 0, 3)
+eq("e\n\ne", copied())
+app:feed("<Esc>")
+
+local function background(x, y)
+  for col, row, _, _, bg in app:cells() do
+    if col == x and row == y then return bg end
+  end
+  error("missing cell")
+end
+app:drag(0, 1, 3, 1)
+eq("line", copied())
+local selected, plain = background(0, 1), background(6, 1)
+assert(plain ~= selected)
+mouse("Down", 0, 3)
+eq(selected, background(0, 1))
+mouse("Drag", 2, 3)
+eq(plain, background(0, 1))
+eq(plain, background(3, 1))
+eq(selected, background(0, 3))
+app:feed("<Esc>")
+mouse("Up", 2, 3)
+eq(selected, background(0, 1))
+eq(plain, background(0, 3))
+eq("line", copied())
+
+app = naive.headless.new({ width = 120, height = 24 })
+app:open("/work/focus")
+app:feed("<Esc>")
+app:lua([[
+  local res = naive.resources.create {
+    render = function(win) return naive.ui.document { key = "notes", buffer = win.primary } end,
+  }
+  local notes = naive.buffers.get_or_create(res, "notes")
+  notes:replace { { id = "a", lines = { { id = "title", text = "Drag here" } } } }
+  previous = naive.windows.current().id
+  naive.windows.open(notes, { split = "right" })
+]])
+app:lua([[
+  target = naive.windows.current().id
+  naive.windows.focus(previous)
+  local emit = naive.emit
+  naive.emit = function(name, event)
+    if name == "yank" then emitted = naive.windows.current().id end
+    return emit(name, event)
+  end
+  naive.on("yank", function() delivered = naive.windows.current().id end)
+]])
+app:lua("assert(previous ~= target and naive.windows.current().id == previous)")
+local dx, dy = find("Drag here")
+app:drag(dx + 12, dy, dx + 14, dy)
+app:lua("assert(naive.windows.current().id == previous and not emitted)")
+eq("Drag", select("Drag here", "Drag"))
+app:lua("assert(emitted == target and delivered == target, tostring(emitted)..'/'..tostring(delivered)..' vs '..target)")

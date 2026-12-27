@@ -77,7 +77,34 @@ impl Press<Drag> {
             && self.head.is_none_or(|at| self.endpoint(hits, at).is_some())
     }
 
+    pub fn active(&self) -> Option<(PanelId, i64)> {
+        self.head
+            .map(|_| (self.source.panel, self.source.generation))
+    }
+
+    fn covers_source(&self, hits: &Hits, head: Position) -> bool {
+        let a = (self.origin.y, self.origin.x);
+        let b = (head.y, head.x);
+        let (start, end) = (a.min(b), a.max(b));
+        hits.documents.iter().any(|(id, rect, row)| {
+            *id == self.source.panel
+                && row.generation == self.source.generation
+                && row.revision == self.source.revision
+                && (start.0..=end.0).contains(&rect.y)
+                && (row.row_index.is_some()
+                    || row.cells.iter().any(|(cols, bytes)| {
+                        !bytes.is_empty()
+                            && !cols.is_empty()
+                            && (rect.y, rect.x + cols.start as u16) <= end
+                            && (rect.y, rect.x + cols.end as u16) > start
+                    }))
+        })
+    }
+
     pub fn finish(&self, hits: &Hits, head: Position) -> Follow {
+        if !self.covers_source(hits, head) {
+            return Follow::Dismiss;
+        }
         let Some((_, row, x)) = self.endpoint(hits, head) else {
             return Follow::Dismiss;
         };
@@ -93,7 +120,10 @@ impl Press<Drag> {
     }
 
     pub fn draw(&self, hits: &Hits, buffer: &mut Buffer, palette: &Palette) {
-        let Some((y, cursor, x)) = self.head.and_then(|at| self.endpoint(hits, at)) else {
+        let Some(head) = self.head.filter(|&at| self.covers_source(hits, at)) else {
+            return;
+        };
+        let Some((y, cursor, x)) = self.endpoint(hits, head) else {
             return;
         };
         let Some((origin, _, _)) = self.endpoint(hits, self.origin) else {

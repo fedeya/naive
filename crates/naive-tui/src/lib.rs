@@ -435,7 +435,13 @@ impl Tui {
                 app,
                 &mut self.editors,
                 &mut self.transcripts,
-                self.appearance,
+                view::Options {
+                    appearance: self.appearance,
+                    document_drag: self
+                        .press
+                        .as_ref()
+                        .and_then(selection::Gesture::active_document),
+                },
                 workspace,
                 &mut self.children,
             );
