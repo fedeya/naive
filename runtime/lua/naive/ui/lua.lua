@@ -16,22 +16,17 @@ function M.output(text, failed, back)
     } },
     render = function(ctx)
       local columns = math.max(3, ui.cells(0.9, ctx.width))
-      local limit = math.max(3, ui.cells(0.9, ctx.height))
       local rows = 0
       for line in (text .. "\n"):gmatch("(.-)\n") do
-        rows = rows + math.max(1, math.ceil(naive.str.width(line) / (columns - 2)))
-        if rows >= limit - 2 then break end
+        rows = rows + math.max(1, math.ceil(naive.str.width(line) / math.max(1, columns - 4)))
+        if rows >= ctx.height then break end
       end
-      return {
-        width = columns,
-        height = math.min(limit, rows + 2),
-        view = ui.frame {
-          ui.text(text, { wrap = true, offset = offset, on_scroll = move, on_click = close }),
-          title = failed and " Lua error " or " Lua output ",
-          style = failed and "removed" or "info",
-          footer = " j/k scroll   Esc " .. (back and "back " or "close "),
-        },
-      }
+      return ui.card.float(ctx, {
+        width = columns, rows = rows, max_height = 0.9, inset = true, scroll = true,
+        title = failed and { ui.span("Lua error", "removed", true) } or "Lua output",
+        hints = { { "j/k", "scroll" }, { "Esc", back and "back" or "close" } },
+        ui.text(text, { wrap = true, offset = offset, on_scroll = move, on_click = close }),
+      })
     end,
   }
 end
@@ -75,8 +70,10 @@ function M.scratch(execute)
       ["<C-v>"] = function() anchor = not anchor and current or nil end,
     } },
     render = function(ctx)
+      local columns = math.max(3, ui.cells(0.9, ctx.width))
       local height = math.max(5, ui.cells(0.8, ctx.height))
-      local page = height - 2
+      local space = height >= 16 and 1 or 0
+      local page = height - 2 - 4 * space
       local top = math.max(1, math.min(current - page // 2, #lines - page + 1))
       local first, last = range()
       local body = {}
@@ -89,12 +86,15 @@ function M.scratch(execute)
         }
       end
       return {
-        width = 0.9, height = height,
-        view = ui.frame {
-          ui.column(body), title = " Lua scratch ",
-          status = anchor and (" Lines %d–%d "):format(first, last) or " All lines ",
-          footer = " ^R run   ^V select   ↑↓ move   Enter add   ^D delete   Esc close ",
-          style = "accent",
+        width = columns, height = height,
+        view = ui.card {
+          width = columns, title = "Lua scratch", pad = space, gap = space,
+          status = anchor and ("Lines %d–%d"):format(first, last) or "All lines",
+          hints = {
+            { "^R", "run" }, { "^V", "select" }, { "↑↓", "move" }, { "Enter", "add" }, { "^D", "delete" },
+            { "Esc", "close" },
+          },
+          ui.column(body),
         },
       }
     end,

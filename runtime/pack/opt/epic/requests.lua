@@ -214,7 +214,7 @@ function M.open(target)
   end
   local path = choices[1]
   if #choices > 1 then
-    path = ui.select(choices, { prompt = "Review evidence", action = "open" })
+    path = ui.select(choices, { preset = "select", prompt = "Review evidence", action = "open" })
   end
   if not path then
     return

@@ -496,9 +496,44 @@ end
 
 A key maps to a name in `picker.actions` or to a function that receives the picker. Use `opts.keys` with the same shape for a single picker. The layout receives the screen size, the `total` rows before filtering, and whether the picker is `loading` or can show a `preview`. Replace `picker.row` to draw rows your own way.
 
-Standard pickers fit within 64 columns and 16 rows. Short lists shrink to fit their items. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. The expanded session picker uses up to 112 columns and 24 rows. All layouts shrink on smaller screens and keep their size while filtering.
+Pass `preset` to choose where and how large a picker opens.
 
-For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the preview border.
+| Preset | Layout | Bundled examples |
+|---|---|---|
+| `select` | Centered, 44 to 54 columns and as tall as its choices. Long details move below their labels. | `:agent`, delete a session |
+| `dropdown` | 70 columns near the top, with up to 14 results. A preview takes five rows below them when eight results still fit, or all of a shorter list. | Projects, new session, links |
+| `wide` | About 90% of the width and 80% of the height, up to 180×48. The preview takes 60% beside the list, or the space below it on narrow screens. | Sessions, skills, worktrees |
+| `ivy` | A full-width drawer above the statusline, 40% of the height. | None |
+| `corner` | 34 to 40 columns at the top right. The workspace keeps its colors. | `:colorscheme` |
+
+```lua
+naive.ui.select(files, { prompt = "Files", preset = "ivy" }, open)
+```
+
+Presets are functions in `picker.presets` that receive the same context as `picker.layout` and return a layout. Pass a function to adjust one, or add your own by name. An unknown name is an error.
+
+```lua
+local picker = require("naive.ui.picker")
+
+picker.presets.right = function(ctx)
+  local layout = picker.presets.corner(ctx)
+  layout.width, layout.height, layout.dim = 50, ctx.height - 2, true
+  return layout
+end
+
+-- Open every picker as a drawer.
+local layout = picker.layout
+picker.layout = function(ctx)
+  ctx.preset = "ivy"
+  return layout(ctx)
+end
+```
+
+Without a preset, a picker fits within 64 columns and 12 results. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. `expanded = true` uses `wide`. Screens with at least 20 rows add a blank row at each end and above the hints, unless a height limit would then hide results. All layouts shrink on smaller screens and keep their size while filtering.
+
+A layout can also set `anchor` with `x` and `y` offsets from that corner, `dim = false` to leave the workspace undimmed, `background` to choose the [surface](#passive-floats), `stacked` to put details below labels, and `details` to keep them beside the labels in lists narrower than 46 columns. The context adds `content_width`, the columns that show every row in full, and `details`, whether any row has one.
+
+For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the margins around the preview. Set `pad = 1` for a blank row at the top and bottom of the picker and above its hints, taken from its height.
 
 ```lua
 local picker = require("naive.ui.picker")
@@ -530,8 +565,9 @@ end)
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
 - `opts.format_item(item)` returns a label and optionally a detail string and a marker. The marker is a boolean, or a span one cell wide to show instead of the dot. It defaults to `tostring`. The fuzzy matcher searches the label, and also the detail with `opts.search_detail = true`. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
-- Use `opts.max_width` and `opts.max_height` to limit the standard layout in terminal cells, including borders. The subagent picker uses 64 columns and 12 rows for up to eight visible results.
-- Set `opts.expanded = true` to reserve space for a preview and show each detail below its label. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
+- Set `opts.preset` to a name in `picker.presets` or to a layout function. See the [preset table](#move-and-edit-in-the-picker).
+- Use `opts.max_width` and `opts.max_height` to limit the bundled layouts in terminal cells, including margins.
+- Set `opts.expanded = true` to show each detail below its label. It uses the `wide` preset unless you pass another one. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
 - `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
 - `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs. `opts.on_empty()` runs when filtering removes the last match.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
@@ -613,12 +649,17 @@ Use `ui.float` for both dialogs and passive views. With `focusable = false`, a f
 local ui = naive.ui
 local remove = ui.float {
   focusable = false, anchor = "top-right", x = 1, y = 1,
-  width = 18, height = 1, view = ui.text("  Press ? for help"),
+  width = 18, height = 1, background = "popover", view = ui.text("  Press ? for help"),
 }
 naive.defer(2000, remove)
 ```
 
-For a dynamic view, pass `render(ctx)` in place of the position, size and view. Return `{ width, height, view, anchor, x, y }` or nil to hide the float for this frame. An optional second result requests a redraw after that many milliseconds. The earliest request wins. The context includes the screen size, monotonic `elapsed_ms` since workspace startup, a `dialog` flag and the [pending key context](#key-preview) in `keys` after the configured delay. Renderers can read session snapshots and history.
+For a dynamic view, pass `render(ctx)` in place of the position, size and view. Return `{ width, height, view, anchor, x, y, background }` or nil to hide the float for this frame. An optional second result requests a redraw after that many milliseconds. The earliest request wins. The context includes the screen size, monotonic `elapsed_ms` since workspace startup, a `dialog` flag and the [pending key context](#key-preview) in `keys` after the configured delay. Renderers can read session snapshots and history.
+
+Two independent settings control how a float stands out.
+
+- `background` names the highlight group that paints its surface. It defaults to `float`, which is tuned for a dimmed workspace. The bundled key preview, notifications, `:colorscheme` and `:resize` use `popover`, which stays distinct from an undimmed conversation in light themes. Any group with a background works, including your own.
+- `dim` darkens the workspace behind a dialog and defaults to true. Passive floats never dim it.
 
 Both kinds of floats accept `anchor` values `"top-left"`, `"top-right"`, `"bottom-left"` and `"bottom-right"`. Offsets count inward from that corner and default to zero. Without an anchor, coordinates start at the top left and each omitted coordinate centers that axis.
 
@@ -947,18 +988,25 @@ return function()
         lines[#lines + 1] = { ui.span(" " .. key .. "  ", "accent", true), ui.span(path) }
       end
       table.sort(lines, function(a, b) return a[1].text < b[1].text end)
-      return {
-        width = math.min(40, ctx.width), height = #lines + 2,
-        view = ui.frame { ui.text(lines), title = " Jump to ", style = "accent" },
-      }
+      return ui.card.float(ctx, {
+        ui.text(lines), rows = #lines, width = math.min(40, ctx.width), title = "Jump to", hints = { { "q", "close" } },
+      })
     end,
   })
 end
 ```
 
-`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. On terminals that draw images, `cell` has the `width` and `height` of a cell in pixels. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. Build the view from `ui.row`, `ui.column` and these nodes.
+`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. On terminals that draw images, `cell` has the `width` and `height` of a cell in pixels. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. A dialog without a `ui.frame` or card can be a single row tall. One with a frame keeps at least three. Set `dim = false` to keep the workspace colors visible behind it, and `background = "popover"` for a surface that suits them. Build the view from `ui.row`, `ui.column` and these nodes.
 
-- `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
+- [`ui.card { child, width = ..., title = ..., status = ..., hints = { { "Enter", "open" }, { "q", "close" } } }`](../runtime/lua/naive/ui/card.lua) gives a dialog the same borderless surface as the bundled ones. It reserves the first row for the title and the last for the hints, plus one cell on each side. The last hint stays at the right edge. Hints that do not fit are dropped from the middle. Set `margin` to move the labels inward, `inset = true` to align the contents with them, and `pad = 1` to add a blank row at both ends, or `pad = { 1, 0 }` for each one. `gap = 1` separates the contents from the title and the hints, and `footer` replaces the hints with your own line. A card has no color of its own. The float around it sets the [background](#passive-floats).
+  - `ui.card.border` is the border of every card, `"none"` by default. This line in `init.lua` boxes the bundled dialogs, pickers and key preview. Set `border` on a card to override it. The line uses cells that a card already leaves blank, so sizes stay the same.
+
+    ```lua
+    naive.ui.card.border = "rounded"
+    ```
+
+  - `ui.card.float(ctx, { child, rows = #lines, width = 64, title = ..., hints = ... })` returns a complete float view around a card. It adds blank rows where the screen allows them, so contents need no spacing of their own. It accepts the labels of a card, `max_height` and the position, `dim` and `background` of a float. Contents that overflow use every row unless you set `scroll = true`, which keeps the blank rows for contents with an `offset`. Read `view.rows` for the rows left for the contents, which is the page size when scrolling.
+- `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` reserves one cell around a child for its labels and border. Set `border` to `"none"`, `"single"`, `"rounded"` or `"double"`. It defaults to `"none"`, which leaves those cells blank. Labels and contents stay in place with every border. `style` colors the line. An unknown name is an error.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step, at)` receive the mouse. `at` has the pointer position `x`, `y` and the view's `width`, `height`, all in cells.
 - `ui.markdown(text, width, opts)` wraps Markdown for `ui.text`. Set `bold = true` or map highlight groups with `styles = { ["markdown.code"] = "info" }`. For custom presentation, `naive.markdown.layout(text, width)` returns the same underlying layout used by messages and previews. Every row of a heading has its level in `line.heading`, so a plugin can restyle sections, list them or jump between them. GitHub alerts such as `> [!WARNING]` use the groups `markdown.note`, `markdown.tip`, `markdown.important`, `markdown.warning` and `markdown.caution`.
 - `naive.syntax.highlight(text, language, width?)` returns styled lines without padding or backgrounds. Omit the width for an inline command, or pass a width to wrap code by grapheme after highlighting. Unknown languages produce plain text.
@@ -1357,7 +1405,7 @@ require("naive.defaults").setup {
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn until the user moves, even while the whole conversation fits, and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
 - Lua controls the outer placement of each group. The client controls its internal splits. Each leaf needs at least 12 columns and four rows. A split reserves one additional column or row between its children. When a resize leaves too little room, the group shows its selected leaf until it fits again.
-- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives all visible workspace and window dividers as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` when no area is focused. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (default `accent`) to show focus. With two windows the left window lights the top half of a vertical divider, and the right window lights the bottom half. With stacked windows the upper window lights the left half and the lower window lights the right half. With more windows the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A window group with a single visible window has no internal separator.
+- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives all visible workspace and window dividers as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` when no area is focused. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (a blend of `accent` and `border`) to show focus. A single divider stays neutral, since it touches both sides and the background already dims on the one without focus. With more dividers the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A window group with a single visible window has no internal separator.
 - `title` names the window in the status line. The host leaves headings to the Lua renderer. The default layout only shows a position label when reading earlier output, selecting turns or zooming. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
 ### Resizable workspace regions
@@ -1668,7 +1716,7 @@ Lua owns projections, default keys, actions and clipboard policy. Inbox and Revi
 
 - Search ignores case unless the text has an uppercase letter. It wraps around the ends and says so. Enter with an empty field repeats the last search. Without a match the cursor stays in place.
 - It covers what the reader shows. That includes wrapped lines, table cells and image labels, and leaves out borders, gutters, link addresses that Naive adds and the contents of closed folds. A match has to fit in one logical line and one table cell.
-- Every reader keeps its own last search and highlighted matches, even when two readers share a buffer. Any other cursor movement clears the highlights and `n` brings them back. The highlight groups are `search` and `search.current`.
+- Every reader keeps its own last search and highlighted matches, even when two readers share a buffer. Any other cursor movement clears the highlights and `n` brings them back. The highlight groups are `search` and `search.current`. `search.bar` colors the row where you type.
 - In a document `n` never answers a request. Use `<leader>an` there. Outside documents `n` still declines.
 
 [`naive.search`](../runtime/lua/naive/search.lua) is a plugin over the following calls. Replace a key globally with `naive.keymap.set`, or bind `require("naive.search").forward`, `backward`, `next` or `previous` elsewhere.
@@ -1952,7 +2000,16 @@ Run `:colorscheme` to preview a scheme as you move with the arrow keys or filter
 
 The short names `rose-pine`, `catppuccin` and `tokyonight` select Main, Mocha and Night respectively. `dawn` selects `rose-pine-dawn`. The picker and `naive.colorscheme()` use the full names.
 
-The three ports use the resolved highlights from Neovim 0.12.6 with default plugin settings. The base, panel, surface and selection use the backgrounds of `Normal`, `StatusLine`, `CursorLine` and `Visual`. Diffs use `DiffAdd` and `DiffDelete`. Syntax uses Tree-sitter groups such as `@keyword` and `@string`. Naive maps its own controls and accents to the palettes. The colors ship with Naive and require no Neovim installation.
+The three ports use the resolved highlights from Neovim 0.12.6 with default plugin settings. The base, panel, surface and selection use the backgrounds of `Normal`, `StatusLine`, `CursorLine` and `Visual`, except that Rosé Pine takes its panel from the palette's darker `_nc` background so the sidebar stays distinct after dimming. Dialogs use the `float` highlight, lifted from the base toward the text in dark schemes and toward white in light ones. Diffs use `DiffAdd` and `DiffDelete`. Syntax uses Tree-sitter groups such as `@keyword` and `@string`. Naive maps its own controls and accents to the palettes. The colors ship with Naive and require no Neovim installation.
+
+**Breaking change for custom schemes.** `float` used to link to `panel`. It is now derived from `base` and `text`, so a scheme that only sets `panel` no longer colors its dialogs. Link the group again to keep the previous look. Link `popover` too if the scheme is light.
+
+```lua
+return {
+  colors = { panel = "#1b1a24" },
+  highlights = { float = { link = "panel" } },
+}
+```
 
 A live choice lasts for the workspace. To set your startup scheme, put this in `init.lua`:
 

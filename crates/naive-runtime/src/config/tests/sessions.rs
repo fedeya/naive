@@ -120,7 +120,7 @@ fn titles(runtime: &mut Runtime, app: &mut App) -> Vec<String> {
     let rows = shown(runtime, app).rows;
     rows.iter()
         .step_by(2)
-        .map(|row| row.chars().skip(4).collect())
+        .map(|row| row.chars().skip(3).collect())
         .collect()
 }
 

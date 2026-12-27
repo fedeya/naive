@@ -16,14 +16,12 @@ function M.rename()
         naive.tabs.rename(name)
       end,
     } },
-    render = function()
-      return {
-        width = 0.48, height = 3,
-        view = ui.frame {
-          ui.field { placeholder = "Leave empty for automatic title" },
-          title = { ui.span(" Rename tab ", "info", true) },
-        },
-      }
+    render = function(ctx)
+      return ui.card.float(ctx, {
+        width = 0.48, rows = 1, title = "Rename tab", inset = true,
+        hints = { { "Enter", "rename" }, { "Esc", "cancel" } },
+        ui.field { placeholder = "Leave empty for automatic title" },
+      })
     end,
   }
 end

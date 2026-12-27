@@ -27,7 +27,7 @@ local function standalone(host) return { name = "No project", path = "", host = 
 ---@param choose fun(item: Naive.Project)
 ---@param hosts (string|false)[] Where a typed path can be.
 local function directories(source, opts, choose, hosts)
-  opts.placeholder = "Name or path…"
+  opts.preset, opts.placeholder = "dropdown", "Name or path…"
   opts.empty = "No matches. Try ~/ or an absolute path."
   opts.format_item = function(item)
     local name = projects.on(item.name, item.host)
@@ -52,7 +52,7 @@ function M.projects()
   local items = projects.recent()
   if #items == 0 then return naive.notify("No open projects · use :new") end
   naive.ui.select(items, {
-    prompt = "Switch project", action = "switch", search_detail = true,
+    preset = "dropdown", prompt = "Switch project", action = "switch", search_detail = true,
     placeholder = "Search open projects…", empty = "No matching project. Use :new to start one.",
     format_item = function(session)
       return projects.on(session.project, session.host), short(session.root, session.host), session.active
@@ -155,7 +155,7 @@ function M.open()
   if #live == 0 then return naive.notify("No running terminals") end
   local current = naive.terminals.current()
   naive.ui.select(live, {
-    prompt = "Running terminals", action = "resume", search_detail = true,
+    preset = "dropdown", prompt = "Running terminals", action = "resume", search_detail = true,
     placeholder = "Search by program or path…", empty = "No matching terminals.",
     format_item = function(term)
       local program = editor.shared(term) and "nvim" or term.process or term.command[1] or "shell"
@@ -199,7 +199,7 @@ function M.requests()
     end
   end
   naive.ui.select(choices, {
-    header = "Pending requests", prompt = "Choose a response", action = dialogs and "select" or "respond",
+    preset = "wide", header = "Pending requests", prompt = "Choose a response", action = dialogs and "select" or "respond",
     format_item = function(choice)
       local item = choice.request
       if not choice.action then return item.title, item.description end
@@ -219,7 +219,7 @@ end
 ---@param option Naive.SessionOption
 local function choose_value(option)
   naive.ui.select(option.choices, {
-    header = option.name, prompt = "Applies to this session", action = "select",
+    preset = "select", header = option.name, prompt = "Applies to this session", action = "select",
     start_on_marked = true,
     format_item = function(choice)
       return choice.label, choice.detail, choice.id == option.value
@@ -236,7 +236,7 @@ function M.agent(backend, options)
   if session.busy then return naive.notify("Wait for the current turn to finish before switching agents") end
   if backend then return naive.sessions.set_backend(backend, options) end
   naive.ui.select(naive.backends.list(session.host), {
-    header = "Agent", prompt = session.saved and "Share recent chat on next send" or "Answers this session", action = "select",
+    preset = "select", header = "Agent", prompt = session.saved and "Share recent chat on next send" or "Answers this session", action = "select",
     start_on_marked = true,
     format_item = function(name)
       return conversation.agent(name), nil, name == session.provider
@@ -259,7 +259,7 @@ function M.options(id)
     return naive.notify("Not available for this session · " .. id)
   end
   naive.ui.select(options, {
-    header = "Agent", prompt = "Change an option", action = "choose",
+    preset = "select", header = "Agent", prompt = "Change an option", action = "choose",
     format_item = function(option) return option.name, option.label end,
   }, function(option)
     if option then choose_value(option) end

@@ -45,7 +45,7 @@ local function open()
           },
           title = " Run ", status = " " .. status .. " ",
           footer = process and " Ctrl-c stop " or " Esc Esc close ",
-          style = "accent",
+          border = "rounded", style = "accent",
         },
       }
     end,

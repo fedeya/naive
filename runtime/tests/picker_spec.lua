@@ -8,8 +8,12 @@ map("n", "P", function()
   end)
 end)
 
+local picker = require("naive.ui.picker")
+
+local function use_layout(layout) picker.layout = layout end
+
 local function label(row)
-  return (row:gsub("^▌", ""):match("^%s*(.-)%s*$"))
+  return row:match("^%s*(.-)%s*$")
 end
 
 t.describe("Picker", function()
@@ -57,22 +61,23 @@ t.describe("Picker", function()
     items = {}
     for i = 1, 60 do items[i] = tostring(i) end
     app:feed("P")
-    local wide = app:dialog(200, 60)
-    t.eq({ 64, 16, 68, 22 }, { wide.width, wide.height, wide.x, wide.y })
+    local wide = assert(app:dialog(200, 60))
+    t.eq({ 64, 19, 68, 20 }, { wide.width, wide.height, wide.x, wide.y })
     local narrow = app:dialog(60, 14)
     t.eq({ 50, 12 }, { narrow.width, narrow.height })
     app:feed("<C-c>")
     items = { "one" }
     app:feed("P")
     local short = app:dialog(200, 60)
-    t.eq({ 64, 5, wide.y }, { short.width, short.height, short.y })
+    t.eq({ 64, 8, wide.y }, { short.width, short.height, short.y })
     app:filter("missing")
-    t.eq(short.height, app:dialog(200, 60).height)
+    local filtered = assert(app:dialog(200, 60))
+    t.eq({ short.height, short.y }, { filtered.height, filtered.y })
   end)
 
   t.it("resizes a fractional picker and measures its preview inside the dialog", function(app)
     local layout = { width = 0.8, height = 0.5, preview = "right", preview_size = 0.25 }
-    require("naive.ui.picker").layout = function() return layout end
+    use_layout(function() return layout end)
     items = {}
     for i = 1, 30 do items[i] = tostring(i) end
     local preview
@@ -96,8 +101,211 @@ t.describe("Picker", function()
     t.eq(5, app:dialog(80, 32).selected)
   end)
 
+  t.it("takes vertical padding from the picker height", function(app)
+    local layout = { width = 0.8, height = 20, preview = "right", preview_size = 0.25, pad = 1 }
+    use_layout(function() return layout end)
+    items = {}
+    for i = 1, 30 do items[i] = tostring(i) end
+    local preview
+    options = { preview = function(item, size)
+      preview = size
+      return item
+    end }
+    app:feed("P")
+    local side = assert(app:dialog(120, 40))
+    t.eq({ 20, 13 }, { side.height, #side.rows })
+    t.eq({ width = 20, height = 15 }, preview)
+    layout.preview, layout.preview_size = "below", 8
+    local below = assert(app:dialog(120, 40))
+    t.eq({ 20, 6 }, { below.height, #below.rows })
+    t.eq({ width = 92, height = 5 }, preview)
+  end)
+
+  local function numbered(count, detail)
+    items = {}
+    for i = 1, count do items[i] = "item " .. i end
+    return function(item) return item, detail end
+  end
+
+  local function box(app, columns, rows)
+    local dialog = assert(app:dialog(columns, rows))
+    return { dialog.x, dialog.y, dialog.width, dialog.height }, dialog
+  end
+
+  t.it("fits the select preset to its choices", function(app)
+    options = { preset = "select", format_item = numbered(3) }
+    app:feed("P")
+    t.eq({ 38, 11, 44, 10 }, (box(app, 120, 32)))
+    t.eq({ 2, 3, 44, 7 }, (box(app, 48, 14)))
+    app:feed("<C-c>")
+    options = { preset = "select", format_item = numbered(2, ("detail "):rep(9)) }
+    app:feed("P")
+    local bounds, stacked = box(app, 120, 32)
+    t.eq({ 33, 10, 54, 11 }, bounds)
+    t.eq(4, #stacked.rows)
+    assert(stacked.rows[2]:find("detail", 1, true))
+  end)
+
+  t.it("opens the dropdown preset near the top and keeps it there", function(app)
+    options = { preset = "dropdown", format_item = numbered(40) }
+    app:feed("P")
+    local bounds, long = box(app, 120, 36)
+    t.eq({ 25, 6, 70, 21 }, bounds)
+    t.eq(14, #long.rows)
+    app:filter("item 7")
+    t.eq(bounds, (box(app, 120, 36)))
+    local small = assert(app:dialog(60, 14))
+    assert(small.y + small.height <= 14 and #small.rows > 0)
+    app:feed("<C-c>")
+    options = { preset = "dropdown", format_item = numbered(2) }
+    app:feed("P")
+    t.eq({ 25, 6, 70, 9 }, (box(app, 120, 36)))
+  end)
+
+  t.it("gives the wide preset a preview beside or below its list", function(app)
+    local preview
+    options = { preset = "wide", format_item = numbered(40), preview = function(item, size)
+      preview = size
+      return item
+    end }
+    app:feed("P")
+    local bounds, side = box(app, 160, 44)
+    t.eq({ 9, 4, 141, 35 }, bounds)
+    assert(side.preview_x > side.x + 50)
+    t.eq({ width = 81, height = 30 }, preview)
+    local large = assert(app:dialog(260, 80))
+    t.eq({ 180, 48 }, { large.width, large.height })
+    local below = assert(app:dialog(90, 30))
+    t.eq(83, below.width)
+    assert(below.preview_y > below.y + #below.rows)
+    t.eq(nil, app:dialog(80, 14).preview)
+  end)
+
+  t.it("uses the wide preset for expanded pickers without one", function(app)
+    options = { expanded = true, format_item = numbered(5, "detail") }
+    app:feed("P")
+    local bounds, expanded = box(app, 120, 40)
+    t.eq({ 5, 4, 110, 32 }, bounds)
+    t.eq(10, #expanded.rows)
+    app:feed("<C-c>")
+    options.preset = "dropdown"
+    app:feed("P")
+    t.eq(70, assert(app:dialog(120, 40)).width)
+  end)
+
+  t.it("anchors ivy above the statusline and corner at the right", function(app)
+    options = { preset = "ivy", format_item = numbered(40) }
+    app:feed("P")
+    t.eq({ 0, 21, 120, 14 }, (box(app, 120, 36)))
+    app:feed("<C-c>")
+    options = { preset = "corner", format_item = numbered(5) }
+    app:feed("P")
+    t.eq({ 84, 1, 34, 12 }, (box(app, 120, 36)))
+    app:feed("<C-c>")
+    options.format_item = numbered(5, "dark")
+    app:feed("P")
+    assert(app:dialog(120, 36).rows[1]:find("dark", 1, true))
+    local small = assert(app:dialog(40, 12))
+    assert(small.x >= 0 and small.y + small.height < 12)
+  end)
+
+  t.it("never trades results for blank rows when the height is limited", function(app)
+    for _, preset in ipairs({ "default", "select", "dropdown", "wide", "ivy", "corner" }) do
+      for _, preview in ipairs({ false, true }) do
+        for height = 5, 12 do
+          items = { "AAA", "BBB" }
+          options = {
+            preset = preset ~= "default" and preset or nil, max_height = height,
+            preview = preview and tostring or nil,
+          }
+          app:feed("P")
+          local dialog = assert(app:dialog(100, 30))
+          assert(dialog.height <= height, preset .. " " .. dialog.height)
+          t.eq(height == 5 and 1 or 2, #dialog.rows)
+          app:feed("<Down>")
+          dialog = assert(app:dialog(100, 30))
+          t.eq("BBB", label(dialog.rows[dialog.selected]))
+          app:feed("<C-c>")
+        end
+      end
+    end
+  end)
+
+  t.it("limits ivy like the other presets", function(app)
+    options = { preset = "ivy", max_width = 60, max_height = 9, format_item = numbered(40) }
+    app:feed("P")
+    local bounds, small = box(app, 120, 40)
+    t.eq({ 0, 30, 60, 9 }, bounds)
+    t.eq(5, #small.rows)
+    app:feed("<C-c>")
+    options.preview = tostring
+    app:feed("P")
+    t.eq(nil, app:dialog(120, 40).preview)
+    app:feed("<C-c>")
+    options.max_width, options.max_height = nil, nil
+    app:feed("P")
+    assert(app:dialog(120, 40).preview)
+  end)
+
+  t.it("shows a dropdown preview below the results when there is room", function(app)
+    options = { preset = "dropdown", format_item = numbered(3), preview = function(item) return "about " .. item end }
+    app:feed("P")
+    local bounds, tall = box(app, 120, 36)
+    t.eq({ 25, 6, 70, 17 }, bounds)
+    t.eq(3, #tall.rows)
+    assert(tall.preview_y > tall.y + 3)
+    t.eq("about item 1", tall.preview[1])
+    local short = assert(app:dialog(120, 14))
+    t.eq(nil, short.preview)
+    t.eq(3, #short.rows)
+  end)
+
+  t.it("keeps the select width while the match count changes", function(app)
+    options = { preset = "select", prompt = ("p"):rep(39), format_item = numbered(10) }
+    app:feed("P")
+    local all = assert(app:dialog(120, 36))
+    app:filter("item 10")
+    local one = assert(app:dialog(120, 36))
+    t.eq(1, #one.rows)
+    t.eq({ all.x, all.width }, { one.x, one.width })
+  end)
+
+  t.it("composes presets and lets a layout override all of them", function(app)
+    options = { format_item = numbered(5), preset = function(ctx)
+      local layout = picker.presets.dropdown(ctx)
+      layout.width = 50
+      return layout
+    end }
+    app:feed("P")
+    t.eq(50, assert(app:dialog(120, 36)).width)
+    app:feed("<C-c>")
+    picker.presets.tiny = function() return { width = 30, height = 9 } end
+    options.preset = "tiny"
+    app:feed("P")
+    t.eq({ 45, 13, 30, 9 }, (box(app, 120, 36)))
+    local layout = picker.layout
+    use_layout(function(ctx)
+      ctx.preset = "ivy"
+      return layout(ctx)
+    end)
+    t.eq(120, assert(app:dialog(120, 36)).width)
+  end)
+
+  t.it("names an unknown preset in the error", function(app)
+    items, options = { "one" }, { preset = "sidewyas" }
+    app:feed("P")
+    local ok, err = pcall(app.dialog, app, 120, 36)
+    assert(not ok and tostring(err):find("Unknown picker preset sidewyas", 1, true), err)
+  end)
+
+  t.it("shortens a long prompt instead of dropping it", function(app)
+    options = { preset = "select", header = "Delete session", format_item = numbered(2), prompt = ("Fix "):rep(20) }
+    app:feed("P")
+    local title = assert(app:dialog(120, 36)).title
+    assert(title:find("Delete session · Fix", 1, true) and title:find("…", 1, true), title)
+  end)
+
   t.it("measures wrapping only when it can affect preview scrolling", function(app)
-    local picker = require("naive.ui.picker")
     local overflow, calls = picker.overflow, 0
     picker.overflow = function(...)
       calls = calls + 1
@@ -118,7 +326,6 @@ t.describe("Picker", function()
   end)
 
   t.it("supports custom keys, layout and preview", function(app)
-    local picker = require("naive.ui.picker")
     picker.keys.i["<Esc>"] = "close"
     local layout = picker.layout
     picker.layout = function(ctx)
@@ -138,7 +345,7 @@ t.describe("Picker", function()
     app:feed("P")
     local wide = app:dialog(120, 30)
     t.eq(2, wide.y)
-    local large = app:dialog(200, 60)
+    local large = assert(app:dialog(200, 60))
     t.eq({ 112, 15 }, { large.width, large.height })
     t.eq("About one", wide.preview[1])
     t.eq("About one", app:dialog(80, 30).preview[1])

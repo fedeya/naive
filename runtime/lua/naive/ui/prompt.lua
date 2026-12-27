@@ -28,12 +28,11 @@ return function(prompt, initial, opts)
       on_close = function() done(nil) end,
       render = function(ctx)
         if opts.view then return opts.view(ctx, ui.field {}) end
-        return {
-          width = 0.64, height = 3,
-          view = ui.frame {
-            ui.field {}, title = " " .. prompt .. " ", style = "accent",
-          },
-        }
+        return ui.card.float(ctx, {
+          width = math.min(72, ui.cells(0.64, ctx.width)), rows = 1, title = prompt, inset = true,
+          hints = { { "Enter", "accept" }, { "Esc", "cancel" } },
+          ui.field {},
+        })
       end,
     }
     ui.float(spec)

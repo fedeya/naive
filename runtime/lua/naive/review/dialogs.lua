@@ -8,6 +8,16 @@ local function row(key, label, selected)
   }
 end
 
+local cancel = { { "Esc", "cancel" } }
+
+local function warning(title) return { ui.span(title, "warning", true) } end
+
+local function resize(ctx)
+  return ui.card.float(ctx, {
+    width = 46, rows = 1, inset = true, hints = cancel, ui.text({ "Resize to review before confirming" }),
+  })
+end
+
 local function edit(title, initial, done)
   local value = initial or ""
   local keys = {
@@ -17,14 +27,12 @@ local function edit(title, initial, done)
   ui.float {
     text = value, keys = { n = keys, i = keys },
     on_change = function(text) value = text end,
-    render = function()
-      return {
-        width = 0.8, height = 3,
-        view = ui.frame {
-          title = " " .. title .. " ", footer = " Enter save · Esc cancel ",
-          ui.field { placeholder = "Leave empty for GitHub's default" },
-        },
-      }
+    render = function(ctx)
+      return ui.card.float(ctx, {
+        width = 0.8, rows = 1, title = title, inset = true,
+        hints = { { "Enter", "save" }, { "Esc", "cancel" } },
+        ui.field { placeholder = "Leave empty for GitHub's default" },
+      })
     end,
   }
 end
@@ -75,25 +83,18 @@ function M.merge(pr, reviewed, submit)
       local timing = wait and " after checks" or " now"
       lines[13] = method and row("↵", "Confirm " .. method .. timing, true) or "  Choose a merge method"
       fits = ctx.height >= #lines + 2 and ctx.width >= 39
-      if not fits then
-        return { width = math.min(46, ctx.width), height = 3, view = ui.frame {
-          footer = " Esc cancel ", ui.text({ " Resize to review before confirming" }),
-        } }
-      end
-      return {
-        width = math.min(64, ctx.width), height = #lines + 2,
-        view = ui.frame {
-          title = " Confirm merge ", footer = " Esc cancel ", style = "warning",
-          ui.text(lines, { on_click = function(i)
-            local option = options[i - 3]
-            if option then keys[option[1]]()
-            elseif i == 8 then keys.t()
-            elseif i == 9 then keys.b()
-            elseif i == 11 then keys.w()
-            elseif i == 13 then send() end
-          end }),
-        },
-      }
+      if not fits then return resize(ctx) end
+      return ui.card.float(ctx, {
+        width = 64, rows = #lines, margin = 3, title = warning("Confirm merge"), hints = cancel,
+        ui.text(lines, { on_click = function(i)
+          local option = options[i - 3]
+          if option then keys[option[1]]()
+          elseif i == 8 then keys.t()
+          elseif i == 9 then keys.b()
+          elseif i == 11 then keys.w()
+          elseif i == 13 then send() end
+        end }),
+      })
     end,
   }
   ui.float(spec)
@@ -107,16 +108,13 @@ function M.approve(pr, reviewed, submit)
   ui.float {
     mode = "normal", keys = { n = { ["<CR>"] = send, q = ui.close } },
     render = function(ctx)
-      return {
-        width = math.min(60, ctx.width), height = 6,
-        view = ui.frame {
-          title = " Approve pull request ", footer = " Esc cancel ",
-          ui.text({
-            "  " .. pr.repo .. " #" .. pr.number .. " · " .. reviewed.headRefOid:sub(1, 12),
-            "  " .. reviewed.title, "", row("↵", "Submit approval", true),
-          }, { on_click = function(i) if i == 4 then send() end end }),
-        },
-      }
+      return ui.card.float(ctx, {
+        width = 60, rows = 4, margin = 3, title = "Approve pull request", hints = cancel,
+        ui.text({
+          "  " .. pr.repo .. " #" .. pr.number .. " · " .. reviewed.headRefOid:sub(1, 12),
+          "  " .. reviewed.title, "", row("↵", "Submit approval", true),
+        }, { on_click = function(i) if i == 4 then send() end end }),
+      })
     end,
   }
 end
@@ -134,18 +132,11 @@ local function confirm(title, lines, label, send)
     mode = "normal", keys = { n = { ["<CR>"] = accept, q = ui.close } },
     render = function(ctx)
       fits = ctx.height >= #lines + 2 and ctx.width >= 34
-      if not fits then
-        return { width = math.min(46, ctx.width), height = 3, view = ui.frame {
-          footer = " Esc cancel ", ui.text({ " Resize to review before confirming" }),
-        } }
-      end
-      return {
-        width = math.min(68, ctx.width), height = #lines + 2,
-        view = ui.frame {
-          title = " " .. title .. " ", footer = " Esc cancel ", style = "warning",
-          ui.text(lines, { on_click = function(i) if i == #lines then accept() end end }),
-        },
-      }
+      if not fits then return resize(ctx) end
+      return ui.card.float(ctx, {
+        width = 68, rows = #lines, margin = 3, title = warning(title), hints = cancel,
+        ui.text(lines, { on_click = function(i) if i == #lines then accept() end end }),
+      })
     end,
   }
 end
@@ -159,7 +150,9 @@ function M.branch(pr, action, submit)
     lines[#lines + 1] = "  run checks and push to the PR branch."
     return confirm("Resolve conflicts", lines, "Send to agent", function() submit({}) end)
   end
-  local method = ui.select({ "Merge", "Rebase" }, { header = "Update branch", prompt = "From " .. data.baseRefName })
+  local method = ui.select({ "Merge", "Rebase" }, {
+    preset = "select", header = "Update branch", prompt = "From " .. data.baseRefName,
+  })
   if not method then return end
   if method == "Rebase" then lines[#lines + 1] = "  Rebase rewrites branch history." end
   confirm("Update branch", lines, "Confirm " .. method:lower(), function()
@@ -175,14 +168,16 @@ function M.stack(pr, submit)
   end
   if #targets == 0 then return naive.notify("Resolve conflicts or drafts at the bottom of the stack first") end
   local count = ui.select(targets, {
-    header = "Merge stack #" .. stack.number .. " into " .. stack.base, prompt = "Through PR",
+    preset = "dropdown", header = "Merge stack #" .. stack.number .. " into " .. stack.base, prompt = "Through PR",
     format_item = function(i)
       local entry = stack.entries[i]
       return "#" .. entry.number .. " " .. entry.title:gsub("%c", " "), i .. " of " .. #stack.entries
     end,
   })
   if not count then return end
-  local method = ui.select({ "merge", "squash", "rebase" }, { header = "Merge stack", prompt = "Method" })
+  local method = ui.select({ "merge", "squash", "rebase" }, {
+    preset = "select", header = "Merge stack", prompt = "Method",
+  })
   if not method then return end
   local lines = { "  " .. pr.repo .. " → " .. stack.base, "" }
   for i = 1, count do
@@ -212,10 +207,10 @@ function M.help()
   ui.float {
     mode = "normal", keys = { n = { q = ui.close, ["g?"] = ui.close } },
     render = function(ctx)
-      return {
-        width = math.min(48, ctx.width), height = #lines + 2,
-        view = ui.frame { title = " Review keys ", footer = " Esc close ", ui.text(lines) },
-      }
+      return ui.card.float(ctx, {
+        width = 52, rows = #lines, margin = 3, title = "Review keys", hints = { { "Esc", "close" } },
+        ui.text(lines),
+      })
     end,
   }
 end

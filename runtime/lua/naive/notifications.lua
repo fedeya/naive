@@ -63,7 +63,7 @@ local function render(ctx, index)
     arm(index, { toast = toast, version = toast.version })
   end
   return {
-    anchor = "top-right", x = 1, y = y, width = width + 4, height = height,
+    anchor = "top-right", x = 1, y = y, width = width + 4, height = height, background = "popover",
     view = ui.row { ui.text({ { mark } }, { width = 3 }), content, ui.text("", { width = 1 }) },
   }, delay
 end

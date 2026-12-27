@@ -166,7 +166,7 @@ function M.pick()
   if #links == 0 then return naive.notify("No links in agent replies") end
   local host = (naive.sessions.list({ id = id })[1] or {}).host or false
   naive.ui.select(links, {
-    prompt = "Agent links", action = "open", placeholder = "Filter files and URLs…",
+    preset = "dropdown", prompt = "Agent links", action = "open", placeholder = "Filter files and URLs…",
     format_item = label, preview = label,
   }, function(link) M.open(link, { host = host }) end)
 end

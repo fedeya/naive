@@ -133,7 +133,7 @@ pub fn render(
         hits.panels.rotate_left(panels);
     }
     hits.report(app);
-    if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance) {
+    if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance, &hits) {
         hits = Hits {
             dialog: Some(dialog),
             ..Hits::default()
@@ -161,6 +161,7 @@ fn draw_dialog(
     editors: &mut Editors,
     palette: &Palette,
     appearance: Appearance,
+    hits: &Hits,
 ) -> Option<crate::float::Dialog> {
     let area = frame.area();
     let view = layout.float(app, area.width, area.height)?;
@@ -172,13 +173,20 @@ fn draw_dialog(
         view.bounds.height,
     )
     .intersection(area);
-    dim_background(
-        palette,
-        frame.buffer_mut(),
-        area,
-        skip,
-        appearance.inactive_dim,
-    );
+    let amount = appearance.inactive_dim;
+    if view.dim {
+        dim_background(palette, frame.buffer_mut(), area, skip, amount);
+    } else {
+        let buffer = frame.buffer_mut();
+        dim_inactive(
+            palette,
+            buffer,
+            &hits.panels,
+            &hits.overlays,
+            &app.panels,
+            amount,
+        );
+    }
     Some(crate::float::draw(
         frame,
         crate::float::Layer::Active(float),
@@ -1815,9 +1823,22 @@ pub(super) mod tests {
                     .iter()
                     .map(|c| c.symbol())
                     .collect();
-                let rows = usize::from(area.height - 4);
+                let padded = usize::from(height >= 20);
+                let rows = usize::from(area.height) - 4 - 3 * padded;
                 assert_eq!(text.matches("Item").count(), count.min(rows));
-                assert!(text.contains('├') && text.contains('┤'));
+                let buffer = term.backend().buffer();
+                let row = |y| {
+                    (area.x..area.right())
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                };
+                let hairline = "─".repeat(usize::from(area.width - 2));
+                assert_eq!(row(area.y + 2 + padded as u16), format!(" {hairline} "));
+                let edges = [area.y, area.bottom() - 1].map(|y| row(y).trim().is_empty());
+                assert_eq!(edges, [padded == 1; 2]);
+                assert!(
+                    !(area.y..area.bottom()).any(|y| row(y).contains(['│', '╭', '╯', '├', '┤']))
+                );
                 let cursor = term.get_cursor_position().unwrap();
                 assert!(area.contains(cursor));
                 if let Some(previous) = previous {
