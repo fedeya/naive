@@ -7,12 +7,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. Version 6 checks the workspace cache before sending live images.
-pub const VERSION: u32 = 6;
+/// carry. Version 7 interleaves events between live image blocks.
+pub const VERSION: u32 = 7;
 
+pub const BLOCK: usize = 64 << 10;
+pub const CONTROL_LIMIT: u32 = 16 << 10;
+pub const BURST: usize = 4;
+
+/// Version 6 checks the cache but sends contiguous images.
 /// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 6 && matches!(version, 3..=5))
+    version == VERSION || (VERSION == 7 && matches!(version, 3..=6))
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -91,6 +96,10 @@ pub enum Reply {
     CheckImages(Vec<String>),
     /// Followed by exactly the PNG and source bytes declared in the header.
     Image(Box<naive_backend::ImageHeader>),
+    /// PNG and source each use BLOCK-sized slices with a final short slice.
+    /// Each slice starts with its big-endian u32 length. A zero instead
+    /// introduces one framed event for another session, up to BURST per slice.
+    LiveImage(Uuid, Box<naive_backend::ImageHeader>),
     /// The state is complete. Events follow.
     Ready,
     Capabilities(String, Capabilities),
@@ -103,6 +112,15 @@ pub enum Reply {
         name: String,
         args: Value,
     },
+}
+
+impl Reply {
+    pub fn live_session(&self) -> Option<Uuid> {
+        match self {
+            Self::Agent(session, _) | Self::ToolCall { session, .. } => Some(*session),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -183,6 +201,7 @@ mod tests {
             Reply::Welcome(VERSION),
             Reply::CheckImages(vec!["k".into()]),
             Reply::Image(serde_json::from_value(image()).unwrap()),
+            Reply::LiveImage(uuid, serde_json::from_value(image()).unwrap()),
             Reply::Handoff(Handoff {
                 executable: Some(Executable(1, 2, 3, 4)),
                 providers: vec![],
@@ -210,7 +229,8 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 6);
+        assert_eq!(VERSION, 7);
+        assert_eq!((BLOCK, CONTROL_LIMIT, BURST), (64 << 10, 16 << 10, 4));
         assert_eq!(
             sent,
             json!([
@@ -228,9 +248,10 @@ mod tests {
         assert_eq!(
             received,
             json!([
-                { "Welcome": 6 },
+                { "Welcome": 7 },
                 { "CheckImages": ["k"] },
                 { "Image": image() },
+                { "LiveImage": [zero, image()] },
                 { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },
                 { "Turn": [zero, {
                     "activity":0,"provider": "p", "conversation": thread, "outcome": null,

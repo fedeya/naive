@@ -10,24 +10,21 @@ use std::{
 
 use naive_backend::{Event, Host, Registry};
 use naive_client::{
-    Action, AgentEvent, Capabilities, Change, LiveTurn, OptionSpec, Outcome, RunId,
+    Action, AgentEvent, Capabilities, Change, LiveTurn, OptionSpec, Outcome, RunId, Uuid,
 };
 use naive_core::Slots;
 use naive_mcp::Call;
 use serde_json::Value;
 use tokio::{
-    io::AsyncWriteExt,
-    net::{
-        UnixListener, UnixStream,
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    io::{AsyncWrite, AsyncWriteExt},
+    net::{UnixListener, UnixStream, unix::OwnedReadHalf},
     sync::{mpsc, oneshot},
     time::{Duration, Instant, sleep_until, timeout},
 };
 
 use super::{
     SHUTDOWN, integrate,
-    wire::{Executable, Handoff, Reply, Request, VERSION},
+    wire::{BLOCK, BURST, CONTROL_LIMIT, Executable, Handoff, Reply, Request, VERSION},
 };
 use crate::protocol;
 
@@ -392,7 +389,7 @@ async fn hello(listener: &UnixListener) -> io::Result<(UnixStream, Request)> {
 struct Encoded {
     json: Vec<u8>,
     images: Vec<String>,
-    check_cache: bool,
+    session: Option<Uuid>,
 }
 
 fn encode(reply: &Reply) -> Encoded {
@@ -443,21 +440,74 @@ fn encode(reply: &Reply) -> Encoded {
         _ => {}
     }
     Encoded {
-        check_cache: matches!(reply, Reply::Agent(..)) && !images.is_empty(),
+        session: reply.live_session(),
         json: serde_json::to_vec(reply).expect("replies only have string keys"),
         images,
     }
 }
 
-struct CacheChecks {
+const LOOKAHEAD: usize = 16;
+const LOOKAHEAD_BYTES: usize = 128 << 10;
+
+struct Queue {
+    incoming: mpsc::Receiver<Encoded>,
+    held: VecDeque<Encoded>,
+}
+
+struct Replies {
+    queue: Queue,
     answers: mpsc::Receiver<Vec<String>>,
     pending: bool,
 }
 
-impl CacheChecks {
+impl Queue {
+    async fn next(&mut self) -> Option<Encoded> {
+        match self.held.pop_front() {
+            Some(reply) => Some(reply),
+            None => self.incoming.recv().await,
+        }
+    }
+
+    /// Keep the first unsent reply of each session ahead of all its successors.
+    /// Global messages (including disconnects) are barriers for every session.
+    async fn control(&mut self, session: Uuid, wait: bool) -> Option<Encoded> {
+        let mut bytes = 0;
+        for i in 0..LOOKAHEAD {
+            if i == self.held.len() {
+                let next = if wait {
+                    self.incoming.recv().await?
+                } else {
+                    self.incoming.try_recv().ok()?
+                };
+                self.held.push_back(next);
+            }
+            let reply = &self.held[i];
+            let other = reply.session?;
+            if other != session
+                && reply.images.is_empty()
+                && reply.json.len() <= CONTROL_LIMIT as usize
+                && !self
+                    .held
+                    .iter()
+                    .take(i)
+                    .any(|earlier| earlier.session == Some(other))
+            {
+                return self.held.remove(i);
+            }
+            bytes += reply.json.len();
+            if bytes >= LOOKAHEAD_BYTES {
+                break;
+            }
+        }
+        None
+    }
+}
+
+impl Replies {
     async fn check(
         &mut self,
-        out: &mut OwnedWriteHalf,
+        out: &mut (impl AsyncWrite + Unpin),
+        session: Uuid,
         images: &mut Vec<String>,
     ) -> io::Result<()> {
         if self.pending && self.answers.try_recv().is_err() {
@@ -465,45 +515,83 @@ impl CacheChecks {
         }
         protocol::send(out, &Reply::CheckImages(images.clone())).await?;
         self.pending = true;
-        if let Ok(Some(keys)) = timeout(Duration::from_millis(250), self.answers.recv()).await {
-            self.pending = false;
-            images.retain(|key| !keys.contains(key));
+        let deadline = Instant::now() + Duration::from_millis(250);
+        loop {
+            tokio::select! {
+                biased;
+                () = sleep_until(deadline) => break,
+                answer = self.answers.recv() => {
+                    if let Some(keys) = answer {
+                        self.pending = false;
+                        images.retain(|key| !keys.contains(key));
+                    }
+                    break;
+                }
+                Some(event) = self.queue.control(session, true) => {
+                    protocol::send_encoded(out, &event.json).await?;
+                }
+            }
         }
         Ok(())
     }
-}
 
-async fn send_reply(
-    out: &mut OwnedWriteHalf,
-    mut reply: Encoded,
-    checks: &mut CacheChecks,
-) -> io::Result<()> {
-    if reply.check_cache {
-        checks.check(out, &mut reply.images).await?;
-    }
-    for key in reply.images {
-        if let Some(image) = naive_backend::export_image(&key) {
-            protocol::send(out, &Reply::Image(Box::new(image.header))).await?;
-            out.write_all(image.png.as_bytes()).await?;
-            if let Some(source) = image.source {
-                out.write_all(&source).await?;
+    async fn send(
+        &mut self,
+        out: &mut (impl AsyncWrite + Unpin),
+        mut reply: Encoded,
+    ) -> io::Result<()> {
+        if let Some(session) = reply.session
+            && !reply.images.is_empty()
+        {
+            self.check(out, session, &mut reply.images).await?;
+        }
+        for key in reply.images {
+            let Some(image) = naive_backend::export_image(&key) else {
+                continue;
+            };
+            let data = [
+                image.png.as_bytes(),
+                image.source.as_deref().unwrap_or_default(),
+            ];
+            if let Some(session) = reply.session {
+                protocol::send(out, &Reply::LiveImage(session, Box::new(image.header))).await?;
+                for block in data.into_iter().flat_map(|part| part.chunks(BLOCK)) {
+                    for _ in 0..BURST {
+                        let Some(event) = self.queue.control(session, false).await else {
+                            break;
+                        };
+                        out.write_u32(0).await?;
+                        protocol::send_encoded(out, &event.json).await?;
+                    }
+                    out.write_u32(block.len() as u32).await?;
+                    out.write_all(block).await?;
+                }
+            } else {
+                protocol::send(out, &Reply::Image(Box::new(image.header))).await?;
+                for part in data {
+                    out.write_all(part).await?;
+                }
             }
         }
+        protocol::send_encoded(out, &reply.json).await
     }
-    protocol::send_encoded(out, &reply.json).await
 }
 
 async fn write(
-    mut out: OwnedWriteHalf,
-    mut replies: mpsc::Receiver<Encoded>,
+    mut out: impl AsyncWrite + Unpin,
+    incoming: mpsc::Receiver<Encoded>,
     answers: mpsc::Receiver<Vec<String>>,
 ) {
-    let mut checks = CacheChecks {
+    let mut replies = Replies {
+        queue: Queue {
+            incoming,
+            held: VecDeque::new(),
+        },
         answers,
         pending: false,
     };
-    while let Some(reply) = replies.recv().await {
-        if send_reply(&mut out, reply, &mut checks).await.is_err() {
+    while let Some(reply) = replies.queue.next().await {
+        if replies.send(&mut out, reply).await.is_err() {
             return;
         }
     }
@@ -738,10 +826,18 @@ mod tests {
             assert_ne!(keys[0], keys[1]);
             ask(&mut client, Request::CachedImages(keys[..hits].to_vec())).await;
             for _ in hits..keys.len() {
-                let Reply::Image(header) = next(&mut client).await else {
+                let Reply::LiveImage(session, header) = next(&mut client).await else {
                     panic!("missing image")
                 };
-                header.receive(&mut client).await.unwrap();
+                assert_eq!(session, fixture.session);
+                header
+                    .receive_with(super::super::link::Blocks {
+                        input: &mut client,
+                        session,
+                        deliver: async |_event: Reply| panic!("unexpected event"),
+                    })
+                    .await
+                    .unwrap();
             }
             let Reply::Agent(
                 _,
@@ -769,18 +865,29 @@ mod tests {
         let (sender, mut peer) = UnixStream::pair().unwrap();
         let (_, mut output) = sender.into_split();
         let (tx, answers) = mpsc::channel(1);
-        let mut checks = CacheChecks {
+        let (_send, incoming) = mpsc::channel(1);
+        let mut checks = Replies {
+            queue: Queue {
+                incoming,
+                held: VecDeque::new(),
+            },
             answers,
             pending: false,
         };
         let mut keys = vec![String::from("a")];
-        checks.check(&mut output, &mut keys).await.unwrap();
+        checks
+            .check(&mut output, Uuid::nil(), &mut keys)
+            .await
+            .unwrap();
         assert!(matches!(next(&mut peer).await, Reply::CheckImages(_)));
         assert_eq!(keys, ["a"]);
-        checks.check(&mut output, &mut keys).await.unwrap();
+        checks
+            .check(&mut output, Uuid::nil(), &mut keys)
+            .await
+            .unwrap();
         tx.send(keys.clone()).await.unwrap();
         keys.push("b".into());
-        let (result, ()) = tokio::join!(checks.check(&mut output, &mut keys), async {
+        let (result, ()) = tokio::join!(checks.check(&mut output, Uuid::nil(), &mut keys), async {
             let Reply::CheckImages(offered) = next(&mut peer).await else {
                 panic!()
             };
@@ -959,3 +1066,6 @@ mod tests {
         fixture.exits().await;
     }
 }
+
+#[cfg(test)]
+mod progress;

@@ -492,13 +492,31 @@ fn is_base64_alphabet(bytes: &[u8]) -> bool {
     })
 }
 
+pub trait ImageInput {
+    /// Read the entire slice or return an error.
+    fn fill(&mut self, bytes: &mut [u8]) -> impl Future<Output = std::io::Result<()>>;
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> ImageInput for &mut R {
+    async fn fill(&mut self, bytes: &mut [u8]) -> std::io::Result<()> {
+        use tokio::io::AsyncReadExt;
+        self.read_exact(bytes).await?;
+        Ok(())
+    }
+}
+
 impl ImageHeader {
     pub async fn receive(
         self,
         input: &mut (impl tokio::io::AsyncRead + Unpin),
     ) -> std::io::Result<()> {
+        self.receive_with(input).await
+    }
+
+    /// Fill the PNG and then any source bytes, in order. Each call must fill the
+    /// entire slice or return an error. Only complete images can be installed.
+    pub async fn receive_with(self, mut input: impl ImageInput) -> std::io::Result<()> {
         use std::io::ErrorKind::InvalidData;
-        use tokio::io::AsyncReadExt;
         let (w, h) = self.original;
         if !(1..=MAX_SIDE).contains(&w)
             || !(1..=MAX_SIDE).contains(&h)
@@ -512,9 +530,11 @@ impl ImageHeader {
             return Err(InvalidData.into());
         }
         let mut png = vec![0; self.png];
-        input.read_exact(&mut png).await?;
+        input.fill(&mut png).await?;
         let mut source = vec![0; self.source];
-        input.read_exact(&mut source).await?;
+        if !source.is_empty() {
+            input.fill(&mut source).await?;
+        }
         if png.len() + source.len() >= 256 << 10 {
             tokio::task::spawn_blocking(move || self.install(&png, &source))
                 .await

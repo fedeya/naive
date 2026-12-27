@@ -15,6 +15,7 @@ use naive_client::{
 };
 use naive_mcp::Call;
 use tokio::{
+    io::{AsyncRead, AsyncReadExt},
     net::UnixStream,
     process::{Child, Command},
     sync::{mpsc, oneshot},
@@ -24,7 +25,7 @@ use tokio::{
 
 use super::{
     SHUTDOWN,
-    wire::{Handoff, Reply, Request, VERSION, compatible},
+    wire::{BLOCK, BURST, CONTROL_LIMIT, Handoff, Reply, Request, VERSION, compatible},
 };
 use crate::protocol;
 
@@ -593,11 +594,45 @@ async fn terminate(stream: &mut UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-async fn pump(
-    stream: UnixStream,
-    mut requests: mpsc::UnboundedReceiver<Request>,
-    mut reader: Reader,
-) {
+pub(super) struct Blocks<'a, R, F> {
+    pub input: &'a mut R,
+    pub session: Uuid,
+    pub deliver: F,
+}
+
+impl<R: AsyncRead + Unpin, F: FnMut(Reply) -> Fut, Fut: Future<Output = ()>>
+    naive_backend::ImageInput for Blocks<'_, R, F>
+{
+    async fn fill(&mut self, part: &mut [u8]) -> io::Result<()> {
+        let input = &mut *self.input;
+        for block in part.chunks_mut(BLOCK) {
+            let mut length = input.read_u32().await?;
+            for _ in 0..BURST {
+                if length != 0 {
+                    break;
+                }
+                let event: Reply = protocol::receive(input, CONTROL_LIMIT)
+                    .await?
+                    .ok_or(io::ErrorKind::UnexpectedEof)?;
+                if event
+                    .live_session()
+                    .is_none_or(|session| session == self.session)
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                (self.deliver)(event).await;
+                length = input.read_u32().await?;
+            }
+            if length as usize != block.len() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            input.read_exact(block).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn pump(stream: UnixStream, mut requests: mpsc::UnboundedReceiver<Request>, reader: Reader) {
     let (mut input, mut output) = stream.into_split();
     let writer = tokio::spawn(async move {
         while let Some(request) = requests.recv().await {
@@ -606,16 +641,31 @@ async fn pump(
             }
         }
     });
-    while let Ok(reply) = receive(&mut input).await {
-        reader.reply(reply).await;
-    }
+    let _ = reader.live(&mut input).await;
     writer.abort();
     let _ = writer.await;
     reader.lost(LOST).await;
 }
 
 impl Reader {
-    async fn reply(&mut self, reply: Reply) {
+    async fn live(&self, input: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
+        loop {
+            match receive(input).await? {
+                Reply::LiveImage(session, header) => {
+                    header
+                        .receive_with(Blocks {
+                            input: &mut *input,
+                            session,
+                            deliver: |event| self.reply(event),
+                        })
+                        .await?;
+                }
+                reply => self.reply(reply).await,
+            }
+        }
+    }
+
+    async fn reply(&self, reply: Reply) {
         let current = self.providers.is_some();
         let event = match reply {
             Reply::Capabilities(name, capabilities) if current => {
@@ -784,6 +834,7 @@ impl Reader {
 mod tests {
     use super::*;
     use naive_client::{ChildOptions, Command, Effect};
+    use tokio::io::AsyncWriteExt;
 
     /// A workspace connected to the process of an earlier one and to its own.
     struct Fixture {
@@ -961,9 +1012,95 @@ mod tests {
         ));
     }
 
+    fn image(key: &str, png: usize) -> Box<naive_backend::ImageHeader> {
+        serde_json::from_value(serde_json::json!({
+            "key": key, "png": png, "source": 0, "original":[1,1],
+            "dimensions":[1,1], "size":[1,1], "rgba":"AAAAAA=="
+        }))
+        .unwrap()
+    }
+
     #[tokio::test]
-    async fn hosts_without_cache_checks_can_finish_their_turns_during_the_upgrade() {
-        for version in [3, 4, 5] {
+    async fn an_adopted_v6_host_can_still_check_and_send_contiguous_bytes() {
+        let mut f = Fixture::new();
+        let key = "v6-raw";
+        protocol::send(&mut f.old, &Reply::CheckImages(vec![key.into()]))
+            .await
+            .unwrap();
+        assert!(
+            matches!(request(&mut f.old).await, Request::CachedImages(keys) if keys.is_empty())
+        );
+        protocol::send(&mut f.old, &Reply::Image(image(key, 4)))
+            .await
+            .unwrap();
+        f.old.write_all(b"AAAA").await.unwrap();
+        f.change(Change::Notice("next".into())).await;
+        assert!(
+            matches!(f.event().await, AgentEvent::Turn { change: Change::Notice(text), .. } if text == "next")
+        );
+        assert_eq!(&*naive_backend::graphic(key).unwrap().png, "AAAA");
+    }
+
+    #[tokio::test]
+    async fn respond_before_the_last_block_and_disconnect_mid_image() {
+        let mut f = Fixture::new();
+        let key = "interrupted-transfer";
+        protocol::send(
+            &mut f.old,
+            &Reply::LiveImage(Uuid::nil(), image(key, BLOCK + 4)),
+        )
+        .await
+        .unwrap();
+        f.old.write_u32(BLOCK as u32).await.unwrap();
+        f.old.write_all(&vec![b'A'; BLOCK]).await.unwrap();
+        f.old.write_u32(0).await.unwrap();
+        f.change(Change::Requested(naive_client::Request {
+            id: "ask".into(),
+            kind: "approval".into(),
+            title: "Continue?".into(),
+            description: String::new(),
+            actions: vec![],
+            data: serde_json::Value::Null,
+            responding: false,
+        }))
+        .await;
+        assert!(
+            matches!(f.event().await, AgentEvent::Turn { run, change: Change::Requested(q) } if run == f.run && q.id == "ask")
+        );
+        let answer = Action::Respond(naive_client::Response {
+            run: f.run,
+            request: "ask".into(),
+            action: "yes".into(),
+            text: None,
+        });
+        f.links.send(&f.app, "p".into(), answer).unwrap();
+        let Request::Action {
+            session, action, ..
+        } = request(&mut f.old).await
+        else {
+            panic!("missing response")
+        };
+        assert_eq!(session, f.uuid());
+        let Action::Respond(response) = *action else {
+            panic!("unexpected action")
+        };
+        assert_eq!(response.run.index, 2);
+        assert_eq!(response.request, "ask");
+        assert_eq!(response.action, "yes");
+        f.old.write_u32(4).await.unwrap();
+        f.old.write_all(b"AA").await.unwrap();
+        f.old.shutdown().await.unwrap();
+        assert!(
+            matches!(f.event().await, AgentEvent::Turn { run, change: Change::Finished(Outcome::Failed(_)) } if run == f.run)
+        );
+        assert_eq!(f.old.read(&mut [0]).await.unwrap(), 0);
+        assert!(f.events.try_recv().is_err());
+        assert!(naive_backend::graphic(key).is_none());
+    }
+
+    #[tokio::test]
+    async fn older_hosts_can_finish_their_turns_during_the_upgrade() {
+        for version in [3, 4, 5, 6] {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("a-1.agents");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
