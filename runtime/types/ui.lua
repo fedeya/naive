@@ -23,6 +23,8 @@
 ---@field extend? integer Extend the document row background into each side margin.
 ---@field suffix? Naive.Span|Naive.Span[] Visible after the final wrap when returned by document decoration.
 ---@field prefix? string Structural prefix on a logical Markdown line.
+---@field prefix_spans? Naive.Span[] Styled parts of the structural prefix.
+---@field continuation_span? Naive.Span Styled prefix after a soft break.
 ---@field continuation? string Equal-width prefix after a soft break.
 ---@field rule? boolean A horizontal line sized by the reader.
 ---@field images? string[] Image source URLs reported by ui.html.
@@ -541,7 +543,7 @@
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer, cell?: Naive.CellSize): Naive.StyledLine[] Fit to the reader's cell size. Omit cell for the 1:2 text aspect.
 ---@field html fun(html: string, width: integer?, opts?: {logical?: boolean}): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
----@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean}): Naive.StyledLine[]
+---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean, actions?: Naive.TranscriptAction[]}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(patch: string|Naive.DiffLine[], width: integer?, opts?: {path?: string, language?: string, numbers?: boolean, logical?: boolean}): Naive.DiffRow[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node

@@ -54,7 +54,21 @@ ui.buffer = require("naive.ui.buffer")
 ui.diff = require("naive.ui.diff")
 
 function ui.markdown(text, width, opts)
-  local lines = naive.markdown.layout(text, width, opts and opts.tail, opts and opts.logical)
+  local lines = naive.markdown.layout(text, width, opts and opts.tail, opts and opts.logical, opts and opts.actions)
+  if opts and opts.logical then
+    for _, line in ipairs(lines) do
+      if line.continuation then
+        local tone = "muted"
+        for _, span in ipairs(line.prefix_spans or {}) do
+          if span.text:find("▎", 1, true) then
+            tone = span.style
+            break
+          end
+        end
+        line.continuation_span = ui.span(line.continuation, tone)
+      end
+    end
+  end
   if opts and (opts.bold or opts.styles) then
     for _, line in ipairs(lines) do
       for _, part in ipairs(line) do

@@ -22,6 +22,7 @@ pub(crate) struct Strip {
 
 #[derive(Debug)]
 enum Layout {
+    Fallback,
     Inline {
         first: u16,
         total: u16,
@@ -98,13 +99,36 @@ pub(crate) fn draw_line(
     content: &naive_ui::Line,
     palette: &crate::palette::Palette,
 ) {
+    draw_line_with_overlays(frame, strips, area, content, palette, |_| false)
+}
+
+pub(crate) fn draw_line_with_overlays(
+    frame: &mut ratatui::Frame,
+    strips: &mut Vec<Strip>,
+    area: Rect,
+    content: &naive_ui::Line,
+    palette: &crate::palette::Palette,
+    covered: impl Fn(std::ops::Range<u16>) -> bool,
+) {
     for (column, pixels) in &content.graphics {
         if *column >= area.width {
             continue;
         }
         let width = (area.width - column).min(pixels.cells.len() as u16);
         let rect = Rect::new(area.x + column, area.y, width, 1);
-        record(strips, rect, pixels);
+        if covered(*column..*column + width) {
+            if let Some(image) = &pixels.graphic
+                && image.pixels == Pixels::Pending
+            {
+                strips.push(Strip {
+                    image: Arc::clone(image),
+                    area: rect,
+                    layout: Layout::Fallback,
+                });
+            }
+        } else {
+            record(strips, rect, pixels);
+        }
         frame.render_widget(line(pixels, palette), rect);
     }
 }
@@ -473,6 +497,7 @@ impl Strip {
             Layout::Embedded { pane, placed } => {
                 return self.clipped(*pane, placed, screen, (cw, ch));
             }
+            Layout::Fallback => return None,
             Layout::Inline { first, total, cell } => (*first, *total, *cell),
         };
         let same_aspect = u32::from(w) * u32::from(ch) == u32::from(h) * u32::from(cw);

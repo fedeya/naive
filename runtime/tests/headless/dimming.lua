@@ -146,24 +146,14 @@ local function beside(app)
   return pane(app, "plugin", "notes").bounds
 end
 
---- A working turn shows a footer of its own between the document and the strip.
---- With a strip, given by its text and the blank rows above it, leave it out.
-local function conversation_dims(app, wanted, text, above)
+--- Every cell of the conversation, from its title to its draft, dims at once.
+local function conversation_dims(app, wanted)
   local notes = beside(app)
   local left, bottom = notes[1] - 1, notes[2] + notes[4]
   expect(app, true, notes[1], notes[1] + notes[3], notes[2], bottom)
-  local top, seen = notes[2], {}
+  local seen
   local function check(lit)
-    if text then
-      local _, strip = find(app, text)
-      strip = strip - (above or 0)
-      seen = expect(app, lit, 31, left, top, strip - 2)
-      for name in pairs(expect(app, lit, 31, left, strip, bottom)) do
-        seen[name] = true
-      end
-    else
-      seen = expect(app, lit, 31, left, top, bottom)
-    end
+    seen = expect(app, lit, 31, left, notes[2], bottom)
   end
   check(false)
   app:lua("naive.windows.focus(chat)")
@@ -202,7 +192,7 @@ case("a queued message dims with its conversation", function()
   app:feed("<CR><Esc>")
   app:wait(20)
   find(app, "◌")
-  conversation_dims(app, { "base", "composer" }, "◌ Preparing")
+  conversation_dims(app, { "base", "composer" })
 end)
 
 local function ask(app, kind)
@@ -226,7 +216,7 @@ for kind, group in pairs { choice = "panel", approval = "question.choice" } do
   case("requests stay lit with the conversation that asks: " .. kind, function()
     local app = conversation()
     ask(app, kind)
-    conversation_dims(app, { "base", "composer", group }, "Format the report", kind == "approval" and 1 or 0)
+    conversation_dims(app, { "base", "composer", group })
   end)
 end
 
@@ -252,7 +242,23 @@ case("a request that is being answered dims with its conversation", function()
   app:lua("naive.requests.respond(naive.requests.list()[1], 'upper')")
   app:wait(20)
   find(app, "Responding")
-  conversation_dims(app, { "base", "composer" }, "Responding · ")
+  conversation_dims(app, { "base", "composer" })
+end)
+
+case("the footer of a working turn dims with its conversation", function()
+  local app = conversation()
+  app:submit("Format it")
+  app:feed("<Esc>")
+  app:wait(20)
+  local notes = beside(app)
+  local _, y = find(app, "interrupt")
+  expect(app, false, 31, notes[1] - 1, y, y + 1)
+  expect(app, false, 31, notes[1] - 1, notes[2], notes[2] + notes[4])
+  app:lua("naive.windows.focus(chat)")
+  app:wait(20)
+  _, y = find(app, "interrupt")
+  expect(app, true, 31, notes[1] - 1, y, y + 1)
+  expect(app, true, 31, notes[1] - 1, notes[2], notes[2] + notes[4])
 end)
 
 case("the heading of the requests marks the focus", function()

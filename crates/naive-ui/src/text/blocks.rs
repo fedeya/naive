@@ -216,18 +216,39 @@ impl ResolvedBlock {
         )
     }
 
+    pub fn is_nested_table(&self) -> bool {
+        let mut events = self.events.iter().map(|(event, _)| event);
+        let Some(Event::Start(Tag::Table(_))) = events.find(|event| {
+            !matches!(
+                event,
+                Event::Start(Tag::List(_) | Tag::Item | Tag::BlockQuote(_))
+            )
+        }) else {
+            return false;
+        };
+        events.any(|e| matches!(e, Event::End(pulldown_cmark::TagEnd::Table)))
+            && events.all(|e| matches!(e, Event::End(_)))
+    }
+
     pub fn table_header(&self) -> Option<(usize, bool, Vec<TextRow>)> {
-        let (Event::Start(Tag::Table(columns)), _) = self.events.first()? else {
+        let (Event::Start(Tag::Table(columns)), _) = self
+            .events
+            .iter()
+            .find(|(e, _)| matches!(e, Event::Start(Tag::Table(_))))?
+        else {
             return None;
         };
         let body = self
             .events
             .iter()
             .position(|(e, _)| matches!(e, Event::Start(Tag::TableRow)));
-        let last = self.events.last()?;
-        let header = self.events[..body.unwrap_or(self.events.len() - 1)]
+        let end = self
+            .events
             .iter()
-            .chain([last])
+            .position(|(e, _)| matches!(e, Event::End(pulldown_cmark::TagEnd::Table)))?;
+        let header = self.events[..body.unwrap_or(end)]
+            .iter()
+            .chain(&self.events[end..])
             .cloned();
         Some((
             columns.len(),
