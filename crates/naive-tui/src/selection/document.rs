@@ -30,14 +30,18 @@ fn point(row: &SourceRow, byte: usize) -> DocumentPoint {
     }
 }
 
+/// The row at a position inside the panel. A margin belongs to the closest end
+/// of its row.
 fn hit(hits: &Hits, panel: PanelId, at: Position) -> Option<(u16, &SourceRow, u16)> {
-    let (_, rect, row) = hits.documents.iter().rev().find(|(id, rect, _)| {
-        *id == panel && rect.y <= at.y && (rect.left()..rect.right()).contains(&at.x)
-    })?;
+    let (_, rect, row) = hits
+        .documents
+        .iter()
+        .rev()
+        .find(|(id, rect, _)| *id == panel && rect.y <= at.y)?;
     let column = if at.y > rect.y {
         rect.width
     } else {
-        at.x - rect.x
+        at.x.clamp(rect.left(), rect.right().max(rect.left() + 1) - 1) - rect.x
     };
     Some((rect.y, row, column))
 }
@@ -307,5 +311,54 @@ mod tests {
         assert!(!press.valid(&hits));
         hits.documents.pop();
         assert!(!press.valid(&hits));
+    }
+
+    #[test]
+    fn a_margin_reaches_the_closest_end_of_its_row() {
+        let app = naive_client::App::default();
+        let panel = app.panels.prompt();
+        let area = Rect::new(0, 4, 12, 2);
+        let mut hits = Hits::default();
+        hits.panels.push((panel, area));
+        for number in 0..2 {
+            let row = SourceRow {
+                drag_id: 1,
+                number,
+                mapped: true,
+                generation: 10,
+                revision: 3,
+                item: "item".into(),
+                line: number.to_string(),
+                byte: 0,
+                row_index: None,
+                cells: (0..8).map(|i| (i..i + 1, i..i + 1)).collect(),
+            };
+            let rect = Rect::new(2, 4 + number as u16, 8, 1);
+            hits.documents.push((panel, rect, row));
+        }
+        let mouse = |kind, (column, row)| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let drag = |from: (u16, u16), to| {
+            let mut press = Gesture::document(&hits, from.into(), area, &mut None).unwrap();
+            press.follow(&mouse(MouseEventKind::Drag(MouseButton::Left), to), &hits);
+            match press.follow(&mouse(MouseEventKind::Up(MouseButton::Left), to), &hits) {
+                Follow::Run(Command::SelectDocument(_, range)) => {
+                    let end = |p: &DocumentPoint| (p.line.clone(), p.byte);
+                    Some((end(&range.anchor), end(&range.cursor)))
+                }
+                _ => None,
+            }
+        };
+        let row = |line: &str, byte| (line.to_string(), byte);
+        assert_eq!(drag((0, 4), (5, 4)), Some((row("0", 0), row("0", 3))));
+        assert_eq!(drag((5, 4), (11, 4)), Some((row("0", 3), row("0", 7))));
+        assert_eq!(drag((11, 5), (1, 4)), Some((row("1", 7), row("0", 0))));
+        assert_eq!(drag((0, 4), (1, 4)), None);
     }
 }

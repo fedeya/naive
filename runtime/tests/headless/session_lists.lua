@@ -308,6 +308,7 @@ do
     saved = win.state.sessions
   ]])
   app:feed("gg.")
+  app:lua([[assert(naive.ui.document_state(saved).cursor.item == "section:/work/alpha:Idle")]])
   app:feed("-")
   app:lua([[assert(naive.ui.document_state(saved).cursor.item == "project:/work/alpha")
     assert(naive.ui.document_state("sessions").cursor.item == "2")]])
@@ -333,4 +334,16 @@ do
   expect(app, "3")
   app:feed("<C-h><CR>")
   assert(app:inspect().session == 3, app:screen())
+end
+
+do
+  local app = client()
+  app:feed("<C-h>G")
+  expect(app, "project:/work/beta")
+  app:feed(".")
+  expect(app, "section:/work/beta:Idle")
+  app:feed("jj")
+  expect(app, "up")
+  app:feed("-")
+  expect(app, "project:/work/beta")
 end

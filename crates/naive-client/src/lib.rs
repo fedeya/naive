@@ -2364,7 +2364,16 @@ impl App {
                     view.block = None;
                 }
                 self.view.mode = Mode::Normal;
-                self.focus_panel(self.panels.transcript());
+                let owner = self.panels.owner(self.panel());
+                let independent = self.panels.window(owner).is_some_and(|view| {
+                    matches!(
+                        view.resource,
+                        ResourceId::Plugin(..) | ResourceId::Terminal(_)
+                    )
+                });
+                if !independent {
+                    self.focus_panel(self.panels.transcript());
+                }
             }
             Command::FocusPanel(panel) => self.focus_panel(panel),
             Command::ScrollPanel {

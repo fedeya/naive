@@ -110,6 +110,36 @@ case("a list can take the focus or ignore clicks", function(app)
   assert(at(app) == "a")
 end)
 
+case("a narrow list keeps one line and the marks of every row", function(app)
+  app:lua([[
+    local function row(id, depth, text, trail)
+      return { id = id, text = { ui.span(text) }, trail = trail and { ui.span(trail) }, prefix = {
+        ui.span("› "), ui.span("  " .. ("  "):rep(depth) .. "↳ "), ui.span("●"), ui.span(" "),
+      } }
+    end
+    jobs = { row("a", 0, "Parser"), row("b", 3, "界界界界"), row("c", 3, "One"), row("d", 6, "Tokens", "  12") }
+    columns = 12
+    ui.root(function()
+      return ui.row { ui.row { width = columns, view:document(jobs, { key = "jobs" }) }, ui.scroll { key = "notes", text = "" } }
+    end)
+  ]])
+  local function lines()
+    local out = {}
+    for line in app:screen():gmatch("[^\n]+") do
+      if line:find("↳", 1, true) then
+        out[#out + 1] = line:gsub("%s*│.*", ""):gsub("%s+$", "")
+      end
+    end
+    return table.concat(out, "|")
+  end
+  assert(app:lua("=ui.document_state('jobs').rows") == "4", app:screen())
+  assert(lines() == "›  ↳ ● Par…|›  ↳ ● 界…|›   ↳ ● One|›  ↳ ● Tok…", lines())
+  app:lua("columns = 6 ui.redraw()")
+  assert(app:lua("=ui.document_state('jobs').rows") == "4", app:screen())
+  app:lua("columns = 24 ui.redraw()")
+  assert(lines():find("›         ↳ ● 界界界界|", 1, true), lines())
+end)
+
 case("a list maps only what it is asked to", function(app)
   app:lua([[
     local plain = require("naive.ui.rows").view(resource, "plain")

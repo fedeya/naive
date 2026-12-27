@@ -12,7 +12,7 @@ return function(c, light)
   groups["window.separator.active"] = { fg = blend(c.accent, groups.border.fg, 0.45) }
   groups.cursorline = { bg = groups.border.fg }
   groups["sidebar.selected"] = { link = "cursorline" }
-  groups["sidebar.current"] = { link = "selected" }
+  groups["sidebar.current"] = { link = "selected", dim = false }
   groups.dim = { bg = light and blend(c.text, c.base, 0.3) or "#000000" }
   groups["transcript.new_messages"] = { link = "surface", bold = true }
   groups["agent.claude"] = { fg = light and "#aa4618" or "#f28c55" }
@@ -32,6 +32,7 @@ return function(c, light)
   groups["search.current"] = { fg = c.base, bg = c.warning, bold = true }
   groups.code = { bg = blend(c.surface, c.base, 0.7) }
   groups["review.heading"] = { bg = blend(c.accent, c.panel, light and 0.1 or 0.12) }
+  groups["review.tab"] = { bg = blend(c.accent, c.selection, 0.08) }
   groups["review.code"] = { bg = blend(c.text, c.panel, 0.06) }
   groups["diff.added"] = { fg = "success", bg = blend(c.success, c.base, 0.12) }
   groups["diff.removed"] = { fg = "error", bg = blend(c.error, c.base, 0.12) }

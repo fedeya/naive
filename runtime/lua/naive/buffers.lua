@@ -308,7 +308,7 @@ return function(lent, entry_for)
     slot.homes[buffer], slot.focused = frame.home, frame.focused
   end
 
-  local function search_pages(next_page, view, opts, query, from, frame, cell, doc)
+  local function search_pages(next_page, hidden, opts, query, from, frame, cell, doc)
     local left = opts.count or 1
     local search = { backward = opts.backward, case = opts.case, wrap = false }
     local seen = {}
@@ -337,7 +337,7 @@ return function(lent, entry_for)
             return result.match
           end
           match.wrapped = wrapped
-          if parents[match.item] and not view:first(match.item) then
+          if parents[match.item] and hidden(match.item) then
             match.open = {}
             local id = parents[match.item]
             while id do match.open[id], id = false, parents[id] end
@@ -506,12 +506,16 @@ return function(lent, entry_for)
         assert(math.type(bytes) == "integer", "invalid offset")
         return view:advance(p, bytes)
       end
+      ---Restoring a view can close folds that are open on screen.
+      local function hidden(item)
+        return updates[ctx] and updates[ctx].saved or not view:first(item)
+      end
       function doc:find(query, opts)
         assert(valid(), "stale document")
         if node.search_pages then
           local from = opts and opts.from or reader.cursor
           local pages = node.search_pages(from, opts and opts.backward, ctx.anchor ~= nil or ctx.mode == "o")
-          if pages then return search_pages(pages, view, opts or {}, query, from, frame, opts_cell, doc) end
+          if pages then return search_pages(pages, hidden, opts or {}, query, from, frame, opts_cell, doc) end
         end
         if node.search_folds and ctx.mode ~= "o" then
           local folds, parents = node.search_folds()
@@ -519,7 +523,7 @@ return function(lent, entry_for)
             local all = lent.mount_reader(data.store, view, { width = frame.width, height = frame.height,
               cell = opts_cell, filter = node.filter, navigate = { folds = folds } })
             local match = all:search(query, opts or {}, opts and opts.from or reader.cursor)
-            if match and not view:first(match.item) then
+            if match and parents[match.item] and hidden(match.item) then
               match.open = {}
               local id = parents[match.item]
               while id do match.open[id], id = false, parents[id] end
@@ -548,7 +552,7 @@ return function(lent, entry_for)
       function access:move(pos, opts)
         local change = writable()
         if pos.open then
-          change.folds, change.destination = pos.open, position(pos)
+          change.folds, change.destination, change.extend = pos.open, position(pos), opts and opts.extend
           return
         end
         offset(pos)
@@ -646,7 +650,7 @@ return function(lent, entry_for)
       end
     end
 
-    frame.activate = spec.on_activate
+    frame.activate, frame.focus_on_click = spec.on_activate, node.focus_on_click ~= false
 
     local apply
     function frame.drag(motion)
@@ -659,7 +663,23 @@ return function(lent, entry_for)
 
     function spec.input(sequence, row, operator, resume, range)
       if not valid() or row and row.id ~= reader.selected then return end
+      if sequence == "<Esc>" then
+        view:commit { highlight = false }
+        ui.redraw()
+        return
+      end
+      local mapping = data.maps[reader.anchor and "x" or "n"][sequence]
+      if mapping and type(mapping[2]) == "function" and not mapping.motion and not mapping.expr then
+        frame.enter(mapping)
+        return
+      end
       local result = lent.source_input(view, sequence)
+      if result and result.follow then
+        view:commit { follow = true }
+        ui.redraw()
+        if resume then resume() end
+        return
+      end
       while result and result.load do
         load(result.load, result.backward, result.pages)
         result = lent.source_input(view, sequence)
@@ -757,8 +777,12 @@ return function(lent, entry_for)
         ctx.target.revision = frame.revision
       end
       ctx.mode, ctx.count, ctx.count_given = reader.marked and "x" or "n", 1, false
-      cb(lent.key_context(ctx))
-      if valid() then lent.commit_reader(ctx) end
+      local result = cb(lent.key_context(ctx))
+      if not valid() then return end
+      if not row and type(result) == "table" and result.kind == "motion" then
+        ctx.reader:move(result.last, { extend = reader.anchor ~= nil })
+      end
+      lent.commit_reader(ctx)
     end
     return spec
   end

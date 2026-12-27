@@ -78,11 +78,14 @@ pub(crate) fn line(
     pixel_line(row, palette.base_rgb())
 }
 
+/// Two pixels per cell. The background is the lower one.
+pub(crate) const PIXELS: &str = "▀";
+
 fn pixel_line(row: &PixelRow, base: [u8; 3]) -> ratatui::text::Line<'static> {
     use crate::palette::Palette;
     use ratatui::style::Stylize;
     ratatui::text::Line::from_iter(row.cells.iter().map(|&[top, bottom]| {
-        "▀"
+        PIXELS
             .fg(Palette::pixel_on(base, top))
             .bg(Palette::pixel_on(base, bottom))
     }))

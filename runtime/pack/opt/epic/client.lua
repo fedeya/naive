@@ -581,8 +581,9 @@ local resource = {
           heading[3] = detail(delivery .. tokens)
         end
         heading[#heading + 1] = {}
+        local reader = win:key("epic")
         return ui.column {
-          ui.text(heading, { key = "heading", height = #heading }),
+          ui.text(heading, { key = "heading", height = #heading, dim_with = reader }),
           ui.document {
             key = "epic",
             title = "Epic",
@@ -591,7 +592,7 @@ local resource = {
             cursorline = true,
             activate_on_click = true,
           },
-          ui.text({ { ui.span(naive.str.truncate(help, win.width), "muted") } }, { key = "help", height = 1 }),
+          ui.text({ { ui.span(naive.str.truncate(help, win.width), "muted") } }, { key = "help", height = 1, dim_with = reader }),
         }
       end,
     }

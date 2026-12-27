@@ -1,7 +1,7 @@
 use crate::modal::Grammar;
 use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData, Value};
-use naive_client::modal::{Mode, Op, Shape};
-use naive_client::{App, ItemId, PanelId};
+use naive_client::modal::{Mode, Op, Shape, Target};
+use naive_client::{App, ItemId, ModalAction, PanelId};
 use naive_ui::vim::{Cursor, Selection, Source, document::Document, search::Pattern};
 use naive_ui::{Bounds, DocumentRow, DocumentView, Line, Navigation, SourceRow};
 use std::rc::Rc;
@@ -19,7 +19,7 @@ mod table;
 use reader::Reader;
 use store::Store;
 
-pub(crate) struct Resolved(pub naive_client::ModalAction);
+pub(crate) struct Resolved(pub ModalAction);
 impl UserData for Resolved {}
 
 pub(crate) fn name(shape: Shape) -> &'static str {
@@ -28,6 +28,20 @@ pub(crate) fn name(shape: Shape) -> &'static str {
         Shape::Line => "line",
         Shape::Block => "block",
     }
+}
+
+/// The arrows send `j` and `k`. Typing those goes through mappings that a user
+/// can remove, so the grammar leaves them out.
+fn arrow(keys: &str) -> Option<ModalAction> {
+    let row = match keys {
+        "j" => "row_down",
+        "k" => "row_up",
+        _ => return None,
+    };
+    Some(ModalAction {
+        target: Target::Primitive(row.into()),
+        ..ModalAction::new(Op::Move)
+    })
 }
 
 fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<Option<Table>> {
@@ -46,7 +60,10 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
             &resolved.0
         }
         mlua::Value::String(keys) => {
-            let Some(cmd) = grammar.reader_command(&keys.to_str()?, mode)? else {
+            let keys = keys.to_str()?;
+            let Some(cmd) = arrow(&keys)
+                .map_or_else(|| grammar.reader_command(&keys, mode), |cmd| Ok(Some(cmd)))?
+            else {
                 return Ok(None);
             };
             parsed = cmd;
@@ -85,6 +102,15 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
         }
         Op::Move if cmd.target.primitive() == "fold" => {
             out.set("fold", true)?;
+            return Ok(Some(out));
+        }
+        Op::Move
+            if cmd.target.primitive() == "last"
+                && cmd.count == 0
+                && anchor.is_none()
+                && reader.tails() =>
+        {
+            out.set("follow", true)?;
             return Ok(Some(out));
         }
         Op::Move | Op::Select | Op::Yank | Op::Operator => {
@@ -299,6 +325,11 @@ impl Mount {
         Ok(Some((self.frame.get("drag")?, motion)))
     }
 
+    /// Whether a click moves the focus to this document.
+    pub fn takes_clicks(&self) -> bool {
+        self.frame.get("focus_on_click").unwrap_or_default()
+    }
+
     pub fn action(&self, key: &ItemId, keys: Option<&str>) -> Option<(Function, Option<Table>)> {
         let ItemId::Integer(id) = key else {
             return None;
@@ -415,6 +446,7 @@ impl Mount {
             following: self.frame.get::<Table>("reader")?.get("follow")?,
             drag_id,
             generation,
+            searching: reader.searching(),
             navigation: None,
             rows: vec![],
         };

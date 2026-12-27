@@ -340,6 +340,8 @@ pub struct DocumentView {
     pub following: bool,
     pub drag_id: i64,
     pub generation: i64,
+    /// Matches of a search stay marked until the next motion.
+    pub searching: bool,
     pub navigation: Option<Navigation>,
     pub rows: Vec<DocumentRow>,
 }

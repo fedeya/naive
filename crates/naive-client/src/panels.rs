@@ -185,6 +185,24 @@ impl Panels {
         self.get(id).and_then(|p| p.owner).unwrap_or(id)
     }
 
+    /// The window that a panel works in. The draft works in its conversation.
+    pub fn home_window(&self, id: PanelId) -> WindowId {
+        if id == self.prompt() {
+            self.transcript()
+        } else {
+            self.owner(id)
+        }
+    }
+
+    /// The window that qualifies a key, or its panel that has the focus.
+    pub fn window_for_key(&self, key: &str) -> Option<PanelId> {
+        let window = key.strip_prefix("@window:")?.split_once(':')?.0;
+        let window = window.parse::<u64>().ok()?;
+        let (id, _) = self.iter().find(|(id, _)| id.get() == window)?;
+        let focus = self.focused();
+        Some(if self.owner(focus) == id { focus } else { id })
+    }
+
     pub fn attach(&mut self, id: PanelId, window: WindowId) {
         self.registry.entries.get_mut(&id).unwrap().owner = Some(window);
     }

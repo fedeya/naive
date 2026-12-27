@@ -14,12 +14,13 @@ local function copy(t)
   return result
 end
 
-local flags = { bold = true, italic = true, underline = true, strikethrough = true, reverse = true }
+local flags = { dim = true, bold = true, italic = true, underline = true, strikethrough = true, reverse = true }
 
 local function overlay(groups, layer)
   for name, spec in pairs(layer) do
     assert(type(name) == "string" and type(spec) == "table", "Expected a named highlight table")
-    local group = not spec.link and groups[name] or {}
+    local previous = groups[name]
+    local group = not spec.link and previous or { dim = previous and previous.dim }
     for key, value in pairs(spec) do
       if flags[key] then
         assert(type(value) == "boolean", name .. "." .. key .. " must be boolean")

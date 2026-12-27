@@ -1657,6 +1657,17 @@ impl Runtime {
                 self.list_action(app, panel, callback, item)
             }
             UiEvent::Activate(panel, key, column) => {
+                let window = app.panels.home_window(panel);
+                if column.is_some()
+                    && app.panels.window(window).is_some()
+                    && window != app.panels.home_window(app.panel())
+                    && self
+                        .scene
+                        .document(panel)
+                        .is_some_and(|doc| doc.takes_clicks())
+                {
+                    app.dispatch(Command::FocusPanel(panel));
+                }
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);
                 };

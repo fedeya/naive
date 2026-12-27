@@ -7,7 +7,7 @@ local function position(ctx)
   local label = require("naive.windows").position(win)
   if not label then return end
   local line = { ui.span("  " .. label, win.focused and "normal" or "muted"), background = "panel" }
-  return ui.text({ line }, { height = 1 })
+  return ui.text({ line }, { height = 1, dim_with = win:key("naive.history") })
 end
 
 return ui.parts {

@@ -50,6 +50,7 @@ end
 
 ---@class Naive.SessionRow: Naive.RowsRow
 ---@field project? string Key of the project that it belongs to.
+---@field first? string Row that takes the cursor when the project of this heading shows alone.
 
 ---The row of a session. Its ID is the session's as a string.
 ---@param session Naive.Session
@@ -98,8 +99,10 @@ local insert = { "<Cmd>prompt.insert<CR>", desc = "Write a prompt" }
 local keys = {
   sessions = {
     i = insert,
-    ["."] = { function(row, _, view)
-      if not view.rows.rooted and row and row.project then organize.root(row.project) end
+    ["."] = { function(row, ctx, view)
+      if view.rows.rooted or not row or not row.project then return end
+      organize.root(row.project)
+      if row.first then view:jump(ctx, row.first) end
     end, desc = "Show this project alone" },
     ["-"] = { function(_, ctx, view) M.leave_root(ctx, view) end, desc = "Show every project" },
   },

@@ -215,28 +215,34 @@ headless!(plugins, "runtime/tests/headless/plugins.lua");
 headless!(sidebar, "runtime/tests/headless/sidebar.lua");
 headless!(session_lists, "runtime/tests/headless/session_lists.lua");
 headless!(request_list, "runtime/tests/headless/request_list.lua");
+headless!(pointer, "runtime/tests/headless/pointer.lua");
+headless!(reader_input, "runtime/tests/headless/reader_input.lua");
 headless!(document_lists, "runtime/tests/headless/document_lists.lua");
 headless!(rows, "runtime/tests/headless/rows.lua");
 headless!(worktrunk, "runtime/tests/headless/worktrunk.lua");
 headless!(example, "examples/headless.lua");
 
-#[test]
-fn epic_motions_leave_conversation_history_idle() {
+/// Run a script with the Epic plugin installed.
+fn with_epics(script: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = dir.path().join("epic.lua");
     fs::write(&config, "naive.pack.add('naive.epic')").unwrap();
-    let output = dev(
+    let script = root.join("runtime/tests/headless").join(script);
+    dev(
         dir.path(),
         &[
             "--config",
             config.to_str().unwrap(),
             "run",
-            root.join("runtime/tests/headless/epic_latency.lua")
-                .to_str()
-                .unwrap(),
+            script.to_str().unwrap(),
         ],
-    );
+    )
+}
+
+#[test]
+fn epic_motions_leave_conversation_history_idle() {
+    let output = with_epics("epic_latency.lua");
     for pane in ["epic", "conversation"] {
         let mut lines = output
             .lines()
@@ -256,21 +262,12 @@ fn epic_motions_leave_conversation_history_idle() {
 
 #[test]
 fn epics_follow_their_tasks_and_share_notes() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let config = dir.path().join("epic.lua");
-    fs::write(&config, "naive.pack.add('naive.epic')").unwrap();
-    dev(
-        dir.path(),
-        &[
-            "--config",
-            config.to_str().unwrap(),
-            "run",
-            root.join("runtime/tests/headless/epic.lua")
-                .to_str()
-                .unwrap(),
-        ],
-    );
+    with_epics("epic.lua");
+}
+
+#[test]
+fn views_dim_as_a_whole_without_focus() {
+    with_epics("dimming.lua");
 }
 
 #[test]

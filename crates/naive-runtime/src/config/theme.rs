@@ -65,6 +65,7 @@ pub(super) fn install(runtime: &super::Runtime) -> Result<()> {
                     underline: spec.get("underline")?,
                     strikethrough: spec.get("strikethrough")?,
                     reverse: spec.get("reverse")?,
+                    lit: spec.get::<Option<bool>>("dim")? == Some(false),
                 },
             );
         }
