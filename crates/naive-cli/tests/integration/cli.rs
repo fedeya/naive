@@ -1173,7 +1173,7 @@ exec /bin/sh -c "$4"
               authorize=function(peer) return peer:match("^127%.0%.0%.1:%d+$") ~= nil end,
               connect=function(address)
                 assert(address=="studio")
-                return {command={"nc","127.0.0.1","PORT"}}
+                return {tcp="127.0.0.1:PORT"}
               end
             })
             naive.remote.setup{transport="pipe",name="studio",port=PORT}

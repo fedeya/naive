@@ -6,7 +6,8 @@ local ui = naive.ui
 ---@field online? boolean Nil when the transport cannot tell.
 
 ---@class Naive.RemoteRoute
----@field command string[] A program whose stdin and stdout lead to the port on the other computer.
+---@field tcp? string Direct host:port or [IPv6]:port.
+---@field command? string[] Program carrying bytes over stdin and stdout. With tcp, used only if dialing fails.
 ---@field env? table<string, string> The place for secrets, because other users can read arguments.
 
 ---Functions run in an action, so they can wait for `naive.system`. Raise an
@@ -147,11 +148,7 @@ local function route(computer, auto)
   if auto and value == nil then
     return
   end
-  assert(
-    type(value) == "table" and type(value.command) == "table" and type(value.command[1]) == "string",
-    "transport " .. computer.transport .. " must return { command = { ... } }"
-  )
-  return { command = value.command, env = value.env }
+  return require("naive.remote.route")(value, "transport " .. computer.transport)
 end
 
 ---@param computer Naive.RemoteComputer
@@ -241,7 +238,7 @@ local function permanent(reason)
     "unknown transport",
     "duplicate session uuid",
     "session belongs to another host",
-    "must return { command",
+    "must supply a tcp address or command",
     "missing workspace",
     "no longer paired",
     "revoked",

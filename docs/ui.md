@@ -161,7 +161,7 @@ A renderer can read shared state with `get(key)`. The other functions need an ac
 
 ### Mounting other daemons
 
-In a local client, a plugin can mount paired computers alongside the primary workspace. Resolve the transport and look up the paired public key in Lua. Pass the transport's argument list, optional environment and pinned hexadecimal key to the client.
+In a local client, a plugin can mount paired computers alongside the primary workspace. Resolve the transport and look up the paired public key in Lua. Pass the [transport route](remote.md#add-a-transport) (`tcp`, `command` or both, with optional `env`) and pinned hexadecimal key to the client.
 
 ```lua
 naive.hosts.connect({ name = "studio", command = argv, env = env, key = key }, function(ok, reason)

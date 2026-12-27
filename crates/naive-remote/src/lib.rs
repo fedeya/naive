@@ -1,5 +1,5 @@
-//! Reach the workspace of another computer. A Lua transport supplies a command
-//! whose stdin and stdout lead there. Encryption, pairing and permissions live
+//! Reach the workspace of another computer. A Lua transport supplies a TCP
+//! address or command. Encryption, pairing and permissions live
 //! here, with optional transport approval on first pairing.
 #![cfg(unix)]
 mod client;

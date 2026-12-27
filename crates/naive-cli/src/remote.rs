@@ -5,7 +5,10 @@ use std::{
     io::{self, Write},
     path::PathBuf,
 };
-use tokio::time::{Instant, sleep_until};
+use tokio::{
+    runtime::Handle,
+    time::{Instant, sleep_until},
+};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -42,8 +45,22 @@ pub fn run(command: Command) -> io::Result<()> {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn pair(data: PathBuf, auto: bool, invitation: naive_remote::Invitation) -> io::Result<()> {
-    let paired = naive_remote::pair(&data, &invitation, auto).await?;
+async fn run_client<T>(client: impl AsyncFnOnce(&Handle) -> io::Result<T>) -> io::Result<T> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let result = client(runtime.handle()).await;
+    runtime.shutdown_background();
+    result
+}
+
+fn pair(data: PathBuf, auto: bool, invitation: naive_remote::Invitation) -> io::Result<()> {
+    let paired = run_client(async move |transport| {
+        transport
+            .spawn(async move { naive_remote::pair(&data, &invitation, auto).await })
+            .await?
+    })?;
     serde_json::to_writer(io::stdout().lock(), &paired)?;
     Ok(())
 }
@@ -106,20 +123,48 @@ async fn resolve(
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-pub async fn connect(source: Source, host: String) -> io::Result<()> {
+pub fn connect(source: Source, host: String) -> io::Result<()> {
+    run_client(async move |transport| attach(transport, source, host).await)
+}
+
+async fn attach(transport: &Handle, source: Source, host: String) -> io::Result<()> {
     crate::require_terminal()?;
     let data = naive_store::data_dir()?;
     naive_store::private_dir(&data)?;
     let mut config = source.load_scoped(Role::Client, true)?;
     let target = resolve(&mut config.runtime, host).await?;
-    let stream = naive_remote::connect(&data, &target).await?;
+    let (stream, name) = transport
+        .spawn(async move {
+            let stream = naive_remote::connect(&data, &target).await?;
+            Ok::<_, io::Error>((stream, target.name))
+        })
+        .await??;
     match crate::workspace::client::attach(stream, || Ok(config), None, None).await {
         Ok(Some(naive_tui::Farewell::Bye(_))) => Ok(()),
         Ok(_) => Err(io::Error::other("Remote workspace disconnected")),
         Err(error) => Err(io::Error::other(format!(
-            "Disconnected from {} · {error}",
-            target.name
+            "Disconnected from {name} · {error}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_returns_before_an_abandoned_blocking_lookup_finishes() {
+        let (release, wait) = std::sync::mpsc::channel();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        run_client(async move |transport| {
+            transport.spawn_blocking(move || {
+                started.send(()).unwrap();
+                let _ = wait.recv_timeout(std::time::Duration::from_secs(3));
+            });
+            ready.await.unwrap();
+            Ok(())
+        })
+        .unwrap();
+        release.send(()).expect("client waited for the lookup");
     }
 }
