@@ -501,7 +501,7 @@ mod tests {
         screen.draw(|frame| {
             let dialog = crate::float::draw(
                 frame,
-                Some(&Float::new(Mode::Normal, String::new(), vec![])),
+                crate::float::Layer::Active(&Float::new(Mode::Normal, String::new(), vec![])),
                 &FloatView {
                     bounds,
                     views: vec![(bounds, node)],
