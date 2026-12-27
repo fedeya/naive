@@ -1,4 +1,5 @@
 //! Modal client state shared by frontends. Commands are independent of input devices.
+mod commands;
 mod float;
 mod keymap;
 pub mod modal;
@@ -9,6 +10,7 @@ mod process;
 mod state;
 mod terminals;
 mod windows;
+pub use commands::WorkspaceCommand;
 pub use float::{
     Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
 };
@@ -419,6 +421,7 @@ struct ClientView {
 #[derive(Default)]
 pub struct App {
     projection: WorkspaceProjection,
+    commands: Option<Vec<WorkspaceCommand>>,
     view: ClientView,
     pub keymap: Keymap,
     /// Whether an agent may replace the title taken from the first prompt.
@@ -496,11 +499,15 @@ impl App {
             && self.view.active != Some(id)
             && self.projection.workspace.get(id).is_some()
         {
+            let closing =
+                self.commands.is_some() && self.view.active.is_some() && self.current().is_none();
             self.view.active = Some(id);
             self.panels.select_draft(id);
             self.touch_history(id);
             self.visit(id);
-            self.mark_current_read();
+            if !closing {
+                self.mark_focused_read();
+            }
         }
         if owner != panel
             && let Some(view) = self.panels.window_mut(owner)
@@ -686,6 +693,10 @@ impl App {
                 let (session, followed) = self.moving.remove(&id).unwrap();
                 let result = result.map(|directory| {
                     let from = self.projection.workspace.relocate(session, directory)?;
+                    self.record(session, |s| WorkspaceCommand::MoveSession {
+                        session: s.uuid,
+                        cwd: s.directory.clone(),
+                    });
                     Some(Move {
                         session,
                         from,
@@ -1009,6 +1020,7 @@ impl App {
     pub fn workspace(&self) -> &Workspace {
         &self.projection.workspace
     }
+    /// For host state and incoming projections. UI actions go through App to record intent.
     pub fn workspace_mut(&mut self) -> &mut Workspace {
         &mut self.projection.workspace
     }
@@ -1064,6 +1076,7 @@ impl App {
                 ..Record::new()
             },
         );
+        self.record_creation(id);
         if new.prepare {
             self.setup_events.push(SetupEvent::Created(id));
         }
@@ -1093,9 +1106,7 @@ impl App {
         if !prepare {
             return self.send(id);
         }
-        if self.projection.workspace.queue(id) {
-            self.setup_events.push(SetupEvent::Submitted(id));
-        }
+        self.queue_prompt(id, None);
         Effect::None
     }
 
@@ -1176,6 +1187,7 @@ impl App {
             self.projection.workspace.set_draft(parent, String::new());
         }
         let child = self.projection.workspace.restore(directory, record);
+        self.record_creation(child);
         if opts.prepare {
             self.setup_events.push(SetupEvent::Created(child));
         }
@@ -1235,6 +1247,7 @@ impl App {
             return false;
         }
         self.projection.workspace.promote(id);
+        self.record(id, |s| WorkspaceCommand::PromoteSession { session: s.uuid });
         self.projection.organized += 1;
         true
     }
@@ -1252,6 +1265,10 @@ impl App {
     pub fn clear_title(&mut self, id: SessionId) -> bool {
         if self.claim(id) {
             self.projection.workspace.clear_title(id);
+            self.record(id, |s| WorkspaceCommand::SetTitle {
+                session: s.uuid,
+                title: None,
+            });
             self.projection.organized += 1;
             return true;
         }
@@ -1270,6 +1287,11 @@ impl App {
         if self.projection.workspace.get(id).is_none() || !self.claim(id) {
             return false;
         }
+        self.record(id, |s| WorkspaceCommand::SetLink {
+            session: s.uuid,
+            key: key.clone(),
+            value: state.clone(),
+        });
         self.projection.workspace.set_link(id, key, state);
         self.projection.organized += 1;
         true
@@ -1281,6 +1303,10 @@ impl App {
             return false;
         }
         self.projection.workspace.set_stage(id, stage);
+        self.record(id, |s| WorkspaceCommand::SetStage {
+            session: s.uuid,
+            stage: s.stage.clone(),
+        });
         self.projection.organized += 1;
         true
     }
@@ -1291,6 +1317,10 @@ impl App {
             return false;
         }
         self.projection.workspace.set_title(id, title);
+        self.record(id, |s| WorkspaceCommand::SetTitle {
+            session: s.uuid,
+            title: s.title.clone(),
+        });
         self.projection.organized += 1;
         true
     }
@@ -1308,6 +1338,7 @@ impl App {
         if !self.claim(id) {
             return false;
         }
+        self.record(id, |s| WorkspaceCommand::DeleteSession { session: s.uuid });
         self.forget(id);
         self.projection.organized += 1;
         true
@@ -1433,6 +1464,7 @@ impl App {
         for (key, value) in options {
             self.projection.workspace.set_option(session, key, value);
         }
+        self.record_backend(session, remember);
         if !switching {
             return Some(Effect::None);
         }
@@ -1707,7 +1739,7 @@ impl App {
             return Effect::None;
         };
         submission.options = self.settings(id);
-        Effect::Agent(Action::Submit(submission))
+        self.submission(submission)
     }
 
     /// Whether another message can join this session's running turn.
@@ -1747,9 +1779,7 @@ impl App {
                 return Effect::None;
             }
             self.projection.workspace.set_draft(id, text);
-            if self.projection.workspace.queue(id) {
-                self.setup_events.push(SetupEvent::Submitted(id));
-            }
+            self.queue_prompt(id, origin);
             return Effect::None;
         }
         let Some(mut submission) = self.projection.workspace.follow_up(id, text, origin) else {
@@ -1759,7 +1789,7 @@ impl App {
             submission.title_seed = naive_core::title_from_prompt(&submission.text);
         }
         submission.options = self.settings(id);
-        Effect::Agent(Action::Submit(submission))
+        self.submission(submission)
     }
     fn send(&mut self, id: SessionId) -> Effect {
         if self.capabilities(id).is_some_and(|c| c.steer)
@@ -1774,7 +1804,7 @@ impl App {
             submission.title_seed = naive_core::title_from_prompt(&submission.text);
         }
         submission.options = self.settings(id);
-        Effect::Agent(Action::Submit(submission))
+        self.submission(submission)
     }
 
     pub fn notify(&mut self, message: String) {
@@ -1788,7 +1818,14 @@ impl App {
             .last_focused
             .get(&directory)
             .copied()
-            .unwrap_or_else(|| self.projection.workspace.open(directory));
+            .unwrap_or_else(|| {
+                let count = self.sessions().len();
+                let id = self.projection.workspace.open(directory);
+                if id.index() == count {
+                    self.record_creation(id);
+                }
+                id
+            });
         self.focus(id)
     }
 
@@ -1919,6 +1956,19 @@ impl App {
             .map_or(Effect::None, Effect::Agent)
     }
 
+    pub fn mark_focused_read(&mut self) {
+        if let Some(s) = self
+            .current()
+            .filter(|s| s.advertised.is_none() && s.summary.unread())
+        {
+            self.record(s.id, |s| WorkspaceCommand::MarkRead {
+                session: s.uuid,
+                completed_at: s.summary.completed_at,
+            });
+        }
+        self.mark_current_read();
+    }
+
     fn mark_current_read(&mut self) {
         if let Some(s) = self.current() {
             self.projection
@@ -1945,7 +1995,7 @@ impl App {
         }
         self.visit(id);
         self.touch_history(id);
-        self.mark_current_read();
+        self.mark_focused_read();
         self.view.windows.visible.clear();
         self.view.windows.pending_prompt = false;
         self.panels.set_transcript(None);
@@ -1971,6 +2021,7 @@ impl App {
         match start {
             Some(Ok(SessionStart::Terminal(argv))) => {
                 self.view.pending_terminal = Some((id, argv));
+                self.prepare_checkout(id);
                 self.focus_panel(self.panels.prompt());
                 self.view.mode = Mode::Insert;
                 self.start_terminal(id)
@@ -2282,6 +2333,7 @@ impl App {
                     self.view.notice = Some("This option is no longer available".into());
                 } else if self.claim(session) {
                     self.projection.workspace.set_option(session, option, value);
+                    self.record_backend(session, true);
                     if self
                         .projection
                         .workspace
@@ -2332,9 +2384,8 @@ impl App {
                         return Effect::None;
                     }
                     if self.current().is_some_and(|s| s.setup.is_some()) {
-                        if self.projection.workspace.queue(id) {
+                        if self.queue_prompt(id, None) {
                             self.view.pending_terminal = None;
-                            self.setup_events.push(SetupEvent::Submitted(id));
                         }
                         return Effect::None;
                     }

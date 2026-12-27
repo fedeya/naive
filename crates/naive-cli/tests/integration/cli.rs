@@ -1182,6 +1182,23 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn shell_receives_a_burst_of_two_thousand_keystrokes() {
+        let agent = Agent::new();
+        let mut viewer = agent.open();
+        viewer.open_project();
+        viewer.send("\x1b");
+        viewer.wait("NORMAL");
+        viewer.send(" t");
+        viewer.wait("TERMINAL");
+        viewer.send("stty raw -echo; echo $((880000 + 1)); python3 -c 'import sys; print(880000 + sys.stdin.buffer.read(2000).count(120))'; stty sane\r");
+        viewer.wait("880001");
+        viewer.send(&"x".repeat(2000));
+        viewer.wait("882000");
+        viewer.send("echo $((700000+1))\r");
+        viewer.wait("700001");
+    }
+
+    #[test]
     fn shell_flood_keeps_viewer_and_unattached_client_responsive() {
         let agent = Agent::new();
         let mut viewer = agent.open();

@@ -1226,3 +1226,33 @@ fn a_daemon_controls_its_notices_of_any_kind() {
     pair.settle();
     assert_eq!(shown(&pair), None);
 }
+
+#[test]
+fn client_lua_actions_record_workspace_edits_in_order() {
+    use naive_client::WorkspaceCommand;
+    let mut side = Side::new("", Role::Client);
+    side.app.open("/work".into());
+    let session = side.app.current().unwrap().uuid;
+    side.app.record_workspace_commands(true);
+    side.lua(r#"naive.sessions.set_title(1, "  review  ")"#);
+    side.lua(r#"naive.sessions.set_stage(1, "ready")"#);
+    side.lua(r#"naive.sessions.set_link(1, "pr", "open")"#);
+    assert_eq!(
+        side.app.take_workspace_commands(),
+        [
+            WorkspaceCommand::SetTitle {
+                session,
+                title: Some("review".into())
+            },
+            WorkspaceCommand::SetStage {
+                session,
+                stage: Some("ready".into())
+            },
+            WorkspaceCommand::SetLink {
+                session,
+                key: "pr".into(),
+                value: Some("open".into())
+            },
+        ]
+    );
+}

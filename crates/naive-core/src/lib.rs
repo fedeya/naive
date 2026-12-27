@@ -72,7 +72,6 @@ pub struct SessionLocal {
     pub draft: String,
     draft_revision: u64,
     pub send_failed: bool,
-    pub remember_backend: bool,
     /// Number of turns to restore for this client's saved anchor.
     pub restore_limit: Option<usize>,
 }
@@ -512,8 +511,10 @@ impl Workspace {
         let s = &mut self.sessions[id.0];
         if s.turns.is_empty() {
             s.push_prompt(Some(text));
+            s.turns[0].observed = true;
         }
     }
+
     pub fn replace_history(&mut self, id: SessionId, turns: Vec<HistoricalTurn>, older: bool) {
         let s = &mut self.sessions[id.0];
         s.turns = turns
@@ -707,7 +708,9 @@ impl Workspace {
 
     pub fn restore_queued(&mut self, id: SessionId) {
         if let Some(session) = self.sessions.get_mut(id.0).filter(|s| s.queued()) {
-            session.local.draft = session.draft_for_save();
+            if session.latest().is_some_and(|t| !t.observed) {
+                session.local.draft = session.draft_for_save();
+            }
             session.turns.pop();
             session.history_revision += 1;
             session.revision += 1;
@@ -842,7 +845,6 @@ impl Workspace {
                 session.provider_options.clear();
             }
             session.local.send_failed = false;
-            session.local.remember_backend = remember;
             session.backend = Some(backend);
             session.options_revision += 1;
         }
