@@ -24,7 +24,11 @@ pub fn draw(
     );
     let dragging = hits.document_drag == Some((panel, view.generation));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
-        let bg = if row.cursor.is_none() && row.selection.is_none() && nav.selected == row.key {
+        let bg = if !row.geometry.mapped
+            && row.cursor.is_none()
+            && row.selection.is_none()
+            && nav.selected == row.key
+        {
             if focused {
                 palette.fg("line")
             } else {
@@ -38,6 +42,15 @@ pub fn draw(
         if !dragging && let Some(range) = &row.selection {
             for x in range.start..range.end.min(rect.width) {
                 palette.select(&mut frame.buffer_mut()[(rect.x + x, rect.y)]);
+            }
+        }
+        if !dragging && let Some(bytes) = &row.selected_bytes {
+            for (cols, source) in row.geometry.cells.iter() {
+                if bytes.contains(&source.start) {
+                    for x in cols.clone() {
+                        palette.select(&mut frame.buffer_mut()[(rect.x + x as u16, rect.y)]);
+                    }
+                }
             }
         }
         if !dragging && let Some(range) = &row.cursor {

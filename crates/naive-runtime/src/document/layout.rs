@@ -37,6 +37,19 @@ impl Part {
         cell: Option<(u16, u16)>,
         reuse: Option<&Self>,
     ) -> Result<Self> {
+        if let Some(block) = &item.table {
+            let (source, rows) = block.layout(&item.lines, width)?;
+            #[cfg(test)]
+            WRAPS.with_borrow_mut(|w| w.push((Rc::clone(&item.id), item.lines.len(), 0)));
+            return Ok(Self {
+                item: Rc::clone(item),
+                rows,
+                source: Rc::new(source),
+                folded,
+                foldable: false,
+                children,
+            });
+        }
         let mut source = Document::default();
         let mut rows = vec![];
         let mut can_fold = children || item.lines.len() > 1;
@@ -343,6 +356,7 @@ impl Layout {
             && s == t
             && x.lines[i].media.as_ref().map(|m| &m.alt)
                 == y.lines[j].media.as_ref().map(|m| &m.alt)
+            && (std::ptr::eq(x, y) || x.table.is_none() && y.table.is_none())
             && x.lines[i].version == y.lines[j].version
     }
 }

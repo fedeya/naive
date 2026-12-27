@@ -13,6 +13,7 @@ use std::collections::HashMap;
 pub(crate) mod layout;
 mod reader;
 mod store;
+mod table;
 use reader::Reader;
 use store::Store;
 
@@ -355,7 +356,9 @@ impl Mount {
         let show = app.panel() == id && (reader.state.column || sel.is_some());
         let decorate = self.node.get::<Option<Function>>("decorate")?;
         for i in top..(top + height).min(doc.rows()) {
-            let (p, r) = layout.row(i);
+            let (segment, base, first_line) = doc.segment(i);
+            let p = &layout.parts[segment];
+            let r = &p.rows[i - base];
             let mut line = Line {
                 spans: r.spans.clone(),
                 graphics: vec![],
@@ -375,7 +378,26 @@ impl Mount {
                 }
                 crate::workspace::placements(&style, &mut line)?;
             }
-            let (cursor, marked) = doc.paint(i, show.then_some(at), sel.as_ref());
+            let intervals = p.source.mapped_cells(i - base);
+            let (cursor, marked, selected_bytes) = if let Some(cells) = intervals {
+                let cursor = (show && current == i)
+                    .then(|| {
+                        let byte = at - doc.line_start(at);
+                        cells
+                            .iter()
+                            .find(|(_, b)| b.contains(&byte))
+                            .map(|(cols, _)| cols.clone())
+                    })
+                    .flatten();
+                (
+                    cursor,
+                    None,
+                    sel.as_ref().and_then(|s| doc.selected_bytes(i, s)),
+                )
+            } else {
+                let (cursor, marked) = doc.paint(i, show.then_some(at), sel.as_ref());
+                (cursor, marked, None)
+            };
             let cursor = if r.row_index.is_some() {
                 (show && i == current).then_some(0..1)
             } else {
@@ -383,21 +405,28 @@ impl Mount {
             };
             let x = |n: usize| (n + r.indent).min(bounds.width as usize) as u16;
             let shift = |range: std::ops::Range<usize>| x(range.start)..x(range.end);
-            let mut cells = doc.cells(i);
-            if cells.is_empty() && r.row_index.is_none() {
-                cells.push((0..1, r.byte..r.byte));
-            }
-            for (cols, _) in &mut cells {
-                *cols = x(cols.start) as usize..x(cols.end) as usize
-            }
+            let cells = if let Some(cells) = intervals {
+                Rc::clone(cells)
+            } else {
+                let mut cells = p.source.cells(i - base);
+                if cells.is_empty() && r.row_index.is_none() {
+                    cells.push((0..1, r.byte..r.byte));
+                }
+                for (cols, _) in &mut cells {
+                    *cols = x(cols.start) as usize..x(cols.end) as usize
+                }
+                cells.into()
+            };
             let geometry = SourceRow {
+                number: first_line + r.line,
+                mapped: intervals.is_some(),
                 generation,
                 revision: layout.revision,
                 item: Rc::clone(&p.item.id),
                 line: p.item.lines[r.line].id.clone(),
                 byte: r.byte,
                 row_index: r.row_index,
-                cells: cells.into(),
+                cells,
             };
             view.rows.push(DocumentRow {
                 key: key(i),
@@ -405,6 +434,7 @@ impl Mount {
                 geometry,
                 cursor: cursor.map(shift),
                 selection: marked.map(shift),
+                selected_bytes,
             });
         }
         Ok(view)

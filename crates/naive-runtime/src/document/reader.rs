@@ -35,6 +35,9 @@ impl Layout {
         t.set("item", &*part.item.id)?;
         t.set("line", part.item.lines[r.line].id.as_str())?;
         t.set("byte", p.byte)?;
+        if let Some(block) = &part.item.table {
+            t.set("source_byte", block.source_byte(r.line, p.byte))?;
+        }
         t.set("index", p.row + 1)?;
         t.set("row_index", r.row_index)?;
         Ok(t)
@@ -43,7 +46,15 @@ impl Layout {
         let i = *self.ids.get(item)?;
         let p = &self.parts[i];
         let row = self.source.segment_start(i).0;
-        let n = p.item.lines.iter().position(|l| l.id == line)?;
+        let n = if p.item.table.is_some() {
+            let n = line.parse::<usize>().ok()?.checked_sub(1)?;
+            if p.item.lines.get(n)?.id != line {
+                return None;
+            }
+            n
+        } else {
+            p.item.lines.iter().position(|l| l.id == line)?
+        };
         if n >= p.source.lines() {
             return None;
         }
@@ -64,7 +75,8 @@ impl Layout {
     }
     fn restore(&self, old: &Self, point: &Point) -> Option<Point> {
         if std::ptr::eq(self, old) {
-            if self.row(point.row).1.row_index.is_some() {
+            let (part, r) = self.row(point.row);
+            if r.row_index.is_some() || part.item.table.is_some() {
                 return Some(point.clone());
             }
             let offset = self.source.offset(point.row, point.byte)?;
@@ -457,6 +469,9 @@ impl Layout {
         t.set("item", &*item.id)?;
         t.set("line", item.lines[i].id.as_str())?;
         t.set("byte", byte)?;
+        if let Some(block) = &item.table {
+            t.set("source_byte", block.source_byte(i, byte))?;
+        }
         Ok(t)
     }
 
@@ -636,6 +651,9 @@ impl Reader {
         t.set("text", r.text.as_str())?;
         t.set("indent", r.indent)?;
         t.set("preview", r.preview)?;
+        if part.item.table.is_some() {
+            t.set("mapped", true)?;
+        }
         if let [s] = part.item.lines[r.line].spans.as_slice() {
             t.set("style", s.style.as_str())?
         }
@@ -646,6 +664,50 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_layout_survives_sibling_updates_and_tracks_raw_bytes() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        let update:Function=lua.load(r#"
+            return function(store,title,cell)
+                store:replace {
+                    {id="title",lines={{id="title",text=title}}},
+                    {id="report",markdown_table="\n| A | B |\n| -- | -- |\n| &amp; | ["..cell.."](https://example.test) |"}
+                }
+            end
+        "#).eval()?;
+        let mount = |old: Option<&Reader>, width: usize, title: &str, cell: &str| {
+            update.call::<()>((data.clone(), title, cell))?;
+            let opts = lua.create_table()?;
+            opts.set("width", width)?;
+            opts.set("height", 20)?;
+            Reader::mount(&*data.borrow::<Store>()?, old, opts, 1)
+        };
+        let first = mount(None, 90, "before", "界")?;
+        let same = mount(Some(&first), 90, "after", "界")?;
+        let narrow = mount(Some(&same), 14, "after", "界")?;
+        let changed = mount(Some(&narrow), 14, "after", "other")?;
+        let parts = [&first, &same, &narrow, &changed].map(|r| &r.layout.parts[1]);
+        assert!(Rc::ptr_eq(parts[0], parts[1]));
+        assert!(!Rc::ptr_eq(parts[1], parts[2]));
+        assert!(!Rc::ptr_eq(parts[2], parts[3]));
+        for r in [&first, &same, &narrow] {
+            assert_eq!(r.layout.source.text(2), "&\t界");
+            let p = r.layout.locate("report", "2", 2, 0).unwrap();
+            let raw = r.layout.point(&lua, &p)?.get::<usize>("source_byte")?;
+            let md = &r.layout.parts[1].item.table.as_ref().unwrap().markdown;
+            assert_eq!(raw, md.find('界').unwrap());
+            assert!(
+                r.layout
+                    .source
+                    .cells(p.row)
+                    .iter()
+                    .any(|(_, b)| *b == (2..5))
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn mixed_item_keeps_text_and_strip_anchors_per_reader() -> Result<()> {

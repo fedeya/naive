@@ -58,7 +58,7 @@ impl Media {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Default, PartialEq)]
 pub(super) struct SourceLine {
     pub media: Option<Box<Media>>,
     pub id: String,
@@ -75,6 +75,7 @@ pub(super) struct Item {
     pub id: Rc<str>,
     pub parent: Option<String>,
     pub lines: Vec<SourceLine>,
+    pub table: Option<Box<super::table::TableBlock>>,
     pub has_media: bool,
     pub folded: bool,
     pub foldable: bool,
@@ -92,6 +93,7 @@ impl Item {
             id,
             parent,
             lines: _,
+            table,
             has_media: _,
             folded,
             foldable,
@@ -103,6 +105,7 @@ impl Item {
         } = self;
         *id == other.id
             && *parent == other.parent
+            && *table == other.table
             && *folded == other.folded
             && *foldable == other.foldable
             && *words == other.words
@@ -142,7 +145,40 @@ pub(super) fn span(t: Table) -> Result<Span> {
 fn part(t: &Table, k: &str) -> Result<Option<Span>> {
     t.get::<Option<Table>>(k)?.map(span).transpose()
 }
-fn parse(t: Table) -> Result<Rc<Item>> {
+fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
+    if let Some(markdown) = t.get::<Option<mlua::LuaString>>("markdown_table")? {
+        if t.contains_key("lines")?
+            || t.contains_key("gutter")?
+            || t.contains_key("preview")?
+            || t.get::<bool>("folded")?
+        {
+            return Err(Error::runtime("expected a standalone Markdown table item"));
+        }
+        let id = id(&t)?;
+        let parent = t.get("parent")?;
+        let text = markdown.to_str()?;
+        if let Some(&i) = store.ids.get(id.as_str()) {
+            let old = &store.items[i];
+            if old.parent == parent && old.table.as_ref().is_some_and(|b| b.markdown == *text) {
+                return Ok(Rc::clone(old));
+            }
+        }
+        let (block, lines) = super::table::TableBlock::parse(&text)?;
+        return Ok(Rc::new(Item {
+            id: id.into(),
+            parent,
+            lines,
+            table: Some(Box::new(block)),
+            has_media: false,
+            foldable: false,
+            folded: false,
+            words: false,
+            open: None,
+            closed: None,
+            leaf: None,
+            preview: None,
+        }));
+    }
     let mut lines = vec![];
     let mut seen = HashSet::new();
     for row in t.get::<Table>("lines")?.sequence_values::<Table>() {
@@ -229,6 +265,7 @@ fn parse(t: Table) -> Result<Rc<Item>> {
     };
     Ok(Rc::new(Item {
         id: id(&t)?.into(),
+        table: None,
         lines,
         has_media,
         foldable,
@@ -304,7 +341,7 @@ impl Store {
             .raw_get::<Option<Vec<Table>>>("updated")?
             .unwrap_or_default()
         {
-            let item = parse(t)?;
+            let item = parse(t, self)?;
             let i = *self
                 .ids
                 .get(&item.id)
@@ -352,7 +389,7 @@ impl Store {
                         .ok_or_else(|| Error::runtime("unknown move"))?;
                     items.remove(i)
                 } else {
-                    parse(t.get("item")?)?
+                    parse(t.get("item")?, self)?
                 };
                 let at = match t.get::<Value>("index")? {
                     Value::Nil => items.len() + 1,
@@ -374,7 +411,7 @@ impl UserData for Store {
             s.commit(
                 items
                     .sequence_values::<Table>()
-                    .map(|t| parse(t?))
+                    .map(|t| parse(t?, s))
                     .collect::<Result<_>>()?,
             )
         });

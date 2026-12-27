@@ -22,11 +22,11 @@ fn byte(row: &SourceRow, column: u16) -> usize {
         .map_or(row.byte, |(_, bytes)| bytes.start)
 }
 
-fn point(row: &SourceRow, column: u16) -> DocumentPoint {
+fn point(row: &SourceRow, byte: usize) -> DocumentPoint {
     DocumentPoint {
         item: row.item.to_string(),
         line: row.line.clone(),
-        byte: byte(row, column),
+        byte,
         row_index: row.row_index,
     }
 }
@@ -51,7 +51,7 @@ impl Drag {
             panel,
             generation: row.generation,
             revision: row.revision,
-            anchor: point(row, x),
+            anchor: point(row, byte(row, x)),
         })
     }
 }
@@ -82,30 +82,65 @@ impl Press<Drag> {
             .map(|_| (self.source.panel, self.source.generation))
     }
 
-    fn covers_source(&self, hits: &Hits, head: Position) -> bool {
-        let a = (self.origin.y, self.origin.x);
-        let b = (head.y, head.x);
-        let (start, end) = (a.min(b), a.max(b));
-        hits.documents.iter().any(|(id, rect, row)| {
-            *id == self.source.panel
-                && row.generation == self.source.generation
-                && row.revision == self.source.revision
-                && (start.0..=end.0).contains(&rect.y)
-                && (row.row_index.is_some()
-                    || row.cells.iter().any(|(cols, bytes)| {
-                        !bytes.is_empty()
-                            && !cols.is_empty()
-                            && (rect.y, rect.x + cols.start as u16) <= end
-                            && (rect.y, rect.x + cols.end as u16) > start
-                    }))
-        })
+    fn endpoints<'a>(&self, hits: &'a Hits, head: Position) -> Option<[(&'a SourceRow, usize); 2]> {
+        let (_, a, _) = self.endpoint(hits, self.origin)?;
+        let (_, b, y) = self.endpoint(hits, head)?;
+        let start = (self.origin.y, self.origin.x);
+        let end = (head.y, head.x);
+        let (lo, hi) = (start.min(end), start.max(end));
+        let plain = !a.mapped && !b.mapped;
+        let mut first = None;
+        let mut last = None;
+        'rows: for (id, rect, row) in &hits.documents {
+            if *id != self.source.panel
+                || row.generation != self.source.generation
+                || row.revision != self.source.revision
+                || !(lo.0..=hi.0).contains(&rect.y)
+            {
+                continue;
+            }
+            if row.row_index.is_some() {
+                first.get_or_insert((row, 0));
+                last = Some((row, 0));
+                if plain {
+                    break;
+                }
+            }
+            for (cols, bytes) in row.cells.iter() {
+                if !bytes.is_empty()
+                    && !cols.is_empty()
+                    && (!row.mapped
+                        || lo.1 != hi.1
+                        || (rect.x + cols.start as u16..rect.x + cols.end as u16).contains(&lo.1))
+                    && (rect.y, rect.x + cols.start as u16) <= hi
+                    && (rect.y, rect.x + cols.end as u16) > lo
+                {
+                    first.get_or_insert((row, bytes.start));
+                    last = Some((row, bytes.start));
+                    if plain {
+                        break 'rows;
+                    }
+                }
+            }
+        }
+        let (first, last) = (first?, last?);
+        let (from, to) = if start <= end {
+            (first, last)
+        } else {
+            (last, first)
+        };
+        Some([
+            if a.mapped {
+                from
+            } else {
+                (a, self.source.anchor.byte)
+            },
+            if b.mapped { to } else { (b, byte(b, y)) },
+        ])
     }
 
     pub fn finish(&self, hits: &Hits, head: Position) -> Follow {
-        if !self.covers_source(hits, head) {
-            return Follow::Dismiss;
-        }
-        let Some((_, row, x)) = self.endpoint(hits, head) else {
+        let Some([(a, x), (b, y)]) = self.endpoints(hits, head) else {
             return Follow::Dismiss;
         };
         Follow::Run(Command::SelectDocument(
@@ -113,34 +148,27 @@ impl Press<Drag> {
             Box::new(DocumentSelection {
                 generation: self.source.generation,
                 revision: self.source.revision,
-                anchor: self.source.anchor.clone(),
-                cursor: point(row, x),
+                anchor: point(a, x),
+                cursor: point(b, y),
             }),
         ))
     }
 
     pub fn draw(&self, hits: &Hits, buffer: &mut Buffer, palette: &Palette) {
-        let Some(head) = self.head.filter(|&at| self.covers_source(hits, at)) else {
+        let Some([(anchor, x), (cursor, y)]) =
+            self.head.and_then(|head| self.endpoints(hits, head))
+        else {
             return;
         };
-        let Some((y, cursor, x)) = self.endpoint(hits, head) else {
-            return;
-        };
-        let Some((origin, _, _)) = self.endpoint(hits, self.origin) else {
-            return;
-        };
-        let a = (origin, self.source.anchor.byte);
-        let b = (y, byte(cursor, x));
+        let a = (anchor.number, x);
+        let b = (cursor.number, y);
         let selected = a.min(b)..=a.max(b);
         for (id, rect, row) in &hits.documents {
             if *id != self.source.panel || row.generation != self.source.generation {
                 continue;
             }
             if row.row_index.is_some() {
-                let anchor = &self.source.anchor;
-                if (selected.contains(&(rect.y, 0))
-                    || row.item.as_ref() == anchor.item && row.line == anchor.line
-                    || row.item == cursor.item && row.line == cursor.line)
+                if selected.contains(&(row.number, 0))
                     && hits.panel_at(rect.as_position()) == Some(*id)
                 {
                     palette.select(&mut buffer[rect.as_position()]);
@@ -148,7 +176,7 @@ impl Press<Drag> {
                 continue;
             }
             for (cols, bytes) in row.cells.iter() {
-                if selected.contains(&(rect.y, bytes.start)) {
+                if selected.contains(&(row.number, bytes.start)) {
                     for col in cols.clone() {
                         let at = Position::new(rect.x + col as u16, rect.y);
                         if hits.panel_at(at) == Some(self.source.panel) {
@@ -173,6 +201,8 @@ mod tests {
         let back = app.panels.transcript();
         let area = Rect::new(3, 4, 16, 1);
         let row = SourceRow {
+            number: 0,
+            mapped: false,
             generation: 10,
             revision: 3,
             item: "item".into(),

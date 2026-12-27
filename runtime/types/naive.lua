@@ -341,7 +341,8 @@
 
 ---@class Naive.DocumentItem
 ---@field id string
----@field lines Naive.DocumentLine[]
+---@field lines? Naive.DocumentLine[] Supply lines or markdown_table.
+---@field markdown_table? string One Markdown table. Row IDs start at "1". Tabs separate cells in each logical line.
 ---@field parent? string ID of an earlier item.
 ---@field folded? boolean Initial fold state in each reader.
 ---@field foldable? boolean Set false to disable folding this item.
@@ -365,7 +366,8 @@
 ---@class Naive.DocumentPosition
 ---@field item string
 ---@field line string
----@field byte integer Zero-based source byte at a grapheme boundary.
+---@field byte integer Zero-based byte at a grapheme boundary in the logical line.
+---@field source_byte? integer Original zero-based Markdown block byte on a table character.
 
 ---@class Naive.DocumentTarget: Naive.DocumentPosition
 ---@field revision integer

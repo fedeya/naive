@@ -37,6 +37,13 @@ impl Selection {
 pub trait Source {
     fn destination(&self, c: &mut Cursor, cmd: &ModalAction) -> Option<usize>;
     fn column(&self, p: usize) -> usize;
+    fn cursor_step(&self, p: usize, forward: bool) -> usize {
+        if forward {
+            self.after(p)
+        } else {
+            self.before(p)
+        }
+    }
     fn normal(&self, p: usize) -> usize {
         if p == self.line_end(p) && p > self.line_start(p) {
             self.before(p)
@@ -286,11 +293,11 @@ pub fn motion(s: &(impl Source + ?Sized), i: usize, target: &str, count: usize) 
     Some(match target {
         "left" => {
             let a = s.line_start(i);
-            repeat(i, count, |p| s.before(p).max(a))
+            repeat(i, count, |p| s.cursor_step(p, false).max(a))
         }
         "right" => {
             let b = s.line_end(i);
-            repeat(i, count, |p| s.after(p).min(b))
+            repeat(i, count, |p| s.cursor_step(p, true).min(b))
         }
         "start" => s.line_start(i),
         "nonblank" => {
@@ -327,12 +334,11 @@ pub fn find(
             if pos == boundary {
                 return None;
             }
-            pos = if forward { s.after(pos) } else { s.before(pos) };
+            pos = s.cursor_step(pos, forward);
             if forward && pos == boundary {
                 return None;
             }
-            if again && till && n == 0 && (if forward { s.before(pos) } else { s.after(pos) }) == at
-            {
+            if again && till && n == 0 && s.cursor_step(pos, !forward) == at {
                 continue;
             }
             if s.glyph(pos).starts_with(target) {
@@ -341,7 +347,7 @@ pub fn find(
         }
     }
     if till {
-        pos = if forward { s.before(pos) } else { s.after(pos) };
+        pos = s.cursor_step(pos, !forward);
     }
     Some(pos)
 }
