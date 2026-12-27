@@ -38,15 +38,8 @@ return function(ctx, components, win, visible, status, split)
   area.composer = owned(components.composer, pane)
 
   function area.history(opts)
-    opts = opts or {}
-    local node = win:view()
-    node.projection = opts.render
-    local footer, sessions = opts.footer, area.sessions
-    node.footer = footer and function(turn)
-      turn.sessions = sessions
-      return footer(turn)
-    end or false
-    return node
+    if not session.ready then return win:view() end
+    return require("naive.history")(area, opts or {})
   end
 
   function area.activity(opts)

@@ -82,12 +82,34 @@ local function path()
   return require("naive.paths").data() .. "/remote.json"
 end
 
+---A name that tells a computer apart from the others and from this one.
+---@param name string
+---@param taken table<string, boolean>
+---@return string
+local function unique(name, taken)
+  local base, number = name, 2
+  while name == "local" or taken[name] do
+    name, number = base .. "-" .. number, number + 1
+  end
+  return name
+end
+
 ---@return {computers: Naive.RemoteComputer[], sharing?: {transport: string, port: integer, socket: string}}
 local function load()
   local file <close> = io.open(path(), "rb")
   local saved = file and naive.json.decode(file:read("a"))
   saved = type(saved) == "table" and saved or {}
   saved.computers = saved.computers or {}
+  local taken = {}
+  for _, computer in ipairs(saved.computers) do
+    taken[computer.name] = true
+  end
+  for _, computer in ipairs(saved.computers) do
+    if computer.name == "local" then
+      computer.name = unique("local", taken)
+      taken[computer.name] = true
+    end
+  end
   return saved
 end
 
@@ -146,6 +168,153 @@ local function open(computer)
   end
 end
 
+---The mounted computers by name.
+---@return string[]
+local function mounted()
+  local names = {}
+  for _, host in ipairs(naive.hosts.list()) do
+    names[#names + 1] = host.name
+  end
+  return names
+end
+
+---@param name string
+local function is_mounted(name)
+  for _, other in ipairs(mounted()) do
+    if other == name then
+      return true
+    end
+  end
+  return false
+end
+
+---@param name string
+---@return Naive.Session[]
+local function sessions_on(name)
+  local list = {}
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.host == name then
+      list[#list + 1] = session
+    end
+  end
+  return list
+end
+
+---Go to the session that was on view last in a mounted computer, or start one.
+---@param name string
+local function visit(name)
+  local best
+  for _, session in ipairs(sessions_on(name)) do
+    if
+      not best
+      or session.visited > best.visited
+      or (session.visited == best.visited and session.updated_at > best.updated_at)
+    then
+      best = session
+    end
+  end
+  if best then
+    return naive.sessions.focus(best.id)
+  end
+  require("naive.pickers").new_session(nil, nil, nil, name)
+end
+
+---@class Naive.RemoteAttempt
+---@field notice table
+---@field dialing? boolean The client has the request.
+---@field cancelled? boolean
+
+---@type table<string, Naive.RemoteAttempt>
+local connecting = {}
+
+---Bring the sessions of a computer into this workspace. The client reports why
+---a connection ends, so a failure needs no second notice.
+---@param computer Naive.RemoteComputer
+local function mount(computer)
+  local name = computer.name
+  if connecting[name] then
+    return naive.notify("Already connecting to " .. name)
+  end
+  ---@type Naive.RemoteAttempt
+  local attempt = { notice = naive.notify("Connecting to " .. name, { kind = "loading" }) }
+  connecting[name] = attempt
+  local ok, connected = pcall(function()
+    local target = route(computer)
+    if attempt.cancelled then
+      return false
+    end
+    target.name, target.key = name, computer.key
+    return naive.task.wait(function(done)
+      naive.hosts.connect(target, done)
+      attempt.dialing = true
+    end)
+  end)
+  if connecting[name] == attempt then
+    connecting[name] = nil
+  end
+  attempt.notice:close()
+  if attempt.cancelled then
+    return
+  end
+  if not ok then
+    error(connected, 0)
+  end
+  if connected then
+    local count = #sessions_on(name)
+    local detail = count == 0 and "use :new to start a session there"
+      or count .. (count == 1 and " session" or " sessions")
+    naive.notify("Connected to " .. name .. " · " .. detail, { kind = "success" })
+  end
+end
+
+---Only a client of the daemon can hold several computers. A standalone window
+---hands its terminal to the other one instead.
+---@param computer Naive.RemoteComputer
+local function attach(computer)
+  if naive.role ~= "client" then
+    return open(computer)
+  end
+  if is_mounted(computer.name) then
+    return visit(computer.name)
+  end
+  return mount(computer)
+end
+
+---Take a computer out of the workspace, or stop connecting to it.
+---@param name string
+local function leave(name)
+  local attempt = connecting[name]
+  if is_mounted(name) or attempt and attempt.dialing and not attempt.cancelled then
+    naive.hosts.disconnect(name)
+  end
+  if attempt then
+    attempt.cancelled = true
+    attempt.notice:close()
+    if not attempt.dialing then
+      connecting[name] = nil
+    end
+  end
+end
+
+---@param name string
+local function detach(name)
+  leave(name)
+  naive.notify((is_mounted(name) and "Disconnected from " or "Stopped connecting to ") .. name)
+end
+
+---The computers that `:disconnect` can leave, including those still connecting.
+---@return string[]
+local function attached()
+  local names = mounted()
+  for name, attempt in pairs(connecting) do
+    if not attempt.cancelled and not is_mounted(name) then
+      names[#names + 1] = name
+    end
+  end
+  table.sort(names)
+  return names
+end
+
 local function remember(computer)
   save(function(saved)
     local taken = {}
@@ -157,10 +326,7 @@ local function remember(computer)
       end
       taken[other.name] = other.key ~= computer.key
     end
-    local base, number = computer.name, 2
-    while taken[computer.name] do
-      computer.name, number = base .. "-" .. number, number + 1
-    end
+    computer.name = unique(computer.name, taken)
     table.insert(saved.computers, computer)
   end)
 end
@@ -192,7 +358,7 @@ end
 local function pair(host)
   local code = ui.input("Code that :share shows on " .. naive.str.truncate(host.label, 40))
   if code and code:find("%S") then
-    open(enroll(host, code))
+    attach(enroll(host, code))
   end
 end
 
@@ -250,6 +416,7 @@ local function forget(computer)
       end
     end
   end)
+  leave(computer.name)
   naive.notify("Forgot " .. computer.name .. " · it still allows this computer until you remove it there")
 end
 
@@ -257,6 +424,9 @@ local function choose()
   local items, seen = {}, {}
   for _, computer in ipairs(M.computers()) do
     local item = { computer = computer, label = computer.name, detail = computer.transport }
+    if is_mounted(computer.name) then
+      item.mounted, item.detail = true, "mounted · " .. item.detail
+    end
     items[#items + 1] = item
     seen[computer.transport .. ":" .. computer.address] = item
   end
@@ -277,7 +447,7 @@ local function choose()
       local known = seen[options.transport .. ":" .. host.address]
       local offline = host.online == false and " · offline" or ""
       if known then
-        known.detail = known.detail .. offline
+        known.detail = known.detail .. (known.mounted and "" or offline)
       else
         items[#items + 1] = {
           label = host.name,
@@ -291,13 +461,25 @@ local function choose()
     error(problem, 0)
   end
   local item = ui.select(items, {
+    preset = "dropdown",
     header = "Connect",
     action = "connect",
     empty = "Run :share on the other computer first",
     format_item = function(item)
-      return item.label, item.detail
+      return item.label, item.detail, item.mounted
     end,
     actions = {
+      {
+        key = "<C-d>",
+        desc = "disconnect",
+        run = function(item)
+          if item.mounted then
+            detach(item.label)
+          else
+            naive.notify("Not connected to " .. item.label)
+          end
+        end,
+      },
       {
         key = "<C-x>",
         desc = "forget",
@@ -312,14 +494,16 @@ local function choose()
     },
   })
   if item and item.computer then
-    return open(item.computer)
+    return attach(item.computer)
   end
   if item then
     return pair(item.host)
   end
 end
 
----Open another computer in this terminal, pairing with it the first time.
+---Show the sessions of another computer next to yours, pairing with it the first
+---time. For a connected one, go to its last session. A standalone window opens
+---the other computer in this terminal instead.
 ---@param text? string Name of a paired computer, or [transport:]address[:port]
 M.connect = guarded(function(text)
   if not naive.executable then
@@ -334,9 +518,34 @@ M.connect = guarded(function(text)
   text = text:match("^%s*(.-)%s*$")
   local computer = known(text)
   if computer then
-    return open(computer)
+    return attach(computer)
   end
   return pair(parse(text))
+end)
+
+---Take the sessions of another computer out of this workspace. They keep running there.
+---@param text? string Name of a connected computer. Without it, the only one, or a choice.
+M.disconnect = guarded(function(text)
+  local name = text and text:match("^%s*(.-)%s*$") or ""
+  local names = attached()
+  if name ~= "" then
+    for _, other in ipairs(names) do
+      if other == name then
+        return detach(name)
+      end
+    end
+    error("Not connected to " .. name, 0)
+  end
+  if #names == 0 then
+    return naive.notify("No other computer is connected")
+  end
+  local choice = names[1]
+  if names[2] then
+    choice = ui.select(names, { preset = "select", header = "Disconnect", action = "disconnect" })
+  end
+  if choice then
+    detach(choice)
+  end
 end)
 
 ---@type Naive.CommandComplete
@@ -346,7 +555,7 @@ function M.complete(tail)
     if computer.name:sub(1, #tail) == tail then
       items[#items + 1] = {
         label = computer.name,
-        detail = computer.transport,
+        detail = (is_mounted(computer.name) and "mounted · " or "") .. computer.transport,
         text = "connect " .. computer.name,
         run = function()
           M.connect(computer.name)
@@ -365,6 +574,23 @@ function M.complete(tail)
     }
   end
   return items, "Type the address that :share shows on the other computer"
+end
+
+---@type Naive.CommandComplete
+function M.complete_disconnect(tail)
+  local items = {}
+  for _, name in ipairs(attached()) do
+    if name:sub(1, #tail) == tail then
+      items[#items + 1] = {
+        label = name,
+        text = "disconnect " .. name,
+        run = function()
+          M.disconnect(name)
+        end,
+      }
+    end
+  end
+  return items, "No other computer is connected"
 end
 
 ---@type Naive.Process?, boolean
@@ -544,36 +770,69 @@ local function invite()
       naive.notify("Copied")
     end
   end
+  local offset, last = 0, 0
+  local function scroll(step)
+    offset = math.max(0, math.min(last, offset + step))
+  end
+  local function down()
+    scroll(1)
+  end
+  local function up()
+    scroll(-1)
+  end
   dialog = {
     mode = "normal",
-    keys = { n = { ["<Esc>"] = ui.close, q = ui.close, y = copy(code), c = copy(":connect " .. address) } },
+    keys = {
+      n = {
+        ["<Esc>"] = ui.close,
+        q = ui.close,
+        y = copy(code),
+        c = copy(":connect " .. address),
+        j = down,
+        k = up,
+        ["<Down>"] = down,
+        ["<Up>"] = up,
+      },
+    },
     render = function(ctx)
       local command = "  :connect " .. address
-      local width = math.min(ctx.width, math.max(62, naive.str.width(command) + 4))
-      local lines, height = {}, 2
-      local function add(text, style, bold)
-        lines[#lines + 1] = { ui.span(text, style, bold) }
-        height = height + math.max(1, #ui.markdown(text, width - 2), math.ceil(naive.str.width(text) / (width - 2)))
+      local width = math.min(ctx.width, math.max(64, naive.str.width(command) + 4))
+      local columns = math.max(1, width - 4)
+      local function contents(spaced)
+        local lines, rows = {}, 0
+        for _, line in ipairs {
+          { "On the other computer, run" },
+          { command, "accent" },
+          { "and type this code. It works once, for 10 minutes." },
+          { "  " .. code, "accent", true },
+          { "That computer will be able to do everything you can do here.", "muted" },
+        } do
+          if spaced and rows > 0 then
+            lines[#lines + 1], rows = "", rows + 1
+          end
+          lines[#lines + 1] = { ui.span(table.unpack(line)) }
+          rows = rows + math.max(1, #ui.markdown(line[1], columns), math.ceil(naive.str.width(line[1]) / columns))
+        end
+        return lines, rows
       end
-      add("On the other computer, run")
-      add("")
-      add(command, "accent")
-      add("")
-      add("and type this code. It works once, for 10 minutes.")
-      add("")
-      add("  " .. code, "accent", true)
-      add("")
-      add("That computer will be able to do everything you can do here.", "muted")
-      return {
+      local lines, rows = contents(true)
+      if rows + 2 > ctx.height then
+        lines, rows = contents(false)
+      end
+      local hints = { { "y", "copy code" }, { "c", "copy command" }, { "Esc", "close" } }
+      if rows + 2 > ctx.height then
+        table.insert(hints, 1, { "j/k", "scroll" })
+      end
+      local view = ui.card.float(ctx, {
+        ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = scroll }),
         width = width,
-        height = math.min(height, ctx.height),
-        view = ui.frame {
-          ui.text(lines, { wrap = true }),
-          title = { ui.span(" Connect a computer ", "accent", true) },
-          style = "line",
-          footer = { ui.span(" y copy code  c copy command  Esc close ", "muted") },
-        },
-      }
+        rows = rows,
+        inset = true,
+        title = "Connect a computer",
+        hints = hints,
+      })
+      last = math.max(0, rows - view.rows)
+      return view
     end,
   }
   ui.float(dialog)
@@ -582,6 +841,7 @@ end
 local function devices()
   local list = call("devices")
   local device = ui.select(list, {
+    preset = "dropdown",
     header = "Computers that can connect",
     empty = "No paired computers",
     action = "remove",
@@ -594,8 +854,10 @@ local function devices()
     return
   end
   if
-    ui.select({ "Cancel", "Remove access" }, { header = "Remove " .. device.name .. "?", action = "confirm" })
-    ~= "Remove access"
+    ui.select(
+      { "Cancel", "Remove access" },
+      { preset = "select", header = "Remove " .. device.name .. "?", action = "confirm" }
+    ) ~= "Remove access"
   then
     return
   end
@@ -655,7 +917,7 @@ local function manage(args, peer)
   return value
 end
 
-local function disconnect()
+local function disconnect_everybody()
   call("stop")
   naive.notify("Other computers can no longer connect")
 end
@@ -670,8 +932,9 @@ M.share = guarded(function()
   local choice = ui.select({
     { "Connect a computer", "Show a code", invite },
     { "Paired computers", "See or remove them", devices },
-    { "Stop sharing", "Disconnect everybody", disconnect },
+    { "Stop sharing", "Disconnect everybody", disconnect_everybody },
   }, {
+    preset = "select",
     header = "Share",
     action = "choose",
     format_item = function(item)

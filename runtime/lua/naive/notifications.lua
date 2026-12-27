@@ -63,7 +63,7 @@ local function render(ctx, index)
     arm(index, { toast = toast, version = toast.version })
   end
   return {
-    anchor = "top-right", x = 1, y = y, width = width + 4, height = height,
+    anchor = "top-right", x = 1, y = y, width = width + 4, height = height, background = "popover",
     view = ui.row { ui.text({ { mark } }, { width = 3 }), content, ui.text("", { width = 1 }) },
   }, delay
 end
@@ -129,7 +129,7 @@ naive.group("notifications", { clear = true, role = "client" }):on("session.idle
   local session = event.session
   local message = "Agent finished"
   if not session.active then
-    message = message .. " · " .. label(session)
+    message = message .. " · " .. require("naive.projects").on(label(session), session.host)
   end
   naive.notify(message, { kind = "success" })
 end, { desc = "Show agents that finished" })
@@ -144,37 +144,57 @@ naive.group("notifications", { role = "client" }):on("terminal.notification", fu
 end, { desc = "Show notifications from terminal programs" })
 
 if naive.role == "client" then
+  ---@type table<string|false, table<string|integer, table>> The primary is false.
   local shown = {}
-  naive.on("bridge.disconnect", function()
-    for _, toast in pairs(shown) do
+  ---@param host? string
+  local function toasts(host)
+    local key = host or false
+    shown[key] = shown[key] or {}
+    return shown[key]
+  end
+  ---@param host? string
+  local function from(content, host)
+    return host and type(content) == "string" and host .. " · " .. content or content
+  end
+  ---@param host? string
+  local function dismiss(host)
+    for _, toast in pairs(toasts(host)) do
       if toast.duration == 0 then toast:close() end
     end
-    shown = {}
+    shown[host or false] = nil
+  end
+  naive.on("bridge.disconnect", function() dismiss() end)
+  naive.on("hosts.changed", function(event)
+    if not event.connected then dismiss(event.name) end
   end)
-  naive.bridge.shared("naive.notify.active", function(id, notice)
-    local toast = shown[id]
+  naive.bridge.shared("naive.notify.active", function(id, notice, host)
+    local list = toasts(host)
+    local toast = list[id]
     if notice then
-      if toast and not toast.closed then return toast:update(notice.content, notice.opts) end
-      shown[id] = naive.notify(notice.content, notice.opts)
+      local content = from(notice.content, host)
+      if toast and not toast.closed then return toast:update(content, notice.opts) end
+      list[id] = naive.notify(content, notice.opts)
     elseif toast then
       toast:close()
-      shown[id] = nil
+      list[id] = nil
     end
   end)
-  naive.bridge.on("naive.notify", function(notice)
-    for id, toast in pairs(shown) do
-      if toast.closed then shown[id] = nil end
+  naive.bridge.on("naive.notify", function(notice, host)
+    local list = toasts(host)
+    for id, toast in pairs(list) do
+      if toast.closed then list[id] = nil end
     end
+    local content = from(notice.content, host)
     if not notice.close and not notice.update then
-      shown[notice.id] = naive.notify(notice.content, notice.opts)
+      list[notice.id] = naive.notify(content, notice.opts)
       return
     end
-    local toast = shown[notice.id]
+    local toast = list[notice.id]
     if not toast then return end
-    if notice.update then return toast:update(notice.content, notice.opts) end
-    shown[notice.id] = nil
+    if notice.update then return toast:update(content, notice.opts) end
+    list[notice.id] = nil
     toast:close()
-  end)
+  end, { host = true })
 end
 
 return {

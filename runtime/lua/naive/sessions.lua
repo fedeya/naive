@@ -180,12 +180,21 @@ function M.add_section(section, before)
 end
 
 ---What open sessions share a heading in the sidebar. Replace it to group
----them by something other than their project.
+---them by something other than their project. Each computer has its own groups.
 ---@param session Naive.Session
 ---@return string key
 ---@return string label
 function M.group(session)
   return projects.key(session), projects.label(session)
+end
+
+---The group of a session, with a key that no other computer shares.
+---@param session Naive.Session
+---@return string key
+---@return string label
+function M.located(session)
+  local key, label = M.group(session)
+  return session.host and session.host .. ":" .. key or key, label
 end
 
 ---@class Naive.SessionGroup
@@ -195,6 +204,7 @@ end
 ---@class Naive.ProjectGroup
 ---@field key string
 ---@field label string
+---@field host? string Mounted computer that has it.
 ---@field folded boolean Until you fold or unfold it. Every project starts folded but the one on view.
 ---@field viewed boolean The sidebar is showing it: the current project, or the one you moved the view to.
 ---@field groups Naive.SessionGroup[] Sections that have sessions.
@@ -202,12 +212,19 @@ end
 
 local folds = {}
 
----@param target Naive.SessionSection|Naive.ProjectGroup
+---A computer in the sidebar.
+---@class Naive.HostGroup
+---@field computer string|false False for the primary.
+---@field label string
+---@field projects Naive.ProjectGroup[]
+
+---@param target Naive.SessionSection|Naive.ProjectGroup|Naive.HostGroup
 local function fold_key(target)
+  if target.computer ~= nil then return "host:" .. (target.computer or "") end
   return target.key and "project:" .. target.key or "section:" .. target.name
 end
 
----@param target Naive.SessionSection|Naive.ProjectGroup
+---@param target Naive.SessionSection|Naive.ProjectGroup|Naive.HostGroup
 ---@return boolean
 function M.folded(target)
   local fold = folds[fold_key(target)]
@@ -215,8 +232,8 @@ function M.folded(target)
   return fold
 end
 
----Fold or unfold a section or a project. Without a value, toggle it.
----@param target Naive.SessionSection|Naive.ProjectGroup
+---Fold or unfold a section, a project or a computer. Without a value, toggle it.
+---@param target Naive.SessionSection|Naive.ProjectGroup|Naive.HostGroup
 ---@param fold? boolean
 function M.fold(target, fold)
   if fold == nil then fold = not M.folded(target) end
@@ -258,7 +275,7 @@ local function sectioned(sessions)
 end
 
 ---@class Naive.SessionOutline
----@field projects Naive.ProjectGroup[] Those with open sessions, by name.
+---@field projects Naive.ProjectGroup[] Those with open sessions, by name. The ones here come before each mounted computer.
 ---@field rooted boolean The sidebar shows one project alone.
 ---@field root? Naive.ProjectGroup That project, while it has open sessions.
 ---@field settled Naive.Session[]
@@ -277,7 +294,7 @@ end
 
 local entered
 naive.group("session_view", { clear = true, role = "client" }):on("session.enter", function(event)
-  local key = M.group(event.session)
+  local key = M.located(event.session)
   if key ~= entered and viewing then
     viewing = nil
     naive.ui.redraw()
@@ -292,16 +309,16 @@ function M.outline(sessions)
   local current = viewing
   for _, session in ipairs(sessions) do
     if current then break end
-    if session.active then current = M.group(session) end
+    if session.active then current = M.located(session) end
   end
   local open, settled, done = M.split(sessions)
   ---@type table<string, Naive.ProjectGroup>, Naive.ProjectGroup[]
   local by_key, list = {}, {}
   for _, session in ipairs(open) do
-    local key, label = M.group(session)
+    local key, label = M.located(session)
     if not by_key[key] then
       by_key[key] = {
-        key = key, label = label, folded = key ~= current, viewed = key == current, groups = {}, sessions = {},
+        key = key, label = label, host = session.host, folded = key ~= current, viewed = key == current, groups = {}, sessions = {},
       }
       list[#list + 1] = by_key[key]
     end
@@ -314,10 +331,31 @@ function M.outline(sessions)
     end
   end
   table.sort(list, function(a, b)
+    if a.host ~= b.host then return (a.host or "") < (b.host or "") end
     if a.label ~= b.label then return a.label < b.label end
     return a.key < b.key
   end)
   return { projects = list, rooted = rooted, root = rooted and by_key[current] or nil, settled = settled, done = done }
+end
+
+---The computers that the sidebar names, or nothing while all sessions are here.
+---@param outline Naive.SessionOutline
+---@return Naive.HostGroup[]?
+function M.computers(outline)
+  local groups, by_name = {}, {}
+  local function add(name)
+    local key = name or ""
+    if not by_name[key] then
+      by_name[key] = { computer = name or false, label = name or "This computer", projects = {} }
+      groups[#groups + 1] = by_name[key]
+    end
+    return by_name[key]
+  end
+  for _, host in ipairs(naive.hosts.list()) do add(host.name) end
+  for _, project in ipairs(outline.projects) do table.insert(add(project.host).projects, project) end
+  if #groups < 2 then return end
+  table.sort(groups, function(a, b) return (a.computer or "") < (b.computer or "") end)
+  return groups
 end
 
 local outlines = setmetatable({}, { __mode = "k" })
@@ -335,9 +373,9 @@ end
 ---@param outline Naive.SessionOutline
 ---@return Naive.Session[]
 local function visible(outline)
-  local rows = {}
+  local rows, grouped = {}, M.computers(outline) ~= nil
   for _, project in ipairs(outline.projects) do
-    local closed = M.folded(project)
+    local closed = M.folded(project) or grouped and M.folded({ computer = project.host or false })
     if outline.rooted then closed = project ~= outline.root end
     for _, group in ipairs(project.groups) do
       local folded = closed or M.folded(group.section)
@@ -442,7 +480,7 @@ function M.delete()
     kept = (kept and kept .. " · " or "") .. "the worktree stays on disk"
   end
   naive.ui.select({ "Delete session", "Keep session" }, {
-    header = "Delete session", prompt = title, action = "choose",
+    preset = "select", header = "Delete session", prompt = title, action = "choose",
     format_item = function(choice)
       return choice, choice == "Delete session" and (kept or "Its draft is lost") or nil
     end,
@@ -480,7 +518,9 @@ local function view(step)
   for i, project in ipairs(list) do
     if project.viewed then at = i break end
   end
-  viewing = list[(at - 1 + step) % #list + 1].key
+  local project = list[(at - 1 + step) % #list + 1]
+  viewing = project.key
+  folds[fold_key({ computer = project.host or false })] = nil
   for key in pairs(folds) do
     if key:sub(1, 8) == "project:" then folds[key] = nil end
   end

@@ -49,30 +49,21 @@ local function details(plugin, cells)
   return lines
 end
 
-local function header(cells, count, active)
-  local summary = cells < 32 and ("%d/%d active"):format(active, count)
-    or ("%d bundled   %d active"):format(count, active)
-  return {
-    span("Plugins", "text", true),
-    span((" "):rep(math.max(1, cells - 7 - width(summary))) .. summary, "muted"),
-  }
+local function summary(cells, count, active)
+  if cells < 32 then return ("%d/%d active"):format(active, count) end
+  return ("%d bundled   %d active"):format(count, active)
 end
 
-local function footer(cells, plugin, copied)
-  if not plugin then return { span("Esc close", "muted") } end
-  local line, used = {}, 0
-  local function hint(key, label)
-    local gap = used == 0 and 0 or cells < 60 and 2 or 4
-    if key == "q" then gap = math.max(gap, cells - used - 7) end
-    line[#line + 1] = span((" "):rep(gap) .. key, "accent", true)
-    line[#line + 1] = span(" " .. label, "muted")
-    used = used + gap + #key + 1 + #label
+local function actions(cells, plugin, copied)
+  if not plugin then return { { "Esc", "close" } } end
+  local hints = {}
+  if cells >= 40 or plugin.enabled and cells >= 30 then hints[1] = { "Enter", "fold" } end
+  if not plugin.enabled then
+    hints[#hints + 1] = { "e", cells >= 68 and "enable until restart" or "enable" }
   end
-  if cells >= 40 or plugin.enabled and cells >= 30 then hint("Enter", "fold") end
-  if not plugin.enabled then hint("e", cells >= 68 and "enable until restart" or "enable") end
-  hint("y", copied and "copied" or cells >= 52 and "copy config" or "copy")
-  if cells >= 28 then hint("q", "close") end
-  return line
+  hints[#hints + 1] = { "y", copied and "copied" or cells >= 52 and "copy config" or "copy" }
+  if cells >= 28 then hints[#hints + 1] = { "q", "close" } end
+  return hints
 end
 
 return function()
@@ -141,7 +132,7 @@ return function()
       local bar_height = roomy and 3 or 2
       page = math.max(1, math.min(#rows, ctx.height - 2 * bar_height - 2))
       top = math.max(1, cursor - page + 1, math.min(top, cursor, #rows - page + 1))
-      local pad = (" "):rep(margin)
+      local pad = (" "):rep(margin - 1)
       local lines = {}
       for i = top, math.min(#rows, top + page - 1) do
         local marker = pad
@@ -149,18 +140,18 @@ return function()
           if rows[i].header == i then
             rows[i].line[1].style = "accent"
           else
-            marker = (" "):rep(margin - 2) .. "› "
+            marker = margin > 2 and (" "):rep(margin - 3) .. "› " or "›"
           end
         end
         lines[#lines + 1] = { span(marker, "muted"), table.unpack(rows[i].line) }
       end
       if #rows == 0 then lines[1] = { span(pad .. "No bundled plugins", "muted") } end
-      local title = { span(pad), table.unpack(header(cells, #plugins, count)) }
-      local hints = { span(pad), table.unpack(footer(cells, rows[cursor] and rows[cursor].plugin, copied)) }
       return {
         width = columns, height = page + 2 * bar_height,
-        view = ui.column {
-          ui.text(roomy and { "", title, "" } or { title, "" }, { height = bar_height }),
+        view = ui.card {
+          width = columns, margin = margin, pad = roomy and 1 or 0, gap = 1,
+          title = "Plugins", status = summary(cells, #plugins, count),
+          hints = actions(cells, rows[cursor] and rows[cursor].plugin, copied),
           ui.text(lines, {
             on_scroll = function(step)
               top = math.max(1, math.min(#rows - page + 1, top + step))
@@ -173,7 +164,6 @@ return function()
               if rows[index].header == index then toggle() end
             end,
           }),
-          ui.text({ "", hints }, { height = bar_height }),
         },
       }
     end,

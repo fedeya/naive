@@ -20,6 +20,11 @@ ui.float = function(spec)
   end
   float(spec)
 end
+local function label(line)
+  local parts = {}
+  for i, span in ipairs(line) do parts[i] = span.text end
+  return table.concat(parts)
+end
 naive.keymap.set("n", "P", function()
   viewer.show(images, 1)
 end)
@@ -103,7 +108,7 @@ t.it("stays in fit when zooming in cannot enlarge an icon", function(app)
   for _, height in ipairs { 42, 27 } do
     ctx.height = height
     local frame = render(ctx).view
-    t.eq((" 1×1 · %d%% "):format((height - 2) * 4000), frame.status)
+    t.eq((" 1×1 · %d%% "):format((height - 2) * 4000), label(frame.status))
     app:feed("+")
     t.eq(nil, render(ctx).view[1].zoom)
     frame[1].on_scroll(-1, { x = 60, y = 12, width = 120, height = height - 2 })
@@ -126,8 +131,8 @@ t.it("restores manual zoom and its center after a text frame", function(app)
 
   local text = render { width = 122, height = 42 }
   t.eq(nil, text.view[1].zoom)
-  t.eq(" 4000×2000 ", text.view.status)
-  t.eq(" ← → browse   Esc close ", text.view.footer)
+  t.eq(" 4000×2000 ", label(text.view.status))
+  t.eq(" ← → browse   Esc close ", label(text.view.footer))
   text.view[1].on_drag(3, 4)
   text.view[1].on_scroll(-1)
   for _, key in ipairs { "j", "k", "+", "-", "0", "1", "2" } do app:feed(key) end

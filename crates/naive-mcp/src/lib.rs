@@ -67,6 +67,11 @@ struct Grant {
     tools: Vec<Tool>,
 }
 
+pub struct Configuration {
+    pub server: Value,
+    pub changed: bool,
+}
+
 type Grants = Arc<Mutex<HashMap<String, Grant>>>;
 
 pub struct Server {
@@ -105,22 +110,30 @@ impl Server {
     }
 
     /// Keep the same credential across turns of a long-lived provider process.
-    pub fn configuration(&self, session: SessionId, tools: Vec<Value>) -> io::Result<Value> {
+    pub fn configuration(
+        &self,
+        session: SessionId,
+        tools: Vec<Value>,
+    ) -> io::Result<Configuration> {
         let tools: Vec<Tool> = serde_json::from_value(Value::Array(tools))?;
         let mut grants = self.grants.lock().unwrap();
-        let token = if let Some((token, _)) = grants.iter().find(|(_, g)| g.session == session) {
-            token.clone()
-        } else {
-            let mut bytes = [0u8; 32];
-            getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
-            bytes.iter().map(|b| format!("{b:02x}")).collect()
-        };
+        let (token, changed) =
+            if let Some((token, grant)) = grants.iter().find(|(_, g)| g.session == session) {
+                (token.clone(), grant.tools != tools)
+            } else {
+                let mut bytes = [0u8; 32];
+                getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+                (bytes.iter().map(|b| format!("{b:02x}")).collect(), false)
+            };
         grants.insert(token.clone(), Grant { session, tools });
-        Ok(json!({
-            "command":self.executable,
-            "args":["mcp"],
-            "env":{(SOCKET):self.path,(TOKEN):token}
-        }))
+        Ok(Configuration {
+            server: json!({
+                "command":self.executable,
+                "args":["mcp"],
+                "env":{(SOCKET):self.path,(TOKEN):token}
+            }),
+            changed,
+        })
     }
 
     pub fn retain(&self, live: impl Fn(SessionId) -> bool) {
@@ -132,7 +145,9 @@ impl Server {
 }
 
 struct Bridge {
-    grant: Grant,
+    token: String,
+    session: SessionId,
+    grants: Grants,
     tx: mpsc::Sender<Call>,
 }
 
@@ -144,9 +159,14 @@ async fn serve(mut stream: UnixStream, grants: Grants, tx: mpsc::Sender<Call>) {
     let Ok(key) = std::str::from_utf8(&token) else {
         return;
     };
-    let grant = grants.lock().unwrap().get(key).cloned();
-    let Some(grant) = grant else { return };
-    let bridge = Bridge { grant, tx };
+    let session = grants.lock().unwrap().get(key).map(|g| g.session);
+    let Some(session) = session else { return };
+    let bridge = Bridge {
+        token: key.to_owned(),
+        session,
+        grants,
+        tx,
+    };
     if let Ok(Ok(service)) =
         timeout(Duration::from_secs(15), bridge.serve(stream.into_split())).await
     {
@@ -165,15 +185,22 @@ impl ServerHandler for Bridge {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.grant.tools.clone()))
+        let tools = self
+            .grants
+            .lock()
+            .unwrap()
+            .get(&self.token)
+            .map(|g| g.tools.clone())
+            .unwrap_or_default();
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.grant
-            .tools
-            .iter()
-            .find(|tool| tool.name == name)
-            .cloned()
+        self.grants
+            .lock()
+            .unwrap()
+            .get(&self.token)
+            .and_then(|g| g.tools.iter().find(|tool| tool.name == name).cloned())
     }
 
     async fn call_tool(
@@ -186,7 +213,7 @@ impl ServerHandler for Bridge {
         }
         let (reply, result) = oneshot::channel();
         let call = Call {
-            session: self.grant.session,
+            session: self.session,
             name: request.name.into_owned(),
             args: Value::Object(request.arguments.unwrap_or_default()),
             reply,

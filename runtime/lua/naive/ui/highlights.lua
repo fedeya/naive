@@ -7,9 +7,12 @@ return function(c, light)
     groups[name] = { bg = c[name] }
   end
   groups.border = { fg = c.border or blend(c.text, c.panel, 0.2) }
+  groups.float = { bg = light and blend("#ffffff", c.base, 0.6) or blend(c.text, c.base, 0.05) }
+  groups.popover = light and { bg = blend(c.text, c.base, 0.07) } or { link = "float" }
+  groups["window.separator.active"] = { fg = blend(c.accent, groups.border.fg, 0.45) }
   groups["sidebar.selected"] = { bg = groups.border.fg }
   groups["sidebar.current"] = { link = "selected" }
-  groups.dim = { bg = light and "#ffffff" or "#000000" }
+  groups.dim = { bg = light and blend(c.text, c.base, 0.3) or "#000000" }
   groups["transcript.new_messages"] = { link = "surface", bold = true }
   groups["agent.claude"] = { fg = light and "#aa4618" or "#f28c55" }
   groups["agent.codex"] = { link = "info" }
@@ -24,6 +27,7 @@ return function(c, light)
   groups["question.hint"] = { fg = "muted" }
   groups["text.selected"] = { bg = light and blend(c.text, c.surface, 0.3) or blend(c.text, c.base, 0.31) }
   groups.search = { bg = blend(c.warning, c.base, light and 0.3 or 0.34) }
+  groups["search.bar"] = { bg = blend(c.accent, c.panel, 0.2) }
   groups["search.current"] = { fg = c.base, bg = c.warning, bold = true }
   groups.code = { bg = blend(c.surface, c.base, 0.7) }
   groups["review.heading"] = { bg = blend(c.accent, c.panel, light and 0.1 or 0.12) }
@@ -34,12 +38,12 @@ return function(c, light)
   groups["syntax.comment"] = { fg = "muted", italic = true }
   groups["statusline.git"] = { fg = "accent", bg = "surface" }
   for name, target in pairs({
-    line = "border", removed = "error", selected = "selection", float = "panel",
+    line = "border", removed = "error", selected = "selection",
     normal = "info", insert = "accent", visual = "special", terminal = "warning",
-    ["window.separator"] = "border", ["window.separator.active"] = "accent",
+    ["window.separator"] = "border",
     ["sidebar.active"] = "accent", ["sidebar.detail"] = "muted",
     ["tabs.active"] = "accent", ["tabs.inactive"] = "muted",
-    ["picker.match"] = "accent", ["picker.selected"] = "selected", ["picker.title"] = "info",
+    ["picker.match"] = "accent", ["picker.selected"] = "selected", ["picker.title"] = "text",
     ["tool.name"] = "info", thinking = "muted",
     ["markdown.heading"] = "accent", ["markdown.link"] = "info", ["markdown.code"] = "special",
     ["markdown.note"] = "info", ["markdown.tip"] = "success", ["markdown.important"] = "special",

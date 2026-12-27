@@ -54,6 +54,7 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
         display_row: reader.state.cursor.as_ref().map(|p| p.row),
         goal: reader.state.goal,
         find: reader.state.find,
+        page: (cmd.action == Op::Move).then_some(reader.height),
     };
     let out = lua.create_table()?;
     out.set("register", cmd.register.map(|ch| ch.to_string()))?;
@@ -121,9 +122,14 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
                 c.goal = None;
             }
             let target = cmd.target.primitive();
-            if cmd.action == Op::Move && matches!(target, "first" | "last" | "up" | "down") {
-                c.display_row = None;
-                out.set("reveal_line", true)?;
+            if cmd.action == Op::Move {
+                let logical = matches!(target, "first" | "last" | "up" | "down");
+                if logical {
+                    c.display_row = None;
+                }
+                if logical || matches!(target, "row_up" | "row_down") {
+                    out.set("reveal_line", true)?;
+                }
             }
             out.set("target", target)?;
         }
@@ -165,6 +171,7 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
 
 pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
     stream::install(lua, lent)?;
+    lent.set("prepare_item", lua.create_function(store::prepare_item)?)?;
     lent.set("reader_keys", grammar.reader_keys())?;
     let grammar = Rc::downgrade(&grammar);
 
@@ -207,8 +214,19 @@ pub(crate) struct Mount {
     pub cell: Option<(u16, u16)>,
     pub spec: Table,
     pub frame: Table,
+    pub reading: Option<(naive_client::SessionId, Option<naive_client::Anchor>)>,
 }
 impl Mount {
+    pub fn inner(&self, mut area: Bounds) -> Result<(Bounds, u16)> {
+        let margin = self
+            .node
+            .get::<Option<u16>>("margin")?
+            .unwrap_or_default()
+            .min(area.width.saturating_sub(1) / 2);
+        area.x += margin;
+        area.width -= 2 * margin;
+        Ok((area, margin))
+    }
     pub fn drag(
         &self,
         lua: &Lua,
@@ -279,7 +297,21 @@ impl Mount {
         id: PanelId,
         bounds: Bounds,
     ) -> Result<DocumentView> {
+        let (bounds, margin) = self.inner(bounds)?;
         let opts = lua.create_table()?;
+        self.reading = None;
+        let position = self.node.get::<Option<Function>>("position")?;
+        let session = app.window_session(id).map(|s| s.id);
+        if position.is_some()
+            && let Some(session) = session
+            && let Some(a) = app.view_anchor(id, session)
+        {
+            let saved = lua.create_table()?;
+            saved.set("turn", a.turn + 1)?;
+            saved.set("item", a.item)?;
+            saved.set("offset", if a.is_text() { a.offset } else { 0 })?;
+            opts.set("saved", saved)?;
+        }
         opts.set("x", bounds.x)?;
         opts.set("y", bounds.y)?;
         opts.set("width", bounds.width)?;
@@ -331,6 +363,9 @@ impl Mount {
         );
         let drag_id = self.frame.get("drag_id")?;
         let mut view = DocumentView {
+            margin,
+            top: reader.top.as_ref().map_or(0, |p| p.row),
+            following: self.frame.get::<Table>("reader")?.get("follow")?,
             cursorline: self.node.get("cursorline")?,
             drag_id,
             generation,
@@ -341,6 +376,30 @@ impl Mount {
             return Ok(view);
         };
         let top = reader.top.as_ref().map_or(0, |p| p.row);
+        if let (Some(f), Some(session)) = (position, session)
+            && !self.frame.get::<bool>("restoring")?
+        {
+            let (segment, base, _) = doc.segment(top);
+            let part = &layout.parts[segment];
+            let byte = part
+                .source
+                .offset(top - base, layout.start(top).byte)
+                .unwrap_or_default();
+            if let Some(point) = f.call::<Option<Table>>((&*part.item.id, byte))? {
+                let anchor = if view.following {
+                    None
+                } else {
+                    Some(naive_client::Anchor {
+                        turn: point.get::<usize>("turn")?.saturating_sub(1),
+                        item: point.get("item")?,
+                        offset: point.get("offset")?,
+                    })
+                };
+                if app.view_anchor(id, session) != anchor {
+                    self.reading = Some((session, anchor));
+                }
+            }
+        }
         let current = reader.state.cursor.as_ref().map_or(0, |p| p.row);
         let height = bounds.height as usize;
         let key = |i: usize| ItemId::Integer(layout.key(i.min(doc.rows() - 1)));

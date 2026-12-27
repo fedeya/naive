@@ -130,7 +130,7 @@ function M.command(name)
     naive.colorscheme(key)
   end
   naive.ui.select(names, {
-    prompt = "Colorscheme", start_on_marked = true, on_move = preview, on_empty = restore,
+    preset = "corner", prompt = "Colorscheme", start_on_marked = true, on_move = preview, on_empty = restore,
     format_item = function(key)
       local scheme = schemes[key] or previous.scheme
       return key, scheme.background or "dark", key == previous.name

@@ -1,4 +1,9 @@
 local app = naive.headless.new({width=100, height=24})
+app:lua([[
+  require("naive.components.conversation"):before("queued", "transcript", function(ctx)
+    return ctx.window:view()
+  end)
+]])
 app:open("/work/source")
 for i=1,2 do
   app:submit("q"..i)

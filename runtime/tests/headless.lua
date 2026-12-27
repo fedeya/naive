@@ -995,7 +995,9 @@ views:feed("<leader>ws")
 assert(views:screen():find("─┤"), views:screen())
 
 local function dividers(app)
-  local names, colors = { ["#6be5bb"] = "active", ["#3f4352"] = "idle" }, {}
+  local names, colors = {}, {}
+  names[app:lua('=naive.ui.highlight.get("window.separator.active").fg'):match("#%x+")] = "active"
+  names[app:lua('=naive.ui.highlight.get("window.separator").fg'):match("#%x+")] = "idle"
   for x, y, symbol, fg in app:cells() do
     if symbol == "│" or symbol == "─" then colors[x .. "," .. y] = names[fg] or fg end
   end
@@ -1007,7 +1009,7 @@ do
   app:feed("<prefix>%")
   local shell = pane(app, "Terminal")
   local colors = dividers(app)
-  assert(colors["29,8"] == "idle" and colors["29,9"] == "active")
+  for y = 0, 16 do assert(colors["29," .. y] == "idle", app:screen()) end
   app:feed("<prefix>hh")
   assert(pane(app, "Terminal").bounds[3] == 40)
   app:feed("l")
@@ -1017,7 +1019,7 @@ do
   assert(app:inspect().focused == shell.id and app:inspect().mode == "Terminal")
   app:feed("<C-h>")
   colors = dividers(app)
-  assert(colors["24,8"] == "active" and colors["24,9"] == "idle")
+  for y = 0, 16 do assert(colors["24," .. y] == "idle", app:screen()) end
   app:feed("i<prefix><C-h><C-h>xhj")
   assert(pane(app, "Terminal").bounds[3] == 45)
   assert(app:lua("=naive.sessions.draft(1)") == '"xhj"')
@@ -1028,12 +1030,12 @@ do
   app:open("/work/chat")
   app:feed('<prefix>"')
   local colors = dividers(app)
-  assert(colors["29,8"] == "idle" and colors["30,8"] == "active")
+  for x = 0, 59 do assert(colors[x .. ",8"] == "idle", app:screen()) end
   app:drag(9, 8, 8, 0)
   assert(pane(app, "Terminal").bounds[4] == 12)
   app:feed("<C-k>")
   colors = dividers(app)
-  assert(colors["29,4"] == "active" and colors["30,4"] == "idle")
+  for x = 0, 59 do assert(colors[x .. ",4"] == "idle", app:screen()) end
 end
 
 local focus, marks = pane(views, "Prompt").bounds, dividers(views)
@@ -2014,19 +2016,21 @@ yank("0yih", "@@ -1 +1 @@\n-old\n+new = function() return 42 end")
 review:feed("gg4j0f=lhlX")
 review:lua('assert(byte == 5 and at:match("^patch:R1:"))')
 review:resize(32, 18)
-review:feed("0gjX")
+review:feed("0jX")
 review:lua('assert(byte > 0 and at:match("^patch:R1:"), at)')
-review:feed("gkX")
+review:feed("kX")
 review:lua('assert(byte == 0 and at:match("^patch:R1:"))')
-review:feed("jX")
+review:feed("gjX")
 review:lua('assert(at == "inline:thread1")')
-review:feed("k0")
+review:feed("gk0")
 review:lua('naive.keymap.set("n", "j", "gj")')
 review:feed("jX")
 review:lua([[
-  assert(byte > 0 and at:match("^patch:R1:"))
-  naive.keymap.del("n", "j")
+  assert(at == "inline:thread1")
+  naive.keymap.set("n", "j", naive.motions.row_down)
 ]])
+review:feed("gk0jX")
+review:lua('assert(byte > 0 and at:match("^patch:R1:"))')
 review:feed("V")
 review:resize(116, 24)
 yank("y", "+new = function() return 42 end")
@@ -2552,3 +2556,160 @@ root_view:lua([[
   assert(naive.windows.current().resource == resource and naive.resources.visible(resource))
   assert(naive.resources.visible(naive.sessions.list()[1].draft_resource))
 ]])
+
+do
+  local app = naive.headless.new({ width = 100, height = 30 })
+  app:open("/work/colors")
+  app:submit("hello")
+  app:notify("reply", { session = 1, text = "Compare the colors" })
+  app:feed("<Esc>")
+  local function backgrounds()
+    local seen = {}
+    for x, y, _, _, bg in app:cells() do
+      if x < 50 and y < 28 then seen[#seen + 1] = bg or "none" end
+    end
+    return table.concat(seen, " ")
+  end
+  local undimmed = backgrounds()
+  app:feed(":colorscheme<CR>")
+  assert(app:screen():find("Colorscheme") and backgrounds() == undimmed)
+  app:feed("<C-c>:projects<CR>")
+  assert(app:screen():find("Switch project") and backgrounds() ~= undimmed)
+  app:feed("<C-c>")
+  assert(backgrounds() == undimmed)
+end
+
+do
+  local app = naive.headless.new({ width = 100, height = 30 })
+  app:open("/work/surfaces")
+  app:feed("<Esc>")
+  app:lua([[
+    naive.colorscheme("paper", { overrides = {
+      float = { bg = "#111111" }, popover = { bg = "#222222" }, custom = { bg = "#333333" },
+    } })
+    function open_float(dim, background)
+      naive.ui.float({ mode = "normal", render = function()
+        return { x = 40, y = 5, width = 20, height = 5, dim = dim, background = background, view = naive.ui.text("") }
+      end })
+    end
+  ]])
+  local function colors(column, row)
+    local surface, backdrop
+    for x, y, _, _, bg in app:cells() do
+      if x == column and y == row then surface = bg end
+      if x == 60 and y == 20 then backdrop = bg end
+    end
+    return surface, backdrop
+  end
+  local _, plain = colors(0, 0)
+  local dimmed
+  for _, case in ipairs({
+    { "nil", "nil", "#111111", true },
+    { "true", '"popover"', "#222222", true },
+    { "true", '"custom"', "#333333", true },
+    { "false", "nil", "#111111", false },
+    { "false", '"popover"', "#222222", false },
+    { "false", '"custom"', "#333333", false },
+  }) do
+    app:lua(("naive.keymap.set('n', 'Z', function() open_float(%s, %s) end)"):format(case[1], case[2]))
+    app:feed("Z")
+    local surface, backdrop = colors(45, 7)
+    assert(surface == case[3], case[1] .. " " .. case[2] .. ": " .. tostring(surface))
+    if case[4] then
+      dimmed = dimmed or backdrop
+      assert(backdrop == dimmed and backdrop ~= plain)
+    else
+      assert(backdrop == plain)
+    end
+    app:feed("<Esc>")
+  end
+  for _, case in ipairs({ { "nil", "#111111" }, { '"popover"', "#222222" } }) do
+    app:lua(([[remove = naive.ui.float { focusable = false, dim = true, background = %s,
+      x = 40, y = 5, width = 20, height = 5, view = naive.ui.text("") }]]):format(case[1]))
+    local surface, backdrop = colors(45, 7)
+    assert(surface == case[2] and backdrop == plain)
+    app:lua("remove()")
+  end
+  app:feed("<leader>wr")
+  assert(colors(1, 28) == "#222222", app:screen())
+  app:feed("<Esc>")
+  app:lua('naive.notify("Saved")')
+  assert(colors(97, 1) == "#222222", app:screen())
+end
+
+do
+  local function bordered(border, keys, width, height)
+    local app = naive.headless.new({ width = width or 100, height = height or 30 })
+    app:open("/work/borders")
+    app:submit("hello")
+    app:notify("reply", { session = 1, text = "Compare the borders" })
+    app:lua(([[
+      if %q ~= "default" then naive.ui.card.border = %q end
+      naive.keymap.set("n", "Z", function()
+        naive.ui.float { mode = "normal", render = function()
+          return { width = 12, height = 3, view = naive.ui.frame {
+            title = "Name", border = %q ~= "default" and %q or nil, naive.ui.text("body"),
+          } }
+        end }
+      end)
+    ]]):format(border, border, border, border))
+    app:feed("<Esc>" .. keys)
+    if keys == " " then app:wait(500) end
+    return app:screen()
+  end
+  for border, corners in pairs({
+    single = { "┌Name──────┐", "│body      │", "└──────────┘" },
+    rounded = { "╭Name──────╮", "│body      │", "╰──────────╯" },
+    double = { "╔Name══════╗", "║body      ║", "╚══════════╝" },
+  }) do
+    local text = bordered(border, "Z")
+    for _, row in ipairs(corners) do assert(text:find(row, 1, true), text) end
+  end
+  for _, border in ipairs({ "none", "default" }) do
+    local text = bordered(border, "Z")
+    assert(text:find(" Name", 1, true) and text:find(" body", 1, true), text)
+    for _, line in ipairs({ "┌", "╭", "╔" }) do assert(not text:find(line, 1, true), text) end
+  end
+  for _, size in ipairs({ { 120, 32 }, { 90, 30 }, { 48, 14 } }) do
+    for _, keys in ipairs({ ":", " s", " n", ":colorscheme<CR>", ":plugins<CR>", " ,", " " }) do
+      local plain = bordered("default", keys, size[1], size[2])
+      local boxed = bordered("rounded", keys, size[1], size[2])
+      assert(not plain:find("╭", 1, true), plain)
+      local _, opened = boxed:gsub("╭", "")
+      local _, closed = boxed:gsub("╯", "")
+      assert(opened > 0 and opened == closed, keys .. "\n" .. boxed)
+      if size[2] >= 20 and keys ~= " s" then
+        local bare = boxed:gsub("[╭╮╰╯]", "")
+        for _, label in ipairs({ "Commands", "Colorscheme", "Plugins", "Rename tab", "Esc close" }) do
+          assert((plain:find(label, 1, true) ~= nil) == (bare:find(label, 1, true) ~= nil), boxed)
+        end
+      end
+    end
+  end
+end
+
+do
+  local app = naive.headless.new({ width = 40, height = 14 })
+  app:lua([[
+    local call = naive.bridge.call
+    naive.bridge.call = function(name, args)
+      if name ~= "naive.remote.share" then return call(name, args) end
+      return args.action == "invite" and { code = "ABCD-1234", address = "work.example.ts.net:8443" } or false
+    end
+    naive.keymap.set("n", "Z", function() require("naive.remote").share() end)
+    naive.keymap.set("n", "X", function() require("naive.review.dialogs").help() end)
+  ]])
+  app:open("/work/dialogs")
+  app:feed("<Esc>Z")
+  local function words() return (app:screen():gsub("%s+", " ")) end
+  assert(words():find("That computer will be able to do everything you can do here.", 1, true), app:screen())
+  assert(words():find("ABCD-1234", 1, true) and words():find("work.example.ts.net:8443", 1, true), app:screen())
+  app:resize(40, 8)
+  assert(not words():find("you can do here.", 1, true), app:screen())
+  app:feed("jjjjjj")
+  assert(words():find("you can do here.", 1, true), app:screen())
+  app:feed("<Esc>")
+  app:resize(60, 18)
+  app:feed("X")
+  assert(app:screen():find("Patch hunk", 1, true), app:screen())
+end

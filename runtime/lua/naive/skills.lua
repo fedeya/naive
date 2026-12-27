@@ -145,6 +145,8 @@ end
 function M.show()
   local ctx = naive.tools.active()
   if not ctx then return naive.notify("Open a session first") end
+  local host = require("naive.projects").active_host()
+  if host then return naive.notify("The skills of this session are on " .. host) end
   local previews = {}
   local request = naive.ui.loader(function(_, path)
     if previews[path] then return end

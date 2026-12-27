@@ -1,4 +1,14 @@
-local app = naive.headless.new({ width = 100, height = 26 })
+local function surface(opts)
+  local client = naive.headless.new(opts)
+  client:lua([[
+    require("naive.components.conversation"):before("queued", "transcript", function(ctx)
+      return ctx.window:view()
+    end)
+  ]])
+  return client
+end
+
+local app = surface({ width = 100, height = 26 })
 
 local function find(text)
   local y = 0
@@ -150,7 +160,7 @@ app:wait(35)
 find("Desc ! Build")
 eq("ID\tDescription\n10\tabcd\n20\tefgh\n30\tijkl", select("ID", "ijkl"))
 
-app = naive.headless.new({ width = 60, height = 24 })
+app = surface({ width = 60, height = 24 })
 app:open("/work/gamma")
 app:submit("Compare")
 app:notify("reply", { session = 1, text = [[
@@ -175,7 +185,7 @@ eq("Lays out replies while they arrive, and tables with them", select("Lays", "w
 eq("File\nmarkdown.rs\nhtml.rs", select("File", "html.rs"))
 eq("824\n635", select("824", "635"))
 
-app = naive.headless.new({ width = 80, height = 34 })
+app = surface({ width = 80, height = 34 })
 app:lua('require("naive.defaults").setup { sidebar = false }')
 app:lua("naive.transcript.on_click = function(value) clicked = value end")
 app:open("/work/delta")

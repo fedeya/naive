@@ -36,9 +36,10 @@ end
 ---Whether agents have a tool, asked from either side of the workspace.
 ---@param name string
 ---@param cwd? string Also count the ones of this directory.
+---@param host? string Ask about the agents of a mounted host.
 ---@return boolean
-function M.has(name, cwd)
-  local where = names.get(name)
+function M.has(name, cwd, host)
+  local where = names.get(name, host)
   return naive.g.mcp ~= false and where ~= nil and (where == true or where == cwd)
 end
 
@@ -113,10 +114,12 @@ naive.on_daemon(function()
 end)
 
 function M.show()
-  local tools, reason = naive.bridge.call("naive.tools.list", naive.projects.current())
+  local session = naive.sessions.list({ active = true })[1]
+  local tools, reason = naive.bridge.call("naive.tools.list", naive.projects.current(), nil,
+    { host = session and session.host })
   if not tools then return naive.notify(reason or "No tools") end
   naive.ui.select(tools, {
-    header = "Naive MCP tools", empty = "No tools enabled", action = "close",
+    preset = "wide", header = "Naive MCP tools", empty = "No tools enabled", action = "close",
     format_item = function(tool) return tool.name, tool.description end,
     preview = function(tool) return tool.description end,
   }, function() end)
@@ -126,12 +129,13 @@ function M.show_instructions()
   local ctx = M.active()
   if not ctx then return naive.notify("Open a session first") end
   local session = naive.sessions.list({ id = ctx.session })[1]
-  local text, reason = naive.bridge.call("naive.instructions.resolve", { session = session.uuid, model = ctx.model })
+  local text, reason = naive.bridge.call("naive.instructions.resolve", { session = session.uuid, model = ctx.model },
+    nil, { host = session.host })
   if not text then return naive.notify(reason or "No instructions") end
   local lines = {}
   for line in text:gmatch("[^\n]+") do lines[#lines + 1] = line end
   naive.ui.select(lines, {
-    header = "Naive instructions", empty = "No instructions", action = "close",
+    preset = "wide", header = "Naive instructions", empty = "No instructions", action = "close",
     preview = function(line, size) return naive.ui.markdown(line, size.width) end,
   }, function() end)
 end

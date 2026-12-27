@@ -83,7 +83,10 @@ pub(super) struct Item {
     pub has_media: bool,
     pub folded: bool,
     pub foldable: bool,
-    pub gap: bool,
+    pub gap: u8,
+    pub code: bool,
+    pub end_byte: usize,
+    pub expanded: Option<Box<SourceLine>>,
     pub words: bool,
     pub preview: Option<Span>,
     pub open: Option<Span>,
@@ -97,6 +100,7 @@ impl Item {
         let Self {
             id,
             parent,
+            end_byte: _,
             lines: _,
             ready: _,
             table,
@@ -104,6 +108,8 @@ impl Item {
             folded,
             foldable,
             gap,
+            code,
+            expanded,
             words,
             preview,
             open,
@@ -116,6 +122,8 @@ impl Item {
             && *folded == other.folded
             && *foldable == other.foldable
             && *gap == other.gap
+            && *code == other.code
+            && *expanded == other.expanded
             && *words == other.words
             && *preview == other.preview
             && *open == other.open
@@ -153,11 +161,32 @@ pub(super) fn span(t: Table) -> Result<Span> {
 fn part(t: &Table, k: &str) -> Result<Option<Span>> {
     t.get::<Option<Table>>(k)?.map(span).transpose()
 }
-fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
+
+struct Block(Rc<Item>);
+impl UserData for Block {}
+
+pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set("id", &*item.id)?;
+    t.set("parent", item.parent.as_deref())?;
+    t.set("code", item.code)?;
+    t.set("end_byte", item.end_byte)?;
+    t.set("block", Block(item))?;
+    Ok(t)
+}
+
+pub(super) fn prepare_item(lua: &Lua, t: Table) -> Result<Table> {
+    if t.contains_key("resolve")? {
+        return Err(Error::runtime("expected a resolved document item"));
+    }
+    prepared(lua, parse(t, None)?)
+}
+
+fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
     if let Some(data) = t.raw_get::<Option<AnyUserData>>("block")? {
-        let block = data.borrow::<stream::Block>()?;
-        if *block.0.id != id(&t)? {
-            return Err(Error::runtime("changed Markdown block ID"));
+        let block = data.borrow::<Block>()?;
+        if *block.0.id != id(&t)? || block.0.parent != t.get("parent")? {
+            return Err(Error::runtime("changed prepared item ID or parent"));
         }
         return Ok(Rc::clone(&block.0));
     }
@@ -172,7 +201,9 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
         let id = id(&t)?;
         let parent = t.get("parent")?;
         let text = markdown.to_str()?;
-        if let Some(&i) = store.ids.get(id.as_str()) {
+        if let Some(store) = store
+            && let Some(&i) = store.ids.get(id.as_str())
+        {
             let old = &store.items[i];
             if old.parent == parent
                 && old
@@ -186,7 +217,10 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
         let (block, lines) = super::table::TableBlock::parse(&text)?;
         return Ok(Rc::new(Item {
             ready: None,
-            gap: false,
+            gap: 0,
+            code: false,
+            end_byte: 0,
+            expanded: None,
             id: id.into(),
             parent,
             lines,
@@ -285,6 +319,23 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
     if lines.is_empty() {
         return Err(Error::runtime("expected at least one line"));
     }
+    let expanded = if let Some(values) = t.get::<Option<Vec<Table>>>("expanded")? {
+        if lines
+            .iter()
+            .any(|line| line.media.is_some() || !line.actions.is_empty())
+        {
+            return Err(Error::runtime("expected a single text header"));
+        }
+        let spans = values.into_iter().map(span).collect::<Result<Vec<_>>>()?;
+        let text = spans.iter().map(|s| s.text.as_str()).collect();
+        Some(Box::new(SourceLine {
+            text,
+            spans,
+            ..Default::default()
+        }))
+    } else {
+        None
+    };
     let has_media = lines.iter().any(|l| l.media.is_some());
     let foldable = t.get::<Option<bool>>("foldable")? != Some(false);
     let (open, closed, leaf) = if let Some(g) = t.get::<Option<Table>>("gutter")? {
@@ -304,7 +355,10 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
     };
     Ok(Rc::new(Item {
         ready: None,
-        gap: false,
+        code: false,
+        end_byte: 0,
+        expanded,
+        gap: t.get::<Option<u8>>("gap")?.unwrap_or_default(),
         id: id(&t)?.into(),
         table: None,
         lines,
@@ -320,15 +374,68 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
     }))
 }
 
+struct Deferred {
+    load: Function,
+    content: std::cell::OnceCell<Rc<Item>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Entry {
+    base: Rc<Item>,
+    lazy: Option<Rc<Deferred>>,
+}
+
+impl std::ops::Deref for Entry {
+    type Target = Rc<Item>;
+    fn deref(&self) -> &Self::Target {
+        &self.base
+    }
+}
+
+impl Entry {
+    fn new(t: Table, store: &Store) -> Result<Self> {
+        let lazy = t.get::<Option<Function>>("resolve")?.map(|load| {
+            Rc::new(Deferred {
+                load,
+                content: Default::default(),
+            })
+        });
+        let base = if lazy.is_some() {
+            Rc::new(Item {
+                id: id(&t)?.into(),
+                parent: t.get("parent")?,
+                ..Default::default()
+            })
+        } else {
+            parse(t, Some(store))?
+        };
+        Ok(Self { base, lazy })
+    }
+    pub fn resolve(&self) -> Result<&Rc<Item>> {
+        let Some(lazy) = &self.lazy else {
+            return Ok(&self.base);
+        };
+        if let Some(content) = lazy.content.get() {
+            return Ok(content);
+        }
+        let t = lazy.load.call::<Table>(())?;
+        let item = parse(t, None)?;
+        if item.id != self.id || item.parent != self.parent {
+            return Err(Error::runtime("resolved item changed identity or parent"));
+        }
+        Ok(lazy.content.get_or_init(|| item))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Store {
     pub revision: u64,
-    pub items: Vec<Rc<Item>>,
+    pub items: Vec<Entry>,
     pub ids: Rc<HashMap<Arc<str>, usize>>,
     pub parents: HashSet<Arc<str>>,
 }
 impl Store {
-    fn commit(&mut self, mut items: Vec<Rc<Item>>) -> Result<u64> {
+    fn commit(&mut self, mut items: Vec<Entry>) -> Result<u64> {
         let mut ids = HashMap::with_capacity(items.len());
         let mut parents = HashSet::new();
         for (i, item) in items.iter_mut().enumerate() {
@@ -343,9 +450,11 @@ impl Store {
             }
             if let Some(&j) = self.ids.get(&item.id)
                 && !Rc::ptr_eq(&self.items[j], item)
-                && self.items[j] == *item
+                && self.items[j].lazy.is_none()
+                && item.lazy.is_none()
+                && self.items[j].base == item.base
             {
-                *item = Rc::clone(&self.items[j])
+                *item = self.items[j].clone()
             }
         }
         self.items = items;
@@ -382,7 +491,7 @@ impl Store {
             .raw_get::<Option<Vec<Table>>>("updated")?
             .unwrap_or_default()
         {
-            let item = parse(t, self)?;
+            let item = Entry::new(t, self)?;
             let i = *self
                 .ids
                 .get(&item.id)
@@ -391,7 +500,10 @@ impl Store {
                 return Err(Error::runtime("duplicate update"));
             }
             structural |= self.items[i].parent != item.parent;
-            if self.items[i] != item {
+            if self.items[i].lazy.is_some()
+                || item.lazy.is_some()
+                || self.items[i].base != item.base
+            {
                 updates.push((i, item))
             }
         }
@@ -430,7 +542,7 @@ impl Store {
                         .ok_or_else(|| Error::runtime("unknown move"))?;
                     items.remove(i)
                 } else {
-                    parse(t.get("item")?, self)?
+                    Entry::new(t.get("item")?, self)?
                 };
                 let at = match t.get::<Value>("index")? {
                     Value::Nil => items.len() + 1,
@@ -452,12 +564,38 @@ impl UserData for Store {
             s.commit(
                 items
                     .sequence_values::<Table>()
-                    .map(|t| parse(t?, s))
+                    .map(|t| Entry::new(t?, s))
                     .collect::<Result<_>>()?,
             )
         });
         m.add_method_mut("patch", |_, s, (base, ops): (u64, Table)| {
             s.patch(base, ops)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepared_items_validate_once_and_keep_their_identity() -> Result<()> {
+        let lua = Lua::new();
+        let input: Table = lua
+            .load(r#"return {id="log", parent="build", lines={{id="1",text="done"}}}"#)
+            .eval()?;
+        let row: Table = input.get::<Table>("lines")?.get(1)?;
+        let ready = prepare_item(&lua, input.clone())?;
+        row.set("text", "bad\nline")?;
+        assert!(prepare_item(&lua, input).is_err());
+        let first = parse(ready.clone(), None)?;
+        assert_eq!(first.lines[0].text, "done");
+        assert!(Rc::ptr_eq(&first, &parse(ready.clone(), None)?));
+        ready.set("parent", "other")?;
+        assert!(parse(ready.clone(), None).is_err());
+        ready.set("parent", "build")?;
+        ready.set("id", "replacement")?;
+        assert!(parse(ready, None).is_err());
+        Ok(())
     }
 }
