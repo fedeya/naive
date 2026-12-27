@@ -14,6 +14,9 @@ mlua = { workspace = true, features = ["async", "serde"] }
 clap.workspace = true
 clap_complete.workspace = true
 naive-runtime.workspace = true
+naive-core.workspace = true
+naive-pty.workspace = true
+naive-protocol.workspace = true
 naive-client.workspace = true
 naive-backend.workspace = true
 naive-store.workspace = true
@@ -31,11 +34,13 @@ ratatui.workspace = true
 unicode-width.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+nix.workspace = true
 rustix.workspace = true
-naive-core.workspace = true
+naive-remote.workspace = true
 naive-mcp.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+ghostty-vt.workspace = true
 image.workspace = true
 portable-pty.workspace = true

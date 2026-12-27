@@ -7,6 +7,7 @@ use naive_client::{
 use naive_ui::{FloatNode, FloatView, Line, Span};
 use ratatui::{
     Frame,
+    buffer::Buffer,
     layout::{Position, Rect},
     style::{Style, Stylize},
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
@@ -29,9 +30,14 @@ pub struct Dialog {
     pub(crate) texts: Vec<Rect>,
 }
 
+pub enum Layer<'a> {
+    Active(&'a Float),
+    Passive(&'a mut Vec<Buffer>),
+}
+
 pub fn draw(
     frame: &mut Frame,
-    float: Option<&Float>,
+    layer: Layer<'_>,
     view: &FloatView,
     editors: &mut Editors,
     palette: &Palette,
@@ -57,7 +63,21 @@ pub fn draw(
         drags: Vec::new(),
         texts: Vec::new(),
     };
-    frame.render_widget(Clear, area);
+    let float = match layer {
+        Layer::Active(float) => {
+            frame.render_widget(Clear, area);
+            Some(float)
+        }
+        Layer::Passive(covered) => {
+            let buffer = frame.buffer_mut();
+            let content = area
+                .positions()
+                .map(|at| std::mem::take(&mut buffer[at]))
+                .collect();
+            covered.push(Buffer { area, content });
+            None
+        }
+    };
     frame.render_widget(Block::new().bg(palette.bg("float")), area);
     for (index, (bounds, node)) in view.views.iter().enumerate() {
         let area = place(bounds);
@@ -602,7 +622,7 @@ mod tests {
             .draw(|frame| {
                 draw(
                     frame,
-                    Some(&float),
+                    Layer::Active(&float),
                     &view,
                     &mut Editors::default(),
                     &Palette(Default::default()),

@@ -82,7 +82,7 @@ local overview = [[
     $withComments:Boolean!, $withReviews:Boolean!, $withChecks:Boolean!) {
     repository(owner:$owner, name:$name) {
       pullRequest(number:$number) {
-        id viewerCanUpdateBranch
+        id viewerCanUpdateBranch createdAt updatedAt mergedAt closedAt
         ]] .. membership .. [[
         title state isDraft author { login } body bodyHTML
         headRefName baseRefName headRefOid baseRefOid additions deletions changedFiles reviewDecision
@@ -100,10 +100,10 @@ local overview = [[
             pageInfo { hasNextPage endCursor }
             nodes {
               ... on CheckRun {
-                name status conclusion startedAt completedAt detailsUrl
+                id name status conclusion startedAt completedAt detailsUrl
                 checkSuite { status conclusion workflowRun { id runNumber workflow { name } } }
               }
-              ... on StatusContext { context state }
+              ... on StatusContext { id context state }
             }
           } } } }
         }

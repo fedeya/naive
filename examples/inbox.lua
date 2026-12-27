@@ -9,7 +9,7 @@ local inbox = naive.resources.create {
     if win.width < #hint then hint = " q close" end
     return ui.column {
       ui.text({ { ui.span(list and " DECISIONS" or " DECISION DETAIL", "info", true) } }, { height = 1 }),
-      ui.document { key = "body", buffer = win.primary },
+      ui.document { key = "body", buffer = win.primary, cursorline = list },
       ui.text({ { ui.span(hint, "muted") } }, { height = 1 }),
     }
   end,
@@ -44,6 +44,6 @@ map("n", "r", function()
   list:replace(items)
 end, { buffer = list })
 map("n", "q", close, { buffer = list })
-for key, opts in pairs { s = { split = "right" }, m = { maximized = true }, f = { float = true } } do
+for key, opts in pairs { s = { split = "right" }, m = { maximized = true }, gf = { float = true } } do
   map({ "n", "x" }, key, function(ctx) naive.windows.place(ctx.window.id, opts) end, { buffer = list })
 end

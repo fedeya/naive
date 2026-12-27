@@ -69,6 +69,7 @@ pub(super) fn status(spec: &Table, turn: &Turn) -> Result<()> {
         Status::Finished(Outcome::Failed(reason)) => ("error", Some(reason.as_str())),
     };
     spec.set("status", status)?;
+    spec.set("duration_ms", turn.duration_ms)?;
     spec.set("progress", turn.progress.as_deref())?;
     spec.set("activity", turn.activity.as_deref())?;
     spec.set("error", error)

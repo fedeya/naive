@@ -11,6 +11,8 @@ use naive_client::{
 /// The renderer records clickable regions for the frame actually on screen.
 #[derive(Default)]
 pub struct Hits {
+    pub(crate) document_drag: Option<(PanelId, i64)>,
+    pub documents: Vec<(PanelId, Rect, naive_ui::SourceRow)>,
     pub(crate) graphics: Vec<crate::graphics::Strip>,
     /// The shape chosen by the program that placed the cursor.
     pub cursor_shape: Option<crossterm::cursor::SetCursorStyle>,
@@ -20,7 +22,8 @@ pub struct Hits {
     pub(crate) settled: Vec<(PanelId, SessionId, bool)>,
     pub redraw_at: Option<tokio::time::Instant>,
     pub prefix_visible: bool,
-    pub passive: Vec<Rect>,
+    /// Cells beneath passive floats, in paint order. Their bounds block clicks.
+    pub passive: Vec<ratatui::buffer::Buffer>,
     pub dialog: Option<crate::float::Dialog>,
     pub(crate) overlays: Vec<Rect>,
     pub(crate) overlay_panels: usize,
@@ -56,6 +59,12 @@ impl Hits {
         } else {
             &self.targets
         }
+    }
+
+    pub(crate) fn target_at(&self, point: Position) -> Option<&(Rect, Command)> {
+        self.targets_at(point)
+            .iter()
+            .find(|(rect, _)| rect.contains(point))
     }
 
     pub fn redraw_after(&mut self, delay: std::time::Duration) {
@@ -267,9 +276,7 @@ pub fn command(
         }
         Event::Mouse(mouse) => match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => hits
-                .targets_at(Position::new(mouse.column, mouse.row))
-                .iter()
-                .find(|(rect, _)| rect.contains(Position::new(mouse.column, mouse.row)))
+                .target_at(Position::new(mouse.column, mouse.row))
                 .map(|(rect, command)| match command {
                     Command::Activate(panel, Some(key))
                         if app.panels.get(*panel).is_some_and(|p| p.list.is_some()) =>
@@ -299,6 +306,13 @@ fn key_command(
 ) -> Option<Command> {
     use KeyCode::*;
     let binding = |action| binding_command(app, hits, action);
+    if app.mode() == Mode::Normal
+        && key.code == Char('v')
+        && key.modifiers == KeyModifiers::CONTROL
+        && app.focused_list().is_some_and(|l| l.document.is_some())
+    {
+        return pending.push_for(app, '\x16', binding);
+    }
     if let Char(ch) = key.code
         && key.modifiers == KeyModifiers::CONTROL
         && app.mode() == Mode::Insert
@@ -325,9 +339,19 @@ fn key_command(
         pending.clear();
         return pending.push_for(app, '\t', binding);
     }
-    if key.code == Esc && !pending.prefix().is_empty() {
+    if pending.busy()
+        && (key.code == Esc
+            || (key.code == Enter && app.focused_list().is_some_and(|l| l.document.is_some())))
+    {
         pending.clear();
         return None;
+    }
+    if app.mode() == Mode::Normal
+        && key.code == Enter
+        && key.modifiers.is_empty()
+        && app.focused_list().is_some_and(|l| l.document.is_some())
+    {
+        return pending.push_for(app, '\r', binding);
     }
     pending.clear();
     if key.code == Esc {

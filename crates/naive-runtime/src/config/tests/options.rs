@@ -230,13 +230,7 @@ fn leader_ay_approves_only_requests_that_offer_it() {
     submit(&mut rt, &mut app);
     let run_id = app.current().unwrap().active_turn().unwrap().id;
     let turn = |rt: &mut Runtime, app: &mut App, change| {
-        rt.update(
-            app,
-            Msg::Agent(AgentEvent::Turn {
-                run: run_id,
-                change,
-            }),
-        );
+        rt.update(app, Msg::Agent(AgentEvent::turn(run_id, change)));
         rt.compose(app, 110, 24);
     };
     turn(
@@ -353,7 +347,7 @@ fn agent_selection_is_locked_during_a_turn() {
     let enter = FloatAction::Key("<CR>".into());
     let command = Command::Float(app.float().unwrap().id(), enter);
     let update = rt.update(&mut app, Msg::Command(command));
-    assert!(update.persist && update.effect == Effect::Connect("claude".into()));
+    assert!(update.persist && update.effect == Effect::Connect("claude".into(), None));
     assert_eq!(app.backend(session), "claude");
     assert!(submit(&mut rt, &mut app).is_empty());
     assert_eq!(
@@ -366,10 +360,7 @@ fn agent_selection_is_locked_during_a_turn() {
         provider: "claude".into(),
         native_id: "saved".into(),
     });
-    let event = AgentEvent::Turn {
-        run: run_id,
-        change: started,
-    };
+    let event = AgentEvent::turn(run_id, started);
     rt.update(&mut app, Msg::Agent(event));
     run(&mut rt, &mut app, agent);
     assert!(
@@ -494,7 +485,7 @@ fn command_previews_a_cold_backend_and_applies_dependent_choices_together() {
     run(&mut rt, &mut app, panel.clone());
     assert_eq!(
         filter(&mut rt, &mut app, "agent claude model="),
-        Effect::Connect("claude".into())
+        Effect::Connect("claude".into(), None)
     );
     rt.update(&mut app, Msg::BackendOptions("claude".into(), catalog()));
     rt.update(&mut app, Msg::Timer);

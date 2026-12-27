@@ -106,7 +106,7 @@ keys.tab = "<C-t>"
 To change the navigation bindings, map the bundled Lua actions directly.
 
 ```lua
-naive.keymap.del("n", "<leader>ab")
+naive.keymap.del("n", "<leader>ab", { default = true })
 naive.keymap.set("n", "<leader>ah", require("naive.side").parent)
 naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
 ```
@@ -124,12 +124,37 @@ Ask the agent to "turn this into an epic" at any point of a conversation. It wri
 The session is now the coordinator. It [delegates independent deliverables](agent-tools.md#delegate-tasks) with acceptance criteria. Each owner handles implementation, tests, fixes and authorized publication through CI. The coordinator checks the evidence and sends follow-ups to the same session with `send_message`. It can look up a PR URL with `search_sessions` to find existing work across epics. These are instructions for agents. Each task uses your provider's quota.
 
 - **Sidebar.** The coordinator has a `◆` and a count of finished tasks such as `1/3`. The count includes tasks that [left the list](#subagents-in-the-sidebar).
-- **`:epics`.** Shows the tasks with their pull requests, models and agents, and the notes, from the coordinator or any of its tasks. Open questions come first, then the tasks that are not finished, with those that need you on top. The model appears once the agent connects. Finished tasks share one row, decisions start folded and each note takes one line. Press `Enter` on a task to open it, or on a heading or a note that ends in `…` to unfold it. Press `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
+- **`:epics`.** Shows the tasks with their pull requests, models and agents, and the notes, from the coordinator or any of its tasks. Pending decisions and reviews come first, followed by tracked deliverables, pull requests and tasks. The model appears once the agent connects. Finished tasks share one row, decisions start folded and each note takes one line. Click or press `Enter` on a task to open it or on a heading to toggle its fold. Use `za` to fold long notes. Each window keeps its own folds and selection. Use `j` and `k` for logical lines, `gj` and `gk` for wrapped rows and `viwy` to copy a word. Copying a folded note only includes its visible preview. Unfold it first for the full text. Press `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
+- **Pull requests.** The header counts PRs by state. Press `gp` to jump to the shared list for the coordinator and all delegated sessions. Each GitHub URL appears once, with its repository, session and latest known state. Conflicts come first, followed by open PRs, links awaiting a status, merged PRs and closed PRs. These states come from the existing GitHub tracker. They do not include CI checks. Click or press `Enter` to open a PR.
 - **Finished.** A task whose turn ended with an open pull request counts as in review. It is done once the pull request merges or closes, or when you settle the session.
+
+To track outcomes, keep each deliverable and its acceptance check in **Plan**. Use `[ ]` for work left to start, `[~]` for active work, `[!]` for a blocker and `[x]` for verified work. For example, replace `[~] Export — match the preview` with `[x] Export — match the preview` when the check passes. Keep completed items in the file. With at least one such marker, the heading counts verified deliverables and treats unmarked plan bullets as remaining work. Without markers it shows task counts. Closing a session never checks off an outcome.
+
+Under **Needs your decision** or **Reviews**, press `r` to expand the item and reply just below it. Type an answer or the number of an offered option. Press `Enter` to send or `Esc` to cancel. Your conversation draft, position and folds are preserved. The latest reply appears below the request once the provider accepts it. If delivery fails, the editor keeps your text for a retry.
+
+Use `Ctrl-n` for a new line and `@` for mentions. Use the arrow keys to select a suggestion and `Tab` to accept it. In local macOS sessions, `Ctrl-v` saves a clipboard PNG to a private temporary directory and appends its path. Canceling removes the file. Sending leaves the referenced file available to the agent.
+
+Press `gd` to focus its conversation or open it alongside the epic. Naive looks for the original prompt in up to eight history pages. Older notes without a recorded source route to the coordinator. Press `Enter` on a review to open its evidence or choose among links. Relative paths use the requester's checkout. Without links, `Enter` opens the source.
+
+**Needs your decision** is for choices that require your judgment. Each new request shows what work is waiting and the agent’s recommendation. Agents should choose a reasonable default within scope when possible, keep comments in chat, track progress in Plan and put evidence for inspection in Reviews.
+
+The Markdown heading and tool section stay `Open questions` so existing requests still work. New or replacement questions in `start_epic` and `update_epic` require `blocks` and `recommendation`. Optional `options` must contain two to five distinct labels. When present, one label must match the recommendation exactly. For example, an agent can call `update_epic` with the following arguments.
+
+```json
+{
+  "section": "Open questions",
+  "add": "Which color space should we export?",
+  "blocks": "Final export and playback comparison",
+  "recommendation": "Keep linear",
+  "options": ["Keep linear", "Convert to sRGB"]
+}
+```
+
+Repeating the same text in the same section keeps the original requester. Opening or replying leaves the request visible until the agent removes it with `update_epic` or you edit the file. This also lets the owner resolve a request answered directly in chat. The session inbox and chat history are independent. Naive does not scan them for questions.
 
 The heading counts distinct linked PRs across the coordinator and its tasks. For new epics, **first link** measures minutes from epic creation to the first explicit PR link, even for an existing PR. **Tokens** includes uncached input and output reported by Codex and Claude at the end of turns, with the coordinator’s share shown separately. These are partial counts when a provider omits usage or tracking started mid-epic. There is no historical backfill. Cache reads and pricing are excluded.
 
-The notes are a Markdown file with a plan, decisions and open questions. They live in `epics/` in the [data directory](persistence.md#where-the-data-lives), outside your repository. Agents use `read_epic` and `update_epic`, and every new task starts with a copy. Deleting the coordinator leaves the file on disk.
+The notes are a Markdown file with a plan, decisions, open questions and optional reviews. They live in `epics/` in the [data directory](persistence.md#where-the-data-lives), outside your repository. Agents use `read_epic` and `update_epic`, and every new task starts with a copy. Deleting the coordinator leaves the file on disk.
 
 `read_epic()` returns open tasks (including failed tasks and PRs in review), the count omitted and unseen note changes. A session without a record of the notes gets them in full. Use `read_epic({ full = true })` to recover all notes, past owners and the coordinator’s staffing guidance.
 
@@ -139,7 +164,7 @@ A task that opens a pull request is told to [watch it](agent-tools.md#watch-a-pu
 
 With the plugin enabled at startup, an epic survives a restart, with its notes, its tasks and an open `:epics` view. Nothing runs while Naive is stopped.
 
-To keep the notes readable, `update_epic` refuses items longer than 240 characters and open questions without a question mark. The error tells the agent where the text belongs. Open questions are for what you have to decide, each with a recommendation. Results stay in the task or its pull request, and work that is left goes in the plan. You can write anything in the file yourself.
+To keep the notes readable, `update_epic` refuses items longer than 240 characters and open questions without a question mark. The error tells the agent where the text belongs. You can write anything in the file yourself.
 
 The coordinator is told that tasks can run on any agent and model, and to request independent review when required or for a specific risk such as data loss or breaking an API. Without your preferences it uses the default model of each agent, because agents know little about recent models. To set preferences, replace the call above with one that describes how you want work delegated.
 
@@ -255,15 +280,15 @@ Click a GitHub PR URL in an agent reply or a PR number in the status line. You c
 
 Reviews belong to their session. Switch sessions and return to the same thread, cursor and folds. With a review focused, use `<leader>ws` to see the same PR below or `<leader>wv` to see it alongside. Each window has independent navigation and shares the GitHub snapshot. Use `<leader>wz` to zoom, `<leader>wx` to swap and `q` to close one view.
 
-Opening the same PR link again focuses its existing view in this session, preserving the selected tab, thread and folds. A new review opens on **Overview**. Panels wider than 82 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `h` / `l` to cycle through its tabs. Each tab remembers its cursor and folds. Use `j` / `k` to move within a tab. Press Enter or click a fold to toggle it. Press `v` to [select rows](ui.md#select-rows-in-a-list) and `y` to copy them. Use `:review` again for the action menu.
+Opening the same PR link again focuses its existing view in this session, preserving the selected tab, thread and folds. A new review opens on **Overview**. Panels wider than 82 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `[[` / `]]` to cycle through its tabs. Each window keeps its own cursor, selection and folds for each document. Press Enter or click a fold to toggle it. Use `:review` again for the action menu.
 
 During an update or `naive.restart`, Naive passes the PR reference and selected tab for each view to the next client. Each restored view fetches fresh data when its session becomes visible. Cursor positions, folds and split sizes reset on restart.
 
-- **Overview** shows the title, author, branches, head commit, change totals, review decision and description. For an open PR it also says whether the head has conflicts with the base, and the header reads **CONFLICTS** on every tab while it does. GitHub works that out in the background after each push, so it can read **Checking conflicts** for a moment. A **GitHub stack** or **PR chain** section follows when other open PRs sit below or above this one. The first row merges first, a dot marks the PR on screen, and each row shows conflicts or a draft. Press Enter or click a row to open that PR in the panel. See [stacked pull requests](#stacked-pull-requests).
+- **Overview** shows the title, author, branches, head commit, change totals, review decision and description. The author line shows how long ago the PR opened and when it was last updated, merged or closed. For an open PR it also says whether the head has conflicts with the base, and the header reads **CONFLICTS** on every tab while it does. GitHub works that out in the background after each push, so it can read **Checking conflicts** for a moment. A **GitHub stack** or **PR chain** section follows when other open PRs sit below or above this one. The first row merges first, a dot marks the PR on screen, and each row shows conflicts or a draft. Press Enter or click a row to open that PR in the panel. See [stacked pull requests](#stacked-pull-requests).
 - **Diff** shows per-file additions and deletions. Expand a file to read its numbered diff with syntax highlighting for recognized extensions. Current threads appear beneath the last wrapped row of the matching addition, deletion or context line, even when the panel hides line numbers.
-- **Comments** shows open review threads first, with file locations, authors and replies. Resolved and outdated threads start folded. General PR comments and reviews appear below in chronological order.
+- **Comments** lists comments, reviews and code threads together, newest activity first. A reply moves its thread up. Within a thread, replies follow the original comment in reading order. Relative times show the age of each message. Resolved and outdated threads start folded. Click a header with an arrow to hide or show the entire body.
 - **Commits** lists each SHA, author and subject. Press Enter or click a commit to fetch and expand its own patch. The **Diff** tab keeps the full PR diff and discussions.
-- **Checks** groups GitHub Actions jobs by workflow run. Press Enter or click a workflow to expand it, then activate a job with a GitHub Actions link to open its logs in the browser. Other checks appear individually. Durations span the first job start to the last job completion, so parallel jobs count once. Running clocks advance every second between status refreshes. A job without a start time has no duration yet. On wider panels, the tab bar shows the CI status and the number of open threads.
+- **Checks** groups GitHub Actions jobs by workflow run. Press Enter or click a workflow to expand it, then activate a job with a GitHub Actions link to open its logs in the browser. Other checks appear individually. Durations span the first job start to the last job completion, so parallel jobs count once. Running clocks advance every second between status refreshes. They stay outside the selectable text, so a tick preserves your selection. A job without a start time has no duration yet. On wider panels, the tab bar shows the CI status and the number of open threads.
 
 #### Stacked pull requests
 
@@ -271,37 +296,50 @@ For [native GitHub stacks](https://docs.github.com/en/pull-requests/get-started/
 
 For other PRs, the [review API](../runtime/lua/naive/review/api.lua) follows base and head branches to show a **PR chain** for navigation. It stops at the default branch and excludes unrelated heads from forks. A long-lived branch such as `develop` can appear at the bottom. The walk costs about one GitHub request per level, or one for a standalone PR. Naive repeats it on a revision change, every two minutes while Overview is visible and when you press `R`. It lists up to 12 PRs and points to GitHub for the rest.
 
-The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. It looks like the Markdown in agent replies, with highlighted code, colored diffs and alerts. Tables wrap to the panel width, details appear expanded, and checklists retain their state. A band marks the main sections. Change its color with the highlight group `review.heading`, and the background of code blocks with `review.code`. If HTML is unavailable, the panel uses the original Markdown. Open GitHub for complex layouts.
+The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. It looks like the Markdown in agent replies, with highlighted code, colored diffs and alerts. Tables use labeled records. Before and After images appear below their respective captions and fit each window independently. Details appear expanded and checklists retain their state. A band marks the main sections. Change its color with the highlight group `review.heading`, and the background of code blocks with `review.code`. If HTML is unavailable, the panel uses the original Markdown. Open GitHub for complex layouts.
 
 The [image loader](../runtime/lua/naive/review/images.lua) uses [`naive.net.request`](ui.md#send-http-requests) to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
 
-In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Narrow panels stack the fields when the table would wrap. Click a marked author row or press `Tab` anywhere in the report to see the full comment, including deployment URLs and timestamps. Codex priority badges appear as text in findings and inline discussions.
+In Comments, recognized Vercel deployment tables and Codex review summaries start as labeled fields you can select and copy. Click **Show full comment** below the summary or press Enter on that row. **Show summary** returns to the compact view. Click the author header or use `Tab` or `za` anywhere in the comment to fold or reopen it. Each window remembers both choices independently. Expanded GitHub reports show deployment URLs alongside their labels. Click a URL row or press Enter on it to open the link. Codex priority badges appear as text in findings and inline discussions.
 
 Click the repository name to open GitHub for missing patches. The panel refreshes about every 20 seconds while visible and retries failed lookups after a minute. **Refresh** checks immediately. The file list stays cached until the head or base commit changes. Click **×** or select **Close** from the action menu to dismiss the panel.
 
-The following shortcuts apply while the review list has focus. Press `?` for a reminder.
+Each tab uses a [shared document](ui.md#shared-read-only-documents). Use `j` and `k` for logical lines, `gj` and `gk` for display rows, `h` and `l` for columns and `f` followed by a character to find it. Counts work across tabs. Use `gK` to request a reading order. Conflict resolution starts with `gf` and requires confirmation.
+
+Use `v`, `V` or `Ctrl-v` for character, line or block selection and `y` to copy. In a patch, `viwy` copies a word without its sign. In Diff and Commits, any linewise selection containing a patch line or hunk header exports **only the selected visible patch lines**, in display order. This applies even if the range starts or ends on prose or crosses files. Copies keep the original signs and control bytes between LF separators. They skip file titles, statistics, discussions, line numbers and soft breaks. Review never adds missing headers or expands folded content, so the result can be a patch fragment. Without patch lines, a linewise selection copies the selected text. On an expanded hunk, `vih` selects it and `yih` copies its header and patch. Character and block selections use the safe display text without gutters.
+
+The following shortcuts apply while the review document has focus. Press `g?` for a reminder.
 
 | Key | Action |
 | --- | --- |
-| `h` / `l` | Previous or next review tab, wrapping at the ends. |
+| `[[` / `]]` | Previous or next review tab, wrapping at the ends. |
+| `/` / `?` / `n` / `N` | [Search](ui.md#shared-read-only-documents) the current tab. |
 | `gd` | Switch to Diff. From a thread, reveal its line or file. Outdated threads stay in Comments. |
 | `gc` | Switch to Comments. From a commented line or inline reply, open the corresponding thread. When several threads share a line, return to the one used for `gd`. |
 | `go` | Open the current PR in the browser from any review tab. |
 | `gh` | Switch to Commits. Enter expands or closes the selected patch. |
 | `gs` / `gb` | Switch to Checks or Overview. |
-| `Tab` | Toggle the file list, file, hunk, thread or bot report. Inside a hunk or thread, fold it and return to its header. |
-| `1` / `2` / `3` / `4` | In Diff, fold all files under the summary or show files, hunk headers or full patches. |
-| `gk` | In Diff, [ask an agent for a reading order](#read-a-diff-in-order), or cancel while it works. Afterwards, switch between it and the patch order. |
+| `Tab` | Toggle the file list, file, hunk, thread, comment or review. From inside a fold, close it and return to its header. |
+| `z1` / `z2` / `z3` / `z4` | In Diff, fold all files under the summary or show files, hunk headers or full patches. |
+| `gK` | In Diff, [ask an agent for a reading order](#read-a-diff-in-order), or cancel while it works. Afterwards, switch between it and the patch order. |
 | `[k` / `]k` | In a reading order, jump to the previous or next step, wrapping at the ends. |
 | `[c` / `]c` | In Diff, jump to the previous or next hunk on screen, expanding folded files and wrapping at the ends. |
 | `c` | Write a single-line PR comment. Enter posts it to the conversation. Esc cancels. |
 | `r` | Reply from any row in a review thread. You can also click **r reply**. Enter posts the single-line reply and Esc cancels. |
 | `a` | Review the PR number and commit, then press Enter to submit an approval. |
 | `u` | Update the PR branch from its actual base. GitHub offers this for branches that are behind and writable. Choose merge or rebase, then confirm. |
-| `f` | Confirm sending a conflict resolution request to the idle agent of this session. It asks the agent to verify the checkout, resolve conflicts, test and push without merging the PR. |
+| `gf` | Confirm sending a conflict resolution request to the idle agent of this session. It asks the agent to verify the checkout, resolve conflicts, test and push without merging the PR. |
 | `M` | Choose and confirm a native stack merge. |
 | `m` | Open merge options for a single PR or the stack picker for a native stack. |
 | `R` / `q` | Refresh or close the panel. |
+
+If a thread refresh is already in progress when you submit a reply, Review waits for that snapshot and checks the original thread, location, revision and permissions before sending. Closing the window where you submitted the reply during validation cancels the send, even if another window shows the same PR. A request already sent to GitHub can still finish after you close the window.
+
+**Recover a comment or reply.** If Review cancels a submission or GitHub fails to confirm it, reopen the same repository and PR. Owner and repository names are case-insensitive. Use `:review` and choose **Recover comment** or **Recover reply**. Text stays in memory across window closes until you discard it, send successfully or exit Naive. A restart loses it. Recovery leaves the session draft alone.
+
+- Press `y` to copy the complete text, even when the original thread is gone.
+- Press `e` to edit locally. Enter saves edits, clearing the field and pressing Enter discards the entry, and Esc keeps it unchanged.
+- **Check GitHub before retrying.** A missing response can mean the post already succeeded. Press `s` to review a prefilled message for its original destination. Enter requests one new attempt. Esc cancels. Review checks the target again and never retries automatically.
 
 For a single PR squash merge, press `m` then `s`. The other methods are merge commit (`m`) and rebase (`r`). For merge commits and squash, press `t` to edit the title or `b` to edit the single-line commit message. Enter saves the field and returns to the menu. Leave either field blank for GitHub's default.
 
@@ -315,13 +353,13 @@ Both options use your signed-in `gh` account and the displayed head SHA. GitHub 
 
 ### Read a diff in order
 
-GitHub lists files alphabetically. Press `gk` in **Diff** to ask an agent for the order that explains the change. The files appear under numbered steps with a short title each. Use `]k` and `[k` to move between steps and `Tab` on a title to fold a step you have read. Hunk motions follow the same order. Press `gk` again to switch this window back to the patch order.
+GitHub lists files alphabetically. Press `gK` in **Diff** to ask an agent for the order that explains the change. The files appear under numbered steps with a short title each. Use `]k` and `[k` to move between steps and `Tab` on a title to fold a step you have read. Hunk motions follow the same order. Press `gK` again to switch this window back to the patch order.
 
 Every file stays in the list. Those the agent left out appear under **Other files**.
 
-Nothing is sent until you press `gk`. The [plugin](../runtime/lua/naive/review/order.lua) then sends the title, description, paths and patches of the pull request to [your default agent](ui.md#ask-an-agent), which can consume quota. Long patches are shortened, and the panel says when the agent saw only part of the diff. The order lasts until the head or base commit changes.
+Nothing is sent until you press `gK`. The [plugin](../runtime/lua/naive/review/order.lua) then sends the title, description, paths and patches of the pull request to [your default agent](ui.md#ask-an-agent), which can consume quota. Long patches are shortened, and the panel says when the agent saw only part of the diff. The order lasts until the head or base commit changes.
 
-While the agent works, a line below the list shows the elapsed time and you can keep reading. The cursor stays on the same row when the steps arrive. Press `gk` to cancel. Closing the review or a new commit cancels too. After a failure, the reason stays on that line and `gk` tries again.
+While the agent works, a line below the list shows the elapsed time and you can keep reading. When the answer arrives, each Diff window follows its current line and folds into the new order. A selection survives if its lines remain contiguous and unchanged in the same order. Subsequent switches restore each order’s own position. Press `gK` to cancel. Closing the review or a new commit cancels too. After a failure, the reason stays on that line and `gK` tries again.
 
 The author of a pull request can write text that influences the titles and the order, so treat them as a guide. To change how it groups files, edit the prompt.
 
@@ -334,7 +372,7 @@ order.prompt = order.prompt .. " Always start with database migrations."
 
 The [projects module](../runtime/lua/naive/projects.lua) has an ordered list of sources. By default, [zoxide](https://github.com/ajeetdsouza/zoxide) puts the directories you visit most at the top, and the directories under each `NAIVE_PROJECTS` root follow by name. Repeated paths appear once. Without zoxide, only the roots remain. Naive reads its ranking and never changes it.
 
-A source is a function that calls `done` once with absolute paths. `projects.command` builds one from any program that prints a path per line.
+A source is a function that calls `done` once with absolute paths. `projects.command` builds one from any program that prints a path per line. These programs, including zoxide, run on the workspace host through `naive.host.system`.
 
 ```lua
 local projects = require("naive.projects")
@@ -534,14 +572,15 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `x` | `turn.interrupt` | Interrupt the active turn. |
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
 | `<leader>ay` | `naive.requests.approve` | Approve the first request if it offers that action. |
-| `n` or `<leader>an` | `naive.requests.decline` | Decline the first request if it offers that action. |
+| `n` or `<leader>an` | `naive.requests.decline` | Decline the first request if it offers that action. In a document, `n` repeats the [last search](ui.md#shared-read-only-documents) instead. |
+| `/` / `?` | `naive.search.forward` / `naive.search.backward` | Search the focused document. `n` and `N` move between matches. |
 | `<leader>ag` | `pickers.agent` | Choose the agent for a session without a conversation. |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | `pickers.options(id)` | Choose the model, reasoning or permissions for the current session. |
 | `<leader>aa` | `pickers.options()` | Choose an option, then its value. |
 
 `<leader>` defaults to Space. A partial mapping opens a [key preview](ui.md#key-preview) after a short pause. `Esc` or an unmatched key clears it without executing a command or changing focus. In a prompt or filter, printable keys enter text.
 
-Use `<prefix>d` from any mode or run `:quit` or `:qa` in normal mode to [detach this terminal](server.md). To restore the old `q` shortcut, add `naive.keymap.set("n", "q", "quit")` to your `init.lua`.
+Use `<prefix>d` from any mode or run `:quit` or `:qa` in normal mode to [detach this terminal](server.md). To restore the old `q` shortcut, add `naive.keymap.set("n", "q", "<Cmd>quit<CR>")` to your `init.lua`.
 
 ### Panel focus
 
@@ -575,19 +614,19 @@ Most bundled shortcuts are registered in both maps. `<prefix>d` now detaches the
 
 ```lua
 naive.g.mapleader = ","
-naive.keymap.del("n", "<leader>n")
+naive.keymap.del("n", "<leader>n", { default = true })
 naive.keymap.set("n", "<leader>c", require("naive.pickers").new_session)
 ```
 
-The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) load before your config. Lua functions retain their local state across invocations. The previous string names `"projects.pick"` and `"sessions.new"` still work. For a custom action, pass a function directly. See [Lua pickers](ui.md#lua-pickers) for examples.
+The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) load before your config. Lua functions retain their local state across invocations. Migrate old command strings to `"<Cmd>projects.pick<CR>"` and `"<Cmd>sessions.new<CR>"`. In text modes, strings specify [key sequences](ui.md#text-mappings). For a custom action, pass a function directly. See [Lua pickers](ui.md#lua-pickers) for examples.
 
-The example above moves **New session** to `,c` in normal mode. The global shortcuts `<prefix>n` for a new session and `<prefix>c` for a shell tab stay in place. Omit the deletion to keep `,n` as an alias. The last binding for a command appears in shortcut hints. Within each map, when two sequences are identical or one is a prefix of the other, the later mapping replaces the earlier one. Complete commands run immediately.
+The example above moves **New session** to `,c` in normal mode. The global shortcuts `<prefix>n` for a new session and `<prefix>c` for a shell tab stay in place. Omit the deletion to keep `,n` as an alias. The last binding for a command appears in shortcut hints. Setting an identical key in the same layer replaces it. A complete command runs immediately and shadows longer keys in that layer until removed.
 
 To move left with `Ctrl-b` and restore the editor's default behavior for `Ctrl-h`, use these mappings.
 
 ```lua
-naive.keymap.del("n", "<C-h>")
-naive.keymap.set("n", "<C-b>", "panels.left")
+naive.keymap.del("n", "<C-h>", { default = true })
+naive.keymap.set("n", "<C-b>", "<Cmd>panels.left<CR>")
 ```
 
 A shortcut for the next session needing attention (`ga`) is planned.

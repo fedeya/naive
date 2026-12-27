@@ -23,6 +23,14 @@ pub struct HtmlRows {
 
 /// A fragment without visible content has no rows.
 pub fn html_rows(html: &str, width: usize) -> HtmlRows {
+    project(html, Some(width))
+}
+
+pub fn html_lines(html: &str) -> HtmlRows {
+    project(html, None)
+}
+
+fn project(html: &str, width: Option<usize>) -> HtmlRows {
     let options = ParseOpts {
         tree_builder: TreeBuilderOpts {
             scripting_enabled: false,
@@ -33,7 +41,10 @@ pub fn html_rows(html: &str, width: usize) -> HtmlRows {
     let dom = parse_document(RcDom::default(), options).one(html);
     let mut reader = Reader::default();
     reader.read(&dom.document);
-    let rows = markdown::layout(reader.events, width.max(1), &reader.images, false);
+    let rows = match width {
+        Some(width) => markdown::layout(reader.events, width.max(1), &reader.images, None),
+        None => markdown::logical_layout(reader.events, &reader.images, None),
+    };
     let mut images = BTreeMap::<usize, Vec<String>>::new();
     for (index, row) in rows.iter().enumerate() {
         for image in &row.actions {
@@ -529,6 +540,15 @@ mod tests {
     }
 
     #[test]
+    fn logical_html_preserves_image_positions_and_code_without_margins() {
+        let html =
+            html_lines(r#"<p>Before <img src="a.png" alt="after"></p><pre>foo&#9;bar</pre>"#);
+        assert_eq!(html.rows[0].text, "Before after");
+        assert_eq!(html.images[&0], ["a.png"]);
+        assert_eq!(html.rows.last().unwrap().text, "foo\tbar");
+    }
+
+    #[test]
     fn html_keeps_nested_styles_and_ignores_invisible_content() {
         let html = render(
             r#"<style>hidden</style><p><strong><em>A &amp; B</em></strong> <a href="https://example.org">Docs</a><br><code>&lt;T&gt;</code> <img src="badge.svg" alt="P1"></p><!--metadata--><script>hidden()</script><svg><title>hidden</title></svg>"#,
@@ -621,6 +641,18 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
             assert_eq!(columns.len(), 2);
             assert_eq!(first.actions[0].range.start, columns[0].start);
             assert_eq!(first.actions[1].range.start, columns[1].start);
+        }
+    }
+
+    #[test]
+    fn cells_have_no_place_in_the_markup() {
+        let html = "<table><tr><th>a</th><th>b</th></tr><tr><td>one</td><td>two</td></tr></table>";
+        for width in [6, 40] {
+            let rows = render(html, width).rows;
+            assert!(rows.iter().any(|row| row.text.contains("one")));
+            for row in &rows {
+                assert!((0..width).all(|column| row.cell_at_column(column).is_none()));
+            }
         }
     }
 

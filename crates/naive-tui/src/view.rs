@@ -23,17 +23,27 @@ use naive_client::{
     App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Setup, Status,
 };
 
+#[derive(Default)]
+pub struct Options {
+    pub appearance: Appearance,
+    pub document_drag: Option<(PanelId, i64)>,
+}
+
 pub fn render(
     frame: &mut Frame,
     app: &mut App,
     editors: &mut Editors,
     transcripts: &mut Transcripts,
-    appearance: Appearance,
+    options: Options,
     layout: &mut impl Workspace,
     children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
 ) -> Hits {
     let palette = &Palette(layout.theme());
-    let mut hits = Hits::default();
+    let appearance = options.appearance;
+    let mut hits = Hits {
+        document_drag: options.document_drag,
+        ..Hits::default()
+    };
     app.set_displayed(Vec::new());
     let area = frame.area();
     frame.render_widget(
@@ -171,7 +181,7 @@ fn draw_dialog(
     );
     Some(crate::float::draw(
         frame,
-        Some(float),
+        crate::float::Layer::Active(float),
         &view,
         editors,
         palette,
@@ -520,7 +530,9 @@ fn widget(
     visual: &mut Option<&'static str>,
 ) {
     let id = pane.id;
-    if let Some(list) = &pane.list {
+    if let Some(doc) = &pane.document {
+        crate::document::draw(frame, id, doc, id == app.panel(), area, hits, palette);
+    } else if let Some(list) = &pane.list {
         crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
     } else if let Some(panel) = app.panels.get(id) {
         if let Some(view) = &pane.input {
@@ -998,7 +1010,10 @@ pub(super) mod tests {
             app,
             &mut editors,
             &mut Transcripts::default(),
-            appearance,
+            Options {
+                appearance,
+                ..Default::default()
+            },
             runtime,
             &mut Default::default(),
         )
@@ -1093,7 +1108,7 @@ pub(super) mod tests {
                         &mut app,
                         &mut editors,
                         &mut Transcripts::default(),
-                        Appearance::default(),
+                        Options::default(),
                         &mut runtime,
                         &mut Default::default(),
                     );
@@ -1543,7 +1558,7 @@ pub(super) mod tests {
                         app,
                         &mut editors,
                         &mut Transcripts::default(),
-                        Appearance::default(),
+                        Options::default(),
                         &mut config.runtime,
                         &mut Default::default(),
                     );
@@ -1558,7 +1573,7 @@ pub(super) mod tests {
                 });
             if let Some(command) = command {
                 let update = config.runtime.update(app, Msg::Command(command));
-                assert!(matches!(update.effect, Effect::None | Effect::Connect(_)));
+                assert!(matches!(update.effect, Effect::None | Effect::Connect(..)));
             }
             hits.panels.clone()
         };
@@ -1671,17 +1686,20 @@ pub(super) mod tests {
                             &mut app,
                             width,
                             height,
-                            Some((prefix, false)),
+                            Some(naive_ui::KeyPreview {
+                                prefix,
+                                global: false,
+                                text_mode: None,
+                            }),
                         );
                         for view in views {
-                            let layer = crate::float::draw(
+                            crate::float::draw(
                                 frame,
-                                None,
+                                crate::float::Layer::Passive(&mut hits.passive),
                                 &view,
                                 &mut Editors::default(),
                                 &Palette(config.runtime.theme()),
                             );
-                            hits.passive.push(layer.area);
                         }
                     }
                 })
@@ -1703,7 +1721,7 @@ pub(super) mod tests {
             let (base, _) = screen("");
             let (preview, text) = screen(" ");
             assert_eq!(preview.panels, base.panels);
-            assert_eq!(preview.passive[0].bottom(), height - 1);
+            assert_eq!(preview.passive[0].area.bottom(), height - 1);
             match width {
                 110 => assert!(text.contains("+ Windows") && text.contains("Switch project")),
                 54 => assert!(

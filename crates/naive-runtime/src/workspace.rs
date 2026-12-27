@@ -22,8 +22,10 @@ use text::TextSpec;
 mod input;
 mod list;
 mod transcript;
+use crate::document::Mount;
 use input::{InputActions, InputSpec};
 use list::ListSpec;
+pub(crate) use list::placements;
 pub(crate) use list::{item_key, line, lines};
 
 mod resource;
@@ -132,6 +134,7 @@ struct Source {
     id: PanelId,
     bounds: Bounds,
     list: Option<ListSpec>,
+    document: Option<Mount>,
     actions: Option<InputActions>,
     input: Option<InputView>,
 }
@@ -166,15 +169,7 @@ impl Scene {
             | Msg::Terminal(_)
             | Msg::Wake
             | Msg::StorageFailed => {}
-            Msg::Command(Command::SelectItem(id, ..) | Command::ScrollList(id, ..))
-                if app
-                    .panels
-                    .get(*id)
-                    .and_then(|p| p.list.as_ref())
-                    .is_some_and(|l| l.document.is_some()) =>
-            {
-                self.size = None
-            }
+            Msg::Command(Command::ReaderAction(..)) => self.rows_dirty = true,
             Msg::Command(
                 Command::SelectItem(..) | Command::ScrollList(..) | Command::FocusPanel(_),
             ) => self.rows_dirty = true,
@@ -203,16 +198,29 @@ impl Scene {
         }
     }
 
+    pub fn document(&self, panel: PanelId) -> Option<&Mount> {
+        self.sources
+            .iter()
+            .find(|s| s.id == panel)?
+            .document
+            .as_ref()
+    }
+
     pub fn list_key(
         &self,
         app: &App,
         panel: PanelId,
         keys: &str,
     ) -> Option<(Function, Option<Table>)> {
-        let list = self.sources.iter().find(|s| s.id == panel)?.list.as_ref()?;
+        let source = self.sources.iter().find(|s| s.id == panel)?;
         let cursor = app.panels.get(panel)?.list.as_ref()?.cursor.as_ref();
+        if let Some(doc) = &source.document {
+            return doc.action(cursor?, Some(keys));
+        }
+        let list = source.list.as_ref()?;
         let item = cursor.and_then(|id| list.item(id)).cloned();
-        Some((list.shortcuts.get(keys)?.clone(), item))
+        let handler = list.shortcuts.get(keys)?.clone();
+        Some((handler, item))
     }
 
     pub fn action(
@@ -233,6 +241,9 @@ impl Scene {
             };
             return Some((input.footer.get(*index as usize)?.clone()?, None));
         }
+        if let Some(doc) = &source.document {
+            return doc.action(key?, None);
+        }
         let list = source.list.as_ref()?;
         match key {
             Some(key) => Some((list.activate.clone(), Some(list.item(key)?.clone()))),
@@ -240,7 +251,14 @@ impl Scene {
         }
     }
 
-    fn rebuild(&mut self, lua: &Lua, app: &mut App, width: u16, height: u16) -> Result<Table> {
+    fn rebuild(
+        &mut self,
+        lua: &Lua,
+        app: &mut App,
+        width: u16,
+        height: u16,
+        cell: Option<(u16, u16)>,
+    ) -> Result<Table> {
         app.remember_capture();
         self.split_focus = None;
         app.clear_layout_splits();
@@ -300,6 +318,7 @@ impl Scene {
             {
                 return Err(Error::runtime("Workspace pane does not fit the viewport"));
             }
+            let mut document = None;
             let mut styled = None;
             let mut input = None;
             let (id, list, actions) = match leaf {
@@ -409,6 +428,7 @@ impl Scene {
                         id,
                         bounds,
                         list: None,
+                        document: None,
                         actions: None,
                         input: None,
                     });
@@ -426,49 +446,16 @@ impl Scene {
                     (id, None, None)
                 }
                 Leaf::Document(key, title, node) => {
-                    let previous = app
-                        .panels
-                        .list_id(&key)
-                        .and_then(|id| app.panels.get(id)?.list.as_ref())
-                        .filter(|l| l.document.is_some());
-                    let old_id = |key: Option<&ItemId>| match key {
-                        Some(ItemId::Integer(i)) => Some(*i),
-                        _ => None,
-                    };
-                    let mount: Function = ui.get("_document")?;
-                    let spec: Table = mount.call((
+                    let id = app.panels.list(&key, title, None, false, vec![]);
+                    document = Some(Mount {
                         node,
-                        owner.map(PanelId::get),
-                        key.as_str(),
-                        bounds.width,
-                        bounds.height,
-                        old_id(previous.and_then(|l| l.cursor.as_ref())),
-                        old_id(previous.and_then(|l| l.anchor.as_ref())),
-                        previous.and_then(|l| l.wheel.map(|step| step as i64)),
-                    ))?;
-                    let old = self
-                        .sources
-                        .iter()
-                        .filter_map(|source| source.list.as_ref())
-                        .find(|list| list.key == key);
-                    let mut list = ListSpec::parse(&spec, key, title, old)?;
-                    list.top = spec.get("top")?;
-                    list.document = Some(spec.get("document")?);
-                    let id = app.panels.list(
-                        &list.key,
-                        list.title.clone(),
-                        None,
-                        false,
-                        spec.get("normal_keys")?,
-                    );
-                    app.panels.document(
-                        id,
-                        spec.get("generation")?,
-                        spec.get("visual_keys")?,
-                        list.active.take(),
-                        spec.get::<Option<i64>>("anchor")?.map(ItemId::Integer),
-                    );
-                    (id, Some(list), None)
+                        key,
+                        owner,
+                        cell,
+                        spec: lua.create_table()?,
+                        frame: lua.create_table()?,
+                    });
+                    (id, None, None)
                 }
                 Leaf::List(spec) => {
                     let id = app.panels.list(
@@ -550,6 +537,7 @@ impl Scene {
                 id,
                 bounds,
                 list,
+                document,
                 actions,
                 input,
             });
@@ -573,6 +561,7 @@ impl Scene {
                     view: WindowView::default(),
                     bounds,
                     list: None,
+                    document: None,
                     actions: None,
                     input: None,
                 });
@@ -613,7 +602,7 @@ impl Scene {
         }
         let frames = lua.create_table()?;
         for source in &self.sources {
-            if let Some(frame) = source.list.as_ref().and_then(|list| list.document.as_ref()) {
+            if let Some(frame) = source.document.as_ref().map(|doc| &doc.frame) {
                 frames.raw_push(frame)?;
             }
         }
@@ -654,7 +643,7 @@ impl Scene {
     fn render(&mut self, lua: &Lua, app: &mut App) -> Result<()> {
         app.reconcile_focus(self.sources.iter().map(|s| s.id));
         self.panes.clear();
-        for source in &self.sources {
+        for source in &mut self.sources {
             let id = source.id;
             let bounds = source.bounds;
             let list = source
@@ -662,11 +651,17 @@ impl Scene {
                 .as_ref()
                 .map(|spec| spec.visible(lua, app, id, bounds))
                 .transpose()?;
+            let document = source
+                .document
+                .as_mut()
+                .map(|d| d.render(lua, app, id, bounds))
+                .transpose()?;
             self.panes.push(Pane {
                 text: None,
                 id,
                 bounds,
                 list,
+                document,
                 input: source.input.clone(),
             });
         }
@@ -674,14 +669,28 @@ impl Scene {
     }
 }
 
-fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Result<Table> {
+fn key_context(runtime: &Runtime, app: &App, preview: naive_ui::KeyPreview) -> Result<Table> {
+    let naive_ui::KeyPreview {
+        prefix,
+        global,
+        text_mode,
+    } = preview;
     let lua = &runtime.lua;
     let matches = lua.create_table()?;
-    for (keys, desc) in app.keymap.continuations(prefix, global) {
-        let entry = lua.create_table()?;
-        entry.set("keys", keys)?;
-        entry.set("desc", desc)?;
-        matches.raw_push(entry)?;
+    if let Some(mode) = text_mode {
+        runtime.modal.text_hints(
+            app.focused_list().and_then(|l| l.document),
+            mode,
+            prefix,
+            &matches,
+        )?;
+    } else {
+        for (keys, desc) in app.keymap.continuations(prefix, global) {
+            let entry = lua.create_table()?;
+            entry.set("keys", keys)?;
+            entry.set("desc", desc)?;
+            matches.raw_push(entry)?;
+        }
     }
     let ctx = lua.create_table()?;
     ctx.set("prefix", prefix)?;
@@ -689,7 +698,9 @@ fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Resu
     ctx.set("visual", app.visual_selection())?;
     ctx.set("list", app.focused_list().is_some())?;
     ctx.set("matches", matches)?;
-    runtime.modal.preview(&ctx)?;
+    if text_mode.is_none() {
+        runtime.modal.preview(&ctx)?;
+    }
     Ok(ctx)
 }
 
@@ -717,10 +728,22 @@ impl Workspace for Runtime {
             let (api, render) = self.projection(window)?;
             api.get::<Function>("_version")?.call(render)
         };
+        let actions = || -> Result<(u64, bool)> {
+            let api: Table = self.lua.globals().get("naive")?;
+            let transcript: Table = api.get("transcript")?;
+            let Some(find) = transcript.get::<Option<Function>>("actions")? else {
+                return Ok((0, false));
+            };
+            transcript.get::<Function>("_finder")?.call(find)
+        };
         let (version, custom) = rendering(&self.lua, version).unwrap_or_default();
+        let (actions, shared_actions) = rendering(&self.lua, actions).unwrap_or_default();
         naive_ui::TranscriptView {
+            runtime: self.id,
             version,
             custom,
+            actions,
+            shared_actions,
             cell: self.cell,
         }
     }
@@ -880,7 +903,10 @@ impl Workspace for Runtime {
     }
 
     fn set_cell(&mut self, cell: Option<(u16, u16)>) {
-        self.cell = cell;
+        if self.cell != cell {
+            self.cell = cell;
+            self.scene.refresh();
+        }
     }
 
     fn resolve_graphics(
@@ -926,7 +952,7 @@ impl Workspace for Runtime {
         app: &mut App,
         width: u16,
         height: u16,
-        prefix: Option<(&str, bool)>,
+        prefix: Option<naive_ui::KeyPreview>,
     ) -> (Vec<FloatView>, Option<std::time::Duration>) {
         if self
             .lent
@@ -946,8 +972,8 @@ impl Workspace for Runtime {
             ctx.set("height", height)?;
             ctx.set("elapsed_ms", self.started.elapsed().as_millis() as u64)?;
             ctx.set("dialog", app.float().is_some())?;
-            if let Some((prefix, global)) = prefix {
-                let keys = key_context(self, app, prefix, global)?;
+            if let Some(preview) = prefix {
+                let keys = key_context(self, app, preview)?;
                 keys.set("width", width)?;
                 keys.set("height", height)?;
                 ctx.set("keys", keys)?;
@@ -1025,25 +1051,39 @@ impl Workspace for Runtime {
             let result = (|| -> Result<()> {
                 let layout = rendering(lua, || {
                     let mut layout = (scene.size != size)
-                        .then(|| scene.rebuild(lua, app, width, height))
+                        .then(|| scene.rebuild(lua, app, width, height, self.cell))
                         .transpose()?;
                     scene.render(lua, app)?;
                     let focused = app.panels.owner(app.panel());
                     if before != app.current().map(|s| s.id)
                         || scene.split_focus.is_some_and(|seen| seen != focused)
                     {
-                        layout = Some(scene.rebuild(lua, app, width, height)?);
+                        layout = Some(scene.rebuild(lua, app, width, height, self.cell)?);
                         scene.render(lua, app)?;
                     }
                     Ok(layout)
                 })?;
                 let token = lua.create_table()?;
-                if let Some(ctx) = layout {
-                    scene.sync_resources(lua, app, ctx.get("session")?)?;
+                if layout.is_some() || scene.sources.iter().any(|s| s.document.is_some()) {
+                    if let Some(ctx) = layout {
+                        scene.sync_resources(lua, app, ctx.get("session")?)?
+                    } else {
+                        for source in &scene.sources {
+                            if let Some(doc) = &source.document {
+                                doc.frame.get::<Function>("publish")?.call::<()>(())?
+                            }
+                        }
+                    }
                     let by_key = scene
                         .sources
                         .iter()
                         .filter_map(|source| {
+                            if let Some(doc) = &source.document {
+                                return Some((
+                                    doc.key.clone(),
+                                    (doc.spec.clone(), source.bounds.width),
+                                ));
+                            }
                             let list = source.list.as_ref()?;
                             Some((list.key.clone(), (list.spec.clone(), source.bounds.width)))
                         })
@@ -1071,6 +1111,7 @@ impl Workspace for Runtime {
                         height,
                     },
                     list: None,
+                    document: None,
                     input: None,
                 };
                 let status = height.saturating_sub(1);
@@ -1140,6 +1181,7 @@ pub(super) fn terminal_list(lua: &Lua, live: &[LiveTerminal]) -> Result<Table> {
 
 pub(super) fn terminal_item(lua: &Lua, terminal: &LiveTerminal) -> Result<Table> {
     let item = lua.create_table()?;
+    item.set("host", terminal.spec.host.as_deref())?;
     item.set("cwd", terminal.spec.cwd.as_path())?;
     item.set("command", terminal.spec.argv.clone())?;
     item.set("resource", Resource::terminal(lua, terminal.resource)?)?;
@@ -1183,7 +1225,11 @@ pub(super) fn option_list<'a>(
 pub(super) fn html_lines(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) -> Result<Table> {
     let lines = styled_rows(lua, &rows, width)?;
     let mut offset = 0;
-    for group in rows.chunk_by(|a, b| a.cells == b.cells) {
+    let bounds = |row: &naive_ui::TextRow| {
+        let cells = row.cells.as_ref();
+        cells.map(|cells| (cells.row, cells.columns.clone()))
+    };
+    for group in rows.chunk_by(|a, b| bounds(a) == bounds(b)) {
         let first = offset;
         offset += group.len();
         let Some(bounds) = &group[0].cells else {
@@ -1193,7 +1239,7 @@ pub(super) fn html_lines(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) 
             continue;
         }
         let cells = lua.create_table()?;
-        for range in &bounds.columns {
+        for range in bounds.columns.iter() {
             let cell = lua.create_table()?;
             cell.set("column", range.start)?;
             cell.set("width", range.len())?;
@@ -1223,12 +1269,37 @@ pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     rows: impl AsRef<[R]>,
     width: usize,
 ) -> Result<Table> {
+    project_rows(lua, rows, Some(width))
+}
+
+pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
+    lua: &Lua,
+    rows: impl AsRef<[R]>,
+    grid: Option<usize>,
+) -> Result<Table> {
     let rows = rows.as_ref();
     let lines = lua.create_table_with_capacity(rows.len(), 0)?;
     for row in rows {
         let row = row.borrow();
         let line = lua.create_table()?;
+        let mut skip = 0;
+        if grid.is_none() {
+            if row.rule {
+                line.raw_set("rule", true)?;
+            }
+            if let Some((prefix, rest)) = row.logical_prefix() {
+                skip = prefix.len();
+                line.raw_set("prefix", prefix)?;
+                line.raw_set("continuation", rest)?;
+            }
+        }
         for (text, style) in row.spans() {
+            let cut = skip.min(text.len());
+            skip -= cut;
+            let text = &text[cut..];
+            if text.is_empty() {
+                continue;
+            }
             let span = lua.create_table_with_capacity(0, 2)?;
             span.raw_set("text", text)?;
             if !style.tone.is_empty() {
@@ -1247,6 +1318,8 @@ pub(super) fn styled_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
         }
         if let Some(background) = row.background {
             line.raw_set("background", background)?;
+        }
+        if let (Some(width), Some(_)) = (grid, row.background) {
             let space = width.saturating_sub(row.text.width());
             let span = lua.create_table_with_capacity(0, 1)?;
             span.raw_set("text", " ".repeat(space))?;
@@ -1756,12 +1829,15 @@ fn turns(
 /// Scoped to one list, so catalog changes and new defaults take effect
 /// on the next read without invalidating snapshots held by callbacks.
 #[derive(Default)]
-struct OptionSnapshots<'a>(HashMap<(&'a str, &'a naive_client::Settings), Table>);
+struct OptionSnapshots<'a>(HashMap<(Option<&'a str>, &'a str, &'a naive_client::Settings), Table>);
 
 impl<'a> OptionSnapshots<'a> {
     fn item(&mut self, lua: &Lua, app: &'a App, s: &'a Session, project: &str) -> Result<Table> {
         let item = session_fields(lua, app, s, project)?;
-        let meta = match self.0.entry((app.backend(s.id), &s.options)) {
+        let meta = match self
+            .0
+            .entry((s.host.as_deref(), app.backend(s.id), &s.options))
+        {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let build: Function = lua.named_registry_value("naive.option_snapshot")?;
@@ -1789,6 +1865,7 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     let active = app.current().is_some_and(|current| current.id == s.id);
     let item = lua.create_table_with_capacity(0, 32)?;
     item.raw_set("id", s.id.index() + 1)?;
+    item.raw_set("host", s.host.as_deref())?;
     item.raw_set("uuid", s.uuid.to_string())?;
     if let Some(parent) = s.parent {
         item.raw_set("parent", parent.index() + 1)?;
@@ -2226,7 +2303,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                     }
                 }
                 "document" => Leaf::Document(key, title, node.clone()),
-                "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title, None)?)),
+                "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
                 "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title, app)?)),
                 _ => Leaf::Text {
                     key,

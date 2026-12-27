@@ -327,7 +327,7 @@ impl Agents {
                     .collect();
                 for run in lost {
                     let change = Change::Finished(Outcome::Failed(reason.clone()));
-                    self.agent(AgentEvent::Turn { run, change }).await;
+                    self.agent(AgentEvent::turn(run, change)).await;
                 }
                 self.send(Reply::Disconnected(name, reason)).await;
             }
@@ -340,13 +340,18 @@ impl Agents {
         let Reply::Agent(_, event) = reply else {
             unreachable!()
         };
-        if let AgentEvent::Turn { run, change } = event {
+        if let AgentEvent::Turn {
+            run,
+            change,
+            duration_ms,
+        } = event
+        {
             if let Change::Joined(conversation, prompt) = change {
                 self.next = self.next.max(run.index + 1);
                 let turn = LiveTurn::joined(run, conversation, prompt);
                 self.live.insert(run, turn);
             } else if let Some(turn) = self.live.get_mut(&run).filter(|t| t.outcome.is_none()) {
-                turn.apply(change);
+                turn.apply_timed(change, duration_ms);
                 if self.client.is_none() && turn.outcome.is_some() {
                     self.waiting = Instant::now() + RESULTS;
                 }
@@ -555,7 +560,7 @@ mod tests {
               end,
               respond = function(run)
                 run:final("done", "Finished")
-                run:finish("completed")
+                run:finish("completed", nil, 154000)
               end,
             }
           end,
@@ -809,10 +814,7 @@ mod tests {
         agents.waiting = Instant::now();
         let finished = Instant::now();
         agents
-            .agent(AgentEvent::Turn {
-                run,
-                change: Change::Finished(Outcome::Completed),
-            })
+            .agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed)))
             .await;
         assert!(agents.waiting >= finished + RESULTS);
     }
@@ -842,6 +844,15 @@ mod tests {
         let mut client = fixture.connect().await;
         let turns = fixture.turns(&mut client).await;
         assert_eq!(turns[0].outcome, Some(Outcome::Completed));
+        let mut viewer = Workspace::default();
+        let id = viewer.create("/work".into());
+        naive_core::SharedLiveTurn::from(turns.into_iter().next().unwrap())
+            .adopt(&mut viewer, id)
+            .unwrap();
+        assert_eq!(
+            viewer.get(id).unwrap().latest().unwrap().duration_ms,
+            Some(154000)
+        );
         let forget = Request::Forget(fixture.session, fixture.run.index);
         ask(&mut client, forget).await;
         fixture.exits().await;
@@ -926,6 +937,7 @@ mod tests {
                 _,
                 AgentEvent::Turn {
                     change: Change::Finished(Outcome::Completed),
+                    duration_ms: Some(154000),
                     ..
                 }
             )

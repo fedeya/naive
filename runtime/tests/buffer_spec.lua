@@ -50,3 +50,48 @@ t.it("allows a diff plugin to omit numbers while keeping semantic coordinates", 
   t.eq(3, rows[3].source)
   t.eq(3, #ui.diff(patch, 60))
 end)
+
+t.it("projects styled Markdown across soft wraps without code padding", function()
+  local markdown = "Hello **beautiful world** end\n\n```lua\nprint(123456)\n```"
+  for _, width in ipairs({ 10, 40 }) do
+    local lines = ui.markdown(markdown, width, { logical = true })
+    t.eq(3, #lines)
+    local function source(line)
+      local parts = {}
+      for i, part in ipairs(line) do parts[i] = part.text end
+      return table.concat(parts)
+    end
+    t.eq("Hello beautiful world end", source(lines[1]))
+    t.eq("", source(lines[2]))
+    t.eq("print(123456)", source(lines[3]))
+    t.eq("syntax.function", lines[3][1].style)
+    for _, span in ipairs(lines[1]) do
+      if span.text:find("beautiful") then assert(span.bold) end
+    end
+  end
+end)
+
+t.it("validates media before replacing the snapshot and keeps HTML labels separate", function()
+  local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "plots")
+  local media = { width_px = 200, height_px = 100, max_rows = 10 }
+  local line = { id = "plot", media = media }
+  local items = { { id = "report", lines = { line } } }
+  local revision = b:replace(items)
+  for field, value in pairs({ width_px = 0, height_px = -1, max_rows = 1001, column = -1, alt = "one\ntwo" }) do
+    local old = media[field]
+    media[field] = value
+    assert(not pcall(b.replace, b, items))
+    media[field] = old
+  end
+  for _, value in ipairs({ 0, -1, 1.5, 1001, "48", false }) do
+    media.max_columns = value
+    assert(not pcall(b.replace, b, items))
+  end
+  media.max_columns = 48
+  line.text = "duplicate"
+  assert(not pcall(b.replace, b, items))
+  t.eq(revision, b.revision)
+  local row = ui.html('<p>界 <img src="a" alt="Café"> and <img src="b" alt="雪"></p>', nil, { logical = true })[1]
+  t.eq("Café", row.image_alts[1])
+  t.eq("雪", row.image_alts[2])
+end)

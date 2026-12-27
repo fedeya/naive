@@ -7,12 +7,15 @@ mod conceal;
 mod layout;
 mod text;
 mod theme;
+pub mod vim;
 pub use activity::Activity;
-pub use conceal::{Conceal, DraftCursor};
+pub use conceal::{Conceal, DraftCursor, DraftLayout};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    Cells, DiffLine, Graphic, HtmlRows, PixelRow, Pixels, Section, TAB, TextAction, TextFormat,
-    TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_rows, parse_diff,
+    BlockDelta, BlockKind, CellPosition, CellText, Cells, DiffLine, Graphic, HtmlRows,
+    MarkdownBlock, MarkdownBlocks, PixelRow, Pixels, ResolvedBlock, Section, TAB, TextAction,
+    TextFormat, TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_lines,
+    html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 
@@ -60,12 +63,18 @@ pub struct TranscriptText {
 /// Which blocks a window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TranscriptView {
+    /// The Lua state that numbers the functions below.
+    pub runtime: u64,
     /// Pixel dimensions used to measure inline images.
     pub cell: Option<(u16, u16)>,
     /// Changes with the function that chooses the blocks.
     pub version: u64,
     /// Whether to ask Lua. Otherwise every item shows in its original order.
     pub custom: bool,
+    /// Changes with the function that finds click targets. Zero without one.
+    pub actions: u64,
+    /// Whether that function only depends on the message, not on the window.
+    pub shared_actions: bool,
 }
 
 /// A folded tool can preview the latest result while its turn is active.
@@ -74,6 +83,13 @@ pub enum ToolMode {
     Folded,
     LivePreview,
     Expanded,
+}
+
+#[derive(Clone, Copy)]
+pub struct KeyPreview<'a> {
+    pub prefix: &'a str,
+    pub global: bool,
+    pub text_mode: Option<&'static str>,
 }
 
 /// The renderer asks for one snapshot at the actual viewport size.
@@ -118,7 +134,7 @@ pub trait Workspace {
         app: &mut App,
         width: u16,
         height: u16,
-        prefix: Option<(&str, bool)>,
+        prefix: Option<KeyPreview>,
     ) -> (Vec<FloatView>, Option<std::time::Duration>);
 
     /// The blocks that a window shows. A new version invalidates cached turns.
@@ -225,6 +241,7 @@ pub struct Pane {
     pub id: PanelId,
     pub bounds: Bounds,
     pub list: Option<List>,
+    pub document: Option<DocumentView>,
     pub input: Option<InputView>,
 }
 
@@ -278,8 +295,6 @@ impl InputView {
 
 #[derive(Clone)]
 pub struct List {
-    /// Published document target for Enter, including the selection mode.
-    pub document: Option<i64>,
     pub heading: Option<String>,
     pub button: Option<String>,
     pub row_height: u16,
@@ -295,9 +310,50 @@ pub struct Row {
     pub active: bool,
     /// Inside the visual selection.
     pub marked: bool,
+    pub selection: Option<std::ops::Range<u16>>,
+    pub cursor: Option<std::ops::Range<u16>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
+pub struct DocumentView {
+    pub cursorline: bool,
+    pub drag_id: i64,
+    pub generation: i64,
+    pub navigation: Option<Navigation>,
+    pub rows: Vec<DocumentRow>,
+}
+
+#[derive(Clone)]
+pub struct DocumentRow {
+    pub key: ItemId,
+    pub line: Line,
+    pub selection: Option<std::ops::Range<u16>>,
+    pub cursor: Option<std::ops::Range<u16>>,
+    pub geometry: SourceRow,
+    /// Search matches by row-relative columns with their highlight group.
+    pub matches: Vec<(std::ops::Range<u16>, Rc<str>)>,
+    /// Line-relative selection for rows with disjoint intervals.
+    pub selected_bytes: Option<std::ops::Range<usize>>,
+}
+
+#[derive(Clone)]
+pub struct SourceRow {
+    pub drag_id: i64,
+    /// Logical order across segments, independent of wrapping.
+    pub number: usize,
+    pub mapped: bool,
+    pub generation: i64,
+    pub revision: u64,
+    pub item: std::sync::Arc<str>,
+    pub line: String,
+    pub byte: usize,
+    /// One-based strip within a media line. All strips share byte zero.
+    pub row_index: Option<usize>,
+    /// Row-relative screen columns and half-open UTF-8 source intervals.
+    pub cells: std::sync::Arc<[(std::ops::Range<usize>, std::ops::Range<usize>)]>,
+}
+
+#[derive(Clone, Default, PartialEq)]
 pub struct Span {
     pub text: String,
     pub style: String,

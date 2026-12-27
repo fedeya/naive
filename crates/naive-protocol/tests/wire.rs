@@ -40,7 +40,7 @@ fn version_one_handshake_and_summary_exclude_private_state() {
     assert_eq!(serde_json::to_value(summary).unwrap(), expected);
     golden::<DaemonEvent>(json!({"SessionUpdated":expected}));
     golden::<DaemonEvent>(json!({"Reply":{"id":1,"result":{"Ok":{"Welcome":{
-        "version":1,"daemon_id":ID,"host_label":"lab","capabilities":["pty"],
+        "version":1,"daemon_id":ID,"storage_failed":false,"host_label":"lab","capabilities":["pty"],
         "providers":[{"name":"p","offline":"missing executable","capabilities":{"history":true,"interrupt":true,
             "respond":true,"steer":true},"options":[]}],
         "sessions":[expected],"terminals":[]
@@ -89,16 +89,10 @@ fn late_subscribers_see_setup_and_activity_without_acknowledging_new_results() {
         native_id: "n".into(),
     };
     let context = naive_core::ContextWindow { used: 3, limit: 10 };
-    ws.apply(AgentEvent::Turn {
-        run,
-        change: Change::Started(conversation.clone()),
-    });
+    ws.apply(AgentEvent::turn(run, Change::Started(conversation.clone())));
     ws.apply(AgentEvent::Context { run, context });
     ws.apply(AgentEvent::Background { run, count: 2 });
-    ws.apply(AgentEvent::Turn {
-        run,
-        change: Change::Finished(Outcome::Completed),
-    });
+    ws.apply(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
     let summary = SessionSummary::from_session(&ws, ws.get(id).unwrap());
     assert_eq!(summary.conversation, Some(conversation));
     assert_eq!(summary.background, 2);
@@ -106,27 +100,36 @@ fn late_subscribers_see_setup_and_activity_without_acknowledging_new_results() {
     assert!(summary.completed_at > 0);
     ws.mark_read(id, summary.completed_at - 1);
     assert!(ws.get(id).unwrap().summary.unread());
-    ws.mark_read(id, summary.completed_at);
+    let ClientRequest::MarkRead { session, through } = summary.mark_read() else {
+        panic!()
+    };
+    assert_eq!((session, through), (summary.uuid, summary.completed_at));
+    ws.mark_read(id, through);
     assert!(!ws.get(id).unwrap().summary.unread());
 }
 
 #[test]
 fn commands_and_host_services() {
     for request in [
-        json!({"SubscribeSession":ID}),
+        json!({"SetFocus":{"session":ID}}),
+        json!({"SetFocus":{"session":null}}),
+        json!({"SubscribeSession":{"session":ID,"follow":true}}),
         json!({"UnsubscribeSession":ID}),
         json!({"LoadOlder":ID}),
         json!({"MarkRead":{"session":ID,"through":42}}),
         json!({"CachedImages":["a"]}),
         json!({"CreateSession":{"cwd":"/w","project":null,"parent_uuid":ID,
             "backend":"p","options":{},"title":null,"links":{},"prepare":true}}),
+        json!({"CreateSession":{"cwd":"/w","project":null,"parent_uuid":null,
+            "backend":"p","options":{},"title":null,"stage":"settled","links":{},"prepare":false}}),
+        json!({"PromoteSession":{"session":ID}}),
         json!({"Submit":{"session":ID,"text":"hi","origin":null}}),
         json!({"Steer":{"session":ID,"run":2,"text":"go","origin":null}}),
         json!({"Interrupt":{"session":ID,"run":2}}),
         json!({"RespondRequest":{"session":ID,"run":2,
             "request":"r","action":"yes","text":null}}),
         json!({"SetOption":{"session":ID,"option":"model","value":"m"}}),
-        json!({"SetBackend":{"session":ID,"backend":"p","options":{}}}),
+        json!({"SetBackend":{"session":ID,"remember":false,"backend":"p","options":{}}}),
         json!({"SetTitle":{"session":ID,"title":"work"}}),
         json!({"SetStage":{"session":ID,"stage":null}}),
         json!({"SetLink":{"session":ID,"key":"k","value":null}}),
@@ -172,14 +175,18 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
         json!({"AgentEvent":[ID,{"Turn":{"run":at,"change":{"Finished":"Completed"}}}]}),
     );
 
+    golden::<DaemonEvent>(
+        json!({"AgentEvent":[ID,{"Turn":{"run":at,"change":{"Finished":"Completed"},"duration_ms":154000}}]}),
+    );
+
     let mut viewer = Workspace::default();
     let other = viewer.create("/w".into());
     viewer.set_draft(other, "private".into());
     let run = shared.adopt(&mut viewer, other).unwrap();
-    viewer.apply(AgentEvent::Turn {
+    viewer.apply(AgentEvent::turn(
         run,
-        change: Change::Finished(Outcome::Failed("no".into())),
-    });
+        Change::Finished(Outcome::Failed("no".into())),
+    ));
     assert_eq!(viewer.get(other).unwrap().draft, "private");
 
     live.apply(Change::Started(ConversationRef {
@@ -203,43 +210,46 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
     let run = shared.adopt(&mut viewer, other).unwrap();
     assert_eq!(run.index, 1);
     assert_eq!(viewer.get(other).unwrap().draft, "steer");
-    viewer.apply(AgentEvent::Turn {
-        run,
-        change: Change::Steered(Err("no".into())),
-    });
+    viewer.apply(AgentEvent::turn(run, Change::Steered(Err("no".into()))));
     assert_eq!(viewer.get(other).unwrap().draft, "steer");
 }
 
 #[test]
 fn terminal_attachment_orders_output_resize_and_exit() {
     for request in [
-        json!({"OpenTerminal":{"cwd":"/w","argv":[],"cols":80,"rows":24}}),
+        json!({"OpenTerminal":{"cwd":"/w","argv":[],"cols":80,"rows":24,"pixel_width":720,"pixel_height":432}}),
         json!({"AttachTerminal":1}),
         json!({"DetachTerminal":1}),
         json!({"TerminalInput":{"id":1,"len":1}}),
-        json!({"TerminalResize":{"id":1,"cols":80,"rows":24}}),
+        json!({"TerminalResize":{"id":1,"cols":80,"rows":24,"pixel_width":720,"pixel_height":432}}),
         json!({"CloseTerminal":1}),
     ] {
         golden::<ClientRequest>(request);
     }
     let DaemonReply::TerminalOpened(snapshot) = golden(json!({"TerminalOpened":{
-        "terminal":{"id":1,"cwd":"/w","title":"sh","cols":80,"rows":24},
+        "terminal":{"id":1,"cwd":"/w","title":"sh","cols":80,"rows":24,"pixel_width":720,"pixel_height":432},
         "len":2,"next_seq":42,"exited":false,"status":null
     }})) else {
         panic!()
     };
     let mut header = serde_json::to_value(&snapshot).unwrap();
+    for len in [0, frame::LIMIT] {
+        header["len"] = json!(len);
+        golden::<DaemonReply>(json!({"TerminalOpened":header}));
+        golden::<DaemonEvent>(json!({"TerminalReset":header}));
+    }
     header["len"] = json!(TerminalSnapshot::MAX_REPLAY + 1);
+    assert!(serde_json::from_value::<DaemonEvent>(json!({"TerminalReset":header})).is_err());
     assert!(serde_json::from_value::<DaemonReply>(json!({"TerminalOpened":header})).is_err());
     for (event, included) in [
         (json!({"TerminalOutput":{"id":1,"seq":40,"len":2}}), true),
         (json!({"TerminalOutput":{"id":2,"seq":40,"len":2}}), false),
         (
-            json!({"TerminalResized":{"id":1,"seq":41,"cols":80,"rows":24}}),
+            json!({"TerminalResized":{"id":1,"seq":41,"cols":80,"rows":24,"pixel_width":720,"pixel_height":432}}),
             true,
         ),
         (
-            json!({"TerminalResized":{"id":1,"seq":42,"cols":90,"rows":26}}),
+            json!({"TerminalResized":{"id":1,"seq":42,"cols":90,"rows":26,"pixel_width":900,"pixel_height":520}}),
             false,
         ),
         (json!({"TerminalOutput":{"id":1,"seq":43,"len":1}}), false),
@@ -263,7 +273,7 @@ fn terminal_attachment_orders_output_resize_and_exit() {
 
 #[test]
 fn raw_payloads_are_bounded_and_leave_the_next_frame_intact() {
-    let len = TerminalSnapshot::MAX_REPLAY;
+    let len = 1 << 20;
     let event = DaemonEvent::TerminalOutput { id: 1, seq: 1, len };
     let mut bytes = frame::encode(&event).unwrap();
     assert!(bytes.len() < 100);
@@ -295,8 +305,16 @@ fn raw_payloads_are_bounded_and_leave_the_next_frame_intact() {
 #[test]
 fn plugins_use_the_same_messages_both_ways() {
     for message in [
+        json!({"PluginEvent":{"topic":"example"}}),
+        json!({"PluginEvent":{"topic":"example","payload":null}}),
         json!({"PluginEvent":{"topic":"example","payload":[1,2]}}),
+        json!({"PluginRequest":{"id":2,"method":"example.list"}}),
+        json!({"PluginRequest":{"id":2,"method":"example.list","payload":null}}),
         json!({"PluginRequest":{"id":2,"method":"example.list","payload":{}}}),
+        json!({"PluginReply":{"id":2,"result":"Empty"}}),
+        json!({"PluginReply":{"id":2,"result":{"Ok":null}}}),
+        json!({"PluginReply":{"id":2,"result":{"Err":"failed"}}}),
+        json!({"PluginReply":{"id":2,"result":{"Err":"Nothing answers demo"},"unhandled":true}}),
         json!({"PluginReply":{"id":2,"result":{"Ok":[{"key":"v"}]}}}),
     ] {
         golden::<ClientFrame>(json!({"Plugin":message}));

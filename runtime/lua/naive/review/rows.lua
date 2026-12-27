@@ -2,8 +2,9 @@ local diff = require("naive.review.diff")
 local order = require("naive.review.order")
 local ui = require("naive.ui")
 local checks = require("naive.review.checks")
+local timestamp = require("naive.timestamp")
 local compact = require("naive.review.bots")
-local span, width, truncate = ui.span, naive.str.width, naive.str.truncate
+local span = ui.span
 
 local function text(value, fallback)
   if type(value) == "string" and value ~= "" then return value end
@@ -18,12 +19,9 @@ local function author(user)
   return "@" .. (list(user).login or "ghost")
 end
 
-local function aligned(cells, left, right)
-  local room = cells
-  for _, part in ipairs(left) do room = room - width(part.text) end
-  for _, part in ipairs(right) do room = room - width(part.text) end
-  if room > 0 then
-    left[#left + 1] = span(string.rep(" ", room))
+local function join(left, right)
+  if #right > 0 then
+    left[#left + 1] = span("  ")
     for _, part in ipairs(right) do left[#left + 1] = part end
   end
   return left
@@ -33,56 +31,94 @@ local function stats(file)
   return { span("+" .. file.additions, "accent"), span("  −" .. file.deletions, "removed") }
 end
 
-local function decorate(lines, cells)
+local function decorate(lines)
   for _, line in ipairs(lines) do
     if line.background == "code" then
       line.background = "review.code"
     elseif line.heading and line.heading < 3 then
-      local room = cells
-      for _, part in ipairs(line) do room = room - width(part.text) end
       line.background = "review.heading"
-      line[#line + 1] = span(string.rep(" ", math.max(0, room)))
     end
   end
   return lines
 end
 
-local function body_rows(item, cells)
+local function body_rows(item)
   local html = text(item.bodyHTML)
   if html:find("%S") then
-    local lines, seen = ui.html(html, cells), {}
-    for i = #lines, 1, -1 do
-      local images = lines[i].images or {}
-      for j = #images, 1, -1 do
-        local url = images[j]
-        if seen[url] then table.remove(images, j) end
-        seen[url] = true
-      end
-    end
-    return decorate(lines, cells)
+    return decorate(ui.html(html, nil, { logical = true }))
   end
   local body = text(item.body)
   if not body:gsub("<!%-%-.-%-%->", ""):find("%S") then return {} end
-  return decorate(ui.markdown(body, cells), cells)
+  return decorate(ui.markdown(body, nil, { logical = true }))
 end
 
-local function message(item, cells, emit, guide, label, report)
-  local date = text(item.createdAt, text(item.submittedAt)):sub(1, 10)
-  local marker = report and (report.open and "  ▾ " or "  ▸ ")
-  local left = { span(guide or marker or "    ", "muted"), span(author(item.author), "special", true) }
-  if label then left[#left + 1] = span("  " .. label, label == "approved" and "accent" or "muted") end
-  emit(aligned(cells, left, { span(date, "muted") }), "author")
-  local prefix = guide and "    │  " or "    "
-  local available = math.max(1, cells - width(prefix))
-  local lines = report and not report.open and ui.markdown(report.preview, available) or body_rows(item, available)
-  if report and report.open and report.links then
-    for _, line in ipairs(ui.markdown(report.links, available)) do table.insert(lines, line) end
-  end
+local function posted(item)
+  return timestamp(item.createdAt) or timestamp(item.submittedAt)
+end
+
+local function ago(at)
+  if not at then return "" end
+  local seconds = math.floor(os.time() - at)
+  if seconds < 60 then return "just now" end
+  if seconds < 3600 then return seconds // 60 .. "m ago" end
+  if seconds < 86400 then return seconds // 3600 .. "h ago" end
+  if seconds < 604800 then return seconds // 86400 .. "d ago" end
+  if seconds < 2592000 then return seconds // 604800 .. "w ago" end
+  if seconds < 31536000 then return seconds // 2592000 .. "mo ago" end
+  return seconds // 31536000 .. "y ago"
+end
+
+local function byline(data, add)
+  local created = timestamp(data.createdAt)
+  local opened = created and " opened " .. ago(created) or ""
+  local line = { span(author(data.author), "special", true), span(opened, "muted") }
+  local label, at = "Updated", timestamp(data.updatedAt)
+  if data.state == "MERGED" then label, at = "Merged", timestamp(data.mergedAt)
+  elseif data.state == "CLOSED" then label, at = "Closed", timestamp(data.closedAt)
+  elseif at == created then at = nil end
+  if at then line[#line + 1] = span("  " .. label .. " " .. ago(at), "muted") end
+  add(line, nil, nil, "byline")
+end
+
+local function body(lines, prefix, emit)
   for i, line in ipairs(lines) do
-    if line.images or line.cells then line.indent = prefix end
+    line.indent = prefix
     table.insert(line, 1, span(prefix, "muted"))
     emit(line, i)
   end
+end
+
+local function comment(item, key, at, add)
+  local preview, links = compact(list(item.author).login or "", text(item.body))
+  local lines = body_rows(item)
+  local label = span("Comment", "muted")
+  if item.state == "APPROVED" then label = span("✓ Approved", "accent")
+  elseif item.state == "CHANGES_REQUESTED" then label = span("Changes requested", "removed")
+  elseif item.state then label = span(item.state:lower():gsub("_", " "), "info") end
+  local empty = #lines == 0 and not preview
+  local header = join({ span(empty and " • " or " ▾ ", "muted"), span(author(item.author), "special", true) },
+    { label, span(at and "  " .. ago(at) or "", "muted") })
+  header.background = "surface"
+  add(header, nil, not empty and key or nil, key)
+  local prefix = " │  "
+  local function child(line, suffix, full)
+    local row = add(line, nil, nil, key .. ":" .. suffix)
+    row.parent, row.url, row.full = key, line.url, full
+    return row
+  end
+  if preview then
+    body(ui.markdown(preview, nil, { logical = true }), prefix, function(line, i)
+      child(line, "summary:" .. i, false)
+    end)
+    child({ span(" ╰─ ", "muted"), span("Show full comment", "info", true) }, "expand", false).report = true
+    child({ span(prefix, "muted"), span("Show summary", "info", true) }, "collapse", true).report = true
+    if links and text(item.bodyHTML):find("%S") then
+      for _, link in ipairs(links) do
+        lines[#lines + 1] = { span(link.label .. "  ", "muted", true), span(link.url, "info"), url = link.url }
+      end
+    end
+  end
+  body(lines, prefix, function(line, i) child(line, i, preview and true) end)
 end
 
 local function location(thread)
@@ -94,11 +130,10 @@ local function location(thread)
   return path .. ":" .. range .. last
 end
 
-local function discussion(thread, add, cells, buffer, hunk)
+local function discussion(thread, add, hunk)
   local comments = thread.comments.nodes
   local inactive = thread.isResolved or thread.isOutdated
   local key = diff.thread_key(thread, hunk)
-  local open = buffer:open(key)
   local count = #comments - 1
   local right = {}
   if count > 0 then right[1] = span(count .. (count == 1 and " reply  " or " replies  "), "muted") end
@@ -106,25 +141,25 @@ local function discussion(thread, add, cells, buffer, hunk)
   elseif thread.isResolved then right[#right + 1] = span("✓ Resolved", "accent")
   else right[#right + 1] = span("● Open", "warning") end
   local title = hunk and author(list(comments[1]).author) or location(thread)
-  local room = cells - 7
-  for _, part in ipairs(right) do room = room - width(part.text) end
   local function emit(line, suffix)
     local id = suffix and key .. ":" .. suffix or key
     local item = add(line, nil, id == key and key or nil, id)
-    item.thread, item.parent = thread, key
+    item.thread = thread
+    if suffix then item.parent = key elseif hunk then item.parent = hunk.key end
     if hunk then item.file, item.hunk = hunk.position, hunk.key end
     return item
   end
-  emit(aligned(cells, {
-    span(open and "   ▾ " or "   ▸ ", "muted"),
-    span(truncate(title, math.max(1, room), "start"), inactive and "muted" or "info", true),
-  }, right))
-  if not open then return end
-  for i, comment in ipairs(comments) do
-    message(comment, cells, function(line, part) emit(line, comment.id .. ":" .. part) end,
-      i == 1 and "    ╭  " or "    ├  ")
+  local at = posted(comments[#comments] or {})
+  if at then right[#right + 1] = span("  " .. (count > 0 and "Last reply " or "") .. ago(at), "muted") end
+  local header = join({ span("   ▾ ", "muted"), span(title, inactive and "muted" or "info", true) }, right)
+  header.background = "surface"
+  emit(header)
+  for i, item in ipairs(comments) do
+    local by = { span(i == 1 and " ╭─ " or " ├─ ", "muted"), span(author(item.author), "special", true) }
+    emit(join(by, { span(ago(posted(item)), "muted") }), item.id .. ":author")
+    body(body_rows(item), " │  ", function(line, part) emit(line, item.id .. ":" .. part) end)
   end
-  local last = { span("    ╰─", "muted") }
+  local last = { span(" ╰─", "muted") }
   if thread.viewerCanReply then
     last[2], last[3] = span(" r ", "accent", true), span("reply", "muted")
   end
@@ -148,7 +183,7 @@ local function merge_status(data)
   if data.mergeable == "UNKNOWN" then return span("◷ Checking conflicts with " .. base, "muted") end
 end
 
-local function stack(pr, add, cells)
+local function stack(pr, add)
   local entries = pr.stack and pr.stack.entries or {}
   if #entries < 2 and not (pr.stack and pr.stack.number) then return end
   local position = 0
@@ -156,7 +191,7 @@ local function stack(pr, add, cells)
     if entry.current then position = index end
   end
   add("")
-  add(aligned(cells, {
+  add(join({
     span(pr.stack.number and "GitHub stack #" .. pr.stack.number or "PR chain", "info", true), span(" on " .. text(pr.stack.base, "the base"), "muted"),
   }, { span(position .. " of " .. #entries .. (pr.stack.more and "+" or ""), "muted") }), nil, nil, "Stack")
   for _, entry in ipairs(entries) do
@@ -164,9 +199,8 @@ local function stack(pr, add, cells)
     if entry.mergeable == "CONFLICTING" then right[1] = span("  ✗ Conflicts", "removed")
     elseif entry.isDraft then right[1] = span("  Draft", "muted") end
     local label = "#" .. entry.number .. " "
-    local room = cells - width(label) - 3 - (right[1] and width(right[1].text) or 0)
-    local title = truncate(text(entry.title):gsub("%c", " "), math.max(1, room))
-    local row = add(aligned(cells, {
+    local title = text(entry.title):gsub("%c", " ")
+    local row = add(join({
       span(entry.current and "● " or "  ", "accent"),
       span(label, entry.current and "accent" or "special", entry.current),
       span(title, entry.current and "text" or "muted"),
@@ -176,41 +210,34 @@ local function stack(pr, add, cells)
   if pr.stack.more then add("  More on GitHub", "warning") end
 end
 
-local function comments(pr, add, cells, buffer)
-  local pending, closed = {}, {}
+local function comments(pr, add)
+  local entries, pending = {}, 0
+  local function push(item, at, thread)
+    entries[#entries + 1] = { item = item, at = at, thread = thread, index = #entries + 1 }
+  end
   for _, thread in ipairs(pr.threads or {}) do
-    table.insert((thread.isResolved or thread.isOutdated) and closed or pending, thread)
+    if not thread.isResolved and not thread.isOutdated then pending = pending + 1 end
+    local nodes = thread.comments.nodes
+    push(thread, posted(nodes[#nodes] or {}), true)
   end
-  local label = pr.threads and (#pending .. (#pending == 1 and " open thread" or " open threads")) or "Threads"
-  add(aligned(cells, { span("  " .. label, "info", true) }, { review_status(pr) }), nil, nil, "Comments")
-  for _, group in ipairs({ pending, closed }) do
-    for _, thread in ipairs(group) do discussion(thread, add, cells, buffer) end
-  end
-  if not pr.threads then add("    " .. (pr.errors.threads or "Loading threads…"), "muted") end
-  local conversation = {}
-  for _, item in ipairs(list(pr.data.comments)) do table.insert(conversation, item) end
+  for _, item in ipairs(list(pr.data.comments)) do push(item, posted(item)) end
   for _, item in ipairs(list(pr.data.reviews)) do
-    if text(item.body) ~= "" or item.state ~= "COMMENTED" then table.insert(conversation, item) end
+    if text(item.body) ~= "" or item.state ~= "COMMENTED" then push(item, posted(item)) end
   end
-  if #conversation > 0 then
-    local function time(item) return text(item.createdAt, text(item.submittedAt)) end
-    table.sort(conversation, function(a, b) return time(a) < time(b) end)
-    if pr.threads and #pr.threads > 0 then add("") end
-    add("   Conversation", "info")
-    for index, item in ipairs(conversation) do
-      if index > 1 then add("") end
-      local label = item.state and item.state:lower():gsub("_", " ")
-      local preview, links = compact(list(item.author).login or "", text(item.body), cells - 4)
-      local key = preview and "report:" .. (item.id or item.url or index)
-      local report = key and { open = buffer:open(key), preview = preview, links = links }
-      message(item, cells, function(line, part)
-        if not key then add(line) return end
-        local header = part == "author"
-        local row = add(line, nil, header and key or nil, header and key or key .. ":" .. part)
-        row.parent = key
-      end, nil, label, report)
-    end
-  elseif pr.threads and #pr.threads == 0 then add("    No comments", "muted") end
+  table.sort(entries, function(a, b)
+    if a.at == b.at then return a.index < b.index end
+    return (a.at or -math.huge) > (b.at or -math.huge)
+  end)
+  local label = pending .. (pending == 1 and " open thread" or " open threads")
+  local left = { span(" Newest first", "info", true) }
+  if pr.threads then left[#left + 1] = span("  ·  " .. label, "muted") end
+  add(join(left, { review_status(pr) }), nil, nil, "Comments")
+  if not pr.threads then add("    " .. (pr.errors.threads or "Loading threads…"), "muted")
+  elseif #entries == 0 then add("    No comments", "muted") end
+  for _, entry in ipairs(entries) do
+    if entry.thread then discussion(entry.item, add)
+    else comment(entry.item, "comment:" .. (entry.item.id or entry.index), entry.at, add) end
+  end
 end
 
 local function attach(buffer, row, threads)
@@ -218,47 +245,39 @@ local function attach(buffer, row, threads)
   for _, thread in ipairs(threads or {}) do buffer:mark(thread.id, row) end
 end
 
-local function patch_rows(file, hunk, add, cells, anchors, buffer)
-  local open = buffer:open(hunk.key)
-  local lines = ui.diff(open and hunk.lines or { hunk.lines[1] }, math.max(1, cells - 2), { path = file.filename })
-  local discussions
+local function highlighted(file, part)
+  if not part.highlighted or part.renderer ~= ui.diff then
+    part.highlighted = ui.diff(part.lines, nil, { path = file.filename, logical = true })
+    part.renderer = ui.diff
+  end
+  return part.highlighted
+end
+
+local function patch_rows(file, hunk, add, anchors, buffer)
+  local lines = highlighted(file, hunk)
   for index, line in ipairs(lines) do
     local first = index == 1
-    table.insert(line, 1, span(first and (open and "▾ " or "▸ ") or "  ", "muted"))
-    local id = first and hunk.key or "patch:" .. line.source .. ":" .. hunk.key
-    if line.part > 1 then id = id .. ":wrap:" .. line.part end
+    local side = line.new_line and "R" .. line.new_line or line.old_line and "L" .. line.old_line
+    local id = first and hunk.key or "patch:" .. (side or "note" .. index) .. ":" .. hunk.key
     local row = add(line, nil, first and hunk.key or nil, id)
-    row.parent, row.file, row.hunk = hunk.key, hunk.position, hunk.key
+    if not first then row.parent = hunk.key end
+    row.file, row.hunk = hunk.position, hunk.key
     row.source = hunk.lines[line.source]
-    if anchors and line.part == 1 then
+    if anchors then
       local left = line.old_line and anchors["LEFT" .. line.old_line]
       local right = line.new_line and anchors["RIGHT" .. line.new_line]
-      discussions = left or right
+      local discussions = left or right
       if left and right then
         discussions = { table.unpack(left) }
         for _, thread in ipairs(right) do discussions[#discussions + 1] = thread end
       end
       attach(buffer, row, discussions)
-    else
-      row.discussions = discussions
-    end
-    if line.last and discussions then
-      for _, thread in ipairs(discussions) do discussion(thread, add, cells, buffer, hunk) end
+      for _, thread in ipairs(discussions or {}) do discussion(thread, add, hunk) end
     end
   end
 end
 
-local function wrap(value, cells)
-  local lines = {}
-  for word in value:gmatch("%S+") do
-    local joined = lines[1] and lines[#lines] .. " " .. word
-    if joined and width(joined) <= cells then lines[#lines] = joined
-    else lines[#lines + 1] = truncate(word, cells) end
-  end
-  return lines
-end
-
-local function files(pr, add, cells, buffer)
+local function files(pr, add, buffer)
   if not pr.files then return add("    " .. (pr.errors.files or "Loading files…"), "muted") end
   if order.shown(pr) and pr.guide.partial then add("   The agent saw only part of this diff", "muted", nil, "order") end
   local anchors = {}
@@ -274,18 +293,16 @@ local function files(pr, add, cells, buffer)
   local function file_rows(position)
     local file = pr.files[position]
     local path = file.filename
-    local expanded = buffer:open(file.key)
     local changes = stats(file)
-    local room = math.max(1, cells - width(changes[1].text .. changes[2].text) - 7)
-    local label = truncate(path:gsub("%c", " "), room, "start")
+    local label = path:gsub("%c", " ")
     local dir, name = label:match("^(.-)([^/]+)$")
-    local header = buffer:fold(file.key, aligned(cells, {
-      span(expanded and "   ▾  " or "   ▸  ", expanded and "accent" or "muted"),
-      span(dir or "", "muted"), span(name or label, expanded and "accent" or "text", expanded),
+    local header = buffer:fold(file.key, join({
+      span("   ▾  ", "accent"),
+      span(dir or "", "muted"), span(name or label, "accent", true),
     }, changes), function()
       if #file.hunks == 0 then add("    No patch available · open on GitHub", "muted") end
       for _, hunk in ipairs(file.hunks) do
-        patch_rows(file, hunk, add, cells, anchors[path], buffer)
+        patch_rows(file, hunk, add, anchors[path], buffer)
       end
     end)
     header.file = position
@@ -294,21 +311,11 @@ local function files(pr, add, cells, buffer)
   local steps = order.shown(pr)
   for index, step in ipairs(steps or {}) do
     local key = order.key(index)
-    local prefix = (buffer:open(key) and " ▾ " or " ▸ ") .. index .. "  "
-    local lines = wrap(step.title, math.max(1, cells - width(prefix)))
-    local function title(row) row.step, row.file = index, step.files[1] end
-    local function rest()
-      for i = 2, #lines do
-        local row = add({ span(string.rep(" ", width(prefix))), span(lines[i], "info", true) }, nil, nil, key .. ":" .. i)
-        title(row)
-        row.parent = key
-      end
-    end
-    title(buffer:fold(key, { span(prefix, "accent"), span(lines[1], "info", true) }, function()
-      rest()
+    local prefix = " ▾ " .. index .. "  "
+    local row = buffer:fold(key, { span(prefix, "accent"), span(step.title:gsub("%c", " "), "info", true) }, function()
       for _, position in ipairs(step.files) do file_rows(position) end
-    end))
-    if not buffer:open(key) then rest() end
+    end)
+    row.step, row.file = index, step.files[1]
   end
   if not steps then
     for position in ipairs(pr.files) do file_rows(position) end
@@ -316,95 +323,127 @@ local function files(pr, add, cells, buffer)
   if #pr.files < pr.data.changedFiles then add("    More files on GitHub", "warning") end
 end
 
-local function commits(pr, add, cells, buffer)
+local function commits(pr, add, buffer)
   add({ span("Commits", "info", true), span("   Enter toggles diff", "muted") }, nil, nil, "Commits")
   if not pr.commits then return add(pr.errors.commits or "Loading commits…", "muted") end
   if #pr.commits == 0 then return add("No commits", "muted") end
   for _, commit in ipairs(pr.commits) do
     local oid = commit.oid
-    local open = pr.commit == oid
-    local label = (open and "▾ " or "▸ ") .. oid:sub(1, 7) .. "  "
+    local open = pr.patches and pr.patches[oid]
+    local label = "▾ " .. oid:sub(1, 7) .. "  "
     local name = text(list(commit.author).name, "Unknown author"):gsub("%c", " ")
     local row = add({
-      span(label, "accent"), span(truncate(name, math.max(1, cells - width(label))), "muted"),
+      span(label, "accent"), span(name, "muted"),
     }, nil, nil, "commit:" .. oid)
     row.commit = oid
-    for _, line in ipairs(wrap(commit.messageHeadline, math.max(1, cells - 2))) do
-      add("  " .. line).commit = oid
-    end
+    row.fold = row.id
+    add("  " .. commit.messageHeadline, nil, nil, row.id .. ":title").commit = oid
+    local previous = buffer.parent
+    buffer.parent = row.id
     if open then
       local patch = pr.patches[oid]
       if not patch.files then add(patch.error or "Loading diff…", "muted")
       elseif #patch.files == 0 then add("No changed files", "muted")
       else
         for _, file in ipairs(patch.files) do
-          add(aligned(cells, { span(truncate(file.filename, cells), "info", true) }, stats(file)))
+          local key = row.id .. ":file:" .. file.filename
+          add(join({ span(file.filename, "info", true) }, stats(file)), nil, nil, key)
           if type(file.patch) == "string" then
-            buffer:append(ui.diff(file.patch, cells, { path = file.filename }))
+            file.lines = file.lines or diff.parse(file.patch)
+            local hunk
+            for index, line in ipairs(highlighted(file, file)) do
+              local patch = add(line, nil, nil, "commit-patch:" .. index .. ":" .. key)
+              if index == 1 or line.kind == "hunk" then hunk = patch.id end
+              patch.source, patch.hunk = file.lines[line.source], hunk
+            end
           else add("Patch unavailable on GitHub", "muted") end
         end
       end
     end
+    buffer.parent = previous
   end
 end
 
-return function(pr, columns)
+return function(pr)
   local data = pr.data
-  local cells = math.max(1, columns - 4)
-  local buffer = ui.buffer {
-    expanded = pr.expanded,
-    default_open = function(key) return diff.default_open(pr, key) end,
-  }
+  local buffer = { marks = {}, ids = {} }
+  function buffer:mark(key, row) self.marks[key] = row.id end
+  function buffer:resolve(key) return self.marks[key] end
+  function buffer:line(line, item)
+    item = item or {}
+    item.parent, item.line = self.parent, line
+    local key = item.id or item.fold
+    if not key then
+      local parts = {}
+      for i, part in ipairs(line) do parts[i] = part.text end
+      local label = (self.parent or pr.tab) .. ":" .. table.concat(parts)
+      self.ids[label] = (self.ids[label] or 0) + 1
+      key = "label:" .. self.ids[label] .. ":" .. label
+    end
+    item.id, self[#self + 1] = key, item
+    return item
+  end
+  function buffer:append(lines)
+    for _, line in ipairs(lines) do self:line(line) end
+  end
+  function buffer:fold(key, line, children)
+    local row = self:line(line, { fold = key })
+    local parent = self.parent
+    self.parent = key
+    children()
+    self.parent = parent
+    return row
+  end
   local function add(line, style, fold, id)
     if type(line) == "string" then line = { span(line:gsub("%c", " "), style) } end
     return buffer:line(line, { id = id, fold = fold })
   end
   if not data then
     add(pr.error and "Could not load pull request" or "Loading pull request…", "muted")
-    if pr.error then buffer:append(ui.markdown(pr.error, cells)) end
+    if pr.error then buffer:append(ui.markdown(pr.error, nil, { logical = true })) end
   elseif pr.tab == "Commits" then
-    commits(pr, add, cells, buffer)
+    commits(pr, add, buffer)
   elseif pr.tab == "Diff" then
-    local open = buffer:open("Changes")
-    buffer:fold("Changes", aligned(cells, {
-      span(open and "▾ " or "▸ ", "muted"), span("Files", "info", true),
+    buffer:fold("Changes", join({
+      span("▾ ", "muted"), span("Files", "info", true),
       span(" (" .. data.changedFiles .. ")", "muted"),
-    }, stats(data)), function() files(pr, add, cells, buffer) end)
+    }, stats(data)), function() files(pr, add, buffer) end)
   elseif pr.tab == "Comments" then
-    comments(pr, add, cells, buffer)
+    comments(pr, add)
   elseif pr.tab == "Checks" then
-    add(aligned(cells, { span("  CI results", "info", true) }, { pr.checks.summary }), nil, nil, "Checks")
-    checks.render(pr.checks, buffer, cells)
+    add(join({ span("  CI results", "info", true) }, { pr.checks.summary }), nil, nil, "Checks")
+    checks.render(pr.checks, buffer)
   else
-    for index, line in ipairs(ui.markdown(data.title, cells, { bold = true })) do
+    for index, line in ipairs(ui.markdown(data.title, nil, { bold = true, logical = true })) do
       add(line, nil, nil, index == 1 and "Overview" or nil)
     end
     add("")
-    add(aligned(cells, {
-      span(author(data.author) .. "  ", "muted"), span(data.headRefName, "special"),
+    byline(data, add)
+    add(join({
+      span(data.headRefName, "special"),
       span(" → ", "muted"), span(data.baseRefName, "info"),
     }, { span(data.headRefOid:sub(1, 7), "muted") }))
     local changes = stats(data)
     table.insert(changes, 1, span(data.changedFiles .. (data.changedFiles == 1 and " file  " or " files  "), "muted"))
-    add(aligned(cells, changes, { review_status(pr) }))
+    add(join(changes, { review_status(pr) }))
     local merge = merge_status(data)
     if merge then add({ merge }) end
     if pr.branch_action then
-      local label = pr.branch_action == "fix" and "f  Resolve with agent…" or "u  Update branch…"
+      local label = pr.branch_action == "fix" and "gf  Resolve with agent…" or "u  Update branch…"
       add(label, "info", nil, "branch").action = pr.branch_action
     end
-    stack(pr, add, cells)
+    stack(pr, add)
     if pr.errors and pr.errors.stack then add(pr.errors.stack, "warning") end
     add("")
-    local lines = body_rows(data, cells)
+    local lines = body_rows(data)
     if #lines == 0 then add("No description.", "muted") end
     buffer:append(lines)
   end
   local illustrated = false
   for _, item in ipairs(buffer) do
     if item.line.images then illustrated = true end
-    table.insert(item.line, 1, span(" "))
+    if not item.source then table.insert(item.line, 1, span(" ")) end
   end
-  if illustrated and pr.gallery then pr.gallery.insert(buffer, cells) end
+  if illustrated and pr.gallery then pr.gallery.insert(buffer) end
   return buffer
 end

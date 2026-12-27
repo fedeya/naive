@@ -34,8 +34,10 @@ pub enum History {
     Failed(String),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoricalTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     pub prompt: String,
     pub items: Vec<ItemSnapshot>,
     pub outcome: Outcome,
@@ -102,7 +104,7 @@ impl Origin {
     }
 
     /// Recover the original prompt. Anything malformed is part of the prompt.
-    pub(crate) fn detach(text: String) -> (Option<Self>, String) {
+    pub fn detach(text: String) -> (Option<Self>, String) {
         let Some((origin, prompt)) = unframe(&text, "origin") else {
             return (None, text);
         };
@@ -149,7 +151,7 @@ pub struct ContextWindow {
     pub limit: u64,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentEvent {
     /// Native title generation can finish after the turn that requested it.
     Title {
@@ -161,27 +163,18 @@ pub enum AgentEvent {
     Turn {
         run: RunId,
         change: Change,
+        /// Whole-turn elapsed time supplied with Change::Finished.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     /// Work that outlives the turn that started it, such as a shell command.
-    Background {
-        run: RunId,
-        count: usize,
-    },
+    Background { run: RunId, count: usize },
     /// Ephemeral backend data for plugins. Never part of the transcript.
-    Signal {
-        run: RunId,
-        data: serde_json::Value,
-    },
+    Signal { run: RunId, data: serde_json::Value },
     /// Where the agent of this run works now, as the backend reports it.
-    Directory {
-        run: RunId,
-        path: String,
-    },
+    Directory { run: RunId, path: String },
     /// How much of the model's window the conversation fills, even after its turn.
-    Context {
-        run: RunId,
-        context: ContextWindow,
-    },
+    Context { run: RunId, context: ContextWindow },
     History {
         session: SessionId,
         conversation: ConversationRef,
@@ -190,7 +183,7 @@ pub enum AgentEvent {
     },
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     /// Attach to an already accepted prompt without consuming a local draft.
     Joined(ConversationRef, String),
@@ -217,7 +210,7 @@ pub enum Change {
     Finished(Outcome),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub data: serde_json::Value,
     pub id: String,
@@ -228,7 +221,7 @@ pub struct Request {
     pub responding: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestAction {
     pub id: String,
     pub label: String,
@@ -277,14 +270,14 @@ impl Summary {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Completed,
     Interrupted,
     Failed(String),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     /// Visible in the transcript, with no provider run to interrupt yet.
     Queued,
@@ -293,7 +286,7 @@ pub enum Status {
     Finished(Outcome),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Turn {
     pub id: RunId,
     pub prompt: String,
@@ -302,6 +295,10 @@ pub struct Turn {
     pub origin: Option<Origin>,
     pub prompt_status: ItemStatus,
     pub status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip)]
+    pub(crate) started: Option<std::time::Instant>,
     pub items: Vec<Item>,
     pub(crate) item_index: HashMap<String, usize>,
     pub requests: Vec<Request>,
@@ -346,7 +343,7 @@ impl Turn {
             }
             turn.snapshot(snapshot);
         }
-        turn.finish(source.outcome);
+        turn.finish(source.outcome, source.duration_ms);
         turn
     }
 
@@ -358,6 +355,8 @@ impl Turn {
             origin: None,
             prompt_status: ItemStatus::Running,
             status: Status::Queued,
+            duration_ms: None,
+            started: None,
             items: Vec::new(),
             item_index: HashMap::new(),
             requests: Vec::new(),
@@ -469,6 +468,9 @@ impl Turn {
     }
 
     pub(crate) fn accept(&mut self) {
+        if self.status == Status::Sending {
+            self.started = Some(std::time::Instant::now());
+        }
         self.status = Status::Running;
         self.progress = None;
         self.prompt_status = ItemStatus::Completed;
@@ -481,17 +483,25 @@ impl Turn {
         origin: Option<&Origin>,
         draft_revision: Option<u64>,
     ) {
-        let index = self.items.len();
-        self.items.push(Item {
-            id: format!("naive:steer:{index}"),
-            info: ItemInfo {
-                kind: "prompt".into(),
-                data: origin.map(Origin::item_data).unwrap_or_default().into(),
-                ..ItemInfo::message(ItemStatus::Running)
+        self.push_steer(
+            Item {
+                id: String::new(),
+                info: ItemInfo {
+                    kind: "prompt".into(),
+                    data: origin.map(Origin::item_data).unwrap_or_default().into(),
+                    ..ItemInfo::message(ItemStatus::Running)
+                },
+                text,
+                revision: 1,
             },
-            text,
-            revision: 1,
-        });
+            draft_revision,
+        );
+    }
+
+    pub(crate) fn push_steer(&mut self, mut item: Item, draft_revision: Option<u64>) {
+        let index = self.items.len();
+        item.id = format!("naive:steer:{index}");
+        self.items.push(item);
         self.steering = Some((draft_revision, index));
         self.progress = Some("sending".into());
         self.notice = None;
@@ -517,7 +527,15 @@ impl Turn {
         Some(steering)
     }
 
-    fn finish(&mut self, outcome: Outcome) {
+    pub(crate) fn stop_timer(&mut self, duration_ms: Option<u64>) {
+        let started = self.started.take();
+        self.duration_ms = duration_ms
+            .or(self.duration_ms)
+            .or_else(|| u64::try_from(started?.elapsed().as_millis()).ok());
+    }
+
+    fn finish(&mut self, outcome: Outcome, duration_ms: Option<u64>) {
+        self.stop_timer(duration_ms);
         for item in &mut self.items {
             if item.info.status == ItemStatus::Running {
                 item.info.status = if item.info.kind == "message" && outcome == Outcome::Completed {
@@ -597,14 +615,18 @@ impl Session {
         self.background.0.filter(|_| self.background() > 0)
     }
 
+    pub(crate) fn prepend_prompt(&self, prompt: &str) -> String {
+        if self.draft.is_empty() {
+            prompt.to_owned()
+        } else {
+            format!("{prompt}\n\n{}", self.draft)
+        }
+    }
+
     /// Keep unacknowledged input recoverable across restarts until the user edits again.
     pub fn draft_for_save(&self) -> String {
         if let Some(turn) = self.latest().filter(|t| t.status == Status::Queued) {
-            return if self.draft.is_empty() {
-                turn.prompt.clone()
-            } else {
-                format!("{}\n\n{}", turn.prompt, self.draft)
-            };
+            return self.prepend_prompt(&turn.prompt);
         }
         if let Some(turn) = self.active_turn() {
             if turn.status == Status::Sending
@@ -693,7 +715,7 @@ impl Session {
         Some(Action::Steer { run: turn.id, text })
     }
 
-    pub(crate) fn apply(&mut self, run: RunId, change: Change) -> bool {
+    pub(crate) fn apply(&mut self, run: RunId, change: Change, duration_ms: Option<u64>) -> bool {
         if let Change::Joined(reference, prompt) = change {
             if self.history != History::Ready
                 || self.conversation.as_ref() != Some(&reference)
@@ -785,7 +807,7 @@ impl Session {
                 self.updated_at = crate::now_micros();
                 self.summary.result = Some((&outcome).into());
                 self.summary.completed_at = self.updated_at;
-                turn.finish(outcome);
+                turn.finish(outcome, duration_ms);
             }
             _ => return false,
         }

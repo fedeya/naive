@@ -1,49 +1,76 @@
 local order = require("naive.review.order")
 local M = {}
 
-function M.index(files)
+function M.parse(patch)
+  local lines = naive.diff.parse(patch)
+  if patch:find("\r", 1, true) then
+    local start = 1
+    for _, line in ipairs(lines) do
+      local stop = patch:find("\n", start, true) or #patch + 1
+      line.raw = patch:sub(start, stop - 1)
+      start = stop + 1
+    end
+  end
+  return lines
+end
+
+local function reusable(hunk, old)
+  if not old or not old.highlighted or #old.lines ~= #hunk.lines then return false end
+  for i, line in ipairs(hunk.lines) do
+    local cached = old.lines[i]
+    if cached.text ~= line.text or cached.kind ~= line.kind or cached.new_line ~= line.new_line
+      or cached.old_line ~= line.old_line then return false end
+  end
+  return true
+end
+
+function M.index(files, previous)
+  local prior = {}
+  for _, file in ipairs(previous or {}) do
+    for _, hunk in ipairs(file.hunks) do prior[hunk.key] = hunk end
+  end
   for i, file in ipairs(files) do
     file.key = "file:" .. file.filename
     file.hunks = {}
     if type(file.patch) == "string" then
       local hunk
-      for _, line in ipairs(naive.diff.parse(file.patch)) do
+      for _, line in ipairs(M.parse(file.patch)) do
         if not hunk or line.kind == "hunk" then
-          local key = "hunk:" .. (#file.hunks + 1) .. ":" .. file.filename
+          local old, new = line.text:match("^@@ %-(%d+)[^ ]* %+(%d+)")
+          local location = old and old .. "," .. new or "part" .. (#file.hunks + 1)
+          local key = "hunk:" .. location .. ":" .. file.filename
           hunk = { key = key, file = file.key, lines = {}, position = i }
           file.hunks[#file.hunks + 1] = hunk
         end
         hunk.lines[#hunk.lines + 1] = line
       end
+      for _, part in ipairs(file.hunks) do
+        local old = prior[part.key]
+        if reusable(part, old) then part.highlighted, part.renderer = old.highlighted, old.renderer end
+      end
     end
   end
 end
 
-function M.default_open(pr, key)
-  if key:match("^thread:") or key:match("^step:") then return true end
-  if key:match("^file:") then return pr.level >= 3 end
-  if key:match("^hunk:") then return pr.level ~= 3 end
-  return false
-end
-
 function M.level(pr, level)
-  pr.level, pr.rows = level, nil
-  for key in pairs(pr.expanded) do
-    if key:match("^file:") or key:match("^hunk:") or key:match("^inline:") then pr.expanded[key] = nil end
-  end
   pr.expanded.Changes = level > 1
+  for _, file in ipairs(pr.files or {}) do
+    pr.expanded[file.key] = level >= 3
+    for _, hunk in ipairs(file.hunks) do pr.expanded[hunk.key] = level ~= 3 end
+  end
+  for _, thread in ipairs(pr.threads or {}) do pr.expanded[M.thread_key(thread, true)] = false end
   return "Changes"
 end
 
 function M.thread_key(thread, inline)
   if inline then return "inline:" .. thread.id end
-  return ((thread.isResolved or thread.isOutdated) and "closed:" or "thread:") .. thread.id
+  return "thread:" .. thread.id
 end
 
 local function reveal_file(pr, key, position)
   local step = order.step(pr, position)
   if step then pr.expanded[order.key(step)] = true end
-  pr.expanded.Changes, pr.expanded[key], pr.rows = true, true, nil
+  pr.expanded.Changes, pr.expanded[key] = true, true
   return key
 end
 

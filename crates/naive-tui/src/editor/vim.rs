@@ -1,10 +1,10 @@
 //! The buffer lives in the session. Cursor offsets below are UTF-8 grapheme boundaries.
 mod block;
-mod find;
-mod object;
 mod replay;
 
-use object::{class, object, word, word_end};
+use naive_ui::vim::{
+    self, Source, class, end, next, object, prev, repeat, start, word_end, word_motion,
+};
 
 use naive_client::modal::{self, Op, Shape as Kind, Surface, Target};
 
@@ -12,6 +12,7 @@ use super::Edit;
 use crate::{input::Hits, palette::Palette};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use naive_client::{App, Binding, Command, Float, FloatAction, Mode};
+
 use naive_ui::{Conceal, DraftCursor};
 use ratatui::{Frame, layout::Rect, style::Stylize};
 use unicode_segmentation::UnicodeSegmentation;
@@ -30,13 +31,18 @@ pub struct Vim {
     redo: Vec<State>,
     inserting: bool,
     pending: String,
+    stream: Option<Box<dyn modal::TextStream>>,
+    binding: Option<Binding>,
     grammar: Option<std::rc::Rc<dyn naive_client::Modal>>,
     session: Option<usize>,
+    revision: u64,
     replaying: bool,
     command: Option<Command>,
-    copied: bool,
+    copied: Option<(usize, usize)>,
     copy_register: Option<char>,
     find: Option<(char, char)>,
+    goal: Option<(bool, usize)>,
+    layout: Option<std::rc::Rc<naive_ui::DraftLayout>>,
     replacing: bool,
     changes: replay::Changes,
     visual: Option<(usize, Kind)>,
@@ -48,57 +54,12 @@ pub struct Vim {
 }
 
 fn boundary_at_or_after(s: &str, offset: usize) -> usize {
-    s.grapheme_indices(true)
-        .map(|(i, _)| i)
-        .find(|&i| i >= offset)
-        .unwrap_or(s.len())
-}
-
-fn prev(s: &str, i: usize) -> usize {
-    s[..i]
-        .grapheme_indices(true)
-        .next_back()
-        .map_or(0, |(p, _)| p)
-}
-
-fn next(s: &str, i: usize) -> usize {
-    i + s[i..].graphemes(true).next().map_or(0, str::len)
-}
-
-fn start(s: &str, i: usize) -> usize {
-    s[..i].rfind('\n').map_or(0, |p| p + 1)
-}
-
-fn end(s: &str, i: usize) -> usize {
-    s[i..].find('\n').map_or(s.len(), |p| i + p)
-}
-
-fn line_start(s: &str, number: usize) -> usize {
-    s.match_indices('\n')
-        .take(number - 1)
-        .last()
-        .map_or(0, |(pos, _)| pos + 1)
-}
-
-fn normal(s: &str, i: usize) -> usize {
-    if i == end(s, i) && i > start(s, i) {
-        prev(s, i)
+    let start = s.floor_boundary(offset);
+    if start < offset {
+        next(s, start)
     } else {
-        i
+        start
     }
-}
-
-fn word_motion(s: &str, i: usize, target: &str, count: usize) -> Option<usize> {
-    let kind = match target {
-        "word" => 'w',
-        "WORD" => 'W',
-        "back" => 'b',
-        "BACK" => 'B',
-        "end_word" => 'e',
-        "END_WORD" => 'E',
-        _ => return None,
-    };
-    Some(repeat(i, count, |p| word(s, p, kind)))
 }
 
 fn vertical(s: &str, i: usize, down: bool) -> usize {
@@ -117,17 +78,6 @@ fn vertical(s: &str, i: usize, down: bool) -> usize {
         .grapheme_indices(true)
         .nth(count)
         .map_or(last, |(j, _)| p + j)
-}
-
-fn repeat(mut i: usize, count: usize, motion: impl Fn(usize) -> usize) -> usize {
-    for _ in 0..count {
-        let next = motion(i);
-        if i == next {
-            break;
-        }
-        i = next;
-    }
-    i
 }
 
 impl Vim {
@@ -172,10 +122,20 @@ impl Vim {
 
     fn cancel(&mut self) {
         self.pending.clear();
+        self.stream = None;
         self.visual = None;
     }
 
     pub fn sync(&mut self, text: &str) {
+        if text == self.state.text
+            && let Some(cmd) = self.stream.as_mut().and_then(|s| s.take_motion())
+        {
+            if self.execute(&cmd).is_none() {
+                self.reset_keys();
+            } else if self.visual() {
+                self.changes.recording.push(replay::Recorded::Local(cmd));
+            }
+        }
         if self.state.text != text {
             *self = Self::default();
             self.state.text = text.into();
@@ -184,6 +144,7 @@ impl Vim {
     }
 
     fn replace(&mut self, from: usize, to: usize, text: &str, insert: bool) {
+        self.layout = None;
         self.changes.edited |= &self.state.text[from..to] != text;
         if !self.inserting {
             if self.undo.len() == naive_client::UNDO_LIMIT {
@@ -201,8 +162,23 @@ impl Vim {
     }
 
     /// Waiting for a motion or selecting, so the next key belongs to the editor.
+    pub fn hint(&self) -> Option<(String, bool)> {
+        self.stream.as_ref()?.hint()
+    }
+    pub fn queued(&self) -> Option<char> {
+        self.stream.as_ref()?.queued()
+    }
+    pub fn reset_keys(&mut self) {
+        self.stream = None;
+        self.pending.clear();
+    }
     pub fn busy(&self) -> bool {
-        self.visual() || !self.pending.is_empty()
+        self.visual()
+            || !self.pending.is_empty()
+            || self
+                .stream
+                .as_ref()
+                .is_some_and(|s| s.pending() && s.queued().is_none())
     }
 
     /// Edit the active draft. Workspace keys pass through when Vim has no use for them.
@@ -211,27 +187,36 @@ impl Vim {
         let draft = app.current()?;
         self.grammar = app.keymap.modal.clone();
         self.session = Some(draft.id.index() + 1);
+        self.revision = draft.draft_revision();
         let insert = app.mode() == Mode::Insert;
         if let Event::Key(k) = event
             && k.kind != KeyEventKind::Release
             && let Char(c) = k.code
+            && k.modifiers == KeyModifiers::CONTROL
+            && (hits.controls.contains(&(app.panel(), c))
+                || app
+                    .keymap
+                    .control(c)
+                    .is_some_and(|action| !insert || matches!(action, Binding::Panel(_))))
         {
-            if k.modifiers == KeyModifiers::CONTROL
-                && (hits.controls.contains(&(app.panel(), c))
-                    || app
-                        .keymap
-                        .control(c)
-                        .is_some_and(|action| !insert || matches!(action, Binding::Panel(_))))
-            {
-                self.cancel();
-                return None;
-            }
-            if !insert && !self.busy() && c == app.keymap.leader() {
-                self.inserting = false;
-                return None;
-            }
+            self.cancel();
+            return None;
         }
-        let editing = self.press(insert, true, event)?;
+        let mut editing = self.press(insert, true, event)?;
+        while editing && let Some(ch) = self.stream.as_mut().and_then(|s| s.pop_literal()) {
+            let key = match ch {
+                '\x1b' => Esc.into(),
+                '\r' | '\n' => crossterm::event::KeyEvent::new(Char('n'), KeyModifiers::CONTROL),
+                _ => Char(ch).into(),
+            };
+            editing = self.press(true, true, &Event::Key(key))?;
+        }
+        if let Some(action) = self.binding.take() {
+            return Some(
+                crate::input::binding_command(app, hits, action)
+                    .map_or(Edit::Cursor, Edit::Changed),
+            );
+        }
         if let Some(cmd) = self.command.take() {
             return Some(Edit::Changed(cmd));
         }
@@ -261,12 +246,12 @@ impl Vim {
     /// Edit the single line of a dialog.
     pub fn field(&mut self, float: &Float, event: &Event) -> Option<Edit> {
         let insert = float.mode == Mode::Insert;
-        let editing = self.press(insert, false, event)?;
-        if self.state.text.contains('\n') {
+        let editing = self.press(insert, float.multiline, event)?;
+        if !float.multiline && self.state.text.contains('\n') {
             let removed = self.state.text[..self.state.at].matches('\n').count();
             self.state.text.retain(|c| c != '\n');
             let at = boundary_at_or_after(&self.state.text, self.state.at - removed);
-            self.state.at = normal(&self.state.text, at);
+            self.state.at = self.state.text.normal(at);
         }
         if editing == insert && self.state.text == float.text {
             return Some(Edit::Cursor);
@@ -291,7 +276,7 @@ impl Vim {
         let i = if insert {
             self.state.at
         } else {
-            normal(s, self.state.at)
+            s.normal(self.state.at)
         };
         match event {
             Event::Paste(value) if insert => {
@@ -332,7 +317,9 @@ impl Vim {
                         End => self.state.at = end(s, i),
                         Backspace if i > 0 => self.replace(prev(s, i), i, "", true),
                         Delete if i < s.len() => self.replace(i, next(s, i), "", true),
-                        Char('w') if ctrl => self.replace(word(s, i, 'b'), i, "", true),
+                        Char('w') if ctrl => {
+                            self.replace(vim::word(s.as_str(), i, 'b'), i, "", true)
+                        }
                         Char('u') if ctrl => self.replace(start(s, i), i, "", true),
                         Char('a') if ctrl => self.state.at = start(s, i),
                         Char('e') if ctrl => self.state.at = end(s, i),
@@ -372,7 +359,7 @@ impl Vim {
                 self.state.at = i;
                 let editing = self.action(ch)?;
                 if !editing {
-                    self.state.at = normal(&self.state.text, self.state.at);
+                    self.state.at = self.state.text.normal(self.state.at);
                 }
                 Some(editing)
             }
@@ -387,17 +374,13 @@ impl Vim {
     fn selection(&self, at: usize) -> Option<(usize, usize, bool)> {
         let (origin, line) = self.visual?;
         let s = &self.state.text;
-        let (a, b) = (origin.min(at), origin.max(at));
-        Some(if line == Kind::Line {
-            (start(s, a), end(s, b), true)
-        } else {
-            (a, next(s, b), false)
-        })
+        let range = s.visual(origin, at, line).span;
+        Some((range.start, range.end, line == Kind::Line))
     }
 
     fn operate(&mut self, op: char, mut from: usize, mut to: usize, line: bool) -> bool {
         let s = &self.state.text;
-        self.copied = true;
+        self.copied = Some((from, to));
         self.register = s[from..to].into();
         self.register_kind = if line { Kind::Line } else { Kind::Character };
         if op == 'y' {
@@ -432,20 +415,53 @@ impl Vim {
         let mode = self
             .visual
             .map_or(modal::Mode::Normal, |(_, shape)| modal::Mode::Visual(shape));
-        let cmd = match modal::feed(&mut self.pending, ch, |keys| {
-            grammar.parse(surface, keys, mode)
-        }) {
-            Ok(Some(cmd)) if matches!(cmd.action, Op::Pending(_) | Op::Ignore) => {
-                return Some(false);
+        let cmd = if self.session.is_some() && !self.replaying {
+            let stream = self.stream.get_or_insert_with(|| grammar.clone().stream());
+            let view = modal::TextView::Draft {
+                revision: self.revision,
+                text: &self.state.text,
+                cursor: self.state.at,
+                anchor: self.visual.map(|v| v.0),
+            };
+            match stream.key(view, mode, ch) {
+                Ok(modal::Step::Pending(_)) => return Some(false),
+                Ok(modal::Step::Pass) => return None,
+                Ok(modal::Step::Binding(action)) => {
+                    self.binding = Some(action);
+                    return Some(false);
+                }
+                Ok(modal::Step::Action(cmd)) if cmd.action == Op::Ignore => return Some(false),
+                Ok(modal::Step::Action(cmd)) if matches!(cmd.target, Target::Deferred(_)) => {
+                    self.command = Some(Command::Modal(cmd, None));
+                    return Some(false);
+                }
+                Ok(modal::Step::Action(cmd)) => {
+                    self.changes
+                        .recording
+                        .push(replay::Recorded::Local(cmd.clone()));
+                    cmd
+                }
+                Err(error) => {
+                    self.command = Some(Command::ModalError(error));
+                    return Some(false);
+                }
             }
-            Ok(Some(cmd)) => cmd,
-            Ok(None) => return None,
-            Err(error) => {
-                self.command = Some(Command::ModalError(error));
-                return Some(false);
+        } else {
+            match modal::feed(&mut self.pending, ch, |keys| {
+                grammar.parse(surface, keys, mode)
+            }) {
+                Ok(Some(cmd)) if matches!(cmd.action, Op::Pending(_) | Op::Ignore) => {
+                    return Some(false);
+                }
+                Ok(Some(cmd)) => cmd,
+                Ok(None) => return None,
+                Err(error) => {
+                    self.command = Some(Command::ModalError(error));
+                    return Some(false);
+                }
             }
         };
-        self.copied = false;
+        self.copied = None;
         self.copy_register = cmd.register;
         if let Some(session) = self.session
             && !self.replaying
@@ -465,15 +481,23 @@ impl Vim {
                         };
                         self.register = value.text;
                     }
-                    Ok(None) => return Some(false),
+                    Ok(None) => {
+                        self.reset_keys();
+                        return Some(false);
+                    }
                     Err(error) => {
+                        self.reset_keys();
                         self.command = Some(Command::ModalError(error));
                         return Some(false);
                     }
                 }
             }
-            let result = self.execute(&cmd).or(Some(false));
-            if self.copied {
+            let Some(editing) = self.execute(&cmd) else {
+                self.reset_keys();
+                self.changes.recording.pop();
+                return Some(false);
+            };
+            if self.copied.is_some() {
                 let kind = match self.register_kind {
                     Kind::Character => "character",
                     Kind::Line => "line",
@@ -484,15 +508,18 @@ impl Vim {
                     kind: kind.into(),
                 };
                 if matches!(cmd.action, Op::Operator | Op::Callback) {
+                    let mut cmd = cmd;
+                    cmd.span = self.copied;
                     self.command = Some(Command::Modal(cmd, Some(value)));
                 } else if let Err(error) = grammar.write(self.copy_register, value.clone(), session)
                 {
+                    self.reset_keys();
                     self.command = Some(Command::ModalError(error));
                 } else if cmd.action == Op::Yank {
                     self.command = Some(Command::Modal(cmd, Some(value)));
                 }
             }
-            result
+            Some(editing)
         } else {
             self.execute(&cmd)
         }
@@ -523,12 +550,44 @@ impl Vim {
         let at = self.state.at;
         let target = cmd.target.primitive();
         let action = cmd.action;
+        if action != Op::Move {
+            self.goal = None;
+        }
         let operation = match action {
             Op::Yank | Op::Operator | Op::Callback => Some('y'),
             Op::Delete => Some('d'),
             Op::Change => Some('c'),
             _ => None,
         };
+        if let Target::Span { first, last, .. } = cmd.target {
+            let s = self.state.text.as_str();
+            if [first, last].iter().any(|&p| s.floor_boundary(p) != p) {
+                self.command = Some(Command::ModalError("Mapping splits a grapheme".into()));
+                return None;
+            }
+            let mut cursor = vim::Cursor {
+                at,
+                ..Default::default()
+            };
+            let range = s.resolve(&mut cursor, cmd)?;
+            if action == Op::Select || range.shape == Kind::Block && operation.is_some() {
+                self.visual = Some((range.span.start, range.shape));
+                self.state.at = if range.shape == Kind::Block && range.span.end > range.span.start {
+                    if range.span.end == start(s, range.span.end) {
+                        range.span.end
+                    } else {
+                        prev(s, range.span.end)
+                    }
+                } else {
+                    cursor.at
+                };
+                if let Some(op) = operation {
+                    self.visual = None;
+                    return Some(self.block_action(op, range.span.start));
+                }
+                return Some(false);
+            }
+        }
         if let Some((origin, kind)) = self.visual {
             if action == Op::Swap {
                 self.visual = Some((at, kind));
@@ -536,12 +595,9 @@ impl Vim {
                 return Some(false);
             }
             if action == Op::Select {
-                if let Some((from, to)) = self.text_object(cmd)
-                    && from < to
-                {
-                    self.visual = Some((from, Kind::Character));
-                    self.state.at = prev(&self.state.text, to);
-                }
+                let (from, to) = self.text_object(cmd).filter(|(a, b)| a < b)?;
+                self.visual = Some((from, Kind::Character));
+                self.state.at = prev(&self.state.text, to);
                 return Some(false);
             }
             let op = match action {
@@ -577,27 +633,42 @@ impl Vim {
         if target == "replace_char" {
             return self.replace_char(cmd.argument?, count);
         }
-        if matches!(target, "f" | "F" | "t" | "T") {
-            let motion = target.chars().next()?;
-            let arg = cmd.argument?;
-            self.find = Some((motion, arg));
-            return Some(self.find_char(operation, motion, arg, count, false));
-        }
-        if matches!(target, "again" | "reverse") {
-            if let Some((mut motion, arg)) = self.find {
-                if target == "reverse" {
-                    motion = if motion.is_lowercase() {
-                        motion.to_ascii_uppercase()
-                    } else {
-                        motion.to_ascii_lowercase()
-                    };
+        if operation.is_some() || action == Op::Move {
+            let s = self.state.text.as_str();
+            if let Some(op) = operation {
+                if matches!(cmd.target, Target::Object(_) | Target::Mapping(_)) {
+                    let (a, b) = self.text_object(cmd)?;
+                    return Some(self.operate(op, a, b, false));
                 }
-                return Some(self.find_char(operation, motion, arg, count, true));
+                if op == 'c' && matches!(target, "word" | "WORD") && class(s, at) != 0 {
+                    let last = word_motion(s, at, target, count - 1)?;
+                    return Some(self.operate(op, at, word_end(s, last, target == "WORD"), false));
+                }
             }
+            let mut cursor = vim::Cursor {
+                at,
+                display_row: None,
+                goal: self.goal,
+                find: self.find,
+                layout: self.layout.as_deref(),
+            };
+            let range = s.resolve(&mut cursor, cmd);
+            self.find = cursor.find;
+            let range = range?;
+            if let Some(op) = operation {
+                if range.span.is_empty() && range.shape == Kind::Character {
+                    return None;
+                }
+                return Some(self.operate(
+                    op,
+                    range.span.start,
+                    range.span.end,
+                    range.shape == Kind::Line,
+                ));
+            }
+            self.goal = cursor.goal;
+            self.state.at = cursor.at;
             return Some(false);
-        }
-        if let Some(op) = operation {
-            return self.operator(op, cmd);
         }
         self.normal_action(
             match action {
@@ -607,7 +678,6 @@ impl Vim {
                 _ => target,
             },
             count,
-            cmd.count != 0,
         )
     }
 
@@ -615,8 +685,7 @@ impl Vim {
         let count = cmd.count.max(1);
         let s = &self.state.text;
         if matches!(cmd.target, Target::Object(_) | Target::Mapping(_)) {
-            let boundary =
-                |index| index == s.len() || s.grapheme_indices(true).any(|(i, _)| i == index);
+            let boundary = |index| s.floor_boundary(index) == index;
             match self
                 .grammar
                 .as_ref()?
@@ -633,7 +702,7 @@ impl Vim {
         }
         let (kind, key) = cmd.target.primitive().split_once(':')?;
         object(
-            s,
+            s.as_str(),
             self.state.at,
             kind == "around",
             key.chars().next()?,
@@ -646,7 +715,7 @@ impl Vim {
         let i = self.state.at;
         let b = end(s, i);
         if ch.is_control() {
-            return Some(false);
+            return None;
         }
         if let Some((origin, kind)) = self.visual {
             let ranges = if kind == Kind::Block {
@@ -669,82 +738,29 @@ impl Vim {
                 );
             }
             self.replace(from, last, &text, false);
-            self.state.at = from;
+            self.state.at = self.state.text.floor_boundary(from);
         } else if let Some((pos, g)) = s[i..b].grapheme_indices(true).nth(count - 1) {
             self.replace(i, i + pos + g.len(), &ch.to_string().repeat(count), false);
             self.state.at = prev(&self.state.text, self.state.at);
+        } else {
+            return None;
         }
         Some(false)
     }
 
-    fn operator(&mut self, op: char, cmd: &naive_client::ModalAction) -> Option<bool> {
-        let count = cmd.count.max(1);
-        let target = cmd.target.primitive();
-        if matches!(cmd.target, Target::Object(_) | Target::Mapping(_)) || target.contains(':') {
-            return Some(
-                self.text_object(cmd)
-                    .is_some_and(|(from, to)| self.operate(op, from, to, false)),
-            );
-        }
-        let s = &self.state.text;
-        let i = self.state.at;
-        let a = start(s, i);
-        let b = end(s, i);
-        if (target == "down" && b == s.len()) || (target == "up" && a == 0) {
-            return Some(false);
-        }
-        let line = matches!(target, "unit" | "up" | "down" | "first" | "last");
-        let (from, to) = match target {
-            "first" => (0, b),
-            "last" => (a, s.len()),
-            "down" => (a, repeat(b, count, |p| end(s, next(s, p)))),
-            "up" => (repeat(a, count, |p| start(s, p.saturating_sub(1))), b),
-            "unit" => (a, repeat(b, count - 1, |p| end(s, next(s, p)))),
-            "word" | "WORD" if op == 'c' && class(s, i) != 0 => {
-                let last = word_motion(s, i, target, count - 1)?;
-                (i, word_end(s, last, target == "WORD"))
-            }
-            "end_word" | "END_WORD" => (i, next(s, word_motion(s, i, target, count)?)),
-            _ => {
-                let dest = self.motion(target, count, false)?;
-                (i.min(dest), i.max(dest))
-            }
-        };
-        Some(self.operate(op, from, to, line))
-    }
-
-    fn motion(&self, target: &str, count: usize, given: bool) -> Option<usize> {
-        let s = &self.state.text;
-        let i = self.state.at;
-        let a = start(s, i);
-        let b = end(s, i);
-        Some(match target {
-            "first" => line_start(s, count),
-            "left" => repeat(i, count, |p| prev(s, p).max(a)),
-            "right" => repeat(i, count, |p| next(s, p).min(b)),
-            "down" | "up" => repeat(i, count, |p| vertical(s, p, target == "down")),
-            "start" => a,
-            "nonblank" => b - s[a..b].trim_start().len(),
-            "end" => b,
-            "last" if given => line_start(s, count),
-            "last" => start(s, s.len()),
-            _ => word_motion(s, i, target, count)?,
-        })
-    }
-
-    fn normal_action(&mut self, ch: &str, count: usize, given: bool) -> Option<bool> {
+    fn normal_action(&mut self, ch: &str, count: usize) -> Option<bool> {
         let s = &self.state.text;
         let i = self.state.at;
         let a = start(s, i);
         let b = end(s, i);
         let first = b - s[a..b].trim_start().len();
         match ch {
-            "repeat" => self.repeat_change(self.session.is_some()),
+            "repeat" => self.repeat_change(self.session.is_some())?,
             "insert" | "append" | "first_insert" | "end_insert" => {
                 self.state.at = match ch {
                     "append" => next(s, i).min(b),
                     "end_insert" => b,
-                    "first_insert" => first,
+                    "first_insert" => s.floor_boundary(first),
                     _ => i,
                 };
                 return Some(true);
@@ -763,9 +779,10 @@ impl Vim {
             }
             "backspace" => {
                 let from = repeat(i, count, |p| prev(s, p).max(a));
-                if from < i {
-                    self.operate('d', from, i, false);
+                if from == i {
+                    return None;
                 }
+                self.operate('d', from, i, false);
             }
             "join" if b < s.len() => {
                 let to = end(s, b + 1);
@@ -777,7 +794,7 @@ impl Vim {
                     " "
                 };
                 self.replace(b, to - trimmed.len(), space, false);
-                self.state.at = b;
+                self.state.at = self.state.text.floor_boundary(b);
             }
             "case" => {
                 let to = repeat(i, count, |p| next(s, p).min(b));
@@ -801,10 +818,12 @@ impl Vim {
                 };
                 let change = matches!(ch, "substitute" | "change_end");
                 if to > i {
-                    self.copied = true;
+                    self.copied = Some((i, to));
                     self.register = s[i..to].into();
                     self.register_kind = Kind::Character;
                     self.replace(i, to, "", change);
+                } else if !change {
+                    return None;
                 }
                 return Some(change);
             }
@@ -831,11 +850,9 @@ impl Vim {
                 } else {
                     (&mut self.redo, &mut self.undo)
                 };
-                if let Some(old) = src.pop() {
-                    dst.push(std::mem::replace(&mut self.state, old));
-                }
+                dst.push(std::mem::replace(&mut self.state, src.pop()?));
             }
-            _ => self.state.at = self.motion(ch, count, given)?,
+            _ => return None,
         }
         Some(false)
     }
@@ -845,9 +862,9 @@ impl Vim {
             None => DraftCursor::Inactive,
             Some(Mode::Insert) => DraftCursor::At(self.state.at),
             Some(_) if self.visual() => {
-                DraftCursor::Selecting(normal(&self.state.text, self.state.at))
+                DraftCursor::Selecting(self.state.text.normal(self.state.at))
             }
-            Some(_) => DraftCursor::At(normal(&self.state.text, self.state.at)),
+            Some(_) => DraftCursor::At(self.state.text.normal(self.state.at)),
         }
     }
 
@@ -879,14 +896,16 @@ impl Vim {
             self.inserting = false;
         }
         let cursor = self.draft_cursor(mode);
-        let (display, at) = cursor.display(&self.state.text, conceal);
-        let s = display.as_ref();
+        let layout = std::rc::Rc::new(cursor.layout(&self.state.text, conceal, area.width));
+        self.layout = Some(layout.clone());
+        let s = layout.text(&self.state.text);
+        let at = layout.at;
         let width = usize::from(area.width);
-        let lines: Vec<_> = naive_ui::draft_rows(s, area.width).collect();
+        let lines = &layout.rows;
         let row = lines
-            .partition_point(|&(begin, _)| begin <= at)
+            .partition_point(|range| range.start <= at)
             .saturating_sub(1);
-        let cursor = (row, s[lines[row].0..at].width());
+        let cursor = (row, s[lines[row].start..at].width());
         let h = usize::from(area.height);
         self.top = self
             .top
@@ -902,7 +921,9 @@ impl Vim {
         let block = self
             .visual
             .and_then(|(origin, kind)| (kind == Kind::Block).then(|| block::ranges(s, origin, at)));
-        for ((begin, line), row) in lines.into_iter().skip(self.top).zip(area.rows()) {
+        for (range, row) in lines.iter().skip(self.top).zip(area.rows()) {
+            let begin = range.start;
+            let line = &s[range.clone()];
             frame.render_widget(line.fg(palette.fg("text")), row);
             let selected = if let Some(ranges) = &block {
                 let index = ranges.partition_point(|r| r.end < begin);
@@ -990,6 +1011,12 @@ mod tests {
 
         fn event(&mut self, event: Event) {
             self.vim.sync(&self.app.current().unwrap().draft);
+            let cursor = self.vim.draft_cursor(Some(self.app.mode()));
+            self.vim.layout = Some(std::rc::Rc::new(cursor.layout(
+                &self.vim.state.text,
+                &[],
+                self.hits.panels[0].1.width,
+            )));
             let command = match self.vim.handle(&self.app, &self.hits, &event) {
                 Some(Edit::Changed(c)) => Some(c),
                 Some(Edit::Cursor) => None,
@@ -1031,6 +1058,39 @@ mod tests {
         fn text(&self) -> &str {
             &self.app.current().unwrap().draft
         }
+    }
+
+    #[test]
+    fn blank_line_is_a_character_until_eof() {
+        for (source, keys, expected, register) in [
+            ("a\n\nb", "ggjvd", "a\nb", "\n"),
+            ("a\n\nb", "ggjvy", "a\n\nb", "\n"),
+            ("abc\n\ndef", "ggvjd", "def", "abc\n\n"),
+            ("a\n", "Gvy", "a\n", ""),
+        ] {
+            let mut editor = Editor::new();
+            editor.event(Event::Paste(source.into()));
+            editor.keys("\x1b");
+            editor.keys(keys);
+            assert_eq!(editor.text(), expected);
+            assert_eq!(editor.vim.register, register);
+            assert!(!editor.vim.visual());
+        }
+    }
+
+    #[test]
+    fn draft_display_row_motions_share_operator_ranges_and_repeat() {
+        let mut editor = Editor::new();
+        editor.keys("界abcde123\x1b0");
+        editor.hits.panels[0].1.width = 5;
+        editor.keys("ygj");
+        assert_eq!(editor.vim.register, "界ab");
+        editor.keys("gjgkdgj");
+        assert_eq!(editor.text(), "cde123");
+        editor.keys(".");
+        assert_eq!(editor.text(), "23");
+        editor.keys("u");
+        assert_eq!(editor.text(), "cde123");
     }
 
     #[test]
@@ -1094,6 +1154,22 @@ mod tests {
     }
 
     #[test]
+    fn dialog_fields_preserve_line_breaks_only_when_requested() {
+        for (multiline, expected) in [(false, "a b"), (true, "a\nb")] {
+            let mut editor = Editor::new();
+            let mut float = Float::new(Mode::Insert, String::new(), vec![]);
+            float.multiline = multiline;
+            let event = Event::Paste("a\nb".into());
+            let Some(Edit::Changed(Command::Float(_, FloatAction::Edit { text, .. }))) =
+                editor.vim.field(&float, &event)
+            else {
+                panic!("missing field edit")
+            };
+            assert_eq!(text, expected);
+        }
+    }
+
+    #[test]
     fn multiline_unicode_paste_and_local_operators_preserve_graphemes() {
         let mut editor = Editor::new();
         editor.event(Event::Paste("hello\r\ne\u{301}🍊x\x1b".into()));
@@ -1127,6 +1203,55 @@ mod tests {
         assert_eq!(editor.text(), "> a12z\n> b34z\n> c56z");
         editor.keys("u");
         assert_eq!(editor.text(), "a12z\nb34z\nc56z");
+    }
+
+    #[test]
+    fn block_insertion_keeps_splices_exact_while_the_caret_follows_joined_emoji() {
+        for (source, start, command) in [
+            ("👩💻", "l", "jI"),
+            ("👩💻", "", "jA"),
+            ("👩x💻", "l", "jc"),
+        ] {
+            let mut editor = Editor::new();
+            let original = format!("{source}\n{source}");
+            editor.event(Event::Paste(original.clone()));
+            editor.keys("\x1bgg0");
+            editor.keys(start);
+            editor.control('v');
+            editor.keys(command);
+            editor.keys("\u{200d}");
+            assert_eq!(editor.text(), "👩‍💻\n👩‍💻");
+            assert_eq!(editor.vim.state.at, "👩‍💻".len());
+            editor.event(Event::Key(KeyEvent::from(KeyCode::Backspace)));
+            assert_eq!(editor.text(), "👩💻\n👩💻");
+            assert_eq!(editor.vim.state.at, "👩".len());
+            editor.keys("\u{200d}\x1b");
+            assert_eq!(editor.vim.state.at, 0);
+            editor.keys("u");
+            assert_eq!(editor.text(), original);
+            editor.control('r');
+            editor.keys("vy");
+            assert_eq!(editor.vim.register, "👩‍💻");
+        }
+    }
+
+    #[test]
+    fn block_delete_and_visual_replace_land_on_whole_graphemes() {
+        for (source, keys, joined) in [
+            ("🇦x🇷", "jd", "🇦🇷"),
+            ("👩x💻", "jr\u{200d}", "👩‍💻"),
+            ("(x", "jr\u{301}", "(\u{301}"),
+        ] {
+            let mut editor = Editor::new();
+            editor.event(Event::Paste(format!("{source}\n{source}")));
+            editor.keys("\x1bgg0l");
+            editor.control('v');
+            editor.keys(keys);
+            assert_eq!(editor.text(), format!("{joined}\n{joined}"));
+            assert_eq!(editor.vim.state.at, 0);
+            editor.keys("vy");
+            assert_eq!(editor.vim.register, joined);
+        }
     }
 
     #[test]

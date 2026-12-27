@@ -1,6 +1,8 @@
 //! The same init.lua configures a daemon, its clients, or both in one process.
 use super::*;
 
+mod wire;
+
 const ROLES: [Role; 3] = [Role::Combined, Role::Daemon, Role::Client];
 
 /// What a user writes, with registrations for both sides at the top level.
@@ -13,7 +15,7 @@ const INIT: &str = r#"
     naive.pack.add("naive.epic", { item_chars = 120 })
     naive.pack.add("naive.worktrees")
     naive.keymap.set("n", "<leader>x", naive.windows.zoom)
-    naive.keymap.set("n", "<leader>f", "projects.pick")
+    naive.keymap.set("n", "<leader>f", "<Cmd>projects.pick<CR>")
     require("naive.modal").text.normal.Z = "line"
     naive.modal.operator("m", function() end)
     naive.commands.add("hello", function() naive.notify("Hello") end, { desc = "Greet" })
@@ -115,6 +117,7 @@ impl Pair {
                 receive = naive.bridge._attach(function(message, peer)
                   sent[#sent + 1] = naive.json.encode({ message = message, peer = peer })
                 end)
+                if naive.role == "daemon" then naive.bridge._peer("client-1", true) end
                 "#,
             );
         }
@@ -258,6 +261,12 @@ fn a_call_for_the_other_side_names_the_role_and_the_wrapper() {
             "on_client",
         ),
         (
+            Role::Daemon,
+            "naive.registers.get()",
+            "naive.registers",
+            "on_client",
+        ),
+        (
             Role::Client,
             "naive.tools.call()",
             "naive.tools.call",
@@ -285,6 +294,16 @@ fn registrations_for_the_other_side_do_nothing() {
         for _, tool in ipairs(naive.tools.list("/work")) do found[tool.name] = true end
         assert(found.hello and found.start_epic and found.delegate_task)
         eq(0, #naive.commands.complete("hello"))
+        local weak = setmetatable({}, { __mode = "v" })
+        local function register()
+          local function setup() end
+          weak[1] = setup
+          return naive.keymap.after_setup(setup)
+        end
+        local stop = register()
+        collectgarbage("collect")
+        assert(weak[1] == nil, "the daemon retained a client keymap hook")
+        stop()
         "#,
     );
     let mut client = Side::new(INIT, Role::Client);
@@ -518,12 +537,12 @@ fn an_earlier_connection_cannot_deliver_or_answer_anything() {
         "#,
     );
     pair.daemon.lua(
-        r#"assert(finish) old({ type = "event", topic = "demo.event", payload = "in flight" })"#,
+        r#"assert(finish) old({ type = "event", topic = "demo.event", payload = "in flight" }, "client-1")"#,
     );
     pair.connect();
     pair.daemon.lua(
         r#"
-        old({ type = "event", topic = "demo.event", payload = "after" })
+        old({ type = "event", topic = "demo.event", payload = "after" }, "client-1")
         finish()
         eq({}, sent)
         receive({ type = "event", topic = "demo.event", payload = "new" }, "client-1")
@@ -626,6 +645,31 @@ const SESSIONS: &str = r#"
     end
 "#;
 
+const WORKTREES: &str = r#"
+        naive.pack.add("naive.worktrees", { cleanup = { ["/work"] = { command = { "/tools/clean" } } } })
+    "#;
+
+const CHECKOUT: &str = r#"
+        sessions[2] = { id = 2, uuid = "s2", cwd = "/trees/old", root = "/work", ready = true, status = "done",
+          background = 0, updated_at = 1000000, links = {} }
+        naive.terminals.list = function() return {} end
+        cleaned = {}
+        naive.system = function(argv, opts)
+          local out = ""
+          if argv[2] == "worktree" then
+            out = "worktree /work\0branch refs/heads/main\0\0worktree /trees/old\0branch refs/heads/old\0\0"
+          elseif argv[2] == "rev-parse" then
+            out = "/trees/old\n/work/.git\n"
+          elseif argv[1] == "du" then
+            out = "2048\t/trees/old\n"
+          else
+            eq({ "/tools/clean" }, argv)
+            cleaned[#cleaned + 1] = opts.cwd
+          end
+          return { code = 0, stdout = out, stderr = "" }
+        end
+        "#;
+
 impl Pair {
     fn with_sessions(source: &str) -> Self {
         let mut pair = Self::new(source);
@@ -707,18 +751,7 @@ fn an_epic_keeps_its_notes_in_the_daemon_and_shows_them_in_the_client() {
 
 #[test]
 fn epic_notes_that_arrive_late_show_their_sections() {
-    let mut pair = Pair::with_sessions(
-        r#"
-        naive.on_client(function()
-          local register = naive.resources.register
-          function naive.resources.register(scheme, provider)
-            if scheme == "epic" then epic_view = provider end
-            return register(scheme, provider)
-          end
-        end)
-        naive.pack.add("naive.epic")
-        "#,
-    );
+    let mut pair = Pair::with_sessions(r#"naive.pack.add("naive.epic")"#);
     pair.daemon.lua(
         r##"
         require("naive.epic").directory = "/far/epics"
@@ -728,46 +761,65 @@ fn epic_notes_that_arrive_late_show_their_sections() {
     pair.client.lua(
         r#"
         sessions[1].links["epic:notes"] = "a"
-        view = epic_view.open("epic://a")
-        function shown()
-          local found = {}
-          local function walk(value)
-            if type(value) == "string" then found[#found + 1] = value end
-            if type(value) == "table" then for _, item in pairs(value) do walk(item) end end
-          end
-          walk(view.render({ id = 1, width = 80, height = 30 }))
-          return table.concat(found, "\n")
-        end
-        assert(not shown():find("Port tokens", 1, true))
+        local resource = naive.resources.get_or_create { uri = "epic://a", scope = "client" }
+        naive.ui.root(function() return naive.ui.windows { key = "notes", resource = resource } end)
         "#,
     );
+    let shown = |client: &mut Side| {
+        let panes = client.runtime.compose(&mut client.app, 80, 30);
+        let mut text = String::new();
+        for pane in panes {
+            let heading = pane.text.iter().flat_map(|t| &t.lines);
+            let rows = pane
+                .list
+                .iter()
+                .flat_map(|l| &l.rows)
+                .flat_map(|r| &r.lines);
+            for line in heading.chain(rows).chain(
+                pane.document
+                    .iter()
+                    .flat_map(|d| d.rows.iter().map(|r| &r.line)),
+            ) {
+                for span in &line.spans {
+                    text.push_str(&span.text);
+                }
+                text.push('\n');
+            }
+        }
+        text
+    };
+    assert!(!shown(&mut pair.client).contains("Port tokens"));
     pair.settle();
+    let text = shown(&mut pair.client);
+    for part in ["Move login", "Plan", "Port tokens"] {
+        assert!(text.contains(part), "{text}");
+    }
+    let edit = |client: &mut Side| {
+        let cmd = PendingKeys::default()
+            .push_for(&client.app, 'e', |_| panic!("expected a buffer mapping"))
+            .unwrap();
+        run(&mut client.runtime, &mut client.app, cmd);
+        client.check();
+    };
     pair.client.lua(
         r#"
-        local text = shown()
-        for _, part in ipairs({ "Move login", "Plan", "Port tokens" }) do
-          assert(text:find(part, 1, true), text)
-        end
-        local function edit()
-          local function find(node)
-            if type(node) ~= "table" then return end
-            if type(node.keys) == "table" and node.keys.e then return node.keys.e end
-            for _, item in pairs(node) do
-              local key = find(item)
-              if key then return key end
-            end
-          end
-          find(view.render({ id = 1, width = 80, height = 30 }))()
-        end
-        local opened, notices = {}, {}
+        opened, notices = {}, {}
         require("naive.editor").open = function(path) opened[#opened + 1] = path return true end
         naive.notify = function(text) notices[#notices + 1] = text end
         naive.host.remote = true
-        edit()
+        "#,
+    );
+    edit(&mut pair.client);
+    pair.client.lua(
+        r#"
         eq({ "These notes are on another computer · /far/epics/a.md" }, notices)
         eq(0, #opened)
         naive.host.remote = false
-        edit()
+        "#,
+    );
+    edit(&mut pair.client);
+    pair.client.lua(
+        r#"
         eq({ "/far/epics/a.md" }, opened)
         "#,
     );
@@ -775,18 +827,7 @@ fn epic_notes_that_arrive_late_show_their_sections() {
 
 #[test]
 fn a_hidden_epic_cancels_its_poll() {
-    let mut pair = Pair::with_sessions(
-        r#"
-        naive.on_client(function()
-          local register = naive.resources.register
-          function naive.resources.register(scheme, provider)
-            if scheme == "epic" then epic_view = provider end
-            return register(scheme, provider)
-          end
-        end)
-        naive.pack.add("naive.epic")
-        "#,
-    );
+    let mut pair = Pair::with_sessions(r#"naive.pack.add("naive.epic")"#);
     pair.daemon
         .lua(r##"naive.fs.read = function() return "# Move login\n" end"##);
     pair.client.lua(
@@ -802,7 +843,13 @@ fn a_hidden_epic_cancels_its_poll() {
           armed[callback] = nil
           return cancel(callback)
         end
-        epic_view.open("epic://a").setup({ on = function(_, name, callback) on[name] = callback end })
+        local listen = naive.resources.on
+        function naive.resources.on(resource, name, callback, ...)
+          on[name] = callback
+          return listen(resource, name, callback, ...)
+        end
+        resource = naive.resources.get_or_create { uri = "epic://a", scope = "client" }
+        naive.resources.on = listen
         on.visible()
         "#,
     );
@@ -823,32 +870,8 @@ fn a_hidden_epic_cancels_its_poll() {
 
 #[test]
 fn worktrees_are_measured_and_cleaned_by_the_daemon() {
-    let init = r#"
-        naive.pack.add("naive.worktrees", { cleanup = { ["/work"] = { command = { "/tools/clean" } } } })
-    "#;
-    let mut pair = Pair::with_sessions(init);
-    pair.daemon.lua(
-        r#"
-        sessions[2] = { id = 2, uuid = "s2", cwd = "/trees/old", root = "/work", ready = true, status = "done",
-          background = 0, updated_at = 1000000, links = {} }
-        naive.terminals.list = function() return {} end
-        cleaned = {}
-        naive.system = function(argv, opts)
-          local out = ""
-          if argv[2] == "worktree" then
-            out = "worktree /work\0branch refs/heads/main\0\0worktree /trees/old\0branch refs/heads/old\0\0"
-          elseif argv[2] == "rev-parse" then
-            out = "/trees/old\n/work/.git\n"
-          elseif argv[1] == "du" then
-            out = "2048\t/trees/old\n"
-          else
-            eq({ "/tools/clean" }, argv)
-            cleaned[#cleaned + 1] = opts.cwd
-          end
-          return { code = 0, stdout = out, stderr = "" }
-        end
-        "#,
-    );
+    let mut pair = Pair::with_sessions(WORKTREES);
+    pair.daemon.lua(CHECKOUT);
     pair.client.lua(
         r#"
         naive.system = function() error("looked at the wrong computer") end
@@ -990,6 +1013,7 @@ fn only_the_daemon_prepares_the_directory_of_a_session() {
                 ),
                 role,
             );
+            side.app.record_workspace_commands(role == Role::Client);
             let new = naive_client::NewSession {
                 prompt: Some("fix it".into()),
                 prepare: true,
@@ -1009,13 +1033,18 @@ fn only_the_daemon_prepares_the_directory_of_a_session() {
                 _ => r#"eq({ "hook", "/work" }, ran)"#,
             });
             if role == Role::Client {
+                side.app.take_workspace_commands();
                 side.lua(
                     r#"
                     fails("wrap in naive.on_daemon", naive.sessions.prepare, 1)
-                    fails("wrap in naive.on_daemon", naive.sessions.place, 1, { cwd = "/work" })
+                    fails("wrap in naive.on_daemon", naive.sessions.place, 1, { cwd = "/elsewhere" })
                     eq({}, ran)
                     "#,
                 );
+                let session = side.app.current().unwrap();
+                assert_eq!(session.directory, std::path::Path::new("/work"));
+                assert!(session.queued());
+                assert!(side.app.take_workspace_commands().is_empty());
             }
         }
     }
@@ -1202,4 +1231,34 @@ fn a_daemon_controls_its_notices_of_any_kind() {
     pair.daemon.lua("notice:close()");
     pair.settle();
     assert_eq!(shown(&pair), None);
+}
+
+#[test]
+fn client_lua_actions_record_workspace_edits_in_order() {
+    use naive_client::WorkspaceCommand;
+    let mut side = Side::new("", Role::Client);
+    side.app.open("/work".into());
+    let session = side.app.current().unwrap().uuid;
+    side.app.record_workspace_commands(true);
+    side.lua(r#"naive.sessions.set_title(1, "  review  ")"#);
+    side.lua(r#"naive.sessions.set_stage(1, "ready")"#);
+    side.lua(r#"naive.sessions.set_link(1, "pr", "open")"#);
+    assert_eq!(
+        side.app.take_workspace_commands(),
+        [
+            WorkspaceCommand::SetTitle {
+                session,
+                title: Some("review".into())
+            },
+            WorkspaceCommand::SetStage {
+                session,
+                stage: Some("ready".into())
+            },
+            WorkspaceCommand::SetLink {
+                session,
+                key: "pr".into(),
+                value: Some("open".into())
+            },
+        ]
+    );
 }

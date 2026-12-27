@@ -63,6 +63,11 @@ function M.actions(kind, text)
   return actions
 end
 
+--- Windows can share what it finds, because it only reads its arguments. This
+--- holds for this very function. One that wraps it can depend on the window.
+---@private
+M._shared = M.actions
+
 ---@alias Naive.LinkHandler fun(link: string, position: Naive.FilePosition): boolean?
 ---@type Naive.LinkHandler[]
 local handlers = {}
@@ -92,8 +97,11 @@ end
 
 function M.external(link)
   link = resolve(link)
-  if naive.host.remote and link:sub(1, 1) == "/" then
-    return naive.notify("This file is on another computer · " .. link)
+  if link:sub(1, 1) == "/" and naive.role == "client" then
+    local session = naive.sessions.list({ active = true })[1]
+    if naive.host.remote or (session and session.host) then
+      return naive.notify("This file is on another computer · " .. link)
+    end
   end
   if not program then
     local platform = naive.system({ "uname", "-s" }, { cwd = "/" })

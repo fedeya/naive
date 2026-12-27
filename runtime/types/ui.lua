@@ -20,7 +20,12 @@
 ---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
 
 ---@class Naive.StyledLine
+---@field suffix? Naive.Span Visible after the final wrap when returned by document decoration.
+---@field prefix? string Structural prefix on a logical Markdown line.
+---@field continuation? string Equal-width prefix after a soft break.
+---@field rule? boolean A horizontal line sized by the reader.
 ---@field images? string[] Image source URLs reported by ui.html.
+---@field image_alts? string[] Corresponding labels in logical HTML lines.
 ---@field heading? integer Level of the Markdown or HTML heading on this row, from 1 to 6.
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
 ---@field width? integer Width in cells of a row from ui.image_rows.
@@ -39,6 +44,8 @@
 ---@field new_line? integer
 
 ---@class Naive.DiffRow: Naive.StyledLine
+---@field gutter? string Number and sign in a logical projection.
+---@field body? string Original text without the sign.
 ---@field kind Naive.DiffKind
 ---@field old_line? integer
 ---@field new_line? integer
@@ -302,6 +309,7 @@
 ---@field render fun(ctx: Naive.FloatContext): Naive.FloatView
 ---@field keys? Naive.FloatKeys
 ---@field text? string Initial contents of the text field.
+---@field multiline? boolean Allow newlines in this dialog’s field.
 ---@field mode? "insert"|"normal" Insert by default.
 ---@field on_change? fun(text: string)
 ---@field on_close? fun() The user dismissed the float without one of its keys.
@@ -393,6 +401,10 @@
 ---@field update fun(self: Naive.Notification, content: string|Naive.Node, opts?: Naive.NotificationOptions)
 ---@field close fun(self: Naive.Notification)
 
+---@class Naive.PromptOptions
+---@field on_change? fun(text: string) Runs after each edit.
+---@field view? fun(ctx: Naive.FloatContext, field: Naive.Node): Naive.FloatView Replace the dialog around the field.
+
 ---@class Naive.PassiveContext
 ---@field width integer
 ---@field height integer
@@ -407,7 +419,18 @@
 ---@class Naive.StaticFloat: Naive.FloatView
 ---@field focusable? boolean
 
+---@class Naive.DocumentRowPosition: Naive.DocumentPosition
+---@field row_index? integer One-based visual row within a media line.
+
 ---@class Naive.DocumentMount: Naive.Size
+---@field cursorline? boolean Highlight the current display row in addition to the cursor cell. Defaults to false.
+---@field on_link? fun(destination: string, row: Naive.DocumentRowPosition, column: integer) Handles clicks on inline destinations.
+---@field follow? boolean
+---@field filter? fun(item: string): boolean Include this item and consider its children. Replace the function when visibility changes.
+---@field navigate? {from?: Naive.Document, item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
+---@field decorate? fun(pos: Naive.DocumentRowPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
+---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
+---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
 ---@field key string
 ---@field buffer Naive.Document
 ---@field title? string
@@ -416,6 +439,8 @@
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
+---@field document_row fun(reader: string|Naive.ReaderId, target: string|Naive.DocumentPosition): {x: integer, y: integer, width: integer}?
+---@field document_action fun(reader: string|Naive.ReaderId, run: fun(ctx: Naive.DocumentAction)): boolean, "stale"? Act on a reader from outside its mappings. False if it is not on screen or, with "stale", if it changed since the last frame.
 ---@field parts fun(entries: table[]): Naive.Parts
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root
@@ -431,13 +456,13 @@
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
 ---@field text fun(text: Naive.Lines|Naive.TextRenderer|Naive.TranscriptFooter, opts?: Naive.TextOptions): Naive.Node
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer, cell?: Naive.CellSize): Naive.StyledLine[] Fit to the reader's cell size. Omit cell for the 1:2 text aspect.
----@field html fun(html: string, width: integer): Naive.StyledLine[] Render local HTML without fetching resources.
+---@field html fun(html: string, width: integer?, opts?: {logical?: boolean}): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
----@field markdown fun(text: string, width: integer, opts?: {bold?: boolean, styles?: table<string, Naive.Style>}): Naive.StyledLine[]
+---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
----@field diff fun(patch: string|Naive.DiffLine[], width: integer, opts?: {path?: string, language?: string, numbers?: boolean}): Naive.DiffRow[]
+---@field diff fun(patch: string|Naive.DiffLine[], width: integer?, opts?: {path?: string, language?: string, numbers?: boolean, logical?: boolean}): Naive.DiffRow[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
----@field input (fun(spec: Naive.Input): Naive.Node)|(fun(prompt: string): string?)
+---@field input (fun(spec: Naive.Input): Naive.Node)|(fun(prompt: string, initial?: string, opts?: Naive.PromptOptions): string?)
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
@@ -535,6 +560,7 @@ function ui.select(items, opts, choose) end
 ---@field children Naive.Node[]
 
 ---@class Naive.TranscriptTurn
+---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field session Naive.SessionId
 ---@field index integer
 ---@field prompt Naive.TranscriptItem
@@ -548,6 +574,7 @@ function ui.select(items, opts, choose) end
 ---@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
 
 ---@class Naive.TranscriptFooterContext
+---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history.
 ---@field window integer
 ---@field session Naive.SessionId
@@ -578,7 +605,7 @@ function ui.select(items, opts, choose) end
 ---@field on_click? fun(value: string)
 ---@field footer? Naive.TranscriptFooter Fixed rows and optional delay until the next redraw in milliseconds.
 ---@field render Naive.TranscriptProjection
----@field views { full: Naive.TranscriptProjection, compact: Naive.TranscriptProjection, minimal: Naive.TranscriptProjection }
+---@field views { full: Naive.TranscriptProjection, compact: Naive.TranscriptProjection, summary: Naive.TranscriptProjection, minimal: Naive.TranscriptProjection }
 ---@field invalidate fun() Refresh all projections after changing a captured value.
 ---@field progress table<string, Naive.Line> Activity labels by progress key. Omit a key to hide its label.
 ---@field spinner? Naive.Spinner Shown during a turn. Set to nil to hide it.

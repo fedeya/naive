@@ -56,20 +56,13 @@ text.normal = {
   i = "insert", a = "append", I = "first_insert", A = "end_insert",
   o = "below", O = "above", R = "replace", X = "backspace", J = "join",
   ["~"] = "case", x = "cut", s = "substitute", D = "cut_end", C = "change_end",
-  u = "undo", ["\18"] = "redo", ["\22"] = "block",
+  u = "undo", ["\18"] = "redo",
 }
-text.visual = { x = "delete", s = "change", I = "block_insert", A = "block_append", ["\22"] = "block" }
+text.visual = { x = "delete", s = "change", I = "block_insert", A = "block_append" }
 text.operators = { d = "delete", c = "change" }
-text.arguments = { f = "f", F = "F", t = "t", T = "T", r = "replace_char" }
-text.motions = {
-  h = "left", l = "right", j = "down", k = "up", gg = "first", G = "last",
-  ["0"] = "start", ["^"] = "nonblank", ["$"] = "end",
-  w = "word", W = "WORD", b = "back", B = "BACK", e = "end_word", E = "END_WORD",
-  [";"] = "again", [","] = "reverse",
-}
-defaults(text, "line")
-for key in ([=[wW()[]{}<>bB"']=]):gmatch(".") do
-  text.objects["i" .. key], text.objects["a" .. key] = "inner:" .. key, "around:" .. key
-end
+require("naive.text_keys")(text)
+text.field_motions = { j = "down", k = "up", gj = "row_down", gk = "row_up" }
+text.arguments.r = "replace_char"
+text.normal["."], text.visual["."] = "repeat", "ignore"
 
 return M

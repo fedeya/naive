@@ -176,13 +176,13 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
     for _ in 0..50 {
         let update = runtime.update(
             &mut app,
-            Msg::Agent(AgentEvent::Turn {
-                run: submission.run,
-                change: Change::Delta {
+            Msg::Agent(AgentEvent::turn(
+                submission.run,
+                Change::Delta {
                     item: "a".into(),
                     text: "x".into(),
                 },
-            }),
+            )),
         );
         assert!(update.redraw);
         runtime.compose(&mut app, 100, 14);
@@ -393,13 +393,13 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
     assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
     runtime.update(
         &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: submission.run,
-            change: Change::Started(naive_client::ConversationRef {
+        Msg::Agent(AgentEvent::turn(
+            submission.run,
+            Change::Started(naive_client::ConversationRef {
                 provider: "test".into(),
                 native_id: "a".into(),
             }),
-        }),
+        )),
     );
     assert_eq!(app.current().unwrap().draft, "second");
     assert_eq!(app.current().unwrap().turns.len(), 1);
@@ -831,6 +831,7 @@ fn lua_can_mount_a_live_terminal_without_a_session_and_detect_replacement() {
     let mut rt = config.runtime;
     let mut app = App::default();
     let shell = naive_client::TerminalSpec {
+        host: None,
         cwd: "/a".into(),
         argv: vec![],
     };
@@ -875,6 +876,7 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
     let mut rt = config.runtime;
     let mut app = App::default();
     let spec = TerminalSpec {
+        host: None,
         cwd: "/work".into(),
         argv: vec![],
     };
@@ -952,6 +954,7 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
         side_by_side: false,
     };
     let shell = TerminalSpec {
+        host: None,
         cwd: "/project".into(),
         argv: vec![],
     };
@@ -1042,13 +1045,13 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
     rt.lua.load("fail = false").exec().unwrap();
     rt.update(
         &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: submission.run,
-            change: Change::Delta {
+        Msg::Agent(AgentEvent::turn(
+            submission.run,
+            Change::Delta {
                 item: "answer".into(),
                 text: "sí".into(),
             },
-        }),
+        )),
     );
     assert_eq!(footer(&mut rt, &app), "paused answer 3");
     run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
@@ -1339,6 +1342,7 @@ fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
     let mut rt = parse("").unwrap().runtime;
     let mut app = App::default();
     let spec = TerminalSpec {
+        host: None,
         cwd: "/tmp".into(),
         argv: vec![],
     };
@@ -1404,7 +1408,7 @@ fn shell_exit_renumbers_the_agent_and_the_last_exit_leaves_a_usable_prompt() {
     assert_eq!(app.terminal_windows().count(), 0);
     assert_eq!(app.panel(), app.panels.prompt());
     assert_eq!(app.mode(), Mode::Insert);
-    assert!(matches!(app.open("/alpha".into()), Effect::Connect(_)));
+    assert!(matches!(app.open("/alpha".into()), Effect::Connect(..)));
 }
 
 #[test]
@@ -1419,16 +1423,16 @@ fn shell_first_respects_saved_drafts_and_side_chats() {
     let (mut app, first) = App::restore(app.saved_state());
     let rt = parse(r#"naive.g.default_tab = "shell""#).unwrap().runtime;
     rt.bind_hooks(&mut app);
-    assert!(matches!(app.dispatch(first), Effect::Connect(_)));
+    assert!(matches!(app.dispatch(first), Effect::Connect(..)));
     assert_eq!(app.current().unwrap().draft, "unfinished");
     app.dispatch(Command::SetDraft {
         session,
         text: String::new(),
     });
-    assert!(matches!(app.open("/work".into()), Effect::Connect(_)));
+    assert!(matches!(app.open("/work".into()), Effect::Connect(..)));
     assert!(matches!(
         app.create_child(session, Default::default()).unwrap().1,
-        Effect::Connect(_)
+        Effect::Connect(..)
     ));
     assert_eq!(app.mode(), Mode::Insert);
 }
@@ -1490,7 +1494,7 @@ fn passive_views_fit_the_screen_without_opening_an_editor() {
 fn list_keys_are_local_and_can_move_the_cursor_by_id() {
     let config = parse(
         r#"
-        naive.keymap.set("n", "q", "quit")
+        naive.keymap.set("n", "q", "<Cmd>quit<CR>")
         local ui = naive.ui
         ui.root(function(ctx)
           return ui.row { ui.surface(ctx.surfaces.transcript), ui.list {
@@ -1651,6 +1655,7 @@ fn terminal_tab_exit(floating: bool) {
     rt.compose(&mut app, 130, 25);
     app.show_terminal(
         TerminalSpec {
+            host: None,
             cwd: "/a".into(),
             argv: vec![],
         },
@@ -1714,6 +1719,7 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
     let home = app.panel();
     app.show_terminal(
         TerminalSpec {
+            host: None,
             cwd: "/work".into(),
             argv: vec![],
         },
@@ -1877,6 +1883,7 @@ fn resources_follow_visibility_and_owner_lifetime_across_tabs_and_exit() {
     rt.compose(&mut app, 120, 30);
     app.show_terminal(
         TerminalSpec {
+            host: None,
             cwd: "/one".into(),
             argv: vec![],
         },
@@ -2089,7 +2096,7 @@ fn a_deferred_document_replacement_refreshes_the_same_reader() {
     let next = &runtime.compose(&mut app, 80, 20)[0];
     assert_eq!(panel, next.id);
     assert_eq!(
-        next.list.as_ref().unwrap().rows[0].lines[0].spans[0].text,
+        next.document.as_ref().unwrap().rows[0].line.spans[0].text,
         "Ready"
     );
 }
@@ -2116,7 +2123,7 @@ fn document_actions_require_the_presented_revision_and_reader() {
     let mut app = App::default();
     let first = &runtime.compose(&mut app, 80, 20)[0];
     let panel = first.id;
-    let old = first.list.as_ref().unwrap().rows[0].key.clone();
+    let old = first.document.as_ref().unwrap().rows[0].key.clone();
     runtime.lua.load("stale()").exec().unwrap();
     run(
         &mut runtime,
@@ -2125,7 +2132,7 @@ fn document_actions_require_the_presented_revision_and_reader() {
     );
     assert_eq!(notification(&runtime), None);
     let next = &runtime.compose(&mut app, 70, 20)[0];
-    let fresh = next.list.as_ref().unwrap().rows[0].key.clone();
+    let fresh = next.document.as_ref().unwrap().rows[0].key.clone();
     run(
         &mut runtime,
         &mut app,
@@ -2143,7 +2150,7 @@ fn document_actions_require_the_presented_revision_and_reader() {
 
 #[test]
 fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() {
-    let mut runtime = parse(r#"
+    let config = parse(r#"
         local ui = naive.ui
         local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "large")
         local items = {}
@@ -2155,47 +2162,298 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
         ui.root(function() return ui.row {
           ui.document {key="a", buffer=b}, ui.document {key="b", buffer=b}
         } end)
-    "#).unwrap().runtime;
-    runtime
-        .lua
-        .load(
-            r#"
-        local lent = ...
-        local wrap = lent.wrap_source
-        wraps = 0
-        lent.wrap_source = function(...) wraps = wraps + 1; return wrap(...) end
-    "#,
-        )
-        .call::<()>(runtime.lent.clone())
-        .unwrap();
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    use crate::document::layout::WRAPS;
+    WRAPS.with_borrow_mut(|w| w.clear());
     let mut app = App::default();
+    app.keymap = config.keymap;
     let panes = runtime.compose(&mut app, 100, 25);
     let (a, b) = (panes[0].id, panes[1].id);
     run(&mut runtime, &mut app, Command::FocusPanel(a));
     runtime.compose(&mut app, 100, 25);
-    let start = runtime.lua.globals().get::<usize>("wraps").unwrap();
+    let start = WRAPS.with_borrow(|w| w.iter().map(|v| v.1).sum::<usize>());
     assert!(start >= 40000);
     let key = |app: &App, keys: &str| {
-        Command::ListKey(a, keys.into(), app.focused_list().unwrap().document)
+        let mut pending = naive_client::PendingKeys::default();
+        let mut chars = keys.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let action = pending.push_for(app, ch, |_| panic!("unexpected workspace binding"));
+            if chars.peek().is_none() {
+                return action.expect("complete document command");
+            }
+            assert!(action.is_none());
+        }
+        panic!("empty sequence")
     };
-    let delayed = key(&app, "<CR>");
+    let delayed = key(&app, "\r");
     for _ in 0..20 {
         let next = key(&app, "j");
         run(&mut runtime, &mut app, next);
         runtime.compose(&mut app, 100, 25);
     }
-    assert_eq!(runtime.lua.globals().get::<usize>("wraps").unwrap(), start);
+    assert_eq!(
+        WRAPS.with_borrow(|w| w.iter().map(|v| v.1).sum::<usize>()),
+        start
+    );
     run(&mut runtime, &mut app, delayed);
     assert_eq!(notification(&runtime), None);
-    let other = key(&app, "<CR>");
+    let other = key(&app, "\r");
     run(&mut runtime, &mut app, Command::FocusPanel(b));
     run(&mut runtime, &mut app, other);
     assert_eq!(notification(&runtime), None);
     run(&mut runtime, &mut app, Command::FocusPanel(a));
     runtime.compose(&mut app, 100, 25);
-    let fresh = key(&app, "<CR>");
+    let fresh = key(&app, "\r");
     run(&mut runtime, &mut app, fresh);
     assert_eq!(notification(&runtime).as_deref(), Some("11"));
+    let warm = std::time::Instant::now();
+    for seq in ["G", "0", "w", "k", "0", "w", "v", "iw", "y", "gg"] {
+        let action = key(&app, seq);
+        run(&mut runtime, &mut app, action);
+        runtime.compose(&mut app, 100, 25);
+    }
+    eprintln!(
+        "warm document commands and composition: {:?}",
+        warm.elapsed()
+    );
+    runtime
+        .lua
+        .load("assert(require('naive.objects').get().text == '10000')")
+        .exec()
+        .unwrap();
+    assert_eq!(
+        WRAPS.with_borrow(|w| w.iter().map(|v| v.1).sum::<usize>()),
+        start
+    );
+}
+
+fn media_viewport(keys: &str, height: u16, first: bool) -> Vec<Option<usize>> {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render=function() end }, "gallery")
+        local image = { id="photo", lines={{id="image",media={width_px=1,height_px=1,max_rows=6}}} }
+        local title = { id="title", lines={{id="body",text="Title"}} }
+        function photos(first)
+          b:replace(first and {image, title} or {title, image})
+        end
+        ui.root(function() return ui.document { key="photos", buffer=b } end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    runtime
+        .lua
+        .globals()
+        .get::<mlua::Function>("photos")
+        .unwrap()
+        .call::<()>(first)
+        .unwrap();
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime.compose(&mut app, 40, height)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    let mut pending = PendingKeys::default();
+    for key in keys.chars() {
+        runtime.compose(&mut app, 40, height);
+        if let Some(cmd) = pending.push_for(&app, key, |_| panic!("unexpected workspace binding")) {
+            run(&mut runtime, &mut app, cmd);
+        }
+    }
+    runtime.compose(&mut app, 40, height)[0]
+        .document
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .map(|row| row.geometry.row_index)
+        .collect()
+}
+
+#[test]
+fn media_logical_jumps_reset_the_strip() {
+    let last = "gjgjgjgjgj";
+    assert_eq!(media_viewport(last, 4, true), [3, 4, 5, 6].map(Some));
+    let jumps = ["gg", "1G"].map(|jump| media_viewport(&format!("{last}{jump}"), 4, true));
+    assert_eq!(jumps, [[1, 2, 3, 4].map(Some); 2]);
+}
+
+#[test]
+fn media_logical_moves_reveal_the_block_within_the_viewport() {
+    for key in ["j", "G"] {
+        for height in [4, 6] {
+            assert_eq!(
+                media_viewport(key, height, false),
+                (1..=usize::from(height)).map(Some).collect::<Vec<_>>()
+            );
+        }
+    }
+    assert_eq!(
+        media_viewport("gj", 4, false),
+        [None, Some(1), Some(2), Some(3)]
+    );
+}
+
+#[test]
+fn media_column_limit_matches_thumbnail_strips() {
+    let mut runtime = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render=function() end }, "gallery")
+        local photo = {width=1600,height=300,columns=2,rows=1,rgba="/wAA/wAA//8="}
+        b:replace { { id="photo", lines={{id="image",
+          media={width_px=1600,height_px=300,max_columns=48,max_rows=10}}} } }
+        ui.root(function()
+          return ui.document {key="gallery",buffer=b,decorate=function(pos,width,cell)
+            return ui.image_rows(photo,math.min(width,48),10,cell)[pos.row_index]
+          end}
+        end)
+    "#).unwrap().runtime;
+    runtime.set_cell(Some((10, 20)));
+    let mut app = App::default();
+    for (width, height) in [(120, 5), (32, 3)] {
+        let panes = runtime.compose(&mut app, width, 12);
+        let rows = &panes[0].document.as_ref().unwrap().rows;
+        assert_eq!(rows.len(), height);
+        for (i, row) in rows.iter().enumerate() {
+            let strip = &row.line.graphics[0].1;
+            assert_eq!((strip.index as usize, strip.count as usize), (i, height));
+        }
+    }
+}
+
+#[test]
+fn document_cell_changes_remeasure_media_without_rewrapping_text() {
+    use crate::document::layout::WRAPS;
+    let mut runtime = parse(include_str!(
+        "../../../../../runtime/tests/document_media.lua"
+    ))
+    .unwrap()
+    .runtime;
+    WRAPS.with_borrow_mut(|w| w.clear());
+    let mut app = App::default();
+    let mut rows = |cell, counts: [usize; 2], measures| {
+        runtime.set_cell(cell);
+        let panes = runtime.compose(&mut app, 72, 20);
+        assert_eq!(panes.len(), 2);
+        let mut hits = vec![];
+        let mut expected = vec![];
+        for ((pane, count), key) in panes.iter().zip(counts).zip(["a", "b"]) {
+            let rows = &pane.document.as_ref().unwrap().rows;
+            assert_eq!(rows.len(), count + 2);
+            for (i, row) in rows[1..=count].iter().enumerate() {
+                let g = &row.geometry;
+                assert_eq!(
+                    (&*g.item, g.line.as_str(), g.byte, g.row_index),
+                    ("image", "photo", 0, Some(i + 1))
+                );
+                assert!(g.cells.is_empty());
+                let [(0, strip)] = row.line.graphics.as_slice() else {
+                    panic!("missing strip")
+                };
+                assert_eq!(
+                    (strip.cell, strip.index as usize, strip.count as usize),
+                    (cell.unwrap_or((1, 2)), i, count)
+                );
+                hits.push(Command::ClickItem(pane.id, row.key.clone(), 5));
+                expected.push(format!("{key}/image/photo/0"));
+            }
+            let after = &rows[count + 1];
+            assert!(after.line.graphics.is_empty() && after.geometry.row_index.is_none());
+            hits.push(Command::ClickItem(pane.id, after.key.clone(), 0));
+            expected.push(format!("{key}/after/caption/0"));
+        }
+        for action in hits {
+            run(&mut runtime, &mut app, action);
+            runtime.compose(&mut app, 72, 20);
+        }
+        assert_eq!(
+            runtime.lua.globals().get::<Vec<String>>("clicks").unwrap(),
+            expected
+        );
+        runtime.lua.load("clicks = {}").exec().unwrap();
+        WRAPS.with_borrow(|w| {
+            assert_eq!(w.iter().map(|v| v.2).sum::<usize>(), 4);
+            assert_eq!(w.iter().filter(|v| &*v.0 == "image").count(), measures);
+        });
+    };
+    rows(None, [10, 8], 2);
+    rows(Some((9, 18)), [10, 8], 4);
+    rows(Some((9, 18)), [10, 8], 4);
+    rows(Some((10, 18)), [10, 9], 6);
+    rows(Some((10, 24)), [8, 7], 8);
+    rows(None, [10, 8], 10);
+}
+
+#[test]
+fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "report")
+        local image = {id="chart",parent="section",lines={{id="plot",
+          media={width_px=2,height_px=1,max_rows=10,alt="Café 界"}}}}
+        local items = {{id="section",lines={{id="header",text="Chart"}}},image}
+        for i=1,15 do
+          items[#items+1]={id=tostring(i),lines={{id="body",text="Text 界 sample "..i}}}
+        end
+        b:replace(items)
+        local revision = b.revision
+        naive.keymap.set({"n","x"}, "X", function(ctx)
+          assert(b.revision == revision)
+          local a,c = ctx.anchor,ctx.cursor
+          snapshot = table.concat({ctx.mount,tostring(ctx.reader:folded("section")),
+            ctx.top.item,c.item,c.line,c.byte,a and a.byte or "-"}, "/")
+        end,{buffer=b})
+        ui.root(function()
+          return ui.row {ui.document {key="a",buffer=b},ui.document {key="b",buffer=b}}
+        end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    use crate::document::layout::WRAPS;
+    WRAPS.with_borrow_mut(|w| w.clear());
+    runtime.set_cell(Some((9, 18)));
+    let panes = runtime.compose(&mut app, 80, 8);
+    let (a, b) = (panes[0].id, panes[1].id);
+    let lua = runtime.lua.clone();
+    let mut check = |panel, cell, keys: &str, expected| {
+        runtime.set_cell(cell);
+        runtime.compose(&mut app, 80, 8);
+        run(&mut runtime, &mut app, Command::FocusPanel(panel));
+        runtime.compose(&mut app, 80, 8);
+        let mut pending = PendingKeys::default();
+        for key in keys.chars() {
+            if let Some(command) = pending.push_for(&app, key, |_| panic!("unexpected binding")) {
+                run(&mut runtime, &mut app, command);
+                runtime.compose(&mut app, 80, 8);
+            }
+        }
+        assert_eq!(
+            runtime.lua.globals().get::<String>("snapshot").unwrap(),
+            expected
+        );
+    };
+    check(b, Some((9, 18)), "zaX", "b/true/section/section/header/0/-");
+    check(a, Some((9, 18)), "G0wwviwX", "a/false/8/15/body/14/9");
+    check(a, Some((10, 24)), "X", "a/false/8/15/body/14/9");
+    check(a, None, "Xy", "a/false/8/15/body/14/9");
+    lua.load("assert(require('naive.objects').get().text == 'sample')")
+        .exec()
+        .unwrap();
+    check(a, None, "ggjX", "a/false/chart/chart/plot/0/-");
+    check(a, None, "yyjX", "a/false/chart/1/body/0/-");
+    lua.load("assert(require('naive.objects').get().text == 'Café 界')")
+        .exec()
+        .unwrap();
+    check(a, None, "k9gjX", "a/false/chart/chart/plot/0/-");
+    check(a, Some((10, 24)), "X", "a/false/chart/chart/plot/0/-");
+    check(a, Some((10, 24)), "gjX", "a/false/chart/1/body/0/-");
+    check(a, Some((10, 24)), "gkvyX", "a/false/chart/chart/plot/0/-");
+    check(b, Some((10, 24)), "X", "b/true/section/section/header/0/-");
+    WRAPS.with_borrow(|w| assert_eq!(w.iter().filter(|v| &*v.0 == "chart").count(), 5));
+    runtime
+        .lua
+        .load("assert(require('naive.objects').get().text == 'Café 界')")
+        .exec()
+        .unwrap();
 }
 
 #[test]
@@ -2276,4 +2534,431 @@ fn loaders_publish_only_successful_render_requests_and_coalesce_before_dispatch(
     rt.update(&mut app, Msg::Timer);
     run(rt, &mut app, leader_callback(&config.keymap, 'b'));
     assert_eq!(notification(rt).as_deref(), Some("item101"));
+}
+
+#[test]
+fn document_stream_keeps_untouched_items_and_both_readers() {
+    use crate::document::layout::WRAPS;
+    let config = parse(include_str!(
+        "../../../../../runtime/tests/document_stream.lua"
+    ))
+    .unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    WRAPS.with_borrow_mut(|w| w.clear());
+    let panes = runtime.compose(&mut app, 123, 20);
+    assert_eq!((panes[0].bounds.width, panes[1].bounds.width), (80, 43));
+    let b = panes[1].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(b));
+    runtime.compose(&mut app, 123, 20);
+    let mut pending = PendingKeys::default();
+    let mut samples = vec![];
+    let renders = runtime.lua.globals().get::<usize>("renders").unwrap();
+    for ch in "lvll"
+        .chars()
+        .chain(std::iter::repeat_n('Z', 51))
+        .chain(['X'])
+    {
+        let command = pending
+            .push_for(&app, ch, |_| panic!("unexpected workspace binding"))
+            .unwrap();
+        if ch == 'Z' && samples.is_empty() {
+            assert_eq!(
+                runtime.lua.globals().get::<usize>("renders").unwrap(),
+                renders
+            );
+            WRAPS.with_borrow_mut(|w| {
+                assert_eq!(w.len(), 8000);
+                w.clear()
+            });
+        }
+        let now = std::time::Instant::now();
+        run(&mut runtime, &mut app, command);
+        let panes = runtime.compose(&mut app, 123, 20);
+        let elapsed = now.elapsed();
+        let a = panes[0].document.as_ref().unwrap();
+        let last = a.rows.last().unwrap();
+        assert_eq!(last.geometry.generation, a.generation);
+
+        assert_eq!(&*last.geometry.item, "4000");
+        assert_eq!(last.geometry.line, "5");
+        assert_eq!(a.navigation.as_ref().unwrap().selected, last.key);
+        if ch == 'Z' {
+            let n = samples.len();
+            assert_eq!(last.geometry.revision, n as u64 + 2);
+            let read = panes[1].document.as_ref().unwrap();
+            assert!(
+                read.rows
+                    .iter()
+                    .any(|r| r.selection.is_some() && &*r.geometry.item == "2000")
+            );
+            WRAPS.with_borrow_mut(|w| {
+                if n < 50 {
+                    assert_eq!(w.len(), 2);
+                    assert!(w.iter().all(|v| &*v.0 == "4000"));
+                    samples.push(elapsed);
+                } else {
+                    assert_eq!(w.len(), 100);
+                    assert!(w.iter().all(|v| v.0.starts_with('-')));
+                    eprintln!("prepend: {elapsed:?}");
+                }
+                w.clear()
+            });
+        }
+    }
+    assert!(runtime.lua.globals().get::<bool>("verified").unwrap());
+    samples.sort();
+    eprintln!(
+        "50 updates: p50 {:?} p95 {:?}, 0 untouched wraps",
+        samples[24], samples[47]
+    );
+}
+
+#[test]
+fn document_patch_is_atomic_and_moves_reuse_layout() {
+    use crate::document::layout::WRAPS;
+    let config=parse(r#"
+        local ui=naive.ui
+        local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},"log")
+        local function item(id,text)
+            return {id=id,lines={{id="body",text=text or id,prefix=ui.span("> ")}}}
+        end
+        local function initial() return {item("a"),item("b"),item("c")} end
+        b:replace(initial())
+        naive.keymap.set("n","X",function(ctx)
+            assert(ctx.reader:follow())
+            assert(not ctx.reader:follow(false))
+        end,{buffer=b})
+        naive.keymap.set("n","R",function(ctx)
+            assert(not ctx.reader:follow())
+            b:replace(initial())
+        end,{buffer=b})
+        naive.keymap.set("n","Z",function(ctx)
+            assert(not ctx.reader:follow())
+            local base=b.revision
+            assert(not b:patch(base-1,{removed={"c"}}))
+            assert(not pcall(b.patch,b,base,{updated={item("c","mutated")},moved={{id="b",index=8}}}))
+            assert(b:patch(base,{
+                updated={item("a","a\t界é")},
+                removed={"b"},moved={{id="c",index=1}},inserted={{item=item("d")}}
+            })==base+1)
+        end,{buffer=b})
+        naive.keymap.set("n","F",function(ctx) assert(ctx.reader:follow(true)) end,{buffer=b})
+        ui.root(function() return ui.document{key="log",buffer=b,follow=true} end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime.compose(&mut app, 80, 8)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    runtime.compose(&mut app, 80, 8);
+    WRAPS.with_borrow_mut(|w| w.clear());
+    let mut pending = PendingKeys::default();
+    for ch in ['X', 'R', 'Z', 'F'] {
+        let command = pending
+            .push_for(&app, ch, |_| panic!("expected mapping"))
+            .unwrap();
+        run(&mut runtime, &mut app, command);
+        let view = runtime.compose(&mut app, 80, 8)[0]
+            .document
+            .as_ref()
+            .unwrap();
+        if matches!(ch, 'X' | 'R') {
+            WRAPS.with_borrow(|w| assert!(w.is_empty()));
+            continue;
+        }
+        let rows = &view.rows;
+        assert_eq!(
+            rows.iter().map(|r| &*r.geometry.item).collect::<Vec<_>>(),
+            ["c", "a", "d"]
+        );
+        assert_eq!(rows[0].line.spans[1].text, "c");
+        assert_eq!(
+            &*rows[1].geometry.cells,
+            &[(2..3, 0..1), (3..6, 1..2), (6..8, 2..5), (8..9, 5..8)]
+        );
+        assert_eq!(
+            view.navigation.as_ref().unwrap().selected,
+            rows[if ch == 'F' { 2 } else { 0 }].key
+        );
+        WRAPS.with_borrow(|w| assert_eq!(w.iter().map(|v| &*v.0).collect::<Vec<_>>(), ["a", "d"]));
+    }
+}
+
+#[test]
+fn document_callbacks_refresh_sibling_text_after_handling_selecting_and_operating() {
+    let config=parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "report")
+        b:replace { { id = "item", lines = { { id = "line", text = "one two" } } } }
+        local status = "initial"
+        ui.root(function()
+          return ui.column {
+            ui.text({status}, { height = 1 }),
+            ui.document { key = "body", buffer = b },
+          }
+        end)
+        naive.keymap.set("n", "H", function(ctx)
+          status = "handled"
+          return ctx:handled()
+        end, { buffer = b })
+        naive.keymap.set("n", "Q", function(ctx)
+          return ctx:operator(function(value) status = "operator " .. value.text end)
+        end, { buffer = b })
+        naive.keymap.set("n", "S", function(ctx)
+          status = "selected"
+          local last = ctx.document:advance_bytes(ctx.cursor, 3)
+          ctx.reader:select(ctx:range(ctx.cursor, last, "character", "exclusive"))
+        end, { buffer = b })
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime
+        .compose(&mut app, 80, 10)
+        .iter()
+        .find(|p| p.document.is_some())
+        .unwrap()
+        .id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    runtime.compose(&mut app, 80, 10);
+    let mut pending = PendingKeys::default();
+    let mut labels = Vec::new();
+    for keys in ["H", "Qiw", "S"] {
+        for ch in keys.chars() {
+            if let Some(cmd) = pending.push_for(&app, ch, |_| panic!("expected document mapping")) {
+                run(&mut runtime, &mut app, cmd);
+                runtime.compose(&mut app, 80, 10);
+            }
+        }
+        let panes = runtime.compose(&mut app, 80, 10);
+        labels.push(
+            panes.iter().find_map(|p| p.text.as_ref()).unwrap().lines[0].spans[0]
+                .text
+                .clone(),
+        );
+    }
+    assert_eq!(labels, ["handled", "operator one", "selected"]);
+    assert_eq!(
+        runtime
+            .compose(&mut app, 80, 10)
+            .iter()
+            .find_map(|p| p.document.as_ref())
+            .unwrap()
+            .rows[0]
+            .selection,
+        Some(0..3)
+    );
+}
+
+#[test]
+fn document_row_tracks_wrapping_and_viewport_bounds() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "report")
+        b:replace {
+          { id = "title", lines = { { id = "text", text = string.rep("x", 48) } } },
+          { id = "reply", lines = { { id = "line", text = "" } } },
+        }
+        ui.root(function()
+          return ui.row {
+            ui.text("left", { width = 8 }),
+            ui.column {
+              ui.text("head", { height = 1 }),
+              ui.document { key = "body", buffer = b },
+            },
+          }
+        end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    for (width, rows) in [(80, 1), (40, 2)] {
+        let bounds = runtime
+            .compose(&mut app, width, 10)
+            .iter()
+            .find(|p| p.document.is_some())
+            .unwrap()
+            .bounds;
+        let row: (u16, u16, u16) = runtime
+            .lua
+            .load(
+                r#"
+            local row = naive.ui.document_row("body", "reply")
+            return row.x, row.y, row.width
+        "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(row, (bounds.x, bounds.y + rows, bounds.width));
+    }
+    runtime.compose(&mut app, 40, 3);
+    runtime
+        .lua
+        .load(
+            r#"
+        assert(naive.ui.document_row("body", "title"))
+        assert(not naive.ui.document_row("body", "reply"))
+        assert(not naive.ui.document_row("body", "missing"))
+    "#,
+        )
+        .exec()
+        .unwrap();
+}
+
+#[test]
+fn document_wheel_only_pauses_follow_when_the_viewport_moves() {
+    let config=parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "tail")
+        local function item(i) return { id = tostring(i), lines = { { id = "line", text = tostring(i) } } } end
+        local items = {}
+        for i = 1, 20 do items[i] = item(i) end
+        b:replace(items)
+        ui.root(function() return ui.document { key = "tail", buffer = b, follow = true } end)
+        naive.keymap.set("n", "X", function(ctx)
+          following = ctx.reader:follow()
+          b:patch(b.revision, { inserted = { { item = item(20 + b.revision) } } })
+        end, { buffer = b })
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime.compose(&mut app, 80, 8)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    runtime.compose(&mut app, 80, 8);
+    for (wheel, following, last) in [(3, true, "21"), (-3, false, "18")] {
+        run(&mut runtime, &mut app, Command::ScrollList(panel, wheel));
+        runtime.compose(&mut app, 80, 8);
+        let cmd = PendingKeys::default()
+            .push_for(&app, 'X', |_| panic!())
+            .unwrap();
+        run(&mut runtime, &mut app, cmd);
+        let view = runtime.compose(&mut app, 80, 8)[0]
+            .document
+            .as_ref()
+            .unwrap();
+        let tail = view.rows.last().unwrap();
+        assert_eq!(&*tail.geometry.item, last);
+        assert_eq!(view.navigation.as_ref().unwrap().selected, tail.key);
+        assert_eq!(
+            runtime.lua.globals().get::<bool>("following").unwrap(),
+            following
+        );
+    }
+}
+
+#[test]
+fn document_move_to_end_reports_the_last_grapheme() {
+    let config=parse(r#"
+        local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "report")
+        b:replace { { id = "item", lines = { { id = "line", text = "c" } } } }
+        naive.ui.root(function() return naive.ui.document { key = "body", buffer = b } end)
+        naive.keymap.set("n", "M", function(ctx)
+          local first, last = ctx.document:item_bounds("item")
+          assert(last.byte == 1 and ctx.document:slice(first, last) == "c")
+          ctx.reader:move(last)
+          moved = true
+        end, { buffer = b })
+        naive.keymap.set("n", "X", function(ctx) byte = ctx.cursor.byte end, { buffer = b })
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime.compose(&mut app, 80, 8)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    runtime.compose(&mut app, 80, 8);
+    for ch in ['M', 'X'] {
+        let cmd = PendingKeys::default()
+            .push_for(&app, ch, |_| panic!())
+            .unwrap();
+        run(&mut runtime, &mut app, cmd);
+        runtime.compose(&mut app, 80, 8);
+    }
+    assert!(runtime.lua.globals().get::<bool>("moved").unwrap());
+    assert_eq!(runtime.lua.globals().get::<usize>("byte").unwrap(), 0);
+}
+
+#[test]
+fn document_patch_rejects_invalid_arrays_without_publishing() {
+    parse(r#"
+        local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "log")
+        local item = { id = "item", lines = { { id = "line", text = "c" } } }
+        b:replace { item }
+        for _, ops in ipairs {
+          { updated = item },
+          { removed = { [2] = "item" } },
+          { inserted = { extra = true } },
+          { moved = { [1] = { id = "item" }, [3] = { id = "item" } } },
+          { updated = { [0] = item } },
+          { removed = "item" },
+        } do
+          assert(not pcall(b.patch, b, 1, ops), "accepted malformed " .. next(ops))
+          assert(b.revision == 1)
+        end
+        assert(b:patch(1, { updated = {}, removed = { "item" } }) == 2)
+    "#).unwrap();
+}
+
+#[test]
+fn document_drags_require_current_source_bytes_even_before_repaint() {
+    use naive_client::{DocumentPoint, DocumentSelection};
+    let mut runtime = parse(
+        r#"
+        local ui = naive.ui
+        local resource = naive.resources.create { render = function() end }
+        local b = naive.buffers.get_or_create(resource, "report")
+        function replace(text)
+          b:replace { {id="item", lines={{id="title", text=text}}} }
+        end
+        replace("a界🍊é")
+        ui.root(function() return ui.document {key="report", buffer=b} end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let pane = &runtime.compose(&mut app, 40, 12)[0];
+    let panel = pane.id;
+    let row = &pane.document.as_ref().unwrap().rows[0].geometry;
+    let point = |byte| DocumentPoint {
+        item: "item".into(),
+        line: "title".into(),
+        byte,
+        row_index: None,
+    };
+    let drag = |row: &naive_ui::SourceRow, byte| {
+        Command::SelectDocument(
+            panel,
+            Box::new(DocumentSelection {
+                generation: row.generation,
+                revision: row.revision,
+                anchor: point(1),
+                cursor: point(byte),
+            }),
+        )
+    };
+    let current = drag(row, 4);
+    let invalid = drag(row, 2);
+    let mut stale = current.clone();
+    if let Command::SelectDocument(_, range) = &mut stale {
+        range.revision += 1;
+    }
+    run(&mut runtime, &mut app, stale);
+    run(&mut runtime, &mut app, invalid);
+    assert_eq!(notification(&runtime), None);
+    runtime.lua.load("replace('changed')").exec().unwrap();
+    run(&mut runtime, &mut app, current);
+    assert_eq!(notification(&runtime), None);
+    let pane = &runtime.compose(&mut app, 40, 12)[0];
+    assert!(!app.visual_selection());
+    let fresh = drag(&pane.document.as_ref().unwrap().rows[0].geometry, 4);
+    run(&mut runtime, &mut app, fresh);
+    runtime.compose(&mut app, 40, 12);
+    assert!(!app.visual_selection());
+    runtime
+        .lua
+        .load(r#"assert(naive.registers.get().text == "hang")"#)
+        .exec()
+        .unwrap();
 }

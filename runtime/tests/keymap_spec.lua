@@ -27,11 +27,12 @@ t.it("replaces a running mapping and updates hints and previews after each actio
 end)
 
 map("n", "Y", function()
-  map("n", "<leader>yx", "transcript.follow")
-  del("n", "G")
+  map("n", "<leader>yx", "<Cmd>transcript.follow<CR>")
+  del("n", "G", {default=true})
+  del("n", "<leader>y")
 end)
 
-t.it("applies prefix conflicts and built-in remaps to the live map", function(app)
+t.it("applies prefix deletion and built-in remaps to the live map", function(app)
   app:feed("Y")
   t.eq(nil, hint(install))
   t.eq(",yx", hint("transcript.follow"))
@@ -75,6 +76,14 @@ local function refuses(message, ...)
   local ok, err = pcall(map, ...)
   assert(not ok and tostring(err):find(message, 1, true), tostring(err))
 end
-refuses("terminal mode", "n", "<C-h>", function() end, { expr = true })
-refuses("terminal mode", { "n", "t" }, "<C-h>", function() end, { expr = true })
+refuses("<Cmd>", "n", "X", "transcript.follow")
+refuses("<Cmd>", "n", "X", "quit")
 refuses("require a function", "t", "<C-h>", "panels.left", { expr = true })
+for _, key in ipairs { "<C-g>", "<CR>", "<Tab>", "<prefix>g" } do
+  refuses("printable", "n", key, "dw")
+  refuses("printable", "n", key, function() return "dw" end, { expr = true })
+  refuses("printable", "n", key, naive.motions.down)
+end
+map("n", "W", "w.e")
+refuses("printable", "x", "<C-g>", function() end)
+refuses("printable", "o", "<Tab>", function() end)

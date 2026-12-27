@@ -298,11 +298,7 @@ impl Tabpage {
         side_by_side: bool,
     ) -> WindowId {
         let next = panels.add_window(String::new(), ViewState::new(resource, None));
-        *self.tree.leaf(id).unwrap() = Tree::Split {
-            side_by_side,
-            share: Share(1, 2),
-            children: Box::new([Tree::Leaf(id), Tree::Leaf(next)]),
-        };
+        self.tree.split_leaf(id, next, side_by_side);
         next
     }
 
@@ -314,11 +310,10 @@ impl Tabpage {
         side_by_side: bool,
     ) -> Result<(WindowId, Bounds), &'static str> {
         let next = self.insert_leaf(panels, id, resource, side_by_side);
-        let (width, height) = self.tree.minimum();
-        if self.area.width < width || self.area.height < height {
+        if let Err(reason) = self.tree.check_size(self.area) {
             self.tree.remove(next);
             panels.retire(next);
-            return Err("Not enough space to split this window");
+            return Err(reason);
         }
         self.zoom = false;
         if self.overlay == Some(id) {
@@ -416,6 +411,22 @@ impl Tree {
         let target = other.first();
         *parent = other;
         Some(target)
+    }
+
+    fn split_leaf(&mut self, id: WindowId, next: WindowId, side_by_side: bool) {
+        *self.leaf(id).unwrap() = Tree::Split {
+            side_by_side,
+            share: Share(1, 2),
+            children: Box::new([Tree::Leaf(id), Tree::Leaf(next)]),
+        };
+    }
+
+    fn check_size(&self, area: Bounds) -> Result<(), &'static str> {
+        let (width, height) = self.minimum();
+        if area.width < width || area.height < height {
+            return Err("Not enough space to split this window");
+        }
+        Ok(())
     }
 
     fn minimum(&self) -> (u16, u16) {
@@ -649,6 +660,19 @@ impl App {
                 && (self.view.windows.visible.contains(&id) || group.tree.contains(id)))
             .then_some(id)
         })
+    }
+
+    pub(crate) fn check_split(&self, split: TerminalSplit) -> Result<(), &'static str> {
+        let group = self
+            .view
+            .windows
+            .tabs
+            .values()
+            .find(|g| g.tree.contains(split.target))
+            .ok_or("Focus a window first")?;
+        let mut tree = group.tree.clone();
+        tree.split_leaf(split.target, split.target, split.side_by_side);
+        tree.check_size(group.area)
     }
 
     pub(crate) fn attach_terminal(

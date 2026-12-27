@@ -1,0 +1,471 @@
+use crate::modal::Grammar;
+use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData, Value};
+use naive_client::modal::{Mode, Op, Shape};
+use naive_client::{App, ItemId, PanelId};
+use naive_ui::vim::{Cursor, Selection, Source, document::Document, search::Pattern};
+use naive_ui::{Bounds, DocumentRow, DocumentView, Line, Navigation, SourceRow};
+use std::rc::Rc;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use naive_ui::{Span, TextAction};
+use std::collections::HashMap;
+use std::sync::Arc;
+pub(crate) mod layout;
+mod reader;
+mod store;
+mod stream;
+mod table;
+use reader::Reader;
+use store::Store;
+
+pub(crate) struct Resolved(pub naive_client::ModalAction);
+impl UserData for Resolved {}
+
+pub(crate) fn name(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Character => "character",
+        Shape::Line => "line",
+        Shape::Block => "block",
+    }
+}
+
+fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<Option<Table>> {
+    let doc = &reader.layout.source;
+    let Some(at) = reader.cursor() else {
+        return Ok(None);
+    };
+    let mut anchor = reader.anchor();
+    let mut shape = reader.selection(at).map(|s| s.shape);
+    let mode = shape.map_or(Mode::Normal, Mode::Visual);
+    let cmd = match keys {
+        mlua::Value::UserData(data) => data.take::<Resolved>()?.0,
+        mlua::Value::String(keys) => {
+            let Some(cmd) = grammar.reader_command(&keys.to_str()?, mode)? else {
+                return Ok(None);
+            };
+            cmd
+        }
+        _ => return Ok(None),
+    };
+    let mut c = Cursor {
+        at,
+        layout: None,
+        display_row: reader.state.cursor.as_ref().map(|p| p.row),
+        goal: reader.state.goal,
+        find: reader.state.find,
+    };
+    let out = lua.create_table()?;
+    out.set("register", cmd.register.map(|ch| ch.to_string()))?;
+    match cmd.action {
+        Op::Put | Op::Before => {
+            out.set("put", cmd.count.max(1))?;
+            out.set("before", cmd.action == Op::Before)?;
+            return Ok(Some(out));
+        }
+        Op::Begin(kind) => {
+            anchor = Some(anchor.unwrap_or(at));
+            shape = Some(kind);
+        }
+        Op::End | Op::Cancel => {
+            anchor = None;
+            shape = None;
+        }
+        Op::Swap => {
+            if let Some(ref mut other) = anchor {
+                std::mem::swap(other, &mut c.at)
+            }
+        }
+        Op::Move if cmd.target.primitive() == "fold" => {
+            out.set("fold", true)?;
+            return Ok(Some(out));
+        }
+        Op::Move | Op::Select | Op::Yank | Op::Operator => {
+            let range = if cmd.action == Op::Yank && shape.is_some() {
+                reader.selection(at)
+            } else {
+                doc.resolve(&mut c, &cmd)
+            };
+            let Some(range) = range else {
+                if cmd.argument.is_some()
+                    && let Some((dir, arg)) = c.find
+                {
+                    out.set("find", format!("{dir}{arg}"))?;
+                    return Ok(Some(out));
+                }
+                return Ok(None);
+            };
+            if cmd.action == Op::Select {
+                anchor = Some(doc.normal(range.span.start));
+                shape = Some(range.shape);
+            } else if matches!(cmd.action, Op::Yank | Op::Operator) {
+                if shape.is_none() && range.is_empty() && range.shape == Shape::Character {
+                    return Ok(None);
+                }
+                out.set("text", doc.copy(&range))?;
+                if range.shape == Shape::Line {
+                    out.set("last_row", doc.position(range.span.end).0 + 1)?;
+                }
+                if cmd.action == Op::Operator {
+                    let span = lua.create_table()?;
+                    span.set("start", range.span.start)?;
+                    span.set("end", range.span.end)?;
+                    out.set("range", span)?;
+                    out.set("count", cmd.count.max(1))?;
+                    out.set("count_given", cmd.count != 0)?;
+                }
+                out.set("kind", name(range.shape))?;
+                c.at = doc.normal(range.span.start);
+                anchor = None;
+                shape = None;
+                c.goal = None;
+            }
+            let target = cmd.target.primitive();
+            if cmd.action == Op::Move && matches!(target, "first" | "last" | "up" | "down") {
+                c.display_row = None;
+                out.set("reveal_line", true)?;
+            }
+            out.set("target", target)?;
+        }
+        _ => return Ok(None),
+    }
+    let position = |p, hint: Option<usize>| -> Result<Table> {
+        let (row, byte) = doc.position(p);
+        let t = lua.create_table()?;
+        let row = hint
+            .filter(|&i| {
+                doc.line_number(i) == doc.line_number(row)
+                    && reader.layout.row(i).1.row_index.is_some()
+            })
+            .unwrap_or(row);
+        t.set("index", row + 1)?;
+        t.set("byte", byte)?;
+        Ok(t)
+    };
+    let old_anchor = reader.state.anchor.as_ref().map(|p| p.row);
+    let old_cursor = reader.state.cursor.as_ref().map(|p| p.row);
+    let (cursor_row, anchor_row) = if cmd.action == Op::Swap {
+        (old_anchor, old_cursor)
+    } else {
+        (c.display_row, old_anchor.or(old_cursor))
+    };
+    out.set("cursor", position(c.at, cursor_row)?)?;
+    out.set(
+        "anchor",
+        anchor.map(|p| position(p, anchor_row)).transpose()?,
+    )?;
+    out.set("shape", shape.map(name))?;
+    out.set("find", c.find.map(|(a, b)| format!("{a}{b}")))?;
+    if let Some((display, goal)) = c.goal {
+        out.set("goal", goal)?;
+        out.set("display", display)?;
+    }
+    Ok(Some(out))
+}
+
+pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
+    stream::install(lua, lent)?;
+    lent.set("reader_keys", grammar.reader_keys())?;
+    let grammar = Rc::downgrade(&grammar);
+
+    lent.set(
+        "document_store",
+        lua.create_function(|_, ()| Ok(Store::default()))?,
+    )?;
+    let serial = std::cell::Cell::new(1i64);
+    lent.set(
+        "mount_reader",
+        lua.create_function(
+            move |_, (store, old, opts): (AnyUserData, Option<AnyUserData>, Table)| {
+                let old = old.as_ref().map(|o| o.borrow::<Reader>()).transpose()?;
+                let store = store.borrow::<Store>()?;
+                let next = Reader::mount(&store, old.as_deref(), opts, serial.get())?;
+                if next.layout.token == serial.get() {
+                    serial.set(serial.get() + 1 + next.layout.source.rows() as i64)
+                }
+                Ok(next)
+            },
+        )?,
+    )?;
+    lent.set(
+        "source_input",
+        lua.create_function(move |lua, (r, keys): (AnyUserData, Value)| {
+            let Some(grammar) = grammar.upgrade() else {
+                return Ok(None);
+            };
+            let reader = r.borrow::<Reader>()?;
+            input(lua, &grammar, &reader, keys)
+        })?,
+    )?;
+    Ok(())
+}
+
+pub(crate) struct Mount {
+    pub key: String,
+    pub node: Table,
+    pub owner: Option<PanelId>,
+    pub cell: Option<(u16, u16)>,
+    pub spec: Table,
+    pub frame: Table,
+}
+impl Mount {
+    pub fn drag(
+        &self,
+        lua: &Lua,
+        range: &naive_client::DocumentSelection,
+    ) -> Result<Option<(Function, Table)>> {
+        if self.frame.get::<i64>("generation")? != range.generation
+            || !self.frame.get::<Function>("valid")?.call::<bool>(())?
+        {
+            return Ok(None);
+        }
+        let native = self.frame.get::<AnyUserData>("native")?;
+        let reader = native.borrow::<Reader>()?;
+        let layout = &reader.layout;
+        if layout.revision != range.revision {
+            return Ok(None);
+        }
+        let resolve = |p: &naive_client::DocumentPoint| {
+            let strip = p.row_index.unwrap_or(1).checked_sub(1)?;
+            let point = layout.locate(&p.item, &p.line, p.byte, strip)?;
+            if point.byte != p.byte || layout.row(point.row).1.row_index != p.row_index {
+                return None;
+            }
+            let offset = layout.source.checked_offset(point.row, point.byte)?;
+            Some((point, offset))
+        };
+        let (Some((anchor, a)), Some((cursor, b))) =
+            (resolve(&range.anchor), resolve(&range.cursor))
+        else {
+            return Ok(None);
+        };
+        let selection = layout.source.visual(a, b, Shape::Character);
+        let motion = lua.create_table()?;
+        motion.set("anchor", layout.point(lua, &anchor)?)?;
+        motion.set("cursor", layout.point(lua, &cursor)?)?;
+        motion.set("shape", name(selection.shape))?;
+        motion.set("text", layout.source.copy(&selection))?;
+        Ok(Some((self.frame.get("drag")?, motion)))
+    }
+
+    pub fn action(&self, key: &ItemId, keys: Option<&str>) -> Option<(Function, Option<Table>)> {
+        let ItemId::Integer(id) = key else {
+            return None;
+        };
+        let native = self.frame.get::<AnyUserData>("native").ok()?;
+        let index = native.borrow::<Reader>().ok()?.layout.index(*id)?;
+        let row = self
+            .frame
+            .get::<Function>("row")
+            .ok()?
+            .call::<Table>(index + 1)
+            .ok()?;
+        let callback = match keys {
+            None | Some("<CR>") => self.frame.get("activate").ok()?,
+            Some(keys) => self
+                .frame
+                .get::<Function>("input")
+                .ok()?
+                .bind(keys.to_owned())
+                .ok()?,
+        };
+        Some((callback, Some(row)))
+    }
+
+    pub fn render(
+        &mut self,
+        lua: &Lua,
+        app: &mut App,
+        id: PanelId,
+        bounds: Bounds,
+    ) -> Result<DocumentView> {
+        let opts = lua.create_table()?;
+        opts.set("x", bounds.x)?;
+        opts.set("y", bounds.y)?;
+        opts.set("width", bounds.width)?;
+        opts.set("height", bounds.height)?;
+        if let Some(state) = app.panels.get(id).and_then(|p| p.list.as_ref()) {
+            if let Some(ItemId::Integer(i)) = state.cursor {
+                opts.set("cursor", i)?
+            }
+            if let Some(ItemId::Integer(i)) = state.anchor {
+                opts.set("anchor", i)?
+            }
+            opts.set("wheel", state.wheel)?;
+        }
+        let cell = if let Some((w, h)) = self.cell {
+            let t = lua.create_table()?;
+            t.set("width", w)?;
+            t.set("height", h)?;
+            Some(t)
+        } else {
+            None
+        };
+        opts.set("cell", cell.as_ref())?;
+        self.spec = self.node.get::<Function>("_mount")?.call((
+            &self.node,
+            self.owner.map(PanelId::get),
+            self.key.as_str(),
+            opts,
+        ))?;
+        self.frame = self.spec.get("document")?;
+        let native = self.frame.get::<AnyUserData>("native")?;
+        let reader = native.borrow::<Reader>()?;
+        let layout = &reader.layout;
+        let doc = &layout.source;
+        let generation = self.frame.get("generation")?;
+        app.panels.document(
+            id,
+            generation,
+            vec![],
+            reader
+                .state
+                .cursor
+                .as_ref()
+                .map(|p| ItemId::Integer(layout.key(p.row))),
+            reader
+                .state
+                .anchor
+                .as_ref()
+                .map(|p| ItemId::Integer(layout.key(p.row))),
+        );
+        let drag_id = self.frame.get("drag_id")?;
+        let mut view = DocumentView {
+            cursorline: self.node.get("cursorline")?,
+            drag_id,
+            generation,
+            navigation: None,
+            rows: vec![],
+        };
+        let Some(at) = reader.cursor() else {
+            return Ok(view);
+        };
+        let top = reader.top.as_ref().map_or(0, |p| p.row);
+        let current = reader.state.cursor.as_ref().map_or(0, |p| p.row);
+        let height = bounds.height as usize;
+        let key = |i: usize| ItemId::Integer(layout.key(i.min(doc.rows() - 1)));
+        let half = (height / 2).max(1);
+        app.panels
+            .place_cursor(id, key(current), current, current.saturating_sub(top));
+        view.navigation = Some(Navigation {
+            selected: key(current),
+            first: key(0),
+            last: key(doc.rows() - 1),
+            up: key(current.saturating_sub(1)),
+            down: key(current + 1),
+            half_page_up: key(current.saturating_sub(half)),
+            half_page_down: key(current + half),
+            page_up: key(current.saturating_sub(height)),
+            page_down: key(current + height),
+        });
+        let sel = reader.selection(at);
+        let show = app.panel() == id;
+        let decorate = self.node.get::<Option<Function>>("decorate")?;
+        for i in top..(top + height).min(doc.rows()) {
+            let (segment, base, first_line) = doc.segment(i);
+            let p = &layout.parts[segment];
+            let r = &p.rows[i - base];
+            let mut line = Line {
+                spans: r.spans.clone(),
+                graphics: vec![],
+                background: None,
+            };
+            if let Some(f) = &decorate
+                && let Some(style) = f.call::<Option<Table>>((
+                    layout.point(lua, &layout.start(i))?,
+                    bounds.width,
+                    cell.as_ref(),
+                ))?
+            {
+                if (i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i))
+                    && let Some(s) = style.get::<Option<Table>>("suffix")?
+                {
+                    line.spans.push(store::span(s)?)
+                }
+                crate::workspace::placements(&style, &mut line)?;
+            }
+            let matches = reader
+                .highlight
+                .as_ref()
+                .map_or_else(Vec::new, |h| h.columns(doc, i, at));
+            let intervals = p.source.mapped_cells(i - base);
+            let (cursor, marked, selected_bytes) = if let Some(cells) = intervals {
+                let cursor = (show && current == i).then(|| {
+                    let byte = at - doc.line_start(at);
+                    cells
+                        .iter()
+                        .find(|(cols, b)| !cols.is_empty() && b.contains(&byte))
+                        .map_or_else(
+                            || r.fallback_column..r.fallback_column + 1,
+                            |(cols, _)| cols.clone(),
+                        )
+                });
+                (
+                    cursor,
+                    None,
+                    sel.as_ref().and_then(|s| doc.selected_bytes(i, s)),
+                )
+            } else {
+                let (cursor, marked) = doc.paint(i, show.then_some(at), sel.as_ref());
+                (cursor, marked, None)
+            };
+            let cursor = if r.row_index.is_some() {
+                (show && i == current).then_some(0..1)
+            } else {
+                cursor
+            };
+            let x = |n: usize| (n + r.indent).min(bounds.width as usize) as u16;
+            let shift = |range: std::ops::Range<usize>| x(range.start)..x(range.end);
+            let cells = if let Some(cells) = intervals {
+                if cells.iter().any(|(c, _)| c.end > bounds.width as usize) {
+                    cells
+                        .iter()
+                        .map(|(c, b)| {
+                            (
+                                c.start.min(bounds.width as usize)
+                                    ..c.end.min(bounds.width as usize),
+                                b.clone(),
+                            )
+                        })
+                        .collect()
+                } else {
+                    Arc::clone(cells)
+                }
+            } else {
+                let mut cells = p.source.cells(i - base);
+                if cells.is_empty() && r.row_index.is_none() {
+                    cells.push((0..1, r.byte..r.byte));
+                }
+                for (cols, _) in &mut cells {
+                    *cols = x(cols.start) as usize..x(cols.end) as usize
+                }
+                cells.into()
+            };
+            let geometry = SourceRow {
+                drag_id,
+                number: first_line + r.line,
+                mapped: intervals.is_some(),
+                generation,
+                revision: layout.revision,
+                item: Arc::clone(&p.item.id),
+                line: p.item.lines[r.line].id.clone(),
+                byte: r.byte,
+                row_index: r.row_index,
+                cells,
+            };
+            view.rows.push(DocumentRow {
+                key: key(i),
+                line,
+                geometry,
+                matches: matches
+                    .into_iter()
+                    .map(|(cols, style)| (shift(cols), style))
+                    .collect(),
+                cursor: cursor.map(shift),
+                selection: marked.map(shift),
+                selected_bytes,
+            });
+        }
+        Ok(view)
+    }
+}

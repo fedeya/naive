@@ -90,7 +90,7 @@ pub enum ItemStatus {
     Interrupted,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemInfo {
     pub kind: String,
     pub status: ItemStatus,
@@ -113,7 +113,7 @@ impl ItemInfo {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemSnapshot {
     pub id: String,
     pub info: ItemInfo,
@@ -121,7 +121,7 @@ pub struct ItemSnapshot {
     pub text: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub info: ItemInfo,

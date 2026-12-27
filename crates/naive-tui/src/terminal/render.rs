@@ -23,7 +23,7 @@ fn rgb(value: RgbColor) -> Color {
 }
 
 /// Return None until the program chooses a shape.
-fn cursor_shape(snapshot: &Snapshot) -> Result<Option<SetCursorStyle>> {
+pub(super) fn cursor_shape(snapshot: &Snapshot) -> Result<Option<SetCursorStyle>> {
     use SetCursorStyle::*;
     let blinking = snapshot.cursor_blinking()?;
     Ok(Some(match (snapshot.cursor_visual_style()?, blinking) {

@@ -60,6 +60,7 @@ fn history(session: usize) -> Vec<HistoricalTurn> {
             });
         }
         HistoricalTurn {
+            duration_ms: None,
             prompt: format!("Session {session}, question {n}"),
             items,
             outcome: Outcome::Completed,
@@ -197,6 +198,7 @@ impl Bench {
         let print = "i=0; while [ $i -lt 60 ]; do printf '\\033[3%dm%0150d\\n' $((i % 8)) $i; \
                      i=$((i + 1)); done; echo ready; sleep 60";
         let spec = TerminalSpec {
+            host: None,
             cwd: "/".into(),
             argv: ["sh", "-c", print].map(Into::into).into(),
         };
@@ -224,7 +226,7 @@ impl Bench {
     }
 
     fn turn(&mut self, run: RunId, change: Change) {
-        let event = AgentEvent::Turn { run, change };
+        let event = AgentEvent::turn(run, change);
         self.runtime.update(&mut self.app, Msg::Agent(event));
         self.frame();
     }

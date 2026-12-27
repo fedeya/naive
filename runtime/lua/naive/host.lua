@@ -2,7 +2,8 @@ local bridge = naive.bridge
 
 ---@class Naive.HostServices
 ---@field remote boolean Whether the sessions run on another computer than this Lua state. The connection sets it.
-local M = { remote = false }
+local M = { remote = naive.remote_host == true }
+naive.remote_host = nil
 
 local options = { cwd = true, env = true, stdin = true, timeout = true, binary = true }
 
@@ -81,8 +82,10 @@ if naive.role == "daemon" then
 elseif naive.role == "client" then
   function M.system(command, opts, done)
     opts = opts or {}
-    for name in pairs(opts) do
-      assert(options[name], "unknown option: " .. tostring(name))
+    local forwarded = {}
+    for name, value in pairs(opts) do
+      assert(options[name] or name == "host", "unknown option: " .. tostring(name))
+      if name ~= "host" then forwarded[name] = value end
     end
     local function finish(result, reason)
       if not result then
@@ -93,29 +96,34 @@ elseif naive.role == "client" then
       end
       return result
     end
-    local request = { command = command, opts = opts }
+    local request = { command = command, opts = forwarded }
     if not done then
-      return finish(bridge.call("naive.host.system", request))
+      return finish(bridge.call("naive.host.system", request, nil, opts))
     end
     bridge.call("naive.host.system", request, function(...)
       done(finish(...))
-    end)
+    end, opts)
   end
 
-  function M.read(path)
-    local data, reason = bridge.call("naive.host.read", path)
+  function M.read(path, opts)
+    local data, reason = bridge.call("naive.host.read", path, nil, opts)
     if not data then
       return nil, reason
     end
     return unpack(data)
   end
 
-  function M.index(path)
+  function M.index(path, opts)
     return function(query, limit)
-      local paths, reason = bridge.call("naive.host.index", { path = path, query = query, limit = limit })
+      local paths, reason = bridge.call("naive.host.index", { path = path, query = query, limit = limit }, nil, opts)
       return paths or error(reason, 0)
     end
   end
+end
+
+function M.list_files(path, opts)
+  opts = opts or {}
+  return M.index(path, opts)(opts.query or "", opts.limit or 100)
 end
 
 return M

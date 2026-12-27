@@ -28,6 +28,13 @@ pub enum ResourceId {
     Plugin(u64, Option<SessionId>),
 }
 
+/// Something a program wants the user to notice.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TerminalAlert {
+    Bell,
+    Notification { title: String, body: String },
+}
+
 impl ResourceId {
     /// The session associated with this resource, independent of its placement.
     pub fn session(self) -> Option<SessionId> {
@@ -80,6 +87,7 @@ impl std::ops::Deref for Session {
 #[derive(Debug)]
 pub struct Session {
     pub local: SessionLocal,
+    pub advertised: Option<AdvertisedTurn>,
     /// None for local paths. Remote paths belong to this host.
     pub host: Option<String>,
     pub id: SessionId,
@@ -134,6 +142,13 @@ pub struct Session {
     pub deleted: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum AdvertisedTurn {
+    Queued,
+    Sending,
+    Running,
+    NeedsInput,
+}
 impl Session {
     fn new(id: SessionId, host: Option<String>, directory: PathBuf, record: Record) -> Self {
         let Record {
@@ -164,6 +179,7 @@ impl Session {
             directory,
             title,
             host,
+            advertised: None,
             local: SessionLocal {
                 draft,
                 ..Default::default()
@@ -453,6 +469,67 @@ pub struct Workspace {
 
 impl Workspace {
     /// Every slot by index, including those of deleted sessions.
+    pub fn advertise(
+        &mut self,
+        id: SessionId,
+        status: Option<AdvertisedTurn>,
+        setup: Option<Setup>,
+        background: usize,
+    ) {
+        let s = &mut self.sessions[id.0];
+        s.advertised = status;
+        s.background.1 = background;
+        if !matches!(
+            (&s.setup, &setup),
+            (Some(Setup::Running { .. }), Some(Setup::Running { .. }))
+        ) {
+            s.setup = setup;
+        }
+    }
+    pub fn project(&mut self, id: SessionId, directory: PathBuf, record: Record) {
+        let s = &mut self.sessions[id.0];
+        s.directory = directory;
+        s.title = record.title;
+        s.links = record.links;
+        s.project = record.project;
+        s.stage = record.stage;
+        s.backend = record.backend;
+        if s.options != record.options {
+            s.options = record.options;
+            s.options_revision += 1;
+        }
+        s.summary = record.summary;
+        s.activity = record.activity;
+        s.updated_at = record.updated_at;
+        s.context = record.context;
+        s.conversation = record.conversation;
+        s.parent = record.parent;
+        s.revision += 1;
+    }
+
+    pub fn observe_queue(&mut self, id: SessionId, text: String) {
+        let s = &mut self.sessions[id.0];
+        if s.turns.is_empty() {
+            s.push_prompt(Some(text));
+            s.turns[0].observed = true;
+        }
+    }
+
+    pub fn replace_history(&mut self, id: SessionId, turns: Vec<HistoricalTurn>, older: bool) {
+        let s = &mut self.sessions[id.0];
+        s.turns = turns
+            .into_iter()
+            .enumerate()
+            .map(|(index, t)| Turn::historical(RunId { session: id, index }, t))
+            .collect();
+        s.older = older.then(|| "daemon".into());
+        s.history = History::Ready;
+        s.loading_older = false;
+        s.seen_activity = s.activity;
+        s.history_revision += 1;
+        s.revision += 1;
+    }
+
     pub fn sessions(&self) -> &[Session] {
         &self.sessions
     }
@@ -529,6 +606,11 @@ impl Workspace {
         }
     }
 
+    pub fn clear_title(&mut self, id: SessionId) {
+        if let Some(s) = self.sessions.get_mut(id.0) {
+            s.title = None;
+        }
+    }
     pub fn set_title(&mut self, id: SessionId, title: String) {
         if let Some(session) = self.sessions.get_mut(id.0) {
             session.title = Some(title);
@@ -626,7 +708,9 @@ impl Workspace {
 
     pub fn restore_queued(&mut self, id: SessionId) {
         if let Some(session) = self.sessions.get_mut(id.0).filter(|s| s.queued()) {
-            session.local.draft = session.draft_for_save();
+            if session.latest().is_some_and(|t| !t.observed) {
+                session.local.draft = session.draft_for_save();
+            }
             session.turns.pop();
             session.history_revision += 1;
             session.revision += 1;
@@ -877,6 +961,16 @@ impl Workspace {
         self.load_recent(id, 1)
     }
 
+    pub fn cancel_history(&mut self, id: SessionId) {
+        if let Some(session) = self.sessions.get_mut(id.0)
+            && session.history == History::Loading
+        {
+            session.history = History::Unloaded;
+            session.local.restore_limit = None;
+            session.revision += 1;
+        }
+    }
+
     pub fn load_recent(&mut self, id: SessionId, initial: usize) -> Option<Action> {
         let session = self.sessions.get_mut(id.0)?;
         if !matches!(session.history, History::Failed(_)) && !session.outdated() {
@@ -911,10 +1005,14 @@ impl Workspace {
                 seed,
                 title,
             } => self.replace_title(session, &conversation, &seed, title),
-            AgentEvent::Turn { run, change } => self
+            AgentEvent::Turn {
+                run,
+                change,
+                duration_ms,
+            } => self
                 .sessions
                 .get_mut(run.session.0)
-                .is_some_and(|s| s.apply(run, change)),
+                .is_some_and(|s| s.apply(run, change, duration_ms)),
             AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => false,
             AgentEvent::Background { run, count } => self
                 .sessions
@@ -1008,7 +1106,7 @@ impl Workspace {
             if session.provider_or(default) == provider
                 && let Some(run) = session.active_turn().map(|t| t.id)
             {
-                session.apply(run, Change::Finished(Outcome::Failed(reason.into())));
+                session.apply(run, Change::Finished(Outcome::Failed(reason.into())), None);
             }
         }
     }
@@ -1060,6 +1158,7 @@ mod tests {
             result,
         };
         let turn = |text: &str| HistoricalTurn {
+            duration_ms: None,
             prompt: text.into(),
             items: vec![],
             outcome: Outcome::Completed,
@@ -1121,6 +1220,7 @@ mod tests {
             conversation: current.clone(),
             older,
             result: Ok(vec![HistoricalTurn {
+                duration_ms: None,
                 prompt: prompt.into(),
                 items: vec![],
                 outcome: Outcome::Completed,
@@ -1189,6 +1289,7 @@ mod tests {
                 result: Ok(turns
                     .iter()
                     .map(|text| HistoricalTurn {
+                        duration_ms: None,
                         prompt: text.to_string(),
                         items: vec![],
                         outcome: Outcome::Completed,
@@ -1228,6 +1329,7 @@ mod tests {
                 conversation: conversation.clone(),
                 older: None,
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt,
                     items,
                     outcome: Outcome::Completed,
@@ -1244,10 +1346,7 @@ mod tests {
             .unwrap();
         assert_eq!(submission.origin, Some(origin("report")));
         let started = Change::Started(conversation.clone());
-        ws.apply(AgentEvent::Turn {
-            run: submission.run,
-            change: started,
-        });
+        ws.apply(AgentEvent::turn(submission.run, started));
         let Some(Action::Steer { text, .. }) =
             ws.steer(session, Some("Also this".into()), Some(origin("message")))
         else {

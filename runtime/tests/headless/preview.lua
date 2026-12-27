@@ -28,3 +28,16 @@ end
 local fixed = perf.run(fake, { count = 100, budget = 95, action = "noop", args = {} }, { noop = { run = function() end } })
 assert(fixed.p50_ms == 49 and fixed.p95_ms == 94 and fixed.p99_ms == 98 and fixed.max_ms == 99)
 assert(fixed.slow_frames == 4 and fixed.image_frames == 50 and fixed.changed_frames == 50)
+
+local timed = naive.headless.new { width = 100, height = 20, backend = "timed" }
+timed:open("/work/alpha")
+timed:lua("naive.transcript.render = naive.transcript.views.summary")
+timed:submit("Check the build")
+timed:lua("assert(naive.sessions.turns(1)[1].duration_ms == nil)")
+timed:notify("complete", { duration_ms = 154000 })
+timed:lua("assert(naive.sessions.turns(1)[1].duration_ms == 154000)")
+assert(timed:screen():find("Worked for 2m 34s · 1 tool call", 1, true), timed:screen())
+timed:submit("Run again")
+timed:wait(10)
+timed:notify("complete", { duration_ms = 0 })
+timed:lua("assert(naive.sessions.turns(1)[2].duration_ms == 0)")

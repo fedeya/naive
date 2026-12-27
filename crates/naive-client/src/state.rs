@@ -52,13 +52,11 @@ pub trait SessionLocks {
     /// A host still has a turn for this session, even between workspaces.
     fn reserved(&self, uuid: Uuid) -> bool;
     /// Take ownership until this client exits. Return false if another has it.
-    fn acquire(&self, session: usize) -> bool;
-    fn owned(&self, session: usize) -> bool;
+    fn acquire(&self, session: Uuid) -> bool;
+    fn owned(&self, session: Uuid) -> bool;
     /// Whether another client owns this session right now.
-    fn busy(&self, session: usize) -> bool;
-    /// Translate a durable ID to this client's index.
-    fn find(&self, key: i64) -> Option<usize>;
-    fn bind(&self, session: usize, key: i64);
+    fn busy(&self, session: Uuid) -> bool;
+    fn bind(&self, session: Uuid, key: i64);
 }
 
 pub(super) const IN_USE: &str = "Active in another Naive window · read only";
@@ -134,13 +132,20 @@ impl App {
             return false;
         };
         let mut changed = false;
+        let local: std::collections::HashMap<_, _> = self
+            .sessions()
+            .iter()
+            .filter(|s| s.host.is_none())
+            .map(|s| (s.uuid, s.id.index()))
+            .collect();
         for (key, record) in rows {
-            if let Some(index) = locks.find(key) {
+            locks.bind(record.uuid, key);
+            if let Some(&index) = local.get(&record.uuid) {
                 let Some(s) = self.sessions().get(index).filter(|s| !s.deleted) else {
                     continue;
                 };
                 let id = s.id;
-                if locks.owned(index) {
+                if locks.owned(s.uuid) {
                     if record.summary.read_at > s.summary.read_at {
                         self.projection
                             .workspace
@@ -182,8 +187,7 @@ impl App {
                     changed = true;
                 }
             } else {
-                let id = self.add(record);
-                locks.bind(id.index(), key);
+                self.add(record);
                 changed = true;
             }
         }
@@ -200,7 +204,7 @@ impl App {
                     .workspace
                     .get(id)
                     .is_some_and(|s| s.outdated())
-                    && !self.projection.offline.contains_key(self.backend(id))
+                    && !self.catalog_for(id).offline.contains_key(self.backend(id))
             })
             .and_then(|id| self.projection.workspace.load_history(id))
             .map_or(Effect::None, Effect::Agent)
@@ -208,14 +212,12 @@ impl App {
 
     /// Only the client that owns a session can edit its draft or start a turn.
     pub(super) fn reserved(&self, id: SessionId) -> bool {
-        self.locks.as_ref().is_some_and(|locks| {
-            !locks.owned(id.index())
-                && self
-                    .projection
-                    .workspace
-                    .get(id)
-                    .is_some_and(|s| locks.reserved(s.uuid))
-        })
+        self.projection.read_only.contains(&id)
+            || self.locks.as_ref().is_some_and(|locks| {
+                self.projection.workspace.get(id).is_some_and(|s| {
+                    s.host.is_none() && !locks.owned(s.uuid) && locks.reserved(s.uuid)
+                })
+            })
     }
 
     pub(super) fn claim(&mut self, session: SessionId) -> bool {
@@ -227,10 +229,11 @@ impl App {
     }
 
     pub(super) fn claim_row(&mut self, session: SessionId) -> bool {
-        let owned = self
-            .locks
-            .as_ref()
-            .is_none_or(|locks| locks.acquire(session.index()));
+        let owned = self.locks.as_ref().is_none_or(|locks| {
+            self.workspace()
+                .get(session)
+                .is_none_or(|s| s.host.is_some() || locks.acquire(s.uuid))
+        });
         if !owned {
             self.view.notice = Some(IN_USE.into());
         }
@@ -497,6 +500,7 @@ mod tests {
                 session,
                 conversation,
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt: "test".into(),
                     items,
                     outcome: Outcome::Completed,

@@ -2,7 +2,7 @@ local t = require("test")
 local map = naive.keymap.set
 naive.g.mapleader = ","
 naive.g.prefix = "<C-g>"
-naive.keymap.del("n", "<leader>n")
+naive.keymap.del("n", "<leader>n", { default = true })
 map("n", "<leader>p", function() end, { desc = "Pin session" })
 map("n", "<leader>g界", function() end, { desc = "Open board" })
 map("n", "<leader>gi", function() end, { desc = "Open issues" })
@@ -10,10 +10,10 @@ naive.g.which_key_groups["<leader>g"] = "GitHub"
 local function switch() end
 map("n", "<prefix>gi", switch, { desc = "Switch workspace" })
 naive.g.which_key_groups["<prefix>g"] = "Global"
-naive.keymap.del("n", "<prefix>wx")
+naive.keymap.del("n", "<prefix>wx", { default = true })
 map("n", "gk", require("naive.pickers").requests)
 map("n", "<leader>wv", function() end, { desc = "My split" })
-naive.keymap.del("n", "<leader>ws")
+naive.keymap.del("n", "<leader>ws", { default = true })
 
 t.it("shows the current mappings one prefix at a time", function(app)
   local root = app:key_preview(",")

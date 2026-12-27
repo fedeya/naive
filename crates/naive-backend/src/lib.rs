@@ -341,7 +341,11 @@ impl Provider {
             ),
             (
                 "naive.backends.antigravity",
-                include_str!("../../../runtime/lua/naive/backends/antigravity.lua"),
+                include_str!("../../../runtime/lua/naive/backends/antigravity/init.lua"),
+            ),
+            (
+                "naive.backends.antigravity.history",
+                include_str!("../../../runtime/lua/naive/backends/antigravity/history.lua"),
             ),
             (
                 "naive.backends.questions",

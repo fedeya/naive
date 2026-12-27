@@ -67,7 +67,7 @@ naive.keymap.set("t", "<C-b>", "panels.left")
 naive.keymap.set("t", "<C-s>", require("naive.pickers").sessions)
 ```
 
-To share a shortcut between normal and terminal modes, pass both modes in one call, for example `naive.keymap.set({ "n", "t" }, "<C-r>", "panels.right")`. Mappings can also change inside a Lua action. The global prefix takes priority. Press it twice to send it to the program. Unmapped keys, pasted text and panel moves with no visible neighbor go to the program.
+To share a shortcut between normal and terminal modes, pass both modes in one call, for example `naive.keymap.set({ "n", "t" }, "<C-r>", "<Cmd>panels.right<CR>")`. Mappings can also change inside a Lua action. The global prefix takes priority. Press it twice to send it to the program. Unmapped keys, pasted text and panel moves with no visible neighbor go to the program.
 
 ### Choose an action when a key is pressed
 
@@ -81,7 +81,7 @@ for key, action in pairs({ j = "panels.down", k = "panels.up" }) do
 end
 ```
 
-The function takes no arguments and runs before the key goes anywhere. Keep it fast. It can read the workspace, but anything that changes it, like opening a window, belongs in the returned function. After an error the status line says why and the program does not receive the key. Unlike in Neovim, the result is an action instead of more keys, and only mode `"t"` accepts expressions.
+The function takes no arguments and runs before the key goes anywhere. Keep it fast. It can read the workspace, but anything that changes it, like opening a window, belongs in the returned function. After an error the status line says why and the program does not receive the key. Terminal expressions return actions. [Text mappings](ui.md#text-mappings) use expressions to return keys.
 
 `naive.terminals.current()` returns the terminal in the focused window, also in normal mode, and nil when there is none. Its `process` is the name of the program in the foreground. Naive asks the operating system, so it follows an editor that you start from a shell. It is nil outside macOS and Linux. Linux shortens names to 15 characters. A program on another machine appears as `ssh`.
 

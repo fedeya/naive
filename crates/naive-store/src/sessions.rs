@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    num::TryFromIntError,
+    path::{Path, PathBuf},
+};
 
 use naive_client::{
     Anchor, ContextWindow, ConversationRef, LastResult, SavedSession, SavedState, SessionLocks,
@@ -168,7 +171,8 @@ impl Store {
             previous: index(previous),
             sessions,
         };
-        self.locks.reset(keys.into_iter().map(Some).collect());
+        self.locks
+            .reset(state.sessions.iter().map(|s| s.uuid).zip(keys));
         Ok(state)
     }
 
@@ -198,12 +202,14 @@ impl Store {
         let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
         let mut keys = Vec::with_capacity(state.sessions.len());
         let mut created = Vec::new();
-        for (index, record) in state.sessions.iter().enumerate() {
-            let old = before.sessions.get(index);
+        let previous: std::collections::HashMap<_, _> =
+            before.sessions.iter().map(|s| (s.uuid, s)).collect();
+        for record in &state.sessions {
+            let old = previous.get(&record.uuid).copied();
             if record.deleted {
-                let key = self.locks.key(index);
+                let key = self.locks.key(record.uuid);
                 if let Some(id) = key
-                    && self.locks.owned(index)
+                    && self.locks.owned(record.uuid)
                     && old.is_none_or(|o| !o.deleted)
                 {
                     delete(&mut tx, id).await?;
@@ -211,7 +217,7 @@ impl Store {
                 keys.push(key);
                 continue;
             }
-            let id = match self.locks.key(index) {
+            let id = match self.locks.key(record.uuid) {
                 Some(id) => id,
                 None => {
                     let id: i64 = sqlx::query_scalar(
@@ -230,7 +236,7 @@ impl Store {
                             "New session is already locked".into(),
                         ));
                     }
-                    created.push((index, id));
+                    created.push((record.uuid, id));
                     id
                 }
             };
@@ -238,13 +244,13 @@ impl Store {
             if old == Some(record) {
                 continue;
             }
-            let new = created.last().is_some_and(|(i, _)| *i == index);
+            let new = created.last().is_some_and(|(i, _)| *i == record.uuid);
             let result = record.summary.result.map(|value| match value {
                 LastResult::Completed => "completed",
                 LastResult::Interrupted => "interrupted",
                 LastResult::Failed => "failed",
             });
-            if self.locks.owned(index) {
+            if self.locks.owned(record.uuid) {
                 if old.is_some_and(|o| o.parent_uuid.is_some()) && record.parent_uuid.is_none() {
                     sqlx::query("UPDATE sessions SET parent_uuid=NULL WHERE id=?1")
                         .bind(id)
@@ -359,7 +365,10 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
-            if result.is_some() && record.summary.completed_at == 0 && !self.locks.owned(index) {
+            if result.is_some()
+                && record.summary.completed_at == 0
+                && !self.locks.owned(record.uuid)
+            {
                 sqlx::query("UPDATE sessions SET last_result=?2 WHERE id=?1 AND last_result IS NULL AND activity=?3 AND NOT deleted")
                     .bind(id).bind(result).bind(integer(record.activity)?).execute(&mut *tx).await?;
             }
@@ -400,8 +409,8 @@ impl Store {
                 .await?;
         }
         tx.commit().await?;
-        for (index, id) in created {
-            self.locks.bind(index, id);
+        for (uuid, id) in created {
+            self.locks.bind(uuid, id);
         }
         Ok(())
     }
@@ -464,16 +473,16 @@ async fn set_conversation(
     Ok(())
 }
 
-fn index(value: i64) -> sqlx::Result<usize> {
-    usize::try_from(value).map_err(decode)
+fn index<T: TryFrom<i64, Error = TryFromIntError>>(value: i64) -> sqlx::Result<T> {
+    T::try_from(value).map_err(decode)
 }
 
-fn decode(error: std::num::TryFromIntError) -> sqlx::Error {
+fn decode(error: TryFromIntError) -> sqlx::Error {
     sqlx::Error::Decode(error.into())
 }
 
-fn integer(value: usize) -> sqlx::Result<i64> {
-    i64::try_from(value).map_err(|e| sqlx::Error::Encode(e.into()))
+fn integer(value: impl TryInto<i64, Error = TryFromIntError>) -> sqlx::Result<i64> {
+    value.try_into().map_err(|e| sqlx::Error::Encode(e.into()))
 }
 
 fn encode_path(path: &Path) -> sqlx::Result<&[u8]> {

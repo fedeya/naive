@@ -29,12 +29,12 @@ t.it("places each discussion after its whole source line on the correct side of 
     ids[item.id] = index
   end
   local left, right = ids["inline:old"], ids["inline:new"]
-  t.eq("diff.removed", items[left - 2].line.background)
+  t.eq(61, #items[left - 1].source.text)
   t.eq("diff.removed", items[left - 1].line.background)
-  t.eq("diff.added", items[left + 1].line.background)
-  t.eq(left + 2, right)
-  t.eq(right + 2, ids["inline:context"])
-  assert(not ids["closed:stale"] and not ids["inline:stale"])
+  t.eq("diff.added", items[right - 1].line.background)
+  t.eq(left + 5, right)
+  t.eq(right + 5, ids["inline:context"])
+  assert(not ids["thread:stale"] and not ids["inline:stale"])
   local render = naive.ui.diff
   naive.ui.diff = function(...)
     local lines = render(...)
@@ -49,7 +49,7 @@ t.it("places each discussion after its whole source line on the correct side of 
   for _, width in ipairs({ 22, 50 }) do
     local changed = rows(pr, width)
     t.eq(items:resolve("new"), changed:resolve("new"))
-    t.eq("patch:3:hunk:1:src/main.lua", changed:resolve("new"))
+    t.eq("patch:R45:hunk:12,45:src/main.lua", changed:resolve("new"))
     t.eq(changed:resolve("context"), changed:resolve("other"))
     assert(not changed:resolve("stale"))
     local count = 0
@@ -64,8 +64,7 @@ t.it("places each discussion after its whole source line on the correct side of 
   pr.tab = "Comments"
   local comments = {}
   for _, item in ipairs(rows(pr, 40)) do comments[item.id] = true end
-  assert(comments["closed:stale"] and not comments["inline:new"])
-  t.eq(old, items[left - 2].discussions[1])
+  assert(comments["thread:stale"] and not comments["inline:new"])
   t.eq(old, items[left - 1].discussions[1])
   t.eq(new, items[right - 1].discussions[1])
 end)
@@ -94,7 +93,10 @@ end)
 local function conversation(data)
   local lines = {}
   for _, row in ipairs(rows({ tab = "Comments", threads = {}, data = data }, 54)) do
-    for _, part in ipairs(row.line) do lines[#lines + 1] = part.text end
+    if row.line.prefix then lines[#lines + 1] = row.line.prefix end
+    for i, part in ipairs(row.line) do
+      if not row.line.indent or i > 2 then lines[#lines + 1] = part.text end
+    end
   end
   return table.concat(lines)
 end
@@ -109,6 +111,7 @@ t.it("renders GitHub HTML in comments and reviews without leaking tags or hidden
     comments = { { body = "fallback", bodyHTML = html } },
     reviews = { { state = "APPROVED", body = "fallback", bodyHTML = "<p>Ship &amp; test</p>" } },
   })
+  rendered = rendered:gsub("%s+", " ")
   for _, value in ipairs({ "Review", "Ready", "x < 5", "Project", "Passed", "☐ Verify", "<div>", "Ship & test" }) do
     assert(rendered:find(value, 1, true), rendered)
   end
@@ -124,6 +127,33 @@ t.it("falls back to Markdown when HTML is missing", function()
   t.eq(expected, conversation(data))
 end)
 
+t.it("keeps PR opening and latest activity in one logical byline", function()
+  local now = os.time()
+  local function date(minutes) return os.date("!%Y-%m-%dT%H:%M:%SZ", now - minutes * 60 - 10) end
+  local data = {
+    title = "Search", headRefName = "feature", baseRefName = "main", headRefOid = "abc",
+    additions = 1, deletions = 0, changedFiles = 1, author = { login = "maya" },
+    state = "OPEN", createdAt = date(3000), updatedAt = date(8),
+  }
+  local function read(columns)
+    local lines = {}
+    for _, row in ipairs(rows({ data = data, tab = "Overview" }, columns)) do
+      local line = ""
+      for _, part in ipairs(row.line) do line = line .. part.text end
+      lines[#lines + 1] = line
+    end
+    return table.concat(lines, "\n")
+  end
+  assert(read(70):find("@maya opened 2d ago +Updated 8m ago"))
+  t.eq(read(70), read(30))
+  data.updatedAt = data.createdAt
+  assert(not read(70):find("Updated"))
+  data.state, data.closedAt = "CLOSED", date(80)
+  assert(read(70):find("Closed 1h ago"))
+  data.state, data.mergedAt = "MERGED", date(10)
+  assert(read(70):find("Merged 10m ago") and not read(70):find("Closed"))
+end)
+
 t.it("marks the sections of a description and the background of its code", function()
   local data = {
     title = "Example", headRefName = "feature", baseRefName = "main", headRefOid = "abc",
@@ -137,10 +167,10 @@ t.it("marks the sections of a description and the background of its code", funct
       local name = line[2] and line[2].text
       if name == "Why" then
         t.eq("review.heading", line.background)
-        t.eq(27, cells)
+        t.eq(4, cells)
       elseif line.background then
         t.eq("review.code", line.background)
-        t.eq("syntax.keyword", line[3].style)
+        t.eq("syntax.keyword", line[2].style)
       end
       if name == "Detail" then t.eq(3, line.heading) end
       found[#found + 1] = name
@@ -163,6 +193,44 @@ t.it("handles PR descriptions containing only template instructions", function()
   t.eq("No description.", items[#items].line[2].text)
 end)
 
+t.it("interleaves discussions by latest activity and groups bodies under their headers", function()
+  local now = os.time()
+  local function date(minutes) return os.date("!%Y-%m-%dT%H:%M:%SZ", now - minutes * 60 - 10) end
+  local pr = {
+    tab = "Comments", expanded = {}, threads = {
+      { id = "t", path = "src/main.lua", comments = { nodes = {
+        { id = "root", body = "Question", createdAt = date(80) },
+        { id = "reply", body = "Answer", createdAt = date(5) },
+      } } },
+    },
+    data = {
+      comments = { { id = "a", body = "Earlier", createdAt = date(12) }, { id = "b", body = "Latest", createdAt = date(1) } },
+      reviews = { { id = "r", state = "APPROVED", submittedAt = date(8) } },
+    },
+  }
+  local function read()
+    local ids, lines = {}, {}
+    for i, row in ipairs(rows(pr, 42)) do
+      ids[row.id] = i
+      for _, part in ipairs(row.line) do lines[#lines + 1] = part.text end
+    end
+    return ids, table.concat(lines)
+  end
+  local ids, body = read()
+  assert(body:find("1m ago") and body:find("5m ago") and body:find("1h ago"), body)
+  assert(ids["comment:b"] < ids["thread:t"] and ids["thread:t"] < ids["comment:r"])
+  assert(ids["comment:r"] < ids["comment:a"] and body:find("Question.*Answer"))
+  local items = rows(pr)
+  t.eq("comment:b", items[ids["comment:b"]].fold)
+  t.eq("comment:b", items[ids["comment:b"] + 1].parent)
+  t.eq("thread:t", items[ids["thread:t"]].fold)
+  for i = ids["thread:t"] + 1, ids["comment:r"] - 1 do t.eq("thread:t", items[i].parent) end
+  assert(not items[ids["comment:r"]].fold)
+  pr.threads[1].comments.nodes[3] = { id = "last", body = "Newest reply", createdAt = date(0) }
+  ids, body = read()
+  assert(ids["thread:t"] < ids["comment:b"] and body:find("Question.*Answer.*Newest reply"))
+end)
+
 local compact = require("naive.review.bots")
 local vercel = [=[| Project | Deployment | Actions | Updated |
 | :--- | :----- | :------ | :------ |
@@ -175,12 +243,11 @@ local codex = [=[<!-- codex-pull-request-review-summary -->
 | 📝 **Code Review** | ✅ **Completed** <relative-time datetime="2026-12-22T21:11:56Z">Dec 22</relative-time> | `abc1234` | Manual request |
 </details>]=]
 
-t.it("summarizes bot tables when space permits and stacks the same fields when narrow", function()
-  local wide = compact("vercel[bot]", vercel, 50)
-  assert(wide:find("demo | ✓ Ready | Preview | 12-22 21:11Z", 1, true), wide)
-  local narrow = compact("vercel", vercel, 32)
-  assert(not narrow:find("|") and narrow:find("Preview") and not narrow:find("https"), narrow)
-  local review = compact("chatgpt-codex-connector", codex:gsub("\n", "\r\n"), 52)
+t.it("produces logical tables for recognized bot reports", function()
+  local summary, links = compact("vercel[bot]", vercel)
+  assert(summary:find("demo | ✓ Ready | Preview | 12-22 21:11Z", 1, true), summary)
+  t.eq("https://example.org/preview", links[3].url)
+  local review = compact("chatgpt-codex-connector", codex:gsub("\n", "\r\n"))
   assert(review:find("Code | ✓ Completed | abc1234 | Manual request", 1, true), review)
   assert(not compact("alice", vercel, 60))
   assert(not compact("vercel", "Deployment failed\n~~~\nquota exceeded\n~~~", 60))
@@ -190,20 +257,20 @@ end)
 t.it("restores deployment URLs on expansion", function()
   local item = { id = "deploy", author = { login = "vercel" }, body = vercel, bodyHTML = "<p>Deployment details</p>" }
   local pr = { tab = "Comments", expanded = {}, threads = {}, data = { comments = { item } } }
-  local function read()
-    local lines = {}
-    for _, row in ipairs(rows(pr, 70)) do
-      if row.id == "report:deploy" then t.eq(row.id, row.fold) end
-      if row.parent == "report:deploy" then
-        for _, part in ipairs(row.line) do lines[#lines + 1] = part.text end
-      end
+  local preview, full = {}, {}
+  for _, row in ipairs(rows(pr)) do
+    if row.id == "comment:deploy" then t.eq(row.id, row.fold) end
+    if row.parent == "comment:deploy" then
+      local fields = {}
+      for i = 3, #row.line do fields[#fields + 1] = row.line[i].text end
+      local target = row.full and full or preview
+      target[#target + 1] = table.concat(fields)
     end
-    return table.concat(lines):gsub("%s+", "")
   end
-  assert(read():find("Preview") and not read():find("example.org"))
-  pr.expanded["report:deploy"] = true
-  assert(read():find("example.org/preview", 1, true))
-  assert(read():find("Deploymentdetails"))
+  t.eq({ "Project: demo", "Deployment: ✓ Ready", "Actions: Preview", "Updated: 12-22 21:11Z", "Show full comment" }, preview)
+  t.eq("Show summary", full[1])
+  local expanded = table.concat(full)
+  assert(expanded:find("example.org/preview", 1, true) and expanded:find("Deployment details", 1, true))
 end)
 
 t.it("shortens the Codex finding header and keeps priority visible", function()
@@ -462,12 +529,13 @@ t.it("places previews after wrapped captions and browses images in document orde
   local items = rows(pr, 32)
   local count = 0
   for index, item in ipairs(items) do
-    if item.open_image and not item.line.pixels then
+    if item.open_image and not item.fit then
       count = count + 1
       local line = item.line
       if count == 1 then assert(line[#line].text:find("caption")) end
       local image = items[index + 1]
-      assert(image.line.pixels)
+      t.eq(count == 1 and "First screenshot with a long caption" or "Image", image.media.alt)
+      assert(image.fit(32)[1].pixels)
       image.open_image()
       t.eq(count, opened)
     end
@@ -493,36 +561,27 @@ t.it("keeps each table preview under its own heading even when the captions wrap
   for _, item in ipairs(rows(pr, 64)) do
     if item.line.images then gallery.load(item) end
   end
-  for _, width in ipairs({ 64, 50, 36 }) do
-    local items = rows(pr, width)
-    local heights, columns = { 0, 0 }, nil
-    for i, item in ipairs(items) do
-      local strips = item.line.graphics
-      if strips then
-        assert(item.line[1].text:match("│ +│ +│$"))
-        if not columns then
-          local caption = items[i - 1]
-          columns = caption.line.cells
-          t.eq(2, #strips)
-          t.eq(8, columns[1].width)
-          assert(columns[2].width > columns[1].width)
-          caption.open_image(strips[2].column)
-          t.eq(2, opened)
-          opened = nil
-          item.open_image()
-          t.eq(2, opened)
-        end
-        for _, strip in ipairs(strips) do
-          local n = strip.column == columns[1].column + 1 and 1 or 2
-          t.eq(columns[n].column + 1, strip.column)
-          heights[n] = heights[n] + 1
-          item.open_image(strip.column)
-          t.eq(n, opened)
-        end
+  local items = rows(pr)
+  local count = 0
+  for i, item in ipairs(items) do
+    if item.fit then
+      count = count + 1
+      t.eq(count == 1 and "Expanded" or "Only show the unfinished tasks", item.media.alt)
+      local caption = items[i - 1]
+      local label = count == 1 and "Before" or "After"
+      assert(caption.line[2].text == label, caption.line[2].text)
+      caption.open_image()
+      t.eq(count, opened)
+      opened = nil
+      for _, width in ipairs({ 64, 50, 36, 5 }) do
+        local strips, offset = item.fit(width)
+        assert(#strips > 0 and strips[1].width + offset <= width)
       end
+      item.open_image()
+      t.eq(count, opened)
     end
-    assert(heights[1] > 0 and heights[2] > heights[1])
   end
+  t.eq(2, count)
 end)
 
 local order = require("naive.review.order")
@@ -641,7 +700,7 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   local function content()
     app:panes(120, 40)
     local lines = {}
-    for i, row in ipairs(view.rows) do
+    for i, row in ipairs(view.document.rows) do
       lines[i] = ""
       for _, part in ipairs(row.line) do lines[i] = lines[i] .. part.text end
     end
@@ -666,56 +725,61 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
     end
   end
   app:feed("]k")
+  app:feed("gk")
+  app:feed("ff")
   t.eq(0, asked)
-  app:feed("gk")
-  assert(status():find("Asking test for a reading order… 0s · gk cancels", 1, true), status())
+  app:feed("gK")
+  assert(status():find("Asking test for a reading order… 0s · gK cancels", 1, true), status())
   expect("one.lua", "two.lua", "three.lua")
-  app:feed("gk")
+  app:feed("gK")
   assert(stopped == 1 and not status() and not model.guide)
-  app:feed("gk")
+  app:feed("gK")
   t.eq(2, asked)
   answer = { steps = { { title = "Hold the lock", files = { 2 } }, { title = "Use it", files = { 3 } } } }
   app:feed("T")
   assert(not status())
   expect("▾ 1  Hold the lock", "two.lua", "▾ 2  Use it", "three.lua", "▾ 3  Other files", "one.lua")
   app:feed("]k")
+  app:panes(120, 40)
   app:feed("\t")
-  expect("▸ 1  Hold the lock", "▾ 2  Use it")
-  assert(not content():find("two.lua", 1, true), content())
-  app:feed("gk")
+  app:panes(120, 40)
+  assert(view.navigation[view.document.buffer].folds["step:1"])
+  app:feed("gK")
   expect("one.lua", "two.lua", "three.lua")
   assert(not content():find("Hold the lock", 1, true), content())
-  app:feed("gk")
-  expect("▸ 1  Hold the lock")
+  app:feed("gK")
+  expect("▾ 1  Hold the lock")
+  assert(view.navigation[view.document.buffer].folds["step:1"])
   t.eq(2, asked)
   head = "c"
   app:feed("Q")
   expect("one.lua", "two.lua", "three.lua")
   assert(not content():find("Hold the lock", 1, true), content())
-  app:feed("gk")
+  app:feed("gK")
   t.eq(3, asked)
   head = "d"
   app:feed("Q")
   assert(stopped == 2 and not status() and not model.guide)
   naive.agent.providers.test = function() return nil, "Not signed in" end
-  app:feed("gk")
+  app:feed("gK")
   assert(status():find("Reading order · Not signed in", 1, true), status())
   assert(app:notice():find("Not signed in", 1, true))
   naive.agent.providers.test = function() return { steps = {} } end
-  app:feed("gk")
+  app:feed("gK")
   assert(status():find("test gave no usable order", 1, true), status())
   naive.agent.providers.test = function() return answer end
-  app:feed("gk")
+  app:feed("gK")
   assert(not status())
   expect("▾ 1  Hold the lock", "two.lua")
   head = "e"
   app:feed("Q")
+  app:panes(120, 40)
   naive.agent.providers.test = waiting
   local defer = naive.defer
   local later = {}
   naive.defer = function(ms, run, ...) if ms == 0 then later[#later + 1] = run else defer(ms, run, ...) end end
   act.later = function() for _, run in ipairs(later) do run() end end
-  app:feed("gk")
+  app:feed("gK")
   app:feed("q")
   app:panes(120, 40)
   app:feed("L")
@@ -786,7 +850,6 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
     for _, item in ipairs(rows(pr, 44)) do
       local line = ""
       for _, part in ipairs(item.line) do line = line .. part.text end
-      t.eq(true, naive.str.width(line) <= 44)
       lines[#lines + 1] = line:gsub("%s+$", "")
       found[item.id] = item
     end
@@ -804,10 +867,10 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
     { number = 3, title = "Example", current = true }, { number = 4, title = naive.json.null },
   } }
   local screen, found = read()
-  assert(screen:find(" Example\n\n @ghost  three → two", 1, true), screen)
+  assert(screen:find(" Example\n\n @ghost\n three → two", 1, true), screen)
   assert(screen:find("✗ Conflicts with two", 1, true), screen)
   assert(screen:find("PR chain on main%s+3 of 4\n"), screen)
-  assert(screen:find("   #1 First step with a title to…%s+Draft\n"), screen)
+  assert(screen:find("   #1 First step with a title too long for the panel%s+Draft\n"), screen)
   assert(screen:find("   #2 Second%s+✗ Conflicts\n ● #3 Example\n   #4\n"), screen)
   t.eq("https://github.com/demo/app/pull/2", found["stack:2"].url)
   assert(not found["stack:3"].url)
@@ -835,14 +898,11 @@ t.it("groups jobs by workflow run and measures overlapping jobs in wall time", f
     job(1, "Windows", "2026-01-01T10:00:45Z", "2026-01-01T10:01:30Z"),
   } }
   local pr = { tab = "Checks", data = data, checks = checks.collect(data), expanded = {} }
-  local folded = rows(pr, 60)
-  t.eq(4, #folded)
-  t.eq("run:1", folded[2].fold)
-  t.eq("run:2", folded[3].fold)
-  assert(pr.checks.pending and folded[2].line[#folded[2].line].text:find("1m 30s"))
-  pr.expanded["run:1"] = true
-  local open = rows(pr, 60)
-  t.eq(6, #open)
+  local open = rows(pr)
+  t.eq(7, #open)
+  t.eq("run:1", open[2].fold)
+  t.eq("run:2", open[5].fold)
+  assert(pr.checks.pending and open[2].line[#open[2].line].text:find("1m 30s"))
   t.eq("run:1", open[3].parent)
   t.eq(data.statusCheckRollup[1].detailsUrl, open[3].url)
   assert(open[4].line[#open[4].line].text:find("45s"))

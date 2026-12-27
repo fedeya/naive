@@ -1,8 +1,12 @@
 local objects = require("naive.objects")
-local map = naive.keymap.set
-local windows = naive.windows
+local function map(mode, keys, rhs, opts)
+  opts = opts or {}
+  if mode == "n" then opts.default = true end
+  naive.keymap.set(mode, keys, rhs, opts)
+end
 
 local modal = require("naive.modal")
+local registers = require("naive.defaults.registers")
 local spec = modal.workspace.spec
 spec.visual.x = "ignore"
 
@@ -33,19 +37,8 @@ objects.object("ia", messages("message"), { desc = "Answer" })
 objects.object("ip", messages("prompt"), { desc = "Prompt" })
 objects.object("id", messages("edit"), { output = true, desc = "Diff" })
 spec.read = spec.objects.it
-spec.copied = require("naive.clipboard").yanked
+spec.put, spec.copied = registers.put, registers.yanked
 modal.text.copied = spec.copied
-
-function spec.put(value, before, count)
-  local id = windows.session()
-  if id == 0 then return naive.notify("Open a session first") end
-  local draft = naive.sessions.draft(id)
-  local text = value.text:rep(count, "\n\n")
-  if draft ~= "" then
-    text = before and text .. "\n\n" .. draft or draft .. "\n\n" .. text
-  end
-  naive.sessions.set_draft(id, text, { undo = true })
-end
 
 map("n", "<leader>yP", function() modal.workspace:feed("P") end, { desc = "Prepend to draft" })
 map("n", "<leader>yp", function() modal.workspace:feed("p") end, { desc = "Append to draft" })

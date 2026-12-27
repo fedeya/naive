@@ -55,6 +55,10 @@ impl FloatSpec {
             }
         }
         let text = spec.get::<Option<String>>("text")?.unwrap_or_default();
+        let multiline = spec.get::<bool>("multiline")?;
+        let text = text.replace(|c: char| c.is_control() && !(multiline && c == '\n'), " ");
+        let mut float = Float::new(mode, text, sequences);
+        float.multiline = multiline;
         Ok((
             Self {
                 spec: spec.clone(),
@@ -64,7 +68,7 @@ impl FloatSpec {
                 close: spec.get("on_close")?,
                 targets: Vec::new(),
             },
-            Float::new(mode, text.replace(char::is_control, " "), sequences),
+            float,
         ))
     }
 

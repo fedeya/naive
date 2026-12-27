@@ -128,7 +128,7 @@ fn a_stale_choice_never_targets_another_request_or_another_run() {
     };
     let first = start(&mut rt, &mut app);
     let emit = |rt: &mut Runtime, app: &mut App, run, change| {
-        rt.update(app, Msg::Agent(AgentEvent::Turn { run, change }));
+        rt.update(app, Msg::Agent(AgentEvent::turn(run, change)));
     };
     for id in ["a", "b"] {
         emit(&mut rt, &mut app, first, pending_request(id));
@@ -194,10 +194,7 @@ fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
     };
     rt.update(
         &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: s.run,
-            change: pending_request("original"),
-        }),
+        Msg::Agent(AgentEvent::turn(s.run, pending_request("original"))),
     );
     let pane = rt
         .compose(&mut app, 100, 24)
@@ -255,7 +252,7 @@ fn agents_are_idle_once_their_background_work_ends() {
         };
         let run = submission.run;
         let change = Change::Started(reference);
-        rt.update(app, Msg::Agent(AgentEvent::Turn { run, change }));
+        rt.update(app, Msg::Agent(AgentEvent::turn(run, change)));
         run
     };
     let settle = |rt: &mut Runtime, app: &mut App| -> String {
@@ -275,10 +272,7 @@ fn agents_are_idle_once_their_background_work_ends() {
         );
     }
     let change = finished();
-    rt.update(
-        &mut app,
-        Msg::Agent(AgentEvent::Turn { run: first, change }),
-    );
+    rt.update(&mut app, Msg::Agent(AgentEvent::turn(first, change)));
     assert_eq!(settle(&mut rt, &mut app), "background/1 finish/1");
     rt.update(
         &mut app,
@@ -298,13 +292,7 @@ fn agents_are_idle_once_their_background_work_ends() {
         }),
     );
     let change = finished();
-    rt.update(
-        &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: second,
-            change,
-        }),
-    );
+    rt.update(&mut app, Msg::Agent(AgentEvent::turn(second, change)));
     assert_eq!(settle(&mut rt, &mut app), "finish/0 idle/0");
 }
 
@@ -345,10 +333,7 @@ fn turn_listeners_skip_duplicate_requests_and_stale_events() {
     ] {
         rt.update(
             &mut app,
-            Msg::Agent(AgentEvent::Turn {
-                run: submission.run,
-                change,
-            }),
+            Msg::Agent(AgentEvent::turn(submission.run, change)),
         );
     }
     while rt.keep_alive() {
@@ -448,10 +433,7 @@ fn start_listeners_hear_each_accepted_prompt_once_and_which_one_named_the_sessio
         for change in changes {
             rt.update(
                 &mut app,
-                Msg::Agent(AgentEvent::Turn {
-                    run: submission.run,
-                    change,
-                }),
+                Msg::Agent(AgentEvent::turn(submission.run, change)),
             );
         }
     }
@@ -487,18 +469,15 @@ fn context_use_hides_while_a_switch_to_another_agent_is_pending() {
         limit: 200,
     };
     for event in [
-        AgentEvent::Turn {
+        AgentEvent::turn(
             run,
-            change: Change::Started(ConversationRef {
+            Change::Started(ConversationRef {
                 provider: "codex".into(),
                 native_id: "a".into(),
             }),
-        },
+        ),
         AgentEvent::Context { run, context },
-        AgentEvent::Turn {
-            run,
-            change: Change::Finished(Outcome::Completed),
-        },
+        AgentEvent::turn(run, Change::Finished(Outcome::Completed)),
     ] {
         rt.update(&mut app, Msg::Agent(event));
     }

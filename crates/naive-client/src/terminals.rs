@@ -5,6 +5,7 @@ use std::{fmt, path::PathBuf, rc::Rc};
 /// A live, client-local terminal. Its process never enters the saved agent workspace.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TerminalSpec {
+    pub host: Option<String>,
     pub cwd: PathBuf,
     /// Empty launches the user's interactive shell.
     pub argv: Vec<String>,
@@ -49,12 +50,7 @@ pub enum TerminalScroll {
     Bottom,
 }
 
-/// Something a program wants the user to notice.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TerminalAlert {
-    Bell,
-    Notification { title: String, body: String },
-}
+pub use naive_core::TerminalAlert;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalEvent {
@@ -90,6 +86,17 @@ impl TerminalPlacement {
 }
 
 impl App {
+    pub fn register_terminal(&mut self, id: u64, spec: TerminalSpec) {
+        let resource = ResourceId::Terminal(id);
+        if self.terminals.iter().all(|t| t.resource != resource) {
+            self.terminals.push(LiveTerminal {
+                resource,
+                spec,
+                foreground: None,
+            });
+            self.terminal_revision = self.terminal_revision.max(id) + 1;
+        }
+    }
     pub fn terminals(&self) -> &[LiveTerminal] {
         &self.terminals
     }
@@ -157,8 +164,54 @@ impl App {
         spec: TerminalSpec,
         placement: TerminalPlacement,
     ) -> Result<Option<Bounds>, &'static str> {
+        self.place_terminal(spec, placement, None)
+    }
+
+    pub fn show_new_terminal(
+        &mut self,
+        id: u64,
+        spec: TerminalSpec,
+        placement: TerminalPlacement,
+    ) -> Result<Option<Bounds>, &'static str> {
+        self.place_terminal(spec, placement, Some(id))
+    }
+
+    pub fn check_terminal_placement(
+        &self,
+        placement: TerminalPlacement,
+    ) -> Result<(), &'static str> {
+        if let TerminalPlacement::Split(split) | TerminalPlacement::NewSplit(split) = placement {
+            self.check_terminal_target(split, placement)?;
+            self.check_split(split)?;
+        }
+        Ok(())
+    }
+
+    fn check_terminal_target(
+        &self,
+        split: TerminalSplit,
+        placement: TerminalPlacement,
+    ) -> Result<(), &'static str> {
+        if (self.panels.owner(self.panel()) != split.target
+            && !(placement.fresh()
+                && self.panels.transcript() == split.target
+                && self.panels.window(self.panel()).is_none()))
+            || !self.view.windows.visible.contains(&split.target)
+        {
+            return Err("Focus a window to split");
+        }
+        Ok(())
+    }
+
+    fn place_terminal(
+        &mut self,
+        spec: TerminalSpec,
+        placement: TerminalPlacement,
+        assigned: Option<u64>,
+    ) -> Result<Option<Bounds>, &'static str> {
         use TerminalPlacement::*;
         let existing = match placement {
+            _ if assigned.is_some() => None,
             Resume(id, _) => Some(
                 self.terminals
                     .iter()
@@ -170,21 +223,16 @@ impl App {
         };
         let resource = existing
             .map(|i| self.terminals[i].resource)
-            .unwrap_or(ResourceId::Terminal(self.terminal_revision + 1));
+            .unwrap_or_else(|| {
+                ResourceId::Terminal(assigned.unwrap_or(self.terminal_revision + 1))
+            });
         let split = match placement {
             Split(split) | NewSplit(split) => Some(split),
             Resume(_, split) => split,
             _ => None,
         };
         let bounds = if let Some(split) = split {
-            if (self.panels.owner(self.panel()) != split.target
-                && !(placement.fresh()
-                    && self.panels.transcript() == split.target
-                    && self.panels.window(self.panel()).is_none()))
-                || !self.view.windows.visible.contains(&split.target)
-            {
-                return Err("Focus a window to split");
-            }
+            self.check_terminal_target(split, placement)?;
             let bounds = self.attach_terminal(split, resource)?;
             self.view.mode = Mode::Terminal;
             bounds

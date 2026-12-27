@@ -48,6 +48,13 @@ function M.add(name, run, opts)
   }
 end
 
+function M._invoke_key(run, ctx)
+  for _, command in ipairs(commands) do
+    if command.run == run then run(); return end
+  end
+  return run(ctx)
+end
+
 ---Use the first named command as a fallback label for a shortcut.
 ---@param run function
 ---@return string?
@@ -66,6 +73,7 @@ local function verbosity()
   local choices = {
     { id = "full", label = "Show every transcript item", render = views.full },
     { id = "compact", label = "Group tool calls between messages", render = views.compact },
+    { id = "summary", label = "Fold work and intermediate messages after each turn", render = views.summary },
     { id = "minimal", label = "Hide completed activity between messages", render = views.minimal },
   }
   local current = "custom"

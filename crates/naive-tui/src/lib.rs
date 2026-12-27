@@ -2,6 +2,7 @@
 mod completion;
 mod console;
 mod decoration;
+mod document;
 mod editor;
 mod float;
 mod graphics;
@@ -16,7 +17,7 @@ mod transcript;
 pub use console::{Console, Events, copy};
 pub use graphics::NativeImage;
 pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
-pub use terminal::TerminalOutput;
+pub use terminal::{Responder, TerminalCommand, TerminalOutput};
 mod view;
 
 use std::{
@@ -60,11 +61,13 @@ pub struct Tui {
     next_input: Option<Input>,
     hits: Hits,
     children: HashMap<ResourceId, terminal::Terminal>,
+    attaching: HashMap<ResourceId, Vec<Event>>,
+    terminal_scroll: HashMap<ResourceId, u64>,
     /// The terminal where a mouse button went down.
     dragging: Option<naive_client::PanelId>,
     divider: Option<naive_client::Divider>,
     /// A click or a selection in progress.
-    press: Option<selection::Press>,
+    press: Option<selection::Gesture>,
     /// Whether the window of whoever uses this workspace is active.
     focused: bool,
     pending: PendingKeys,
@@ -88,6 +91,8 @@ impl Tui {
             next_input: None,
             hits: Hits::default(),
             children: HashMap::new(),
+            attaching: HashMap::new(),
+            terminal_scroll: HashMap::new(),
             dragging: None,
             divider: None,
             press: None,
@@ -185,11 +190,87 @@ impl Tui {
         self.cancel_prefix();
     }
 
+    pub fn terminal_colors(workspace: &impl naive_ui::Workspace) -> [Option<[u8; 3]>; 2] {
+        let theme = workspace.theme();
+        [
+            theme.styles.get("text").and_then(|p| p.fg),
+            theme.styles.get("base").and_then(|p| p.bg),
+        ]
+    }
+    pub fn terminal_process(&mut self, app: &mut App, id: u64, title: String) {
+        let resource = ResourceId::Terminal(id);
+        let name = (!title.is_empty()).then_some(title);
+        if let Some(child) = self.children.get(&resource) {
+            child.set_process(name.clone());
+        }
+        app.set_foreground(
+            resource,
+            naive_client::Foreground::new(move || name.clone()),
+        );
+    }
+    pub fn awaiting_terminal(&self, app: &App) -> bool {
+        Self::captured(app).is_some_and(|id| {
+            !self.children.contains_key(&id)
+                && app
+                    .window_terminal(app.panel())
+                    .is_some_and(|t| t.spec.host.is_none())
+        })
+    }
+    pub fn begin_terminal_attach(&mut self, id: u64) {
+        self.attaching.insert(ResourceId::Terminal(id), Vec::new());
+    }
+    pub fn detach_terminal(&mut self, id: u64) {
+        let resource = ResourceId::Terminal(id);
+        self.attaching.remove(&resource);
+        if let Some(child) = self.children.remove(&resource) {
+            if let Some(offset) = child.viewport_offset() {
+                self.terminal_scroll.insert(resource, offset);
+            } else {
+                self.terminal_scroll.remove(&resource);
+            }
+        }
+    }
+    pub fn terminal_size(&self) -> naive_pty::PtySize {
+        terminal::content_size(self.screen.size(), true, self.screen.cell())
+    }
+    pub fn attach_terminal(
+        &mut self,
+        id: u64,
+        size: naive_pty::PtySize,
+        tx: mpsc::UnboundedSender<TerminalCommand>,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        let resource = ResourceId::Terminal(id);
+        let input = self.attaching.remove(&resource).unwrap_or_default();
+        let mut child = terminal::Terminal::shared(id, size, tx, bytes)?;
+        let saved = self.terminal_scroll.remove(&resource);
+        if let Some(old) = self.children.get(&resource) {
+            child.resume_view(old);
+        } else if let Some(offset) = saved {
+            child.restore_viewport(offset);
+        }
+        for event in input {
+            child.input(&event);
+        }
+        self.children.insert(resource, child);
+        Ok(())
+    }
+    pub fn resize_terminal(&mut self, id: u64, size: naive_pty::PtySize) -> std::io::Result<()> {
+        if let Some(child) = self.children.get_mut(&ResourceId::Terminal(id)) {
+            child.resize_grid(size)?;
+        }
+        Ok(())
+    }
+    pub fn feed_terminal(&mut self, app: &mut App, id: u64, bytes: Vec<u8>) -> bool {
+        self.terminal_output(app, TerminalOutput { id, bytes })
+    }
     pub fn terminal_output(&mut self, app: &mut App, output: TerminalOutput) -> bool {
         let resource = ResourceId::Terminal(output.id);
         let active = app.terminal_visible(resource);
         if output.bytes.is_empty() {
+            self.attaching.remove(&resource);
             self.children.remove(&resource);
+            self.terminal_scroll.remove(&resource);
             app.terminal_exited(resource);
             if active {
                 app.notify("Terminal closed".into());
@@ -250,7 +331,7 @@ impl Tui {
     fn update_preview(&mut self, previous: usize) -> bool {
         let current = self.pending.prefix().len();
         if current == 0 {
-            self.cancel_prefix();
+            self.preview_at = None;
             return self.hits.prefix_visible;
         }
         if previous == 0 && !self.appearance.key_preview_delay.is_zero() {
@@ -370,24 +451,65 @@ impl Tui {
                 app,
                 &mut self.editors,
                 &mut self.transcripts,
-                self.appearance,
+                view::Options {
+                    appearance: self.appearance,
+                    document_drag: self
+                        .press
+                        .as_ref()
+                        .and_then(selection::Gesture::active_document),
+                },
                 workspace,
                 &mut self.children,
             );
+            self.pending.cancel_unfocused(app.panel());
+            self.editors.cancel_unfocused(app, self.hits.vim);
             if (self.press.is_some() || self.hits.completion.is_some())
                 && let Some(dialog) = &mut self.hits.dialog
                 && let [strip] = dialog.graphics.as_mut_slice()
             {
                 strip.flush_samples(frame.buffer_mut());
             }
-            self.press.take_if(|press| {
-                self.hits.text_region(press.region.as_position()) != Some(press.region)
-            });
+            self.press.take_if(|press| !press.valid(&self.hits));
             if let Some(press) = &self.press {
-                press.draw(frame.buffer_mut(), &palette::Palette(workspace.theme()));
+                press.draw(
+                    &self.hits,
+                    frame.buffer_mut(),
+                    &palette::Palette(workspace.theme()),
+                );
             }
-            let prefix = (self.preview_at.is_none() && !self.pending.prefix().is_empty())
-                .then(|| (self.pending.prefix(), self.pending.is_global()));
+            let draft = self.hits.vim == Some(app.panel());
+            let text_hint = if draft {
+                self.editors
+                    .vim(app)
+                    .and_then(|v| v.hint().map(|(p, o)| (p, o, v.visual())))
+            } else {
+                self.pending
+                    .hint()
+                    .map(|(p, o)| (p, o, app.visual_selection()))
+            };
+            let prefix = if self.preview_at.is_some() {
+                None
+            } else if let Some((prefix, o, x)) = &text_hint {
+                (!prefix.is_empty()).then_some(naive_ui::KeyPreview {
+                    prefix,
+                    global: false,
+                    text_mode: Some(if *o {
+                        "o"
+                    } else if *x {
+                        "x"
+                    } else {
+                        "n"
+                    }),
+                })
+            } else if !self.pending.prefix().is_empty() {
+                Some(naive_ui::KeyPreview {
+                    prefix: self.pending.prefix(),
+                    global: self.pending.is_global(),
+                    text_mode: None,
+                })
+            } else {
+                None
+            };
             let mut graphics = std::mem::take(match &mut self.hits.dialog {
                 Some(dialog) => &mut dialog.graphics,
                 None => &mut self.hits.graphics,
@@ -407,8 +529,13 @@ impl Tui {
                     strip.flush_samples(frame.buffer_mut());
                 }
                 for view in views {
-                    let layer = float::draw(frame, None, &view, &mut self.editors, &palette);
-                    self.hits.passive.push(layer.area);
+                    let layer = float::draw(
+                        frame,
+                        float::Layer::Passive(&mut self.hits.passive),
+                        &view,
+                        &mut self.editors,
+                        &palette,
+                    );
                     covered
                         .extend(graphics.extract_if(.., |strip| strip.area.intersects(layer.area)));
                     graphics.extend(layer.graphics);
@@ -494,7 +621,7 @@ impl Tui {
         {
             return false;
         }
-        let click = if dialog || captured.is_some() {
+        let mut click = if dialog || captured.is_some() {
             None
         } else {
             if self.hits.vim == Some(app.panel())
@@ -504,11 +631,16 @@ impl Tui {
             }
             input::command(app, &self.hits, &mut self.pending, event)
         };
+        if let Some(gesture) = selection::Gesture::document(&self.hits, point, region, &mut click) {
+            self.press = Some(gesture);
+            return true;
+        }
         let pictures = self.screen.pictures();
         let picture = pictures.borrow();
         let lines = if dialog { &[][..] } else { &self.hits.lines };
-        let press = selection::Press::new(point, region, click, picture.buffer(), lines);
-        self.press = Some(press);
+        let mut press = selection::Press::new(point, region, click, picture.buffer(), lines);
+        press.uncover(&self.hits.passive);
+        self.press = Some(selection::Gesture::Screen(press));
         !dialog
     }
 
@@ -529,7 +661,27 @@ impl Tui {
 
     async fn next_input_command(&mut self, app: &mut App) -> Option<Command> {
         loop {
-            if self.hits.prefix_visible && self.pending.prefix().is_empty() {
+            if app.mode() == Mode::Normal && app.float().is_none() {
+                if let Some(ch) = self.pending.queued() {
+                    return self
+                        .pending
+                        .push_for(app, ch, |b| input::binding_command(app, &self.hits, b));
+                }
+                if self.hits.vim == Some(app.panel())
+                    && let Some(editor) = self.editors.vim(app)
+                    && let Some(ch) = editor.queued()
+                {
+                    let event = Event::Key(crossterm::event::KeyEvent::from(KeyCode::Char(ch)));
+                    return match editor.handle(app, &self.hits, &event) {
+                        Some(Edit::Changed(cmd)) => Some(cmd),
+                        _ => None,
+                    };
+                }
+            }
+            if self.hits.prefix_visible
+                && self.pending.prefix().is_empty()
+                && !self.editors.vim(app).is_some_and(|v| v.hint().is_some())
+            {
                 return None;
             }
             if self.is_attached()
@@ -656,7 +808,8 @@ impl Tui {
             }
             if let Some(mut press) = self.press.take() {
                 use selection::Follow;
-                match press.follow(&event) {
+                match press.follow(&event, &self.hits) {
+                    Follow::Dismiss => return None,
                     Follow::Forward => self.press = Some(press),
                     Follow::Cancel => self.hits.redraw_after(Duration::ZERO),
                     Follow::Consumed => {
@@ -710,9 +863,9 @@ impl Tui {
                     .hits
                     .passive
                     .iter()
-                    .any(|area| area.contains((mouse.column, mouse.row).into()))
+                    .any(|layer| layer.area.contains((mouse.column, mouse.row).into()))
             {
-                if !self.pending.prefix().is_empty() && mouse.kind != MouseEventKind::Moved {
+                if self.pending.busy() && mouse.kind != MouseEventKind::Moved {
                     self.cancel_prefix();
                     return None;
                 }
@@ -788,6 +941,14 @@ impl Tui {
             {
                 self.cancel_prefix();
                 let Some(child) = self.children.get_mut(&live.resource) else {
+                    if live.spec.host.is_some() {
+                        if let Some(input) = self.attaching.get_mut(&live.resource)
+                            && matches!(event, Event::Key(_) | Event::Paste(_))
+                        {
+                            input.push(event);
+                        }
+                        continue;
+                    }
                     return Some(Command::Normal);
                 };
                 match child.input(&event) {
@@ -817,7 +978,7 @@ impl Tui {
                 && key.modifiers == KeyModifiers::CONTROL
                 && (app.mode() == Mode::Insert
                     || app.visual_selection()
-                    || !self.pending.prefix().is_empty()
+                    || self.pending.busy()
                     || (self.hits.vim == Some(app.panel())
                         && self.editors.vim(app).is_some_and(|editor| editor.busy())))
             {
@@ -829,6 +990,11 @@ impl Tui {
                 && let Some(editor) = self.editors.vim(app)
                 && let Some(edit) = editor.handle(app, &self.hits, &event)
             {
+                if editor.hint().is_some() && !self.appearance.key_preview_delay.is_zero() {
+                    self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
+                } else {
+                    self.preview_at = None;
+                }
                 return match edit {
                     Edit::Changed(cmd) => Some(cmd),
                     Edit::Cursor => None,

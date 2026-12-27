@@ -1,7 +1,21 @@
-local map = naive.keymap.set
+local function map(mode, keys, rhs, opts)
+  opts = opts or {}
+  if mode == "n" then opts.default = true end
+  naive.keymap.set(mode, keys, rhs, opts)
+end
 local pickers = require("naive.pickers")
 local sessions = require("naive.sessions")
 local windows = require("naive.windows")
+local search = require("naive.search")
+
+naive.keymap.set({ "x", "o" }, "n", search.next, { desc = "Next match", default = true })
+naive.keymap.set({ "n", "x", "o" }, "N", search.previous, { desc = "Previous match", default = true })
+naive.keymap.set({ "n", "x" }, "/", search.forward, { desc = "Search document", default = true })
+naive.keymap.set({ "n", "x" }, "?", search.backward, { desc = "Search document backward", default = true })
+
+for key, motion in pairs({ j = "down", k = "up", gj = "row_down", gk = "row_up" }) do
+  naive.keymap.set({"n", "x", "o"}, key, naive.motions[motion], {default = true})
+end
 
 local function shared(keys, action, opts)
   map("n", "<prefix>" .. keys, action, opts)
@@ -26,7 +40,10 @@ shared("gd", windows.diff_right)
 
 shared("ay", naive.requests.approve, { desc = "Approve request" })
 shared("an", naive.requests.decline, { desc = "Decline request" })
-map("n", "n", naive.requests.decline)
+map("n", "n", function(ctx)
+  if ctx and ctx.document then return search.next(ctx) end
+  naive.requests.decline()
+end, { desc = "Next match or decline request" })
 map("n", "<C-c>", naive.sessions.interrupt, { desc = "Interrupt turn" })
 map("n", "<leader>x", sessions.interrupt)
 map("n", "<prefix>x", sessions.interrupt)
@@ -87,13 +104,13 @@ shared(",", tabs.rename, { desc = "Rename tab" })
 for i = 1, 9 do
   shared(tostring(i), function() naive.tabs.select(i) end, { desc = "Tab " .. i })
 end
-shared("<leader>", "sessions.alternate", { desc = "Last session" })
+shared("<leader>", "<Cmd>sessions.alternate<CR>", { desc = "Last session" })
 map("t", "<C-h>", "panels.left")
 map("t", "<C-j>", "panels.down")
 map("t", "<C-k>", "panels.up")
 map("t", "<C-l>", "panels.right")
 
-shared("wh", "panels.left", { desc = "Focus left" })
-shared("wj", "panels.down", { desc = "Focus down" })
-shared("wk", "panels.up", { desc = "Focus up" })
-shared("wl", "panels.right", { desc = "Focus right" })
+shared("wh", "<Cmd>panels.left<CR>", { desc = "Focus left" })
+shared("wj", "<Cmd>panels.down<CR>", { desc = "Focus down" })
+shared("wk", "<Cmd>panels.up<CR>", { desc = "Focus up" })
+shared("wl", "<Cmd>panels.right<CR>", { desc = "Focus right" })

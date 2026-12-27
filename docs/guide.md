@@ -40,7 +40,7 @@ Run `naive` to open the workspace or attach to the one already running. When wor
 
 | Command | Behavior |
 |---|---|
-| `naive connect [user@]host` | [Open the host's workspace over SSH](server.md#connect-over-ssh). Use `--remote-bin /path/to/naive` if needed. |
+| `naive connect host` | [Open a shared daemon in a local client](remote.md). Use `--remote-bin naive` for [legacy SSH](server.md#connect-over-ssh). |
 | `naive stop` | Stop the [background workspace](server.md). Add `--force` to end running agents and terminals too. |
 | `naive --standalone` | Open an independent workspace that ends with this terminal. |
 | `naive --help` or `naive --version` | Print help or the installed version without loading Lua. |
@@ -55,7 +55,7 @@ To try completions in an existing Zsh session with `compinit` enabled, run `sour
 
 ## Lua backends
 
-[Codex](../runtime/lua/naive/backends/codex/init.lua), [Claude Code](../runtime/lua/naive/backends/claude/init.lua), [OpenCode](../runtime/lua/naive/backends/opencode/init.lua) and [Antigravity](../runtime/lua/naive/backends/antigravity.lua) are Lua adapters. You can [add a backend](backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
+[Codex](../runtime/lua/naive/backends/codex/init.lua), [Claude Code](../runtime/lua/naive/backends/claude/init.lua), [OpenCode](../runtime/lua/naive/backends/opencode/init.lua) and [Antigravity](../runtime/lua/naive/backends/antigravity/init.lua) are Lua adapters. You can [add a backend](backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
 
 ## Shell and Neovim
 
@@ -222,14 +222,14 @@ Naive reads `~/.config/naive/init.lua` when the [workspace starts](server.md#att
 
 ```lua
 naive.g.mapleader = ","
-naive.keymap.del("n", "<leader>p")
+naive.keymap.del("n", "<leader>p", { default = true })
 naive.keymap.set("n", "<leader>f", require("naive.pickers").projects)
 ```
 
 The two maps are independent. The example leaves `<prefix>p` bound to the project picker. To move the global shortcut too, add these lines.
 
 ```lua
-naive.keymap.del("n", "<prefix>p")
+naive.keymap.del("n", "<prefix>p", { default = true })
 naive.keymap.set("n", "<prefix>f", require("naive.pickers").projects)
 ```
 
@@ -241,6 +241,8 @@ Use [terminal mode](terminal.md#terminal-keybindings) to remap a Ctrl chord only
 naive.keymap.del("t", "<C-h>")
 naive.keymap.set("t", "<C-b>", "panels.left")
 ```
+
+In a draft or [document](ui.md#text-mappings), move by wrapped row with `naive.keymap.set("n", "j", "gj")`. Strings in normal, visual and operator-pending mappings now mean keys. Wrap old command names in `<Cmd>…<CR>`, for example `"<Cmd>panels.left<CR>"`, or pass a Lua function.
 
 To leave insert mode in the [Vim draft editor](ui.md#draft-inputs) by typing `jk` quickly, add this mapping to your own `init.lua`.
 
@@ -288,7 +290,7 @@ The [bundled composer](../runtime/lua/naive/components/composer.lua) uses the sa
 
 Run `:colorscheme` to preview 13 [color schemes](ui.md#colors-and-message-layout). Put `naive.colorscheme("paper")` in `init.lua` to start with a light theme. Try the [compact theme](../examples/theme.lua) with `naive --config examples/theme.lua`.
 
-Type `:set verbosity=compact` to group the tool calls between messages, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](transcript.md#choosing-which-blocks-to-show) in Lua.
+Type `:set verbosity=summary` to fold intermediate messages and completed work when the agent finishes. Press `za` on `Worked` to read the steps. Use `:set verbosity=compact` to group the tool calls between messages, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](transcript.md#choosing-which-blocks-to-show) in Lua.
 
 Use [`naive.ui.root`](ui.md#lua-workspace) to replace the entire workspace. Try either example with your usual session database. Open a session and press `Space b` to switch views.
 

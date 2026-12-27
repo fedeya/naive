@@ -93,19 +93,11 @@ impl Keys {
             _ => None,
         }
     }
-
-    fn conflicts(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Text(a), Self::Text(b)) | (Self::Global(a), Self::Global(b)) => {
-                a.starts_with(b) || b.starts_with(a)
-            }
-            _ => self == other,
-        }
-    }
 }
 
 #[derive(Clone)]
 struct Mapping {
+    explicit: bool,
     keys: Keys,
     hint: String,
     action: Binding,
@@ -130,6 +122,7 @@ pub struct Keymap {
     terminal: std::collections::HashMap<char, Binding>,
     leader: char,
     bindings: Vec<Mapping>,
+    defaults: Vec<Mapping>,
 }
 
 impl Default for Keymap {
@@ -151,10 +144,12 @@ impl Keymap {
             terminal: Default::default(),
             leader,
             bindings: Vec::new(),
+            defaults: Vec::new(),
         };
         for &(keys, _, action) in DEFAULTS {
-            map.bind(keys, action);
+            map.bind(keys, action, false);
         }
+        map.defaults = map.bindings.clone();
         map
     }
 
@@ -185,7 +180,7 @@ impl Keymap {
         Self::control_chord(keys).map_or_else(|| Keys::Text(self.expand(keys)), Keys::Ctrl)
     }
 
-    fn bind(&mut self, keys: &str, action: Binding) {
+    fn bind(&mut self, keys: &str, action: Binding, explicit: bool) {
         let label = keys.replace(' ', "<space>");
         let keys = self.keys(keys);
         let hint = match &keys {
@@ -199,8 +194,9 @@ impl Keymap {
             Keys::Text(_) if self.leader.is_whitespace() => label,
             Keys::Text(_) => self.expand(&label),
         };
-        self.bindings.retain(|m| !m.keys.conflicts(&keys));
+        self.bindings.retain(|m| m.keys != keys);
         self.bindings.push(Mapping {
+            explicit,
             keys,
             hint,
             action,
@@ -232,10 +228,44 @@ impl Keymap {
             return Err("Tab and Enter are reserved".into());
         }
         if let Some(action) = action {
-            self.bind(keys, action);
+            self.bind(keys, action, true);
         } else {
             let expanded = self.keys(keys);
             self.bindings.retain(|m| m.keys != expanded);
+        }
+        Ok(())
+    }
+
+    pub fn set_layer(
+        &mut self,
+        keys: &str,
+        action: Option<Binding>,
+        default: bool,
+        desc: Option<String>,
+        repeat: Option<u16>,
+    ) -> Result<(), String> {
+        let expanded = self.keys(keys);
+        let prior = self
+            .bindings
+            .iter()
+            .find(|m| m.keys == expanded && m.explicit)
+            .cloned();
+        self.set_binding(keys, action)?;
+        self.configure(keys, desc, repeat);
+        if default {
+            self.defaults.retain(|m| m.keys != expanded);
+            if let Some(m) = self.bindings.iter_mut().find(|m| m.keys == expanded) {
+                m.explicit = false;
+                self.defaults.push(m.clone());
+            }
+            if let Some(m) = prior {
+                self.bindings.retain(|m| m.keys != expanded);
+                self.bindings.push(m);
+            }
+        } else if action.is_none()
+            && let Some(m) = self.defaults.iter().find(|m| m.keys == expanded)
+        {
+            self.bindings.push(m.clone());
         }
         Ok(())
     }
@@ -306,6 +336,20 @@ impl Keymap {
         })
     }
 
+    fn visible(&self, mapping: &Mapping) -> bool {
+        !self.bindings.iter().any(|m| {
+            if mapping.explicit && !m.explicit {
+                return false;
+            }
+            match (&m.keys, &mapping.keys) {
+                (Keys::Text(a), Keys::Text(b)) | (Keys::Global(a), Keys::Global(b)) => {
+                    a != b && b.starts_with(a)
+                }
+                _ => false,
+            }
+        })
+    }
+
     /// Matches after leader expansion, conflicts and deletions. The caller
     /// decides how to group the remaining keystrokes for presentation.
     pub fn continuations<'a>(
@@ -315,7 +359,7 @@ impl Keymap {
     ) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
         self.bindings.iter().filter_map(move |m| {
             let rest = m.keys.sequence(global)?.strip_prefix(prefix)?;
-            if rest.is_empty() {
+            if rest.is_empty() || !self.visible(m) {
                 return None;
             }
             let desc = m.description.as_deref().or_else(|| match m.action {
@@ -346,7 +390,11 @@ impl Keymap {
 
     /// Callbacks still reachable from any input mode after remapping.
     pub fn callback_ids(&self) -> impl Iterator<Item = usize> + '_ {
-        let normal = self.bindings.iter().map(|mapping| mapping.action);
+        let normal = self
+            .bindings
+            .iter()
+            .chain(&self.defaults)
+            .map(|mapping| mapping.action);
         let insert = self.insert.iter().filter_map(|(_, action)| match action {
             InsertAction::Run(binding) => Some(*binding),
             InsertAction::Escape => None,
@@ -368,7 +416,10 @@ impl Keymap {
     }
 
     pub fn hints(&self) -> impl Iterator<Item = (Binding, &str)> {
-        self.bindings.iter().map(|m| (m.action, m.hint.as_str()))
+        self.bindings
+            .iter()
+            .filter(|m| self.visible(m))
+            .map(|m| (m.action, m.hint.as_str()))
     }
 
     pub fn command_hints(&self) -> impl Iterator<Item = (&'static str, &str)> {
@@ -381,7 +432,7 @@ impl Keymap {
         self.bindings
             .iter()
             .rev()
-            .find(|m| m.action == action)
+            .find(|m| m.action == action && self.visible(m))
             .map(|m| m.hint.as_str())
     }
 }
@@ -392,16 +443,33 @@ pub struct PendingKeys {
     sequence: String,
     global: bool,
     modal: bool,
+    stream: Option<Box<dyn modal::TextStream>>,
     list: Option<(crate::PanelId, Option<i64>)>,
 }
 
 impl PendingKeys {
+    pub fn hint(&self) -> Option<(String, bool)> {
+        self.stream.as_ref()?.hint()
+    }
+    pub fn queued(&self) -> Option<char> {
+        self.stream.as_ref()?.queued()
+    }
+    pub fn busy(&self) -> bool {
+        !self.sequence.is_empty() || self.stream.as_ref().is_some_and(|s| s.pending())
+    }
+
     pub fn prefix(&self) -> &str {
         &self.sequence
     }
 
     pub fn is_global(&self) -> bool {
         self.global
+    }
+
+    pub fn cancel_unfocused(&mut self, panel: crate::PanelId) {
+        if self.list.is_some_and(|(origin, _)| origin != panel) {
+            self.clear();
+        }
     }
 
     pub fn start_global(&mut self, keymap: &Keymap) {
@@ -413,6 +481,7 @@ impl PendingKeys {
     pub fn clear(&mut self) {
         self.global = false;
         self.modal = false;
+        self.stream = None;
         self.list = None;
         self.sequence.clear();
     }
@@ -428,11 +497,69 @@ impl PendingKeys {
         let map = &app.keymap;
         let panel = app.panel();
         let current = (panel, app.focused_list().and_then(|list| list.document));
-        if self.list.is_some_and(|origin| origin != current) {
+        if self.sequence.is_empty() && self.stream.as_ref().is_some_and(|s| !s.pending()) {
             self.clear();
-            return None;
+        }
+        if let Some(origin) = self.list
+            && origin != current
+            && !(origin.0 == panel && current.1.is_some() && self.queued().is_some())
+        {
+            if origin.0 == panel
+                && let Some(generation) = current.1
+                && let Some(stream) = self.stream.as_mut()
+            {
+                match stream.discard(generation, ch) {
+                    Some(true) => return None,
+                    Some(false) => {
+                        self.clear();
+                        return None;
+                    }
+                    None => self.clear(),
+                }
+            } else {
+                self.clear();
+                return None;
+            }
         }
         let selecting = app.visual_selection();
+        if !self.global
+            && let Some(generation) = current.1
+            && let Some(engine) = map.modal.clone()
+        {
+            let stream = self.stream.get_or_insert_with(|| engine.stream());
+            let result = stream.key(
+                modal::TextView::Reader(generation),
+                Mode::indexed(selecting),
+                ch,
+            );
+            self.sequence.push(ch);
+            match result {
+                Ok(modal::Step::Pending(_)) => {
+                    self.list = Some(current);
+                    return None;
+                }
+                Ok(modal::Step::Action(cmd)) => {
+                    self.sequence.clear();
+                    self.list = Some(current);
+                    if let modal::Target::Deferred(ticket) = cmd.target {
+                        return Some(Command::ReaderAction(panel, generation, ticket));
+                    }
+                    return None;
+                }
+                Ok(modal::Step::Binding(action)) => {
+                    self.clear();
+                    return binding(action);
+                }
+                Err(error) => {
+                    self.clear();
+                    return Some(Command::ModalError(error));
+                }
+                Ok(modal::Step::Pass) => {
+                    self.clear();
+                    return None;
+                }
+            }
+        }
         if !self.global
             && (self.sequence.is_empty() || self.list.is_some())
             && let Some(list) = app.panels.get(panel).and_then(|p| p.list.as_ref())
@@ -454,7 +581,7 @@ impl PendingKeys {
                 return None;
             }
             self.sequence.pop();
-            if self.list.is_some() {
+            if self.list.is_some() && current.1.is_none() {
                 return binding(self.push(map, ch)?);
             }
         }
@@ -467,7 +594,9 @@ impl PendingKeys {
                     .sequence(false)
                     .is_some_and(|keys| keys.starts_with(ch))
             });
-            self.modal = (selecting || (!explicit && ch != map.leader())) && map.modal.is_some();
+            self.modal = current.1.is_none()
+                && (selecting || (!explicit && ch != map.leader()))
+                && map.modal.is_some();
         }
         if self.modal {
             let engine = map.modal.as_ref()?;
@@ -500,15 +629,19 @@ impl PendingKeys {
 
     pub fn push(&mut self, keymap: &Keymap, ch: char) -> Option<Binding> {
         self.sequence.push(ch);
-        for mapping in &keymap.bindings {
-            let Some(keys) = mapping.keys.sequence(self.global) else {
-                continue;
-            };
-            if keys == self.sequence {
-                self.clear();
-                return Some(mapping.action);
+        for explicit in [true, false] {
+            let mut partial = false;
+            for mapping in keymap.bindings.iter().filter(|m| m.explicit == explicit) {
+                let Some(keys) = mapping.keys.sequence(self.global) else {
+                    continue;
+                };
+                if keys == self.sequence {
+                    self.clear();
+                    return Some(mapping.action);
+                }
+                partial |= keys.starts_with(&self.sequence);
             }
-            if keys.starts_with(&self.sequence) {
+            if partial {
                 return None;
             }
         }

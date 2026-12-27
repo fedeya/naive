@@ -1,6 +1,6 @@
 # Epic
 
-Coordinate work across sessions. One agent delegates tasks and keeps a shared plan, decisions and open questions in Markdown.
+Coordinate work across sessions. In `:epics`, press `r` to reply, `gd` to visit the source and `Enter` to open evidence or a linked PR.
 
 ## Commands
 

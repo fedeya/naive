@@ -1,6 +1,6 @@
 //! Rectangular edits use display columns on logical lines. Always include
 //! an entire grapheme if either edge of the rectangle intersects it.
-use super::{Kind, Vim, end, next, start};
+use super::{Kind, Source, Vim, boundary_at_or_after, end, next, start};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -89,7 +89,8 @@ impl Vim {
         text.push_str(&self.state.text[last..]);
         self.changes.edited |= self.state.text != text;
         self.state.text = text;
-        self.state.at = insert.offsets[0] + insert.typed.len();
+        self.state.at =
+            boundary_at_or_after(&self.state.text, insert.offsets[0] + insert.typed.len());
         self.block_insert = Some(insert);
         true
     }
@@ -101,7 +102,7 @@ impl Vim {
         let inserting = matches!(op, 'c' | 's' | 'I' | 'A');
         let put = matches!(op, 'p' | 'P');
         if !put && !matches!(op, 'I' | 'A') {
-            self.copied = true;
+            self.copied = Some((first, ranges.last().unwrap().end));
             self.register = copy(s, &ranges);
             self.register_kind = Kind::Block;
         }
@@ -131,7 +132,11 @@ impl Vim {
             last = range.end;
         }
         self.replace(first, last, &text, inserting);
-        self.state.at = offsets[0];
+        self.state.at = if inserting {
+            boundary_at_or_after(&self.state.text, offsets[0])
+        } else {
+            self.state.text.floor_boundary(offsets[0])
+        };
         if inserting {
             self.block_insert = Some(Insert {
                 typed: String::new(),
@@ -173,6 +178,6 @@ impl Vim {
             last = offset;
         }
         self.replace(start(s, at), last, &text, false);
-        self.state.at = pos;
+        self.state.at = self.state.text.floor_boundary(pos);
     }
 }
