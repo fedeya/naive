@@ -588,6 +588,11 @@ expect("1", "digit")
 expect('"', "quote")
 
 local chat = naive.headless.new { width = 85, height = 16 }
+chat:lua([[
+  require("naive.components.conversation"):before("queued", "transcript", function(ctx)
+    return ctx.window:view()
+  end)
+]])
 chat:open("/work/legacy")
 chat:submit("Scroll this message")
 chat:notify("reply", { session = 1, text = ("line\n"):rep(60) .. "bottom" })

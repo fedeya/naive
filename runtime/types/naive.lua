@@ -137,6 +137,7 @@
 ---@field conversation_provider? string Agent that accepted the latest prompt.
 ---@field previous_conversations? {provider: string, native_id: string}[] Conversations it used before switching agents. It still owns them.
 ---@field send_failed boolean The last submission failed before acknowledgement.
+---@field loaded_turns integer Number of loaded turns, including the active one.
 ---@field has_older boolean Earlier history is available.
 ---@field older_failed boolean Reading an earlier page failed.
 ---@field unseen_turns? integer Turns missed by the selected thread, or nil for a fresh thread.
@@ -159,6 +160,9 @@
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
 ---@class Naive.Turn
+---@field run integer Stable within this session as older turns are loaded.
+---@field structure integer Changes when output may have been replaced.
+---@field notice? string
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field accepted boolean The provider acknowledged this prompt.
 ---@field index integer
@@ -177,6 +181,8 @@
 ---@field data? any JSON value.
 
 ---@class Naive.TurnItem: Naive.TranscriptItem
+---@field offset? integer Number of source bytes omitted.
+---@field revision? integer
 ---@field text? string Always present for messages.
 
 ---@class Naive.SessionOption
@@ -211,7 +217,7 @@
 ---@field list fun(opts?: {writable?: boolean, link_prefix?: string, id?: Naive.SessionId, active?: boolean, uuid?: string}): Naive.Session[] In creation order.
 ---@field on_request fun(callback: fun(id: Naive.SessionId, request: string)): fun() When a new request arrives.
 ---@field on_finish fun(callback: fun(id: Naive.SessionId, outcome: Naive.Outcome)): fun() After an agent finishes a turn.
----@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
+---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean, offsets?: table<integer,table>}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
 ---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
@@ -348,6 +354,11 @@
 ---@field style? Naive.Style
 
 ---@class Naive.DocumentItem
+---@field gap? integer Empty display rows above the item.
+---@field expanded? Naive.Span[] Open header replacing the closed header and its preview lines.
+---@field resolve? fun(): Naive.DocumentItem Supply the item lazily with the same ID and parent.
+---@field end_byte? integer Exclusive source byte after a prepared Markdown block.
+---@field code? boolean Whether a prepared Markdown block is code.
 ---@field id string
 ---@field lines? Naive.DocumentLine[] Supply lines or markdown_table.
 ---@field markdown_table? string One Markdown table. Row IDs start at "1". Tabs separate cells in each logical line.
@@ -477,13 +488,15 @@
 ---@field top? Naive.DocumentPosition
 
 ---@class Naive.MarkdownStream
----@field resize fun(self: Naive.MarkdownStream, width: integer) Queue reflow at a positive column count.
----@field append fun(self: Naive.MarkdownStream, text: string) Queue a UTF-8 delta.
+---@field resize fun(self: Naive.MarkdownStream, width: integer, extra?: integer[]) Queue reflow at a positive column count.
+---@field append fun(self: Naive.MarkdownStream, text: string, actions?: Naive.TranscriptAction[], offset?: integer) Queue a UTF-8 delta.
 ---@field poll fun(self: Naive.MarkdownStream, index?: integer): Naive.DocumentPatch?, boolean Returns the next patch and whether all queued input has been processed.
 ---@field close fun(self: Naive.MarkdownStream) Discard pending work.
 
 ---@class Naive.Buffers
----@field markdown fun(opts: {prefix: string, width: integer}): Naive.MarkdownStream
+---@field prepare_item fun(item: Naive.DocumentItem): Naive.DocumentItem Validate and snapshot an eager item before publication.
+---@field markdown fun(opts: {prefix: string, width: integer, gap?: integer, parent?: string, defer_layout?: boolean, disable_links?: boolean}): Naive.MarkdownStream
+---@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, gap?: integer, parent?: string, disable_links?: boolean, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch
 ---@field get_or_create fun(resource: Naive.WindowResource, key: string): Naive.Document
 
 ---@class Naive.Placement
@@ -917,7 +930,7 @@
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
----@field syntax {highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
+---@field syntax {shell: fun(text: string, width?: integer): Naive.StyledLine[], highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
 ---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript

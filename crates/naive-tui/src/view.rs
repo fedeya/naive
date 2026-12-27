@@ -463,6 +463,42 @@ fn workspace(
             hits.targets.push((area, Command::EnterTerminal(id)));
             hits.enter.push((id, Command::EnterTerminal(id)));
             hits.terminal_scroll(id, area);
+        } else if pane.document.is_some() {
+            if let Some(session) = app.window_session(id) {
+                if let Some(doc) = &pane.document
+                    && session.has_older()
+                    && !session.loading_older
+                    && !session.older_failed
+                    && app.current().is_some_and(|s| s.id == session.id)
+                    && doc.top == 0
+                    && (!doc.following || doc.rows.len() < usize::from(area.height))
+                {
+                    let free = usize::from(area.height)
+                        .saturating_sub(doc.rows.len())
+                        .max(1);
+                    let limit = (free * session.turns.len())
+                        .div_ceil(doc.rows.len().max(1))
+                        .clamp(1, 8);
+                    if !matches!(hits.fill_history, Some(Command::FillHistory {limit:n,..}) if n>=limit)
+                    {
+                        hits.fill_history = Some(Command::FillHistory {
+                            session: session.id,
+                            revision: session.history_revision,
+                            limit,
+                        });
+                    }
+                }
+                hits.interrupt = app.interrupt_target().map(Command::Interrupt);
+            }
+            widget(
+                palette,
+                frame,
+                app,
+                editors,
+                hits,
+                (pane, area),
+                &mut visual,
+            );
         } else if id == app.panels.native_transcript() || app.panels.window(id).is_some() {
             conversations.push((id, area));
         } else if id == app.panels.native_prompt() {

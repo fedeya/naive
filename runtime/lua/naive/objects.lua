@@ -2,6 +2,12 @@ local modal = require("naive.modal")
 local spec = modal.workspace.spec
 local M = { get = modal.get, yank = modal.yank }
 local objects = {}
+local readers = setmetatable({}, { __mode = "k" })
+function M._attach(buffer, bind)
+  readers[buffer] = bind
+  if not bind then return end
+  for key, entry in pairs(objects) do bind(key, entry) end
+end
 spec.descriptions = {}
 
 ---@class Naive.Object
@@ -55,6 +61,7 @@ function M.object(key, read, opts)
   objects[key] = { read = read, all = opts.all, output = opts.output }
   spec.descriptions[key] = opts.desc
   spec.objects[key] = function(a, b) return resolve(key, a, b) end
+  for _, bind in pairs(readers) do bind(key, objects[key]) end
 end
 
 M.operator = modal.operator

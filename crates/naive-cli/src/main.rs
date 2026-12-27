@@ -593,7 +593,12 @@ async fn event_loop(
                 return Ok(Ending::Stop);
             }
             if frames.take_due(Instant::now()) && !shared {
+                let reading = |app: &App| app.current().and_then(|s| app.anchor(s.id));
+                let before = reading(app);
                 tui.draw(app, &mut runtime);
+                if before != reading(app) {
+                    saves.queue(app);
+                }
             }
             let timer = runtime.next_timer().map(Instant::from_std);
             let preparing = app

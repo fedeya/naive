@@ -1,3 +1,4 @@
+require("transcript_surface")
 local t = require("test")
 local objects = require("naive.objects")
 local draft, count
