@@ -597,14 +597,18 @@ impl Session {
         self.background.0.filter(|_| self.background() > 0)
     }
 
+    pub(crate) fn prepend_prompt(&self, prompt: &str) -> String {
+        if self.draft.is_empty() {
+            prompt.to_owned()
+        } else {
+            format!("{prompt}\n\n{}", self.draft)
+        }
+    }
+
     /// Keep unacknowledged input recoverable across restarts until the user edits again.
     pub fn draft_for_save(&self) -> String {
         if let Some(turn) = self.latest().filter(|t| t.status == Status::Queued) {
-            return if self.draft.is_empty() {
-                turn.prompt.clone()
-            } else {
-                format!("{}\n\n{}", turn.prompt, self.draft)
-            };
+            return self.prepend_prompt(&turn.prompt);
         }
         if let Some(turn) = self.active_turn() {
             if turn.status == Status::Sending

@@ -40,7 +40,7 @@ fn version_one_handshake_and_summary_exclude_private_state() {
     assert_eq!(serde_json::to_value(summary).unwrap(), expected);
     golden::<DaemonEvent>(json!({"SessionUpdated":expected}));
     golden::<DaemonEvent>(json!({"Reply":{"id":1,"result":{"Ok":{"Welcome":{
-        "version":1,"daemon_id":ID,"host_label":"lab","capabilities":["pty"],
+        "version":1,"daemon_id":ID,"storage_failed":false,"host_label":"lab","capabilities":["pty"],
         "providers":[{"name":"p","offline":"missing executable","capabilities":{"history":true,"interrupt":true,
             "respond":true,"steer":true},"options":[]}],
         "sessions":[expected],"terminals":[]
@@ -269,7 +269,7 @@ fn terminal_attachment_orders_output_resize_and_exit() {
 
 #[test]
 fn raw_payloads_are_bounded_and_leave_the_next_frame_intact() {
-    let len = TerminalSnapshot::MAX_REPLAY;
+    let len = 1 << 20;
     let event = DaemonEvent::TerminalOutput { id: 1, seq: 1, len };
     let mut bytes = frame::encode(&event).unwrap();
     assert!(bytes.len() < 100);

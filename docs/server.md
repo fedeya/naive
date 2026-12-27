@@ -66,7 +66,7 @@ Detach as usual or close the SSH connection. Run the same command to reconnect. 
 
 Each client lays out its own panes and renders at its own size. An embedded shell or editor has one PTY grid. The last client to focus, resize or type into the pane controls its size and default colors. When it leaves, another visible pane reclaims the grid. A smaller pane clips the shared grid. Changing the grid leaves the surrounding layouts alone.
 
-Only clients showing the terminal subscribe to its output. On attach or when more than 2 MiB of frames accumulate for that terminal, the client replays a fresh snapshot of up to 1 MiB at the current size. The daemon tracks VT modes and answers queries even with no viewers. Replaying output does not repeat bells, notifications or replies. Earlier scrollback and content painted before the replay window can be missing. Redraw a full-screen application if necessary.
+Only clients showing the terminal subscribe to its output. On attach or when more than 2 MiB of output accumulates for that terminal, the daemon sends the active screen, cursor, VT modes and scrollback from its emulator. It drops older scrollback rows as needed to fit the 64 MiB frame limit. The daemon answers queries once and forwards bells and notifications to clients with hidden terminals. Restoring the screen does not repeat them.
 
 ## Which workspace you get
 

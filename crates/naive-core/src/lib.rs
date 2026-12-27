@@ -28,6 +28,13 @@ pub enum ResourceId {
     Plugin(u64, Option<SessionId>),
 }
 
+/// Something a program wants the user to notice.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TerminalAlert {
+    Bell,
+    Notification { title: String, body: String },
+}
+
 impl ResourceId {
     /// The session associated with this resource, independent of its placement.
     pub fn session(self) -> Option<SessionId> {

@@ -50,17 +50,19 @@ pub fn images(event: &E) -> Vec<String> {
         E::Reply {
             result: Ok(R::SessionSnapshot(snapshot)),
             ..
-        } => {
-            for item in snapshot.turns.iter().flat_map(|t| &t.items) {
-                collect(&item.info.data, &mut keys)
-            }
-            if let Some(live) = &snapshot.live {
-                for v in live.live().data() {
-                    collect(v, &mut keys)
-                }
+        } => snapshot_images(snapshot, &mut keys),
+        E::SessionReset(snapshot) => snapshot_images(snapshot, &mut keys),
+        _ => {}
+    }
+    fn snapshot_images(snapshot: &SessionSnapshot, keys: &mut Vec<String>) {
+        for item in snapshot.turns.iter().flat_map(|t| &t.items) {
+            collect(&item.info.data, keys)
+        }
+        if let Some(live) = &snapshot.live {
+            for v in live.live().data() {
+                collect(v, keys)
             }
         }
-        _ => {}
     }
     keys
 }

@@ -48,6 +48,7 @@ pub async fn attach(
     };
     let R::Welcome {
         version,
+        storage_failed,
         sessions,
         terminals,
         providers,
@@ -73,6 +74,9 @@ pub async fn attach(
     }
     runtime.attach_bridge().map_err(other)?;
     let mut app = App::default();
+    if storage_failed {
+        app.update(Msg::StorageFailed);
+    }
     app.keymap = config.keymap;
     app.panels = config.panels;
     app.titles = config.titles;
@@ -633,6 +637,28 @@ impl Client {
         }
         Ok(())
     }
+    fn snapshot(&mut self, app: &mut App, snapshot: SessionSnapshot) {
+        let uuid = snapshot.session;
+        if let Some(id) = app.session_by_uuid(uuid) {
+            let submitting = self
+                .pending
+                .values()
+                .any(|p| matches!(p,Pending::Submit(run) if run.session==id));
+            if !submitting || snapshot.live.is_some() || snapshot.queued_prompt.is_some() {
+                self.withdraw_pending(app, id);
+                self.runs.remove(&uuid);
+                app.workspace_mut()
+                    .replace_history(id, snapshot.turns, snapshot.has_older);
+                if let Some(text) = snapshot.queued_prompt {
+                    app.workspace_mut().observe_queue(id, text);
+                }
+                if let Some(live) = snapshot.live {
+                    self.runs.insert(uuid, live.live().run().index);
+                    app.observe_turn(id, *live);
+                }
+            }
+        }
+    }
     fn event(
         &mut self,
         app: &mut App,
@@ -642,6 +668,7 @@ impl Client {
         bytes: Vec<u8>,
     ) -> io::Result<Msg> {
         match event {
+            E::SessionReset(snapshot) => self.snapshot(app, *snapshot),
             E::TerminalReset(snapshot) => {
                 self.replay(app, tui, snapshot.terminal, &bytes, None)?;
             }
@@ -692,32 +719,7 @@ impl Client {
                         self.replay(app, tui, snapshot.terminal, &bytes, pending)?;
                     }
                     (Ok(R::SessionSnapshot(snapshot)), _) => {
-                        let uuid = snapshot.session;
-                        if let Some(id) = app.session_by_uuid(uuid) {
-                            let submitting = self
-                                .pending
-                                .values()
-                                .any(|p| matches!(p,Pending::Submit(run) if run.session==id));
-                            if !submitting
-                                || snapshot.live.is_some()
-                                || snapshot.queued_prompt.is_some()
-                            {
-                                self.withdraw_pending(app, id);
-                                self.runs.remove(&uuid);
-                                app.workspace_mut().replace_history(
-                                    id,
-                                    snapshot.turns,
-                                    snapshot.has_older,
-                                );
-                                if let Some(text) = snapshot.queued_prompt {
-                                    app.workspace_mut().observe_queue(id, text);
-                                }
-                                if let Some(live) = snapshot.live {
-                                    self.runs.insert(uuid, live.live().run().index);
-                                    app.observe_turn(id, *live);
-                                }
-                            }
-                        }
+                        self.snapshot(app, snapshot);
                     }
                     (
                         Ok(R::Older {
@@ -827,6 +829,15 @@ impl Client {
                 if let Some(cmd) = command {
                     return Ok(Msg::Command(cmd));
                 }
+            }
+            E::StorageFailed => return Ok(Msg::StorageFailed),
+            E::TerminalAlert(id, alert) => {
+                return Ok(Msg::Terminal(vec![naive_client::TerminalEvent {
+                    terminal: ResourceId::Terminal(id),
+                    visible: false,
+                    focused: false,
+                    alert,
+                }]));
             }
             E::Notice(text) => app.notify(text),
             E::Plugin(message) => {

@@ -331,9 +331,8 @@ impl Workspace {
             && !turn.observed
             && matches!(turn.status, Status::Sending | Status::Queued)
         {
-            if turn.draft_revision.is_some() {
-                s.local.draft = s.draft_for_save();
-            }
+            s.local.draft = s.prepend_prompt(&turn.prompt);
+            s.local.draft_revision += 1;
             s.turns.pop();
             s.history_revision += 1;
             s.revision += 1;
@@ -352,6 +351,16 @@ mod tests {
     use crate::{
         History, ItemInfo, ItemSnapshot, ItemStatus, Record, Request, RequestAction, Response,
     };
+
+    #[test]
+    fn rejected_plugin_prompt_precedes_the_private_draft() {
+        let mut ws = Workspace::default();
+        let id = ws.open("/work".into());
+        ws.set_draft(id, "private".into()).unwrap();
+        let run = ws.follow_up(id, "plugin".into(), None).unwrap().run;
+        ws.withdraw_submission(run);
+        assert_eq!(ws.get(id).unwrap().draft, "plugin\n\nprivate");
+    }
 
     fn reference() -> ConversationRef {
         ConversationRef {

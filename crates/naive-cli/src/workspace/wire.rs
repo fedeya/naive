@@ -38,13 +38,25 @@ pub async fn write(
 struct Queue {
     frames: VecDeque<Frame>,
     controls: usize,
+    sessions: HashMap<Uuid, usize>,
     bytes: HashMap<u64, usize>,
 }
 
 enum Frame {
     Control(Vec<u8>),
+    Session(Uuid, Vec<u8>),
     Delta(Uuid, RunId, String, String),
     Pty(u64, Vec<u8>),
+    Reset(u64, Vec<u8>),
+}
+
+impl Frame {
+    fn session(&self) -> Option<Uuid> {
+        match self {
+            Self::Session(uuid, _) | Self::Delta(uuid, ..) => Some(*uuid),
+            _ => None,
+        }
+    }
 }
 
 pub struct Outbox {
@@ -71,6 +83,15 @@ impl Outbox {
     }
     pub fn send(&self, event: &E, data: &[u8]) -> io::Result<()> {
         let mut queue = self.queue.lock().unwrap();
+        if queue.controls >= 256 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        queue.controls += 1;
+        queue.frames.push_back(Frame::Control(encode(event, data)?));
+        self.notify()
+    }
+    pub fn session(&self, uuid: Uuid, event: &E) -> io::Result<bool> {
+        let mut queue = self.queue.lock().unwrap();
         let frame = if let E::AgentEvent(
             uuid,
             AgentEvent::Turn {
@@ -86,25 +107,29 @@ impl Outbox {
                 && t.len() + text.len() <= 1 << 20
             {
                 t.push_str(text);
-                return Ok(());
+                return Ok(false);
             }
             Frame::Delta(*uuid, *run, item.clone(), text.clone())
         } else {
-            Frame::Control(encode(event, data)?)
+            Frame::Session(uuid, encode(event, &[])?)
         };
-        if queue.controls >= 256 {
-            return Err(io::ErrorKind::WouldBlock.into());
+        let count = queue.sessions.entry(uuid).or_default();
+        if *count >= 256 {
+            queue.frames.retain(|f| f.session() != Some(uuid));
+            queue.sessions.remove(&uuid);
+            return Ok(true);
         }
-        queue.controls += 1;
+        *count += 1;
         queue.frames.push_back(frame);
-        self.notify()
+        self.notify()?;
+        Ok(false)
     }
     pub fn pty(
         &self,
         id: u64,
         event: &E,
         data: &[u8],
-        reset: impl FnOnce() -> (TerminalSnapshot, Vec<u8>),
+        reset: impl FnOnce() -> io::Result<(TerminalSnapshot, Vec<u8>)>,
     ) -> io::Result<Option<u64>> {
         let mut bytes = encode(event, data)?;
         let mut queue = self.queue.lock().unwrap();
@@ -112,14 +137,16 @@ impl Outbox {
         if queue.bytes.get(&id).copied().unwrap_or_default() + bytes.len() > 2 << 20 {
             queue
                 .frames
-                .retain(|f| !matches!(f, Frame::Pty(key, _) if *key == id));
+                .retain(|f| !matches!(f, Frame::Pty(key, _) | Frame::Reset(key, _) if *key == id));
             queue.bytes.remove(&id);
-            let (snapshot, data) = reset();
+            let (snapshot, data) = reset()?;
             next = Some(snapshot.next_seq);
             bytes = encode(&E::TerminalReset(snapshot), &data)?;
+            queue.frames.push_back(Frame::Reset(id, bytes));
+        } else {
+            *queue.bytes.entry(id).or_default() += bytes.len();
+            queue.frames.push_back(Frame::Pty(id, bytes));
         }
-        *queue.bytes.entry(id).or_default() += bytes.len();
-        queue.frames.push_back(Frame::Pty(id, bytes));
         self.notify()?;
         Ok(next)
     }
@@ -134,7 +161,13 @@ impl Queue {
             if *count == 0 {
                 self.bytes.remove(id);
             }
-        } else {
+        } else if let Some(uuid) = frame.session() {
+            let count = self.sessions.get_mut(&uuid).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                self.sessions.remove(&uuid);
+            }
+        } else if !matches!(frame, Frame::Reset(..)) {
             self.controls -= 1;
         }
         Some(frame)
@@ -150,7 +183,12 @@ async fn drain(
         loop {
             let frame = queue.lock().unwrap().pop();
             let bytes = match frame {
-                Some(Frame::Control(bytes) | Frame::Pty(_, bytes)) => bytes,
+                Some(
+                    Frame::Control(bytes)
+                    | Frame::Session(_, bytes)
+                    | Frame::Pty(_, bytes)
+                    | Frame::Reset(_, bytes),
+                ) => bytes,
                 Some(Frame::Delta(uuid, run, item, text)) => encode(
                     &E::AgentEvent(
                         uuid,
@@ -228,6 +266,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overflow_discards_only_the_stalled_subscription() {
+        let (out, _rx) = Outbox::new();
+        let a = Uuid::now_v7();
+        let b = Uuid::now_v7();
+        let steer = |session| E::TurnSteered {
+            session,
+            run: 0,
+            text: "more".into(),
+            origin: None,
+        };
+        for _ in 0..256 {
+            assert!(!out.session(a, &steer(a)).unwrap());
+        }
+        out.send(&E::Notice("ready".into()), &[]).unwrap();
+        assert!(!out.session(b, &steer(b)).unwrap());
+        assert!(out.session(a, &steer(a)).unwrap());
+        let mut queue = out.queue.lock().unwrap();
+        assert!(matches!(queue.pop(), Some(Frame::Control(_))));
+        assert_eq!(queue.pop().unwrap().session(), Some(b));
+        assert!(queue.pop().is_none());
+    }
+
+    #[test]
     fn slow_viewer_gets_one_reset_without_losing_control_frames() {
         let (out, _rx) = Outbox::new();
         let data = vec![b'x'; 8192];
@@ -250,7 +311,7 @@ mod tests {
                         argv: vec![],
                         size: terminal::size(Default::default()),
                     };
-                    (
+                    Ok((
                         TerminalSnapshot {
                             terminal,
                             next_seq: 256,
@@ -259,7 +320,7 @@ mod tests {
                             status: None,
                         },
                         b"last".to_vec(),
-                    )
+                    ))
                 })
                 .unwrap();
             if next.is_some() {
@@ -269,7 +330,7 @@ mod tests {
         assert_eq!(next, Some(256));
         let mut queue = out.queue.lock().unwrap();
         assert!(matches!(queue.pop(), Some(Frame::Control(_))));
-        let Some(Frame::Pty(1, data)) = queue.pop() else {
+        let Some(Frame::Reset(1, data)) = queue.pop() else {
             panic!("missing replay")
         };
         let mut bytes = data.as_slice();

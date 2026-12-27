@@ -105,11 +105,11 @@ fn color_scheme(bg: Option<RgbColor>) -> Option<ColorScheme> {
     })
 }
 
-pub struct Responder(Emulator, Option<ColorScheme>);
+pub struct Responder(Emulator, Option<ColorScheme>, Option<Instant>);
 impl Responder {
     pub fn new(size: PtySize) -> io::Result<Self> {
         emulator(size)
-            .map(|e| Self(e, None))
+            .map(|e| Self(e, None, None))
             .map_err(io::Error::other)
     }
     pub fn colors(&mut self, fg: Option<[u8; 3]>, bg: Option<[u8; 3]>) -> io::Result<Vec<u8>> {
@@ -134,9 +134,11 @@ impl Responder {
         }
         Ok(vec![])
     }
-    pub fn process(&mut self, bytes: &[u8]) -> Vec<u8> {
+    pub fn process(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<TerminalAlert>) {
         self.0.vt_write(bytes);
-        drain(&mut self.0).0
+        let (reply, mut alerts) = drain(&mut self.0);
+        limit_alerts(&mut alerts, &mut self.2);
+        (reply, alerts)
     }
     pub fn resize(&mut self, size: PtySize) {
         let (w, h) = cell(size);
@@ -145,7 +147,55 @@ impl Responder {
             let _ = images::enable(&mut self.0);
         }
     }
-    pub fn modes(&self) -> Vec<u8> {
+    pub fn snapshot(&self, limit: usize) -> io::Result<Vec<u8>> {
+        self.checkpoint(limit).map_err(io::Error::other)
+    }
+
+    fn checkpoint(&self, limit: usize) -> ghostty_vt::error::Result<Vec<u8>> {
+        use ghostty_vt::{
+            fmt::{Format, Formatter, FormatterOptions},
+            selection::Selection,
+            terminal::{Point, PointCoordinate},
+        };
+        let mut bytes = self.modes();
+        let cursor = format!(
+            "\x1b[{};{}H",
+            self.0.cursor_y()? + 1,
+            self.0.cursor_x()? + 1
+        );
+        let end = Point::Active(PointCoordinate {
+            x: self.0.cols()? - 1,
+            y: u32::from(self.0.rows()? - 1),
+        });
+        let mut history = self.0.scrollback_rows()?;
+        let total = history;
+        loop {
+            let start = Point::Screen(PointCoordinate {
+                x: 0,
+                y: (total - history) as u32,
+            });
+            let selection = Selection::new(self.0.grid_ref(start)?, self.0.grid_ref(end)?, false);
+            let options = FormatterOptions::new()
+                .with_format(Format::Vt)
+                .with_selection(&selection)
+                .with_scrolling_region(true)
+                .with_style(true)
+                .with_hyperlink(true)
+                .with_keyboard(true)
+                .with_charsets(true);
+            let mut fmt = Formatter::new(&self.0, options)?;
+            if fmt.format_len()? + bytes.len() + cursor.len() <= limit {
+                bytes.extend_from_slice(&fmt.format_alloc()?);
+                bytes.extend_from_slice(cursor.as_bytes());
+                return Ok(bytes);
+            }
+            if history == 0 {
+                return Err(ghostty_vt::error::Error::LimitExceeded);
+            }
+            history /= 2;
+        }
+    }
+    fn modes(&self) -> Vec<u8> {
         use ghostty_vt::terminal::ModeKind;
         let mut bytes = Vec::new();
         for number in [
@@ -169,29 +219,7 @@ impl Responder {
         {
             bytes.extend(shape.to_string().bytes());
         }
-        if let Ok(region) = self.region() {
-            bytes.extend(region);
-        }
         bytes
-    }
-    fn region(&self) -> ghostty_vt::error::Result<Vec<u8>> {
-        use ghostty_vt::{
-            fmt::{Format, Formatter, FormatterOptions},
-            selection::Selection,
-            terminal::{Point, PointCoordinate},
-        };
-        let point = Point::Viewport(PointCoordinate { x: 0, y: 0 });
-        let selection = Selection::new(self.0.grid_ref(point)?, self.0.grid_ref(point)?, false);
-        let format = |region| {
-            let options = FormatterOptions::new()
-                .with_format(Format::Vt)
-                .with_selection(&selection)
-                .with_scrolling_region(region);
-            Formatter::new(&self.0, options)?.format_alloc()
-        };
-        let cell = format(false)?;
-        let data = format(true)?;
-        Ok(data.strip_prefix(&cell[..]).unwrap_or_default().to_vec())
     }
 }
 pub(super) struct Terminal {
@@ -450,18 +478,10 @@ impl Terminal {
     }
 
     fn flush_replies(&mut self) {
-        let (bytes, alerts) = drain(&mut self.emulator);
-        for alert in alerts {
-            if alert == TerminalAlert::Bell {
-                if self.last_bell.is_some_and(|at| at.elapsed() < BELL) {
-                    continue;
-                }
-                self.last_bell = Some(Instant::now());
-            }
-            if self.alerts.len() < ALERTS {
-                self.alerts.push(alert);
-            }
-        }
+        let (bytes, mut alerts) = drain(&mut self.emulator);
+        limit_alerts(&mut alerts, &mut self.last_bell);
+        self.alerts
+            .extend(alerts.into_iter().take(ALERTS - self.alerts.len()));
         if matches!(&*self.pty, Endpoint::Local(_))
             && !bytes.is_empty()
             && let Err(TrySendError::Full(_)) = self.pty.write(bytes)
@@ -650,6 +670,20 @@ fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
     Ok(hold)
 }
 
+fn limit_alerts(alerts: &mut Vec<TerminalAlert>, last_bell: &mut Option<Instant>) {
+    alerts.retain(|alert| {
+        if *alert != TerminalAlert::Bell {
+            return true;
+        }
+        if last_bell.is_some_and(|at| at.elapsed() < BELL) {
+            return false;
+        }
+        *last_bell = Some(Instant::now());
+        true
+    });
+    alerts.truncate(ALERTS);
+}
+
 fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
     const CLIPBOARD: &[u8] = b"\x1bP1+r4D73=";
     let mut bytes = Vec::new();
@@ -685,7 +719,9 @@ mod tests {
         let mut responder = Responder::new(size(Size::new(80, 25))).unwrap();
         responder.colors(Some([255; 3]), Some([16; 3])).unwrap();
         assert_eq!(
-            responder.process(b"\x1b]10;?\x07\x1b]11;?\x07\x1b[?996n\x1b[?2031h"),
+            responder
+                .process(b"\x1b]10;?\x07\x1b]11;?\x07\x1b[?996n\x1b[?2031h")
+                .0,
             b"\x1b]10;rgb:ffff/ffff/ffff\x07\x1b]11;rgb:1010/1010/1010\x07\x1b[?997;1n"
         );
         assert_eq!(
@@ -701,7 +737,7 @@ mod tests {
         responder.process(b"\x1b[>31u\x1b=\x1b[?2031h\x1b[6 q\x1b[3;20r");
         responder.process(&vec![b'x'; (1 << 20) + 100]);
         let mut viewer = emulator(grid).unwrap();
-        viewer.vt_write(&responder.modes());
+        viewer.vt_write(&responder.snapshot(64 << 20).unwrap());
         assert_eq!(viewer.kitty_keyboard_flags().unwrap().bits(), 31);
         assert!(viewer.mode(Mode::KEYPAD_KEYS).unwrap());
         assert!(viewer.mode(Mode::COLOR_SCHEME_REPORT).unwrap());
@@ -720,12 +756,47 @@ mod tests {
     }
 
     #[test]
+    fn reattach_preserves_static_rows_and_cursor_after_a_megabyte_of_updates() {
+        let grid = size(Size::new(80, 25));
+        let mut responder = Responder::new(grid).unwrap();
+        responder.process(b"\x1b[?1049h\x1b[HHEADER\x1b[25;1HFOOTER");
+        responder.process(&b"\x1b[12;1Hupdating".repeat(90000));
+        let (tx, _) = mpsc::unbounded_channel();
+        let viewer = Terminal::shared(1, grid, tx, &responder.snapshot(4096).unwrap()).unwrap();
+        let screen = text(&viewer.emulator);
+        assert_eq!(screen.lines().next(), Some("HEADER"));
+        assert_eq!(screen.lines().nth(24), Some("FOOTER"));
+        assert_eq!(viewer.emulator.cursor_y().unwrap(), 11);
+        assert_eq!(viewer.emulator.cursor_x().unwrap(), 8);
+    }
+
+    #[test]
+    fn checkpoint_drops_whole_history_rows_before_visible_content() {
+        let grid = size(Size::new(40, 5));
+        let mut responder = Responder::new(grid).unwrap();
+        for i in 0..100 {
+            responder.process(format!("record-{i:02}\r\n").as_bytes());
+        }
+        let mut viewer = emulator(grid).unwrap();
+        let full = responder.snapshot(4096).unwrap();
+        viewer.vt_write(&full);
+        assert_eq!(text(&viewer), text(&responder.0));
+        let mut viewer = emulator(grid).unwrap();
+        let limited = responder.snapshot(350).unwrap();
+        assert!(limited.len() <= 350);
+        viewer.vt_write(&limited);
+        assert!(viewer.scrollback_rows().unwrap() > 0);
+        assert!(text(&responder.0).ends_with(&text(&viewer)));
+        assert_eq!(viewer.cursor_y().unwrap(), 4);
+    }
+
+    #[test]
     fn late_viewers_recover_modes_without_repeating_replies_or_alerts() {
         let grid = size(Size::new(80, 25));
         let mut responder = Responder::new(grid).unwrap();
         responder.process(b"\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?25l\x1b[?2004h");
         responder.process(&vec![b'x'; (1 << 20) + 80]);
-        let mut replay = responder.modes();
+        let mut replay = responder.snapshot(64 << 20).unwrap();
         replay.extend_from_slice(b"\x07\x1b[c\x1b[6n");
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut viewer = Terminal::shared(1, grid, tx, &replay).unwrap();

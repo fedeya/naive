@@ -43,6 +43,8 @@ pub struct Shell {
     spec: PtySpec,
     id: u64,
     tracker: Responder,
+    tracked_size: PtySize,
+    next_seq: u64,
     outstanding: std::sync::mpsc::Receiver<()>,
 }
 impl Shell {
@@ -75,26 +77,22 @@ impl Shell {
             size: size(self.host.size()),
         }
     }
-    fn snapshot(&self) -> (TerminalSnapshot, Vec<u8>) {
-        let state = self.host.snapshot();
+    fn snapshot(&self) -> io::Result<(TerminalSnapshot, Vec<u8>)> {
         let mut terminal = self.info();
-        terminal.size = size(state.size);
-        let mut bytes = state.bytes;
-        if state.next_offset > bytes.len() as u64 {
-            let prefix = self.tracker.modes();
-            bytes.drain(..prefix.len().min(bytes.len()));
-            bytes.splice(..0, prefix);
-        }
-        (
+        terminal.size = size(self.tracked_size);
+        let bytes = self
+            .tracker
+            .snapshot(TerminalSnapshot::MAX_REPLAY as usize)?;
+        Ok((
             TerminalSnapshot {
                 terminal,
                 len: bytes.len() as u32,
-                next_seq: state.next_seq,
-                exited: state.exited,
-                status: state.status.map(exit),
+                next_seq: self.next_seq,
+                exited: false,
+                status: None,
             },
             bytes,
-        )
+        ))
     }
 }
 fn exit(status: PtyExitStatus) -> TerminalExit {
@@ -217,6 +215,8 @@ impl Hub {
             spec,
             host,
             tracker,
+            tracked_size: grid(initial),
+            next_seq: 0,
             outstanding,
         };
         let event = E::TerminalOpened(shell.info());
@@ -283,7 +283,12 @@ impl Hub {
             }
             _ => return Err("Invalid terminal request".into()),
         };
-        let (snapshot, bytes) = self.shells.get(&id).ok_or("Terminal exited")?.snapshot();
+        let (snapshot, bytes) = self
+            .shells
+            .get(&id)
+            .ok_or("Terminal exited")?
+            .snapshot()
+            .map_err(err)?;
         self.peers.get_mut(&peer).unwrap().terminals.insert(
             id,
             Viewer {
@@ -300,7 +305,17 @@ impl Hub {
         let (event, data, seq) = match event {
             PtyEvent::Output { seq, bytes, .. } => {
                 let _ = shell.outstanding.try_recv();
-                let reply = shell.tracker.process(&bytes);
+                let (reply, alerts) = shell.tracker.process(&bytes);
+                for alert in alerts {
+                    let event = E::TerminalAlert(id, alert);
+                    for p in self
+                        .peers
+                        .values_mut()
+                        .filter(|p| !p.terminals.contains_key(&id))
+                    {
+                        p.send(&event, &[]);
+                    }
+                }
                 if !reply.is_empty() {
                     let _ = shell.host.write(reply);
                 }
@@ -319,6 +334,7 @@ impl Hub {
                 size: dimensions,
             } => {
                 shell.tracker.resize(dimensions);
+                shell.tracked_size = dimensions;
                 (
                     E::TerminalResized {
                         id,
@@ -344,6 +360,7 @@ impl Hub {
                 return;
             }
         };
+        shell.next_seq = seq + 1;
         for p in self.peers.values_mut() {
             let Some(viewer) = p.terminals.get_mut(&id) else {
                 continue;

@@ -185,8 +185,8 @@ pub enum TerminalExit {
 }
 
 /// Queue PTY events before taking this snapshot. Output, resize and exit
-/// share one increasing sequence per terminal. Replay the raw suffix once,
-/// then skip queued events below next_seq. A suffix may start mid-escape.
+/// share one increasing sequence per terminal. Apply the VT checkpoint once,
+/// then skip queued events below next_seq.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TerminalSnapshot {
     pub terminal: Terminal,
@@ -199,7 +199,7 @@ pub struct TerminalSnapshot {
 }
 
 impl TerminalSnapshot {
-    pub const MAX_REPLAY: u32 = 1 << 20;
+    pub const MAX_REPLAY: u32 = frame::LIMIT;
 
     fn checked<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
         let len = u32::deserialize(input)?;
@@ -401,6 +401,8 @@ pub enum DaemonReply {
     Welcome {
         version: u32,
         daemon_id: Uuid,
+        #[serde(default)]
+        storage_failed: bool,
         host_label: String,
         capabilities: Vec<String>,
         providers: Vec<Provider>,
@@ -439,6 +441,9 @@ pub enum DaemonEvent {
     Bye(String),
     Restart(HostPath, Option<String>),
     Notice(String),
+    StorageFailed,
+    SessionReset(Box<SessionSnapshot>),
+    TerminalAlert(u64, naive_core::TerminalAlert),
     Reply {
         id: u64,
         result: Result<DaemonReply, String>,

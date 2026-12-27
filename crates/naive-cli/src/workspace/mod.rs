@@ -68,6 +68,15 @@ struct Peer {
     checks: VecDeque<Vec<String>>,
 }
 impl Peer {
+    fn session(&mut self, uuid: Uuid, event: &E) -> bool {
+        match self.out.session(uuid, event) {
+            Ok(reset) => reset,
+            Err(_) => {
+                self.failed = true;
+                false
+            }
+        }
+    }
     fn send(&mut self, event: &E, data: &[u8]) {
         if self.failed {
             return;
@@ -88,6 +97,15 @@ impl Peer {
         }
     }
 }
+fn session_snapshot(s: &naive_core::Session, default: &str) -> SessionSnapshot {
+    SessionSnapshot {
+        session: s.uuid,
+        turns: s.completed().collect(),
+        has_older: s.has_older(),
+        queued_prompt: s.latest().filter(|_| s.queued()).map(|t| t.prompt.clone()),
+        live: s.shared_turn(default).map(Box::new),
+    }
+}
 pub struct Hub {
     id: Uuid,
     peers: HashMap<u64, Peer>,
@@ -103,6 +121,7 @@ pub struct Hub {
     providers: HashMap<String, Provider>,
     pending: HashMap<(u64, Uuid), (u64, bool)>,
     runs: HashSet<RunId>,
+    resets: HashSet<(u64, Uuid)>,
     pub restart: Option<(bool, Option<String>)>,
 }
 impl Hub {
@@ -124,6 +143,7 @@ impl Hub {
             providers: Default::default(),
             pending: Default::default(),
             runs: Default::default(),
+            resets: Default::default(),
             restart: None,
         }
     }
@@ -164,6 +184,7 @@ impl Hub {
     }
     pub fn before(&mut self, app: &App, msg: &Msg) {
         let (name, caps, options) = match msg {
+            Msg::StorageFailed => return self.broadcast(&E::StorageFailed),
             Msg::BackendCapabilities(n, c) => (n, Some(*c), None),
             Msg::BackendOptions(n, o) => (n, None, Some(o.clone())),
             Msg::Agent(event) => {
@@ -198,8 +219,11 @@ impl Hub {
                     ) {
                         *count += 1;
                     }
-                    p.images(keys.clone());
-                    p.send(&event, &[]);
+                    if p.session(s.uuid, &event) {
+                        self.resets.insert((peer, s.uuid));
+                    } else {
+                        p.images(keys.clone());
+                    }
                 }
                 return;
             }
@@ -254,8 +278,11 @@ impl Hub {
                 let event =
                     E::TurnStarted(uuid, Box::new(s.shared_turn(&app.default_backend).unwrap()));
                 for (&peer, p) in &mut self.peers {
-                    if p.sessions.contains_key(&uuid) && !self.pending.contains_key(&(peer, uuid)) {
-                        p.send(&event, &[]);
+                    if p.sessions.contains_key(&uuid)
+                        && !self.pending.contains_key(&(peer, uuid))
+                        && p.session(uuid, &event)
+                    {
+                        self.resets.insert((peer, uuid));
                     }
                 }
             }
@@ -266,6 +293,25 @@ impl Hub {
                 .and_then(|s| s.active_turn())
                 .is_some_and(|t| t.id == *run)
         });
+        for (peer, uuid) in self.resets.drain() {
+            let Some(p) = self.peers.get_mut(&peer) else {
+                continue;
+            };
+            let Some(count) = p.sessions.get_mut(&uuid) else {
+                continue;
+            };
+            let Some(s) = app
+                .session_by_uuid(uuid)
+                .and_then(|id| app.workspace().get(id))
+            else {
+                continue;
+            };
+            let snapshot = session_snapshot(s, &app.default_backend);
+            *count = snapshot.turns.len();
+            let event = E::SessionReset(Box::new(snapshot));
+            p.images(services::images(&event));
+            p.session(uuid, &event);
+        }
         self.pending.retain(|&(peer, uuid), &mut (id, older)| {
             let Some(p) = self.peers.get_mut(&peer) else {
                 return false;
@@ -288,8 +334,8 @@ impl Hub {
                 p.reply(id, Err("Subscription ended".into()));
                 return false;
             };
-            let mut turns: Vec<_> = s.completed().collect();
             let reply = if older {
+                let mut turns: Vec<_> = s.completed().collect();
                 turns.truncate(turns.len().saturating_sub(*count));
                 *count += turns.len();
                 R::Older {
@@ -298,14 +344,9 @@ impl Hub {
                     has_older: s.has_older(),
                 }
             } else {
-                *count = turns.len();
-                R::SessionSnapshot(SessionSnapshot {
-                    session: uuid,
-                    turns,
-                    has_older: s.has_older(),
-                    queued_prompt: s.latest().filter(|_| s.queued()).map(|t| t.prompt.clone()),
-                    live: s.shared_turn(&app.default_backend).map(Box::new),
-                })
+                let snapshot = session_snapshot(s, &app.default_backend);
+                *count = snapshot.turns.len();
+                R::SessionSnapshot(snapshot)
             };
             let event = E::Reply {
                 id,
@@ -373,6 +414,7 @@ impl Hub {
                         R::Welcome {
                             version: naive_protocol::VERSION,
                             daemon_id: self.id,
+                            storage_failed: app.storage_failed(),
                             host_label: "local".into(),
                             capabilities: control
                                 .map(|p| format!("control:{}", p.display()))
@@ -671,8 +713,8 @@ impl Hub {
                     origin,
                 };
                 for (&other, p) in &mut self.peers {
-                    if other != peer && p.sessions.contains_key(&uuid) {
-                        p.send(&event, &[])
+                    if other != peer && p.sessions.contains_key(&uuid) && p.session(uuid, &event) {
+                        self.resets.insert((other, uuid));
                     }
                 }
                 e

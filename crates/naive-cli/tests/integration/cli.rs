@@ -767,6 +767,95 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn hidden_shell_alerts_reach_lua_once_per_emission() {
+        let agent = Agent::new();
+        let mut config = fs::OpenOptions::new()
+            .append(true)
+            .open(agent.dir().join("config.lua"))
+            .unwrap();
+        config
+            .write_all(
+                br#"
+        naive.on_client(function()
+          alerts = {}
+          naive.on("terminal.bell", function() table.insert(alerts, "bell") end)
+          naive.on("terminal.notification", function(e)
+            table.insert(alerts, e.terminal.visible and "visible" or "hidden")
+          end)
+        end)
+        "#,
+            )
+            .unwrap();
+        let mut client = agent.open();
+        client.open_project();
+        client.send("\x1b");
+        client.wait("NORMAL");
+        client.send(" t");
+        client.wait("TERMINAL");
+        client.send("echo $((123400+56)); sleep 1; printf '\\007\\033]9;hidden-note\\007'\r");
+        client.wait("123456");
+        client.send("\x1b[24~");
+        client.wait("NORMAL");
+        client.wait("hidden-note");
+        client.send(" t");
+        client.wait("TERMINAL");
+        client.send("printf '\\007\\033]9;visible-note\\007'; echo $((543200+10))\r");
+        client.wait("543210");
+        client.send("\x1b[24~");
+        client.wait("NORMAL");
+        client.send(":lua naive.notify(table.concat(alerts, '-'))\r");
+        client.wait("bell-hidden-bell-visible");
+    }
+
+    #[test]
+    fn storage_failure_warns_current_and_late_clients() {
+        let agent = Agent::new();
+        let mut first = agent.open();
+        first.open_project();
+        assert!(Command::new("python3").current_dir(agent.dir()).args(["-c",r#"
+import sqlite3
+with sqlite3.connect("data/naive.db") as db:
+    db.execute("CREATE TRIGGER fail_save BEFORE UPDATE ON sessions BEGIN SELECT RAISE(FAIL,'disk full'); END")
+"#]).status().unwrap().success());
+        first.paste("trigger write");
+        first.send("\r");
+        first.wait("changes won't be saved");
+        agent.open().wait("SQLite error · changes won't be saved");
+    }
+
+    #[test]
+    fn thousand_final_items_converge_on_both_clients() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+        return {capabilities={},connect=function() return {
+          submit=function(run)
+            run:started("burst")
+            for i=1,1000 do run:final("item"..i,"final-"..i) end
+            run:finish("completed")
+          end
+        } end}
+        "#,
+        )
+        .unwrap();
+        let mut first = agent.open();
+        first.open_project();
+        let mut second = agent.open();
+        second.wait("NORMAL");
+        first.paste("go");
+        first.send("\r");
+        first.wait("final-1000");
+        second.wait("final-1000");
+        first.send("\x1b");
+        first.wait("NORMAL");
+        for client in [&mut first, &mut second] {
+            client.send(":lua local a=naive.sessions.turns(1)[1].items; for i,v in ipairs(a) do assert(v.text=='final-'..i) end; naive.notify('ordered-'..#a)\r");
+            client.wait("ordered-1000");
+        }
+    }
+
+    #[test]
     fn four_thousand_deltas_reach_both_clients() {
         let agent = Agent::new();
         fs::write(
@@ -799,6 +888,15 @@ exec /bin/sh -c "$4"
 
     #[test]
     fn simultaneous_submits_keep_the_losing_draft_and_the_winning_turn() {
+        race("");
+    }
+
+    #[test]
+    fn simultaneous_submits_keep_edits_made_before_rejection() {
+        race("x");
+    }
+
+    fn race(extra: &str) {
         let agent = Agent::new();
         fs::write(
             agent.dir().join("lua/shell.lua"),
@@ -842,6 +940,10 @@ exec /bin/sh -c "$4"
         signal("-STOP");
         a.send("\r");
         b.send("\r");
+        if !extra.is_empty() {
+            a.paste(extra);
+            b.paste(extra);
+        }
         std::thread::sleep(Duration::from_millis(200));
         signal("-CONT");
         let mut drafts = 0;
@@ -850,14 +952,17 @@ exec /bin/sh -c "$4"
             assert!(seen.contains("tick-1"));
             client.send("\x1b");
             client.wait("NORMAL");
-            client.send(":lua local t=naive.sessions.turns(1); naive.notify(((#t..'/'..t[1].prompt..'/'..t[1].items[1].text..'/'..naive.sessions.draft(1)..'/'..'ok'):gsub(' ','_')))\r");
+            client.send(":lua local t=naive.sessions.turns(1); naive.notify(((#t..'/'..t[1].prompt..'/'..t[1].items[1].text..'/'..naive.sessions.draft(1)..'/'..'ok'):gsub('%s','_')))\r");
             let seen = client.wait("/ok");
             let other = if own == "from-A" { "from-B" } else { "from-A" };
-            if seen.contains(&format!("1/{other}/tick-1_for_{other}_tick-2/{own}/ok")) {
+            let suffix = if extra.is_empty() { "" } else { "__x" };
+            if seen.contains(&format!(
+                "1/{other}/tick-1_for_{other}_tick-2/{own}{suffix}/ok"
+            )) {
                 drafts += 1;
             } else {
                 assert!(
-                    seen.contains(&format!("1/{own}/tick-1_for_{own}_tick-2//ok")),
+                    seen.contains(&format!("1/{own}/tick-1_for_{own}_tick-2/{extra}/ok")),
                     "{seen}"
                 );
             }

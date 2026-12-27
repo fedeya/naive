@@ -49,12 +49,7 @@ pub enum TerminalScroll {
     Bottom,
 }
 
-/// Something a program wants the user to notice.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TerminalAlert {
-    Bell,
-    Notification { title: String, body: String },
-}
+pub use naive_core::TerminalAlert;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalEvent {
