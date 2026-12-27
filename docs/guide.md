@@ -55,7 +55,7 @@ To try completions in an existing Zsh session with `compinit` enabled, run `sour
 
 ## Lua backends
 
-[Codex](../runtime/lua/naive/backends/codex/init.lua), [Claude Code](../runtime/lua/naive/backends/claude/init.lua), [OpenCode](../runtime/lua/naive/backends/opencode/init.lua) and [Antigravity](../runtime/lua/naive/backends/antigravity.lua) are Lua adapters. You can [add a backend](backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
+[Codex](../runtime/lua/naive/backends/codex/init.lua), [Claude Code](../runtime/lua/naive/backends/claude/init.lua), [OpenCode](../runtime/lua/naive/backends/opencode/init.lua) and [Antigravity](../runtime/lua/naive/backends/antigravity/init.lua) are Lua adapters. You can [add a backend](backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
 
 ## Shell and Neovim
 

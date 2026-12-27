@@ -1839,7 +1839,7 @@ To suggest the next message after a reply, add this to `init.lua` and restart th
 naive.backends.setup("*", { prompt_suggestions = true })
 ```
 
-Replace `"*"` with `"codex"` or `"claude"` to enable just one agent. Suggestions are off by default and can use additional model quota. Codex needs App Server with `thread/sample`. Claude Code needs `--prompt-suggestions`. OpenCode has no built-in predictions.
+Replace `"*"` with `"codex"`, `"claude"` or `"antigravity"` to enable just one agent. Suggestions are off by default and can use additional model quota. Codex needs App Server with `thread/sample`. Claude Code needs `--prompt-suggestions`. Antigravity uses ACP `session/fork` and removes the temporary fork afterward. OpenCode has no built-in predictions.
 
 After a successful turn from the draft, a prediction may appear in gray in the empty input. In insert mode, press `Tab` to make it an editable draft or `Esc` to dismiss it. Typing hides the prediction. Clearing the draft brings it back, even after you accepted it with `Tab`. Only an accepted suggestion becomes part of the draft. You can undo the insertion with `Esc` then `u`. Press `Enter` to send an edited or accepted draft.
 
