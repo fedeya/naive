@@ -164,13 +164,17 @@ fn layout(
     mut handlers: Option<&mut Vec<Target>>,
 ) -> Result<FloatView> {
     let passive = handlers.is_none();
-    let min = if passive { 1 } else { 3 };
-    let size = |key, limit: u16| -> Result<u16> {
+    let mut fields = 0;
+    let tree = parse(spec.get("view")?, height, cell, passive, &mut fields, 0)?;
+    let size = |key, limit: u16, min: u16| -> Result<u16> {
         Ok(extent(spec.get(key)?)?
             .resolve(limit)
             .clamp(min, limit.max(min)))
     };
-    let (columns, rows) = (size("width", width)?, size("height", height)?);
+    let narrowest = if passive { 1 } else { 3 };
+    let shortest = if passive || !framed(&tree) { 1 } else { 3 };
+    let columns = size("width", width, narrowest)?;
+    let rows = size("height", height, shortest)?;
     let anchor = spec.get::<Option<String>>("anchor")?;
     let (right, bottom) = match anchor.as_deref() {
         None => (None, None),
@@ -194,8 +198,6 @@ fn layout(
         width: columns,
         height: rows,
     };
-    let mut fields = 0;
-    let tree = parse(spec.get("view")?, rows, cell, passive, &mut fields, 0)?;
     if fields > 1 {
         return Err(Error::runtime("A float can only have one text field"));
     }
@@ -238,6 +240,15 @@ fn layout(
 }
 
 type Leaf = (FloatNode, Target);
+
+/// A frame needs a row for each end and one for its contents.
+fn framed(node: &Node<Leaf>) -> bool {
+    match &node.view {
+        View::Frame(..) => true,
+        View::Row(children) | View::Column(children) => children.iter().any(framed),
+        _ => false,
+    }
+}
 
 fn label(node: &Table, key: &str) -> Result<Vec<Span>> {
     match node.get::<Value>(key)? {

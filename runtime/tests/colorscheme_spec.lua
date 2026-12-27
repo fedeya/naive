@@ -118,6 +118,8 @@ t.it("separates surfaces without borders after inactive panels dim", function()
       { "dialog and sidebar", bg("float"), dimmed("panel"), 48 },
       { "dialog and selected row", bg("float"), bg("picker.selected"), 40 },
       { "undimmed dialog and conversation", bg("popover"), bg("base"), 24 },
+      { "search bar and document panel", bg("search.bar"), bg("panel"), 48 },
+      { "search bar and conversation", bg("search.bar"), bg("base"), 48 },
       { "undimmed dialog and selected row", bg("popover"), bg("picker.selected"), 38 },
     }) do
       local found = distance(case[2], case[3])

@@ -144,6 +144,21 @@ t.describe("Card", function()
     end
   end)
 
+  t.it("lets a dialog be one row tall unless it has a frame", function(app)
+    local ui = naive.ui
+    float = { width = 20, height = 1, view = ui.text("") }
+    app:feed("X")
+    local function height(view, rows)
+      float = { width = 20, height = rows, view = view }
+      return assert(app:dialog(80, 24)).height
+    end
+    local line = ui.row { ui.text(" / ", { width = 3 }), ui.field {} }
+    t.eq({ 1, 1, 2 }, { height(line, 0), height(line, 1), height(line, 2) })
+    t.eq(3, height(ui.frame { ui.text("") }, 1))
+    t.eq(3, height(ui.column { ui.row { ui.card { width = 20, ui.text("") } } }, 1))
+    t.eq(5, height(ui.frame { ui.text("") }, 5))
+  end)
+
   t.it("only spaces overflowing contents that can scroll", function()
     local spec = { rows = 20, width = 52, naive.ui.text("") }
     t.eq(16, naive.ui.card.float({ width = 60, height = 18 }, spec).rows)

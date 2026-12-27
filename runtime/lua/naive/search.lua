@@ -27,32 +27,31 @@ local function report(query, match, backward)
   end
 end
 
----A bar at the bottom of the screen, as wide as the reader. It moves above a
----match that it would cover.
+---One row above the statusline, as wide as the reader. It moves up a row when
+---it would cover the match.
 local function bar(id, backward, state)
   local place = { x = 0 }
+  local prefix = ui.text({ { ui.span(backward and " ? " or " / ", "accent", true) } }, { width = 3 })
+  local missing = ui.text({ { ui.span(" No matches ", "warning") } }, { width = 12 })
   return function(ctx, field)
     local row = ui.document_row(id, state.match or state.top)
     if row then
       place = row
     end
     local columns = math.min(ctx.width, math.max(30, place.width or ctx.width))
-    local y = math.max(0, ctx.height - 3)
-    if state.match and row and row.y >= y then
-      y = math.max(0, row.y - 4)
+    local y = math.max(0, ctx.height - 2)
+    if state.match and row and row.y == y then
+      y = math.max(0, y - 1)
     end
-    return ui.card.float(ctx, {
-      ui.row { ui.text({ { ui.span(backward and "?" or "/", "accent", true) } }, { width = 1 }), field },
+    return {
       x = math.max(0, math.min(place.x, ctx.width - columns)),
       y = y,
       width = columns,
-      rows = 1,
-      max_height = 3,
-      inset = true,
-      title = backward and "Search backward" or "Search",
-      status = state.missing and { ui.span("No matches", "warning") } or nil,
-      hints = { { "Enter", "jump" }, { "Esc", "cancel" } },
-    })
+      height = 1,
+      dim = false,
+      background = "search.bar",
+      view = ui.row { prefix, field, state.missing and missing or nil },
+    }
   end
 end
 
