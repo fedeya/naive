@@ -73,3 +73,40 @@ app:click(4, 1)
 assert(app:lua("=table.concat(opened, ' ')") == '"b"' and focused() == "false true" and at("jobs") == "d")
 app:lua("home = 'missing'; naive.ui.redraw()")
 assert(at("jobs") == "d")
+
+app:lua([[
+  local quiet = naive.buffers.get_or_create(resource, "quiet")
+  local items = {}
+  for i, id in ipairs { "a", "b", "c", "d" } do items[i] = { id = id, lines = { { id = "row", text = "Row " .. id } } } end
+  quiet:replace(items)
+  naive.ui.root(function() return naive.ui.row {
+    naive.ui.document { key = "jobs", buffer = quiet, home = "b", focus_on_click = false },
+    naive.ui.document { key = "other", buffer = jobs },
+  } end)
+]])
+app:feed("<C-l>")
+app:click(2, 3)
+assert(
+  at("jobs") == "b" and focused() == "false true",
+  "a click without an action leaves the focus alone: " .. at("jobs") .. " " .. focused()
+)
+
+app:lua([[
+  view_home, hidden = "b", true
+  naive.ui.root(function() return naive.ui.row {
+    naive.ui.document {
+      key = "late", buffer = jobs, home = view_home, filter = hidden and function(id) return id ~= "b" end or nil,
+    },
+    naive.ui.document { key = "other", buffer = jobs },
+  } end)
+]])
+app:feed("<C-l>")
+assert(at("late") == "a")
+app:lua("hidden = false; naive.ui.redraw()")
+assert(at("late") == "b", "home applies when its item appears: " .. at("late"))
+app:feed("<C-h>gg")
+app:lua("hidden = true; naive.ui.redraw()")
+app:lua("hidden = false; naive.ui.redraw()")
+assert(at("late") == "a", "a focused reader stays where it is: " .. at("late"))
+app:feed("<C-l>")
+assert(at("late") == "b")

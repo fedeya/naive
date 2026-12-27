@@ -277,3 +277,23 @@ do
   app:feed("/pars<CR><CR>")
   assert(app:inspect().session == 3, app:screen())
 end
+
+do
+  local app = naive.headless.new { width = 100, height = 24 }
+  app:open("/work/alpha")
+  for i, prompt in ipairs { "One", "Two", "Three" } do
+    if i > 1 then
+      app:lua("naive.sessions.create({ cwd = '/work/alpha' })")
+    end
+    app:submit(prompt)
+    app:notify("reply", { session = i, text = "Ready" })
+  end
+  app:lua("naive.sessions.set_stage(3, 'settled')")
+  app:lua("naive.sessions.focus(1)")
+  app:lua("naive.sessions.focus(3)")
+  app:feed("<Esc><leader>d")
+  assert(app:inspect().session == 3)
+  expect(app, "3")
+  app:feed("<C-h><CR>")
+  assert(app:inspect().session == 3, app:screen())
+end

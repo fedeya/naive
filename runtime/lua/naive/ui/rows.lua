@@ -14,8 +14,8 @@ local cells = naive.str.width
 
 ---@class Naive.RowsView
 ---@field buffer Naive.Document
----@field rows Naive.RowsRow[] Published in the last frame.
----@field by_id table<string, Naive.RowsRow>
+---@field rows Naive.RowsRow[] Copy of the list as last published.
+---@field by_id table<string, Naive.RowsRow> The same copies by ID.
 local View = {}
 View.__index = View
 
@@ -57,6 +57,36 @@ local function clip(spans, room)
   return result
 end
 
+---@generic T: table
+---@param source T
+---@return T
+local function copy(source)
+  local result = {}
+  for key, value in pairs(source) do
+    result[key] = value
+  end
+  return result
+end
+
+---Later changes to the caller's rows cannot reach the ones on screen.
+---@param rows Naive.RowsRow[]
+---@return Naive.RowsRow[]
+local function snapshot(rows)
+  local result = copy(rows)
+  for i, row in ipairs(rows) do
+    row = copy(row)
+    for _, part in ipairs { "prefix", "text", "trail", "right" } do
+      local spans = row[part] and copy(row[part])
+      for n, span in ipairs(spans or {}) do
+        spans[n] = copy(span)
+      end
+      row[part] = spans
+    end
+    result[i] = row
+  end
+  return result
+end
+
 ---@param row Naive.RowsRow
 ---@param columns integer
 local function fit(row, columns)
@@ -88,10 +118,11 @@ function View:publish(widths)
   if not self.mapped then
     self:map()
   end
-  local columns, rows = math.min(table.unpack(widths)), self.latest
-  if rows == self.rows and columns == self.columns then
+  local columns = math.min(table.unpack(widths))
+  if not self.stale and columns == self.columns then
     return
   end
+  local rows = self.stale and snapshot(self.latest) or self.rows
   local items, by_id, looks, seen = {}, {}, {}, {}
   for i, row in ipairs(rows) do
     local prefix, text, look = fit(row, columns)
@@ -109,25 +140,29 @@ function View:publish(widths)
     self.buffer:replace(items)
   end
   self.rows, self.by_id, self.looks = rows, by_id, looks
-  self.columns, self.content = columns, content
+  self.columns, self.content, self.stale = columns, content, false
 end
 
 function View:map()
   self.mapped = true
-  naive.keymap.set("n", "i", "<Cmd>prompt.insert<CR>", { buffer = self.buffer, desc = "Write a prompt" })
   for keys, run in pairs(self.keys) do
-    naive.keymap.set("n", keys, function(ctx)
-      run(self.by_id[ctx.target.item], ctx, self)
-      ui.redraw()
-      return ctx:handled()
-    end, { buffer = self.buffer, target = "item", desc = self.descriptions[keys] })
+    local desc = self.descriptions[keys]
+    if type(run) == "string" then
+      naive.keymap.set("n", keys, run, { buffer = self.buffer, desc = desc })
+    else
+      naive.keymap.set("n", keys, function(ctx)
+        run(self.by_id[ctx.target.item], ctx, self)
+        ui.redraw()
+        return ctx:handled()
+      end, { buffer = self.buffer, target = "item", desc = desc })
+    end
   end
 end
 
 ---Drop the rows, for example when no reader shows them any more.
 function View:clear()
   self.rows, self.by_id, self.looks, self.latest, self.jumps = {}, {}, {}, {}, {}
-  self.columns, self.content = nil, nil
+  self.columns, self.content, self.stale = nil, nil, true
   self.buffer:replace {}
 end
 
@@ -135,20 +170,39 @@ end
 ---@param ctx table Of the reader that ran the action.
 ---@param id string
 function View:jump(ctx, id)
-  self.jumps[ctx.key] = { item = id }
+  self.jumps[ctx.key] = { request = { item = id } }
 end
 
+---Mount the rows. The view supplies the buffer, `prepare`, `decorate` and
+---`export_lines`. A click runs a row without taking the focus by default.
 ---@param rows Naive.RowsRow[]
 ---@param opts table Options of `ui.document`. `reader` is the qualified key in a window.
 ---@return Naive.Node
 function View:document(rows, opts)
-  local reader = opts.reader or opts.key
-  opts.reader, self.latest = nil, rows
-  opts.buffer, opts.prepare, opts.decorate = self.buffer, self.prepare, self.decorate
-  opts.export_lines, opts.navigate = self.export, self.jumps[reader]
-  opts.activate_on_click, opts.focus_on_click = true, false
+  opts = copy(opts)
+  local reader, navigate, on_present = opts.reader or opts.key, opts.navigate, opts.on_present
+  opts.reader, self.latest, self.stale = nil, rows, true
+  opts.buffer, opts.prepare, opts.decorate, opts.export_lines = self.buffer, self.prepare, self.decorate, self.export
+  if opts.activate_on_click == nil then
+    opts.activate_on_click = true
+  end
+  if opts.focus_on_click == nil then
+    opts.focus_on_click = false
+  end
+  local jump = self.jumps[reader]
+  if jump and not jump.shown then
+    jump.over = navigate
+  elseif jump and (not navigate or navigate ~= jump.over) then
+    self.jumps[reader], jump = nil, nil
+  end
+  opts.navigate = jump and jump.request or navigate
   opts.on_present = function()
-    self.jumps[reader] = nil
+    if jump then
+      jump.shown = true
+    end
+    if on_present then
+      on_present()
+    end
   end
   return ui.document(opts)
 end
@@ -159,7 +213,7 @@ local views = setmetatable({}, { __mode = "k" })
 ---The rows of a resource under a key. Its mappings are installed before the first frame.
 ---@param resource Naive.WindowResource
 ---@param key string
----@param keys? table<string, {[1]: fun(row: Naive.RowsRow?, ctx: table, view: Naive.RowsView), desc?: string}> More mappings for the row under the cursor.
+---@param keys? table<string, {[1]: string|fun(row: Naive.RowsRow?, ctx: table, view: Naive.RowsView), desc?: string}> More mappings. A function gets the row under the cursor and a string is any right-hand side.
 ---@return Naive.RowsView
 function M.view(resource, key, keys)
   local buffer = naive.buffers.get_or_create(resource, key)
@@ -173,6 +227,7 @@ function M.view(resource, key, keys)
     looks = {},
     jumps = {},
     latest = {},
+    stale = true,
     keys = {
       ["<CR>"] = function(row, ctx, self)
         if row and row.on_activate then

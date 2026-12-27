@@ -112,6 +112,7 @@ local function question(ctx, item, hint)
 end
 
 local keys = {
+  i = { "<Cmd>prompt.insert<CR>", desc = "Write a prompt" },
   n = { function() naive.requests.decline() end, desc = "Decline request" },
 }
 

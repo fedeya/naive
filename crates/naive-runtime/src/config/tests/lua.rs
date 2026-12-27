@@ -374,6 +374,17 @@ impl UserData for TestApp {
                 row.set("focused", this.app.panel() == pane.id)?;
                 row.set("prompt", this.app.panels.prompt() == pane.id)?;
                 row.set("transcript", this.app.panels.transcript() == pane.id)?;
+                if let Some(view) = &pane.document {
+                    let shown = lua.create_table()?;
+                    for line in &view.rows {
+                        let part = lua.create_table()?;
+                        part.set("item", &*line.geometry.item)?;
+                        let text = line.line.spans.iter().map(|s| s.text.as_str());
+                        part.set("text", text.collect::<String>())?;
+                        shown.raw_push(part)?;
+                    }
+                    row.set("rows", shown)?;
+                }
                 if let Some(panel) = this.app.panels.get(pane.id) {
                     row.set("lines", panel.lines.as_deref())?;
                 }

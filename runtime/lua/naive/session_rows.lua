@@ -94,14 +94,16 @@ function M.leave_root(ctx, view)
   if rows.root then view:jump(ctx, "project:" .. rows.root) end
 end
 
+local insert = { "<Cmd>prompt.insert<CR>", desc = "Write a prompt" }
 local keys = {
   sessions = {
+    i = insert,
     ["."] = { function(row, _, view)
       if not view.rows.rooted and row and row.project then organize.root(row.project) end
     end, desc = "Show this project alone" },
     ["-"] = { function(_, ctx, view) M.leave_root(ctx, view) end, desc = "Show every project" },
   },
-  settled = {},
+  settled = { i = insert },
 }
 
 ---Create the lists of a resource. Call it outside of rendering.

@@ -219,6 +219,7 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         "return naive.ui.input { key = 'bad', insert_keys = { ['<C-c>'] = print }, on_submit = print }",
         "return naive.ui.column { naive.ui.text('a', { key = 'same' }), naive.ui.text('b', { key = 'same' }) }",
         "local view = sidebar(ctx); view[3] = view[2]; return view",
+        "local rows = require('naive.session_rows'); local mount = rows.mount; rows.mount = function(ctx, key, list, opts) list[2] = list[1]; return mount(ctx, key, list, opts) end; local view = sidebar(ctx); rows.mount = mount; return view",
         "local view = sidebar(ctx); view[2].decorate = function() error('bad row') end; return view",
         "local view = naive.ui.column {}; view[1] = view; return view",
     ] {
@@ -238,6 +239,10 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         assert_eq!(panes[0].id, app.panels.transcript());
         assert_eq!(panes[1].id, app.panels.prompt());
         assert!(app.notice().unwrap().contains("Lua"));
+        assert_eq!(
+            app.notice().unwrap().contains("duplicate item ID"),
+            broken.contains("list[2] = list[1]")
+        );
         let prompt = app.panels.prompt();
         run(runtime, &mut app, Command::FocusPanel(prompt));
         assert_eq!(runtime.compose(&mut app, 100, 12).len(), 3);

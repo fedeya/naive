@@ -497,7 +497,7 @@
 ---@field prepare? fun(widths: integer[], draw: function) Called once per shared callback before mounting readers.
 ---@field search_folds? fun(): table<string,boolean>, table<string,string> Fold states to search and parent by item ID.
 ---@field cursorline? boolean|string Highlight the current display row in addition to the cursor cell. A highlight group colors it only while this reader has the focus. Defaults to false.
----@field home? string Item that the cursor goes to on the first frame, when it changes and when the reader loses the focus.
+---@field home? string Item that the cursor goes to on the first frame, when it changes and when the reader loses the focus. While the item is hidden the cursor stays, and moves once it appears in an unfocused reader.
 ---@field prefetch? fun(item: string): Naive.SessionId? Session to preload while the cursor rests on an item of the focused reader.
 ---@field on_link? fun(destination: string, row: Naive.DocumentRowPosition, column: integer) Handles clicks on inline destinations.
 ---@field follow? boolean
@@ -506,7 +506,7 @@
 ---@field decorate? fun(pos: Naive.DocumentRowPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
 ---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
----@field focus_on_click? boolean Set to false to run that callback without moving the focus or the cursor. Defaults to true.
+---@field focus_on_click? boolean Set to false so that a click never moves the focus or the cursor, with or without that callback. Defaults to true.
 ---@field key string
 ---@field buffer Naive.Document
 ---@field title? string

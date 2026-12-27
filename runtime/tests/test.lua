@@ -19,6 +19,7 @@ local prefix = ""
 
 ---@class TestPane
 ---@field key? string
+---@field rows? {item: string, text: string}[] What a document shows, with its decorations.
 ---@field spans? {text: string, style: string, clickable: boolean}[]
 ---@field bounds TestBounds
 ---@field focused boolean

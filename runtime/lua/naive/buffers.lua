@@ -258,7 +258,7 @@ return function(lent, entry_for)
     slot.restoring = frame.restoring and buffer or nil
     slot.ids[buffer] = slot.ids[buffer] or {}
     slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
-    slot.homes[buffer], slot.focused = frame.home or false, frame.focused
+    slot.homes[buffer], slot.focused = frame.home, frame.focused
   end
 
   function mount(node, host, key, opts)
@@ -275,10 +275,12 @@ return function(lent, entry_for)
       prior, opts.transfer = slot.readers[jump.from], true
     end
     opts.follow, opts.navigate, opts.filter = node.follow, jump, node.filter
-    if node.home and not (prior and slot.homes[buffer] == node.home and (opts.focused or not slot.focused)) then
+    local home = prior and slot.homes[buffer]
+    if not home or home.item ~= node.home or not opts.focused and (slot.focused or not home.found) then
       opts.home = node.home
     end
     local view = lent.mount_reader(data.store, prior, opts)
+    home = { item = node.home, found = node.home ~= nil and view:bounds(node.home, 1) ~= nil }
     local reader = view:state()
     local policy = prior and policies[prior]
     if policy and reader.anchor and not reader.moved then policies[view] = policy end
@@ -296,7 +298,7 @@ return function(lent, entry_for)
       drag_id = drag_id, replaced = data.replaced, filter = node.filter,
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
-      home = node.home, focused = opts.focused,
+      home = home, focused = opts.focused,
       on_present = node.on_present, on_hidden = node.on_hidden, restoring = restoring,
       x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
@@ -498,7 +500,8 @@ return function(lent, entry_for)
           frame.enter(mapping, row, column)
           return
         end
-        return row.id
+        if node.focus_on_click ~= false or opts.focused and reader.marked then return row.id end
+        return
       end
       local focused = ui.cursor()
       if focused and focused.list == key and focused.id == row.id and row.id == reader.selected then
