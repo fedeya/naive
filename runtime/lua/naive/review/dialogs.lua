@@ -207,10 +207,10 @@ function M.help()
     row("[c / ]c", "Previous / next hunk"), row("v / V", "Select text / lines · y copies"), row("ih", "Patch hunk · yih copies"),
     row("c / r", "Comment / reply to thread…"), row("a / m", "Approve / merge or cancel wait"),
     row("u", "Update branch…"), row("gf", "Resolve conflicts with agent…"), row("M", "Merge native stack…"),
-    row("R / q", "Refresh / close panel"), row(":review", "Action menu"),
+    row("R / q", "Refresh / close panel"), row("/ ? · n / N", "Search · next/previous match"), row(":review", "Action menu"),
   }
   ui.float {
-    mode = "normal", keys = { n = { q = ui.close, ["?"] = ui.close } },
+    mode = "normal", keys = { n = { q = ui.close, ["g?"] = ui.close } },
     render = function(ctx)
       return {
         width = math.min(48, ctx.width), height = #lines + 2,

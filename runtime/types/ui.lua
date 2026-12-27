@@ -401,6 +401,10 @@
 ---@field update fun(self: Naive.Notification, content: string|Naive.Node, opts?: Naive.NotificationOptions)
 ---@field close fun(self: Naive.Notification)
 
+---@class Naive.PromptOptions
+---@field on_change? fun(text: string) Runs after each edit.
+---@field view? fun(ctx: Naive.FloatContext, field: Naive.Node): Naive.FloatView Replace the dialog around the field.
+
 ---@class Naive.PassiveContext
 ---@field width integer
 ---@field height integer
@@ -435,7 +439,8 @@
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
----@field document_row fun(key: string, item: string): {x: integer, y: integer, width: integer}?
+---@field document_row fun(reader: string|Naive.ReaderId, target: string|Naive.DocumentPosition): {x: integer, y: integer, width: integer}?
+---@field document_action fun(reader: string|Naive.ReaderId, run: fun(ctx: Naive.DocumentAction)): boolean, "stale"? Act on a reader from outside its mappings. False if it is not on screen or, with "stale", if it changed since the last frame.
 ---@field parts fun(entries: table[]): Naive.Parts
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root
@@ -457,7 +462,7 @@
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(patch: string|Naive.DiffLine[], width: integer?, opts?: {path?: string, language?: string, numbers?: boolean, logical?: boolean}): Naive.DiffRow[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
----@field input (fun(spec: Naive.Input): Naive.Node)|(fun(prompt: string, initial?: string): string?)
+---@field input (fun(spec: Naive.Input): Naive.Node)|(fun(prompt: string, initial?: string, opts?: Naive.PromptOptions): string?)
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node

@@ -1,5 +1,6 @@
 return function(lent, entry_for)
   local api, ui = {}, naive.ui
+  local events = require("naive.events")
   function api.markdown(opts)
     lent.outside_render("naive.buffers.markdown")
     local worker = lent.markdown_stream(opts)
@@ -179,21 +180,67 @@ return function(lent, entry_for)
     if not change then return end
     updates[ctx] = nil
     local reader = change.reader
-    if change.cursor and reader:valid() then
-      change.motion = { cursor = change.cursor, find = reader:state().find }
+    local ready = change.live or function() return reader:valid() end
+    if change.cursor and ready() then
+      change.motion = {
+        cursor = change.cursor, find = reader:state().find,
+        extend = change.extend, center = change.center,
+      }
     end
+    if change.saved then
+      policies[reader], change.saved = change.saved.policy, change.saved.native
+    end
+    if change.motion then policies[reader] = nil end
     reader:commit(change)
   end
 
-  function ui.document_row(key, item)
-    local frame = presented[key]
+  local function find(reader)
+    if type(reader) ~= "table" then return presented[reader] end
+    for _, frame in pairs(presented) do
+      if frame.id == reader then return frame end
+    end
+  end
+
+  function ui.document_row(reader, target)
+    local frame = find(reader)
     if not frame or not frame.reader.top then return end
-    local first = frame.native:bounds(item, 1)
-    if not first then return end
-    local offset = frame.native:locate(first) - frame.reader.top.index
+    local index
+    if type(target) == "table" then
+      index = frame.native:row_of(target)
+    else
+      local first = frame.native:bounds(target, 1)
+      index = first and frame.native:locate(first)
+    end
+    if not index then return end
+    local offset = index - frame.reader.top.index
     if offset >= 0 and offset < frame.height then
       return { x = frame.x, y = frame.y + offset, width = frame.width }
     end
+  end
+
+  ---Positions refer to the frame on screen, also while cursor changes of an
+  ---earlier action wait for the next one. Content must be current.
+  function ui.document_action(target, run)
+    lent.outside_render("naive.ui.document_action")
+    assert(lent.pending(), "call this function from an action callback")
+    assert(type(run) == "function", "expected a function")
+    local frame = find(target)
+    if not frame then return false end
+    if not frame.live() then return false, "stale" end
+    local ctx = frame.context(frame.live)
+    ctx.mode, ctx.count, ctx.count_given = ctx.anchor and "x" or "n", 1, false
+    run(lent.key_context(ctx))
+    if not frame.live() then return false, "stale" end
+    lent.commit_reader(ctx)
+    ui.redraw()
+    return true
+  end
+
+  ---A reader keeps its identity until its slot is released.
+  local function retain(slot, frame)
+    local buffer = frame.buffer
+    slot.ids[buffer] = slot.ids[buffer] or {}
+    slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
   end
 
   function mount(node, host, key, opts)
@@ -227,17 +274,20 @@ return function(lent, entry_for)
       x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
     function frame.publish()
-      slots[key].readers[buffer], presented[key] = view, frame
+      retain(slots[key], frame)
+      presented[key] = frame
     end
     frame.native = view
     function frame.row(i) return view:row(i) end
     local spec = setmetatable({ document = frame }, {
       __index = function(_, k) if k == "items" then return view:rows() end end,
     })
-    local function valid()
-      return view:valid() and presented[key] == frame and frame.revision == data.revision
+    local function current()
+      return presented[key] == frame and frame.revision == data.revision
         and frame.map_revision == data.map_revision and not data.entry.disposed
     end
+    local function valid() return view:valid() and current() end
+    function frame.live() return view:settled() and current() end
     local function covered(a, b)
       local lines = {}
       for n = math.min(a, b), math.max(a, b) do
@@ -276,7 +326,8 @@ return function(lent, entry_for)
       return copy(view, selected)
     end
     frame.valid, frame.maps = valid, data.maps
-    function frame.context()
+    function frame.context(live)
+      local valid = live or valid
       local target = position(reader.cursor)
       if target then target.revision = frame.revision end
       local win = host and lent.windows and naive.windows.get(host)
@@ -298,26 +349,53 @@ return function(lent, entry_for)
         assert(math.type(bytes) == "integer", "invalid offset")
         return view:advance(p, bytes)
       end
+      function doc:find(query, opts)
+        assert(valid(), "stale document")
+        return view:search(query, opts or {}, opts and opts.from)
+      end
       local function offset(p)
         assert(valid(), "stale document")
         return view:offset(p)
       end
       local ctx = { buffer = buffer, host = host or "root", window = win, mount = node.key,
-        revision = frame.revision, document = doc, target = target, shape = reader.shape,
+        key = key, revision = frame.revision, document = doc, target = target, shape = reader.shape,
         cursor = position(reader.cursor), anchor = position(reader.anchor), top = position(reader.top) }
-      local access = {}
+      local access = { id = frame.id }
       local function writable()
         assert(valid() and lent.pending(), "expected an active reader action")
-        if not updates[ctx] then updates[ctx] = { reader = view } end
+        if not updates[ctx] then updates[ctx] = { reader = view, live = live } end
         return updates[ctx]
       end
-      function access:move(pos)
+      function access:move(pos, opts)
         local change = writable()
         offset(pos)
         change.cursor, access.result = position(pos), nil
+        change.extend, change.center = opts and opts.extend, opts and opts.center
         change.cursor.index = view:locate(pos)
       end
+      function access:save()
+        assert(valid(), "stale document")
+        return { reader = frame.id, native = view:save(), policy = policies[view] }
+      end
+      function access:restore(saved)
+        local change = writable()
+        assert(type(saved) == "table" and saved.native and saved.reader == frame.id, "expected a saved view of this reader")
+        change.saved, change.cursor, change.highlight, access.result = saved, nil, nil, nil
+        local at, gap = view:saved_cursor(saved.native)
+        local origin = position(at)
+        if origin then origin.gap = gap end
+        return origin
+      end
+      function access:highlight(query, opts)
+        local change = writable()
+        change.highlight = false
+        if query ~= nil then
+          view:check_highlight(query, opts or {})
+          change.highlight = { query = query, case = opts and opts.case, style = opts and opts.style, keep = opts and opts.keep }
+        end
+      end
       function access:select(range)
+        assert(not live, "select a range from a key mapping")
         local change = writable()
         assert(range.kind == "range", "expected ctx:range")
         change.cursor, access.result = nil, range
@@ -408,6 +486,7 @@ return function(lent, entry_for)
 
     function apply(result, operator, resume, range)
       if result.put then
+        if not events.listening("put") then return end
         local event = naive.dispatch("put", {
           value = naive.registers.get(result.register), register = result.register,
           before = result.before, count = result.put, session = naive.windows.session(), buffer = buffer,
@@ -496,8 +575,10 @@ return function(lent, entry_for)
     for _, frame in ipairs(frames) do
       local key, host = frame.key, frame.host
       local slot = slots[key]
-      if not slot or slot.resource ~= live[host] then slot = { host = host, resource = live[host], readers = {} } end
-      slot.readers[frame.buffer] = frame.native
+      if not slot or slot.resource ~= live[host] then
+        slot = { host = host, resource = live[host], readers = {}, ids = {} }
+      end
+      retain(slot, frame)
       slots[key], presented[key] = slot, frame
       visible[frame.buffer.resource] = true
     end

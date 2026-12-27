@@ -2,7 +2,7 @@ use crate::modal::Grammar;
 use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData, Value};
 use naive_client::modal::{Mode, Op, Shape};
 use naive_client::{App, ItemId, PanelId};
-use naive_ui::vim::{Cursor, Selection, Source, document::Document};
+use naive_ui::vim::{Cursor, Selection, Source, document::Document, search::Pattern};
 use naive_ui::{Bounds, DocumentRow, DocumentView, Line, Navigation, SourceRow};
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -384,6 +384,10 @@ impl Mount {
                 }
                 crate::workspace::placements(&style, &mut line)?;
             }
+            let matches = reader
+                .highlight
+                .as_ref()
+                .map_or_else(Vec::new, |h| h.columns(doc, i, at));
             let intervals = p.source.mapped_cells(i - base);
             let (cursor, marked, selected_bytes) = if let Some(cells) = intervals {
                 let cursor = (show && current == i).then(|| {
@@ -453,6 +457,10 @@ impl Mount {
                 key: key(i),
                 line,
                 geometry,
+                matches: matches
+                    .into_iter()
+                    .map(|(cols, style)| (shift(cols), style))
+                    .collect(),
                 cursor: cursor.map(shift),
                 selection: marked.map(shift),
                 selected_bytes,

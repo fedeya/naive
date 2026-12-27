@@ -6,6 +6,12 @@ end
 local pickers = require("naive.pickers")
 local sessions = require("naive.sessions")
 local windows = require("naive.windows")
+local search = require("naive.search")
+
+naive.keymap.set({ "x", "o" }, "n", search.next, { desc = "Next match", default = true })
+naive.keymap.set({ "n", "x", "o" }, "N", search.previous, { desc = "Previous match", default = true })
+naive.keymap.set({ "n", "x" }, "/", search.forward, { desc = "Search document", default = true })
+naive.keymap.set({ "n", "x" }, "?", search.backward, { desc = "Search document backward", default = true })
 
 for key, motion in pairs({ j = "down", k = "up", gj = "row_down", gk = "row_up" }) do
   naive.keymap.set({"n", "x", "o"}, key, naive.motions[motion], {default = true})
@@ -34,7 +40,10 @@ shared("gd", windows.diff_right)
 
 shared("ay", naive.requests.approve, { desc = "Approve request" })
 shared("an", naive.requests.decline, { desc = "Decline request" })
-map("n", "n", naive.requests.decline)
+map("n", "n", function(ctx)
+  if ctx and ctx.document then return search.next(ctx) end
+  naive.requests.decline()
+end, { desc = "Next match or decline request" })
 map("n", "<C-c>", naive.sessions.interrupt, { desc = "Interrupt turn" })
 map("n", "<leader>x", sessions.interrupt)
 map("n", "<prefix>x", sessions.interrupt)

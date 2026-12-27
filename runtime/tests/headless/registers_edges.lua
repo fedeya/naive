@@ -122,7 +122,17 @@ for _, keys in ipairs { "ggyit", "ggvity" } do
   end)
 end
 
+case("a put does nothing without a listener", 100, function(app, press)
+  press("ggZX")
+  app:lua([[
+    assert(naive.sessions.draft(1) == "", naive.sessions.draft(1))
+    assert(naive.registers.get().text == "caption" and #yanks == 1)
+    assert(at == "text", "the rest of the mapping is discarded, not run at " .. tostring(at))
+  ]])
+end)
+
 case("a put continues its mapping", 100, function(app, press)
+  app:lua("put_in_draft()")
   press("ggZX")
   app:lua([[
     assert(naive.sessions.draft(1) == "caption", naive.sessions.draft(1))
@@ -131,6 +141,7 @@ case("a put continues its mapping", 100, function(app, press)
 end)
 
 case("an empty put stops its mapping", 100, function(app, press)
+  app:lua("put_in_draft()")
   press("ggWX")
   app:lua([[assert(at == "text" and naive.sessions.draft(1) == "", tostring(at))]])
 end)
