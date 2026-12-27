@@ -14,6 +14,46 @@ fn notification(runtime: &Runtime) -> Option<String> {
 }
 
 #[test]
+fn image_rows_project_each_readers_cell_into_the_drawn_strips() {
+    let mut runtime = parse(
+        r#"
+        local ui = naive.ui
+        local image = { width = 400, height = 400, columns = 1, rows = 2, rgba = "/wAA/wAA//8=" }
+        local function reader(key, strips)
+          return ui.list {
+            key = key, items = { { id = "image" } }, row_height = #strips,
+            render = function() return strips end,
+            on_activate = function() end,
+          }
+        end
+        ui.root(function()
+          return ui.row {
+            reader("native", ui.image_rows(image, 39, 10, { width = 10, height = 24 })),
+            reader("text", ui.image_rows(image, 39, 10)),
+          }
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    runtime.set_cell(Some((9, 18)));
+    let panes = runtime.compose(&mut app, 78, 10);
+    assert_eq!(panes.len(), 2);
+    for (pane, (cell, width)) in panes.iter().zip([((10, 24), 24), ((1, 2), 20)]) {
+        let lines = &pane.list.as_ref().unwrap().rows[0].lines;
+        assert_eq!(lines.len(), 10);
+        for (index, line) in lines.iter().enumerate() {
+            let (column, strip) = &line.graphics[0];
+            assert_eq!(*column, 0);
+            assert_eq!(strip.cell, cell);
+            assert_eq!(strip.cells.len(), width);
+            assert_eq!((strip.index, strip.count), (index as u16, 10));
+        }
+    }
+}
+
+#[test]
 fn invalid_theme_values_fail_before_entering_the_workspace() {
     for setting in [
         r##"naive.colorscheme("naive", { overrides = { accent = { fg = "#12abzz" } } })"##,
@@ -906,6 +946,7 @@ mod options;
 mod picker;
 mod process;
 mod requests;
+mod roles;
 mod runtimepath;
 mod sessions;
 mod workspace;

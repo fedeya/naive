@@ -4,7 +4,7 @@ naive.defer = function(_, fn) fn() end
 
 local function session()
   return {
-    id = 1, provider = "demo", conversation_provider = "demo", status = "done",
+    id = 1, uuid = "s1", provider = "demo", conversation_provider = "demo", status = "done",
     background = 0, has_draft = false,
   }
 end
@@ -67,7 +67,7 @@ t.describe("Prompt suggestions", function()
 
   t.it("keeps dismissals local and invalidates old keys", function()
     local s, other = session(), session()
-    other.id = 2
+    other.id, other.uuid = 2, "s2"
     local _, keys = offer(s, "First")
     offer(other, "Second")
     keys["<Esc>"]()

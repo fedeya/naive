@@ -33,7 +33,7 @@ local function recent_turns(session, count)
   end
 end
 
-group:on("session.before_submit", function(event)
+naive.group("handoff", { role = "daemon" }):on("session.before_submit", function(event)
   local session = event.session
   local from = session.conversation_provider
   if not conversation.switching(session) then return end

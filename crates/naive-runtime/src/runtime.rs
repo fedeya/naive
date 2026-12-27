@@ -2,11 +2,13 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 use crate::agent::ToolStep;
 use crate::float::FloatSpec;
+use crate::role::Role;
 use crate::workspace::{Lists, RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
@@ -93,6 +95,9 @@ struct Timer {
 }
 
 pub struct Runtime {
+    /// Tells this Lua state from any other of the process.
+    pub(crate) id: u64,
+    role: Role,
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
     pub(crate) expressions: std::rc::Rc<crate::expression::Expressions>,
     pub(crate) started: Instant,
@@ -104,13 +109,15 @@ pub struct Runtime {
     run: Function,
     session_event: Function,
     hooks: Table,
-    pickers: Table,
+    /// Only a client chooses projects and agents.
+    pickers: Option<Table>,
     checkouts: Table,
     callbacks: HashMap<usize, Function>,
     next_callback: usize,
     pub(crate) float: Option<FloatSpec>,
     /// Pixels per cell of the terminal in use.
     pub(crate) cell: Option<(u16, u16)>,
+    pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
     /// Creation callbacks for conversations waiting for their directory.
     launching: HashMap<u64, Function>,
@@ -219,9 +226,18 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
 }
 
 impl Runtime {
+    /// Load both sides of the workspace in one Lua state.
     pub fn load(lua: Lua) -> mlua::Result<Self> {
+        Self::load_as(lua, Role::Combined)
+    }
+
+    /// Load the bundled modules of one side. The rest of the API either ignores
+    /// what the other side registers or says where the call belongs.
+    pub fn load_as(lua: Lua, role: Role) -> mlua::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
+        api.set("role", role.name())?;
         let modal = crate::modal::install(&lua, &api)?;
         api.set(
             "executable",
@@ -335,23 +351,7 @@ impl Runtime {
                 Ok(lines)
             })?,
         )?;
-        ui.set(
-            "image_rows",
-            lua.create_function(|lua, (source, columns, rows): (Table, u32, u32)| {
-                let image = crate::workspace::parse_thumbnail(&source, columns, rows)?;
-                let lines = lua.create_table()?;
-                for pixels in image.fit(columns, rows) {
-                    let line = lua.create_table()?;
-                    line.set("width", pixels.cells.len())?;
-                    line.set(
-                        "pixels",
-                        lua.create_any_userdata(std::sync::Arc::new(pixels))?,
-                    )?;
-                    lines.raw_push(line)?;
-                }
-                Ok(lines)
-            })?,
-        )?;
+        ui.set("image_rows", lua.create_function(image_rows)?)?;
         let diff = lua.create_table()?;
         diff.set(
             "parse",
@@ -488,12 +488,25 @@ impl Runtime {
             })?,
         )?;
         lent.set(
+            "image_cached",
+            lua.create_function(|_, key: mlua::LuaString| {
+                Ok(naive_backend::image_cached(&key.to_str()?))
+            })?,
+        )?;
+        lent.set(
             "decode_image",
             lua.create_function(naive_backend::decode_image)?,
         )?;
         lent.set(
             "original_image",
             lua.create_function(naive_backend::original_image)?,
+        )?;
+        lent.set(
+            "image_resolution",
+            lua.create_function(|_, thumbnail: Table| {
+                let graphic = crate::workspace::thumbnail_graphic(&thumbnail)?;
+                Ok(graphic.map(|g| (g.width, g.height)).unzip())
+            })?,
         )?;
         Resource::initialize(&lua)?;
         let mut next_resource = 0u64;
@@ -523,20 +536,34 @@ impl Runtime {
                 Ok(lua.app_data_ref::<PathBuf>().map(|path| path.clone()))
             })?,
         )?;
-        api.set(
-            "transcript",
-            lua.load("return require('naive.transcript')")
-                .eval::<Table>()?,
-        )?;
+        lua.load("require('naive.roles').install()").exec()?;
+        if role.has_client() {
+            api.set(
+                "transcript",
+                lua.load("return require('naive.transcript')")
+                    .eval::<Table>()?,
+            )?;
+        }
         let checkouts = lua.load("return require('naive.checkouts')").eval()?;
-        let pickers = lua.load("return require('naive.pickers')").eval()?;
-        lua.load("require('naive.defaults.instructions')").exec()?;
-        lua.load("require('naive.defaults.tools')").exec()?;
-        lua.load("require('naive.defaults.commands')").exec()?;
-        lua.load("require('naive.defaults.keymaps')").exec()?;
-        lua.load("require('naive.defaults').setup()").exec()?;
+        let pickers = role
+            .has_client()
+            .then(|| lua.load("return require('naive.pickers')").eval())
+            .transpose()?;
+        if role.has_daemon() {
+            lua.load("require('naive.defaults.instructions')").exec()?;
+            lua.load("require('naive.defaults.tools')").exec()?;
+        }
+        if role.has_client() {
+            lua.load("require('naive.defaults.commands')").exec()?;
+            lua.load("require('naive.defaults.keymaps')").exec()?;
+            lua.load("require('naive.defaults').setup()").exec()?;
+        } else {
+            lua.load("require('naive.defaults.daemon')").exec()?;
+        }
         let expressions = crate::expression::Expressions::new(lua.clone(), lent.clone());
         Ok(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            role,
             modal,
             expressions: expressions.into(),
             started: Instant::now(),
@@ -553,6 +580,7 @@ impl Runtime {
             next_callback: 0,
             float: None,
             cell: None,
+            had_pending_graphics: false,
             discovery: None,
             launching: HashMap::new(),
             moving: HashMap::new(),
@@ -566,6 +594,17 @@ impl Runtime {
             loads: vec![],
             submissions: vec![],
         })
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    fn picker(&self, name: &str) -> mlua::Result<Function> {
+        self.pickers
+            .as_ref()
+            .ok_or_else(|| mlua::Error::runtime("Pickers are only available in a client"))?
+            .get(name)
     }
 
     /// Agents run in another process, so `naive.restart` leaves them working.
@@ -625,10 +664,13 @@ impl Runtime {
 
     /// Validate the whole batch before replacing the live bindings and hints.
     pub(crate) fn apply_keymaps(&mut self, map: &mut Keymap, edits: Table) -> mlua::Result<()> {
+        if !self.role.has_client() {
+            return Ok(());
+        }
         let mut updated = map.clone();
         let mut added = HashMap::new();
-        let projects = self.pickers.get::<Function>("projects")?;
-        let new_session = self.pickers.get::<Function>("new_session")?;
+        let projects = self.picker("projects")?;
+        let new_session = self.picker("new_session")?;
         for edit in edits.sequence_values::<Table>() {
             let edit = edit?;
             let keys = edit.get::<String>(1)?;
@@ -972,6 +1014,9 @@ impl Runtime {
         }
         loop {
             for event in app.take_setup_events() {
+                if !self.role.has_daemon() {
+                    continue;
+                }
                 let (id, result) = match event {
                     SetupEvent::Created(id) => {
                         let args = (id.index() + 1, app.awaiting_terminal(id));
@@ -1421,8 +1466,8 @@ impl Runtime {
                     self.call(app, callback, item)
                 }
             }
-            UiEvent::Projects => self.call(app, self.pickers.get("projects")?, ()),
-            UiEvent::NewSession => self.call(app, self.pickers.get("new_session")?, ()),
+            UiEvent::Projects => self.call(app, self.picker("projects")?, ()),
+            UiEvent::NewSession => self.call(app, self.picker("new_session")?, ()),
             UiEvent::Modal(cmd, selection) => {
                 if let Some(ticket) = cmd.callback {
                     let run = self.modal.take_action(ticket)?;
@@ -2000,7 +2045,7 @@ impl Runtime {
             }
         } else if let Some(id) = pending.get::<Option<usize>>("prepare")? {
             let id = session_id(app, id)?;
-            if app.begin_setup(id) {
+            if self.role.has_daemon() && app.begin_setup(id) {
                 self.prepare(app, id).unwrap_or_else(|error| {
                     app.fail_setup(id, error.to_string());
                     Effect::None
@@ -2376,6 +2421,38 @@ fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
             }
         }
     })
+}
+
+fn image_rows(
+    lua: &Lua,
+    (source, columns, rows, cell): (Table, u32, u32, Option<Table>),
+) -> mlua::Result<Table> {
+    let mut image = crate::workspace::parse_thumbnail(&source, columns, rows)?;
+    if let Some(cell) = cell {
+        let dimension = |name: &str| {
+            cell.get::<Value>(name)?
+                .as_integer()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|&n| n > 0)
+                .ok_or_else(|| {
+                    mlua::Error::runtime(format!(
+                        "Expected cell.{name} to be an integer from 1 to 65535"
+                    ))
+                })
+        };
+        image.cell = (dimension("width")?, dimension("height")?);
+    }
+    let lines = lua.create_table()?;
+    for pixels in image.fit(columns, rows) {
+        let line = lua.create_table()?;
+        line.set("width", pixels.cells.len())?;
+        line.set(
+            "pixels",
+            lua.create_any_userdata(std::sync::Arc::new(pixels))?,
+        )?;
+        lines.raw_push(line)?;
+    }
+    Ok(lines)
 }
 
 /// Shorten by whole graphemes. The end of a path identifies it, so that side

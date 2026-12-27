@@ -6,6 +6,42 @@ local function reply(markdown)
   return app
 end
 
+local reader = naive.headless.new({ width = 100, height = 24, cwd = ".", cell = { 9, 18 } })
+reader:open("screens")
+reader:lua([[
+  missing = {}
+  naive.image.on_missing = function(rows) missing = rows end
+  naive.transcript.bodies.message = function()
+    local entries = {}
+    for index = 1, 129 do
+      local image = {
+        graphic = tostring(index), width = 1500, height = 4,
+        columns = 1, rows = 1, rgba = "AAAA/w==",
+      }
+      entries[index] = { offset = index, thumbnail = image }
+    end
+    return { format = "markdown", images = entries, columns = 88, rows = 22 }
+  end
+]])
+reader:submit("Inspect")
+reader:notify("reply", { session = 1, text = ("a"):rep(129) .. " ![Before](one%20shot.png)" })
+reader:lua('assert(missing["129"] and missing["1"] == nil)')
+reader:feed("<Esc>gg")
+reader:lua('assert(missing["1"] and missing["129"] == nil)')
+reader:feed("G")
+reader:lua('assert(missing["129"] and missing["1"] == nil)')
+reader:lua([[
+  assert(missing["116"])
+  uncover = naive.ui.float { focusable = false, width = 100, height = 10, y = 0, view = naive.ui.text("Panel") }
+]])
+reader:lua('assert(missing["129"] and missing["116"] == nil)')
+reader:lua("uncover()")
+reader:lua('assert(missing["116"])')
+reader:feed("i/")
+reader:lua("assert(next(missing) == nil)")
+reader:feed("<BS>")
+reader:lua('assert(missing["116"] and missing["129"])')
+
 local app = reply("![Before](one%20shot.png)\n\n[After](two.PNG)\n\nDone")
 local screen = app:screen()
 local first = assert(screen:find("Before"))
@@ -101,11 +137,40 @@ for _, name in ipairs({ "first", "second" }) do
   })
   zoom:notify("reply", { session = 1, text = "Done" })
 end
+zoom:lua([[
+  local ui = require("naive.ui")
+  local image = ui.image
+  ui.image = function(node)
+    last_scale = node.zoom or "fit"
+    return image(node)
+  end
+]])
 zoom:feed(":images<CR>")
+assert(zoom:lua("=last_scale") == '"fit"')
 local function status(text)
   assert(zoom:screen():find(text, 1, true), zoom:screen())
 end
 status("1×1 · 48000%")
+local function paint(expected, reset)
+  zoom:begin_frame(reset)
+  local _, bytes, _, _, visible = zoom:end_frame()
+  assert(visible == expected, zoom:screen())
+  return bytes
+end
+local function reveal(reset)
+  zoom:lua([[
+    remove = naive.ui.float { focusable = false, width = 32, height = 4, view = naive.ui.text("Panel") }
+  ]])
+  paint(0, reset)
+  zoom:scroll(40, 15, "down")
+  status("1×1 · 48000%")
+  zoom:lua("remove()")
+  return paint(1)
+end
+paint(1, true)
+local warm = reveal()
+local cold = reveal(true)
+assert(warm < cold, ("Expected upload reuse, got %d warm and %d cold bytes"):format(warm, cold))
 zoom:feed("+")
 status("1×1 · 52800%")
 zoom:feed("-")
@@ -114,6 +179,7 @@ zoom:scroll(40, 15, "down")
 status("1×1 · 43636%")
 zoom:feed("1")
 status("1×1 · 100%")
+assert(zoom:lua("=last_scale") == "1")
 zoom:feed("+")
 status("1×1 · 150%")
 zoom:feed("2")
@@ -122,11 +188,13 @@ zoom:feed("=")
 status("1×1 · 300%")
 zoom:feed("h")
 status("Image 1/2")
+assert(zoom:lua("=last_scale") == '"fit"')
 status("1×2 · 24000%")
 zoom:scroll(40, 15, "up")
 status("1×2 · 26400%")
 status("drag hjkl move")
 zoom:feed("0")
+assert(zoom:lua("=last_scale") == '"fit"')
 zoom:resize(40, 20)
 status("1×2 · 14400%")
 status("browse   Esc close")
@@ -197,6 +265,16 @@ for _, cell in ipairs({ { 20, 40 }, { 10, 24 } }) do
   local width = 120 * cell[1]
   local percent, height = width * 100 // 800, width * 480 // 800
   full(percent, width, height)
+  local before = app:screen()
+  app:lua([[
+    hide = naive.ui.float { focusable = false, width = 32, height = 4, view = naive.ui.text("Overlay") }
+  ]])
+  local _, covered = app:native()
+  local visible = app:screen()
+  assert(#covered == 0 and visible:find("Overlay") and visible:find("▀"), visible)
+  app:lua("hide()")
+  assert(app:screen() == before)
+  full(percent, width, height)
   app:feed("1")
   full(100, 800, 480)
   app:resize(202, 62)
@@ -224,6 +302,26 @@ for _, cell in ipairs({ { 20, 40 }, { 10, 24 } }) do
   app:scroll(50, 20, "up")
   app:scroll(50, 20, "down")
   assert(not app:screen():find("drag"), app:screen())
+
+  app:lua([[
+    local ui = require("naive.ui")
+    local image = ui.image
+    ui.image = function(node)
+      node.on_click = function(row) clicked = row end
+      return image(node)
+    end
+  ]])
+  app:feed("1")
+  for _, columns in ipairs({ 103, 62 }) do
+    app:resize(columns, 42)
+    local x, y = table.unpack(layer(app).destination)
+    x, y = x // cell[1], y // cell[2]
+    app:lua("clicked = nil")
+    app:click(x, y - 1)
+    app:lua("assert(clicked == nil)")
+    app:click(x, y)
+    app:lua("assert(clicked == 1)")
+  end
 end
 
 local strip = viewer({ 8, 16 }, "iVBORw0KGgoAAAANSUhEUgAAAFAAAA+gAQAAAABFsKbwAAAAQklEQVR4nO3BMQEAAADCoPVPbQ0PoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAODHAKvgAAGoo1vWAAAAAElFTkSuQmCC")
@@ -243,6 +341,44 @@ strip:feed("1j")
 assert(layer(strip).source[2] == 1940)
 strip:feed("0")
 assert(layer(strip).source[2] == 0)
+assert(not strip:screen():find("Reduced"))
+
+strip:feed("q")
+strip:lua("naive.image.original = function() return nil end")
+strip:feed(":images<CR>")
+for _ = 1, 100 do
+  if strip:screen():find("Reduced") then break end
+  strip:wait(10)
+end
+strip:feed("1")
+local pixels = layer(strip).size
+assert(pixels[2] < 4000)
+assert(strip:screen():find(("Reduced to %d×%d"):format(pixels[1], pixels[2]), 1, true), strip:screen())
+assert(strip:screen():find("80×4000 · 100%%"), strip:screen())
+
+local projected = naive.headless.new({ width = 39, height = 10, cell = { 10, 24 } })
+projected:open("/work/example")
+projected:lua([[
+  local gif = "GIF89a\1\0\1\0\128\0\0\0\0\0\255\255\255,\0\0\0\0\1\0\1\0\0\2\2D\1\0;"
+  naive.defer(0, function()
+    local image = assert(naive.image.decode(gif))
+    local lines = naive.ui.image_rows(image, 39, 10, { width = 10, height = 24 })
+    naive.ui.root(function()
+      return naive.ui.list {
+        key = "preview", items = { { id = "image" } }, row_height = #lines,
+        render = function() return lines end,
+        on_activate = function() end,
+      }
+    end)
+  end)
+]])
+for _ = 1, 100 do
+  projected:wait(10)
+  local _, layers = projected:native()
+  if layers[1] then break end
+end
+local placement = layer(projected)
+assert(placement.destination[3] == 240 and placement.destination[4] == 240, projected:screen())
 
 local pair = naive.headless.new({ width = 40, height = 8 })
 pair:open("/work/example")
@@ -329,4 +465,18 @@ for _, height in ipairs({ 0, 18, 24 }) do
   local x, y, w, h = table.unpack(layers[1].destination)
   assert(x == left * cw and y == top * ch)
   assert(w == (right - left + 1) * cw and h == (bottom - top + 1) * ch, inline:screen())
+  inline:lua(([[
+    remove = naive.ui.float {
+      focusable = false, x = %d, y = %d, width = 8, height = 2, view = naive.ui.text("Panel"),
+    }
+  ]]):format(left, top))
+  local _, covered = inline:native()
+  assert(#covered == 0 and inline:screen():find("Panel"), inline:screen())
+  inline:click(left, top)
+  inline:lua("remove()")
+  assert(not inline:screen():find("Esc close"), inline:screen())
+  local _, restored = inline:native()
+  assert(#restored == 1)
+  inline:click(left, top)
+  assert(inline:screen():find("Esc close"), inline:screen())
 end
