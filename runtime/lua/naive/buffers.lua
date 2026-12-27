@@ -376,7 +376,16 @@ return function(lent, entry_for)
     end
   end
 
-  function ui._document(node, host, key, width, height, cursor, anchor, wheel, cell)
+  function ui.document_row(key, item)
+    local frame = presented[key]
+    if not frame then return end
+    local row = frame.reader.layout.starts[item]
+    if row and row >= frame.top and row < frame.top + frame.height then
+      return { x = frame.x, y = frame.y + row - frame.top, width = frame.width }
+    end
+  end
+
+  function ui._document(node, host, key, width, height, cursor, anchor, wheel, cell, x, y)
     local buffer = node.buffer
     local data = model(buffer)
     local slot = slots[key]
@@ -488,6 +497,7 @@ return function(lent, entry_for)
     local frame = {
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
+      x = x, y = y, width = width, height = height, top = top,
     }
     local spec = {
       generation = generation, items = rows, active = reader.selected, anchor = reader.marked,

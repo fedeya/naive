@@ -37,7 +37,7 @@ This session coordinates an epic, which is work that can take days. Its notes ou
 Keep the notes current with update_epic. The user reads them at a glance, so write one sentence per item.
 - Plan: one deliverable per item. Include its acceptance check, e.g. "[ ] Export — frames match the preview". Replace the same item with [~] while working, [!] with the blocker, and [x] only after verification. Keep completed items for the total.
 - Decisions: what was settled and why. Replace a decision that changed.
-- Open questions: only what the user has to decide. Ask one question per item and include your recommendation. Remove it once answered.
+- Open questions: only what the user has to decide. Ask one question per item and include your recommendation. Supply options for short, distinct answers. Remove it once answered.
 - Reviews: only results the user needs to inspect. Include Markdown links to the comparison, video or PR. Remove a review after it is resolved.
 - Keep one request per choice or review. Leave it with the session that raised it. When the user answers in chat or from the epic, record settled choices in Decisions and remove the matching request. Keep unresolved questions open.
 
@@ -375,19 +375,42 @@ end
 ---@param coordinator Naive.Session
 ---@param tasks Epic.Task[]
 function M.metrics(coordinator, tasks)
-  local urls, count, tokens = {}, 0, 0
+  local urls, pulls, tokens = {}, {}, 0
+  local rank = { linked = 1, open = 2, closed = 3, merged = 4 }
   local function include(session)
     tokens = tokens + (tonumber(session.links[M.links.tokens]) or 0)
     for _, pull in ipairs(github.pull_requests(session)) do
       local url = pull.url:lower()
-      if not urls[url] then urls[url], count = true, count + 1 end
+      local old = urls[url]
+      if not old or (rank[pull.state] or 0) > (rank[old.state] or 0) then
+        pull.owner = session.uuid
+        urls[url] = pull
+      end
     end
   end
   include(coordinator)
   local lead = tokens
   for _, task in ipairs(tasks) do include(task.session) end
   local parts = {}
-  if count > 0 then parts[1] = count .. (count == 1 and " PR" or " PRs") end
+  for _, pull in pairs(urls) do pulls[#pulls + 1] = pull end
+  local order = { open = 1, linked = 2, merged = 3, closed = 4 }
+  local function priority(pull) return pull.conflicting and 0 or order[pull.state] or 5 end
+  table.sort(pulls, function(a, b)
+    if priority(a) ~= priority(b) then return priority(a) < priority(b) end
+    if a.number ~= b.number then return tonumber(a.number) > tonumber(b.number) end
+    return a.url < b.url
+  end)
+  if #pulls > 0 then
+    parts[1] = #pulls .. (#pulls == 1 and " PR" or " PRs")
+    local counts = {}
+    for _, pull in ipairs(pulls) do
+      local state = pull.conflicting and "conflicting" or pull.state
+      counts[state] = (counts[state] or 0) + 1
+    end
+    for _, state in ipairs({ "conflicting", "open", "linked", "merged", "closed" }) do
+      if counts[state] then parts[#parts + 1] = counts[state] .. " " .. state end
+    end
+  end
   local start, first = tonumber(coordinator.links[M.links.started]), tonumber(coordinator.links[M.links.first_pr])
   if start and first and first >= start then
     parts[#parts + 1] = "first link " .. ((first - start) // 60) .. "m"
@@ -402,7 +425,7 @@ function M.metrics(coordinator, tasks)
     parts[#parts + 1] = short(tokens) .. " tokens"
     if lead > 0 then parts[#parts + 1] = short(lead) .. " coordinator" end
   end
-  return delivery, table.concat(parts, " · ")
+  return delivery, table.concat(parts, " · "), pulls
 end
 
 local options = {

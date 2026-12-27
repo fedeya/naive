@@ -1,6 +1,6 @@
 # Epic
 
-Coordinate work across sessions. In `:epics`, press `r` to reply to a question or review, `gd` to visit its source and `Enter` to open review evidence.
+Coordinate work across sessions. In `:epics`, press `r` to reply, `gd` to visit the source and `Enter` to open evidence or a linked PR.
 
 ## Commands
 

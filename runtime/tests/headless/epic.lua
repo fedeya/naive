@@ -362,9 +362,9 @@ do
       {section="Plan",text="[!] Export — waiting for color approval"},
       {section="Plan",text="[ ] Sound — no clicks at cuts"},
     }})
-    function update(id, section, add, remove)
+    function update(id, section, add, remove, options)
       local owner = naive.sessions.list({id=id})[1]
-      return naive.tools.call(owner,nil,"update_epic",{section=section,add=add,remove=remove})
+      return naive.tools.call(owner,nil,"update_epic",{section=section,add=add,remove=remove,options=options})
     end
     naive.sessions.create { parent=1, background=true, title="Water", prompt="Render water",
       links={["naive:subagent"]="spawn"} }
@@ -372,7 +372,10 @@ do
   app:lua([[
     question="Which pass? I recommend the second."
     review="Check the [video](out/water.mp4) and [PR](https://github.com/example/demo/pull/7)"
-    update(2,"Open questions",question)
+    update(2,"Open questions",question,nil,{"First pass","Second pass"})
+    pr="https://github.com/example/demo/pull/9"
+    naive.sessions.set_link(1,pr,"open")
+    naive.sessions.set_link(2,"https://github.com/example/demo/pull/7","merged")
   ]])
   app:lua([[
     update(2,"Reviews",review)
@@ -390,6 +393,18 @@ do
   shows("1 blocked")
   shows("Open questions  1")
   shows("Reviews  1")
+  shows("Pull requests  2")
+  shows("#9 open")
+  shows("#7 merged")
+  shows("2 PRs · 1 open · 1 merged")
+  app:feed("gpza")
+  assert(not app:screen():find("#7 merged",1,true),app:screen())
+  app:feed("gggpj<CR>")
+  app:lua('assert(opened == pr,opened)')
+  app:lua('naive.sessions.set_link(1,pr,"closed")')
+  app:wait(200)
+  shows("#9 closed")
+  shows("2 PRs · 1 merged · 1 closed")
   app:feed("gg3j<CR>")
   shows("Review evidence")
   app:feed("<CR>")
@@ -398,12 +413,57 @@ do
   app:lua('assert(opened=="https://github.com/example/demo/pull/7")')
   app:feed("ggjr")
   shows("Reply to Water")
+  shows("1 First pass")
+  local function inline()
+    local screen = app:screen()
+    local question = assert(screen:find("Which pass?", 1, true), screen)
+    local field = assert(screen:find("Reply to Water", 1, true), screen)
+    local reviews = assert(screen:find("Reviews  1", 1, true), screen)
+    assert(question < field and field < reviews, screen)
+  end
+  inline()
+  app:resize(72, 22)
+  inline()
+  app:resize(156, 32)
+  inline()
+  app:feed("2")
+  shows("Enter send · Second pass")
+  app:feed("<Esc>")
+  assert(not app:screen():find("Reply to Water",1,true))
+  app:lua([[
+    local sources = require("naive.defaults.completion").sources
+    table.insert(sources,1,{name="test",trigger="@",complete=function()
+      return {{label="Camera",insert="Camera.md "}}
+    end})
+    local system = naive.system
+    naive.system = function(args,...)
+      if args[1] ~= "/usr/bin/osascript" then return system(args,...) end
+      pasted = args[4]
+      assert(naive.fs.write(pasted,"simulated"))
+      return {code=0}
+    end
+  ]])
+  app:feed("r")
+  app:type("@Cam")
+  shows("Tab Camera")
+  app:feed("<Tab>")
+  shows("Camera.md")
+  app:feed("<C-v>")
+  app:wait(120)
+  app:lua('assert(pasted and naive.fs.stat(pasted))')
+  app:feed("<Esc>")
+  app:lua('assert(not naive.fs.stat(pasted))')
+  app:feed("r")
   app:type("Use the second pass")
+  app:feed("<C-n>")
+  app:type("Keep the highlights")
+  shows("Keep the highlights")
   app:feed("<CR>")
   app:wait(180)
   app:lua([[
     local turns = naive.sessions.turns(2)
     assert(#turns==3 and turns[3].prompt:find(question,1,true) and turns[3].prompt:find("Use the second pass",1,true))
+    assert(turns[3].prompt:find("pass\nKeep the highlights",1,true),turns[3].prompt)
     assert(turns[3].prompt_item.data.origin.kind=="epic.reply")
     assert(naive.sessions.draft(1)=="Keep this draft")
     assert(#naive.sessions.turns(1)==1)
@@ -411,12 +471,18 @@ do
   app:notify("reply", { session = 2, text = "OK" })
   app:wait(150)
   shows("Which pass?")
+  shows("You  Use the second pass")
+  app:feed("ggjr2<CR>")
+  app:wait(200)
+  app:lua('assert(naive.sessions.turns(2)[4].prompt:find("Second pass",1,true))')
+  app:notify("reply", {session=2,text="OK"})
+  shows("You  Second pass")
   app:feed("ggjr")
   app:type("Stale reply")
   app:lua('update(2,"Open questions",nil,question)')
   app:feed("<CR>")
   app:wait(220)
-  app:lua("assert(#naive.sessions.turns(2)==3)")
+  app:lua("assert(#naive.sessions.turns(2)==4)")
   assert(not app:screen():find("Which pass?", 1, true), app:screen())
   app:feed("ggjgd")
   app:wait(120)

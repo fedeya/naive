@@ -174,8 +174,11 @@ t.it("counts reported turn usage and distinct PRs only within the epic", functio
   local lead = session(1, nil, "working", { ["epic:notes"] = "a", ["naive:epic:started"] = "100" })
   local sessions = { lead, session(2, 1, "done"), session(3, 2, "working"), session(4, 1, "done", {}) }
   use(sessions)
-  local function measure() return { epic.metrics(lead, epic.tasks(sessions, 1)) } end
-  t.eq({ "", "" }, measure())
+  local function measure()
+    local delivery, tokens, pulls = epic.metrics(lead, epic.tasks(sessions, 1))
+    return { delivery, tokens }, pulls
+  end
+  t.eq({ "", "" }, (measure()))
   for _, id in ipairs({ 1, 2, 2, 3, 4 }) do
     naive.dispatch("session.signal", { session = sessions[id], data = { kind = "token_usage", tokens = 400 } })
   end
@@ -187,7 +190,15 @@ t.it("counts reported turn usage and distinct PRs only within the epic", functio
   assert(lead.links["naive:epic:first_pr"])
   lead.links["naive:epic:first_pr"] = "230"
   naive.dispatch("github.link", { session_id = 2, url = url })
-  t.eq({ "1 PR · first link 2m", "1.6k tokens · 400 coordinator" }, measure())
+  t.eq({ "1 PR · 1 merged · first link 2m", "1.6k tokens · 400 coordinator" }, (measure()))
+  lead.links["https://github.com/EXAMPLE/api/pull/1"] = "linked"
+  lead.links["https://github.com/example/web/pull/1"] = "open"
+  lead.links["https://github.com/example/web/pull/2"] = "unlinked"
+  local _, pulls = measure()
+  t.eq(2, #pulls)
+  t.eq("#1 open", pulls[1].label)
+  t.eq("#1 merged", pulls[2].label)
+  t.eq(url, pulls[2].url)
 end)
 
 t.it("tells a session what changed in the notes since it last saw them", function()
@@ -364,12 +375,18 @@ t.it("keeps the original requester across retries and drops the link on resoluti
   for _, section in ipairs({ "Open questions", "Reviews" }) do
     local text = "Check the [capture](out/demo.mp4)?"
     local key = epic.request_key(section, text)
-    local function update(id, add, remove)
-      return naive.tools.call(sessions[id], nil, "update_epic", {section=section,add=add,remove=remove}).updated
+    local function update(id, add, remove, options)
+      return naive.tools.call(sessions[id], nil, "update_epic", {
+        section=section, add=add, remove=remove, options=options,
+      }).updated
     end
-    assert(update(2, text))
+    local choices = { "Keep", "Replace" }
+    assert(not pcall(update, 2, text, nil, { "Keep", "keep" }))
+    if section == "Reviews" then assert(not pcall(update, 2, text, nil, choices)) end
+    local options = section == "Open questions" and choices or nil
+    assert(update(2, text, nil, options))
     assert(not update(1, "  "..text))
-    t.eq({uuid="s2",anchor=epic.anchor("Turn 2")},naive.json.decode(sessions[1].links[key]))
+    t.eq({uuid="s2",anchor=epic.anchor("Turn 2"),options=options},naive.json.decode(sessions[1].links[key]))
     assert(update(2, nil, text))
     t.eq(nil,sessions[1].links[key])
     assert(not disk["/epics/a.md"]:find(text,1,true))

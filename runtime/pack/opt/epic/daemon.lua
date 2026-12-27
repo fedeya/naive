@@ -61,7 +61,7 @@ local function create(title, items)
   return nil, reason
 end
 
-local function record(coordinator, owner, section, add, remove)
+local function record(coordinator, owner, section, add, remove, options)
   if not epic.request(section) then
     return
   end
@@ -72,7 +72,7 @@ local function record(coordinator, owner, section, add, remove)
     local source = naive.sessions.list({ id = owner })[1]
     local turns = naive.sessions.turns(owner, { last = 1, items = 0 })
     local turn = turns and turns[1]
-    local origin = { uuid = source.uuid, anchor = turn and turn.prompt and epic.anchor(turn.prompt) }
+    local origin = { uuid = source.uuid, options = options, anchor = turn and turn.prompt and epic.anchor(turn.prompt) }
     naive.sessions.set_link(coordinator, epic.request_key(section, add), naive.json.encode(origin))
   end
 end
@@ -91,7 +91,7 @@ local function begin(session, title, items)
   naive.sessions.set_link(session, link, id)
   naive.sessions.set_link(session, started_link, tostring(os.time()))
   for _, item in ipairs(items or {}) do
-    record(session, session, item.section, item.text)
+    record(session, session, item.section, item.text, nil, item.options)
   end
   return id
 end
@@ -266,6 +266,30 @@ local function filled(value, label)
   return value
 end
 
+local choices = {
+  type = "array",
+  minItems = 2,
+  maxItems = 5,
+  items = { type = "string" },
+  description = "For Open questions only, offer two to five short replies in display order.",
+}
+
+local function validate(section, add, options)
+  if options == nil then
+    return
+  end
+  assert(add and section == epic.questions, "Only new questions can have options")
+  assert(type(options) == "table" and #options >= 2 and #options <= 5, "Expected two to five options")
+  local seen = {}
+  for i = 1, #options do
+    local value = filled(options[i], "option")
+    assert(not value:find("%c") and utf8.len(value) <= 60, "Expected a short option on one line")
+    local key = epic.squash(value):lower()
+    assert(not seen[key], "Duplicate option")
+    seen[key] = true
+  end
+end
+
 local function register()
   local function add(name, spec)
     naive.tools.remove(name)
@@ -289,7 +313,11 @@ local function register()
             type = "object",
             required = { "section", "text" },
             additionalProperties = false,
-            properties = { section = { type = "string", enum = epic.sections }, text = { type = "string" } },
+            properties = {
+              section = { type = "string", enum = epic.sections },
+              text = { type = "string" },
+              options = choices,
+            },
           },
         },
       },
@@ -304,6 +332,7 @@ local function register()
         assert(type(item) == "table", "Invalid items")
         known(item.section)
         brief(item.section, filled(item.text, "text"))
+        validate(item.section, item.text, item.options)
       end
       assert(not epic.find(naive.sessions.list(), ctx.session), "This session already belongs to an epic")
       assert(ctx.links["naive:subagent"] ~= "spawn", "A delegated task cannot start an epic")
@@ -374,15 +403,19 @@ local function register()
             epic.item_chars
           ),
         },
+        options = choices,
         remove = { type = "string", description = "Exact text of an existing item, without its bullet." },
       },
     },
     run = function(ctx, args)
       known(args.section)
       for key, value in pairs(args) do
-        assert(key == "section" or key == "add" or key == "remove", "Unknown argument: " .. key)
-        filled(value, key)
+        if key ~= "options" then
+          assert(key == "section" or key == "add" or key == "remove", "Unknown argument: " .. key)
+          filled(value, key)
+        end
       end
+      validate(args.section, args.add, args.options)
       assert(args.add or args.remove, "Expected add or remove")
       if args.add then
         brief(args.section, args.add)
@@ -393,7 +426,7 @@ local function register()
         return { section = args.section, updated = false }
       end
       assert(write(id, edited))
-      record(coordinator.id, ctx.session, args.section, args.add, args.remove)
+      record(coordinator.id, ctx.session, args.section, args.add, args.remove, args.options)
       naive.sessions.set_link(ctx.session, known_link, learned(ctx.links[known_link], notes, edited))
       if args.section == "Decisions" and args.add then
         decided[id] = true

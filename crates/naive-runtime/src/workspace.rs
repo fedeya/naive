@@ -471,6 +471,8 @@ impl Scene {
                         old_id(previous.and_then(|l| l.anchor.as_ref())),
                         previous.and_then(|l| l.wheel.map(|step| step as i64)),
                         pixels,
+                        bounds.x,
+                        bounds.y,
                     ))?;
                     let old = self
                         .sources

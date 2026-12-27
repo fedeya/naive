@@ -1,7 +1,6 @@
 local epic = require("naive.epic")
 local links = require("naive.links")
 local ui = require("naive.ui")
-local conversation = require("naive.conversation")
 local M = {}
 
 function M.target(coordinator, section, text)
@@ -20,6 +19,8 @@ function M.target(coordinator, section, text)
     coordinator = coordinator.uuid,
     uuid = not raw and coordinator.uuid or source.uuid,
     anchor = source.anchor,
+    answer = type(source.answer) == "string" and source.answer or nil,
+    options = type(source.options) == "table" and source.options or nil,
   }
 end
 
@@ -43,7 +44,7 @@ local function resolve(target)
     if part.name == target.section then
       for _, block in ipairs(part.blocks) do
         if block.item and block.text == target.text then
-          return session
+          return session, coordinator
         end
       end
     end
@@ -63,7 +64,7 @@ local function accepts(session)
   return true
 end
 
-function M.reply(target)
+function M.reply(target, compose)
   local session = resolve(target)
   if not session then
     return changed()
@@ -71,25 +72,37 @@ function M.reply(target)
   if not accepts(session) then
     return
   end
-  local answer = ui.input("Reply to " .. naive.str.truncate(conversation.title(session), 36) .. " · Enter sends")
+  local answer, cleanup = compose(session)
   if not answer or not answer:find("%S") then
     return
   end
   local function send()
-    local current = resolve(target)
+    local current, coordinator = resolve(target)
     if not current or current.id ~= session.id then
+      cleanup()
       return changed()
     end
     if not accepts(current) then
+      cleanup()
       return
     end
     if not current.busy and not naive.sessions.turns(current.id, { last = 0 }) then
+      cleanup()
       return naive.notify("History unavailable · reply not sent")
     end
     local submit = current.busy and naive.sessions.steer or naive.sessions.follow_up
     local prompt = "Reply to this epic item:\n> " .. target.text:gsub("\n", "\n> ") .. "\n\n" .. answer
     submit(current.id, prompt, { origin = { kind = "epic.reply", data = target.epic } })
-    naive.notify("Reply submitted · the request stays open until resolved")
+    naive.sessions.set_link(
+      coordinator.id,
+      target.key,
+      naive.json.encode {
+        uuid = current.uuid,
+        anchor = target.anchor,
+        options = target.options,
+        answer = answer,
+      }
+    )
   end
   if session.busy or naive.sessions.turns(session.id, { last = 0 }) then
     return send()
