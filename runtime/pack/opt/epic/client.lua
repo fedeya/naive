@@ -110,6 +110,10 @@ local function markdown(block, text)
   return lines
 end
 
+local function blank(id, parent)
+  return { id = id, parent = parent, lines = { { id = "space", text = "" } } }
+end
+
 ---@param parts Epic.Section[]
 ---@param tasks Epic.Task[]
 local function contents(parts, tasks, coordinator, pulls)
@@ -125,6 +129,10 @@ local function contents(parts, tasks, coordinator, pulls)
     return seen[key] .. ":" .. key
   end
   local function section(id, label, count, style, folded)
+    local previous = items[#items]
+    if previous then
+      items[#items + 1] = blank("space:" .. (previous.parent or "intro"), previous.parent)
+    end
     folds[id] = true
     items[#items + 1] = {
       id = id,
@@ -463,6 +471,7 @@ local resource = {
             for _, item in ipairs(items) do
               projection[#projection + 1] = item
               if item.id == ctx.target.item then
+                projection[#projection + 1] = blank("reply-space", item.parent)
                 if target.options then
                   local choices = {}
                   for i, option in ipairs(target.options) do
@@ -477,8 +486,7 @@ local resource = {
                   }
                 end
                 for i = 1, 3 do
-                  projection[#projection + 1] =
-                    { id = "gap:" .. i, parent = item.parent, lines = { { id = "space", text = "" } } }
+                  projection[#projection + 1] = blank("gap:" .. i, item.parent)
                 end
               end
             end
@@ -556,9 +564,10 @@ local resource = {
           else
             heading[3], heading[4] = detail(delivery), detail(tokens)
           end
-        else
+        elseif delivery ~= "" or tokens ~= "" then
           heading[3] = detail(delivery .. tokens)
         end
+        heading[#heading + 1] = {}
         return ui.column {
           ui.text(heading, { key = "heading", height = #heading }),
           ui.document {
