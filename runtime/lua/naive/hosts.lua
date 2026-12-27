@@ -1,6 +1,14 @@
+---@class Naive.MountedHost
+---@field name? string Use it to route calls. Nil for the primary.
+---@field label string
+---@field remote boolean
+---@field connected boolean
+
+---@class Naive.Hosts
 local M = {}
 local mounted, pending, requests, catalogs = {}, {}, {}, {}
 
+---@return Naive.MountedHost[] The primary, followed by the mounted hosts by name.
 function M.list()
   local list = { { label = naive.host.remote and "remote" or "local", remote = naive.host.remote, connected = true } }
   for name, label in pairs(mounted) do
@@ -34,6 +42,7 @@ function M._connected(name)
 end
 
 function M.connect(opts, done)
+  assert(naive.role == "client", "open Naive without --standalone to mount another computer")
   assert(not naive.host.remote, "mount from a local client")
   local name = opts.name
   assert(type(name) == "string" and name ~= "", "expected a host name")

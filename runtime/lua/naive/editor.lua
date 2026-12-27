@@ -173,25 +173,39 @@ local function neovim(command, path, position, host)
 end
 
 local installed = {}
-local function editor(host)
-  if M.command then return M.command end
-  local key = host or false
+---@param name string
+---@param host? string
+---@return boolean
+local function has(name, host)
+  if not name:find("^[%w_./+-]+$") then return false end
+  local key = (host or "") .. "\0" .. name
   if installed[key] == nil then
-    local result = naive.host.system({ "sh", "-c", "command -v nvim" }, { cwd = "/", host = host })
-    if result.error then return end
+    local result = naive.host.system({ "sh", "-c", "command -v " .. name }, { cwd = "/", host = host })
+    if result.error then return false end
     installed[key] = result.code == 0
   end
-  return installed[key] and "nvim" or nil
+  return installed[key]
+end
+
+---The editor of this computer may be missing on a mounted one.
+---@param host? string
+---@return string?
+local function editor(host)
+  if M.command and (not host or has(M.command:match("%S+"), host)) then return M.command end
+  return has("nvim", host) and "nvim" or nil
 end
 
 ---@param path string
 ---@param position? Naive.FilePosition
+---@param on? string|false The computer that has the file. Defaults to that of the active session. False is the primary.
 ---@return boolean
-function M.open(path, position)
+function M.open(path, position, on)
   position = position or {}
-  local host = active_host()
+  local focused = active_host()
+  local host = focused
+  if on ~= nil then host = on or nil end
   local command = editor(host)
-  if active_host() ~= host then return true end
+  if active_host() ~= focused then return true end
   if not command then return false end
   local name = program(command)
   if name == "nvim" then
@@ -200,7 +214,7 @@ function M.open(path, position)
   end
   local arguments = position.line and M.arguments[name]
   naive.terminals.open({
-    split = "right",
+    host = host or false, split = "right",
     command = launch(command, arguments and arguments(path, position.line, position.column) or { path }),
   })
   return true
@@ -214,8 +228,9 @@ local inspect = [[
 
 ---@param link string
 ---@param position Naive.FilePosition
+---@param on? string|false
 ---@return boolean? Whether the link was handled.
-function M.open_link(link, position)
+function M.open_link(link, position, on)
   local path = link
   if link:sub(1, 2) == "./" then
     local cwd = naive.projects.current()
@@ -224,16 +239,18 @@ function M.open_link(link, position)
   elseif link:sub(1, 1) ~= "/" then
     return
   end
-  local host = active_host()
+  local focused = active_host()
+  local host = focused
+  if on ~= nil then host = on or nil end
   local file = naive.host.system({ "sh", "-c", inspect, "sh", path }, { host = host, cwd = "/", binary = true, timeout = 3000 })
-  if host ~= active_host() then return true end
+  if focused ~= active_host() then return true end
   if file.code == 3 then
     naive.notify("File not found · " .. link:gsub("^%./", ""))
     return true
   end
   if file.error or file.code ~= 0 or naive.host.remote then return end
   local text = not file.stdout:find("\0", 1, true)
-  return M.accepts(path, position, text) and M.open(path, position)
+  return M.accepts(path, position, text) and M.open(path, position, host or false)
 end
 
 return M

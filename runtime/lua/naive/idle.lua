@@ -69,7 +69,7 @@ if naive.role == "client" then
   naive.bridge.on("session.idle", function(event)
     event.session = naive.sessions.list({ uuid = event.session })[1]
     if event.session then naive.emit("session.idle", event) end
-  end)
+  end, { host = true })
 end
 
 local group = naive.group("idle", { clear = true, role = "daemon" })

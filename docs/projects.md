@@ -16,7 +16,7 @@ The [default Lua sidebar](ui.md#lua-workspace) groups open sessions [by project 
 
 ## Sessions without a project
 
-Choose **No project** in **New session** (`<leader>n`) or run `:scratch`. Naive uses `mktemp -d` to create a fresh, empty folder named `.naive-scratch-XXXXXXXX` in the [data directory](persistence.md#where-the-data-lives). The agent, shell and editor start there. This skips any configured worktree setup. The agent's usual permissions still apply.
+Choose **No project** in **New session** (`<leader>n`) or run `:scratch`. Naive uses `mktemp -d` to create a fresh, empty folder named `.naive-scratch-XXXXXXXX` in the [data directory](persistence.md#where-the-data-lives). The agent, shell and editor start there. The folder is on the computer of the current session. This skips any configured worktree setup. The agent's usual permissions still apply.
 
 Find the conversation again with `<leader>s` by title or by typing `No project`. These folders stay out of the project picker. Restarting Naive preserves the directory and draft. Deleting the session leaves its files on disk.
 
@@ -211,6 +211,8 @@ Press `Enter` on a heading or click it to fold or unfold it. Folds last until yo
 
 The view follows you when you open a session of another project, and stays where it is while you move within one. `[s` and `]s` go through the session rows on screen, so folding a section or a project takes its sessions out of the rotation.
 
+While [another computer is connected](remote.md#work-with-several-computers), projects sit under a heading for each computer. Fold one to hide its projects.
+
 The [session module](../runtime/lua/naive/sessions.lua) holds these rules. `sections` is the ordered list that a session goes through, and `group` says which sessions share a top-level heading.
 
 ```lua
@@ -226,7 +228,7 @@ sessions.add_section({
 sessions.group = function(session) return session.provider, session.provider end
 ```
 
-A section can set `folded = true` to start folded and `mark` to a [span](ui.md#clickable-text) that counts its sessions on the row of a folded project. Adding a section with the name of an existing one replaces it. `group` returns a key and a label. To build another view on the same rules, call `sessions.outline(naive.sessions.list())` for the projects, their sections and the settled sessions. `sessions.root(key)` shows one project alone and `sessions.root()` goes back.
+A section can set `folded = true` to start folded and `mark` to a [span](ui.md#clickable-text) that counts its sessions on the row of a folded project. Adding a section with the name of an existing one replaces it. `group` returns a key and a label. Each computer has its own groups, so the key does not need its name. `sessions.located(session)` returns the key with the computer included, and `sessions.computers(outline)` returns the groups of each computer, or nil while there is only one. To build another view on the same rules, call `sessions.outline(naive.sessions.list())` for the projects, their sections and the settled sessions. `sessions.root(key)` shows one project alone and `sessions.root()` goes back.
 
 ## Clean up the sidebar
 
@@ -386,6 +388,20 @@ table.insert(projects.sources, projects.command {
 -- Or use only zoxide.
 projects.sources = { projects.zoxide }
 ```
+
+With computers connected, the **New session** picker also asks each of them, at the same time. Sources from `projects.command` and `projects.roots` run there. Wrap your own with `projects.on_hosts` if it can search another computer. It receives `opts.host` for each one.
+
+```lua
+table.insert(projects.sources, projects.on_hosts(function(done, opts)
+  naive.host.system({ "list-repos" }, { cwd = "/", host = opts.host }, function(result)
+    local paths = {}
+    for path in result.stdout:gmatch("[^\n]+") do paths[#paths + 1] = path end
+    done(paths)
+  end)
+end))
+```
+
+The picker waits up to `projects.timeout` milliseconds, 3000 by default, for a connected computer and then leaves it out.
 
 The picker waits for every source, for up to two seconds each. Pass options for [`naive.system`](ui.md#run-programs) as the second argument to change that. You can filter while they load.
 

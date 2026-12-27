@@ -68,7 +68,7 @@ end
 ---@private
 M._shared = M.actions
 
----@alias Naive.LinkHandler fun(link: string, position: Naive.FilePosition): boolean?
+---@alias Naive.LinkHandler fun(link: string, position: Naive.FilePosition, host?: string|false): boolean? Without a host the link belongs to the active session. False is the primary.
 ---@type Naive.LinkHandler[]
 local handlers = {}
 ---@param handler Naive.LinkHandler
@@ -85,22 +85,28 @@ end
 
 local program
 ---@param link? string
-function M.open(link)
+---@param opts? {host?: string|false} The computer that has the file. Defaults to that of the active session. False is the primary.
+function M.open(link, opts)
   if not link then return end
   local position
   link, position = decode(link)
   for _, handler in ipairs({ table.unpack(handlers) }) do
-    if handler(link, position) then return end
+    if handler(link, position, opts and opts.host) then return end
   end
-  return M.external(link)
+  return M.external(link, opts)
 end
 
-function M.external(link)
+---Open a link with the default app of this computer. It never takes a path of
+---another computer for one of its own.
+---@param link string
+---@param opts? {host?: string|false}
+function M.external(link, opts)
   link = resolve(link)
   if link:sub(1, 1) == "/" and naive.role == "client" then
-    local session = naive.sessions.list({ active = true })[1]
-    if naive.host.remote or (session and session.host) then
-      return naive.notify("This file is on another computer · " .. link)
+    local host = opts and opts.host
+    if host == nil then host = require("naive.projects").active_host() end
+    if naive.host.remote or host then
+      return naive.notify("This file is on " .. (host or "another computer") .. " · " .. link)
     end
   end
   if not program then
@@ -146,7 +152,7 @@ function M.pick()
   naive.ui.select(links, {
     prompt = "Agent links", action = "open", placeholder = "Filter files and URLs…",
     format_item = label, preview = label,
-  }, M.open)
+  }, function(link) M.open(link) end)
 end
 
 return M

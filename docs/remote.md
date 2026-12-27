@@ -1,6 +1,6 @@
 # Open Naive on another computer
 
-Run `naive connect <host>` from a terminal or `:connect <host>` inside Naive. Your local client loads your configuration, theme and keymaps. The other computer runs the workspace daemon, agents and PTYs. Each client has independent focus, splits, tabs, scroll and drafts. Submitted turns and session metadata are shared. Attaching to the same shell shares its input, size and output.
+Run `:connect <host>` inside Naive to see the sessions of another computer next to yours. Run `naive connect <host>` from a terminal to open that computer alone. In both cases your local client loads your configuration, theme and keymaps, and the other computer runs its own workspace daemon, agents and PTYs. Each client has independent focus, splits, tabs, scroll and drafts. Submitted turns and session metadata are shared. Attaching to the same shell shares its input, size and output.
 
 ## Connect two computers
 
@@ -10,13 +10,32 @@ Both need macOS or Linux and Naive. The bundled transport also needs [Tailscale]
 2. On the other one, run `:connect` and choose it from the list, or type `:connect <address>`.
 3. Type the code. It works once, for 10 minutes. Upper and lower case, spaces and dashes do not matter.
 
-From then on, `:connect` lists it by name and `:connect work` opens it directly. To return to your own Naive, detach as usual, for example with `:quit`. Your Naive stayed open and your terminal continues where it was.
+From then on, `:connect` lists it by name and `:connect work` connects directly. You can connect to several computers at once.
 
-A dropped connection returns you to the local workspace with a notice or exits the CLI with an error. Reconnect with the same address or paired name. The CLI options `--clean` and `--config` select your **local** plugins, including the transport.
+`naive connect work` opens a client for that computer alone. Detach as usual, for example with `:quit`. The CLI options `--clean` and `--config` select your **local** plugins, including the transport. The command exits with an error if the connection drops.
 
-Sharing survives `:restart`, `:update` and closing every terminal. It needs a running Naive, so open it once after turning the computer on. Run `:share` again for another code, the list of paired computers and **Stop sharing**. Press `Ctrl-x` in the `:connect` list to forget a computer on this side.
+Sharing survives `:restart`, `:update` and closing every terminal. It needs a running Naive, so open it once after turning the computer on. Run `:share` again for another code, the list of paired computers and **Stop sharing**. Press `Ctrl-x` in the `:connect` list to forget a computer on this side, which also disconnects it.
 
 To use SSH instead, run [`naive connect host --remote-bin naive`](server.md#connect-over-ssh) from a shell.
+
+## Work with several computers
+
+While another computer is connected, the sidebar groups projects under **This computer** and the name of each one. The same path on two computers stays apart. Press `Enter` on a computer to fold it. Without a connection the sidebar has no such headings.
+
+When what you type reaches another computer, the status line starts with its name, for example `@work`. This covers the session and the focused terminal.
+
+| Action | Where it runs |
+|---|---|
+| Prompt, shell, editor, Git status and agent tools of a session | On the computer of that session. |
+| `:scratch` and `:agent` | On the computer of the current session. Use `:scratch host=work` to choose another. |
+| **New session** (`<leader>n`) | On the computer of the project you choose. Remote projects carry its name, as in `app · work`. |
+| `:new agent=…` or `project=…` | On this computer, unless you add `host=work`. |
+| Text file link in a reply | In an editor on the computer of the session. |
+| Other files | Nowhere. A notice says which computer has the file, and Naive never opens a local file with the same path. |
+
+Run `:connect work` again, or choose it in the `:connect` list, to go to the session you saw there last. Run `:disconnect` to take a computer out of your workspace. With several, choose one or name it, as in `:disconnect work`. `Ctrl-d` in the `:connect` list does the same. Its agents and terminals keep running there.
+
+If the connection drops, a notice explains why and the sessions of that computer leave the sidebar. Naive keeps their unsent drafts until you connect again or close it.
 
 ## What a paired computer can do
 
@@ -31,9 +50,11 @@ To use SSH instead, run [`naive connect host --remote-bin naive`](server.md#conn
 ## Limits
 
 - A local daemon must be running to share. Standalone windows have no daemon socket.
-- You see one computer at a time. Your own sidebar does not list the sessions of the others.
+- A standalone window (`--standalone`) shows one computer at a time. There `:connect` opens the other computer in the same terminal until you detach.
+- Naive does not reconnect by itself or remember which computers were connected after you close it.
+- Settings, themes and client plugins come from this computer. The other one uses its own agent tools, checkouts and project roots.
 - Both computers need compatible versions. If they differ, update both and restart Naive on the one you want to reach.
-- `:connect` does not work from inside another computer. Go back to yours first.
+- `:connect` does not work from inside `naive connect`. Go back to your own Naive first.
 
 ## Change the defaults
 
@@ -116,4 +137,4 @@ The [tunnel](../crates/naive-remote/src/tunnel.rs) uses Noise XX with X25519, Ch
 
 The gateway connects authenticated streams only to the daemon’s `.remote.sock` listener. Its v1 welcome advertises `remote` and omits the local control socket. Both listeners use [the same framing](server.md#how-it-works), including separate binary payloads for images and terminal snapshots. A single ordered stream carries all those frames. Idle tunnels send heartbeats every five seconds and close after twenty seconds of silence.
 
-The CLI runs the client with `naive.host.remote` set before local plugins load. In the UI, `:connect` hands the terminal to the CLI using [foreground execution](ui.md#run-programs). The original client keeps processing messages and repaints when the CLI returns. The [integration test](../crates/naive-cli/tests/integration/cli.rs) exercises pairing and revocation with a loopback transport.
+The CLI runs the client with `naive.host.remote` set before local plugins load. In the UI, `:connect` resolves the transport in Lua and calls [`naive.hosts.connect`](ui.md#mounting-other-daemons) with the paired key, so one client holds a connection to each daemon. `:disconnect` calls `naive.hosts.disconnect`. A standalone window has no such client and hands the terminal to the CLI using [foreground execution](ui.md#run-programs). The [integration test](../crates/naive-cli/tests/integration/cli.rs) exercises pairing, revocation and both commands with a loopback transport.

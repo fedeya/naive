@@ -17,6 +17,7 @@ function M.target(coordinator, section, text)
     raw = raw,
     epic = coordinator.links[epic.links.notes],
     coordinator = coordinator.uuid,
+    host = coordinator.host,
     uuid = not raw and coordinator.uuid or source.uuid,
     anchor = source.anchor,
     blocks = type(source.blocks) == "string" and source.blocks or nil,
@@ -30,7 +31,7 @@ local function resolve(target)
   if type(target.uuid) ~= "string" then
     return
   end
-  local notes = naive.bridge.call("epic.notes", target.epic)
+  local notes = naive.bridge.call("epic.notes", target.epic, nil, { host = target.host })
   if not notes or not utf8.len(notes.text) then
     return
   end
@@ -225,7 +226,7 @@ function M.open(target)
   if path:sub(1, 2) == "./" then
     path = session.cwd .. path:sub(2)
   end
-  links.open(path)
+  links.open(path, { host = session.host or false })
 end
 
 return M

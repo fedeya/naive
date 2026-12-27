@@ -775,6 +775,18 @@ exec /bin/sh -c "$4"
             .unwrap();
     }
 
+    /// Runs the CLI client of a paired computer in this terminal, as a standalone window does.
+    const NEST: &str = r#"
+        naive.on_client(function()
+          naive.commands.add("nest",function(name)
+            local command={naive.executable}
+            for _,arg in ipairs(naive.config_args) do table.insert(command,arg) end
+            for _,arg in ipairs{"connect","--",name} do table.insert(command,arg) end
+            naive.system(command,{cwd=".",foreground=true})
+          end,{desc="Open a computer in this terminal",args=true})
+        end)
+    "#;
+
     #[test]
     fn interrupting_a_dial_returns_to_the_local_workspace() {
         let laptop = Agent::new();
@@ -789,11 +801,12 @@ exec /bin/sh -c "$4"
               return {{name="Slow",transport="stall",address="desk",port=4281,key=string.rep("ab",32)}}
             end
         "#);
+        laptop.configure(NEST);
         let mut client = laptop.open();
         client.open_project();
         client.send("\x03");
         client.wait("NORMAL");
-        client.send(":connect Slow\r");
+        client.send(":nest Slow\r");
         client.wait("dialing");
         let interrupt = Instant::now();
         client.send("\x03");
@@ -801,6 +814,58 @@ exec /bin/sh -c "$4"
         assert!(interrupt.elapsed() < Duration::from_secs(10));
         client.send("i");
         client.wait("INSERT");
+    }
+
+    #[test]
+    fn a_pending_connection_leaves_the_workspace_usable_until_cancelled() {
+        let laptop = Agent::new();
+        let marker = laptop.dir().join("dialing");
+        laptop.configure(
+            &r#"
+            naive.remote.register("stall", {
+              share=function() return "desk" end,
+              connect=function()
+                return {command={"sh","-c","echo $$ >'MARKER'; exec sleep 30"}}
+              end
+            })
+            naive.remote.computers=function()
+              return {{name="Slow",transport="stall",address="desk",port=4281,key=string.rep("ab",32)}}
+            end
+        "#
+            .replace("MARKER", marker.to_str().unwrap()),
+        );
+        let mut client = laptop.open();
+        let mut grid = screen();
+        wait_visible(&client, &mut grid, "alpha");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "Write a message");
+        client.send("\x03");
+        wait_visible(&client, &mut grid, "NORMAL");
+        client.send(":connect Slow\r");
+        wait_visible(&client, &mut grid, "Connecting to Slow");
+        client.send("i");
+        wait_visible(&client, &mut grid, "INSERT");
+        client.paste("still typing");
+        wait_visible(&client, &mut grid, "still typing");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            let text = fs::read_to_string(&marker).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse() {
+                break nix::unistd::Pid::from_raw(pid);
+            }
+            assert!(Instant::now() < deadline, "the transport did not start");
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        client.send("\x03");
+        wait_visible(&client, &mut grid, "NORMAL");
+        client.send(":disconnect\r");
+        wait_visible(&client, &mut grid, "Stopped connecting to Slow");
+        wait_hidden(&client, &mut grid, "Connecting to Slow");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while nix::sys::signal::kill(pid, None).is_ok() {
+            assert!(Instant::now() < deadline, "the transport kept running");
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
 
     #[test]
@@ -951,23 +1016,7 @@ exec /bin/sh -c "$4"
         }
         let mut control = host.open();
         let mut grid = screen();
-        wait_visible(&control, &mut grid, "alpha");
-        control.send("\r");
-        wait_visible(&control, &mut grid, "Write a message");
-        control.send("\x03");
-        wait_visible(&control, &mut grid, "NORMAL");
-        control.send(":share\r");
-        wait_visible(&control, &mut grid, "copy code");
-        let bytes = Formatter::new(&grid, FormatterOptions::new().with_trim(true))
-            .unwrap()
-            .format_alloc()
-            .unwrap();
-        let visible = String::from_utf8_lossy(&bytes);
-        let code = visible
-            .split_whitespace()
-            .find(|part| part.len() == 19 && part.matches('-').count() == 3)
-            .unwrap();
-        control.send("q");
+        let code = invite(&mut control, &mut grid);
         laptop.configure(&transport);
         laptop.configure(&r#"
           naive.on_client(function()
@@ -1031,7 +1080,7 @@ exec /bin/sh -c "$4"
               naive.terminals.open{resource=naive.terminals.list()[1].resource}
             end)
           end)
-        "#.replace("PORT",&port.to_string()).replace("CODE",code).replace("UUID_PATH",laptop.dir().join("uuid").to_str().unwrap()));
+        "#.replace("PORT",&port.to_string()).replace("CODE",&code).replace("UUID_PATH",laptop.dir().join("uuid").to_str().unwrap()));
         let mut client = laptop.open();
         let mut screen = screen();
         wait_visible(&client, &mut screen, "alpha");
@@ -1084,6 +1133,72 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn connect_shows_both_computers_and_disconnect_removes_one() {
+        let host = Agent::new();
+        let laptop = Agent::new();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let transport = r#"
+            naive.remote.register("pipe", {
+              share=function() return "desk" end,
+              connect=function(_,port) return {command={"nc","127.0.0.1",tostring(port)}} end
+            })
+            naive.remote.setup{transport="pipe",name="studio",port=PORT}
+            naive.on_client(function()
+              naive.commands.add("rename",function(title)
+                naive.sessions.set_title(naive.sessions.list({active=true})[1].id,title)
+              end,{desc="Name the session",args=true})
+            end)
+        "#
+        .replace("PORT", &port.to_string());
+        host.configure(&transport);
+        laptop.configure(&transport);
+
+        let mut control = host.open();
+        let mut grid = screen();
+        let code = invite(&mut control, &mut grid);
+        control.send(":rename Farwork\r");
+        wait_visible(&control, &mut grid, "Farwork");
+
+        let mut client = laptop.open();
+        let mut screen = screen();
+        wait_visible(&client, &mut screen, "alpha");
+        client.send("\r");
+        wait_visible(&client, &mut screen, "Write a message");
+        client.send("\x03");
+        wait_visible(&client, &mut screen, "NORMAL");
+        client.send(":rename Nearwork\r");
+        wait_visible(&client, &mut screen, "Nearwork");
+        assert!(!visible_text(&screen).contains("This computer"));
+
+        client.send(&format!(":connect pipe:desk:{port}\r"));
+        wait_visible(&client, &mut screen, "Code that :share shows");
+        client.send(&format!("{code}\r"));
+        wait_visible(&client, &mut screen, "Connected to studio · 1 session");
+        wait_visible(&client, &mut screen, "This computer");
+        wait_visible(&client, &mut screen, "Nearwork");
+        assert!(!visible_text(&screen).contains("@studio"));
+
+        client.send(":connect studio\r");
+        wait_visible(&client, &mut screen, "@studio");
+        wait_visible(&client, &mut screen, "Farwork");
+
+        client.send(":disconnect\r");
+        wait_visible(&client, &mut screen, "Disconnected from studio");
+        wait_hidden(&client, &mut screen, "This computer");
+        wait_hidden(&client, &mut screen, "Farwork");
+        wait_hidden(&client, &mut screen, "@studio");
+        wait_visible(&client, &mut screen, "Nearwork");
+
+        client.send(":connect studio\r");
+        wait_visible(&client, &mut screen, "Connected to studio · 1 session");
+        wait_visible(&client, &mut screen, "This computer");
+    }
+
+    #[test]
     fn encrypted_workspace_keeps_views_independent_and_revokes_live_clients() {
         let host = Agent::new();
         let laptop = Agent::new();
@@ -1126,6 +1241,7 @@ exec /bin/sh -c "$4"
         .replace("PORT", &port.to_string());
         host.configure(&transport);
         laptop.configure(&transport);
+        laptop.configure(NEST);
         fs::write(host.dir().join("lua/shell.lua"),r#"return {capabilities={},connect=function() return {
             submit=function(run,text) run:started("turn") run:final("answer","answered-"..text) run:finish("completed") end
         } end}"#).unwrap();
@@ -1232,7 +1348,7 @@ exec /bin/sh -c "$4"
         nested.send("\x03");
         wait_visible(&nested, &mut nested_grid, "NORMAL");
         let enter = |nested: &mut Terminal| {
-            nested.send(":connect Office\r");
+            nested.send(":nest Office\r");
             nested.wait_reopened("NORMAL");
             let mut grid = screen();
             nested.send(":scope\r");
@@ -1332,23 +1448,68 @@ exec /bin/sh -c "$4"
         .unwrap()
     }
 
-    fn wait_visible(client: &Terminal, screen: &mut ghostty_vt::Terminal, text: &str) {
+    fn visible_text(screen: &ghostty_vt::Terminal) -> String {
+        let bytes = Formatter::new(screen, FormatterOptions::new().with_trim(true))
+            .unwrap()
+            .format_alloc()
+            .unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn wait_screen(
+        client: &Terminal,
+        screen: &mut ghostty_vt::Terminal,
+        expected: &str,
+        matches: impl Fn(&str) -> bool,
+    ) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            let bytes = Formatter::new(screen, FormatterOptions::new().with_trim(true))
-                .unwrap()
-                .format_alloc()
-                .unwrap();
-            let visible = String::from_utf8_lossy(&bytes);
-            if visible.contains(text) {
+            let visible = visible_text(screen);
+            if matches(&visible) {
                 return;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             let Ok(output) = client.output.recv_timeout(left) else {
-                panic!("{text:?} not visible in {visible}");
+                panic!("{expected} in {visible}");
             };
             screen.vt_write(&output);
         }
+    }
+
+    fn wait_visible(client: &Terminal, screen: &mut ghostty_vt::Terminal, text: &str) {
+        wait_screen(
+            client,
+            screen,
+            &format!("{text:?} not visible"),
+            |visible| visible.contains(text),
+        );
+    }
+
+    fn wait_hidden(client: &Terminal, screen: &mut ghostty_vt::Terminal, text: &str) {
+        wait_screen(
+            client,
+            screen,
+            &format!("{text:?} still visible"),
+            |visible| !visible.contains(text),
+        );
+    }
+
+    /// Open a session, share the workspace and return the pairing code.
+    fn invite(control: &mut Terminal, grid: &mut ghostty_vt::Terminal) -> String {
+        wait_visible(control, grid, "alpha");
+        control.send("\r");
+        wait_visible(control, grid, "Write a message");
+        control.send("\x03");
+        wait_visible(control, grid, "NORMAL");
+        control.send(":share\r");
+        wait_visible(control, grid, "copy code");
+        let code = visible_text(grid)
+            .split_whitespace()
+            .find(|part| part.len() == 19 && part.matches('-').count() == 3)
+            .unwrap()
+            .to_owned();
+        control.send("q");
+        code
     }
 
     #[test]

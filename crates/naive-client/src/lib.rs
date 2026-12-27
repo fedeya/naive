@@ -37,6 +37,10 @@ pub use naive_core::{
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 
+/// Names of the open projects by host and path.
+pub type ProjectLabels<'a> =
+    HashMap<(Option<&'a str>, &'a std::path::Path), std::borrow::Cow<'a, str>>;
+
 #[derive(Default)]
 pub struct ChildOptions {
     pub native_id: Option<String>,
@@ -1542,6 +1546,15 @@ impl App {
             overrides,
         )
     }
+    /// Preview a fresh session on a mounted host.
+    pub fn preview_options_on(
+        &self,
+        host: &str,
+        backend: &str,
+        overrides: &Settings,
+    ) -> Vec<(&OptionSpec, &OptionChoice)> {
+        self.preview_in(self.catalog(Some(host)), backend, None, overrides)
+    }
     fn preview_in<'a>(
         &'a self,
         catalog: &'a Catalog,
@@ -1691,24 +1704,28 @@ impl App {
     }
 
     /// Index suffixes once when naming an entire workspace. Repeated sessions
-    /// in one project must not make that project's own suffix ambiguous.
-    pub fn project_labels(&self) -> HashMap<&std::path::Path, std::borrow::Cow<'_, str>> {
+    /// in one project must not make that project's own suffix ambiguous. Every
+    /// host has its own names.
+    pub fn project_labels(&self) -> ProjectLabels<'_> {
         let mut labels = HashMap::new();
         let mut counts = HashMap::new();
         for session in self.live_sessions() {
-            let path = session.project();
-            if labels.insert(path, path.to_string_lossy()).is_none() {
+            let (host, path) = (session.host.as_deref(), session.project());
+            if labels
+                .insert((host, path), path.to_string_lossy())
+                .is_none()
+            {
                 for base in path.ancestors().skip(1) {
                     if let Ok(suffix) = path.strip_prefix(base) {
-                        *counts.entry(suffix).or_insert(0usize) += 1;
+                        *counts.entry((host, suffix)).or_insert(0usize) += 1;
                     }
                 }
             }
         }
-        for (&path, label) in &mut labels {
+        for (&(host, path), label) in &mut labels {
             for base in path.ancestors().skip(1) {
                 if let Ok(suffix) = path.strip_prefix(base)
-                    && counts.get(suffix) == Some(&1)
+                    && counts.get(&(host, suffix)) == Some(&1)
                 {
                     *label = suffix.to_string_lossy();
                     break;
@@ -1718,13 +1735,14 @@ impl App {
         labels
     }
 
-    /// Use the shortest distinct suffix, e.g. "client/app" and "server/app".
+    /// Use the shortest distinct suffix on its host, e.g. "client/app" and "server/app".
     pub fn label<'a>(&self, session: &'a Session) -> std::borrow::Cow<'a, str> {
         let path = session.project();
         for base in path.ancestors().skip(1) {
             if let Ok(suffix) = path.strip_prefix(base)
                 && !self
                     .live_sessions()
+                    .filter(|other| other.host == session.host)
                     .any(|other| other.project() != path && other.project().ends_with(suffix))
             {
                 return suffix.to_string_lossy();
@@ -2814,10 +2832,20 @@ mod tests {
         for path in ["/a/pkg/app", "/b/pkg/app", "/c/app", "/app", "/other", "/"] {
             app.open(path.into());
         }
+        for path in ["/srv/app", "/other", "/x/other"] {
+            app.workspace_mut().restore_on_host(
+                Some("studio".into()),
+                path.into(),
+                Default::default(),
+            );
+        }
         let labels = app.project_labels();
         for s in app.live_sessions() {
-            assert_eq!(labels[s.project()], app.label(s));
+            assert_eq!(labels[&(s.host.as_deref(), s.project())], app.label(s));
         }
+        assert_eq!(labels[&(Some("studio"), "/srv/app".as_ref())], "app");
+        assert_eq!(labels[&(Some("studio"), "/x/other".as_ref())], "x/other");
+        assert_eq!(labels[&(None, "/other".as_ref())], "other");
     }
 
     #[test]

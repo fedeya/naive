@@ -4,11 +4,12 @@ local M = {}
 ---Ask the daemon while a notice says that it takes time.
 ---@param method string
 ---@param args table
+---@param target {host?: string}
 ---@return any result
 ---@return string? reason
-local function measured(method, args)
+local function measured(method, args, target)
   local progress = naive.notify("Measuring worktrees", { kind = "loading" })
-  local result, reason = naive.bridge.call(method, args)
+  local result, reason = naive.bridge.call(method, args, nil, target)
   if progress then
     progress:close()
   end
@@ -28,14 +29,20 @@ local function command(arg)
     return naive.notify("Open a project first")
   end
   local sizes = arg == "size"
-  local listed, reason = (sizes and measured or naive.bridge.call)("worktrees.list", { root = root, sizes = sizes })
+  local target = { host = active.host }
+  local request, listed, reason = { root = root, sizes = sizes }, nil, nil
+  if sizes then
+    listed, reason = measured("worktrees.list", request, target)
+  else
+    listed, reason = naive.bridge.call("worktrees.list", request, nil, target)
+  end
   if not listed then
     return naive.notify(reason)
   end
   local policy = listed.policy
   local row = naive.ui.select(listed.rows, {
     header = "Worktrees",
-    prompt = root,
+    prompt = require("naive.projects").on(root, active.host),
     expanded = true,
     empty = "No linked worktrees",
     action = "inspect",
@@ -61,7 +68,7 @@ local function command(arg)
     return
   end
   if not row.size then
-    local inspected, why = measured("worktrees.inspect", { root = root, snapshot = row.snapshot })
+    local inspected, why = measured("worktrees.inspect", { root = root, snapshot = row.snapshot }, target)
     if not inspected then
       return naive.notify(why)
     end
@@ -83,7 +90,7 @@ local function command(arg)
     end,
   })
   if choice == "Run cleanup" then
-    local ok, why = naive.bridge.call("worktrees.clean", { root = root, snapshot = row.snapshot })
+    local ok, why = naive.bridge.call("worktrees.clean", { root = root, snapshot = row.snapshot }, nil, target)
     naive.notify(ok and "Cleanup completed" or why, { kind = ok and "success" or "error" })
   end
 end

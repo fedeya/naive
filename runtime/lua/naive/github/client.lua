@@ -8,7 +8,7 @@ return function(M)
       return false
     end
     for url, state in pairs(links) do
-      if (state == "open" or state == "linked") and url:match(pr) and M.conflicts.get(url:lower()) then
+      if (state == "open" or state == "linked") and url:match(pr) and M.conflicts.get(url:lower(), session.host) then
         return true
       end
     end
@@ -27,13 +27,13 @@ return function(M)
     local session = naive.sessions.list({ id = naive.windows.session() })[1]
     bridge.call("github.refresh", session and session.uuid or "", function(label, reason)
       naive.notify(reason or label ~= "" and label or "No open pull requests for this branch")
-    end)
+    end, { host = session and session.host })
   end
 
   function M.refresh_link(id, url)
     local session = naive.sessions.list({ id = id })[1]
     if session then
-      bridge.emit("github.refresh_link", { session = session.uuid, url = url })
+      bridge.emit("github.refresh_link", { session = session.uuid, url = url }, { host = session.host })
     end
   end
 end

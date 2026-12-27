@@ -17,6 +17,14 @@ local function link(text, style, click)
   return span
 end
 
+---The mounted computer that what you type reaches, or nothing for this one.
+---@param session Naive.Session
+---@return string?
+local function computer(session)
+  local target = naive.terminals.current() or session
+  return target.host and "@" .. naive.str.truncate(target.host, 20)
+end
+
 ---@param ctx Naive.Context
 ---@param scope? "workspace"
 ---@return Naive.Node?
@@ -25,11 +33,19 @@ return function(ctx, scope)
   local s = ctx.session
   if not s then git(nil) return native end
   local position = windows.position(ctx.conversation_window)
+  local host = computer(s)
   if ctx.width < 54 then
     git(nil)
-    if not position or naive.str.width(position) + 16 > ctx.width then return native end
-    local line = { ui.span(" " .. position .. " ", "normal"), background = "panel" }
-    return ui.row { native, ui.text({ line }, { width = naive.str.width(position) + 2 }), height = 1 }
+    local row, room = { native, height = 1 }, ctx.width - 14
+    for _, text in ipairs({ host or "", position or "" }) do
+      local width = naive.str.width(text) + 2
+      if width > 2 and width <= room then
+        room = room - width
+        local style = text == host and "special" or "normal"
+        row[#row + 1] = ui.text({ { ui.span(" " .. text .. " ", style), background = "panel" } }, { width = width })
+      end
+    end
+    return #row > 1 and ui.row(row) or native
   end
 
   local running, pending = 0, 0
@@ -60,6 +76,7 @@ return function(ctx, scope)
     return true
   end
 
+  if host then add("git", { ui.span(host, "statusline.git", true) }) end
   if position then add("activity", { ui.span(position, "normal") }) end
   local status = conversation.status(s)
   if not s.busy and idle.waiting(s, idle.pending(ctx.sessions)) then status = "waiting" end
