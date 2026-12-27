@@ -2003,3 +2003,108 @@ fn antigravity_prompt_suggestion_keeps_main_process_alive_and_cancels_on_new_tur
             if spec.argv == ["agy", "conversations", "clean", "-y", "fork-1"]
     )));
 }
+
+#[test]
+fn acp_bounds_idle_processes_waiting_for_late_titles_with_close_after() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let mut sessions = vec![];
+    let mut processes = vec![];
+    for index in 0..5 {
+        let id = ws.create("/app".into());
+        ws.set_draft(id, format!("prompt-{index}"));
+        let mut sub = ws.submit(id).unwrap();
+        sub.title_seed = Some(format!("prompt-{index}"));
+        let new = p.begin(Action::Submit(sub), false, &mut ws);
+        sessions.push(id);
+        processes.push(p.process);
+        let prompt = send(
+            &mut ws,
+            p.receive(json!({"id":new["id"],"result":{"sessionId":format!("s-{index}")}}))
+                .unwrap(),
+        );
+        let end = p
+            .receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+            .unwrap();
+        let close_after: Vec<u64> = end
+            .iter()
+            .filter_map(|o| match o {
+                Output::Process(process::Request::CloseAfter(pid, _)) => Some(*pid),
+                _ => None,
+            })
+            .collect();
+        if index < 4 {
+            assert!(close_after.is_empty());
+        } else {
+            assert_eq!(close_after, vec![processes[0]]);
+        }
+        apply(&mut ws, end);
+    }
+
+    let settled = p
+        .protocol
+        .process(
+            processes[0],
+            process::Event::Message(json!({
+                "method":"session/update",
+                "params":{"sessionId":"s-0","update":{"sessionUpdate":"session_info_update","title":"Titled"}}
+            })),
+        )
+        .unwrap();
+    assert!(settled.iter().any(|o| matches!(
+        o,
+        Output::Process(process::Request::Close(pid)) if *pid == processes[0]
+    )));
+    apply(&mut ws, settled);
+    assert_eq!(
+        ws.get(sessions[0]).unwrap().title.as_deref(),
+        Some("Titled")
+    );
+}
+
+#[test]
+fn acp_restarts_process_when_mcp_server_changes_without_refresh_flag() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "first".into());
+    let mut sub1 = ws.submit(id).unwrap();
+    sub1.integration = Some(Box::new(json!({
+        "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":"tok-1"}}
+    })));
+    let new = p.begin(Action::Submit(sub1), false, &mut ws);
+    let first_process = p.process;
+    let prompt1 = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    apply(
+        &mut ws,
+        p.receive(json!({"id":prompt1["id"],"result":{"stopReason":"end_turn"}}))
+            .unwrap(),
+    );
+
+    ws.set_draft(id, "second".into());
+    let mut sub2 = ws.submit(id).unwrap();
+    sub2.integration = Some(Box::new(json!({
+        "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":"tok-2"}}
+    })));
+    let out = p.command(Action::Submit(sub2)).unwrap();
+    let mut iter = out.into_iter();
+    assert!(matches!(
+        iter.next(),
+        Some(Output::Process(process::Request::Close(closed))) if closed == first_process
+    ));
+    assert!(ws.apply(match iter.next() {
+        Some(Output::Event(event)) => event,
+        other => panic!("{other:?}"),
+    }));
+    let resume = p.handshake(iter.as_slice(), false, &mut ws, false);
+    assert_eq!(resume["method"], "session/resume");
+    assert_eq!(
+        resume["params"]["mcpServers"][0]["env"][0]["value"],
+        "tok-2"
+    );
+    assert_ne!(p.process, first_process);
+}

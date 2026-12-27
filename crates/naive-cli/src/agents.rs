@@ -212,8 +212,13 @@ fn integrate(mcp: &naive_mcp::Server, action: &mut Action) -> Result<(), String>
         && let Some(serde_json::Value::Array(tools)) =
             config.as_object_mut().and_then(|c| c.remove("tools"))
     {
-        let server = mcp.configuration(submit.run.session, tools);
-        config["server"] = server.map_err(|e| format!("Agent configuration · {e}"))?;
+        let server = mcp
+            .configuration(submit.run.session, tools)
+            .map_err(|e| format!("Agent configuration · {e}"))?;
+        config["server"] = server.server;
+        if server.changed {
+            config["refresh"] = true.into();
+        }
     }
     Ok(())
 }

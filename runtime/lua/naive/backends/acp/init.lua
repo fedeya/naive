@@ -14,9 +14,11 @@ end
 
 local function servers(server)
   if not server then return empty end
-  local env = worker.json.decode("[]")
-  for name, value in pairs(server.env) do
-    table.insert(env, { name = name, value = value })
+  local names, env = {}, worker.json.decode("[]")
+  for name in pairs(server.env) do names[#names + 1] = name end
+  table.sort(names)
+  for _, name in ipairs(names) do
+    table.insert(env, { name = name, value = server.env[name] })
   end
   return { { name = "naive", command = server.command, args = server.args, env = env } }
 end
@@ -125,16 +127,24 @@ local function connect(agent, flags)
       if not conv.turn and (conv.closed or not conv.process) then
         conversations[session] = nil
       else
-        local waiting_title = limit ~= 0 and conv.title_deadline and conv.title_deadline > now
         local busy_fork = limit ~= 0 and conv.suggestion ~= nil
-        if conv.process and not conv.closed and not conv.turn and not waiting_title and not busy_fork then
+        if conv.process and not conv.closed and not conv.turn and not busy_fork then
           idle[#idle + 1] = conv
         end
       end
     end
     table.sort(idle, function(a, b) return a.used > b.used end)
     for i = (limit or IDLE_LIMIT) + 1, #idle do
-      close_conv(idle[i], cleanup)
+      local conv = idle[i]
+      local remaining = limit ~= 0 and conv.title_deadline and conv.title_deadline - now or 0
+      if remaining > 0 then
+        if not conv.closing_after then
+          conv.closing_after = true
+          conv.process:close_after(remaining * 1000)
+        end
+      else
+        close_conv(conv, cleanup)
+      end
     end
   end
 
@@ -511,14 +521,18 @@ local function connect(agent, flags)
     end
     local full = level == "full"
     local instructions = integration and integration.instructions or nil
+    local server = integration and integration.server or nil
+    local server_key = worker.json.encode(servers(server))
     local conv = conversations[run.session]
     local reusable = conv
       and conv.process
       and not conv.closed
+      and not conv.closing_after
       and not conv.turn
       and native_id ~= nil
       and conv.id == native_id
       and conv.directory == cwd
+      and conv.server_key == server_key
       and not (integration and integration.refresh)
       and (not agent.full_flag or conv.full == full)
       and (not conv.can_system_prompt or conv.instructions == instructions)
@@ -526,7 +540,7 @@ local function connect(agent, flags)
       cancel_suggestion(conv)
     else
       if conv then close_conv(conv, cleanup) end
-      conv = { full = full, settings = {} }
+      conv = { full = full, server_key = server_key, settings = {} }
       conversations[run.session] = conv
     end
     clock = clock + 1
