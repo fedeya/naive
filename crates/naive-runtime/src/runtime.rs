@@ -363,11 +363,36 @@ impl Runtime {
                 |lua, (html, width, opts): (String, Option<usize>, Option<Table>)| {
                     let logical = opts.is_some_and(|opts| opts.get("logical").unwrap_or(false));
                     let (lines, images) = if logical {
+                        use unicode_segmentation::UnicodeSegmentation;
+                        use unicode_width::UnicodeWidthStr;
                         let html = naive_ui::html_lines(&html);
-                        (
-                            crate::workspace::project_rows(lua, html.rows, None)?,
-                            html.images,
-                        )
+                        let lines = crate::workspace::project_rows(lua, &html.rows, None)?;
+                        for (&index, urls) in &html.images {
+                            let row = &html.rows[index];
+                            let labels = lua.create_table()?;
+                            let mut column = 0;
+                            let mut glyphs = row.text.graphemes(true);
+                            let mut next = 0;
+                            for action in &row.actions {
+                                if urls.get(next).is_none_or(|url| url != &*action.value) {
+                                    continue;
+                                }
+                                let mut label = String::new();
+                                while column < action.range.end {
+                                    let Some(g) = glyphs.next() else { break };
+                                    if column >= action.range.start {
+                                        label.push_str(g);
+                                    }
+                                    column += g.width();
+                                }
+                                labels.raw_push(label)?;
+                                next += 1;
+                            }
+                            lines
+                                .raw_get::<Table>(index + 1)?
+                                .set("image_alts", labels)?;
+                        }
+                        (lines, html.images)
                     } else {
                         let width =
                             width.ok_or_else(|| mlua::Error::runtime("expected HTML width"))?;

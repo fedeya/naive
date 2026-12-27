@@ -196,6 +196,12 @@ app:lua([[
   version = shared.buffer.revision
 ]])
 app:feed("G<CR>X")
+yank("yy", "Full width")
+yank("ggyy", "Screenshots")
+yank("Gvy", "Full width")
+app:feed("kX")
+app:lua('assert(not at:match("^image:"))')
+app:feed("jX")
 app:lua([[
   assert(opened == 3 and at:match("^image:"), at)
   original = at

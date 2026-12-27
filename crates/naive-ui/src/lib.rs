@@ -336,6 +336,8 @@ pub struct SourceRow {
     pub item: Rc<str>,
     pub line: String,
     pub byte: usize,
+    /// One-based strip within a media line. All strips share byte zero.
+    pub row_index: Option<usize>,
     /// Row-relative screen columns and half-open UTF-8 source intervals.
     pub cells: Rc<[(std::ops::Range<usize>, std::ops::Range<usize>)]>,
 }

@@ -70,3 +70,23 @@ t.it("projects styled Markdown across soft wraps without code padding", function
     end
   end
 end)
+
+t.it("validates media before replacing the snapshot and keeps HTML labels separate", function()
+  local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "plots")
+  local media = { width_px = 200, height_px = 100, max_rows = 10 }
+  local line = { id = "plot", media = media }
+  local items = { { id = "report", lines = { line } } }
+  local revision = b:replace(items)
+  for field, value in pairs({ width_px = 0, height_px = -1, max_rows = 1001, column = -1, alt = "one\ntwo" }) do
+    local old = media[field]
+    media[field] = value
+    assert(not pcall(b.replace, b, items))
+    media[field] = old
+  end
+  line.text = "duplicate"
+  assert(not pcall(b.replace, b, items))
+  t.eq(revision, b.revision)
+  local row = ui.html('<p>界 <img src="a" alt="Café"> and <img src="b" alt="雪"></p>', nil, { logical = true })[1]
+  t.eq("Café", row.image_alts[1])
+  t.eq("雪", row.image_alts[2])
+end)

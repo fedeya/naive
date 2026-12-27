@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Cursor<'a> {
     pub at: usize,
+    pub display_row: Option<usize>,
     pub layout: Option<&'a crate::DraftLayout>,
     pub goal: Option<(bool, usize)>,
     pub find: Option<(char, char)>,
@@ -31,12 +32,15 @@ pub trait Source {
             p
         }
     }
+    fn visual_end(&self, at: usize) -> usize {
+        self.after(at)
+    }
     fn visual(&self, anchor: usize, at: usize, shape: Shape) -> Selection {
         let (a, b) = (at.min(anchor), at.max(anchor));
         let span = if shape == Shape::Line {
             self.line_start(a)..self.line_end(b)
         } else if shape == Shape::Character {
-            a..self.after(b)
+            a..self.visual_end(b)
         } else {
             a..self.after(b).min(self.line_end(b))
         };
