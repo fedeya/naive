@@ -237,11 +237,17 @@ fn an_image_never_moves_the_place_of_the_text_below_it() {
     };
     let square = Some((10, 10));
     let mut heights = vec![];
-    for (width, cell) in [(43, None), (24, None), (24, square), (43, square)] {
+    for (width, cell) in [
+        (43, None),
+        (24, None),
+        (24, square),
+        (27, square),
+        (43, square),
+    ] {
         pair.screen.runtime.set_cell(cell);
         heights.push(height(&mut pair, width));
     }
-    assert_eq!(heights, [8, 4, 8, 10]);
+    assert_eq!(heights, [8, 4, 7, 8, 10]);
     pair.screen.runtime.set_cell(None);
     let (mut lines, mut images) = (0, 0);
     pair.climb(43, |pair, top| {

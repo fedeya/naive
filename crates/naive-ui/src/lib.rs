@@ -229,6 +229,7 @@ pub struct DocumentView {
 
 #[derive(Clone)]
 pub struct DocumentRow {
+    pub underlines: Vec<std::ops::Range<u16>>,
     pub extend: u16,
     pub key: ItemId,
     pub line: Line,

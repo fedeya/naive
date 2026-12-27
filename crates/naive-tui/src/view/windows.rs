@@ -295,6 +295,7 @@ fn block_motion_crosses_turns_and_skips_wrapped_bodies() {
 fn block_motion_reveals_a_prompt_when_only_its_padding_is_visible() {
     let mut screen = Screen::new();
     let run = screen.start("First");
+    screen.confirm(run);
     for change in [
         Change::Final {
             item: "answer".into(),
@@ -311,7 +312,8 @@ fn block_motion_reveals_a_prompt_when_only_its_padding_is_visible() {
     screen.keys("}");
     assert!(!screen.render(120).1.join("").contains("› Second"));
     screen.keys("}");
-    assert!(screen.render(120).1.join("").contains("› Second"));
+    let lines = screen.render(120).1;
+    assert!(lines.join("").contains("› Second"), "{lines:?}");
 }
 
 #[test]
@@ -1908,6 +1910,7 @@ fn scrolling_to_a_display_key_survives_expansion_and_updates_to_a_later_turn() {
         .join("\n"),
     );
     let run = screen.start("First");
+    screen.confirm(run);
     add_call(&mut screen, run, "alpha");
     screen.runtime.update(
         &mut screen.app,
@@ -2688,7 +2691,33 @@ fn native_history_latency() {
             );
         }),
     );
-    let mut worst = std::time::Duration::ZERO;
+    let mut s = new();
+    let run = s.start("Review");
+    s.confirm(run);
+    s.change(
+        run,
+        Change::Item(ItemSnapshot {
+            id: "patch".into(),
+            info: ItemInfo {
+                kind: "edit".into(),
+                status: ItemStatus::Running,
+                title: "Edit  main.go".into(),
+                data: Default::default(),
+            },
+            text: Some(format!(
+                "@@ -0,0 +1,10000 @@\n{}",
+                "+1234567890123456789012345678\n".repeat(10_000)
+            )),
+        }),
+    );
+    assert!(s.render(120).1.join("").contains("9985 more lines"));
+    let mut worst = measure(
+        "reply delta with 300 KB running edit",
+        Box::new(|i| {
+            s.delta(run, "answer", "x");
+            assert!(s.render(120).1.join("").contains(&"x".repeat(i + 1)));
+        }),
+    );
     for bytes in [500_000, 2_000_000] {
         let mut s = new();
         let run = s.start("Inspect");
@@ -2839,6 +2868,68 @@ fn native_history_expands_searchable_output_once_across_widths() {
     assert!(!screen.render(120).1.join("").contains("Read cache"));
 }
 
+#[test]
+fn document_link_cells_keep_underlines_across_wraps() {
+    let mut screen = Screen::new();
+    let run = screen.start("Check");
+    screen.confirm(run);
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::turn(
+            run,
+            Change::Final {
+                item: "reply".into(),
+                text: "See src/main.rs and https://example.com".into(),
+            },
+        )),
+    );
+    for width in [30, 82] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 22)).unwrap();
+        terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    &mut screen.app,
+                    &mut Editors::default(),
+                    Options::default(),
+                    &mut screen.runtime,
+                    &mut Default::default(),
+                );
+            })
+            .unwrap();
+        let links: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .filter(|c| c.modifier.contains(ratatui::style::Modifier::UNDERLINED))
+            .map(|c| c.symbol())
+            .collect();
+        assert_eq!(links, "src/main.rshttps://example.com");
+    }
+}
+
+#[test]
+fn unconfirmed_prompts_keep_the_delivery_label_inside_the_box() {
+    for (outcome, label) in [
+        (Outcome::Interrupted, "Not confirmed"),
+        (Outcome::Failed("offline".into()), "Send failed"),
+    ] {
+        let mut screen = Screen::new();
+        let run = screen.start("Check");
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::turn(run, Change::Finished(outcome))),
+        );
+        let lines = screen.render(70).1;
+        let prompt = lines
+            .iter()
+            .position(|line| line.contains("› Check"))
+            .unwrap();
+        assert_eq!(lines[prompt + 1].trim_end(), format!("    {label}"));
+    }
+}
+
 fn paged_screen(turns: usize) -> (Screen, impl Fn(&mut Screen, Option<&str>, usize)) {
     use naive_client::{ConversationRef, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus};
     let mut screen = Screen::new();
@@ -2895,7 +2986,10 @@ fn motions_and_searches_stay_put_while_a_conversation_loads() {
     screen.app.dispatch(focus);
     screen.app.dispatch(Command::Normal);
     let before = screen.render(120).1;
-    assert!(before.join("\n").contains("loading"), "{before:#?}");
+    assert!(
+        before.join("\n").contains("Loading history…"),
+        "{before:#?}"
+    );
     for keys in [
         "[i", "]i", "[t", "]t", "{", "}", "yit", "/x<CR>", "n", "gg", "G",
     ] {

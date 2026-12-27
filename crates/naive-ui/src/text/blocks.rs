@@ -216,42 +216,39 @@ impl ResolvedBlock {
         )
     }
 
-    fn table_depth(&self) -> Option<usize> {
-        let depth = self
-            .events
-            .iter()
-            .take_while(|(e, _)| {
-                matches!(
-                    e,
-                    Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::Item)
-                )
-            })
-            .count();
-        let mut events = self.events[depth..].iter();
-        if !matches!(events.next(), Some((Event::Start(Tag::Table(_)), _))) {
-            return None;
-        }
-        events.find(|(e, _)| matches!(e, Event::End(pulldown_cmark::TagEnd::Table)))?;
-        (events.len() == depth).then_some(depth)
-    }
-
-    pub fn is_table(&self) -> bool {
-        self.table_depth().is_some()
+    pub fn is_nested_table(&self) -> bool {
+        let mut events = self.events.iter().map(|(event, _)| event);
+        let Some(Event::Start(Tag::Table(_))) = events.find(|event| {
+            !matches!(
+                event,
+                Event::Start(Tag::List(_) | Tag::Item | Tag::BlockQuote(_))
+            )
+        }) else {
+            return false;
+        };
+        events.any(|e| matches!(e, Event::End(pulldown_cmark::TagEnd::Table)))
+            && events.all(|e| matches!(e, Event::End(_)))
     }
 
     pub fn table_header(&self) -> Option<(usize, bool, Vec<TextRow>)> {
-        let depth = self.table_depth()?;
-        let (Event::Start(Tag::Table(columns)), _) = &self.events[depth] else {
+        let (Event::Start(Tag::Table(columns)), _) = self
+            .events
+            .iter()
+            .find(|(e, _)| matches!(e, Event::Start(Tag::Table(_))))?
+        else {
             return None;
         };
         let body = self
             .events
             .iter()
             .position(|(e, _)| matches!(e, Event::Start(Tag::TableRow)));
-        let close = self.events.len() - depth - 1;
-        let header = self.events[..body.unwrap_or(close)]
+        let end = self
+            .events
             .iter()
-            .chain(&self.events[close..])
+            .position(|(e, _)| matches!(e, Event::End(pulldown_cmark::TagEnd::Table)))?;
+        let header = self.events[..body.unwrap_or(end)]
+            .iter()
+            .chain(&self.events[end..])
             .cloned();
         Some((
             columns.len(),

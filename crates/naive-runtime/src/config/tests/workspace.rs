@@ -1230,9 +1230,10 @@ fn tool_body_formats_cross_the_lua_boundary_and_fall_back_on_error() {
     };
     let text = render_item(runtime, item, 40);
     assert!(
-        text.contains("Shell") && text.contains("exit 101"),
+        text.contains("Shell") && text.contains("exit 101") && text.contains("bad preview"),
         "{text}"
     );
+    assert!(!text.contains("private output"), "{text}");
 }
 
 #[test]
