@@ -1,6 +1,6 @@
 use super::{Role, Runtime};
 use mlua::{Error, Function, Lua, LuaSerdeExt, Result, Table, Value};
-use naive_protocol::{PluginMessage, Uuid};
+use naive_protocol::{PluginMessage, PluginResult, Uuid};
 use std::{cell::RefCell, rc::Rc};
 
 pub struct OutboundPlugin {
@@ -15,7 +15,12 @@ pub(super) struct Bridge {
 }
 
 fn outbound(lua: &Lua, message: Table) -> Result<PluginMessage> {
-    let payload = || lua.from_value(message.get("payload")?);
+    let payload = || {
+        message
+            .get::<Option<Value>>("payload")?
+            .map(|value| lua.from_value(value))
+            .transpose()
+    };
     Ok(match message.get::<String>("type")?.as_str() {
         "event" => PluginMessage::PluginEvent {
             topic: message.get("topic")?,
@@ -32,8 +37,8 @@ fn outbound(lua: &Lua, message: Table) -> Result<PluginMessage> {
                 .parse()
                 .map_err(Error::external)?,
             result: match message.get("error")? {
-                Some(reason) => Err(reason),
-                None => Ok(payload()?),
+                Some(reason) => PluginResult::Err(reason),
+                None => payload()?.map_or(PluginResult::Empty, PluginResult::Ok),
             },
         },
         _ => return Err(Error::runtime("unknown bridge message")),
@@ -46,7 +51,7 @@ fn inbound(lua: &Lua, message: &PluginMessage) -> Result<Table> {
         PluginMessage::PluginEvent { topic, payload } => {
             table.set("type", "event")?;
             table.set("topic", topic.as_str())?;
-            payload
+            payload.as_ref()
         }
         PluginMessage::PluginRequest {
             id,
@@ -56,21 +61,22 @@ fn inbound(lua: &Lua, message: &PluginMessage) -> Result<Table> {
             table.set("type", "request")?;
             table.set("id", id.to_string())?;
             table.set("method", method.as_str())?;
-            payload
+            payload.as_ref()
         }
         PluginMessage::PluginReply { id, result } => {
             table.set("type", "reply")?;
             table.set("id", i64::try_from(*id).map_err(Error::external)?)?;
             match result {
-                Ok(payload) => payload,
-                Err(reason) => {
+                PluginResult::Ok(payload) => Some(payload),
+                PluginResult::Empty => None,
+                PluginResult::Err(reason) => {
                     table.set("error", reason.as_str())?;
                     return Ok(table);
                 }
             }
         }
     };
-    if !payload.is_null() {
+    if let Some(payload) = payload {
         table.set("payload", lua.to_value(payload)?)?;
     }
     Ok(table)

@@ -1,6 +1,8 @@
 use super::*;
 use crate::SessionEvent;
-use naive_protocol::{ClientFrame, ClientRequest, DaemonEvent, PluginMessage, Uuid, frame};
+use naive_protocol::{
+    ClientFrame, ClientRequest, DaemonEvent, PluginMessage, PluginResult, Uuid, frame,
+};
 
 fn timers(side: &mut Side) {
     while side
@@ -77,6 +79,48 @@ fn pump(daemon: &mut Side, clients: &mut [(u64, &mut Side)]) {
 fn connect(daemon: &mut Side, peer: u64, client: &mut Side) {
     daemon.runtime.connect_peer(peer).unwrap();
     client.runtime.attach_bridge().unwrap();
+}
+
+#[test]
+fn bridge_distinguishes_null_from_nil_in_events_arguments_and_replies() {
+    let handlers = r#"
+        events, arguments = {}, {}
+        naive.bridge.on("demo.event", function(value)
+          table.insert(events, value == naive.json.null and "null" or type(value))
+        end)
+        naive.bridge.handle("demo.echo", function(value)
+          table.insert(arguments, value == naive.json.null and "null" or type(value))
+          return value
+        end)
+    "#;
+    let calls = r#"
+        replies = {}
+        local function done(value, reason)
+          assert(reason == nil, reason)
+          table.insert(replies, value == naive.json.null and "null" or type(value))
+        end
+        naive.bridge.emit("demo.event", naive.json.null)
+        naive.bridge.emit("demo.event")
+        naive.bridge.call("demo.echo", naive.json.null, done)
+        naive.bridge.call("demo.echo", nil, done)
+    "#;
+    let received = r#"eq({"null", "nil"}, events) eq({"null", "nil"}, arguments)"#;
+    let replied = r#"eq({"null", "nil"}, replies)"#;
+
+    let mut combined = Side::new(handlers, Role::Combined);
+    combined.lua(calls);
+    timers(&mut combined);
+    combined.lua(received);
+    combined.lua(replied);
+
+    let mut daemon = Side::new(handlers, Role::Daemon);
+    daemon.runtime.attach_bridge().unwrap();
+    let mut client = Side::new("", Role::Client);
+    connect(&mut daemon, 1, &mut client);
+    client.lua(calls);
+    pump(&mut daemon, &mut [(1, &mut client)]);
+    daemon.lua(received);
+    client.lua(replied);
 }
 
 #[test]
@@ -251,7 +295,7 @@ fn a_departing_peer_only_abandons_its_own_calls() {
         2,
         ClientFrame::Plugin(PluginMessage::PluginReply {
             id,
-            result: Ok(true.into()),
+            result: PluginResult::Ok(true.into()),
         }),
     );
     timers(&mut daemon);
@@ -265,7 +309,7 @@ fn a_departing_peer_only_abandons_its_own_calls() {
         ClientFrame::Plugin(PluginMessage::PluginRequest {
             id: u64::MAX,
             method: "slow".into(),
-            payload: serde_json::Value::Null,
+            payload: None,
         }),
     );
     timers(&mut daemon);
@@ -279,7 +323,7 @@ fn a_departing_peer_only_abandons_its_own_calls() {
         2,
         ClientFrame::Plugin(PluginMessage::PluginReply {
             id,
-            result: Ok(true.into()),
+            result: PluginResult::Ok(true.into()),
         }),
     );
     timers(&mut daemon);
