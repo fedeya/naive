@@ -146,6 +146,7 @@
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
 ---@class Naive.Turn
+---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field accepted boolean The provider acknowledged this prompt.
 ---@field index integer
 ---@field prompt string

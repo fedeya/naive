@@ -33,7 +33,7 @@ fn header(key: &str, png: usize, source: usize) -> Box<ImageHeader> {
 
 fn event(session: Uuid, change: Change) -> Encoded {
     let run = RunId::session(Slots::default().id(session));
-    encode(&Reply::Agent(session, AgentEvent::Turn { run, change }))
+    encode(&Reply::Agent(session, AgentEvent::turn(run, change)))
 }
 
 fn item(key: &str) -> Change {
@@ -157,6 +157,86 @@ async fn a_late_approval_passes_a_cold_transfer_and_data_progresses_under_load()
     for i in 4 * BURST..=5 * BURST {
         assert_eq!(turn(frame(&mut peer).await), (B, notice(i)));
     }
+    task.await.unwrap();
+    assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn timed_completions_follow_their_own_session_during_a_transfer() {
+    let key = "timed-transfer";
+    let png = vec![b'A'; BLOCK + 4];
+    header(key, png.len(), 0)
+        .receive(&mut png.as_slice())
+        .await
+        .unwrap();
+    let (out, mut peer) = duplex(1024);
+    let (tx, rx) = mpsc::channel(4);
+    let (answer, answers) = mpsc::channel(1);
+    let task = tokio::spawn(write(out, rx, answers));
+    tx.try_send(event(A, item(key))).unwrap();
+    assert!(matches!(frame(&mut peer).await, Reply::CheckImages(keys) if keys == [key]));
+    answer.send(Vec::new()).await.unwrap();
+    let Reply::LiveImage(A, header) = frame(&mut peer).await else {
+        panic!("missing transfer")
+    };
+    let mut prefix = [0; 8];
+    peer.read_exact(&mut prefix).await.unwrap();
+    let finish = |session, duration_ms| {
+        encode(&Reply::Agent(
+            session,
+            AgentEvent::Turn {
+                run: RunId::session(Slots::default().id(session)),
+                change: Change::Finished(Outcome::Completed),
+                duration_ms: Some(duration_ms),
+            },
+        ))
+    };
+    tx.try_send(finish(A, 154000)).unwrap();
+    tx.try_send(event(B, Change::Notice("before".into())))
+        .unwrap();
+    tx.try_send(finish(B, 0)).unwrap();
+    drop(tx);
+    let mut seen = Vec::new();
+    header
+        .receive_with(Blocks {
+            input: &mut prefix.as_slice().chain(&mut peer),
+            session: A,
+            deliver: |reply| {
+                seen.push(reply);
+                std::future::ready(())
+            },
+        })
+        .await
+        .unwrap();
+    let mut seen = seen.into_iter();
+    assert_eq!(
+        turn(seen.next().unwrap()),
+        (B, Change::Notice("before".into()))
+    );
+    assert!(matches!(
+        seen.next(),
+        Some(Reply::Agent(
+            B,
+            AgentEvent::Turn {
+                change: Change::Finished(Outcome::Completed),
+                duration_ms: Some(0),
+                ..
+            }
+        ))
+    ));
+    assert!(seen.next().is_none());
+    assert_eq!(turn(frame(&mut peer).await), (A, item(key)));
+    assert!(matches!(
+        frame(&mut peer).await,
+        Reply::Agent(
+            A,
+            AgentEvent::Turn {
+                change: Change::Finished(Outcome::Completed),
+                duration_ms: Some(154000),
+                ..
+            }
+        )
+    ));
     task.await.unwrap();
     assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
 }

@@ -273,7 +273,7 @@ Press `:` in normal mode to open the floating command line. Type a command and p
 
 `Tab` fills in the highlighted suggestion without running it. `Enter` or a click runs it, or fills in the next part if the command needs another argument. `Esc` cancels. An unknown command or value stays in the field for editing.
 
-Use `:set verbosity=compact` to group the tool calls between messages. This setting works before opening a session. If a backend also supplies a `verbosity` option, use `:set agent.verbosity=` for that option.
+Use `:set verbosity=compact` to group the tool calls between messages or `:set verbosity=summary` to fold intermediate messages too once the turn finishes. This setting works before opening a session. If a backend also supplies a `verbosity` option, use `:set agent.verbosity=` for that option.
 
 Try `:new` to start a session, `:sessions` to switch, or `:shell` to open a terminal. With a conversation window focused, `:split` opens a view below and `:vsplit` opens one to the right. Use `:q` or `:close` to close the focused window. The last conversation window stays open. Use `:quit` or `:qa` to exit Naive.
 
@@ -572,7 +572,7 @@ For a dynamic view, pass `render(ctx)` in place of the position, size and view. 
 
 Both kinds of floats accept `anchor` values `"top-left"`, `"top-right"`, `"bottom-left"` and `"bottom-right"`. Offsets count inward from that corner and default to zero. Without an anchor, coordinates start at the top left and each omitted coordinate centers that axis.
 
-Passive floats paint in registration order above the workspace and any dialog. Completion menus take precedence unless a key preview is pending. Passive floats use the [dialog widgets](#build-your-own-dialog) except input fields. They block mouse input to covered cells and ignore click and scroll callbacks. Use `ui.close()` for the active dialog and the returned removal function for a passive float.
+Passive floats paint in registration order above the workspace and any dialog. Completion menus take precedence unless a key preview is pending. Passive floats use the [dialog widgets](#build-your-own-dialog) except input fields. They block mouse input to covered cells and ignore click and scroll callbacks. A drag that starts outside a passive float copies the underlying text of its pane or dialog, even if the float disappears during the drag. Use `ui.close()` for the active dialog and the returned removal function for a passive float.
 
 ### Session stages
 
@@ -804,7 +804,7 @@ naive.emit("review.ready", { branch = "feature" })
 
 #### Copy text
 
-Drag over a conversation, a terminal, a list or a dialog to copy what you see. Naive shows **Copied** when you release the button. Lines that only wrap on screen are copied whole. Code keeps its tabs and leaves out its margin and line numbers. A table in a reply leaves out its box. Each row is copied as one line with a tab between its cells, so it pastes into a spreadsheet, and a cell that wraps is copied whole. A drag that starts and ends in the same column copies only that column, which also selects one cell of several lines. In terminals and dialogs, tabs are copied as spaces. Lists, including the pull request panel, are copied row by row as drawn. The selection stays inside the pane where it started, which stands still until you release the button. It cannot reach text outside the visible part. `Esc` cancels it. Clicks on links, folds and sessions act when you release the button.
+Drag over a conversation, a terminal, a list or a dialog to copy what you see. Naive shows **Copied** when you release the button. Lines that only wrap on screen are copied whole. Code keeps its tabs and leaves out its margin and line numbers. A table in a reply is copied without its box, or without the names of the columns when a narrow window lists each row. Each row is copied as one line with a tab between its cells, so it pastes into a spreadsheet. A cell that wraps is copied whole, without the address that Naive adds after a link, so the same cells give the same text at any width. A drag that starts and ends in the same column copies only that column, which also selects one cell of several lines. In terminals and dialogs, tabs are copied as spaces. Lists, including the pull request panel, are copied row by row as drawn. The selection stays inside the pane where it started, which stands still until you release the button. It cannot reach text outside the visible part. `Esc` cancels it. Clicks on links, folds and sessions act when you release the button.
 
 A [bundled listener](../runtime/lua/naive/clipboard.lua) decides what to do with the text. Replace it to change the message or to use the text for something else, such as quoting it in the draft.
 
@@ -1839,7 +1839,7 @@ To suggest the next message after a reply, add this to `init.lua` and restart th
 naive.backends.setup("*", { prompt_suggestions = true })
 ```
 
-Replace `"*"` with `"codex"` or `"claude"` to enable just one agent. Suggestions are off by default and can use additional model quota. Codex needs App Server with `thread/sample`. Claude Code needs `--prompt-suggestions`. OpenCode has no built-in predictions.
+Replace `"*"` with `"codex"`, `"claude"` or `"antigravity"` to enable just one agent. Suggestions are off by default and can use additional model quota. Codex needs App Server with `thread/sample`. Claude Code needs `--prompt-suggestions`. Antigravity uses ACP `session/fork` and removes the temporary fork afterward. OpenCode has no built-in predictions.
 
 After a successful turn from the draft, a prediction may appear in gray in the empty input. In insert mode, press `Tab` to make it an editable draft or `Esc` to dismiss it. Typing hides the prediction. Clearing the draft brings it back, even after you accepted it with `Tab`. Only an accepted suggestion becomes part of the draft. You can undo the insertion with `Esc` then `u`. Press `Enter` to send an edited or accepted draft.
 

@@ -324,10 +324,7 @@ impl Links {
         names
             .latest
             .insert(run.session, (self.links.len(), there, run));
-        outcome.map(|outcome| AgentEvent::Turn {
-            run,
-            change: Change::Finished(outcome),
-        })
+        outcome.map(|outcome| AgentEvent::turn(run, Change::Finished(outcome)))
     }
 
     fn reader(
@@ -707,7 +704,7 @@ impl Reader {
     fn translate(&self, uuid: Uuid, mut event: AgentEvent) -> Option<AgentEvent> {
         let mut names = lock(&self.names);
         let session = names.sessions.get(&uuid).copied();
-        if let AgentEvent::Turn { run, change } = &event {
+        if let AgentEvent::Turn { run, change, .. } = &event {
             let there = run.index;
             let known = names
                 .runs
@@ -809,10 +806,10 @@ impl Reader {
             let names = lock(&self.names);
             for (run, (index, _)) in &names.runs {
                 if *index == self.index {
-                    events.push(Event::Agent(AgentEvent::Turn {
-                        run: *run,
-                        change: Change::Finished(Outcome::Failed(reason.into())),
-                    }));
+                    events.push(Event::Agent(AgentEvent::turn(
+                        *run,
+                        Change::Finished(Outcome::Failed(reason.into())),
+                    )));
                 }
             }
         }
@@ -918,7 +915,7 @@ mod tests {
         async fn change(&mut self, change: Change) {
             let mut run = self.run;
             run.index = 2;
-            let event = AgentEvent::Turn { run, change };
+            let event = AgentEvent::turn(run, change);
             let reply = Reply::Agent(self.uuid(), event);
             protocol::send(&mut self.old, &reply).await.unwrap();
         }
@@ -1021,24 +1018,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_adopted_v6_host_can_still_check_and_send_contiguous_bytes() {
-        let mut f = Fixture::new();
-        let key = "v6-raw";
-        protocol::send(&mut f.old, &Reply::CheckImages(vec![key.into()]))
-            .await
-            .unwrap();
-        assert!(
-            matches!(request(&mut f.old).await, Request::CachedImages(keys) if keys.is_empty())
-        );
-        protocol::send(&mut f.old, &Reply::Image(image(key, 4)))
-            .await
-            .unwrap();
-        f.old.write_all(b"AAAA").await.unwrap();
-        f.change(Change::Notice("next".into())).await;
-        assert!(
-            matches!(f.event().await, AgentEvent::Turn { change: Change::Notice(text), .. } if text == "next")
-        );
-        assert_eq!(&*naive_backend::graphic(key).unwrap().png, "AAAA");
+    async fn adopted_v6_and_v7_hosts_can_check_and_send_contiguous_bytes() {
+        for (key, duration_ms) in [("v6-raw", None), ("v7-raw", Some(154000))] {
+            let mut f = Fixture::new();
+            protocol::send(&mut f.old, &Reply::CheckImages(vec![key.into()]))
+                .await
+                .unwrap();
+            assert!(
+                matches!(request(&mut f.old).await, Request::CachedImages(keys) if keys.is_empty())
+            );
+            protocol::send(&mut f.old, &Reply::Image(image(key, 4)))
+                .await
+                .unwrap();
+            f.old.write_all(b"AAAA").await.unwrap();
+            f.change(Change::Notice("next".into())).await;
+            assert!(
+                matches!(f.event().await, AgentEvent::Turn { change: Change::Notice(text), .. } if text == "next")
+            );
+            assert_eq!(&*naive_backend::graphic(key).unwrap().png, "AAAA");
+            let finished = Reply::Agent(
+                f.uuid(),
+                AgentEvent::Turn {
+                    run: RunId { index: 2, ..f.run },
+                    change: Change::Finished(Outcome::Completed),
+                    duration_ms,
+                },
+            );
+            protocol::send(&mut f.old, &finished).await.unwrap();
+            assert!(matches!(f.event().await,
+                AgentEvent::Turn { run, change: Change::Finished(Outcome::Completed), duration_ms: elapsed }
+                    if run == f.run && elapsed == duration_ms
+            ));
+        }
     }
 
     #[tokio::test]
@@ -1065,7 +1076,7 @@ mod tests {
         }))
         .await;
         assert!(
-            matches!(f.event().await, AgentEvent::Turn { run, change: Change::Requested(q) } if run == f.run && q.id == "ask")
+            matches!(f.event().await, AgentEvent::Turn { run, change: Change::Requested(q), .. } if run == f.run && q.id == "ask")
         );
         let answer = Action::Respond(naive_client::Response {
             run: f.run,
@@ -1091,7 +1102,7 @@ mod tests {
         f.old.write_all(b"AA").await.unwrap();
         f.old.shutdown().await.unwrap();
         assert!(
-            matches!(f.event().await, AgentEvent::Turn { run, change: Change::Finished(Outcome::Failed(_)) } if run == f.run)
+            matches!(f.event().await, AgentEvent::Turn { run, change: Change::Finished(Outcome::Failed(_)), .. } if run == f.run)
         );
         assert_eq!(f.old.read(&mut [0]).await.unwrap(), 0);
         assert!(f.events.try_recv().is_err());
@@ -1100,7 +1111,7 @@ mod tests {
 
     #[tokio::test]
     async fn older_hosts_can_finish_their_turns_during_the_upgrade() {
-        for version in [3, 4, 5, 6] {
+        for version in 3..=7 {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("a-1.agents");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -1181,7 +1192,7 @@ mod tests {
         let event = f.event().await;
         assert!(matches!(
             event,
-            AgentEvent::Turn { run, change: Change::Finished(Outcome::Failed(_)) } if run == f.run
+            AgentEvent::Turn { run, change: Change::Finished(Outcome::Failed(_)), .. } if run == f.run
         ));
         let lost = f.links.send(&f.app, "p".into(), Action::Interrupt(f.run));
         assert!(matches!(*lost.unwrap_err(), AgentEvent::Turn { run, .. } if run == f.run));

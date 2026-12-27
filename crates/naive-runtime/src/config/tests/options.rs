@@ -230,13 +230,7 @@ fn leader_ay_approves_only_requests_that_offer_it() {
     submit(&mut rt, &mut app);
     let run_id = app.current().unwrap().active_turn().unwrap().id;
     let turn = |rt: &mut Runtime, app: &mut App, change| {
-        rt.update(
-            app,
-            Msg::Agent(AgentEvent::Turn {
-                run: run_id,
-                change,
-            }),
-        );
+        rt.update(app, Msg::Agent(AgentEvent::turn(run_id, change)));
         rt.compose(app, 110, 24);
     };
     turn(
@@ -366,10 +360,7 @@ fn agent_selection_is_locked_during_a_turn() {
         provider: "claude".into(),
         native_id: "saved".into(),
     });
-    let event = AgentEvent::Turn {
-        run: run_id,
-        change: started,
-    };
+    let event = AgentEvent::turn(run_id, started);
     rt.update(&mut app, Msg::Agent(event));
     run(&mut rt, &mut app, agent);
     assert!(

@@ -7,17 +7,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. Version 7 interleaves events between live image blocks.
-pub const VERSION: u32 = 7;
+/// carry. Version 8 interleaves events between live image blocks.
+pub const VERSION: u32 = 8;
 
 pub const BLOCK: usize = 64 << 10;
 pub const CONTROL_LIMIT: u32 = 16 << 10;
 pub const BURST: usize = 4;
 
-/// Version 6 checks the cache but sends contiguous images.
+/// Versions 6 and 7 check the cache and send contiguous images.
+/// Version 7 adds optional turn durations.
 /// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 7 && matches!(version, 3..=6))
+    version == VERSION || (VERSION == 8 && matches!(version, 3..=7))
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -208,15 +209,21 @@ mod tests {
                 next: 5
             }),
             Reply::Turn(uuid, Box::new(live)),
+            event(AgentEvent::turn(
+                run,
+                Change::Finished(Outcome::Failed("f".into()))
+            )),
             event(AgentEvent::Turn {
                 run,
-                change: Change::Finished(Outcome::Failed("f".into())),
+                change: Change::Finished(Outcome::Completed),
+                duration_ms: Some(0),
             }),
             event(AgentEvent::History {
                 session: id,
                 conversation: conversation(),
                 older: None,
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt: "q".into(),
                     items: vec![item()],
                     outcome: Outcome::Completed,
@@ -229,7 +236,7 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 7);
+        assert_eq!(VERSION, 8);
         assert_eq!((BLOCK, CONTROL_LIMIT, BURST), (64 << 10, 16 << 10, 4));
         assert_eq!(
             sent,
@@ -248,7 +255,7 @@ mod tests {
         assert_eq!(
             received,
             json!([
-                { "Welcome": 7 },
+                { "Welcome": 8 },
                 { "CheckImages": ["k"] },
                 { "Image": image() },
                 { "LiveImage": [zero, image()] },
@@ -267,6 +274,7 @@ mod tests {
                     },
                 }] },
                 { "Agent": [zero, { "Turn": { "run": at, "change": { "Finished": { "Failed": "f" } } } }] },
+                { "Agent": [zero, { "Turn": { "run": at, "change": { "Finished": "Completed" }, "duration_ms": 0 } }] },
                 { "Agent": [zero, { "History": {
                     "session": 0, "conversation": thread, "older": null,
                     "result": { "Ok": [{

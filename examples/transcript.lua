@@ -1,7 +1,8 @@
 local transcript = naive.transcript
 local views = transcript.views
 local next_view = {
-  [views.compact] = views.minimal,
+  [views.compact] = views.summary,
+  [views.summary] = views.minimal,
   [views.minimal] = views.full,
   [views.full] = views.compact,
 }
