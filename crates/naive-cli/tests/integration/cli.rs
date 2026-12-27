@@ -477,7 +477,7 @@ exec /bin/sh -c "$4"
                       history = function(_, done)
                         done({
                           { prompt = "earlier", items = { { id = "x", kind = "message", status = "completed", text = "first-reply" } }, status = "completed" },
-                          { prompt = "hello agent", items = {}, status = "interrupted" },
+                          { prompt = "hello agent", items = { { id = "partial", kind = "message", status = "interrupted", text = "recovered-tail" } }, status = "interrupted" },
                         })
                       end,
                     }
@@ -2238,7 +2238,7 @@ with sqlite3.connect("data/naive.db") as db:
             100,
             &["--config", "config.lua", "--standalone"],
         );
-        standalone.wait("read only");
+        wait_visible(&standalone, &mut screen(), "read only");
         standalone.send(":quit\r");
         standalone.child.wait().unwrap();
 
@@ -2291,7 +2291,7 @@ with sqlite3.connect("data/naive.db") as db:
         }
         let resume = Resume(host);
         let mut reopened = agent.open();
-        reopened.wait("read only");
+        wait_visible(&reopened, &mut screen(), "read only");
         assert!(agent.stop(false).contains("--force"));
         assert!(Agent::alive(&pid));
         assert_eq!(agent.stop(true).trim(), "Naive stopped");
@@ -2311,7 +2311,12 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.child.wait().unwrap();
 
         let mut terminal = agent.open();
-        wait_visible(&terminal, &mut screen(), "first-reply");
+        wait_screen(
+            &terminal,
+            &mut screen(),
+            "restored first-reply and recovered-tail",
+            |visible| visible.contains("first-reply") && visible.contains("recovered-tail"),
+        );
         terminal.send("i");
         terminal.wait("INSERT");
         terminal.paste("again");

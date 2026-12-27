@@ -3449,7 +3449,7 @@ mod async_tests {
                 conversation: conversation.clone(),
                 result: Ok(vec![naive_core::HistoricalTurn {
                     provider_change: None,
-                    notice: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt,
                     items: vec![],

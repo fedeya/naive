@@ -1194,7 +1194,7 @@ mod tests {
             result: Ok((0..count)
                 .map(|n| HistoricalTurn {
                     provider_change: None,
-                    notice: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt: n.to_string(),
                     items: vec![],
@@ -1247,7 +1247,7 @@ mod tests {
             older: Some("more".into()),
             result: Ok(vec![HistoricalTurn {
                 provider_change: None,
-                notice: None,
+                native_turn_id: None,
                 duration_ms: None,
                 prompt: "wrapped ".repeat(500),
                 items: vec![],
@@ -1334,7 +1334,7 @@ mod tests {
                 older: None,
                 result: Ok(vec![HistoricalTurn {
                     provider_change: None,
-                    notice: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt: "Show the palette".into(),
                     items: vec![ItemSnapshot {
@@ -1465,7 +1465,7 @@ mod tests {
                 older: Some("older".into()),
                 result: Ok(vec![HistoricalTurn {
                     provider_change: None,
-                    notice: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt,
                     items: vec![command],
@@ -1717,7 +1717,7 @@ mod tests {
             result: Ok((0..count)
                 .map(|_| HistoricalTurn {
                     provider_change: None,
-                    notice: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt: prompt.into(),
                     items: vec![item()],

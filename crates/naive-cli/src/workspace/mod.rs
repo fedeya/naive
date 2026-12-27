@@ -950,7 +950,7 @@ mod tests {
                 older: Some("cursor-1".into()),
                 result: Ok(vec![naive_client::HistoricalTurn {
                     provider_change: None,
-                    notice: None,
+                    native_turn_id: None,
                     prompt: "first".into(),
                     items: Vec::new(),
                     outcome: naive_client::Outcome::Completed,

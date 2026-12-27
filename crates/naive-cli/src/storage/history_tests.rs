@@ -71,15 +71,39 @@ async fn page(
     expected: &[(&str, Option<&str>, &str, Option<&str>)],
 ) {
     assert!(local.saves.read(&local.app, &action));
+    deliver(local, loads, expected).await;
+}
+
+fn past(prompt: &str) -> HistoricalTurn {
+    HistoricalTurn {
+        provider_change: None,
+        native_turn_id: None,
+        prompt: prompt.into(),
+        items: vec![],
+        outcome: Outcome::Completed,
+        duration_ms: None,
+    }
+}
+
+async fn next(local: &mut LocalWorkspace, loads: &mut Loads) -> Route {
+    loop {
+        if let SyncEvent::History(load) = local.synced.recv().await.expect("storage writer") {
+            let route = loads.advance(&local.app, &local.saves, load);
+            if !matches!(route, Route::Message(Msg::Wake)) {
+                return route;
+            }
+        }
+    }
+}
+
+async fn deliver(
+    local: &mut LocalWorkspace,
+    loads: &mut Loads,
+    expected: &[(&str, Option<&str>, &str, Option<&str>)],
+) {
     let mut responses = expected.iter();
     loop {
-        let Some(event) = local.synced.recv().await else {
-            panic!("writer stopped")
-        };
-        let SyncEvent::History(load) = event else {
-            continue;
-        };
-        let msg = match loads.advance(&local.app, *load) {
+        let msg = match next(local, loads).await {
             Route::Message(msg) => msg,
             Route::Provider(Action::LoadHistory {
                 session,
@@ -95,16 +119,9 @@ async fn page(
                     session,
                     conversation,
                     older: older.map(str::to_owned),
-                    result: Ok(vec![HistoricalTurn {
-                        provider_change: None,
-                        notice: None,
-                        prompt: prompt.into(),
-                        items: vec![],
-                        outcome: Outcome::Completed,
-                        duration_ms: None,
-                    }]),
+                    result: Ok(prompt.split('|').map(past).collect()),
                 });
-                let Route::Message(msg) = loads.provider(&local.app, &local.saves, msg) else {
+                let Route::Message(msg) = loads.provider(&mut local.app, &local.saves, msg) else {
                     panic!()
                 };
                 msg
@@ -127,7 +144,20 @@ async fn adopted_turn_and_provider_switches_reopen_without_provider_calls() {
     let mut local = open(dir.path()).await.unwrap();
     local.app.open("/work".into());
     let id = local.app.current().unwrap().id;
-    let live = start(&mut local, id, "codex", "first");
+    local
+        .app
+        .workspace_mut()
+        .set_backend(id, "codex".into(), false);
+    let Effect::Agent(Action::Submit(mut submission)) =
+        local.app.submit_shared(id, "first".into(), None)
+    else {
+        panic!()
+    };
+    submission.text = "rewritten by before_submit".into();
+    let mut live = LiveTurn::submitted("codex".into(), &submission);
+    live.apply(Change::Started(thread("codex")));
+    step(&mut local, submission.run, Change::Started(thread("codex")));
+    let first_uuid = live.uuid();
     close(local).await;
     let mut local = open(dir.path()).await.unwrap();
     let run = local.app.adopt(id, live).unwrap();
@@ -157,6 +187,7 @@ async fn adopted_turn_and_provider_switches_reopen_without_provider_calls() {
         ["first", "second", "third"]
     );
     assert!(s.turns.iter().all(|t| t.items[0].text == "reply"));
+    assert_eq!(s.turns[0].uuid, first_uuid);
     assert_eq!(s.turns[0].provider_change, None);
     assert_eq!(
         s.turns[1].provider_change,
@@ -229,6 +260,12 @@ async fn import_resumes_below_native_turns_and_stops_at_exhaustion() {
 
 #[tokio::test]
 async fn repeated_provider_segments_resume_after_each_reopen() {
+    for paginated in [true, false] {
+        segments(paginated).await;
+    }
+}
+
+async fn segments(paginated: bool) {
     use naive_client::Segment;
     let dir = tempfile::tempdir().unwrap();
     let mut initial = App::default();
@@ -257,28 +294,44 @@ async fn repeated_provider_segments_resume_after_each_reopen() {
         .unwrap();
     drop(store);
     for (i, response) in [
-        ("codex", None, "last", Some("earlier")),
+        if paginated {
+            ("codex", None, "last", Some("earlier"))
+        } else {
+            ("codex", None, "first|last", None)
+        },
         ("claude", None, "middle", None),
-        ("codex", Some("earlier"), "first", None),
+        if paginated {
+            ("codex", Some("earlier"), "first", None)
+        } else {
+            ("codex", None, "first|last|added", None)
+        },
     ]
     .into_iter()
     .enumerate()
     {
         let mut local = open(dir.path()).await.unwrap();
         let mut loads = Loads::default();
-        let request = local.app.workspace_mut().load_recent(id, i + 1).unwrap();
+        let request = local
+            .app
+            .workspace_mut()
+            .load_recent(id, i + 1 + usize::from(!paginated && i > 0))
+            .unwrap();
         page(&mut local, &mut loads, request, &[response]).await;
         let s = &local.app.sessions()[id.index()];
-        assert_eq!(s.turns.len(), i + 1);
-        assert_eq!(s.turns[0].prompt, response.2);
+        assert_eq!(s.turns.len(), i + 1 + usize::from(!paginated && i > 0));
+        assert_eq!(s.turns[0].prompt, ["last", "middle", "first"][i]);
         assert_eq!(s.has_older(), i < 2);
         assert_eq!(s.turns[0].provider_change.is_some(), i < 2);
+        if i == 0 && !paginated {
+            let run = start(&mut local, id, "codex", "added").run();
+            finish(&mut local, run);
+        }
         close(local).await;
     }
 }
 
 #[tokio::test]
-async fn another_clients_lock_allows_reading_but_blocks_backfill() {
+async fn backfill_is_shared_even_while_another_client_owns_the_draft() {
     let dir = tempfile::tempdir().unwrap();
     let mut owner = open(dir.path()).await.unwrap();
     let (id, _) = owner
@@ -319,12 +372,276 @@ async fn another_clients_lock_allows_reading_but_blocks_backfill() {
     assert_eq!(reader.app.sessions()[id.index()].turns.len(), 2);
     close(reader).await;
     let request = owner.app.workspace_mut().load_history(id).unwrap();
+    page(&mut owner, &mut Loads::default(), request, &[]).await;
+    close(owner).await;
+}
+
+fn reply(
+    local: &mut LocalWorkspace,
+    loads: &mut Loads,
+    session: SessionId,
+    result: Result<Vec<HistoricalTurn>, String>,
+) -> Msg {
+    let msg = Msg::Agent(AgentEvent::History {
+        session,
+        conversation: thread("codex"),
+        older: None,
+        result,
+    });
+    let Route::Message(msg) = loads.provider(&mut local.app, &local.saves, msg) else {
+        panic!()
+    };
+    msg
+}
+
+#[tokio::test]
+async fn orphan_tail_is_reconciled_once_and_never_consumes_an_unrelated_reply() {
+    for result in [
+        Ok(vec![past("lost")]),
+        Ok(vec![past("other")]),
+        Err("offline".into()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut local = open(dir.path()).await.unwrap();
+        local.app.open("/work".into());
+        let id = local.app.current().unwrap().id;
+        let key = start(&mut local, id, "codex", "lost").uuid();
+        close(local).await;
+        let mut local = open(dir.path()).await.unwrap();
+        let mut loads = Loads::default();
+        let action = local.app.workspace_mut().load_history(id).unwrap();
+        assert!(local.saves.read(&local.app, &action));
+        assert!(matches!(
+            next(&mut local, &mut loads).await,
+            Route::Provider(Action::LoadHistory {
+                limit: 1,
+                follow: false,
+                cursor: None,
+                ..
+            })
+        ));
+        let found = result.as_ref().is_ok_and(|turns| turns[0].prompt == "lost");
+        assert!(matches!(
+            reply(&mut local, &mut loads, id, result),
+            Msg::Wake
+        ));
+        deliver(&mut local, &mut loads, &[]).await;
+        assert_eq!(local.app.current().unwrap().activity, 1);
+        close(local).await;
+        let mut local = open(dir.path()).await.unwrap();
+        let action = local.app.workspace_mut().load_recent(id, 0).unwrap();
+        page(&mut local, &mut loads, action, &[]).await;
+        let [turn] = local.app.current().unwrap().turns.as_slice() else {
+            panic!()
+        };
+        assert_eq!(turn.uuid, key);
+        assert_eq!(turn.prompt, "lost");
+        assert_eq!(
+            turn.status,
+            Status::Finished(if found {
+                Outcome::Completed
+            } else {
+                Outcome::Interrupted
+            })
+        );
+        close(local).await;
+    }
+}
+
+#[tokio::test]
+async fn follow_refreshes_stored_rows_and_an_acknowledgement_lost_after_join_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    let run = start(&mut local, id, "codex", "old").run();
+    step(&mut local, run, Change::Notice("temporary".into()));
+    assert!(
+        local
+            .app
+            .current()
+            .unwrap()
+            .latest()
+            .unwrap()
+            .notice
+            .is_some()
+    );
+    finish(&mut local, run);
+    assert!(
+        local
+            .app
+            .current()
+            .unwrap()
+            .latest()
+            .unwrap()
+            .notice
+            .is_none()
+    );
+    let mut loads = Loads::default();
+    for _ in 0..2 {
+        let Effect::Agent(action) = local.app.follow_history(id) else {
+            panic!()
+        };
+        assert!(local.saves.read(&local.app, &action));
+        assert!(matches!(
+            next(&mut local, &mut loads).await,
+            Route::Provider(Action::LoadHistory {
+                follow: true,
+                cursor: None,
+                ..
+            })
+        ));
+        let msg = reply(
+            &mut local,
+            &mut loads,
+            id,
+            Ok(vec![past("old"), past("new")]),
+        );
+        local.app.update(msg);
+        let s = local.app.current().unwrap();
+        assert_eq!(s.turns.len(), 2);
+        assert_eq!(s.turns[0].items[0].text, "reply");
+        assert_eq!(s.turns[1].prompt, "new");
+    }
+    let run = RunId {
+        session: id,
+        index: 2,
+    };
+    let mut live = LiveTurn::joined(run, thread("codex"), "joined".into());
+    step(
+        &mut local,
+        run,
+        Change::Joined(thread("codex"), "joined".into()),
+    );
+    let uuid = local.app.current().unwrap().latest().unwrap().uuid;
+    live.identify(Some(uuid), None);
+    finish(&mut local, run);
+    live.apply(Change::Finished(Outcome::Completed));
+    let activity = local.app.current().unwrap().activity;
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    assert!(local.app.adopt(id, live).is_none());
+    let action = local.app.workspace_mut().load_recent(id, 0).unwrap();
+    page(&mut local, &mut loads, action, &[]).await;
+    let s = local.app.current().unwrap();
+    assert_eq!(s.activity, activity);
+    assert_eq!(s.turns.len(), 3);
+    assert_eq!(s.turns[2].uuid, uuid);
+    close(local).await;
+}
+
+#[tokio::test]
+async fn a_live_finish_while_the_provider_is_reading_is_not_imported_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let (id, _) = local
+        .app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                conversation: Some(thread("codex")),
+                background: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    local.saves.queue(&local.app);
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    let run = RunId::session(id);
+    let live = LiveTurn::joined(run, thread("codex"), "live".into());
+    let uuid = live.uuid();
+    let mut live = live;
+    live.identify(None, Some("current".into()));
+    local.app.adopt(id, live).unwrap();
+    local.saves.adopted(&local.app);
+    let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
+    assert!(local.saves.read(&local.app, &request));
+    let mut loads = Loads::default();
+    assert!(matches!(
+        next(&mut local, &mut loads).await,
+        Route::Provider(_)
+    ));
+    finish(&mut local, run);
+    assert!(matches!(
+        reply(
+            &mut local,
+            &mut loads,
+            id,
+            Ok(vec![
+                HistoricalTurn {
+                    native_turn_id: Some("past".into()),
+                    ..past("live")
+                },
+                HistoricalTurn {
+                    native_turn_id: Some("current".into()),
+                    ..past("rewritten")
+                }
+            ])
+        ),
+        Msg::Wake
+    ));
+    deliver(&mut local, &mut loads, &[]).await;
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
+    page(&mut local, &mut loads, request, &[]).await;
+    let turns = &local.app.sessions()[id.index()].turns;
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].native_turn_id.as_deref(), Some("past"));
+    assert_eq!(turns[1].native_turn_id.as_deref(), Some("current"));
+    assert_eq!(turns[1].uuid, uuid);
+    close(local).await;
+}
+
+#[tokio::test]
+async fn older_disconnect_across_segments_releases_pending_load_and_sqlite_cursor_stays_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let (id, Effect::Agent(action)) = local
+        .app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                conversation: Some(thread("codex")),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut loads = Loads::default();
     page(
-        &mut owner,
-        &mut Loads::default(),
-        request,
-        &[("codex", None, "latest", None)],
+        &mut local,
+        &mut loads,
+        action,
+        &[("codex", None, "one", Some("native"))],
     )
     .await;
-    close(owner).await;
+    let run = start(&mut local, id, "claude", "two").run();
+    finish(&mut local, run);
+    let action = local.app.workspace_mut().load_older(id).unwrap();
+    assert!(local.saves.read(&local.app, &action));
+    assert!(
+        matches!(next(&mut local,&mut loads).await,Route::Provider(Action::LoadHistory{cursor:Some(c),..}) if c=="native")
+    );
+    let Route::Message(msg) = loads.provider(
+        &mut local.app,
+        &local.saves,
+        Msg::Disconnected("codex".into(), "offline".into()),
+    ) else {
+        panic!()
+    };
+    local.app.update(msg);
+    assert!(loads.pending.is_empty());
+    let s = &local.app.sessions()[id.index()];
+    assert!(!s.loading_older && s.older_failed);
+    local.app.update(Msg::StorageFailed);
+    let request = local.app.workspace_mut().load_older(id).unwrap();
+    assert!(!local.saves.read(&local.app, &request));
+    assert!(matches!(request, Action::LoadHistory { cursor: None, .. }));
+    close(local).await;
 }

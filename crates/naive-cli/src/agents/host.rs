@@ -344,13 +344,17 @@ impl Agents {
             run,
             change,
             duration_ms,
+            native_turn_id,
+            joined_uuid,
         } = event
         {
             if let Change::Joined(conversation, prompt) = change {
                 self.next = self.next.max(run.index + 1);
-                let turn = LiveTurn::joined(run, conversation, prompt);
+                let mut turn = LiveTurn::joined(run, conversation, prompt);
+                turn.identify(joined_uuid, native_turn_id);
                 self.live.insert(run, turn);
             } else if let Some(turn) = self.live.get_mut(&run).filter(|t| t.outcome.is_none()) {
+                turn.identify(joined_uuid, native_turn_id);
                 turn.apply_timed(change, duration_ms);
                 if self.client.is_none() && turn.outcome.is_some() {
                     self.waiting = Instant::now() + RESULTS;
@@ -937,6 +941,8 @@ mod tests {
                 _,
                 AgentEvent::Turn {
                     change: Change::Finished(Outcome::Completed),
+                    joined_uuid: None,
+                    native_turn_id: None,
                     duration_ms: Some(154000),
                     ..
                 }

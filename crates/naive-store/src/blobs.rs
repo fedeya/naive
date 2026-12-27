@@ -17,7 +17,7 @@ pub fn spill(dir: &Path, text: &str) -> io::Result<Option<String>> {
 pub fn write(dir: &Path, bytes: &[u8]) -> io::Result<String> {
     let hash = blake3::hash(bytes).to_hex().to_string();
     let path = dir.join(&hash);
-    if !path.try_exists()? {
+    if payload(dir, &hash, bytes.len()).is_err() {
         super::private_dir(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         file.write_all(&zstd::bulk::compress(bytes, 3)?)?;
@@ -38,4 +38,37 @@ pub fn payload(dir: &Path, hash: &str, max: usize) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("Invalid history blob"));
     }
     Ok(bytes)
+}
+
+pub async fn guard(dir: &Path, deleting: bool) -> sqlx::Result<fs::File> {
+    let path = dir.with_extension("lock");
+    tokio::task::spawn_blocking(move || {
+        let file = super::private_file(&path)?;
+        if deleting {
+            file.lock()?;
+        } else {
+            file.lock_shared()?;
+        }
+        Ok(file)
+    })
+    .await
+    .map_err(|e| sqlx::Error::Protocol(e.to_string()))?
+}
+
+pub async fn remove(dir: &Path, hashes: Vec<String>, guard: fs::File) -> sqlx::Result<()> {
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        for hash in hashes {
+            if blake3::Hash::from_hex(&hash).is_ok()
+                && let Err(e) = fs::remove_file(dir.join(hash))
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(e.into());
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| sqlx::Error::Protocol(e.to_string()))?
 }

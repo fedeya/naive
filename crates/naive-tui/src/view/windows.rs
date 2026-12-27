@@ -2476,7 +2476,7 @@ fn links_follow_their_message_when_older_turns_arrive() {
     use naive_client::{ConversationRef, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus};
     let turn = |id: &str, line: usize| HistoricalTurn {
         provider_change: None,
-        notice: None,
+        native_turn_id: None,
         duration_ms: None,
         prompt: "Look".into(),
         items: vec![ItemSnapshot {
@@ -2558,7 +2558,7 @@ fn prepend_selection(whole: bool) {
                 older: older.map(Into::into),
                 result: Ok(vec![HistoricalTurn {
                     provider_change: None,
-                    notice: None,
+                    native_turn_id: None,
                     prompt: prompt.into(),
                     duration_ms: None,
                     outcome: Outcome::Completed,
@@ -2738,7 +2738,7 @@ fn reading_position(large: bool) {
         older: None,
         result: Ok(vec![naive_client::HistoricalTurn {
             provider_change: None,
-            notice: None,
+            native_turn_id: None,
             prompt: "Read".into(),
             duration_ms: None,
             outcome: Outcome::Completed,
@@ -2831,7 +2831,7 @@ fn paged_screen(turns: usize) -> (Screen, impl Fn(&mut Screen, Option<&str>, usi
     let page = move |screen: &mut Screen, older: Option<&str>, turns: usize| {
         let turn = |i: usize| HistoricalTurn {
             provider_change: None,
-            notice: None,
+            native_turn_id: None,
             duration_ms: None,
             prompt: format!(
                 "{} {i:03}",

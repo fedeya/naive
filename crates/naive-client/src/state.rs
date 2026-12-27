@@ -501,7 +501,7 @@ mod tests {
                 conversation,
                 result: Ok(vec![HistoricalTurn {
                     provider_change: None,
-                    notice: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt: "test".into(),
                     items,

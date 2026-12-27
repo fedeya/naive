@@ -854,7 +854,7 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
                 result: Ok((0..turns)
                     .map(|_| HistoricalTurn {
                         provider_change: None,
-                        notice: None,
+                        native_turn_id: None,
                         duration_ms: None,
                         prompt: "question".into(),
                         items: vec![],
@@ -931,7 +931,7 @@ async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
         older: Some("before".into()),
         result: Ok(vec![HistoricalTurn {
             provider_change: None,
-            notice: None,
+            native_turn_id: None,
             duration_ms: None,
             prompt: "work".into(),
             items: vec![],
@@ -1120,7 +1120,7 @@ async fn restoring_a_window_across_handovers_reads_each_thread_in_order() {
                 older: older.map(String::from),
                 result: Ok(vec![HistoricalTurn {
                     provider_change: None,
-                    notice: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt: prompt.into(),
                     items: vec![],
@@ -1211,6 +1211,18 @@ async fn history_migrates_v16_and_separates_imports_from_new_sessions() {
         .execute(&mut conn)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO sessions(id,directory,draft,uuid) VALUES(1,x'62','existing',?)")
+        .bind(naive_client::Uuid::now_v7())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO conversations(id,session_id,provider,native_id) VALUES(41,1,'codex','legacy');
+        UPDATE sessions SET active_conversation_id=41 WHERE id=1;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
     conn.close().await.unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
     assert_eq!(
@@ -1234,9 +1246,22 @@ async fn history_migrates_v16_and_separates_imports_from_new_sessions() {
     .unwrap();
     assert_eq!(
         flags,
-        [(false, 0, false), (false, 0, false), (true, 0, true)]
+        [
+            (true, 0, true),
+            (false, 0, false),
+            (false, 0, false),
+            (true, 0, true)
+        ]
     );
     assert_eq!(db.load().await.unwrap().sessions[0].draft, "legacy");
+    let columns = sqlx::query_scalar::<_, String>("SELECT name FROM pragma_index_list('turns')")
+        .fetch_all(&mut db.connection)
+        .await
+        .unwrap();
+    for indexed in ["session", "conversation", "parent"] {
+        assert!(columns.contains(&format!("idx_turns_{indexed}")));
+    }
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pragma_foreign_key_list('turn_items') WHERE [from]='text_blob' AND [table]='blobs'").fetch_one(&mut db.connection).await.unwrap(),1);
 }
 
 #[tokio::test]
@@ -1263,7 +1288,7 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
     db.save_history(
         &SavedState::default(),
         &started,
-        vec![Boundary::capture(app.current().unwrap(), false).unwrap()],
+        vec![Boundary::capture(app.current().unwrap()).unwrap()],
     )
     .await
     .unwrap();
@@ -1278,7 +1303,7 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
     db.save_history(
         &started,
         &started,
-        vec![Boundary::capture(app.current().unwrap(), true).unwrap()],
+        vec![Boundary::capture(app.current().unwrap()).unwrap()],
     )
     .await
     .unwrap();
@@ -1311,12 +1336,14 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
     app.update(Msg::Agent(AgentEvent::Turn {
         run,
         change: Change::Finished(Outcome::Failed("oops".into())),
+        joined_uuid: None,
+        native_turn_id: None,
         duration_ms: Some(52),
     }));
     db.save_history(
         &started,
         &app.saved_state(),
-        vec![Boundary::capture(app.current().unwrap(), false).unwrap()],
+        vec![Boundary::capture(app.current().unwrap()).unwrap()],
     )
     .await
     .unwrap();
@@ -1386,6 +1413,18 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
         .unwrap(),
         2
     );
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file(&path).unwrap();
+        } else {
+            fs::write(&path, b"corrupt").unwrap();
+        }
+        let (page, _) = db.history(uuid, session, i64::MAX, 10).await.unwrap();
+        assert_eq!(page.turns[0].items[0].text, inline);
+        assert!(page.turns[0].items[1].text.contains("unavailable"));
+        assert_eq!(blobs::write(&db.blobs, large.as_bytes()).unwrap(), hash);
+        assert_eq!(blobs::read(&db.blobs, &hash).unwrap(), large);
+    }
     let insert = "INSERT INTO turns(uuid,session_id,seq,prompt,status,parent_turn_id) VALUES(?,0,1,'replacement','running',?)";
     assert!(
         sqlx::query(insert)
@@ -1417,6 +1456,14 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
     deleted.sessions[0].deleted = true;
     assert!(db.locks.acquire_key(0).unwrap());
     db.save(&before, &deleted).await.unwrap();
+    assert!(!path.exists());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM blobs")
+            .fetch_one(&mut db.connection)
+            .await
+            .unwrap(),
+        0
+    );
     assert_eq!(
         sqlx::query_as::<_, (i64, i64, i64)>(
             "SELECT (SELECT count(*)
@@ -1458,7 +1505,7 @@ async fn imported_media_is_tracked_and_backfill_sequences_decrease() {
             RunId::session(s.id),
             HistoricalTurn {
                 provider_change: None,
-                notice: None,
+                native_turn_id: None,
                 prompt: next.to_string(),
                 duration_ms: None,
                 outcome: Outcome::Completed,
@@ -1483,6 +1530,20 @@ async fn imported_media_is_tracked_and_backfill_sequences_decrease() {
     let (page, missing) = db.history(s.uuid, s.id, i64::MAX, 5).await.unwrap();
     assert!(missing.is_none());
     assert_eq!(page.turns[0].items[0].info.data, media);
+    for kind in ["image", "data"] {
+        let hash: String = sqlx::query_scalar("SELECT hash FROM blobs WHERE kind=?")
+            .bind(kind)
+            .fetch_one(&mut db.connection)
+            .await
+            .unwrap();
+        fs::remove_file(db.blobs.join(hash)).unwrap();
+        let (restored, _) = db.history(s.uuid, s.id, i64::MAX, 5).await.unwrap();
+        assert_eq!(restored.turns.len(), 2);
+        assert_eq!(
+            restored.turns[0].items[0].info.data.is_null(),
+            kind == "data"
+        );
+    }
     let rows: Vec<(i64, String, bool, i64)> = sqlx::query_as(
         "SELECT t.seq,t.prompt,i.data_json IS NULL,count(b.hash)
          FROM turns t JOIN turn_items i ON i.turn_id=t.id JOIN turn_blobs b ON b.turn_id=t.id
@@ -1501,4 +1562,77 @@ async fn imported_media_is_tracked_and_backfill_sequences_decrease() {
         .unwrap(),
         (true, -2)
     );
+}
+
+#[tokio::test]
+async fn competing_backfills_do_not_claim_the_draft_or_delete_shared_text() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, SessionLocks, Turn};
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Store::open(dir.path()).await.unwrap();
+    let mut state = two_projects();
+    state.sessions[1].conversation = Some(reference("codex", "b"));
+    first.save(&SavedState::default(), &state).await.unwrap();
+    drop(first);
+    let mut reader = Store::open(dir.path()).await.unwrap();
+    let (app, _) = App::restore(reader.load().await.unwrap());
+    let mut editor = Store::open(dir.path()).await.unwrap();
+    editor.load().await.unwrap();
+    let body = "shared".repeat(12000);
+    let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+    for s in app.sessions() {
+        let thread = s.conversation.as_ref().unwrap();
+        let (_, pending) = reader.history(s.uuid, s.id, i64::MAX, 1).await.unwrap();
+        assert_eq!(pending.unwrap().next, 0);
+        assert!(!reader.locks.owned(s.uuid));
+        reader
+            .backfill(s.uuid, reference("codex", "removed"), 0, None, vec![])
+            .await
+            .unwrap();
+        let make = || {
+            Turn::stored(
+                RunId::session(s.id),
+                HistoricalTurn {
+                    prompt: "entry".into(),
+                    provider_change: None,
+                    native_turn_id: Some("source".into()),
+                    duration_ms: None,
+                    outcome: Outcome::Completed,
+                    items: vec![ItemSnapshot {
+                        id: "item".into(),
+                        info: ItemInfo::message(ItemStatus::Completed),
+                        text: Some(body.clone()),
+                    }],
+                },
+                None,
+            )
+        };
+        reader
+            .backfill(
+                s.uuid,
+                thread.clone(),
+                0,
+                Some(Default::default()),
+                vec![make()],
+            )
+            .await
+            .unwrap();
+        assert!(editor.locks.acquire(s.uuid));
+        editor
+            .backfill(s.uuid, thread.clone(), 0, None, vec![make()])
+            .await
+            .unwrap();
+        let (page, pending) = reader.history(s.uuid, s.id, i64::MAX, 5).await.unwrap();
+        assert_eq!(pending.unwrap().next, -1);
+        assert_eq!(page.turns.len(), 1);
+        assert_eq!(page.turns[0].native_turn_id.as_deref(), Some("source"));
+    }
+    for i in 0..2 {
+        let before = editor.load().await.unwrap();
+        state.sessions[i].deleted = true;
+        editor.save(&before, &state).await.unwrap();
+        assert_eq!(reader.blobs.join(&hash).exists(), i == 0);
+        if i == 0 {
+            assert_eq!(blobs::read(&reader.blobs, &hash).unwrap(), body);
+        }
+    }
 }

@@ -280,21 +280,32 @@ impl UserData for Run {
             }
             run.emit(lua, Change::Activity(key))
         });
-        methods.add_method_mut("started", |lua, run, native_id: String| {
-            if native_id.is_empty() || run.expected.as_ref().is_some_and(|id| id != &native_id) {
-                return Err(mlua::Error::runtime(
-                    "Backend returned a different conversation",
-                ));
-            }
-            run.expected = Some(native_id.clone());
-            run.emit(
-                lua,
-                Change::Started(ConversationRef {
-                    provider: run.provider.clone(),
-                    native_id,
-                }),
-            )
-        });
+        methods.add_method_mut(
+            "started",
+            |lua, run, (native_id, native_turn_id): (String, Option<String>)| {
+                if native_id.is_empty() || run.expected.as_ref().is_some_and(|id| id != &native_id)
+                {
+                    return Err(mlua::Error::runtime(
+                        "Backend returned a different conversation",
+                    ));
+                }
+                run.expected = Some(native_id.clone());
+                push(
+                    lua,
+                    Output::Event(AgentEvent::Turn {
+                        run: run.id,
+                        native_turn_id,
+                        joined_uuid: None,
+                        duration_ms: None,
+                        change: Change::Started(ConversationRef {
+                            provider: run.provider.clone(),
+                            native_id,
+                        }),
+                    }),
+                );
+                Ok(())
+            },
+        );
         methods.add_method_mut("title", |lua, run, text: String| {
             if let Some(native_id) = &run.expected
                 && let Some(title) = naive_core::valid_title(&text)
@@ -439,6 +450,8 @@ impl UserData for Run {
                 Output::Event(AgentEvent::Turn {
                     run: run.id,
                     change: Change::Finished(outcome(status, error)?),
+                    joined_uuid: None,
+                    native_turn_id: None,
                     duration_ms,
                 }),
             );
@@ -459,6 +472,7 @@ type HistoryReply = (
     Option<String>,
     Option<String>,
     Option<Function>,
+    Option<String>,
     Option<String>,
 );
 
@@ -497,7 +511,7 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
             }
             Ok(HistoricalTurn {
                 provider_change: None,
-                notice: None,
+                native_turn_id: turn.get("native_turn_id")?,
                 duration_ms: turn.get("duration_ms")?,
                 prompt: turn.get("prompt")?,
                 items,
@@ -794,7 +808,7 @@ impl Protocol {
                 let respond = self.capabilities.respond;
                 let legacy_decline = self.legacy_decline;
                 let done = self.lua.create_function(
-                    move |lua, (turns, error, older, live, prompt): HistoryReply| {
+                    move |lua, (turns, error, older, live, prompt, native_turn_id): HistoryReply| {
                         let result = match turns {
                             Some(turns) => Ok(history(lua, turns, root.to_str())?),
                             None => Err(error.unwrap_or_else(|| "History unavailable".into())),
@@ -836,13 +850,13 @@ impl Protocol {
                                 .push((id, handle.clone()));
                             push(
                                 lua,
-                                Output::Event(AgentEvent::turn(
-                                    id,
-                                    Change::Joined(
-                                        conversation.clone(),
-                                        prompt.unwrap_or_default(),
-                                    ),
-                                )),
+                                Output::Event(AgentEvent::Turn {
+                                    run: id,
+                                    native_turn_id,
+                                    duration_ms: None,
+                                    joined_uuid: Some(naive_core::Uuid::now_v7()),
+                                    change: Change::Joined(conversation.clone(), prompt.unwrap_or_default()),
+                                }),
                             );
                             live.call::<()>(handle)?;
                         }

@@ -57,11 +57,19 @@ pub struct Boundary {
     conversation: ConversationRef,
     turn: Turn,
     at: Option<i64>,
-    adopted: bool,
 }
 
 impl Boundary {
-    pub fn capture(session: &Session, adopted: bool) -> Option<Self> {
+    pub fn imported(uuid: Uuid, conversation: ConversationRef, turn: Turn) -> Self {
+        Self {
+            uuid,
+            conversation,
+            turn,
+            at: None,
+        }
+    }
+
+    pub fn capture(session: &Session) -> Option<Self> {
         if session.host.is_some() {
             return None;
         }
@@ -74,7 +82,6 @@ impl Boundary {
             conversation: session.conversation.clone()?,
             turn: turn.clone(),
             at: Some(now()),
-            adopted,
         })
     }
 }
@@ -216,26 +223,19 @@ impl Prepared {
         else {
             return Ok(());
         };
-        let running = matches!(self.change.turn.status, Status::Running);
-        if !running || self.change.adopted {
-            let existing: Option<i64> = sqlx::query_scalar(
-                "SELECT id
-                 FROM turns
-                 WHERE session_id=? AND conversation_id=? AND status='running'
-                 AND superseded_at IS NULL AND prompt=?
-                 ORDER BY seq DESC LIMIT 1",
-            )
-            .bind(session)
-            .bind(conversation)
-            .bind(&self.change.turn.prompt)
-            .fetch_optional(&mut *db)
-            .await?;
-            if let Some(id) = existing {
-                if running {
-                    return Ok(());
-                }
+        let previous = sqlx::query_as::<_, (i64, bool)>(
+            "SELECT id,status='running' AND superseded_at IS NULL
+             FROM turns WHERE session_id=? AND uuid=?",
+        )
+        .bind(session)
+        .bind(self.change.turn.uuid)
+        .fetch_optional(&mut *db)
+        .await?;
+        if let Some((id, running)) = previous {
+            if running {
                 return self.finish(db, id).await;
             }
+            return Ok(());
         }
         let seq: i64 = sqlx::query_scalar(
             "SELECT coalesce(max(seq),0)+1
@@ -259,14 +259,15 @@ impl Prepared {
         let turn = &self.change.turn;
         let id = sqlx::query_scalar(
             "INSERT INTO turns(uuid,session_id,seq,conversation_id,
-                 prompt,origin_json,status,started_at)
-                 VALUES(?,?,?,?,?,?,'running',?)
+                 native_turn_id,prompt,origin_json,status,started_at)
+                 VALUES(?,?,?,?,?,?,?,'running',?)
                  RETURNING id",
         )
-        .bind(Uuid::now_v7())
+        .bind(turn.uuid)
         .bind(session)
         .bind(seq)
         .bind(conversation)
+        .bind(&turn.native_turn_id)
         .bind(&turn.prompt)
         .bind(turn.origin.as_ref().map(|o| o.0.to_string()))
         .bind(self.change.at)
@@ -286,11 +287,11 @@ impl Prepared {
             Outcome::Failed(e) => ("failed", Some(e)),
         };
         sqlx::query(
-            "UPDATE turns SET status=?,error=?,notice=?,finished_at=?,duration_ms=? WHERE id=?",
+            "UPDATE turns SET status=?,error=?,native_turn_id=coalesce(?,native_turn_id),finished_at=?,duration_ms=? WHERE id=?",
         )
         .bind(status)
         .bind(error)
-        .bind(turn.notice)
+        .bind(turn.native_turn_id)
         .bind(self.change.at)
         .bind(
             turn.duration_ms
@@ -353,7 +354,8 @@ struct Row {
     provider: String,
     prompt: String,
     origin_json: Option<String>,
-    notice: Option<String>,
+    uuid: Uuid,
+    native_turn_id: Option<String>,
     status: String,
     error: Option<String>,
     duration_ms: Option<i64>,
@@ -370,7 +372,10 @@ impl StoredItem {
             _ => return Err(Error::Decode("Unknown item status".into())),
         };
         let data = if let Some(hash) = self.data_blob {
-            serde_json::from_slice(&blobs::payload(dir, &hash, 64 << 20)?).map_err(decode)?
+            blobs::payload(dir, &hash, 64 << 20)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
         } else {
             self.data_json
                 .map(|s| s.parse())
@@ -378,10 +383,13 @@ impl StoredItem {
                 .map_err(decode)?
                 .unwrap_or_default()
         };
-        let text = match self.text_blob {
-            Some(hash) => Some(blobs::read(dir, &hash)?),
-            None => self.text,
-        };
+        let text =
+            match self.text_blob {
+                Some(hash) => Some(blobs::read(dir, &hash).unwrap_or_else(|_| {
+                    "[Text unavailable: missing or corrupt history blob]".into()
+                })),
+                None => self.text,
+            };
         Ok(ItemSnapshot {
             id: self.item_id,
             info: ItemInfo {
@@ -396,7 +404,6 @@ impl StoredItem {
 }
 
 pub struct Backfill {
-    pub writable: bool,
     pub cursor: HistoryCursor,
     pub next: i64,
     pub native: Vec<(String, String, i64)>,
@@ -430,7 +437,7 @@ impl Store {
         };
         let mut rows = sqlx::query_as::<_, Row>(
             "SELECT t.id,t.seq,t.conversation_id,c.provider,t.prompt,
-                 t.origin_json,t.notice,t.status,t.error,t.duration_ms
+                 t.origin_json,t.uuid,t.native_turn_id,t.status,t.error,t.duration_ms
                  FROM turns t
                  JOIN conversations c ON c.id=t.conversation_id
                  WHERE t.session_id=? AND t.superseded_at IS NULL
@@ -479,7 +486,6 @@ impl Store {
                 cursor,
                 next,
                 native,
-                writable: self.locks.acquire(uuid),
             })
         } else {
             None
@@ -497,7 +503,13 @@ impl Store {
             .fetch_all(&mut *tx)
             .await?;
             if self.media.is_some() && items.iter().any(|i| i.data_blob.is_some()) {
-                graphics.extend(sqlx::query_scalar::<_,String>("SELECT hash FROM turn_blobs JOIN blobs USING(hash) WHERE turn_id=? AND kind='image'").bind(row.id).fetch_all(&mut *tx).await?);
+                let hashes = sqlx::query_scalar::<_, String>(
+                    "SELECT hash FROM turn_blobs JOIN blobs USING(hash) WHERE turn_id=? AND kind='image'",
+                )
+                .bind(row.id)
+                .fetch_all(&mut *tx)
+                .await?;
+                graphics.extend(hashes);
             }
             data.push((row, items));
         }
@@ -507,7 +519,9 @@ impl Store {
         let turns = tokio::task::spawn_blocking(move || {
             if let Some(media) = media {
                 for hash in graphics {
-                    (media.restore)(&blobs::payload(&dir, &hash, 64 << 20)?)?;
+                    if let Ok(bytes) = blobs::payload(&dir, &hash, 64 << 20) {
+                        let _ = (media.restore)(&bytes);
+                    }
                 }
             }
             let mut turns = Vec::new();
@@ -528,7 +542,7 @@ impl Store {
                     .collect::<Result<_>>()?;
                 let source = HistoricalTurn {
                     provider_change: None,
-                    notice: row.notice,
+                    native_turn_id: row.native_turn_id,
                     prompt: row.prompt,
                     outcome,
                     items,
@@ -542,6 +556,7 @@ impl Store {
                     source,
                     origin,
                 );
+                turn.uuid = row.uuid;
                 if let Some((id, provider)) = previous
                     && id != row.conversation_id
                 {
@@ -556,6 +571,8 @@ impl Store {
         .map_err(|e| Error::Protocol(e.to_string()))??;
         Ok((
             StoredPage {
+                join_index: None,
+                recovered: None,
                 session,
                 turns,
                 before,
@@ -573,9 +590,7 @@ impl Store {
         cursor: Option<HistoryCursor>,
         turns: Vec<Turn>,
     ) -> Result<()> {
-        if !self.locks.acquire(uuid) {
-            return Ok(());
-        }
+        let _guard = blobs::guard(&self.blobs, false).await?;
         let changes = turns
             .into_iter()
             .map(|turn| Boundary {
@@ -583,7 +598,6 @@ impl Store {
                 conversation: conversation.clone(),
                 turn,
                 at: None,
-                adopted: false,
             })
             .collect();
         let changes = prepare(&self.blobs, self.media, changes).await?;
@@ -605,18 +619,174 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(id) = id {
-            let cid = sqlx::query_scalar(
+            let Some(cid) = sqlx::query_scalar(
                 "SELECT id FROM conversations WHERE session_id=? AND provider=? AND native_id=?",
             )
             .bind(id)
             .bind(conversation.provider)
             .bind(conversation.native_id)
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            else {
+                return tx.rollback().await;
+            };
             for (i, change) in changes.into_iter().rev().enumerate() {
                 change.insert(&mut tx, id, cid, next - i as i64).await?;
             }
         }
         tx.commit().await
+    }
+}
+
+pub struct Orphan {
+    pub conversation: ConversationRef,
+    pub turn: Turn,
+}
+
+impl Orphan {
+    pub fn reconcile(mut self, uuid: Uuid, history: Vec<HistoricalTurn>) -> Boundary {
+        if let Some(source) = history
+            .into_iter()
+            .rev()
+            .find(|h| self.turn.matches_history(h))
+        {
+            let restored = Turn::historical(self.turn.id, source);
+            self.turn.items = restored.items;
+            self.turn.status = restored.status;
+            self.turn.duration_ms = restored.duration_ms;
+            self.turn.native_turn_id = restored.native_turn_id.or(self.turn.native_turn_id);
+        }
+        Boundary {
+            uuid,
+            conversation: self.conversation,
+            turn: self.turn,
+            at: Some(now()),
+        }
+    }
+}
+
+impl Store {
+    pub async fn committed(&mut self) -> Result<std::collections::HashMap<Uuid, Uuid>> {
+        let tails = sqlx::query_as(
+            "SELECT s.uuid,t.uuid FROM sessions s JOIN turns t ON t.id=(
+                 SELECT id FROM turns WHERE session_id=s.id AND superseded_at IS NULL
+                 AND seq>0 ORDER BY seq DESC LIMIT 1
+             ) WHERE NOT s.deleted AND t.status!='running'",
+        )
+        .fetch_all(&mut self.connection)
+        .await?;
+        Ok(tails.into_iter().collect())
+    }
+
+    pub async fn orphan(&mut self, uuid: Uuid, session: SessionId) -> Result<Option<Orphan>> {
+        let row = sqlx::query_as::<_, (Uuid, Option<String>, String, Option<String>, String, String)>(
+            "SELECT t.uuid,t.native_turn_id,t.prompt,t.origin_json,c.provider,c.native_id
+             FROM sessions s JOIN turns t ON t.id=(
+                 SELECT id FROM turns WHERE session_id=s.id AND superseded_at IS NULL AND seq>0 ORDER BY seq DESC LIMIT 1
+             ) JOIN conversations c ON c.id=t.conversation_id
+             WHERE s.uuid=? AND NOT s.deleted AND t.status='running'",
+        )
+        .bind(uuid)
+        .fetch_optional(&mut self.connection)
+        .await?;
+        let Some((key, native_turn_id, prompt, origin, provider, native_id)) = row else {
+            return Ok(None);
+        };
+        if self.locks.busy(uuid) || self.locks.reserved(uuid) {
+            return Ok(None);
+        }
+        let mut turn = Turn::stored(
+            RunId::session(session),
+            HistoricalTurn {
+                native_turn_id,
+                prompt,
+                provider_change: None,
+                duration_ms: None,
+                outcome: Outcome::Interrupted,
+                items: vec![],
+            },
+            origin
+                .map(|raw| serde_json::from_str(&raw).map(Origin))
+                .transpose()
+                .map_err(decode)?,
+        );
+        turn.uuid = key;
+        Ok(Some(Orphan {
+            conversation: ConversationRef {
+                provider,
+                native_id,
+            },
+            turn,
+        }))
+    }
+
+    pub async fn recover(&mut self, change: Boundary) -> Result<Option<(usize, i64)>> {
+        let uuid = change.uuid;
+        let key = change.turn.uuid;
+        let _guard = blobs::guard(&self.blobs, false).await?;
+        let mut prepared = prepare(&self.blobs, self.media, vec![change]).await?;
+        let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
+        if self.locks.busy(uuid) || self.locks.reserved(uuid) {
+            return Ok(None);
+        }
+        let Some(id) = sqlx::query_scalar(
+            "SELECT id FROM turns WHERE uuid=? AND status='running' AND superseded_at IS NULL",
+        )
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok(None);
+        };
+        if let Some(change) = prepared.pop() {
+            change.finish(&mut tx, id).await?;
+        }
+        let at = now() * 1000;
+        let activity: i64 = sqlx::query_scalar(
+            "UPDATE sessions SET activity=activity+1,updated_at=?1,completed_at=?1,
+             last_result=(SELECT status FROM turns WHERE id=?2) WHERE uuid=?3 RETURNING activity",
+        )
+        .bind(at)
+        .bind(id)
+        .bind(uuid)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some((activity as usize, at)))
+    }
+
+    pub async fn trim_native(
+        &mut self,
+        uuid: Uuid,
+        conversation: &ConversationRef,
+        page: &mut Vec<HistoricalTurn>,
+    ) -> Result<()> {
+        let keys = sqlx::query_as::<_, (Option<String>, String, Option<String>)>(
+            "SELECT t.native_turn_id,t.prompt,t.origin_json FROM turns t
+             JOIN sessions s ON s.id=t.session_id JOIN conversations c ON c.id=t.conversation_id
+             WHERE s.uuid=? AND c.provider=? AND c.native_id=? AND t.seq>0
+             AND t.superseded_at IS NULL AND t.status!='running' ORDER BY t.seq DESC",
+        )
+        .bind(uuid)
+        .bind(&conversation.provider)
+        .bind(&conversation.native_id)
+        .fetch_all(&mut self.connection)
+        .await?;
+        for (native, prompt, origin) in keys {
+            let origin = origin
+                .map(|raw| serde_json::from_str(&raw).map(Origin))
+                .transpose()
+                .map_err(decode)?;
+            if let Some(i) = page
+                .iter()
+                .rposition(|h| h.matches_prompt(native.as_deref(), &prompt, origin.as_ref()))
+            {
+                page.truncate(i);
+            }
+            if page.is_empty() {
+                break;
+            }
+        }
+        Ok(())
     }
 }

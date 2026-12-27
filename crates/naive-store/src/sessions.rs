@@ -208,12 +208,22 @@ impl Store {
         state: &SavedState,
         changes: Vec<super::Boundary>,
     ) -> sqlx::Result<()> {
+        let previous: std::collections::HashMap<_, _> =
+            before.sessions.iter().map(|s| (s.uuid, s)).collect();
+        let deleting = state
+            .sessions
+            .iter()
+            .any(|s| s.deleted && previous.get(&s.uuid).is_none_or(|old| !old.deleted));
+        let guard = if deleting || !changes.is_empty() {
+            Some(super::blobs::guard(&self.blobs, deleting).await?)
+        } else {
+            None
+        };
+        let mut candidates = Vec::new();
         let changes = super::history::prepare(&self.blobs, self.media, changes).await?;
         let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
         let mut keys = Vec::with_capacity(state.sessions.len());
         let mut created = Vec::new();
-        let previous: std::collections::HashMap<_, _> =
-            before.sessions.iter().map(|s| (s.uuid, s)).collect();
         for record in &state.sessions {
             let old = previous.get(&record.uuid).copied();
             if record.deleted {
@@ -222,6 +232,9 @@ impl Store {
                     && self.locks.owned(record.uuid)
                     && old.is_none_or(|o| !o.deleted)
                 {
+                    candidates.extend(sqlx::query_scalar::<_,String>(
+                        "SELECT DISTINCT hash FROM turn_blobs JOIN turns ON turns.id=turn_id WHERE session_id=?"
+                    ).bind(id).fetch_all(&mut *tx).await?);
                     delete(&mut tx, id).await?;
                 }
                 keys.push(key);
@@ -444,7 +457,19 @@ impl Store {
                 change.write(&mut tx).await?;
             }
         }
+        let mut orphaned = vec![];
+        for hash in candidates {
+            if sqlx::query("DELETE FROM blobs WHERE hash=?1 AND NOT EXISTS (SELECT 1 FROM turn_blobs WHERE hash=?1)")
+                .bind(&hash).execute(&mut *tx).await?.rows_affected() != 0 {
+                orphaned.push(hash);
+            }
+        }
         tx.commit().await?;
+        if let Some(guard) = guard
+            && !orphaned.is_empty()
+        {
+            super::blobs::remove(&self.blobs, orphaned, guard).await?;
+        }
         for (uuid, id) in created {
             self.locks.bind(uuid, id);
         }

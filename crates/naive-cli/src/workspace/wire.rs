@@ -109,6 +109,8 @@ impl Outbox {
             AgentEvent::Turn {
                 run,
                 change: Change::Delta { item, text },
+                joined_uuid: None,
+                native_turn_id: None,
                 duration_ms: None,
             },
         ) = event
