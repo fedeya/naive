@@ -112,7 +112,9 @@ Return a `Naive.RemoteRoute` with at least one of these fields.
 - `tcp` is a direct endpoint such as `"desk.example:4281"`, `"127.0.0.1:4281"` or `"[fd7a::1]:4281"`. Naive enables `TCP_NODELAY` and starts no relay process.
 - `command` is an argument list for a program whose stdin and stdout carry the connection. Put secrets in its optional `env` table, since other users can read program arguments.
 
-With both fields, Naive tries TCP for up to three seconds (20 seconds with TCP alone). It runs the command only if name resolution or connection fails or times out. Once TCP connects, any handshake or pairing error ends that attempt. For automatic pairing, both paths must reach the same authenticated destination. The bundled Tailscale transport uses the verified IPv4 address for both TCP and `tailscale nc` during automatic pairing.
+With TCP alone, the connection and handshake share a 20-second deadline. With both fields, Naive tries TCP for up to three seconds. It runs the command only if name resolution or connection fails or times out. Once TCP connects, any handshake or pairing error ends that attempt.
+
+For automatic pairing, every route must authenticate the destination before Naive trusts the first key. The bundled Tailscale transport uses only `tailscale nc` with the verified personal IPv4 address for this step. In userspace networking mode the OS may route that address outside the tailnet. Code pairing and connections with a pinned key try TCP first and keep `tailscale nc` as a fallback.
 
 Transport functions run in an [action](ui.md#async-actions), so they can call `naive.system` to prepare the way. Raise an error with a reason when something fails.
 

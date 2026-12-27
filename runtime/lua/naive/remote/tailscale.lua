@@ -142,7 +142,7 @@ function M.connect(to, port, auto)
     if not destination then
       return
     end
-    to = destination
+    return { command = { "tailscale", "nc", destination, tostring(port) } }
   end
   local host = to:find(":", 1, true) and not to:match("^%[.*%]$") and "[" .. to .. "]" or to
   return { tcp = host .. ":" .. port, command = { "tailscale", "nc", to, tostring(port) } }

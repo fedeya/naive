@@ -12,7 +12,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, DuplexStream, join},
     net::TcpStream,
     process::{Child, Command},
-    time::{Duration, timeout},
+    time::{Duration, Instant, timeout, timeout_at},
 };
 
 use crate::{
@@ -68,6 +68,14 @@ trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 impl Route {
+    fn answer_deadline(&self, started: Instant) -> Instant {
+        if self.command.is_empty() {
+            started + ANSWER
+        } else {
+            Instant::now() + ANSWER
+        }
+    }
+
     async fn open(&self) -> io::Result<(Option<Call>, Box<dyn Stream>)> {
         let mut failure = None;
         if let Some(addr) = self.tcp.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -81,11 +89,11 @@ impl Route {
                 .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
             {
                 Ok(stream) => {
-                    stream.set_nodelay(true)?;
+                    stream.set_nodelay(true).map_err(|e| tcp_error(addr, e))?;
                     return Ok((None, Box::new(stream)));
                 }
                 Err(error) => {
-                    let error = io::Error::new(error.kind(), format!("TCP {addr} · {error}"));
+                    let error = tcp_error(addr, error);
                     if self.command.is_empty() {
                         return Err(error);
                     }
@@ -98,6 +106,21 @@ impl Route {
         call.failure = failure;
         Ok((Some(call), Box::new(stream)))
     }
+}
+
+fn network_kind(error: &io::Error) -> io::ErrorKind {
+    match error.kind() {
+        io::ErrorKind::BrokenPipe => io::ErrorKind::ConnectionReset,
+        kind => kind,
+    }
+}
+
+fn tcp_error(addr: &str, error: io::Error) -> io::Error {
+    let message = match error.kind() {
+        io::ErrorKind::PermissionDenied => format!("TCP {addr} · Local network access denied"),
+        _ => format!("TCP {addr} · {error}"),
+    };
+    io::Error::new(network_kind(&error), message)
 }
 
 fn with_tcp_error(failure: Option<&io::Error>, error: io::Error) -> io::Error {
@@ -134,7 +157,9 @@ impl Call {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|error| io::Error::new(error.kind(), format!("{program} · {error}")))?;
+            .map_err(|error| {
+                io::Error::new(network_kind(&error), format!("{program} · {error}"))
+            })?;
         let stream = join(
             child.stdout.take().expect("piped stdout"),
             child.stdin.take().expect("piped stdin"),
@@ -164,15 +189,16 @@ impl Call {
         if error.kind() == io::ErrorKind::PermissionDenied {
             return error;
         }
+        let kind = network_kind(&error);
         let Some(mut call) = call else {
-            return io::Error::new(error.kind(), otherwise.to_owned());
+            return io::Error::new(kind, otherwise.to_owned());
         };
         let _ = timeout(Duration::from_millis(300), call.child.wait()).await;
         tokio::task::yield_now().await;
         let said = call.complaint.lock().unwrap().take();
         with_tcp_error(
             call.failure.as_ref(),
-            io::Error::new(error.kind(), said.unwrap_or_else(|| otherwise.into())),
+            io::Error::new(kind, said.unwrap_or_else(|| otherwise.into())),
         )
     }
 }
@@ -186,8 +212,13 @@ async fn call(
 ) -> io::Result<(Option<Call>, Box<dyn Stream>, Peer)> {
     let dir = data.to_owned();
     let identity = tokio::task::spawn_blocking(move || Identity::open(&dir)).await??;
+    let started = Instant::now();
     let (call, mut net) = route.open().await?;
-    let result = timeout(ANSWER, initiate(&mut net, &identity, expect, name)).await;
+    let result = timeout_at(
+        route.answer_deadline(started),
+        initiate(&mut net, &identity, expect, name),
+    )
+    .await;
     match result {
         Ok(Ok(peer)) => Ok((call, net, peer)),
         Ok(Err(error)) => Err(Call::explain(call, error, otherwise).await),
@@ -371,5 +402,33 @@ mod tests {
             let error = route.open().await.err().unwrap();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
+    }
+
+    #[tokio::test]
+    async fn a_broken_handshake_pipe_is_a_network_reset() {
+        let error = Call::explain(None, io::ErrorKind::BrokenPipe.into(), "No answer").await;
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+        assert_eq!(error.to_string(), "No answer");
+    }
+
+    #[test]
+    fn local_tcp_denial_is_distinct_from_remote_permission_denied() {
+        let error = tcp_error("desk:4281", io::ErrorKind::PermissionDenied.into());
+        assert_eq!(
+            error.to_string(),
+            "TCP desk:4281 · Local network access denied"
+        );
+        let reset = tcp_error("desk:4281", io::ErrorKind::BrokenPipe.into());
+        assert_eq!(reset.kind(), io::ErrorKind::ConnectionReset);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tcp_only_dial_time_counts_against_the_handshake_deadline() {
+        let mut route: Route = serde_json::from_value(json!({"tcp":"desk:4281"})).unwrap();
+        let start = Instant::now();
+        tokio::time::advance(DIRECT_WITH_FALLBACK).await;
+        assert_eq!(route.answer_deadline(start), start + ANSWER);
+        route.command = vec!["relay".into()];
+        assert_eq!(route.answer_deadline(start), Instant::now() + ANSWER);
     }
 }
