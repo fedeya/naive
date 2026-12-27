@@ -415,6 +415,7 @@ impl Client {
             }
             if let Some(old) = self.known.get(&uuid)
                 && old.title == s.title
+                && old.parent_uuid.is_some() == s.parent.is_some()
                 && old.stage == s.stage
                 && old.backend == s.backend
                 && old.options == s.options
@@ -432,6 +433,13 @@ impl Client {
                         session: uuid,
                         title: new.title.clone(),
                     });
+                }
+                if new.parent_uuid.is_none()
+                    && old
+                        .parent_uuid
+                        .is_some_and(|parent| self.known.contains_key(&parent))
+                {
+                    requests.push(C::PromoteSession { session: uuid });
                 }
                 if old.stage != new.stage {
                     requests.push(C::SetStage {
@@ -472,6 +480,7 @@ impl Client {
                     cwd: new.cwd.clone(),
                     project: new.project.clone(),
                     parent_uuid: new.parent_uuid,
+                    stage: new.stage.clone(),
                     backend: new.backend.clone(),
                     options: new.options.clone(),
                     title: new.title.clone(),

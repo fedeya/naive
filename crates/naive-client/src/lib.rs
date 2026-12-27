@@ -57,6 +57,7 @@ pub struct ChildOptions {
 pub struct NewSession {
     /// One that an agent already has, to continue here.
     pub conversation: Option<ConversationRef>,
+    pub stage: Option<String>,
     pub title: Option<String>,
     pub links: std::collections::BTreeMap<String, String>,
     pub parent: Option<SessionId>,
@@ -1049,6 +1050,7 @@ impl App {
             Record {
                 uuid,
                 conversation: new.conversation,
+                stage: new.stage,
                 title: new.title,
                 links: new.links,
                 parent: new.parent,

@@ -46,6 +46,7 @@ impl Input {
                         | C::Submit { .. }
                         | C::ImportSession { .. }
                         | C::SetTitle { .. }
+                        | C::PromoteSession { .. }
                         | C::SetStage { .. }
                         | C::SetLink { .. }
                         | C::SetBackend { .. }
@@ -568,6 +569,7 @@ impl Hub {
                         let edited = match &request {
                             C::SetBackend { session, .. }
                             | C::SetTitle { session, .. }
+                            | C::PromoteSession { session }
                             | C::SetStage { session, .. }
                             | C::SetLink { session, .. } => Some(*session),
                             _ => None,
@@ -643,6 +645,7 @@ impl Hub {
                 cwd,
                 project,
                 parent_uuid,
+                stage,
                 backend,
                 options,
                 title,
@@ -657,6 +660,7 @@ impl Hub {
                     conversation,
                     project: project.map(|p| p.0),
                     parent: parent_uuid.map(session).transpose()?,
+                    stage,
                     backend,
                     options,
                     title,
@@ -792,6 +796,12 @@ impl Hub {
                 }
                 Effect::None
             }
+            C::PromoteSession { session: uuid } => {
+                if !app.promote(session(uuid)?) {
+                    return Err("Cannot promote session".into());
+                }
+                Effect::None
+            }
             C::SetStage {
                 session: uuid,
                 stage,
@@ -865,6 +875,7 @@ mod tests {
                 remember: true,
                 options: Default::default(),
             },
+            C::PromoteSession { session },
             C::SetStage {
                 session,
                 stage: Some("new".into()),

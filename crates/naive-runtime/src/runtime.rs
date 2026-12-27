@@ -1385,6 +1385,7 @@ impl Runtime {
                     native_id,
                 }
             }),
+            stage: None,
             title: open.get("title")?,
             links: open.get::<Option<_>>("links")?.unwrap_or_default(),
             parent: open

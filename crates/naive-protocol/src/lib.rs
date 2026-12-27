@@ -320,6 +320,8 @@ pub enum ClientRequest {
         cwd: HostPath,
         project: Option<HostPath>,
         parent_uuid: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stage: Option<String>,
         backend: Option<String>,
         options: Settings,
         title: Option<String>,
@@ -363,6 +365,9 @@ pub enum ClientRequest {
     SetTitle {
         session: Uuid,
         title: Option<String>,
+    },
+    PromoteSession {
+        session: Uuid,
     },
     SetStage {
         session: Uuid,

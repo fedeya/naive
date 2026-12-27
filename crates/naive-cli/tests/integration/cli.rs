@@ -1198,6 +1198,58 @@ with sqlite3.connect("data/naive.db") as db:
     }
 
     #[test]
+    fn shared_session_keeps_the_stage_set_by_import() {
+        let agent = Agent::new();
+        let mut creator = agent.open();
+        creator.open_project();
+        creator.send("\x1b");
+        creator.wait("NORMAL");
+        let mut observer = agent.open();
+        observer.wait("NORMAL");
+        creator.send(concat!(
+            ":lua require('naive.import').attach({cwd=naive.sessions.list({id=1})[1].cwd,",
+            "backend='shell',id='imported',stage='settled'}, {background=true}, function() end)\r"
+        ));
+        observer.wait("Settled");
+        for client in [&mut creator, &mut observer] {
+            client.send(
+                ":lua naive.notify('stage-'..tostring(naive.sessions.list({id=2})[1].stage))\r",
+            );
+            client.wait("stage-settled");
+        }
+    }
+
+    #[test]
+    fn shared_session_promotion_reaches_another_client() {
+        let agent = Agent::new();
+        let mut creator = agent.open();
+        creator.open_project();
+        creator.send("\x1b");
+        creator.wait("NORMAL");
+        let mut observer = agent.open();
+        observer.wait("NORMAL");
+        creator.send(":lua naive.sessions.create({parent=1, title='Nested'})\r");
+        creator.wait("INSERT");
+        creator.send("\x1b");
+        creator.wait("NORMAL");
+        observer.wait("Nested");
+        observer.send(
+            ":lua naive.notify('parent-'..tostring(naive.sessions.list({id=2})[1].parent))\r",
+        );
+        observer.wait("parent-1");
+        creator.send(":promote\r");
+        creator.wait("Session is now independent");
+        creator.send(":lua naive.sessions.set_title(1, 'Original session')\r");
+        observer.wait("Original session");
+        for client in [&mut creator, &mut observer] {
+            client.send(
+                ":lua naive.notify('parent-'..tostring(naive.sessions.list({id=2})[1].parent))\r",
+            );
+            client.wait("parent-nil");
+        }
+    }
+
+    #[test]
     fn focus_mode_and_split_layout_stay_local() {
         let agent = Agent::new();
         let mut first = agent.open();
