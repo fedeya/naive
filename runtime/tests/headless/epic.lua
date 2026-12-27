@@ -289,14 +289,20 @@ outline:lua([[
   end
   tokens()
 ]])
-outline:wait(150)
-assert(outline:screen():find("1.2k tokens"), outline:screen())
+local function wait_tokens(expected)
+  for _ = 1, 40 do
+    if outline:screen():find(expected, 1, true) then return end
+    outline:wait(25)
+  end
+  assert(outline:screen():find(expected, 1, true), outline:screen())
+end
+wait_tokens("1.2k tokens")
 outline:lua("assert(doc.revision == revision and naive.ui.selection().anchor)")
 outline:feed("y")
 assert(outline:inspect().clipboard == "login")
 outline:feed("0y")
 outline:lua("tokens()")
-outline:wait(150)
+wait_tokens("2.4k tokens")
 outline:feed("iw")
 assert(outline:inspect().clipboard == "Keep")
 outline:feed("gg0jVy")
