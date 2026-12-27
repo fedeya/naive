@@ -346,6 +346,8 @@ pub struct DocumentRow {
     pub selection: Option<std::ops::Range<u16>>,
     pub cursor: Option<std::ops::Range<u16>>,
     pub geometry: SourceRow,
+    /// Search matches by row-relative columns with their highlight group.
+    pub matches: Vec<(std::ops::Range<u16>, Rc<str>)>,
     /// Line-relative selection for rows with disjoint intervals.
     pub selected_bytes: Option<std::ops::Range<usize>>,
 }

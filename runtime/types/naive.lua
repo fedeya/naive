@@ -381,10 +381,38 @@
 ---@field item_bounds fun(self: Naive.DocumentReader, item: string, count: integer): Naive.DocumentPosition?, Naive.DocumentPosition?
 ---@field slice fun(self: Naive.DocumentReader, first: Naive.DocumentPosition, last: Naive.DocumentPosition): string
 ---@field advance_bytes fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, bytes: integer): Naive.DocumentPosition?
+---@field find fun(self: Naive.DocumentReader, query: string, opts?: Naive.FindOptions): Naive.DocumentMatch? Search visible content without moving.
+
+---@class Naive.FindOptions
+---@field from? Naive.DocumentPosition|Naive.RestoredPosition Defaults to the cursor. A match there comes last.
+---@field backward? boolean
+---@field count? integer Take the nth match.
+---@field wrap? boolean Continue past the ends. Defaults to true.
+---@field case? "smart"|"ignore"|"match" Smart ignores case unless the query has an uppercase letter.
+
+---@class Naive.DocumentMatch: Naive.DocumentPosition
+---@field end_byte integer Exclusive end in the same line. Equal to `byte` on a media label.
+---@field wrapped boolean The search passed an end of the document.
+
+---@class Naive.HighlightOptions
+---@field case? "smart"|"ignore"|"match"
+---@field style? Naive.Style Defaults to `search`. The match at the cursor adds `.current`.
+---@field keep? boolean Stay on when the cursor moves.
+
+---@class Naive.SavedView Opaque.
+
+---@class Naive.RestoredPosition: Naive.DocumentPosition
+---@field gap? "before"|"after" The saved line is gone. It was before or after this one.
+
+---@class Naive.ReaderId Opaque. Unique to a reader until its mount goes away.
 
 ---@class Naive.ReaderActions
+---@field id Naive.ReaderId
 ---@field follow fun(self: Naive.ReaderActions, enabled?: boolean): boolean
----@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition)
+---@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition, opts?: {extend?: boolean, center?: boolean}) Extend keeps the selection. Center applies when the row is offscreen.
+---@field highlight fun(self: Naive.ReaderActions, query?: string, opts?: Naive.HighlightOptions) Mark the matches of a query, or nil to clear them.
+---@field save fun(self: Naive.ReaderActions): Naive.SavedView
+---@field restore fun(self: Naive.ReaderActions, saved: Naive.SavedView): Naive.RestoredPosition? Return the saved cursor, or the line next to it if its own is gone.
 ---@field select fun(self: Naive.ReaderActions, range: table)
 ---@field reveal fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition)
 ---@field folded fun(self: Naive.ReaderActions, item: string): boolean
@@ -419,6 +447,11 @@
 ---@field selection? {anchor: Naive.DocumentPosition, head: Naive.DocumentPosition, shape: string}
 ---@field reader Naive.ReaderActions
 ---@field document Naive.DocumentReader
+---@field buffer Naive.Document
+---@field key string Qualified mount key for `naive.ui.document_action` and `document_row`.
+---@field cursor? Naive.DocumentPosition
+---@field anchor? Naive.DocumentPosition
+---@field top? Naive.DocumentPosition
 ---@field revision integer
 ---@field count integer
 ---@field count_given boolean

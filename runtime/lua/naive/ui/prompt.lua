@@ -1,7 +1,12 @@
 local ui = require("naive.ui")
 local tasks = require("naive.task")
 
-return function(prompt, initial)
+---@param prompt string
+---@param initial? string
+---@param opts? Naive.PromptOptions
+---@return string?
+return function(prompt, initial, opts)
+  opts = opts or {}
   return tasks.wait(function(done)
     local text = initial or ""
     local function submit()
@@ -16,9 +21,13 @@ return function(prompt, initial)
     local spec = {
       text = text,
       keys = { i = keys, n = keys },
-      on_change = function(value) text = value end,
+      on_change = function(value)
+        text = value
+        if opts.on_change then opts.on_change(value) end
+      end,
       on_close = function() done(nil) end,
       render = function(ctx)
+        if opts.view then return opts.view(ctx, ui.field {}) end
         return ui.card.float(ctx, {
           width = math.min(72, ui.cells(0.64, ctx.width)), rows = 1, title = prompt, inset = true,
           hints = { { "Enter", "accept" }, { "Esc", "cancel" } },

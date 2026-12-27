@@ -29,6 +29,14 @@ impl Layout {
         let i = usize::try_from(key.checked_sub(self.token)?).ok()?;
         (i < self.source.rows()).then_some(i)
     }
+    /// Whether the lines between two positions are the ones `old` had there.
+    fn keeps(&self, old: &Self, new: [&Point; 2], was: [&Point; 2]) -> bool {
+        let line = |l: &Self, p: &Point| l.source.line_number(p.row);
+        let [i, j] = new.map(|p| line(self, p));
+        let [u, v] = was.map(|p| line(old, p));
+        i.abs_diff(j) == u.abs_diff(v)
+            && (0..=i.abs_diff(j)).all(|d| self.same(i.min(j) + d, old, u.min(v) + d))
+    }
     pub fn point(&self, lua: &Lua, p: &Point) -> Result<Table> {
         let (part, r) = self.row(p.row);
         let t = lua.create_table()?;
@@ -91,6 +99,34 @@ impl Layout {
             r.row_index.unwrap_or(1) - 1,
         )
     }
+    /// Where a position of `old` belongs here. If its line is gone, return the
+    /// start of the line that follows the gap, or of the last line, and which
+    /// side of that line the gap is on.
+    fn origin(&self, old: &Self, point: &Point) -> Option<(Point, Option<&'static str>)> {
+        if let Some(p) = self.restore(old, point) {
+            return Some((p, None));
+        }
+        let mut known: Option<(usize, HashMap<&str, usize>)> = None;
+        for n in old.source.line_number(point.row)..old.source.lines() {
+            let (item, line, _) = old.logical(n);
+            let Some(&i) = self.ids.get(&item.id) else {
+                continue;
+            };
+            let part = &self.parts[i];
+            if known.as_ref().is_none_or(|k| k.0 != i) {
+                let lines = part.item.lines.iter().enumerate();
+                known = Some((i, lines.map(|(at, l)| (l.id.as_str(), at)).collect()));
+            }
+            let at = known.as_ref()?.1.get(item.lines[line].id.as_str());
+            if let Some(&at) = at.filter(|&&at| at < part.source.lines()) {
+                let first = self.source.segment_start(i).1;
+                let row = self.source.first_row(first + at);
+                return Some((self.start(row), Some("before")));
+            }
+        }
+        let last = self.source.lines().checked_sub(1)?;
+        Some((self.start(self.source.first_row(last)), Some("after")))
+    }
     fn restore_top(&self, old: &Self, point: &Point) -> Option<Point> {
         let (part, start, _) = old.source.segment(point.row);
         let item = &old.parts[part].item;
@@ -147,9 +183,115 @@ impl Motion {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct Highlight {
+    pattern: Pattern,
+    style: Rc<str>,
+    current: Rc<str>,
+    keep: bool,
+}
+impl Highlight {
+    fn read(t: &Table) -> Result<Self> {
+        let style = t
+            .get::<Option<String>>("style")?
+            .unwrap_or_else(|| "search".into());
+        Ok(Self {
+            pattern: pattern(&t.get::<String>("query")?, t)?,
+            current: format!("{style}.current").into(),
+            style: style.into(),
+            keep: t.get("keep")?,
+        })
+    }
+    /// The match under the cursor comes last so that it paints over the rest.
+    pub fn columns(
+        &self,
+        doc: &Document,
+        row: usize,
+        at: usize,
+    ) -> Vec<(std::ops::Range<usize>, Rc<str>)> {
+        let mut all = doc.matched_columns(row, &self.pattern, at);
+        all.sort_by_key(|m| m.1);
+        all.into_iter()
+            .map(|(cols, on)| {
+                (
+                    cols,
+                    Rc::clone(if on { &self.current } else { &self.style }),
+                )
+            })
+            .collect()
+    }
+}
+
+fn pattern(query: &str, opts: &Table) -> Result<Pattern> {
+    if query.is_empty() || query.contains(['\n', '\r']) {
+        return Err(Error::runtime("expected a nonempty query on one line"));
+    }
+    let fold = match opts.get::<Option<String>>("case")?.as_deref() {
+        None | Some("smart") => !query.chars().any(char::is_uppercase),
+        Some("ignore") => true,
+        Some("match") => false,
+        Some(_) => return Err(Error::runtime("expected smart, ignore or match case")),
+    };
+    Ok(Pattern::new(query, fold))
+}
+
+/// What a reader shows. Positions refer to `layout`.
+#[derive(Clone)]
+pub(super) struct Saved {
+    layout: Rc<Layout>,
+    state: Motion,
+    top: Option<Point>,
+    scrolled: bool,
+    follow: bool,
+    highlight: Option<Highlight>,
+}
+impl UserData for Saved {}
+impl Saved {
+    fn onto(&self, layout: &Rc<Layout>) -> Self {
+        let place = |p: &Option<Point>| layout.restore(&self.layout, p.as_ref()?);
+        let mut state = self.state.clone();
+        state.cursor = place(&self.state.cursor);
+        state.anchor = place(&self.state.anchor);
+        let lost = state.cursor.is_none();
+        if let (Some(c), Some(a), Some(x), Some(y)) = (
+            &state.cursor,
+            &state.anchor,
+            &self.state.cursor,
+            &self.state.anchor,
+        ) && !layout.keeps(&self.layout, [c, a], [x, y])
+        {
+            state.anchor = None;
+        }
+        if lost || state.anchor.is_none() {
+            state.anchor = None;
+            state.shape = None;
+        }
+        if lost && let Some(p) = &self.state.cursor {
+            let folded = layout.hidden.get(&self.layout.row(p.row).0.item.id);
+            state.cursor = folded
+                .and_then(|id| layout.first(id))
+                .or_else(|| Some(layout.origin(&self.layout, p)?.0));
+        }
+        Self {
+            layout: Rc::clone(layout),
+            state,
+            top: self
+                .top
+                .as_ref()
+                .and_then(|p| layout.restore_top(&self.layout, p)),
+            scrolled: self.scrolled,
+            follow: self.follow,
+            highlight: self.highlight.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Pending {
     motion: Option<Motion>,
+    saved: Option<Saved>,
+    highlight: Option<Option<Highlight>>,
+    center: bool,
     reveal: Option<Point>,
     reveal_line: bool,
     folds: HashMap<String, bool>,
@@ -167,6 +309,7 @@ pub(super) struct Reader {
     navigation: Option<Table>,
     pending: Pending,
     moved: bool,
+    pub(super) highlight: Option<Highlight>,
 }
 impl Reader {
     pub(super) fn cursor(&self) -> Option<usize> {
@@ -257,12 +400,16 @@ impl Reader {
         let wheel = opts.get::<Option<isize>>("wheel")?.unwrap_or_default();
         let height = opts.get::<usize>("height")?;
         let motion = pending.and_then(|p| p.motion.as_ref());
+        let saved = pending.and_then(|p| p.saved.as_ref());
         let mut state = motion
+            .or_else(|| saved.map(|s| &s.state))
             .or_else(|| old.map(|r| &r.state))
             .cloned()
             .unwrap_or_default();
         let mut moved = motion.is_some();
+        let explicit = pending.and_then(|p| p.highlight.as_ref());
         if motion.is_none()
+            && saved.is_none()
             && let Some(l) = prior
             && let Some(row) = cursor.and_then(|id| l.index(id))
         {
@@ -283,7 +430,13 @@ impl Reader {
         let initial = opts.get::<Option<bool>>("follow")?;
         let mut follow = old
             .filter(|r| r.initial == initial)
-            .map_or(initial.unwrap_or(false), |r| r.follow);
+            .map_or(initial.unwrap_or(false), |r| {
+                saved.map_or(r.follow, |s| s.follow)
+            });
+        let scrolled = saved
+            .map(|s| s.scrolled)
+            .or_else(|| old.map(|o| o.scrolled))
+            .unwrap_or(false);
         if moved || target.is_some() || pending.is_some_and(|p| p.reveal.is_some()) {
             follow = false
         }
@@ -294,29 +447,22 @@ impl Reader {
         let last = count.saturating_sub(height);
         let mut scrolling = wheel != 0;
         let mut top = None;
+        let mut still = !moved;
         if count > 0 {
             let restore = |p: &Point| layout.restore(prior?, p);
-            let previous = old.and_then(|r| layout.restore_top(&r.layout, r.top.as_ref()?));
+            let previous = saved
+                .map_or_else(|| old.and_then(|r| r.top.as_ref()), |s| s.top.as_ref())
+                .and_then(|p| layout.restore_top(prior?, p));
             let mut start = previous.as_ref().map_or(0, |p| p.row.min(last));
             let current = state.cursor.as_ref().and_then(restore);
+            let held = current.clone();
             let mut mark = state.anchor.as_ref().and_then(restore);
             if let (Some(c), Some(a), Some(before), Some(x), Some(y)) =
                 (&current, &mark, prior, &state.cursor, &state.anchor)
                 && (changed || before.revision != layout.revision || before.filter != layout.filter)
+                && !layout.keeps(before, [c, a], [x, y])
             {
-                let (i, j) = (
-                    layout.source.line_number(c.row),
-                    layout.source.line_number(a.row),
-                );
-                let (u, v) = (
-                    before.source.line_number(x.row),
-                    before.source.line_number(y.row),
-                );
-                if i.abs_diff(j) != u.abs_diff(v)
-                    || (0..=i.abs_diff(j)).any(|d| !layout.same(i.min(j) + d, before, u.min(v) + d))
-                {
-                    mark = None
-                }
+                mark = None
             }
             let mut pos = if follow {
                 mark = None;
@@ -355,9 +501,7 @@ impl Reader {
             if start != before_wheel {
                 follow = false;
             }
-            if reveal.is_some()
-                || mark.is_some() && (scrolling || !moved && old.is_some_and(|o| o.scrolled))
-            {
+            if reveal.is_some() || mark.is_some() && (scrolling || !moved && scrolled) {
                 scrolling = true
             } else if scrolling {
                 let visible = pos.row.clamp(start, start + height - 1);
@@ -365,6 +509,10 @@ impl Reader {
                     pos = layout.start(visible)
                 }
             } else {
+                if pending.is_some_and(|p| p.center) && !(start..start + height).contains(&pos.row)
+                {
+                    start = pos.row.saturating_sub(height / 2).min(last);
+                }
                 start = show(start, pos.row);
                 if pending.is_some_and(|p| p.reveal_line)
                     && layout.row(pos.row).1.row_index == Some(1)
@@ -383,12 +531,22 @@ impl Reader {
                     .filter(|p| p.row == start)
                     .unwrap_or_else(|| layout.start(start)),
             );
+            still &= held.as_ref() == Some(&pos);
             state.cursor = Some(pos);
             state.anchor = mark;
         } else {
             state.cursor = None;
             state.anchor = None
         }
+        let highlight = explicit.cloned().unwrap_or_else(|| {
+            saved
+                .map_or_else(
+                    || old.and_then(|r| r.highlight.as_ref()),
+                    |s| s.highlight.as_ref(),
+                )
+                .filter(|h| h.keep || still)
+                .cloned()
+        });
         if state.anchor.is_none() {
             state.shape = None;
             scrolling = false
@@ -408,6 +566,7 @@ impl Reader {
             navigation,
             pending: Pending::default(),
             moved: motion.is_none() && moved,
+            highlight,
         })
     }
     pub(super) fn state(&self, lua: &Lua) -> Result<Table> {
@@ -526,13 +685,41 @@ impl UserData for Reader {
         });
         m.add_method("valid", |_, r, ()| {
             Ok(r.pending.motion.is_none()
+                && r.pending.saved.is_none()
                 && r.pending.folds.is_empty()
                 && r.pending.follow.is_none())
         });
+        m.add_method("settled", |_, r, ()| {
+            Ok(r.pending.folds.is_empty() && r.pending.follow.is_none())
+        });
         m.add_method_mut("commit", |_, r, t: Table| {
+            if let Some(saved) = t.get::<Option<AnyUserData>>("saved")? {
+                let mut saved = saved.borrow::<Saved>()?.onto(&r.layout);
+                if saved.state.cursor.is_none() {
+                    saved.state.cursor.clone_from(&r.state.cursor);
+                }
+                if saved.top.is_none() {
+                    saved.top.clone_from(&r.top);
+                }
+                r.pending.saved = Some(saved);
+                r.pending.motion = None;
+                r.pending.highlight = None;
+            }
             if let Some(m) = t.get::<Option<Table>>("motion")? {
                 r.pending.reveal_line = m.get("reveal_line")?;
-                r.pending.motion = Some(Motion::read(&m)?)
+                r.pending.center = m.get("center")?;
+                let mut motion = Motion::read(&m)?;
+                if m.get("extend")? {
+                    let from = r.pending.saved.as_ref().map_or(&r.state, |s| &s.state);
+                    motion.anchor.clone_from(&from.anchor);
+                    motion.shape = from.shape;
+                }
+                r.pending.motion = Some(motion)
+            }
+            match t.get::<Value>("highlight")? {
+                Value::Nil => {}
+                Value::Table(h) => r.pending.highlight = Some(Some(Highlight::read(&h)?)),
+                _ => r.pending.highlight = Some(None),
             }
             if let Some(map) = t.get::<Option<HashMap<String, bool>>>("folds")? {
                 r.pending.folds.extend(map)
@@ -546,6 +733,65 @@ impl UserData for Reader {
             }
             Ok(())
         });
+        m.add_method("save", |_, r, ()| {
+            Ok(Saved {
+                layout: Rc::clone(&r.layout),
+                state: r.state.clone(),
+                top: r.top.clone(),
+                scrolled: r.scrolled,
+                follow: r.follow,
+                highlight: r.highlight.clone(),
+            })
+        });
+        m.add_method("saved_cursor", |lua, r, saved: AnyUserData| {
+            let saved = saved.borrow::<Saved>()?;
+            let cursor = saved.state.cursor.as_ref();
+            let Some((p, gap)) = cursor.and_then(|p| r.layout.origin(&saved.layout, p)) else {
+                return Ok((None, None));
+            };
+            Ok((Some(r.layout.point(lua, &p)?), gap))
+        });
+        m.add_method(
+            "search",
+            |lua, r, (query, opts, from): (String, Table, Option<Table>)| {
+                let count = match opts.get::<Value>("count")? {
+                    Value::Nil => 1,
+                    Value::Integer(n @ 1..) => n as usize,
+                    _ => return Err(Error::runtime("expected a positive count")),
+                };
+                let pattern = pattern(&query, &opts)?;
+                let doc = &r.layout.source;
+                let backward: bool = opts.get("backward")?;
+                let start = if let Some(p) = from {
+                    let (row, _, byte) = r.layout.address(&p)?;
+                    let at = doc
+                        .checked_offset(row, byte)
+                        .ok_or_else(|| Error::runtime("invalid grapheme position"))?;
+                    match p.get::<Option<String>>("gap")?.as_deref() {
+                        None => at + usize::from(!backward),
+                        Some("before") => doc.line_start(at),
+                        Some("after") => doc.line_end(at) + 1,
+                        Some(_) => return Err(Error::runtime("expected before or after")),
+                    }
+                } else if let Some(at) = r.cursor() {
+                    at + usize::from(!backward)
+                } else {
+                    return Ok(None);
+                };
+                let wrap = opts.get::<Option<bool>>("wrap")?.unwrap_or(true);
+                let Some((found, wrapped)) = doc
+                    .find_from(start, &pattern, backward, count)
+                    .filter(|m| wrap || !m.1)
+                else {
+                    return Ok(None);
+                };
+                let (row, byte) = doc.position(found.start);
+                let t = r.layout.position(lua, doc.line_number(row), byte)?;
+                t.set("end_byte", byte + found.len())?;
+                t.set("wrapped", wrapped)?;
+                Ok(Some(t))
+            },
+        );
         m.add_method_mut("find", |_, r, s: Option<String>| {
             r.state.find = find(s);
             Ok(())
@@ -671,6 +917,15 @@ impl UserData for Reader {
             },
         );
         m.add_method("locate", |_, r, p: Table| Ok(r.layout.address(&p)?.0 + 1));
+        m.add_method("row_of", |_, r, p: Table| {
+            let (item, line) = (p.get::<String>("item")?, p.get::<String>("line")?);
+            Ok(r.layout
+                .locate(&item, &line, p.get("byte")?, 0)
+                .map(|p| p.row + 1))
+        });
+        m.add_method("check_highlight", |_, _, (query, opts): (String, Table)| {
+            pattern(&query, &opts).map(|_| ())
+        });
     }
 }
 impl Reader {

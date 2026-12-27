@@ -1,6 +1,7 @@
 //! Vim primitives over UTF-8 byte positions. A source can be contiguous
 //! or indexed by logical line with virtual newlines between adjacent lines.
 pub mod document;
+pub mod search;
 
 use naive_client::modal::{ModalAction, Op, Shape};
 use std::ops::Range;
