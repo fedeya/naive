@@ -2221,6 +2221,97 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
     );
 }
 
+fn media_viewport(keys: &str, height: u16, first: bool) -> Vec<Option<usize>> {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render=function() end }, "gallery")
+        local image = { id="photo", lines={{id="image",media={width_px=1,height_px=1,max_rows=6}}} }
+        local title = { id="title", lines={{id="body",text="Title"}} }
+        function photos(first)
+          b:replace(first and {image, title} or {title, image})
+        end
+        ui.root(function() return ui.document { key="photos", buffer=b } end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    runtime
+        .lua
+        .globals()
+        .get::<mlua::Function>("photos")
+        .unwrap()
+        .call::<()>(first)
+        .unwrap();
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime.compose(&mut app, 40, height)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    let mut pending = PendingKeys::default();
+    for key in keys.chars() {
+        runtime.compose(&mut app, 40, height);
+        if let Some(cmd) = pending.push_for(&app, key, |_| panic!("unexpected workspace binding")) {
+            run(&mut runtime, &mut app, cmd);
+        }
+    }
+    runtime.compose(&mut app, 40, height)[0]
+        .document
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .map(|row| row.geometry.row_index)
+        .collect()
+}
+
+#[test]
+fn media_logical_jumps_reset_the_strip() {
+    let last = "gjgjgjgjgj";
+    assert_eq!(media_viewport(last, 4, true), [3, 4, 5, 6].map(Some));
+    let jumps = ["gg", "1G"].map(|jump| media_viewport(&format!("{last}{jump}"), 4, true));
+    assert_eq!(jumps, [[1, 2, 3, 4].map(Some); 2]);
+}
+
+#[test]
+fn media_logical_moves_reveal_the_block_within_the_viewport() {
+    for key in ["j", "G"] {
+        for height in [4, 6] {
+            assert_eq!(
+                media_viewport(key, height, false),
+                (1..=usize::from(height)).map(Some).collect::<Vec<_>>()
+            );
+        }
+    }
+    assert_eq!(
+        media_viewport("gj", 4, false),
+        [None, Some(1), Some(2), Some(3)]
+    );
+}
+
+#[test]
+fn media_column_limit_matches_thumbnail_strips() {
+    let mut runtime = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render=function() end }, "gallery")
+        local photo = {width=1600,height=300,columns=2,rows=1,rgba="/wAA/wAA//8="}
+        b:replace { { id="photo", lines={{id="image",
+          media={width_px=1600,height_px=300,max_columns=48,max_rows=10}}} } }
+        ui.root(function()
+          return ui.document {key="gallery",buffer=b,decorate=function(pos,width,cell)
+            return ui.image_rows(photo,math.min(width,48),10,cell)[pos.row_index]
+          end}
+        end)
+    "#).unwrap().runtime;
+    runtime.set_cell(Some((10, 20)));
+    let mut app = App::default();
+    for (width, height) in [(120, 5), (32, 3)] {
+        let panes = runtime.compose(&mut app, width, 12);
+        let rows = &panes[0].document.as_ref().unwrap().rows;
+        assert_eq!(rows.len(), height);
+        for (i, row) in rows.iter().enumerate() {
+            let strip = &row.line.graphics[0].1;
+            assert_eq!((strip.index as usize, strip.count as usize), (i, height));
+        }
+    }
+}
+
 #[test]
 fn document_cell_changes_remeasure_media_without_rewrapping_text() {
     use crate::document::layout::WRAPS;
@@ -2340,7 +2431,7 @@ fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
     lua.load("assert(require('naive.objects').get().text == 'sample')")
         .exec()
         .unwrap();
-    check(a, None, "ggjX", "a/false/section/chart/plot/0/-");
+    check(a, None, "ggjX", "a/false/chart/chart/plot/0/-");
     check(a, None, "yyjX", "a/false/chart/1/body/0/-");
     lua.load("assert(require('naive.objects').get().text == 'Café 界')")
         .exec()

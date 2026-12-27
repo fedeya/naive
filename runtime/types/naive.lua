@@ -324,6 +324,7 @@
 ---@field width_px integer Positive pixel width.
 ---@field height_px integer Positive pixel height.
 ---@field max_rows integer Visual height limit from 1 to 1000.
+---@field max_columns? integer Width limit after the inset, from 1 to 1000. Defaults to 1000.
 ---@field column? integer Zero-based starting column, clamped to the last available cell.
 ---@field alt? string Single-line UTF-8 label exported once per media line.
 

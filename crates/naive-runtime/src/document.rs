@@ -96,7 +96,7 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
                 anchor = Some(doc.normal(range.span.start));
                 shape = Some(range.shape);
             } else if matches!(cmd.action, Op::Yank | Op::Operator) {
-                if shape.is_none() && range.span.is_empty() && range.shape == Shape::Character {
+                if shape.is_none() && range.is_empty() && range.shape == Shape::Character {
                     return Ok(None);
                 }
                 out.set("text", doc.copy(&range))?;
@@ -117,7 +117,12 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
                 shape = None;
                 c.goal = None;
             }
-            out.set("target", cmd.target.primitive())?;
+            let target = cmd.target.primitive();
+            if cmd.action == Op::Move && matches!(target, "first" | "last" | "up" | "down") {
+                c.display_row = None;
+                out.set("reveal_line", true)?;
+            }
+            out.set("target", target)?;
         }
         _ => return Ok(None),
     }

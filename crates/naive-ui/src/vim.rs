@@ -20,6 +20,18 @@ pub struct Cursor<'a> {
 pub struct Selection {
     pub span: Range<usize>,
     pub shape: Shape,
+    /// A selected stop can occupy zero bytes at the end of the byte span.
+    includes_end: bool,
+}
+
+impl Selection {
+    pub fn is_empty(&self) -> bool {
+        self.span.is_empty() && !self.includes_end
+    }
+
+    fn contains_stop(&self, at: usize) -> bool {
+        self.span.contains(&at) || (at == self.span.end && self.includes_end)
+    }
 }
 
 pub trait Source {
@@ -44,7 +56,11 @@ pub trait Source {
         } else {
             a..self.after(b).min(self.line_end(b))
         };
-        Selection { span, shape }
+        Selection {
+            includes_end: shape != Shape::Character || span.end == b,
+            span,
+            shape,
+        }
     }
 
     /// Resolve a motion once, returning its operator range before clamping
@@ -126,6 +142,7 @@ pub trait Source {
                 c.at = self.before(b);
                 return Some(Selection {
                     span: a..b,
+                    includes_end: false,
                     shape: Shape::Character,
                 });
             }
@@ -148,6 +165,7 @@ pub trait Source {
             self.visual(a, b, Shape::Line)
         } else {
             Selection {
+                includes_end: false,
                 span: a..if inclusive { self.after(b) } else { b },
                 shape: Shape::Character,
             }

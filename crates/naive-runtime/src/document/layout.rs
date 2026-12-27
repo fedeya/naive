@@ -49,7 +49,9 @@ impl Part {
         let mut text_wraps = 0;
         for (line, l) in item.lines.iter().take(count).enumerate() {
             if let Some(media) = &l.media {
-                let room = width.saturating_sub(media.column).clamp(1, 1000);
+                let room = width
+                    .saturating_sub(media.column)
+                    .clamp(1, media.max_columns.into());
                 let (_, height) = naive_ui::Thumbnail::fit_cells(
                     media.size,
                     (room as u16, media.max_rows),

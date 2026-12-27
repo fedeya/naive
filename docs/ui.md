@@ -1489,10 +1489,10 @@ return ui.document { key = "body", buffer = inbox, navigate = win.state.jump }
 - Use `decorate(position, width, cell)` on the document for visible-row decoration. It can return a table with `background`, `pixels`, `graphics` or a `suffix` span. The suffix appears after the last wrap if space permits and stays outside the source. Use it for a running clock or live job status.
 - Use `export_lines(lines)` on the document to format a linewise yank, for example a patch or tab-separated table. Each entry gives the logical `item`, `line` and `text`. Return a string or nil to cancel. Character and block copies use source bytes. Set a buffer line's `version` when export metadata can change independently of those bytes. A changed version within a selection invalidates it on refresh.
 
-**Media lines.** Use one line for each chart, image or thumbnail. A media line has a single position at byte zero. `j` and `k` cross it in one step each way. `gj`, `gk` and the wheel traverse its visual rows. Clicking any strip targets the same line. The optional single-line UTF-8 `alt` defaults to an empty string. Yanks, selection copies and `export_lines` receive it once. Byte operations such as `slice` see an empty source line.
+**Media lines.** Use one line for each chart, image or thumbnail. A media line has a single position at byte zero. `j` and `k` cross it in one step each way. `gj`, `gk` and the wheel traverse its visual rows. Logical jumps reveal the whole image up to the viewport height. Clicking any strip targets the same line. The optional single-line UTF-8 `alt` defaults to an empty string. Yanks, selection copies and `export_lines` receive it once. Byte operations such as `slice` see an empty source line.
 
 ```lua
-local media = { width_px = photo.width, height_px = photo.height, max_rows = 10, alt = "Valley at sunset" }
+local media = { width_px = photo.width, height_px = photo.height, max_columns = 48, max_rows = 10, alt = "Valley at sunset" }
 tests:replace {
   { id = "result", lines = {
     { id = "name", text = "Screenshot" },
@@ -1502,13 +1502,14 @@ tests:replace {
 }
 local function decorate(pos, width, cell)
   if pos.row_index then
-    return ui.image_rows(photo, width, media.max_rows, cell)[pos.row_index]
+    local room = math.min(width, media.max_columns)
+    return ui.image_rows(photo, room, media.max_rows, cell)[pos.row_index]
   end
 end
 return ui.document { key = "body", buffer = tests, decorate = decorate }
 ```
 
-Supply positive integer pixel dimensions and a `max_rows` from 1 to 1000. Layout fits the aspect ratio like `ui.image_rows`. The optional zero-based `column` defaults to zero. For an inset, use `math.min(media.column, width - 1)` as the graphics column and subtract it from the width passed to `ui.image_rows`. Media occupies its own rows without text prefixes, fills or gutters. A cell change at fixed width remeasures media while reusing neighboring text wraps.
+Supply positive integer pixel dimensions and a `max_rows` from 1 to 1000. The optional `max_columns` accepts integers from 1 to 1000 and defaults to 1000. Layout fits the aspect ratio like `ui.image_rows`. The optional zero-based `column` defaults to zero. For an inset, use `math.min(media.column, width - 1)` as the graphics column and subtract it from the available width before applying `max_columns`. Pass that same capped width to `ui.image_rows`. Media occupies its own rows without text prefixes, fills or gutters. A cell change at fixed width remeasures media while reusing neighboring text wraps.
 
 Decoration receives the one-based `pos.row_index` within the media line, even when the top is clipped. Cache strips by available columns and both pixel dimensions of `cell`, including `nil` for text. Load and decode outside rendering. See [Review](../runtime/lua/naive/review/images.lua) for a bounded cache.
 

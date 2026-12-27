@@ -83,6 +83,11 @@ t.it("validates media before replacing the snapshot and keeps HTML labels separa
     assert(not pcall(b.replace, b, items))
     media[field] = old
   end
+  for _, value in ipairs({ 0, -1, 1.5, 1001, "48", false }) do
+    media.max_columns = value
+    assert(not pcall(b.replace, b, items))
+  end
+  media.max_columns = 48
   line.text = "duplicate"
   assert(not pcall(b.replace, b, items))
   t.eq(revision, b.revision)

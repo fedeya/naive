@@ -128,6 +128,7 @@ impl Motion {
 pub(super) struct Pending {
     motion: Option<Motion>,
     reveal: Option<Point>,
+    reveal_line: bool,
     folds: HashMap<String, bool>,
     follow: Option<bool>,
 }
@@ -340,7 +341,18 @@ impl Reader {
                     pos = layout.start(visible)
                 }
             } else {
-                start = show(start, pos.row)
+                start = show(start, pos.row);
+                if pending.is_some_and(|p| p.reveal_line)
+                    && layout.row(pos.row).1.row_index == Some(1)
+                {
+                    let next = layout.source.line_number(pos.row) + 1;
+                    let end = if next < layout.source.lines() {
+                        layout.source.first_row(next)
+                    } else {
+                        count
+                    };
+                    start = show(start, end.min(pos.row + height) - 1);
+                }
             }
             top = Some(
                 previous
@@ -476,6 +488,7 @@ impl UserData for Reader {
         });
         m.add_method_mut("commit", |_, r, t: Table| {
             if let Some(m) = t.get::<Option<Table>>("motion")? {
+                r.pending.reveal_line = m.get("reveal_line")?;
                 r.pending.motion = Some(Motion::read(&m)?)
             }
             if let Some(map) = t.get::<Option<HashMap<String, bool>>>("folds")? {

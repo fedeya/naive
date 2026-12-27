@@ -12,6 +12,7 @@ pub(super) struct Media {
     pub size: (u32, u32),
     pub column: usize,
     pub max_rows: u16,
+    pub max_columns: u16,
     pub alt: std::sync::Arc<str>,
 }
 impl Media {
@@ -21,10 +22,16 @@ impl Media {
             _ => Err(Error::runtime("expected a positive media dimension")),
         };
         let size = (dimension("width_px")?, dimension("height_px")?);
-        let max_rows = dimension("max_rows")?;
-        if max_rows > 1000 {
-            return Err(Error::runtime("media exceeds 1000 rows"));
-        }
+        let limit = |key| match dimension(key)? {
+            n @ 1..=1000 => Ok(n as u16),
+            _ => Err(Error::runtime(format!("media {key} exceeds 1000"))),
+        };
+        let max_rows = limit("max_rows")?;
+        let max_columns = if t.contains_key("max_columns")? {
+            limit("max_columns")?
+        } else {
+            1000
+        };
         let column = match t.get("column")? {
             Value::Nil => 0,
             Value::Integer(n @ 0..) => n as usize,
@@ -44,7 +51,8 @@ impl Media {
         Ok(Self {
             size,
             column,
-            max_rows: max_rows as u16,
+            max_rows,
+            max_columns,
             alt,
         })
     }

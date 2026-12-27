@@ -459,6 +459,13 @@ impl Document {
         }
     }
 
+    fn selects_empty_line(&self, sel: &Selection, base: usize) -> bool {
+        sel.contains_stop(base)
+            && (sel.shape != Shape::Block
+                || self.cell(sel.span.start).start == 0
+                || self.cell(sel.span.end).start == 0)
+    }
+
     pub fn copy(&self, sel: &Selection) -> String {
         let mut out = String::new();
         let a = self.number(sel.span.start);
@@ -469,10 +476,7 @@ impl Document {
                 out.push('\n')
             }
             if let Some(alt) = &l.media {
-                if sel.shape != Shape::Block
-                    || self.cell(sel.span.start).start == 0
-                    || self.cell(sel.span.end).start == 0
-                {
+                if self.selects_empty_line(sel, l.base) {
                     out.push_str(alt);
                 }
                 continue;
@@ -497,13 +501,7 @@ impl Document {
             c.start - x..c.end - x
         });
         let marked = sel.and_then(|s| {
-            if l.end() < s.span.start
-                || l.base > s.span.end
-                || (s.shape == Shape::Character
-                    && l.base == s.span.end
-                    && !s.span.is_empty()
-                    && l.media.is_none())
-            {
+            if l.end() < s.span.start || l.base > s.span.end {
                 return None;
             }
             let part = self.slice(&l, s);
@@ -511,11 +509,7 @@ impl Document {
             let b = part.end.min(r.end);
             if a < b {
                 Some(l.col(a) - x..l.col(b) - x)
-            } else if r.is_empty()
-                && (s.shape != Shape::Block
-                    || self.cell(s.span.start).start == 0
-                    || self.cell(s.span.end).start == 0)
-            {
+            } else if r.is_empty() && self.selects_empty_line(s, l.base) {
                 Some(0..1)
             } else {
                 None
@@ -641,6 +635,21 @@ mod tests {
             assert_eq!(resized.after(at), expected.after(at));
             assert_eq!(resized.column(at), expected.column(at));
         }
+    }
+
+    #[test]
+    fn media_paint_distinguishes_inclusive_and_exclusive_endpoints() {
+        let mut doc = Document::default();
+        doc.append(String::new(), 40);
+        doc.append_media("ALT".into(), 6);
+        let blank = doc.visual(0, 0, Shape::Character);
+        let both = doc.visual(0, 1, Shape::Character);
+        for row in 1..=6 {
+            assert_eq!(doc.paint(row, None, Some(&blank)).1, None);
+            assert_eq!(doc.paint(row, None, Some(&both)).1, Some(0..1));
+        }
+        assert_eq!(doc.copy(&blank), "\n");
+        assert_eq!(doc.copy(&both), "\nALT");
     }
 
     #[test]
