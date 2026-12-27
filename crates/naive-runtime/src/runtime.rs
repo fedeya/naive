@@ -497,6 +497,13 @@ impl Runtime {
             "original_image",
             lua.create_function(naive_backend::original_image)?,
         )?;
+        lent.set(
+            "image_resolution",
+            lua.create_function(|_, thumbnail: Table| {
+                let graphic = crate::workspace::thumbnail_graphic(&thumbnail)?;
+                Ok(graphic.map(|g| (g.width, g.height)).unzip())
+            })?,
+        )?;
         Resource::initialize(&lua)?;
         let mut next_resource = 0u64;
         lent.set(

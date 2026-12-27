@@ -743,7 +743,7 @@
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
 ---@field syntax {highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
----@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?)} Only decode and original suspend the calling action.
+---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field keeps_agents boolean Whether running turns continue through naive.restart. Set after init.lua.
