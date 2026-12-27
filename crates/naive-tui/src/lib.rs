@@ -60,6 +60,7 @@ pub struct Tui {
     next_input: Option<Input>,
     hits: Hits,
     children: HashMap<ResourceId, terminal::Terminal>,
+    terminal_scroll: HashMap<ResourceId, u64>,
     /// The terminal where a mouse button went down.
     dragging: Option<naive_client::PanelId>,
     divider: Option<naive_client::Divider>,
@@ -88,6 +89,7 @@ impl Tui {
             next_input: None,
             hits: Hits::default(),
             children: HashMap::new(),
+            terminal_scroll: HashMap::new(),
             dragging: None,
             divider: None,
             press: None,
@@ -207,7 +209,14 @@ impl Tui {
         Self::captured(app).is_some_and(|id| !self.children.contains_key(&id))
     }
     pub fn detach_terminal(&mut self, id: u64) {
-        self.children.remove(&ResourceId::Terminal(id));
+        let resource = ResourceId::Terminal(id);
+        if let Some(child) = self.children.remove(&resource) {
+            if let Some(offset) = child.viewport_offset() {
+                self.terminal_scroll.insert(resource, offset);
+            } else {
+                self.terminal_scroll.remove(&resource);
+            }
+        }
     }
     pub fn terminal_size(&self) -> naive_pty::PtySize {
         terminal::content_size(self.screen.size(), true, self.screen.cell())
@@ -221,8 +230,11 @@ impl Tui {
     ) -> std::io::Result<()> {
         let resource = ResourceId::Terminal(id);
         let mut child = terminal::Terminal::shared(id, size, tx, bytes)?;
+        let saved = self.terminal_scroll.remove(&resource);
         if let Some(old) = self.children.get(&resource) {
             child.resume_view(old);
+        } else if let Some(offset) = saved {
+            child.restore_viewport(offset);
         }
         self.children.insert(resource, child);
         Ok(())
@@ -241,6 +253,7 @@ impl Tui {
         let active = app.terminal_visible(resource);
         if output.bytes.is_empty() {
             self.children.remove(&resource);
+            self.terminal_scroll.remove(&resource);
             app.terminal_exited(resource);
             if active {
                 app.notify("Terminal closed".into());

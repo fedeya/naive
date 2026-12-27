@@ -959,6 +959,16 @@ impl Workspace {
         self.load_recent(id, 1)
     }
 
+    pub fn cancel_history(&mut self, id: SessionId) {
+        if let Some(session) = self.sessions.get_mut(id.0)
+            && session.history == History::Loading
+        {
+            session.history = History::Unloaded;
+            session.local.restore_limit = None;
+            session.revision += 1;
+        }
+    }
+
     pub fn load_recent(&mut self, id: SessionId, initial: usize) -> Option<Action> {
         let session = self.sessions.get_mut(id.0)?;
         if !matches!(session.history, History::Failed(_)) && !session.outdated() {

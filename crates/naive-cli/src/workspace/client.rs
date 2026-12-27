@@ -24,6 +24,7 @@ struct Client {
 }
 enum Pending {
     History(Uuid),
+    Prefetch { session: Uuid, picker: bool },
     ExpiredHistory,
     Discover(u64),
     Open(u64),
@@ -174,7 +175,7 @@ pub async fn attach(
                 client.colors = Some(colors);
                 client.request(C::TerminalColors(colors), None)?;
             }
-            client.sync(&app, &update.effect)?;
+            client.sync(&mut app, &update.effect)?;
             match update.effect {
                 Effect::Restart { force: false, data } if processes.len() > 0 => {
                     restart = Some((Instant::now() + crate::PATIENCE, data))
@@ -287,12 +288,12 @@ impl Client {
         )
     }
     fn request(&mut self, request: C, pending: Option<Pending>) -> io::Result<()> {
-        let pending = match request {
+        let pending = pending.or(match request {
             C::SubscribeSession { session: uuid, .. } | C::LoadOlder(uuid) => {
                 Some(Pending::History(uuid))
             }
-            _ => pending,
-        };
+            _ => None,
+        });
         self.binary(request, &[], pending)
     }
     fn summary(&mut self, app: &mut App, s: SessionSummary) -> SessionId {
@@ -388,12 +389,15 @@ impl Client {
         Ok(())
     }
     fn loading(&self, session: Uuid) -> bool {
-        self.pending
-            .values()
-            .any(|p| matches!(p, Pending::History(uuid) if *uuid == session))
+        self.pending.values().any(|p| {
+            matches!(
+                p,
+                Pending::History(uuid) | Pending::Prefetch { session: uuid, .. } if *uuid == session
+            )
+        })
     }
 
-    fn sync(&mut self, app: &App, effect: &Effect) -> io::Result<()> {
+    fn sync(&mut self, app: &mut App, effect: &Effect) -> io::Result<()> {
         for s in app.sessions() {
             let uuid = s.uuid;
             if s.deleted {
@@ -521,12 +525,34 @@ impl Client {
             .visible_sessions()
             .map(|id| app.sessions()[id.index()].uuid)
             .collect();
-        let old = std::mem::replace(&mut self.subscriptions, visible.clone());
-        for &uuid in old.difference(&visible) {
+        let candidate = app
+            .prefetch_candidate()
+            .map(|id| app.sessions()[id.index()].uuid);
+        let mut wanted = visible.clone();
+        for pending in self.pending.values() {
+            if let Pending::Prefetch { session, picker } = pending
+                && (!picker || candidate == Some(*session))
+            {
+                wanted.insert(*session);
+            }
+        }
+        let old = std::mem::replace(&mut self.subscriptions, wanted.clone());
+        for &uuid in old.difference(&wanted) {
+            let mut canceled = false;
             for pending in self.pending.values_mut() {
-                if matches!(pending, Pending::History(session) if *session == uuid) {
-                    *pending = Pending::ExpiredHistory;
+                match pending {
+                    Pending::History(session) if *session == uuid => {
+                        *pending = Pending::ExpiredHistory;
+                    }
+                    Pending::Prefetch { session, .. } if *session == uuid => {
+                        *pending = Pending::ExpiredHistory;
+                        canceled = true;
+                    }
+                    _ => {}
                 }
+            }
+            if canceled && let Some(id) = app.session_by_uuid(uuid) {
+                app.cancel_prefetch(id);
             }
             self.request(C::UnsubscribeSession(uuid), None)?;
         }
@@ -604,6 +630,13 @@ impl Client {
                             C::LoadOlder(session)
                         } else if !follow && self.loading(session) {
                             return Ok(());
+                        } else if !self.subscriptions.contains(&session) {
+                            let picker = app.prefetching() == Some(id);
+                            self.subscriptions.insert(session);
+                            return self.request(
+                                C::SubscribeSession { session, follow },
+                                Some(Pending::Prefetch { session, picker }),
+                            );
                         } else {
                             C::SubscribeSession { session, follow }
                         }
@@ -732,6 +765,11 @@ impl Client {
             }
             E::Reply { id, result } => {
                 let pending = self.pending.remove(&id);
+                let prefetch = match pending {
+                    Some(Pending::Prefetch { session, .. }) => Some(session),
+                    _ => None,
+                };
+                let mut reply = None;
                 match (result, pending) {
                     (_, Some(Pending::ExpiredHistory)) => return Ok(Msg::Wake),
                     (Ok(R::Projects(paths)), Some(Pending::Discover(token))) => {
@@ -746,13 +784,16 @@ impl Client {
                     (Err(reason), Some(Pending::Open(token))) => {
                         return Ok(Msg::Resolved(token, Err(reason)));
                     }
-                    (Err(reason), Some(Pending::History(uuid))) => {
+                    (
+                        Err(reason),
+                        Some(Pending::History(uuid) | Pending::Prefetch { session: uuid, .. }),
+                    ) => {
                         if self.subscriptions.contains(&uuid)
                             && let Some(session) = app.session_by_uuid(uuid)
                             && let Some(conversation) =
                                 app.sessions()[session.index()].conversation.clone()
                         {
-                            return Ok(Msg::Agent(AgentEvent::History {
+                            reply = Some(Msg::Agent(AgentEvent::History {
                                 session,
                                 conversation,
                                 older: None,
@@ -821,6 +862,17 @@ impl Client {
                     }
                     _ => {}
                 }
+                if let Some(uuid) = prefetch
+                    && !app
+                        .visible_sessions()
+                        .any(|id| app.sessions()[id.index()].uuid == uuid)
+                    && self.subscriptions.remove(&uuid)
+                {
+                    self.request(C::UnsubscribeSession(uuid), None)?;
+                }
+                if let Some(msg) = reply {
+                    return Ok(msg);
+                }
             }
             E::SessionUpdated(summary) => {
                 let new = app.session_by_uuid(summary.uuid).is_none();
@@ -834,6 +886,7 @@ impl Client {
             }
             E::SessionDeleted(uuid) => {
                 self.known.remove(&uuid);
+                self.subscriptions.remove(&uuid);
                 if let Some(id) = app.session_by_uuid(uuid) {
                     app.forget(id);
                 }

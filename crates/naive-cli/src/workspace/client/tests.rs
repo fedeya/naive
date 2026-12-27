@@ -46,7 +46,7 @@ impl Viewer {
         request
     }
     fn sync(&mut self) {
-        self.client.sync(&self.app, &Effect::None).unwrap();
+        self.client.sync(&mut self.app, &Effect::None).unwrap();
     }
     fn summary(&mut self, daemon: &App) -> SessionId {
         self.client.summary(
@@ -403,4 +403,93 @@ async fn competing_steers_restore_the_losing_draft_before_new_typing() {
         assert_eq!(items[0].text, "winner");
         assert_eq!(items[0].info.status, ItemStatus::Completed);
     }
+}
+
+#[test]
+fn prefetch_tracks_and_releases_non_visible_subscriptions() {
+    let finished = || {
+        let (mut daemon, run) = running();
+        daemon.update(Msg::Agent(AgentEvent::turn(
+            run,
+            Change::Finished(Outcome::Completed),
+        )));
+        daemon
+    };
+    let daemon_a = finished();
+    let daemon_b = finished();
+    let daemon_c = finished();
+    let mut viewer = Viewer::new();
+    let a = viewer.summary(&daemon_a);
+    let b = viewer.summary(&daemon_b);
+    let c = viewer.summary(&daemon_c);
+    let uuid_a = daemon_a.current().unwrap().uuid;
+    let uuid_b = daemon_b.current().unwrap().uuid;
+    viewer.app.open("/active".into());
+    viewer.sync();
+    while viewer.requests.try_recv().is_ok() {}
+
+    viewer.app.open_float(naive_client::Float::new(
+        naive_client::Mode::Normal,
+        String::new(),
+        vec![],
+    ));
+    viewer.app.set_picker_target(Some(a));
+    let effect = viewer.app.dispatch(Command::Prefetch(a));
+    viewer.client.sync(&mut viewer.app, &effect).unwrap();
+    viewer
+        .client
+        .effect(&mut viewer.app, &mut viewer.tui, effect)
+        .unwrap();
+    let reply_a = viewer.client.next;
+    assert!(matches!(
+        viewer.request(),
+        C::SubscribeSession { session, follow: false } if session == uuid_a
+    ));
+    assert!(viewer.client.subscriptions.contains(&uuid_a));
+
+    viewer.receive(E::Reply {
+        id: reply_a,
+        result: Ok(R::SessionSnapshot(session_snapshot(
+            daemon_a.current().unwrap(),
+            &daemon_a.default_backend,
+        ))),
+    });
+    assert!(matches!(
+        viewer.request(),
+        C::UnsubscribeSession(session) if session == uuid_a
+    ));
+    assert!(!viewer.client.subscriptions.contains(&uuid_a));
+
+    viewer.app.set_picker_target(Some(b));
+    let effect = viewer.app.dispatch(Command::Prefetch(b));
+    viewer.client.sync(&mut viewer.app, &effect).unwrap();
+    viewer
+        .client
+        .effect(&mut viewer.app, &mut viewer.tui, effect)
+        .unwrap();
+    let reply_b = viewer.client.next;
+    assert!(matches!(
+        viewer.request(),
+        C::SubscribeSession { session, follow: false } if session == uuid_b
+    ));
+    assert!(viewer.client.subscriptions.contains(&uuid_b));
+
+    viewer.app.set_picker_target(Some(c));
+    viewer.sync();
+    assert!(matches!(
+        viewer.request(),
+        C::UnsubscribeSession(session) if session == uuid_b
+    ));
+    assert!(!viewer.client.subscriptions.contains(&uuid_b));
+    assert_eq!(viewer.app.prefetch_target(), Some(c));
+
+    viewer.receive(E::Reply {
+        id: reply_b,
+        result: Ok(R::SessionSnapshot(session_snapshot(
+            daemon_b.current().unwrap(),
+            &daemon_b.default_backend,
+        ))),
+    });
+    assert!(viewer.requests.try_recv().is_err());
+    assert!(viewer.app.sessions()[b.index()].turns.is_empty());
 }

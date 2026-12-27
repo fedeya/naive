@@ -1803,9 +1803,20 @@ impl App {
         self.view.picker_target = session;
     }
 
-    pub fn prefetch_target(&self) -> Option<SessionId> {
-        let id = if self.view.float.is_some() {
-            self.view.picker_target?
+    pub fn prefetching(&self) -> Option<SessionId> {
+        self.view.prefetching
+    }
+
+    pub fn cancel_prefetch(&mut self, id: SessionId) {
+        if self.view.prefetching == Some(id) {
+            self.view.prefetching = None;
+        }
+        self.projection.workspace.cancel_history(id);
+    }
+
+    pub fn prefetch_candidate(&self) -> Option<SessionId> {
+        if self.view.float.is_some() {
+            self.view.picker_target
         } else {
             let panel = self.panels.get(self.panel())?;
             if panel.local_key() != Some("sessions") {
@@ -1814,10 +1825,16 @@ impl App {
             let ItemId::Integer(n) = panel.list.as_ref()?.cursor.as_ref()? else {
                 return None;
             };
-            self.sessions()
-                .get(usize::try_from(*n).ok()?.checked_sub(1)?)?
-                .id
-        };
+            Some(
+                self.sessions()
+                    .get(usize::try_from(*n).ok()?.checked_sub(1)?)?
+                    .id,
+            )
+        }
+    }
+
+    pub fn prefetch_target(&self) -> Option<SessionId> {
+        let id = self.prefetch_candidate()?;
         let s = self.projection.workspace.get(id)?;
         (self.view.active != Some(id)
             && s.outdated()

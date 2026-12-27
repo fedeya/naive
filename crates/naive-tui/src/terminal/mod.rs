@@ -14,7 +14,9 @@ use std::{
 
 use crossterm::{cursor::SetCursorStyle, event::Event};
 use ghostty_vt::{
-    Event as VtEvent, Terminal as Emulator, TerminalOptions, focus, snapshot,
+    Event as VtEvent, Terminal as Emulator, TerminalOptions, focus,
+    screen::Screen,
+    snapshot,
     style::RgbColor,
     terminal::{ClipboardWritePolicy, ColorScheme, CursorStyle, Mode, ScrollViewport},
 };
@@ -313,9 +315,31 @@ impl Terminal {
             process.replace(name);
         }
     }
+    pub(super) fn viewport_offset(&self) -> Option<u64> {
+        if self.emulator.is_viewport_active().unwrap_or(true) {
+            return None;
+        }
+        self.emulator.scrollbar().ok().map(|bar| bar.offset)
+    }
+    pub(super) fn restore_viewport(&mut self, offset: u64) {
+        if self.emulator.active_screen().ok() != Some(Screen::Primary) {
+            return;
+        }
+        let Ok(bar) = self.emulator.scrollbar() else {
+            return;
+        };
+        let delta = offset.min(bar.offset) as isize - bar.offset as isize;
+        if delta < 0 {
+            self.emulator.scroll_viewport(ScrollViewport::Delta(delta));
+            self.hold.borrow_mut().dirty = true;
+        }
+    }
     pub(super) fn resume_view(&mut self, old: &Self) {
         self.proposed = old.proposed;
         self.focused = old.focused;
+        if let Some(offset) = old.viewport_offset() {
+            self.restore_viewport(offset);
+        }
     }
     pub fn spawn(
         spec: &TerminalSpec,
@@ -1177,5 +1201,43 @@ mod tests {
         let mut attached = emulator(snapshot.size).unwrap();
         attached.vt_write(&snapshot.bytes);
         assert_eq!(text(&attached), text(&terminal.emulator));
+    }
+
+    #[test]
+    fn detach_and_reattach_preserves_client_terminal_scroll_position() {
+        let grid = size(Size::new(40, 5));
+        let mut responder = Responder::new(grid).unwrap();
+        for i in 0..40 {
+            responder.process(format!("line-{i:02}\r\n").as_bytes());
+        }
+        let mut tui = crate::Tui::new(mpsc::channel(1).1);
+        let (tx, _) = mpsc::unbounded_channel();
+        let bytes = responder.snapshot(64 << 20).unwrap();
+        tui.attach_terminal(7, grid, tx.clone(), &bytes).unwrap();
+        let resource = naive_client::ResourceId::Terminal(7);
+        let child = tui.children.get_mut(&resource).unwrap();
+        child.scroll(TerminalScroll::Rows(-20));
+        let offset = child.viewport_offset().unwrap();
+        let visible_before = child.emulator.scrollbar().unwrap();
+        assert_eq!(visible_before.offset, offset);
+
+        tui.detach_terminal(7);
+        assert!(!tui.children.contains_key(&resource));
+        for i in 40..45 {
+            responder.process(format!("line-{i:02}\r\n").as_bytes());
+        }
+        let updated = responder.snapshot(64 << 20).unwrap();
+        tui.attach_terminal(7, grid, tx.clone(), &updated).unwrap();
+        let restored = tui.children.get_mut(&resource).unwrap();
+        assert_eq!(restored.viewport_offset(), Some(offset));
+        assert!(!restored.emulator.is_viewport_active().unwrap());
+
+        restored.scroll(TerminalScroll::Bottom);
+        assert_eq!(restored.viewport_offset(), None);
+        tui.detach_terminal(7);
+        tui.attach_terminal(7, grid, tx, &updated).unwrap();
+        let live = tui.children.get(&resource).unwrap();
+        assert_eq!(live.viewport_offset(), None);
+        assert!(live.emulator.is_viewport_active().unwrap());
     }
 }
