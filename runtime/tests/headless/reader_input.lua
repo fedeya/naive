@@ -121,6 +121,7 @@ local function history(turns)
   app:open("/work/paging")
   app:lua(HELPERS .. [[
     naive.g.hide_sidebar = true
+    naive.notify = function() end
     local plain = read
     function read() return plain("@window:" .. naive.windows.current().id .. ":naive.history") end
   ]])

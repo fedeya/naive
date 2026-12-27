@@ -29,6 +29,7 @@ return function(lent, entry_for)
   require("naive.text_keys")(keys)
   keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
   keys.motions.za = "fold"
+  keys.motions["<Down>"], keys.motions["<Up>"] = "row_down", "row_up"
   keys.motions["<C-f>"], keys.motions["<C-b>"] = "page_down", "page_up"
   keys.motions["<C-d>"], keys.motions["<C-u>"] = "half_page_down", "half_page_up"
   keys.operators.d, keys.operators.c = "delete", "change"
@@ -633,13 +634,16 @@ return function(lent, entry_for)
           node.on_link(link, row, column)
           return
         end
-        if node.focus_on_click ~= false then ui.set_cursor(key, row.id) end
+        local pinned = reader.follow and node.focus_on_click ~= false
+        if node.focus_on_click ~= false then ui.set_cursor(key, pinned and reader.selected or row.id) end
         local mapping = data.maps.n["<CR>"]
-        if node.activate_on_click and not row.filler and not reader.marked and mapping and mapping.target then
-          frame.enter(mapping, row, column)
-          return
+        local enters = node.activate_on_click and not row.filler and not reader.marked and mapping and mapping.target
+        if enters then frame.enter(mapping, row, column) end
+        if pinned then view:commit { rest = row } end
+        if enters then return end
+        if node.focus_on_click ~= false or opts.focused and reader.marked then
+          return pinned and reader.selected or row.id
         end
-        if node.focus_on_click ~= false or opts.focused and reader.marked then return row.id end
         return
       end
       local focused = ui.cursor()
@@ -659,6 +663,7 @@ return function(lent, entry_for)
       motion.kind, motion.find = motion.shape, reader.find
       motion.anchor, motion.shape = nil, nil
       apply(motion)
+      if reader.follow then view:commit { rest = motion.cursor } end
     end
 
     function spec.input(sequence, row, operator, resume, range)
@@ -674,7 +679,7 @@ return function(lent, entry_for)
         return
       end
       local result = lent.source_input(view, sequence)
-      if result and result.follow then
+      if result and result.follow and not result.cursor then
         view:commit { follow = true }
         ui.redraw()
         if resume then resume() end
@@ -753,7 +758,7 @@ return function(lent, entry_for)
           policies[view] = nil
         end
       end
-      view:commit { motion = motion }
+      view:commit { motion = motion, follow = result.follow }
       if result.text then
         local session = naive.windows.session()
         naive.registers.set({ text = result.text, kind = result.kind, session = session }, result.register)
@@ -763,7 +768,7 @@ return function(lent, entry_for)
         })
         result.text = nil
       end
-      if resume then resume() end
+      if resume and not result.blocked then resume() end
     end
 
     frame.input = spec.input

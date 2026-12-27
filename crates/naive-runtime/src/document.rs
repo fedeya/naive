@@ -1,7 +1,7 @@
 use crate::modal::Grammar;
 use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData, Value};
 use naive_client::modal::{Mode, Op, Shape, Target};
-use naive_client::{App, ItemId, ModalAction, PanelId};
+use naive_client::{App, ItemId, PanelId};
 use naive_ui::vim::{Cursor, Selection, Source, document::Document, search::Pattern};
 use naive_ui::{Bounds, DocumentRow, DocumentView, Line, Navigation, SourceRow};
 use std::rc::Rc;
@@ -9,7 +9,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use naive_ui::{Span, TextAction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 pub(crate) mod layout;
 mod reader;
@@ -19,7 +19,7 @@ mod table;
 use reader::Reader;
 use store::Store;
 
-pub(crate) struct Resolved(pub ModalAction);
+pub(crate) struct Resolved(pub naive_client::ModalAction);
 impl UserData for Resolved {}
 
 pub(crate) fn name(shape: Shape) -> &'static str {
@@ -28,20 +28,6 @@ pub(crate) fn name(shape: Shape) -> &'static str {
         Shape::Line => "line",
         Shape::Block => "block",
     }
-}
-
-/// The arrows send `j` and `k`. Typing those goes through mappings that a user
-/// can remove, so the grammar leaves them out.
-fn arrow(keys: &str) -> Option<ModalAction> {
-    let row = match keys {
-        "j" => "row_down",
-        "k" => "row_up",
-        _ => return None,
-    };
-    Some(ModalAction {
-        target: Target::Primitive(row.into()),
-        ..ModalAction::new(Op::Move)
-    })
 }
 
 fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<Option<Table>> {
@@ -60,10 +46,7 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
             &resolved.0
         }
         mlua::Value::String(keys) => {
-            let keys = keys.to_str()?;
-            let Some(cmd) = arrow(&keys)
-                .map_or_else(|| grammar.reader_command(&keys, mode), |cmd| Ok(Some(cmd)))?
-            else {
+            let Some(cmd) = grammar.reader_command(&keys.to_str()?, mode)? else {
                 return Ok(None);
             };
             parsed = cmd;
@@ -81,6 +64,27 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
     };
     let out = lua.create_table()?;
     out.set("register", cmd.register.map(|ch| ch.to_string()))?;
+    let vertical = cmd.action == Op::Move
+        && match &cmd.target {
+            Target::Span { shape, .. } => *shape == Shape::Line,
+            target => match target.primitive() {
+                "last" => cmd.count == 0,
+                name => name.ends_with("down"),
+            },
+        };
+    let position = |p, hint: Option<usize>| -> Result<Table> {
+        let (row, byte) = doc.position(p);
+        let t = lua.create_table()?;
+        let row = hint
+            .filter(|&i| {
+                doc.line_number(i) == doc.line_number(row)
+                    && reader.layout.row(i).1.row_index.is_some()
+            })
+            .unwrap_or(row);
+        t.set("index", row + 1)?;
+        t.set("byte", byte)?;
+        Ok(t)
+    };
     match cmd.action {
         Op::Put | Op::Before => {
             out.set("put", cmd.count.max(1))?;
@@ -126,7 +130,17 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
                     out.set("find", format!("{dir}{arg}"))?;
                     return Ok(Some(out));
                 }
-                return Ok(None);
+                if !vertical || !reader.resumes() {
+                    return Ok(None);
+                }
+                out.set("follow", true)?;
+                out.set("blocked", true)?;
+                out.set("cursor", position(at, c.display_row)?)?;
+                if let Some((display, goal)) = reader.state.goal {
+                    out.set("goal", goal)?;
+                    out.set("display", display)?;
+                }
+                return Ok(Some(out));
             };
             let first = doc.segment(doc.position(at.min(range.span.start)).0).0;
             let last = doc
@@ -140,7 +154,7 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
                 parts.iter().find(|p| p.item.deferred > 0)
             };
             if let Some(page) = page {
-                if matches!(cmd.target, naive_client::modal::Target::Span { .. }) {
+                if matches!(cmd.target, Target::Span { .. }) {
                     return Ok(None);
                 }
                 out.set("load", &*page.item.id)?;
@@ -189,24 +203,15 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
                 if logical || matches!(target, "row_up" | "row_down") {
                     out.set("reveal_line", true)?;
                 }
+                let row = c.display_row.unwrap_or_else(|| doc.position(c.at).0);
+                if vertical && c.at > at && reader.resumes() && doc.last_stop(row, reader.height) {
+                    out.set("follow", true)?;
+                }
             }
             out.set("target", target)?;
         }
         _ => return Ok(None),
     }
-    let position = |p, hint: Option<usize>| -> Result<Table> {
-        let (row, byte) = doc.position(p);
-        let t = lua.create_table()?;
-        let row = hint
-            .filter(|&i| {
-                doc.line_number(i) == doc.line_number(row)
-                    && reader.layout.row(i).1.row_index.is_some()
-            })
-            .unwrap_or(row);
-        t.set("index", row + 1)?;
-        t.set("byte", byte)?;
-        Ok(t)
-    };
     let old_anchor = reader.state.anchor.as_ref().map(|p| p.row);
     let old_cursor = reader.state.cursor.as_ref().map(|p| p.row);
     let (cursor_row, anchor_row) = if cmd.action == Op::Swap {

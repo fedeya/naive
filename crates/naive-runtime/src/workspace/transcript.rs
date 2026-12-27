@@ -81,7 +81,7 @@ pub(super) struct TurnView<'a> {
     pub app: &'a App,
     pub window: PanelId,
     pub vim: bool,
-    pub visible_run: &'a mut Option<(RunId, std::time::Instant)>,
+    pub visible_runs: &'a mut HashMap<RunId, std::time::Instant>,
 }
 
 impl TurnView<'_> {
@@ -94,11 +94,7 @@ impl TurnView<'_> {
     ) -> Result<naive_ui::StyledText> {
         let app = self.app;
         let window = self.window;
-        let Some(turn) = app
-            .window_session(window)
-            .filter(|s| app.current().is_some_and(|active| active.id == s.id))
-            .and_then(Session::latest)
-        else {
+        let Some(turn) = app.window_session(window).and_then(Session::latest) else {
             return Ok(Default::default());
         };
         let ctx = self.lua.create_table()?;
@@ -126,15 +122,12 @@ impl TurnView<'_> {
                 naive_client::Mode::Terminal => "terminal",
             },
         )?;
-        let (id, start) = self
-            .visible_run
-            .get_or_insert_with(|| (turn.id, std::time::Instant::now()));
-        if *id != turn.id {
-            *id = turn.id;
-            *start = std::time::Instant::now();
-        }
+        let start = self
+            .visible_runs
+            .entry(turn.id)
+            .or_insert_with(std::time::Instant::now);
         ctx.set("elapsed_ms", start.elapsed().as_millis() as u64)?;
-        if let Some(run) = app.interrupt_target() {
+        if let Some(run) = app.interruptible(turn.id.session) {
             let interrupt = self.lent.get::<Function>("interrupt")?.call::<Function>((
                 run.session.index() + 1,
                 run.index,
@@ -204,7 +197,7 @@ impl Runtime {
             app,
             window,
             vim: self.scene.modal_input(app.panel()),
-            visible_run: &mut self.scene.visible_run,
+            visible_runs: &mut self.scene.visible_runs,
         }
         .draw(&render, width, height, &mut actions)?;
         self.scene.span_actions.insert(window, actions);
