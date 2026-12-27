@@ -221,7 +221,9 @@ impl Context {
                     "none" | "handled" => return Ok(None),
                     _ => return Err(Error::runtime("invalid mapping result")),
                 };
-                let first = if motion {
+                let first = if motion && self.frame.is_some() {
+                    self.point(self.ctx.get("cursor")?)?
+                } else if motion {
                     self.at
                 } else {
                     self.point(t.get("first")?)?
@@ -499,21 +501,39 @@ impl Stream {
         };
         let reply = Rc::downgrade(&self.reply);
         let table = ctx.ctx.clone();
+        let custom = if name == "o" {
+            self.reply.borrow_mut().operator.take()
+        } else {
+            None
+        };
         let operator = lent.get::<Function>("key_operator")?;
         let valid = frame
             .as_ref()
             .map(|f| f.get::<Function>("valid"))
             .transpose()?;
-        let finish = g
-            .lua
-            .create_function(move |_, (value, last): (Value, Option<usize>)| {
-                let Some(reply) = reply.upgrade() else {
-                    return Ok(None);
-                };
+        let finish = g.lua.create_function(
+            move |_, (value, last, current): (Value, Option<usize>, Option<Table>)| {
+                let resumed = current
+                    .map(|frame| {
+                        let (ctx, offset): (Table, Function) =
+                            frame.get::<Function>("context")?.call(())?;
+                        Ok::<_, Error>(Context {
+                            ctx,
+                            offset: Some(offset),
+                            at: 0,
+                            size: 0,
+                            frame: Some(frame),
+                        })
+                    })
+                    .transpose()?;
+                let ctx = resumed.as_ref().unwrap_or(&ctx);
                 if let Value::Table(t) = &value
                     && t.get::<Option<String>>("kind")?.as_deref() == Some("operator")
                     && name == "n"
                 {
+                    let Some(reply) = reply.upgrade() else {
+                        return Ok(None);
+                    };
                     let run = operator.bind((t.get::<Function>("run")?, ctx.ctx.clone()))?;
                     reply.borrow_mut().tail = tail.clone();
                     reply.borrow_mut().operator = Some(Custom {
@@ -524,14 +544,28 @@ impl Stream {
                     });
                 } else if let Some(target) = ctx.target(value.clone(), last, cmd.clone())? {
                     if let Some(frame) = &ctx.frame {
-                        return document_action(frame, target, None, resume.clone(), value)
-                            .map(Some);
+                        let mut target = target;
+                        if custom.is_some() {
+                            target.action = Op::Operator;
+                        }
+                        return document_action(
+                            frame,
+                            target,
+                            custom.as_ref().map(|op| op.run.clone()),
+                            resume.clone(),
+                            value,
+                        )
+                        .map(Some);
                     }
+                    let Some(reply) = reply.upgrade() else {
+                        return Ok(None);
+                    };
                     reply.borrow_mut().tail = tail.clone();
                     reply.borrow_mut().motion = Some(target);
                 }
                 Ok(None)
-            })?;
+            },
+        )?;
         Ok(self.action(
             lent.get::<Function>("key_action")?
                 .bind((run, table, valid, finish))?,
@@ -674,10 +708,8 @@ impl Stream {
                         }
                         if entry.get::<bool>("expr")? {
                             rhs = run.call(ctx.ctx)?;
-                        } else if name == "o" {
-                            if frame.is_none() {
-                                cmd.reader_key = Some((lhs, entry.get("version")?));
-                            }
+                        } else if name == "o" && frame.is_none() {
+                            cmd.reader_key = Some((lhs, entry.get("version")?));
                             let (result, last): (Value, _) = run.call(ctx.ctx.clone())?;
                             let Some(target) = ctx.target(result.clone(), last, cmd)? else {
                                 return Ok(Step::Action(ModalAction::new(Op::Ignore)));

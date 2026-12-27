@@ -120,6 +120,9 @@ pub trait Source {
         let mut inclusive = false;
         let mut linewise = false;
         let dest = match target {
+            "page_up" | "page_down" | "half_page_up" | "half_page_down" => {
+                self.destination(c, cmd)?
+            }
             "first" | "last" | "unit" | "down" | "up" | "row_down" | "row_up" => {
                 linewise = !target.starts_with("row_");
                 c.goal = goal;
