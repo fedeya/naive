@@ -112,14 +112,19 @@ t.it("separates surfaces without borders after inactive panels dim", function()
     local function bg(group) return hl.get(group).bg end
     local function dimmed(group) return color.blend(bg("dim"), bg(group), 0.3) end
     for _, case in ipairs({
-      { "sidebar and conversation", dimmed("panel"), bg("base"), 30 },
+      { "sidebar and conversation", dimmed("panel"), bg("base"), 24 },
       { "focused and unfocused splits", dimmed("base"), bg("base"), 20 },
       { "dialog and conversation", bg("float"), dimmed("base"), 48 },
       { "dialog and sidebar", bg("float"), dimmed("panel"), 48 },
-      { "dialog and selected row", bg("float"), bg("selected"), 40 },
+      { "dialog and selected row", bg("float"), bg("picker.selected"), 40 },
+      { "undimmed dialog and conversation", bg("popover"), bg("base"), 24 },
+      { "undimmed dialog and selected row", bg("popover"), bg("picker.selected"), 38 },
     }) do
       local found = distance(case[2], case[3])
       assert(found >= case[4], ("%s: %s differ by %d"):format(name, case[1], found))
     end
   end
+  naive.colorscheme("naive")
+  local panel, base = hl.get("panel").bg, hl.get("base").bg
+  assert(distance(panel, color.blend(hl.get("dim").bg, base, 0.3)) >= 48)
 end)

@@ -237,27 +237,20 @@ return function()
           lines[#lines + 1] = row.text and { ui.span("  " .. row.text) } or meter(row, width)
         end
       end
-      if ctx.height >= 24 then
-        table.insert(lines, 1, {})
-        lines[#lines + 1] = {}
-      end
       local rows = 0
       for _, line in ipairs(lines) do
         local length = 0
         for _, span in ipairs(line) do length = length + naive.str.width(span.text) end
         rows = rows + math.max(1, math.ceil(length / math.max(1, width - 2)))
       end
-      local height = math.min(ctx.height, rows + 2)
-      last = rows + 2 - height
-      return {
-        width = width, height = height,
-        view = ui.card {
-          width = width, title = "Agent usage",
-          hints = last > 0 and { { "r", "refresh" }, { "j/k", "scroll" }, { "Esc", "close" } }
-            or { { "r", "refresh" }, { "Esc", "close" } },
-          ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = move }),
-        },
-      }
+      local view, visible = ui.dialog(ctx, {
+        width = width, rows = rows, title = "Agent usage", margin = 3,
+        hints = rows + 2 > ctx.height and { { "r", "refresh" }, { "j/k", "scroll" }, { "Esc", "close" } }
+          or { { "r", "refresh" }, { "Esc", "close" } },
+        ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = move }),
+      })
+      last = math.max(0, rows - visible)
+      return view
     end,
   }
 end

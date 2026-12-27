@@ -149,10 +149,10 @@ return function()
       return {
         width = columns, height = page + 2 * bar_height,
         view = ui.card {
-          width = columns, margin = margin, pad = roomy and 1 or 0,
+          width = columns, margin = margin, pad = roomy and 1 or 0, gap = 1,
           title = "Plugins", status = summary(cells, #plugins, count),
           hints = actions(cells, rows[cursor] and rows[cursor].plugin, copied),
-          ui.column { ui.text("", { height = 1 }), ui.text(lines, {
+          ui.text(lines, {
             on_scroll = function(step)
               top = math.max(1, math.min(#rows - page + 1, top + step))
               move(step)
@@ -163,7 +163,7 @@ return function()
               cursor, copied = index, false
               if rows[index].header == index then toggle() end
             end,
-          }), ui.text("", { height = 1 }) },
+          }),
         },
       }
     end,

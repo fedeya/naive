@@ -33,6 +33,7 @@ local function rose_pine(c)
       ["markdown.heading"] = { fg = c.iris }, ["markdown.link"] = { fg = c.iris },
       ["markdown.code"] = { fg = c.foam },
       ["diff.added"] = { bg = c.add }, ["diff.removed"] = { bg = c.delete },
+      ["picker.selected"] = { bg = c.picked or c.visual },
     },
   }
 end
@@ -59,13 +60,13 @@ end
 return {
   naive = {
     colors = {
-      base = "#16151d", panel = "#0f0e14", surface = "#24232f", selection = "#393149",
+      base = "#16151d", panel = "#2b2a37", surface = "#24232f", selection = "#443c59",
       text = "#e2e3ec", muted = "#979bb1", accent = "#6be5bb", special = "#c1a3ff",
       info = "#85c6ff", warning = "#ffc476", success = "#6be5bb", error = "#ff8791",
       border = "#3f4352",
     },
     highlights = {
-      float = { bg = "#21202c" }, composer = { bg = "#2f2e3c" }, code = { bg = "#20202d" },
+      float = { bg = "#2d2c3a" }, composer = { bg = "#2f2e3c" }, code = { bg = "#20202d" },
       ["diff.added"] = { bg = "#18332b" }, ["diff.removed"] = { bg = "#3e212a" },
       ["statusline.git"] = { fg = "#ebbcba", bg = "#343047" },
     },
@@ -113,7 +114,7 @@ return {
     base = "#faf4ed", nc = "#f8f0e7", overlay = "#f2e9e1", visual = "#eae2e3",
     text = "#464261", subtle = "#797593", rose = "#d7827e", pine = "#286983",
     foam = "#56949f", leaf = "#6d8f89", gold = "#ea9d34", love = "#b4637a",
-    add = "#d9e1dd", delete = "#ecd7d6", iris = "#907aa9",
+    add = "#d9e1dd", delete = "#ecd7d6", iris = "#907aa9", picked = "#dfdad9",
   },
   ["rose-pine-main"] = rose_pine {
     base = "#191724", nc = "#16141f", overlay = "#26233a", visual = "#332d41",

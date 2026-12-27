@@ -192,8 +192,7 @@ function M.pick()
   split(M.keys.below, "below", "down")
   split(M.keys.tab, "tab", "tab")
   local picker = require("naive.ui.picker").open(items, {
-    prompt = "Subagents", action = "open", actions = actions, placeholder = "Search by task…",
-    max_width = 64, max_height = 12,
+    preset = "dropdown", prompt = "Subagents", action = "open", actions = actions, placeholder = "Search by task…",
     search_detail = true, empty = "No matching subagents.",
     format_item = function(entry)
       local status = entry.status

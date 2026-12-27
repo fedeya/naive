@@ -686,6 +686,7 @@ local function show()
     return naive.notify("No epics yet · :epic <what you want done>")
   end
   naive.ui.select(epics, {
+    preset = "dropdown",
     prompt = "Epics",
     action = "open",
     format_item = function(session)

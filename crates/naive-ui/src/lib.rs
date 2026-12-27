@@ -185,6 +185,8 @@ pub trait Workspace {
 /// Painted in order, so a frame comes before the views inside it.
 pub struct FloatView {
     pub bounds: Bounds,
+    /// Darken the workspace behind this dialog.
+    pub dim: bool,
     pub views: Vec<(Bounds, FloatNode)>,
 }
 

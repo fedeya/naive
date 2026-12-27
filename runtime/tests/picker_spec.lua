@@ -9,7 +9,7 @@ map("n", "P", function()
 end)
 
 local function label(row)
-  return (row:gsub("^▌", ""):match("^%s*(.-)%s*$"))
+  return row:match("^%s*(.-)%s*$")
 end
 
 t.describe("Picker", function()
@@ -58,16 +58,18 @@ t.describe("Picker", function()
     for i = 1, 60 do items[i] = tostring(i) end
     app:feed("P")
     local wide = app:dialog(200, 60)
-    t.eq({ 64, 16, 68, 22 }, { wide.width, wide.height, wide.x, wide.y })
+    t.eq({ 64, 19, 68, 20 }, { wide.width, wide.height, wide.x, wide.y })
     local narrow = app:dialog(60, 14)
     t.eq({ 50, 12 }, { narrow.width, narrow.height })
     app:feed("<C-c>")
     items = { "one" }
     app:feed("P")
     local short = app:dialog(200, 60)
-    t.eq({ 64, 5, wide.y }, { short.width, short.height, short.y })
+    t.eq({ 64, 8 }, { short.width, short.height })
+    assert(short.y >= wide.y)
+    local y = short.y
     app:filter("missing")
-    t.eq(short.height, app:dialog(200, 60).height)
+    t.eq({ short.height, y }, { app:dialog(200, 60).height, app:dialog(200, 60).y })
   end)
 
   t.it("resizes a fractional picker and measures its preview inside the dialog", function(app)
@@ -108,12 +110,134 @@ t.describe("Picker", function()
     end }
     app:feed("P")
     local side = app:dialog(120, 40)
-    t.eq({ 20, 14 }, { side.height, #side.rows })
-    t.eq({ width = 20, height = 16 }, preview)
+    t.eq({ 20, 13 }, { side.height, #side.rows })
+    t.eq({ width = 20, height = 15 }, preview)
     layout.preview, layout.preview_size = "below", 8
     local below = app:dialog(120, 40)
     t.eq({ 20, 6 }, { below.height, #below.rows })
-    t.eq({ width = 92, height = 6 }, preview)
+    t.eq({ width = 92, height = 5 }, preview)
+  end)
+
+  local function numbered(count, detail)
+    items = {}
+    for i = 1, count do items[i] = "item " .. i end
+    return function(item) return item, detail end
+  end
+
+  local function box(app, columns, rows)
+    local dialog = app:dialog(columns, rows)
+    return { dialog.x, dialog.y, dialog.width, dialog.height }, dialog
+  end
+
+  t.it("fits the select preset to its choices", function(app)
+    options = { preset = "select", format_item = numbered(3) }
+    app:feed("P")
+    t.eq({ 38, 11, 44, 10 }, (box(app, 120, 32)))
+    t.eq({ 2, 3, 44, 7 }, (box(app, 48, 14)))
+    app:feed("<C-c>")
+    options = { preset = "select", format_item = numbered(2, ("detail "):rep(9)) }
+    app:feed("P")
+    local bounds, stacked = box(app, 120, 32)
+    t.eq({ 33, 10, 54, 11 }, bounds)
+    t.eq(4, #stacked.rows)
+    assert(stacked.rows[2]:find("detail", 1, true))
+  end)
+
+  t.it("opens the dropdown preset near the top and keeps it there", function(app)
+    options = { preset = "dropdown", format_item = numbered(40) }
+    app:feed("P")
+    local bounds, long = box(app, 120, 36)
+    t.eq({ 25, 6, 70, 21 }, bounds)
+    t.eq(14, #long.rows)
+    app:filter("item 7")
+    t.eq(bounds, (box(app, 120, 36)))
+    local small = app:dialog(60, 14)
+    assert(small.y + small.height <= 14 and #small.rows > 0)
+    app:feed("<C-c>")
+    options = { preset = "dropdown", format_item = numbered(2) }
+    app:feed("P")
+    t.eq({ 25, 6, 70, 9 }, (box(app, 120, 36)))
+  end)
+
+  t.it("gives the wide preset a preview beside or below its list", function(app)
+    local preview
+    options = { preset = "wide", format_item = numbered(40), preview = function(item, size)
+      preview = size
+      return item
+    end }
+    app:feed("P")
+    local bounds, side = box(app, 160, 44)
+    t.eq({ 9, 4, 141, 35 }, bounds)
+    assert(side.preview_x > side.x + 50)
+    t.eq({ width = 81, height = 30 }, preview)
+    local large = app:dialog(260, 80)
+    t.eq({ 180, 48 }, { large.width, large.height })
+    local below = app:dialog(90, 30)
+    t.eq(83, below.width)
+    assert(below.preview_y > below.y + #below.rows)
+    t.eq(nil, app:dialog(80, 14).preview)
+  end)
+
+  t.it("uses the wide preset for expanded pickers without one", function(app)
+    options = { expanded = true, format_item = numbered(5, "detail") }
+    app:feed("P")
+    local bounds, expanded = box(app, 120, 40)
+    t.eq({ 5, 4, 110, 32 }, bounds)
+    t.eq(10, #expanded.rows)
+    app:feed("<C-c>")
+    options.preset = "dropdown"
+    app:feed("P")
+    t.eq(70, app:dialog(120, 40).width)
+  end)
+
+  t.it("anchors ivy above the statusline and corner at the right", function(app)
+    options = { preset = "ivy", format_item = numbered(40) }
+    app:feed("P")
+    t.eq({ 0, 21, 120, 14 }, (box(app, 120, 36)))
+    app:feed("<C-c>")
+    options = { preset = "corner", format_item = numbered(5) }
+    app:feed("P")
+    t.eq({ 84, 1, 34, 12 }, (box(app, 120, 36)))
+    app:feed("<C-c>")
+    options.format_item = numbered(5, "dark")
+    app:feed("P")
+    assert(app:dialog(120, 36).rows[1]:find("dark", 1, true))
+    local small = app:dialog(40, 12)
+    assert(small.x >= 0 and small.y + small.height < 12)
+  end)
+
+  t.it("composes presets and lets a layout override all of them", function(app)
+    local picker = require("naive.ui.picker")
+    options = { format_item = numbered(5), preset = function(ctx)
+      local layout = picker.presets.dropdown(ctx)
+      layout.width = 50
+      return layout
+    end }
+    app:feed("P")
+    t.eq(50, app:dialog(120, 36).width)
+    app:feed("<C-c>")
+    picker.presets.tiny = function() return { width = 30, height = 9 } end
+    options.preset = "tiny"
+    app:feed("P")
+    t.eq({ 45, 13, 30, 9 }, (box(app, 120, 36)))
+    local layout = picker.layout
+    picker.layout = function(ctx)
+      ctx.preset = "ivy"
+      return layout(ctx)
+    end
+    t.eq(120, app:dialog(120, 36).width)
+  end)
+
+  t.it("names an unknown preset in the error", function()
+    local ok, err = pcall(require("naive.ui.picker").layout, { preset = "sidewyas" })
+    assert(not ok and tostring(err):find("Unknown picker preset sidewyas", 1, true), err)
+  end)
+
+  t.it("shortens a long prompt instead of dropping it", function(app)
+    options = { preset = "select", header = "Delete session", format_item = numbered(2), prompt = ("Fix "):rep(20) }
+    app:feed("P")
+    local title = app:dialog(120, 36).title
+    assert(title:find("Delete session · Fix", 1, true) and title:find("…", 1, true), title)
   end)
 
   t.it("measures wrapping only when it can affect preview scrolling", function(app)

@@ -470,9 +470,44 @@ end
 
 A key maps to a name in `picker.actions` or to a function that receives the picker. Use `opts.keys` with the same shape for a single picker. The layout receives the screen size, the `total` rows before filtering, and whether the picker is `loading` or can show a `preview`. Replace `picker.row` to draw rows your own way.
 
-Standard pickers fit within 64 columns and 16 rows. Short lists shrink to fit their items. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. The expanded session picker uses up to 112 columns and 24 rows. All layouts shrink on smaller screens and keep their size while filtering.
+Pass `preset` to choose where and how large a picker opens.
 
-For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the margins around the preview. Set `pad = 1` for a blank row at the top and bottom of the picker, taken from its height.
+| Preset | Layout | Bundled examples |
+|---|---|---|
+| `select` | Centered, 44 to 54 columns and as tall as its choices. Long details move below their labels. | `:agent`, delete a session |
+| `dropdown` | 70 columns near the top, with up to 14 results. | Projects, new session, links |
+| `wide` | About 90% of the width and 80% of the height, up to 180×48. The preview takes 60% beside the list, or the space below it on narrow screens. | Sessions, skills, worktrees |
+| `ivy` | A full-width drawer above the statusline, 40% of the height. | None |
+| `corner` | 34 to 40 columns at the top right. The workspace keeps its colors. | `:colorscheme` |
+
+```lua
+naive.ui.select(files, { prompt = "Files", preset = "ivy" }, open)
+```
+
+Presets are functions in `picker.presets` that receive the same context as `picker.layout` and return a layout. Pass a function to adjust one, or add your own by name. An unknown name is an error.
+
+```lua
+local picker = require("naive.ui.picker")
+
+picker.presets.right = function(ctx)
+  local layout = picker.presets.corner(ctx)
+  layout.width, layout.height, layout.dim = 50, ctx.height - 2, true
+  return layout
+end
+
+-- Open every picker as a drawer.
+local layout = picker.layout
+picker.layout = function(ctx)
+  ctx.preset = "ivy"
+  return layout(ctx)
+end
+```
+
+Without a preset, a picker fits within 64 columns and 12 results. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. `expanded = true` uses `wide`. Screens with at least 20 rows add a blank row at each end and above the hints. All layouts shrink on smaller screens and keep their size while filtering.
+
+A layout can also set `anchor` with `x` and `y` offsets from that corner, `dim = false` to leave the workspace undimmed, `stacked` to put details below labels, and `details` to keep them beside the labels in lists narrower than 46 columns. The context adds `content_width`, the columns that show every row in full, and `details`, whether any row has one.
+
+For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the margins around the preview. Set `pad = 1` for a blank row at the top and bottom of the picker and above its hints, taken from its height.
 
 ```lua
 local picker = require("naive.ui.picker")
@@ -504,8 +539,9 @@ end)
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
 - `opts.format_item(item)` returns a label and optionally a detail string and a marker. The marker is a boolean, or a span one cell wide to show instead of the dot. It defaults to `tostring`. The fuzzy matcher searches the label, and also the detail with `opts.search_detail = true`. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
-- Use `opts.max_width` and `opts.max_height` to limit the standard layout in terminal cells, including borders. The subagent picker uses 64 columns and 12 rows for up to eight visible results.
-- Set `opts.expanded = true` to reserve space for a preview and show each detail below its label. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
+- Set `opts.preset` to a name in `picker.presets` or to a layout function. See the [preset table](#move-and-edit-in-the-picker).
+- Use `opts.max_width` and `opts.max_height` to limit the bundled layouts in terminal cells, including margins.
+- Set `opts.expanded = true` to show each detail below its label. It uses the `wide` preset unless you pass another one. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
 - `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
 - `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs. `opts.on_empty()` runs when filtering removes the last match.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
@@ -898,9 +934,10 @@ return function()
 end
 ```
 
-`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. On terminals that draw images, `cell` has the `width` and `height` of a cell in pixels. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. Build the view from `ui.row`, `ui.column` and these nodes.
+`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. On terminals that draw images, `cell` has the `width` and `height` of a cell in pixels. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. Set `dim = false` to keep the workspace colors visible behind it, as `:colorscheme` and `:resize` do. Build the view from `ui.row`, `ui.column` and these nodes.
 
-- [`ui.card { child, width = ..., title = ..., status = ..., hints = { { "Enter", "open" }, { "q", "close" } } }`](../runtime/lua/naive/ui/card.lua) gives a dialog the same borderless surface as the bundled ones. It reserves the first row for the title and the last for the hints, plus one cell on each side. The last hint stays at the right edge. Hints that do not fit are dropped from the middle. Set `margin` to move the labels inward, `inset = true` to align the contents with them, and `pad = 1` to add a blank row at both ends. Override the `float` highlight to change the surface.
+- [`ui.card { child, width = ..., title = ..., status = ..., hints = { { "Enter", "open" }, { "q", "close" } } }`](../runtime/lua/naive/ui/card.lua) gives a dialog the same borderless surface as the bundled ones. It reserves the first row for the title and the last for the hints, plus one cell on each side. The last hint stays at the right edge. Hints that do not fit are dropped from the middle. Set `margin` to move the labels inward, `inset = true` to align the contents with them, and `pad = 1` to add a blank row at both ends. `gap = 1` separates the contents from the title and the hints, and `footer` replaces the hints with your own line. Override the `float` highlight to change the surface, or `popover` for floats that leave the workspace undimmed.
+- [`ui.dialog(ctx, { child, rows = #lines, width = 64, title = ..., hints = ... })`](../runtime/lua/naive/ui/dialog.lua) returns a complete float view around a card and the number of rows that fit. It adds blank rows where the screen allows them, so contents need no spacing of their own. Use it when the contents have a known height, and use the second result as the page size when scrolling.
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child. With `border = false` the labels and contents stay in the same cells and the border is left blank.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step, at)` receive the mouse. `at` has the pointer position `x`, `y` and the view's `width`, `height`, all in cells.
 - `ui.markdown(text, width, opts)` wraps Markdown for `ui.text`. Set `bold = true` or map highlight groups with `styles = { ["markdown.code"] = "info" }`. For custom presentation, `naive.markdown.layout(text, width)` returns the same underlying layout used by messages and previews. Every row of a heading has its level in `line.heading`, so a plugin can restyle sections, list them or jump between them. GitHub alerts such as `> [!WARNING]` use the groups `markdown.note`, `markdown.tip`, `markdown.important`, `markdown.warning` and `markdown.caution`.

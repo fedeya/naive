@@ -16,28 +16,17 @@ function M.output(text, failed, back)
     } },
     render = function(ctx)
       local columns = math.max(3, ui.cells(0.9, ctx.width))
-      local limit = math.max(3, ui.cells(0.9, ctx.height))
-      local gap = ctx.height >= 14 and 1 or 0
-      local chrome = 2 + 2 * gap
       local rows = 0
       for line in (text .. "\n"):gmatch("(.-)\n") do
         rows = rows + math.max(1, math.ceil(naive.str.width(line) / math.max(1, columns - 4)))
-        if rows >= limit - chrome then break end
+        if rows >= ctx.height then break end
       end
-      return {
-        width = columns,
-        height = math.min(limit, rows + chrome),
-        view = ui.card {
-          width = columns, inset = true,
-          title = failed and { ui.span("Lua error", "removed", true) } or "Lua output",
-          hints = { { "j/k", "scroll" }, { "Esc", back and "back" or "close" } },
-          ui.column {
-            ui.text("", { height = gap }),
-            ui.text(text, { wrap = true, offset = offset, on_scroll = move, on_click = close }),
-            ui.text("", { height = gap }),
-          },
-        },
-      }
+      return (ui.dialog(ctx, {
+        width = columns, rows = rows, max_height = 0.9, inset = true,
+        title = failed and { ui.span("Lua error", "removed", true) } or "Lua output",
+        hints = { { "j/k", "scroll" }, { "Esc", back and "back" or "close" } },
+        ui.text(text, { wrap = true, offset = offset, on_scroll = move, on_click = close }),
+      }))
     end,
   }
 end
@@ -83,7 +72,8 @@ function M.scratch(execute)
     render = function(ctx)
       local columns = math.max(3, ui.cells(0.9, ctx.width))
       local height = math.max(5, ui.cells(0.8, ctx.height))
-      local page = height - 2
+      local space = height >= 16 and 1 or 0
+      local page = height - 2 - 4 * space
       local top = math.max(1, math.min(current - page // 2, #lines - page + 1))
       local first, last = range()
       local body = {}
@@ -98,7 +88,7 @@ function M.scratch(execute)
       return {
         width = columns, height = height,
         view = ui.card {
-          width = columns, title = "Lua scratch",
+          width = columns, title = "Lua scratch", pad = space, gap = space,
           status = anchor and ("Lines %d–%d"):format(first, last) or "All lines",
           hints = {
             { "^R", "run" }, { "^V", "select" }, { "↑↓", "move" }, { "Enter", "add" }, { "^D", "delete" },

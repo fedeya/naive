@@ -504,6 +504,7 @@ mod tests {
                 crate::float::Layer::Active(&Float::new(Mode::Normal, String::new(), vec![])),
                 &FloatView {
                     bounds,
+                    dim: true,
                     views: vec![(bounds, node)],
                 },
                 &mut Default::default(),

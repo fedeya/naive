@@ -219,7 +219,8 @@ fn layout(
         }
         views.push((area, node));
     }
-    Ok(FloatView { bounds, views })
+    let dim = !passive && spec.get::<Option<bool>>("dim")?.unwrap_or(true);
+    Ok(FloatView { bounds, dim, views })
 }
 
 type Leaf = (FloatNode, Target);

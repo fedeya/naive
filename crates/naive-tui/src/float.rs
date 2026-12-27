@@ -78,7 +78,8 @@ pub fn draw(
             None
         }
     };
-    frame.render_widget(Block::new().bg(palette.bg("float")), area);
+    let surface = palette.bg(if view.dim { "float" } else { "popover" });
+    frame.render_widget(Block::new().bg(surface), area);
     for (index, (bounds, node)) in view.views.iter().enumerate() {
         let area = place(bounds);
         if area.is_empty() {
@@ -146,7 +147,7 @@ pub fn draw(
                         area,
                         *viewport,
                         thumbnail.clone(),
-                        palette.bg("float"),
+                        surface,
                     );
                     if *clickable {
                         hit = strip.hit_area(thumbnail.cell);
@@ -627,6 +628,7 @@ mod tests {
             };
             let view = FloatView {
                 bounds,
+                dim: true,
                 views: vec![(bounds, frame), (rule, FloatNode::Rule)],
             };
             let float = Float::new(Mode::Normal, String::new(), vec![]);
@@ -680,6 +682,7 @@ mod tests {
         };
         let view = FloatView {
             bounds,
+            dim: true,
             views: vec![(bounds, node)],
         };
         let float = Float::new(Mode::Normal, String::new(), vec![]);

@@ -524,7 +524,7 @@ function M.menu()
     if session then links = require("naive.github").pull_requests(session) end
     if #links == 0 then return naive.notify("No linked pull requests · try :pr or :links") end
     local link = #links == 1 and links[1] or ui.select(links, {
-      prompt = "Pull requests", format_item = function(item) return item.url end,
+      preset = "dropdown", prompt = "Pull requests", format_item = function(item) return item.url end,
     })
     if link then require("naive.links").open(link.url) end
     return
@@ -559,7 +559,7 @@ function M.menu()
     items[#items + 1] = { "Merge stack…", function() write(pr, "merge_stack") end, "M" }
   end
   local item = ui.select(items, {
-    prompt = pr.repo .. " #" .. pr.number,
+    preset = "dropdown", prompt = pr.repo .. " #" .. pr.number,
     format_item = function(entry) return entry[1], entry[3] end,
   })
   if item then

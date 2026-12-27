@@ -77,41 +77,41 @@ M.keys = {
   },
 }
 
-local function preview_width(columns)
-  return math.min(112, ui.cells(0.92, columns))
+---Blank rows at both edges and above the hints, and every row that is not a result.
+---@param ctx Naive.PickerContext
+---@return integer pad, integer chrome
+local function spacing(ctx)
+  if ctx.height >= 20 then return 1, 7 end
+  return 0, 4
+end
+
+---@param ctx Naive.PickerContext
+---@param columns integer
+---@return integer
+local function fit_width(ctx, columns)
+  return math.max(3, math.min(columns, ctx.width - 2, ctx.max_width or ctx.width))
+end
+
+---@param ctx Naive.PickerContext
+---@param rows integer
+---@param limit integer
+---@return integer
+local function fit_height(ctx, rows, limit)
+  return math.max(5, math.min(rows, limit, ctx.height - 2, ctx.max_height or ctx.height))
 end
 
 ---@param ctx Naive.PickerContext
 ---@return Naive.PickerLayout
-local function expanded_layout(ctx)
-  local columns = preview_width(ctx.width)
-  local height = math.min(24, ui.cells(0.85, ctx.height))
-  local placement, size
-  local pad = ctx.preview and height >= 18 and 1 or 0
-  if ctx.preview and columns >= 88 then
-    placement, size = "right", 0.55
-  elseif ctx.preview and height >= 18 then
-    local items = math.min(math.max(1, ctx.total), (height - 4) // 4)
-    placement, size = "below", height - 2 * pad - 4 - items * 2
-  end
-  return {
-    width = columns, height = height, pad = pad,
-    preview = placement, preview_size = size,
-  }
-end
-
----@param ctx Naive.PickerContext
----@return Naive.PickerLayout
-function M.layout(ctx)
-  if ctx.expanded then return expanded_layout(ctx) end
+local function standard(ctx)
+  local pad, chrome = spacing(ctx)
   local rows = ctx.loading and ctx.height or math.max(1, ctx.total)
   local side = ctx.preview and ctx.width >= 100 and (not ctx.max_width or ctx.max_width >= 92)
   local below = ctx.preview and not side and ctx.height >= 26 and (not ctx.max_height or ctx.max_height >= 15)
-  local cap = (side or below) and 20 or 16
+  local cap = (side or below) and 20 or 12 + chrome
   local limit = math.max(5, math.min(ctx.max_height or cap, cap, ctx.height - 2, math.max(12, ui.cells(0.6, ctx.height))))
-  local columns = side and preview_width(ctx.width) or math.min(64, ui.cells(0.84, ctx.width))
+  local columns = side and math.min(112, ui.cells(0.92, ctx.width)) or math.min(64, ui.cells(0.84, ctx.width))
   if ctx.max_width then columns = math.min(ctx.max_width, columns) end
-  local height = math.min(limit, rows + 4)
+  local height = math.min(limit, rows + chrome)
   if side then height = math.max(height, ui.cells(0.75, limit)) end
   local extra = 0
   if below then
@@ -124,7 +124,81 @@ function M.layout(ctx)
     y = math.max(0, (ctx.height - limit) // 2),
     preview = side and "right" or below and "below" or nil,
     preview_size = side and 0.5 or extra,
+    pad = pad,
   }
+end
+
+---Named layouts for `opts.preset`. Add your own or wrap one of these.
+---@type table<string, fun(ctx: Naive.PickerContext): Naive.PickerLayout>
+M.presets = {}
+
+function M.presets.select(ctx)
+  local pad, chrome = spacing(ctx)
+  local columns = fit_width(ctx, math.max(44, math.min(54, ctx.content_width)))
+  local stacked = ctx.details and ctx.content_width > columns and ctx.total * 2 + chrome <= ctx.height - 2
+  local rows = math.max(1, ctx.total) * (stacked and 2 or 1)
+  return {
+    width = columns, height = fit_height(ctx, rows + chrome, 12 + chrome),
+    pad = pad, stacked = stacked, details = true,
+  }
+end
+
+function M.presets.dropdown(ctx)
+  local pad, chrome = spacing(ctx)
+  local y = ctx.height // 6
+  local rows = ctx.loading and 14 or math.max(1, math.min(14, ctx.total))
+  return {
+    y = y, width = fit_width(ctx, math.min(70, ui.cells(0.84, ctx.width))),
+    height = fit_height(ctx, rows + chrome, ctx.height - y - 1),
+    pad = pad,
+  }
+end
+
+function M.presets.wide(ctx)
+  local pad = spacing(ctx)
+  local side = ctx.preview and ctx.width >= 100 and (not ctx.max_width or ctx.max_width >= 88)
+  local columns = fit_width(ctx, math.min(180, ui.cells(side and 0.88 or 0.92, ctx.width)))
+  local height = fit_height(ctx, ui.cells(ctx.height >= 30 and 0.8 or 0.85, ctx.height), 48)
+  local placement, size
+  if side then
+    placement, size = "right", 0.6
+  elseif ctx.preview and height >= 18 then
+    local list = height - 2 * pad - 4
+    local row = ctx.expanded and 2 or 1
+    placement, size = "below", list - math.min(math.max(1, ctx.total), list // (2 * row)) * row
+  end
+  return { width = columns, height = height, preview = placement, preview_size = size, pad = pad }
+end
+
+function M.presets.ivy(ctx)
+  local pad, chrome = spacing(ctx)
+  local side = ctx.preview and ctx.width >= 100
+  local height = math.max(math.min(chrome + 3, ctx.height - 2), ui.cells(0.4, ctx.height))
+  return {
+    anchor = "bottom-left", x = 0, y = 1, width = ctx.width, height = height,
+    preview = side and "right" or nil, preview_size = side and 0.6 or nil, pad = pad,
+  }
+end
+
+function M.presets.corner(ctx)
+  local pad, chrome = spacing(ctx)
+  local rows = ctx.loading and 14 or math.max(1, ctx.total)
+  return {
+    anchor = "top-right", x = 2, y = 1, dim = false, details = true,
+    width = fit_width(ctx, math.max(34, math.min(40, ctx.content_width))),
+    height = fit_height(ctx, rows + chrome, ctx.height - 3),
+    pad = pad,
+  }
+end
+
+---Every picker goes through this function. Replace it to change them all.
+---@param ctx Naive.PickerContext
+---@return Naive.PickerLayout
+function M.layout(ctx)
+  local preset = ctx.preset or ctx.expanded and "wide"
+  if not preset then return standard(ctx) end
+  local layout = type(preset) == "function" and preset or M.presets[preset]
+  return assert(layout, "Unknown picker preset " .. tostring(preset))(ctx)
 end
 
 ---@param item any
@@ -283,16 +357,17 @@ end
 ---@param columns integer
 ---@param label_width integer
 ---@param stacked? boolean
+---@param details? boolean Show the detail however narrow the list is.
 ---@return Naive.StyledLine
-function M.row(entry, selected, columns, label_width, stacked)
+function M.row(entry, selected, columns, label_width, stacked, details)
   ---@type Naive.StyledLine
   local line = {
-    ui.span((selected and "▌" or " ") .. (stacked and " " or ""), "accent"),
-    entry.icon, ui.span(" "),
+    ui.span(" "), entry.icon, ui.span(" "),
   }
   line.background = selected and "picker.selected" or nil
-  local room = math.max(0, columns - (stacked and 5 or 3))
-  local shows_detail = not stacked and entry.detail ~= "" and room >= 42
+  local room = math.max(0, columns - 4)
+  local shows_detail = not stacked and entry.detail ~= ""
+    and (details or room >= 42)
   local label = naive.str.truncate(entry.label, shows_detail and label_width or room)
   highlight(line, label, entry, 0, "text", selected)
   if shows_detail then
@@ -312,9 +387,9 @@ end
 ---@return Naive.StyledLine
 local function detail_row(entry, selected, columns)
   ---@type Naive.StyledLine
-  local line = { ui.span(selected and "▌   " or "    ", "accent") }
+  local line = { ui.span("   ") }
   line.background = selected and "picker.selected" or nil
-  local detail = naive.str.truncate(entry.detail, math.max(0, columns - 5))
+  local detail = naive.str.truncate(entry.detail, math.max(0, columns - 4))
   highlight(line, detail, entry, entry.label_len + 1, "muted", false)
   return line
 end
@@ -359,6 +434,13 @@ function Picker:render(ctx)
   ctx.total, ctx.loading, ctx.preview = #self.items, self.loading, opts.preview ~= nil
   ctx.expanded = opts.expanded == true
   ctx.max_width, ctx.max_height = opts.max_width, opts.max_height
+  ctx.preset, ctx.details = opts.preset, self.detail_width > 0
+  local prompt = opts.prompt or "Select"
+  local count = self.loading and "…" or ("%d/%d"):format(#self.matches, #self.items)
+  local subtitle = opts.header and opts.header ~= prompt and prompt or nil
+  local heading_width = width(opts.header or prompt) + (subtitle and width(subtitle) + 3 or 0) + width(count) + 6
+  local row_width = self.label_width + (ctx.details and self.detail_width + 2 or 0) + 6
+  ctx.content_width = math.max(heading_width, row_width)
   local bounds = M.layout(ctx)
   local dialog_width = math.max(3, math.min(ctx.width, ui.cells(bounds.width, ctx.width)))
   local dialog_height = math.max(3, math.min(ctx.height, ui.cells(bounds.height, ctx.height)))
@@ -368,8 +450,11 @@ function Picker:render(ctx)
   local pad = math.min(bounds.pad or 0, (dialog_height - 3) // 2)
   local height = dialog_height - 2 * pad
   local columns = dialog_width - (side and size or 0) - 2
-  local available = height - (below and size or 0) - 4
-  local stacked = ctx.expanded and available >= 2
+  local gap = pad > 0 and 1 or 0
+  local available = height - (below and size or gap) - 4
+  local stacked = bounds.stacked
+  if stacked == nil then stacked = ctx.expanded end
+  stacked = stacked and available >= 2
   local row_height = stacked and 2 or 1
   self.page = math.max(1, available // row_height)
   self.top = math.max(1, math.min(self.top, self.selected, #self.matches - self.page + 1))
@@ -377,23 +462,21 @@ function Picker:render(ctx)
 
   ---@type Naive.Lines
   local rows = {}
-  local share = math.max((columns - 3) * 9 // 20, columns - 5 - self.detail_width)
+  local share = math.max((columns - 4) * 9 // 20, columns - 6 - self.detail_width)
   local label_width = math.min(self.label_width, share)
   for i = self.top, math.min(#self.matches, self.top + self.page - 1) do
     local entry, selected = self.matches[i], i == self.selected
-    rows[#rows + 1] = M.row(entry, selected, columns, label_width, stacked)
+    rows[#rows + 1] = M.row(entry, selected, columns, label_width, stacked, bounds.details)
     if stacked then rows[#rows + 1] = detail_row(entry, selected, columns) end
   end
   if #rows == 0 then
     rows = { { ui.span("   " .. (self.loading and "Loading…" or opts.empty or "No matches."), "muted") } }
   end
 
-  local prompt = opts.prompt or "Select"
   local title = { ui.span(opts.header or prompt, "picker.title", true) }
-  local count = self.loading and "…" or ("%d/%d"):format(#self.matches, #self.items)
-  if opts.header and opts.header ~= prompt
-      and width(opts.header) + width(prompt) + width(count) + 8 <= columns then
-    title[2] = ui.span(" · " .. prompt, "muted")
+  local room = subtitle and columns + 2 - heading_width + width(subtitle) or 0
+  if room >= math.min(12, width(subtitle or "")) and subtitle then
+    title[2] = ui.span(" · " .. naive.str.truncate(subtitle, room, subtitle:find("^[~/]") and "start" or "end"), "muted")
   end
   local hints = self:hints(editing)
   local list = ui.card {
@@ -416,21 +499,22 @@ function Picker:render(ctx)
         end,
         on_scroll = function(step) self:move(step) end,
       }),
+      ui.text("", { height = below and 0 or gap }),
     },
   }
   local view = list
   if side or below then
     local item = self:current()
     local inner = math.max(1, (side and size or dialog_width) - 4)
-    self.preview_page = math.max(1, (side and height or size) - 2)
+    self.preview_page = math.max(1, (side and height or size) - 2 - gap)
     local lines = item ~= nil and opts.preview and opts.preview(item, { width = inner, height = self.preview_page }) or ""
     local overflow = type(lines) == "table" and math.max(0, #lines - self.preview_page) or 0
-    if overflow < self.preview_top or (ctx.expanded and overflow <= 0) then
+    if overflow < self.preview_top or overflow <= 0 then
       overflow = M.overflow(lines, inner, self.preview_page)
       self.preview_top = math.min(self.preview_top, overflow)
     end
     local heading, scroll = ui.span("Preview", "muted"), nil
-    if ctx.expanded and item ~= nil then
+    if item ~= nil then
       heading = ui.span(naive.str.truncate(self.matches[self.selected].label, inner), "text", true)
       local mode = editing and "i" or "n"
       if overflow > 0 and self:mapping(mode, "<C-b>") == "preview_up"
@@ -438,10 +522,13 @@ function Picker:render(ctx)
         scroll = { "Ctrl-b/f", "scroll" }
       end
     end
-    local content = ui.text(lines, {
-      wrap = true, offset = self.preview_top, from_end = opts.preview_end,
-      on_scroll = function(step) self:scroll_preview(step * 3) end,
-    })
+    local content = ui.column {
+      ui.text(lines, {
+        wrap = true, offset = self.preview_top, from_end = opts.preview_end,
+        on_scroll = function(step) self:scroll_preview(step * 3) end,
+      }),
+      ui.text("", { height = gap }),
+    }
     if side then
       local divider = {}
       for i = 1, height - 2 do divider[i] = { ui.span("│", "line") } end
@@ -466,7 +553,9 @@ function Picker:render(ctx)
     view.height = height
     view = ui.column { ui.text("", { height = pad }), view, ui.text("", { height = pad }) }
   end
-  return { x = bounds.x, y = bounds.y, width = dialog_width, height = dialog_height, view = view }
+  return {
+    x = bounds.x, y = bounds.y, anchor = bounds.anchor, dim = bounds.dim, width = dialog_width, height = dialog_height, view = view,
+  }
 end
 
 ---At most this many rows do not fit in the preview. Wrapping by words wastes

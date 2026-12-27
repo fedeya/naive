@@ -299,6 +299,7 @@
 ---@class Naive.FloatView: Naive.Rect
 ---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right" Offsets count inward from this corner.
 ---@field view Naive.Node Built from row, column, frame, rule, field and text.
+---@field dim? boolean Darken the workspace behind a dialog. Defaults to true. Passive floats never do.
 
 ---@class Naive.FloatKeys Key sequences such as `gg`, `<C-n>`, `<CR>` or `<S-Tab>`.
 ---@field n? table<string, fun()>
@@ -333,6 +334,23 @@
 ---@field margin? integer Cells before the title and hints. Defaults to 2.
 ---@field inset? boolean Align the contents with the title. Otherwise they start at the second cell.
 ---@field pad? integer Blank rows above the title and below the hints. Defaults to 0.
+---@field gap? integer Blank rows below the title and above the hints. Defaults to 0.
+---@field footer? Naive.Line Replaces the hints.
+
+---@class Naive.Dialog
+---@field [1] Naive.Node
+---@field rows integer Rows of the contents.
+---@field width Naive.Extent
+---@field max_height? Naive.Extent
+---@field title? Naive.Line
+---@field status? Naive.Line
+---@field hints? Naive.CardHint[]
+---@field margin? integer
+---@field inset? boolean
+---@field x? integer
+---@field y? integer
+---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right"
+---@field dim? boolean
 
 ---@class Naive.Field: Naive.Size
 ---@field placeholder? string
@@ -355,9 +373,10 @@
 ---@field empty? string
 ---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
 ---@field search_detail? boolean Match the detail as well as the label.
----@field max_width? integer Column limit for the standard layout, including borders.
----@field max_height? integer Row limit for the standard layout, including borders.
----@field expanded? boolean Reserve preview space and put details below labels.
+---@field preset? Naive.PickerPreset A name in picker.presets or a layout function.
+---@field max_width? integer Column limit for the bundled layouts, margins included.
+---@field max_height? integer Row limit for the bundled layouts, margins included.
+---@field expanded? boolean Put details below labels and default to the wide preset.
 ---@field on_move? fun(item: T) The cursor reached another item.
 ---@field on_empty? fun() Filtering removed the last match.
 ---@field filter? fun(items: T[], query: string): T[]? Return nil for the fuzzy matcher.
@@ -374,18 +393,27 @@
 ---@field n? Naive.PickerKeyMap
 ---@field i? Naive.PickerKeyMap
 
+---@alias Naive.PickerPreset "select"|"dropdown"|"wide"|"ivy"|"corner"|string|fun(ctx: Naive.PickerContext): Naive.PickerLayout
+
 ---@class Naive.PickerContext: Naive.FloatContext
+---@field preset? Naive.PickerPreset
+---@field content_width integer Columns that show the title and the longest row in full.
+---@field details boolean Some rows have a detail.
 ---@field total integer Rows before filtering.
 ---@field loading boolean
 ---@field preview boolean The picker can show a preview.
----@field max_width? integer Column limit for the standard layout, including borders.
----@field max_height? integer Row limit for the standard layout, including borders.
----@field expanded boolean The picker requests a larger layout with two lines per item.
+---@field max_width? integer Column limit for the bundled layouts, margins included.
+---@field max_height? integer Row limit for the bundled layouts, margins included.
+---@field expanded boolean The picker requests two lines per item.
 
 ---@class Naive.PickerLayout: Naive.Rect
 ---@field preview? "right"|"below"
 ---@field preview_size? Naive.Extent Columns, rows or a fraction of the picker, margins included.
----@field pad? integer Blank rows at the top and bottom, taken from the height. Defaults to 0.
+---@field pad? integer Blank rows at the top and bottom, taken from the height. Adds one above the hints. Defaults to 0.
+---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right"
+---@field dim? boolean Darken the workspace. Defaults to true.
+---@field stacked? boolean Put details below labels. Defaults to ctx.expanded.
+---@field details? boolean Show details beside labels in lists narrower than 46 columns.
 
 ---@class Naive.Highlight
 ---@field fg? string
@@ -478,6 +506,7 @@
 ---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.
 ---@field frame fun(spec: Naive.Frame): Naive.Node
 ---@field card fun(spec: Naive.Card): Naive.Node A borderless dialog surface.
+---@field dialog fun(ctx: Naive.FloatContext, spec: Naive.Dialog): Naive.FloatView, integer Fit a card to its rows. Also returns the visible rows.
 ---@field image fun(spec: Naive.Image): Naive.Node Float only.
 ---@field rule fun(): Naive.Node
 ---@field field fun(spec: Naive.Field): Naive.Node

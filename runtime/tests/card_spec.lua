@@ -60,4 +60,28 @@ t.describe("Card", function()
     t.eq({ 3, 3 }, { frame[1][1].width, frame[1][3].width })
     assert(frame[1][2] == body)
   end)
+
+  t.it("separates the labels from the contents and accepts a footer", function()
+    local body = naive.ui.text("body")
+    local footer = { naive.ui.span("Esc", "muted") }
+    local node = naive.ui.card { width = 20, height = 9, gap = 1, footer = footer, body }
+    t.eq({ 1, 1 }, { node[1][1].height, node[1][3].height })
+    assert(node[1][2] == body and node.footer == footer)
+  end)
+
+  t.it("sizes a dialog to its rows and drops the blank ones when space is short", function()
+    local spec = { rows = 5, width = 40, title = "Name", dim = false, naive.ui.text("body") }
+    local view, visible = naive.ui.dialog({ width = 100, height = 40 }, spec)
+    t.eq({ 40, 11, 5, false }, { view.width, view.height, visible, view.dim })
+    view, visible = naive.ui.dialog({ width = 30, height = 9 }, spec)
+    t.eq({ 30, 7, 5 }, { view.width, view.height, visible })
+    spec.rows = 13
+    view, visible = naive.ui.dialog({ width = 60, height = 17 }, spec)
+    t.eq({ 15, 13 }, { view.height, visible })
+    spec.rows = 50
+    view, visible = naive.ui.dialog({ width = 100, height = 20 }, spec)
+    t.eq({ 20, 14 }, { view.height, visible })
+    view, visible = naive.ui.dialog({ width = 100, height = 10 }, spec)
+    t.eq({ 10, 8 }, { view.height, visible })
+  end)
 end)

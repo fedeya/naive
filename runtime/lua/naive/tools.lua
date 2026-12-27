@@ -116,7 +116,7 @@ function M.show()
   local tools, reason = naive.bridge.call("naive.tools.list", naive.projects.current())
   if not tools then return naive.notify(reason or "No tools") end
   naive.ui.select(tools, {
-    header = "Naive MCP tools", empty = "No tools enabled", action = "close",
+    preset = "wide", header = "Naive MCP tools", empty = "No tools enabled", action = "close",
     format_item = function(tool) return tool.name, tool.description end,
     preview = function(tool) return tool.description end,
   }, function() end)
@@ -131,7 +131,7 @@ function M.show_instructions()
   local lines = {}
   for line in text:gmatch("[^\n]+") do lines[#lines + 1] = line end
   naive.ui.select(lines, {
-    header = "Naive instructions", empty = "No instructions", action = "close",
+    preset = "wide", header = "Naive instructions", empty = "No instructions", action = "close",
     preview = function(line, size) return naive.ui.markdown(line, size.width) end,
   }, function() end)
 end

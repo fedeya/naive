@@ -65,10 +65,11 @@ function M.resize()
     render = function(ctx)
       local hint = ctx.width >= 50 and "h ←   j ↓   k ↑   l →" or "h  j  k  l"
       local columns = naive.str.width(hint) + 4
+      local pad = ctx.height >= 16 and 1 or 0
       return {
-        anchor = "bottom-left", y = 1, width = columns, height = 3,
+        anchor = "bottom-left", y = 1, width = columns, height = 3 + 2 * pad, dim = false,
         view = ui.card {
-          width = columns, title = "Resize", inset = true,
+          width = columns, pad = pad, title = "Resize", inset = true,
           hints = { { "Esc", "done" } },
           ui.text(hint),
         },

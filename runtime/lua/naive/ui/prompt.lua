@@ -19,15 +19,11 @@ return function(prompt, initial)
       on_change = function(value) text = value end,
       on_close = function() done(nil) end,
       render = function(ctx)
-        local columns, roomy = math.max(3, math.min(72, ui.cells(0.64, ctx.width))), ctx.height >= 14
-        return {
-          width = columns, height = roomy and 5 or 3,
-          view = ui.card {
-            width = columns, title = prompt, inset = true,
-            hints = { { "Enter", "accept" }, { "Esc", "cancel" } },
-            ui.column { ui.text("", { height = roomy and 1 or 0 }), ui.field { height = 1 }, ui.text("") },
-          },
-        }
+        return (ui.dialog(ctx, {
+          width = math.min(72, ui.cells(0.64, ctx.width)), rows = 1, title = prompt, inset = true,
+          hints = { { "Enter", "accept" }, { "Esc", "cancel" } },
+          ui.field {},
+        }))
       end,
     }
     ui.float(spec)

@@ -141,7 +141,7 @@ function M.pick()
   end
   if #links == 0 then return naive.notify("No links in agent replies") end
   naive.ui.select(links, {
-    prompt = "Agent links", action = "open", placeholder = "Filter files and URLs…",
+    preset = "dropdown", prompt = "Agent links", action = "open", placeholder = "Filter files and URLs…",
     format_item = label, preview = label,
   }, M.open)
 end

@@ -17,19 +17,11 @@ function M.rename()
       end,
     } },
     render = function(ctx)
-      local columns, roomy = math.max(3, ui.cells(0.48, ctx.width)), ctx.height >= 14
-      return {
-        width = columns, height = roomy and 5 or 3,
-        view = ui.card {
-          width = columns, title = "Rename tab", inset = true,
-          hints = { { "Enter", "rename" }, { "Esc", "cancel" } },
-          ui.column {
-            ui.text("", { height = roomy and 1 or 0 }),
-            ui.field { placeholder = "Leave empty for automatic title", height = 1 },
-            ui.text(""),
-          },
-        },
-      }
+      return (ui.dialog(ctx, {
+        width = 0.48, rows = 1, title = "Rename tab", inset = true,
+        hints = { { "Enter", "rename" }, { "Esc", "cancel" } },
+        ui.field { placeholder = "Leave empty for automatic title" },
+      }))
     end,
   }
 end

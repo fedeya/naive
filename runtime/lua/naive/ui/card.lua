@@ -77,7 +77,11 @@ return function(spec)
       ui.text("", { width = margin - 1 }),
     }
   end
-  local hints = padded(footer(spec.hints or {}, cells), side, side)
+  local gap = spec.gap or 0
+  if gap > 0 then
+    body = ui.column { ui.text("", { height = gap }), body, ui.text("", { height = gap }) }
+  end
+  local hints = spec.footer or padded(footer(spec.hints or {}, cells), side, side)
   local frame = ui.frame { body, title = title, status = status, footer = hints, border = false }
   if pad == 0 then
     frame.width, frame.height = spec.width, spec.height

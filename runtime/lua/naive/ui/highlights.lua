@@ -8,6 +8,7 @@ return function(c, light)
   end
   groups.border = { fg = c.border or blend(c.text, c.panel, 0.2) }
   groups.float = { bg = light and blend("#ffffff", c.base, 0.6) or blend(c.text, c.base, 0.05) }
+  groups.popover = light and { bg = blend(c.text, c.base, 0.07) } or { link = "float" }
   groups["window.separator.active"] = { fg = blend(c.accent, groups.border.fg, 0.45) }
   groups["sidebar.selected"] = { bg = groups.border.fg }
   groups["sidebar.current"] = { link = "selected" }

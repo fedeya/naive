@@ -2540,3 +2540,25 @@ root_view:lua([[
   assert(naive.windows.current().resource == resource and naive.resources.visible(resource))
   assert(naive.resources.visible(naive.sessions.list()[1].draft_resource))
 ]])
+
+do
+  local app = naive.headless.new({ width = 100, height = 30 })
+  app:open("/work/colors")
+  app:submit("hello")
+  app:notify("reply", { session = 1, text = "Compare the colors" })
+  app:feed("<Esc>")
+  local function backgrounds()
+    local seen = {}
+    for x, y, _, _, bg in app:cells() do
+      if x < 50 and y < 28 then seen[#seen + 1] = bg or "none" end
+    end
+    return table.concat(seen, " ")
+  end
+  local before = backgrounds()
+  app:feed(":colorscheme<CR>")
+  assert(app:screen():find("Colorscheme") and backgrounds() == before)
+  app:feed("<C-c>:projects<CR>")
+  assert(app:screen():find("Switch project") and backgrounds() ~= before)
+  app:feed("<C-c>")
+  assert(backgrounds() == before)
+end

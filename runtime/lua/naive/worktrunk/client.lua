@@ -67,14 +67,19 @@ return function(item, done)
       local width = math.min(ctx.width, 74)
       if width < 32 or ctx.height < 10 then
         page = 0
-        return {
-          width = width,
-          height = 3,
-          view = ui.frame { footer = " Esc close ", ui.text { " Resize to review commands" } },
-        }
+        return (
+          ui.dialog(ctx, {
+            width = width,
+            rows = 1,
+            inset = true,
+            hints = { { "Esc", "close" } },
+            ui.text { "Resize to review commands" },
+          })
+        )
       end
       local lines = review_lines(root, commands, width)
-      page = math.min(#lines, ctx.height - 8)
+      local space = ctx.height >= 20 and 1 or 0
+      page = math.min(#lines, ctx.height - 8 - 4 * space)
       last = #lines - page
       scroll(0)
       local buttons = {}
@@ -97,11 +102,15 @@ return function(item, done)
       end
       return {
         width = width,
-        height = page + 8,
-        view = ui.frame {
-          title = " Worktrunk · Approval ",
-          style = "warning",
-          footer = last > 0 and " Ctrl-b/f scroll · Esc close " or " ↑↓ choose · Enter confirm ",
+        height = page + 8 + 4 * space,
+        view = ui.card {
+          width = width,
+          pad = space,
+          gap = space,
+          margin = 3,
+          title = { ui.span("Worktrunk · Approval", "warning", true) },
+          hints = last > 0 and { { "Enter", "confirm" }, { "Ctrl-b/f", "scroll" }, { "Esc", "close" } }
+            or { { "↑↓", "choose" }, { "Enter", "confirm" }, { "Esc", "close" } },
           ui.column {
             ui.text({ "  Trust " .. count .. "?" }, { height = 1 }),
             ui.text(lines, { offset = offset, height = page, on_scroll = scroll }),
