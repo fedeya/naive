@@ -22,25 +22,51 @@ local function case(name, width, run)
   end
 end
 
-case("a resize that moves an end of the selection cancels", 180, function(app, press)
+case("a resize that moves an end of the selection cancels", 210, function(app, press)
   local clipboard = app:inspect().clipboard
-  press("ggvit")
+  app:lua([[shape = "character"]])
+  press("Gkvit")
+  app:lua([[
+    function shown()
+      for _, row in ipairs(naive.ui.selection().all) do
+        if row.item == "log" then return #row.text end
+      end
+    end
+    before = shown()
+  ]])
   app:resize(110, 30)
+  app:lua("assert(shown() < before and naive.ui.cursor().anchor)")
   press("y")
   app:lua("cancelled()")
   assert(app:inspect().clipboard == clipboard)
   press("oy")
   app:lua("cancelled(); assert(naive.ui.cursor().anchor)")
-  press("jy")
+  press("ly")
   app:lua("assert(#yanks == 1 and not yanks[1].text:find('<', 1, true), yanks[1].text)")
 end)
 
-case("the selection keeps its text after a resize that moves nothing", 180, function(app, press)
-  press("ggvit")
-  app:resize(170, 24)
-  press("y")
-  app:lua([[assert(#yanks == 1 and yanks[1].text:find("^<caption"), #yanks)]])
-end)
+for _, keys in ipairs { "y", "oy", "ooy" } do
+  case("an image that changes height keeps the export for " .. keys, 180, function(app, press)
+    app:lua([[
+      function strips()
+        local count = 0
+        for _, row in ipairs(naive.ui.selection().all) do
+          if row.item == "photo" then count = count + 1 end
+        end
+        return count
+      end
+    ]])
+    press("ggvit")
+    app:lua("tall = strips()")
+    app:resize(110, 30)
+    app:lua("assert(strips() < tall, strips())")
+    press(keys)
+    app:lua([[
+      assert(#yanks == 1 and yanks[1].text == "<caption\nALT>", yanks[1] and yanks[1].text)
+      assert(yanks[1].partial == false)
+    ]])
+  end)
+end
 
 case("a wider preview cancels", 100, function(app, press)
   press("Gkvit")

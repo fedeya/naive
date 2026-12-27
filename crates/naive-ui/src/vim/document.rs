@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 struct Line {
     base: usize,
     text: Arc<String>,
+    media: Option<Arc<str>>,
     stops: Vec<(usize, usize)>,
 }
 
@@ -84,6 +85,13 @@ pub struct Document {
 }
 
 impl Source for Document {
+    fn visual_end(&self, at: usize) -> usize {
+        if self.line(at).media.is_some() {
+            at
+        } else {
+            self.after(at)
+        }
+    }
     fn column(&self, p: usize) -> usize {
         self.line(p).col(p)
     }
@@ -107,7 +115,10 @@ impl Source for Document {
                 let display = target.starts_with("row_");
 
                 let (index, max, origin) = if display {
-                    let row = self.row(i);
+                    let row = c
+                        .display_row
+                        .filter(|&r| r < self.rows() && self.range(r).start == i)
+                        .unwrap_or_else(|| self.row(i));
                     (row, self.row_count - 1, self.range(row).start)
                 } else {
                     (line, last, self.line_start(i))
@@ -125,6 +136,7 @@ impl Source for Document {
                     .map_or_else(|| self.line(i).col(i) - self.line(i).col(origin), |g| g.1);
                 c.goal = Some((display, col));
                 if display {
+                    c.display_row = Some(next);
                     let r = self.range(next);
                     let l = self.line(r.start);
                     l.at(l.col(r.start) + col)
@@ -243,6 +255,7 @@ impl Document {
         self.lines.push(Line {
             base,
             text: Arc::new(text),
+            media: None,
             stops,
         });
         self.line_count = self.lines.len();
@@ -251,13 +264,28 @@ impl Document {
         rows
     }
 
+    pub fn append_media(&mut self, alt: Arc<str>, height: usize) {
+        assert!(height > 0 && self.segments.is_empty());
+        let base = self.lines.last().map_or(0, |l| l.end() + 1);
+        self.rows.extend(std::iter::repeat_n(base..base, height));
+        self.lines.push(Line {
+            base,
+            text: Arc::default(),
+            media: Some(alt),
+            stops: vec![(base, 0)],
+        });
+        self.line_count = self.lines.len();
+        self.row_count = self.rows.len();
+        self.bytes = base;
+    }
+
     /// Reuse a wrapped line when earlier placeholders change height.
     pub fn append_indexed(&mut self, other: &Self, number: usize) -> Option<()> {
         let line = other.lines.get(number)?;
         let base = self.lines.last().map_or(0, |l| l.end() + 1);
         let shift = |offset: usize| base + (offset - line.base);
         let first = other.row(line.base);
-        let last = other.row(line.end());
+        let last = other.rows.partition_point(|r| r.start <= line.end()) - 1;
         self.rows.extend(
             other.rows[first..=last]
                 .iter()
@@ -266,6 +294,7 @@ impl Document {
         self.lines.push(Line {
             base,
             text: Arc::clone(&line.text),
+            media: line.media.clone(),
             stops: line
                 .stops
                 .iter()
@@ -370,7 +399,12 @@ impl Document {
             let s = &self.segments[self.segments.partition_point(|s| s.byte <= p) - 1];
             return s.row + s.index.row(p - s.byte);
         }
-        self.rows.partition_point(|r| r.start <= p) - 1
+        let last = self.rows.partition_point(|r| r.start <= p) - 1;
+        if self.rows[last].is_empty() && last > 0 && self.rows[last - 1].start == p {
+            self.rows.partition_point(|r| r.start < p)
+        } else {
+            last
+        }
     }
     pub fn position(&self, p: usize) -> (usize, usize) {
         (self.row(p), p - self.line_start(p))
@@ -425,6 +459,13 @@ impl Document {
         }
     }
 
+    fn selects_empty_line(&self, sel: &Selection, base: usize) -> bool {
+        sel.contains_stop(base)
+            && (sel.shape != Shape::Block
+                || self.cell(sel.span.start).start == 0
+                || self.cell(sel.span.end).start == 0)
+    }
+
     pub fn copy(&self, sel: &Selection) -> String {
         let mut out = String::new();
         let a = self.number(sel.span.start);
@@ -433,6 +474,12 @@ impl Document {
             let l = self.logical(i);
             if n > 0 {
                 out.push('\n')
+            }
+            if let Some(alt) = &l.media {
+                if self.selects_empty_line(sel, l.base) {
+                    out.push_str(alt);
+                }
+                continue;
             }
             let r = self.slice(&l, sel);
             out.push_str(&l.line.text[r.start - l.base..r.end - l.base]);
@@ -454,10 +501,7 @@ impl Document {
             c.start - x..c.end - x
         });
         let marked = sel.and_then(|s| {
-            if l.end() < s.span.start
-                || l.base > s.span.end
-                || (s.shape == Shape::Character && l.base == s.span.end && !s.span.is_empty())
-            {
+            if l.end() < s.span.start || l.base > s.span.end {
                 return None;
             }
             let part = self.slice(&l, s);
@@ -465,11 +509,7 @@ impl Document {
             let b = part.end.min(r.end);
             if a < b {
                 Some(l.col(a) - x..l.col(b) - x)
-            } else if r.is_empty()
-                && (s.shape != Shape::Block
-                    || self.cell(s.span.start).start == 0
-                    || self.cell(s.span.end).start == 0)
-            {
+            } else if r.is_empty() && self.selects_empty_line(s, l.base) {
                 Some(0..1)
             } else {
                 None
@@ -595,6 +635,21 @@ mod tests {
             assert_eq!(resized.after(at), expected.after(at));
             assert_eq!(resized.column(at), expected.column(at));
         }
+    }
+
+    #[test]
+    fn media_paint_distinguishes_inclusive_and_exclusive_endpoints() {
+        let mut doc = Document::default();
+        doc.append(String::new(), 40);
+        doc.append_media("ALT".into(), 6);
+        let blank = doc.visual(0, 0, Shape::Character);
+        let both = doc.visual(0, 1, Shape::Character);
+        for row in 1..=6 {
+            assert_eq!(doc.paint(row, None, Some(&blank)).1, None);
+            assert_eq!(doc.paint(row, None, Some(&both)).1, Some(0..1));
+        }
+        assert_eq!(doc.copy(&blank), "\n");
+        assert_eq!(doc.copy(&both), "\nALT");
     }
 
     #[test]

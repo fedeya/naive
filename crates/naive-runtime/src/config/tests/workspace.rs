@@ -2221,82 +2221,158 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
     );
 }
 
-#[test]
-fn document_cell_changes_remeasure_placeholders_without_rewrapping_text() {
-    let mut runtime = parse(
-        r#"
+fn media_viewport(keys: &str, height: u16, first: bool) -> Vec<Option<usize>> {
+    let config = parse(r#"
         local ui = naive.ui
-        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "photos")
-        local image = {id="image", foldable=false, lines={}}
-        for i=1,6 do image.lines[i]={id=tostring(i),text=""} end
-        limits, wraps, clicks = 0, 0, {}
-        local function geometry(width, cell)
-          assert(width == 40)
-          return cell and (cell.width.."x"..cell.height) or "text"
+        local b = naive.buffers.get_or_create(naive.resources.create { render=function() end }, "gallery")
+        local image = { id="photo", lines={{id="image",media={width_px=1,height_px=1,max_rows=6}}} }
+        local title = { id="title", lines={{id="body",text="Title"}} }
+        function photos(first)
+          b:replace(first and {image, title} or {title, image})
         end
-        image.line_limit = function(width, cell)
-          limits = limits + 1
-          measured = geometry(width, cell)
-          return ({["9x18"]=6, ["10x18"]=5, ["10x24"]=3, text=4})[measured]
-        end
-        b:replace { {id="title",lines={{id="title",text="Photos"}}}, image,
-          {id="after",lines={{id="caption",spans={{text="After 界"}, {text=" label"}}}}} }
-        naive.keymap.set("n", "<CR>", function(ctx)
-          table.insert(clicks, ctx.mount.."/"..ctx.target.item.."/"..ctx.target.line)
-        end, {buffer=b, target="item"})
+        ui.root(function() return ui.document { key="photos", buffer=b } end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    runtime
+        .lua
+        .globals()
+        .get::<mlua::Function>("photos")
+        .unwrap()
+        .call::<()>(first)
+        .unwrap();
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime.compose(&mut app, 40, height)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    let mut pending = PendingKeys::default();
+    for key in keys.chars() {
+        runtime.compose(&mut app, 40, height);
+        if let Some(cmd) = pending.push_for(&app, key, |_| panic!("unexpected workspace binding")) {
+            run(&mut runtime, &mut app, cmd);
+        }
+    }
+    runtime.compose(&mut app, 40, height)[0]
+        .document
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .map(|row| row.geometry.row_index)
+        .collect()
+}
+
+#[test]
+fn media_logical_jumps_reset_the_strip() {
+    let last = "gjgjgjgjgj";
+    assert_eq!(media_viewport(last, 4, true), [3, 4, 5, 6].map(Some));
+    let jumps = ["gg", "1G"].map(|jump| media_viewport(&format!("{last}{jump}"), 4, true));
+    assert_eq!(jumps, [[1, 2, 3, 4].map(Some); 2]);
+}
+
+#[test]
+fn media_logical_moves_reveal_the_block_within_the_viewport() {
+    for key in ["j", "G"] {
+        for height in [4, 6] {
+            assert_eq!(
+                media_viewport(key, height, false),
+                (1..=usize::from(height)).map(Some).collect::<Vec<_>>()
+            );
+        }
+    }
+    assert_eq!(
+        media_viewport("gj", 4, false),
+        [None, Some(1), Some(2), Some(3)]
+    );
+}
+
+#[test]
+fn media_column_limit_matches_thumbnail_strips() {
+    let mut runtime = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render=function() end }, "gallery")
+        local photo = {width=1600,height=300,columns=2,rows=1,rgba="/wAA/wAA//8="}
+        b:replace { { id="photo", lines={{id="image",
+          media={width_px=1600,height_px=300,max_columns=48,max_rows=10}}} } }
         ui.root(function()
-          return ui.row {
-            ui.document {key="a",buffer=b,activate_on_click=true,decorate=function(pos,width,cell)
-              if pos.item == "image" then drawn = geometry(width, cell) end
-            end},
-            ui.document {key="b",buffer=b,activate_on_click=true}
-          }
+          return ui.document {key="gallery",buffer=b,decorate=function(pos,width,cell)
+            return ui.image_rows(photo,math.min(width,48),10,cell)[pos.row_index]
+          end}
         end)
-    "#,
-    )
+    "#).unwrap().runtime;
+    runtime.set_cell(Some((10, 20)));
+    let mut app = App::default();
+    for (width, height) in [(120, 5), (32, 3)] {
+        let panes = runtime.compose(&mut app, width, 12);
+        let rows = &panes[0].document.as_ref().unwrap().rows;
+        assert_eq!(rows.len(), height);
+        for (i, row) in rows.iter().enumerate() {
+            let strip = &row.line.graphics[0].1;
+            assert_eq!((strip.index as usize, strip.count as usize), (i, height));
+        }
+    }
+}
+
+#[test]
+fn document_cell_changes_remeasure_media_without_rewrapping_text() {
+    use crate::document::layout::WRAPS;
+    let mut runtime = parse(include_str!(
+        "../../../../../runtime/tests/document_media.lua"
+    ))
     .unwrap()
     .runtime;
-    use crate::document::layout::WRAPS;
     WRAPS.with_borrow_mut(|w| w.clear());
     let mut app = App::default();
-    let mut rows = |cell, count: usize, label, limits| {
+    let mut rows = |cell, counts: [usize; 2], measures| {
         runtime.set_cell(cell);
-        let panes = runtime.compose(&mut app, 80, 20);
+        let panes = runtime.compose(&mut app, 72, 20);
+        assert_eq!(panes.len(), 2);
         let mut hits = vec![];
-        for pane in panes {
+        let mut expected = vec![];
+        for ((pane, count), key) in panes.iter().zip(counts).zip(["a", "b"]) {
             let rows = &pane.document.as_ref().unwrap().rows;
-            assert_eq!(rows.len(), count + 2, "{label}");
-            for row in &rows[count..] {
-                hits.push(Command::ClickItem(pane.id, row.key.clone(), 0));
+            assert_eq!(rows.len(), count + 2);
+            for (i, row) in rows[1..=count].iter().enumerate() {
+                let g = &row.geometry;
+                assert_eq!(
+                    (&*g.item, g.line.as_str(), g.byte, g.row_index),
+                    ("image", "photo", 0, Some(i + 1))
+                );
+                assert!(g.cells.is_empty());
+                let [(0, strip)] = row.line.graphics.as_slice() else {
+                    panic!("missing strip")
+                };
+                assert_eq!(
+                    (strip.cell, strip.index as usize, strip.count as usize),
+                    (cell.unwrap_or((1, 2)), i, count)
+                );
+                hits.push(Command::ClickItem(pane.id, row.key.clone(), 5));
+                expected.push(format!("{key}/image/photo/0"));
             }
+            let after = &rows[count + 1];
+            assert!(after.line.graphics.is_empty() && after.geometry.row_index.is_none());
+            hits.push(Command::ClickItem(pane.id, after.key.clone(), 0));
+            expected.push(format!("{key}/after/caption/0"));
         }
-        assert_eq!(hits.len(), 4);
         for action in hits {
             run(&mut runtime, &mut app, action);
-            runtime.compose(&mut app, 80, 20);
+            runtime.compose(&mut app, 72, 20);
         }
-        runtime
-            .lua
-            .globals()
-            .set(
-                "wraps",
-                WRAPS.with_borrow(|w| w.iter().map(|v| v.2).sum::<usize>()),
-            )
-            .unwrap();
-        runtime.lua.load(r#"
-          local label, count, expected = ...
-          assert(measured == label and drawn == label)
-          assert(limits == expected and wraps == 4, limits.."/"..wraps)
-          assert(table.concat(clicks,",") == "a/image/"..count..",a/after/caption,b/image/"..count..",b/after/caption",table.concat(clicks,","))
-          clicks = {}
-        "#).call::<()>((label,count,limits)).unwrap();
+        assert_eq!(
+            runtime.lua.globals().get::<Vec<String>>("clicks").unwrap(),
+            expected
+        );
+        runtime.lua.load("clicks = {}").exec().unwrap();
+        WRAPS.with_borrow(|w| {
+            assert_eq!(w.iter().map(|v| v.2).sum::<usize>(), 4);
+            assert_eq!(w.iter().filter(|v| &*v.0 == "image").count(), measures);
+        });
     };
-    rows(None, 4, "text", 2);
-    rows(Some((9, 18)), 6, "9x18", 4);
-    rows(Some((9, 18)), 6, "9x18", 4);
-    rows(Some((10, 18)), 5, "10x18", 6);
-    rows(Some((10, 24)), 3, "10x24", 8);
-    rows(None, 4, "text", 10);
+    rows(None, [10, 8], 2);
+    rows(Some((9, 18)), [10, 8], 4);
+    rows(Some((9, 18)), [10, 8], 4);
+    rows(Some((10, 18)), [10, 9], 6);
+    rows(Some((10, 24)), [8, 7], 8);
+    rows(None, [10, 8], 10);
 }
 
 #[test]
@@ -2304,13 +2380,8 @@ fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
     let config = parse(r#"
         local ui = naive.ui
         local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "report")
-        local image = {id="chart", parent="section", foldable=false, lines={}}
-        for i=1,6 do image.lines[i]={id=tostring(i),text=""} end
-        calls = 0
-        image.line_limit = function(_,cell)
-          calls = calls+1
-          return cell and cell.height == 24 and 3 or 6
-        end
+        local image = {id="chart",parent="section",lines={{id="plot",
+          media={width_px=2,height_px=1,max_rows=10,alt="Café 界"}}}}
         local items = {{id="section",lines={{id="header",text="Chart"}}},image}
         for i=1,15 do
           items[#items+1]={id=tostring(i),lines={{id="body",text="Text 界 sample "..i}}}
@@ -2330,9 +2401,12 @@ fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
     let mut runtime = config.runtime;
     let mut app = App::default();
     app.keymap = config.keymap;
+    use crate::document::layout::WRAPS;
+    WRAPS.with_borrow_mut(|w| w.clear());
     runtime.set_cell(Some((9, 18)));
     let panes = runtime.compose(&mut app, 80, 8);
     let (a, b) = (panes[0].id, panes[1].id);
+    let lua = runtime.lua.clone();
     let mut check = |panel, cell, keys: &str, expected| {
         runtime.set_cell(cell);
         runtime.compose(&mut app, 80, 8);
@@ -2354,12 +2428,23 @@ fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
     check(a, Some((9, 18)), "G0wwviwX", "a/false/8/15/body/14/9");
     check(a, Some((10, 24)), "X", "a/false/8/15/body/14/9");
     check(a, None, "Xy", "a/false/8/15/body/14/9");
-    check(a, None, "gg6jX", "a/false/section/chart/6/0/-");
-    check(a, Some((10, 24)), "X", "a/false/section/chart/3/0/-");
+    lua.load("assert(require('naive.objects').get().text == 'sample')")
+        .exec()
+        .unwrap();
+    check(a, None, "ggjX", "a/false/chart/chart/plot/0/-");
+    check(a, None, "yyjX", "a/false/chart/1/body/0/-");
+    lua.load("assert(require('naive.objects').get().text == 'Café 界')")
+        .exec()
+        .unwrap();
+    check(a, None, "k9gjX", "a/false/chart/chart/plot/0/-");
+    check(a, Some((10, 24)), "X", "a/false/chart/chart/plot/0/-");
+    check(a, Some((10, 24)), "gjX", "a/false/chart/1/body/0/-");
+    check(a, Some((10, 24)), "gkvyX", "a/false/chart/chart/plot/0/-");
     check(b, Some((10, 24)), "X", "b/true/section/section/header/0/-");
+    WRAPS.with_borrow(|w| assert_eq!(w.iter().filter(|v| &*v.0 == "chart").count(), 5));
     runtime
         .lua
-        .load("assert(calls == 5, calls); assert(require('naive.objects').get().text == 'sample')")
+        .load("assert(require('naive.objects').get().text == 'Café 界')")
         .exec()
         .unwrap();
 }

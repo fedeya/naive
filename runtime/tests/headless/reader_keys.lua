@@ -713,3 +713,39 @@ reader:lua([[
 reader:feed("gg0Hy")
 reader:lua([[assert(require("naive.objects").get().text=="one two")]])
 at("jj", "two:b:0")
+
+reader:lua([[
+  local photo = { id = "photo", lines = { { id = "view", media = {
+    width_px = 2, height_px = 1, max_rows = 6, alt = "ALT",
+  } } } }
+  function before_photo(text)
+    doc:replace { { id = "before", lines = { { id = "body", text = text } } }, photo }
+  end
+  map("o", "]d", function(ctx)
+    return ctx:motion(ctx.document:next_item(ctx.cursor, 1), "character", "exclusive")
+  end, opts)
+  map("o", "ir", function(ctx)
+    return ctx:range(ctx.cursor, ctx.document:next_item(ctx.cursor, 1), "character", "exclusive")
+  end, opts)
+  map("o", "ib", function(ctx)
+    local first, last = ctx.document:item_bounds(ctx.cursor.item)
+    return ctx:range(first, last, "character", "inclusive")
+  end, opts)
+  before_photo("")
+]])
+local function yank_before_photo(keys)
+  reader:feed("Gyygg" .. keys)
+  reader:wait(20)
+  return reader:inspect().clipboard
+end
+local blank = yank_before_photo("vy")
+reader:lua('before_photo("abcdef")')
+local motion = yank_before_photo("y]d")
+local exclusive = yank_before_photo("yir")
+local inclusive = yank_before_photo("yib")
+assert(blank == "\n" and motion == "abcdef\n" and exclusive == "abcdef\n" and inclusive == "abcdef\n",
+  ("vy=%q y]d=%q yir=%q yib=%q"):format(blank, motion, exclusive, inclusive))
+reader:feed("jvy")
+reader:wait(20)
+assert(reader:inspect().clipboard == "ALT")
+assert(yank_before_photo("vjy") == "abcdef\nALT")

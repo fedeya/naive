@@ -12,17 +12,15 @@ local owner = naive.resources.create {
   end,
 }
 edges = naive.buffers.get_or_create(owner, "edges")
-local strips = { id = "photo", foldable = false, lines = {} }
-for i = 1, 6 do
-  strips.lines[i] = { id = tostring(i), text = "" }
-end
-strips.line_limit = function(width)
-  return width > 50 and 6 or 3
-end
+local photo = {
+  id = "photo",
+  foldable = false,
+  lines = { { id = "1", media = { width_px = 400, height_px = 100, max_rows = 20, alt = "ALT" } } },
+}
 local long = ("words "):rep(30)
 edges:replace {
   { id = "text", lines = { { id = "1", text = "caption" } } },
-  strips,
+  photo,
   { id = "after", lines = { { id = "1", text = "after" } } },
   {
     id = "log",

@@ -124,9 +124,14 @@ return function(lent, entry_for)
     for _, row in ipairs(rows) do
       if previous and (previous.item ~= row.item or previous.line ~= row.line) then text[#text + 1] = "\n" end
       local source = view:line(row.number).text
-      local following = view:row(row.index + 1)
-      local last = following and following.number == row.number and following.byte or #source
-      text[#text + 1], previous = source:sub(row.byte + 1, last), row
+      if row.row_index then
+        if not previous or previous.number ~= row.number then text[#text + 1] = source end
+        previous = row
+      else
+        local following = view:row(row.index + 1)
+        local last = following and following.number == row.number and following.byte or #source
+        text[#text + 1], previous = source:sub(row.byte + 1, last), row
+      end
     end
     return table.concat(text)
   end
@@ -141,13 +146,6 @@ return function(lent, entry_for)
   local function spans(policy, a, b, shape)
     return policy.shape == shape
       and (same(a, policy.first) and same(b, policy.last) or same(a, policy.last) and same(b, policy.first))
-  end
-
-  local function unmoved(reader, motion)
-    local function at(a, b) return a.index == b.index and a.byte == b.byte end
-    local a, b = reader.anchor, reader.cursor
-    return motion.anchor and motion.shape == reader.shape
-      and (at(motion.anchor, a) and at(motion.cursor, b) or at(motion.anchor, b) and at(motion.cursor, a))
   end
 
   local function exported(text)
@@ -411,12 +409,15 @@ return function(lent, entry_for)
         if valid() then view:commit { motion = motion } end
         return
       end
-      if policy and result.anchor then
+      if result.anchor and (policy or selected) then
         local first, last = position(view:row(result.anchor.index)), position(view:row(result.cursor.index))
         first.byte, last.byte = result.anchor.byte, result.cursor.byte
-        policies[view] = { range = policy, view = view, first = first, last = last, shape = result.shape }
-      elseif selected and (range and range.kind == "range" or not unmoved(reader, result)) then
-        policies[view] = nil
+        if policy then
+          policies[view] = { range = policy, view = view, first = first, last = last, shape = result.shape }
+        elseif range and range.kind == "range"
+          or not spans({ first = reader.anchor, last = reader.cursor, shape = reader.shape }, first, last, result.shape) then
+          policies[view] = nil
+        end
       end
       view:commit { motion = motion }
       if result.text then
