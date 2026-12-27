@@ -1494,6 +1494,33 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>` or `<Tab>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
 
+**Streaming Markdown.** A live report or a conversation can feed UTF-8 chunks to a worker from actions. Keep one stream per growing message. Reserve a unique item ID prefix in the buffer. The worker resolves references across blocks and prepares changed items at the requested width. Call `stream:resize(columns)` from an action before mounting at the new width. Keep polling as for an append. While the worker prepares the new rows, that width uses the previous layout clipped to the viewport. Repeating the current width queues no work. Other widths still use normal per-reader layout on the UI thread. Paragraph spacing, list markers and quote bars are display decorations. They stay out of the logical text and yanks. Tables retain cell maps and message-relative `source_byte`.
+
+```lua
+local stream = naive.buffers.markdown { prefix = "answer:", width = 80 }
+local function publish()
+  local patch, caught_up = stream:poll(1)
+  if patch then assert(tests:patch(tests.revision, patch)) end
+  if not caught_up then naive.defer(16, publish) end
+end
+local function receive(chunk)
+  stream:append(chunk)
+  publish()
+end
+local function resize(columns)
+  stream:resize(columns)
+  publish()
+end
+local function dispose()
+  naive.cancel_timer(publish)
+  stream:close()
+end
+```
+
+Call `receive` on each delta and `dispose` when the owner closes. Polling never waits for layout. Until a complete patch arrives the last published document stays visible. Apply each patch in order, retaining it for retry if the base revision is stale. Insertion indices in an already returned patch are absolute. If three items were prepended, add 3 to every `patch.inserted[i].index` before retrying against the new revision and pass the new message start to subsequent polls. Only retry if the message itself is still intact. Treat the returned block items as opaque. The optional one-based index is the current start of the contiguous message in the buffer, defaulting to 1. Keep other items such as media before or after it. Closing discards outstanding results and leaves published items readable. The worker can combine queued deltas. Work depends on the unsettled blocks and affected references. Inserting or removing items also rebuilds the buffer index.
+
+**Inline actions.** Set `on_link = function(destination, row, column) ... end` on the mount. The callback receives a string, the clicked display row's starting position and a zero-based panel column. A stream supplies Markdown link and image destinations. Custom items can set `action` on a span, for example `spans = { { text = "Open", action = "src/main.lua" } }`, or on `media`. Only the covered cells invoke the callback. A link click takes precedence over `activate_on_click`. Enter retains its mapping and dragging copies text without following the link. Treat destinations as untrusted. Lua decides which targets to open.
+
 **Markdown tables.** A report or a conversation can place a table between ordinary items. Supply one complete Markdown table in place of `lines`. While streaming, send incomplete tables as `lines` until the table is complete. Update the item through the same `replace` or `patch` call. A table can have a `parent`. Put fold controls, gutters and previews on that parent.
 
 ```lua
@@ -1568,7 +1595,7 @@ Supply positive integer pixel dimensions and a `max_rows` from 1 to 1000. The op
 
 Decoration receives the one-based `pos.row_index` within the media line, even when the top is clipped. Cache strips by available columns and both pixel dimensions of `cell`, including `nil` for text. Load and decode outside rendering. See [Review](../runtime/lua/naive/review/images.lua) for a bounded cache.
 
-**Text commands.** A document inherits the draft’s text commands without a key handler. Its current line stays highlighted until a column motion or visual selection reveals the cursor cell. The reader checks buffer actions for the current mode, then explicit global actions, then its own defaults. For example, a local `gq`, a global `gx` and native `gg` can share a prefix. With `naive.g.mapleader = ","`, a normal mapping for `<leader>g` takes precedence over reverse find. Here is a local visual action.
+**Text commands.** A document inherits the draft’s text commands without a key handler. A focused reader shows its character cursor from the first frame. Set `cursorline = true` on a mount to highlight its current display row as well. Epic and Review enable this. The default is false. The reader checks buffer actions for the current mode, then explicit global actions, then its own defaults. For example, a local `gq`, a global `gx` and native `gg` can share a prefix. With `naive.g.mapleader = ","`, a normal mapping for `<leader>g` takes precedence over reverse find. Here is a local visual action.
 
 ```lua
 naive.keymap.set("x", "Q", function(ctx)
@@ -1609,7 +1636,7 @@ Use `ui.document { key = "live", buffer = log, follow = true }` to start at the 
 
 Lua owns projections, default keys, actions and clipboard policy. Inbox and Review both need source positions after wrapping, even with gutters, tabs and wide text. Rust supplies a native document view with cell intervals for those positions.
 
-**Mouse selection.** Drag with the left mouse button to select source characters. Releasing copies the same text as a characterwise visual yank to the unnamed register and clipboard. The reader clears any previous Visual selection and returns to Normal mode with the cursor at the end of the drag. You can move with `j` or `k` or click an item immediately. A drag skips gutters, prefixes, fills and suffixes and includes an image label once across all its rows. Dragging entirely in empty space leaves the selection and registers unchanged. A new drag temporarily hides the previous highlight in that reader. A successful drag focuses the document before emitting [`yank`](#registers) and bypasses `selection.finish`. Escape or loss of focus during a drag restores the previous selection without copying. If the presented reader or buffer revision changes, the drag expires.
+**Mouse selection.** Drag with the left mouse button to select source characters. Releasing copies the same text as a characterwise visual yank to the unnamed register and clipboard. The reader clears any previous Visual selection and returns to Normal mode with the cursor at the end of the drag. You can move with `j` or `k` or click an item immediately. A drag skips gutters, prefixes, fills and suffixes and includes an image label once across all its rows. Dragging entirely in empty space leaves the selection and registers unchanged. A new drag temporarily hides the previous highlight in that reader. A successful drag focuses the document before emitting [`yank`](#registers) and bypasses `selection.finish`. Escape or loss of focus during a drag restores the previous selection without copying. A patch outside the drag can arrive while the button is down. The same reader must still show the same items, line IDs, versions, byte intervals and screen positions throughout the drag. Changing a covered item, replacing the snapshot, scrolling, resizing or unmounting cancels the drag.
 
 **Search.** Type `/` in any document to search forward or `?` to search backward. The reader jumps to the first match while you type. Enter stays there and Esc returns to the original cursor, selection and scroll position. `n` repeats the last search and `N` reverses it. Counts work as in `3n`, and `yn` copies up to the next match. A selection extends to the match.
 

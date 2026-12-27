@@ -236,7 +236,7 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     fn document(lines: &[&str], width: usize) -> Document {
         let mut doc = Document::default();
@@ -328,6 +328,18 @@ mod tests {
     }
 
     #[test]
+    fn rows_above_an_item_have_no_matches() {
+        let mut text = document(&["one", "two one"], 80);
+        text.prepend_filler();
+        let doc = Document::joined([document(&["one"], 80), text].into_iter().map(Arc::new));
+        let one = Pattern::new("one", false);
+        assert_eq!(starts(&doc, "one", false), [0, 4, 12]);
+        assert_eq!(doc.matched_columns(1, &one, 4), []);
+        assert_eq!(doc.matched_columns(2, &one, 4), [(0..3, true)]);
+        assert_eq!(doc.matched_columns(3, &one, 4), [(4..7, false)]);
+    }
+
+    #[test]
     fn wraps_media_and_table_cells_share_one_search() {
         let mut text = Document::default();
         text.append("abcdefgh".into(), 4);
@@ -338,7 +350,7 @@ mod tests {
             vec![vec![(2..3, 0..1), (3..4, 1..2), (7..8, 3..4), (8..9, 4..5)]],
             0,
         );
-        let doc = Document::joined([text, table].into_iter().map(Rc::new));
+        let doc = Document::joined([text, table].into_iter().map(Arc::new));
         let find = |query| doc.find(0, &Pattern::new(query, true), false, 1);
         let wrapped = Pattern::new("def", true);
         assert_eq!(doc.find(9, &wrapped, false, 1), Some((3..6, true)));

@@ -237,4 +237,63 @@ case("a selection keeps its text color over the current match", function(app, pr
   )
 end)
 
+case("a streamed message keeps its search while it grows", function(app, press, at, find, cell)
+  app:lua([[
+    stream = naive.buffers.markdown { prefix = "m:", width = 60 }
+    doc:replace {}
+    function pull()
+      local patch, done = stream:poll(1)
+      if patch then assert(doc:patch(doc.revision, patch)) end
+      if not done then naive.defer(1, pull) end
+    end
+    stream:append("Intro\n\nNeedle **one**\n\n| Name | Link |\n|---|---|\n| first | Needle |\n\n")
+    pull()
+  ]])
+  app:wait(100)
+  press("ggX")
+  local first = app:lua("=where()")
+  press("/Needle")
+  app:lua([[stream:append("Needle three\n\nEnd"); pull()]])
+  app:wait(100)
+  assert(app:screen():find("Needle three", 1, true), app:screen())
+  press("<Esc>")
+  at(first)
+  press("/Needle<CR>")
+  local x, y = find("Needle one")
+  local _, cursor = cell(x, y)
+  local _, mark = cell(x + 1, y)
+  local _, plain = cell(x + 7, y)
+  assert(cursor ~= mark and mark ~= plain, "expected a cursor and a match")
+  local _, above = cell(x + 1, y - 1)
+  assert(above == plain, "the row above the paragraph is marked")
+  press("nX")
+  app:lua([[assert(at.cursor.source_byte, "expected the table cell")]])
+  press("nX")
+  app:lua([[
+    assert(ui.document_action("root", function(ctx)
+      local text = ctx.document:slice(ctx.cursor, ctx.document:find("three"))
+      assert(text == "Needle ", text)
+    end))
+    for i = 1, 40 do stream:append("\n\nParagraph " .. i) end
+    pull()
+  ]])
+  app:wait(100)
+  press("gg")
+  local above
+  for _ = 1, 12 do
+    app:scroll(5, 5, "down")
+    app:wait(20)
+    above = app:screen()
+    if above:find("^ *\n *Paragraph") then
+      break
+    end
+  end
+  assert(above:find("^ *\n *Paragraph"), above)
+  press("/Paragraph 30")
+  assert(app:screen():find("Paragraph 30", 1, true), app:screen())
+  press("<Esc>")
+  assert(app:screen() == above, app:screen())
+  app:lua("stream:close()")
+end)
+
 assert(#failures == 0, "\n" .. table.concat(failures, "\n"))

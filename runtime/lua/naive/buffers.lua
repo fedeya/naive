@@ -1,12 +1,33 @@
 return function(lent, entry_for)
   local api, ui = {}, naive.ui
   local events = require("naive.events")
+  function api.markdown(opts)
+    lent.outside_render("naive.buffers.markdown")
+    local worker = lent.markdown_stream(opts)
+    return {
+      append = function(_, text)
+        lent.outside_render("appending Markdown")
+        worker:append(text)
+      end,
+      resize = function(_, width)
+        lent.outside_render("resizing Markdown")
+        worker:resize(width)
+      end,
+      poll = function(_, index)
+        lent.outside_render("publishing Markdown")
+        return worker:poll(index or 1)
+      end,
+      close = function()
+        lent.outside_render("closing Markdown")
+        worker:close()
+      end,
+    }
+  end
   local keys = lent.reader_keys
   require("naive.text_keys")(keys)
   keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
   keys.motions.za = "fold"
   keys.operators.d, keys.operators.c = "delete", "change"
-  local vertical = { down = true, up = true, row_down = true, row_up = true, first = true, last = true, unit = true }
   local models = setmetatable({}, { __mode = "k" })
   local slots, presented, serial = {}, {}, 0
 
@@ -30,6 +51,7 @@ return function(lent, entry_for)
   local function replace(buffer, items)
     local data = model(buffer)
     data.revision = data.store:replace(items)
+    data.replaced = data.revision
     ui.redraw()
     return data.revision
   end
@@ -161,7 +183,7 @@ return function(lent, entry_for)
     local ready = change.live or function() return reader:valid() end
     if change.cursor and ready() then
       change.motion = {
-        cursor = change.cursor, column = true, find = reader:state().find,
+        cursor = change.cursor, find = reader:state().find,
         extend = change.extend, center = change.center,
       }
     end
@@ -242,7 +264,11 @@ return function(lent, entry_for)
       and active.reader.selected == reader.selected and active.reader.marked == reader.marked
       and not opts.wheel and active.reader.shape == reader.shape
       and active.reader.token == reader.token and active.generation or serial
+    local drag_id = active and active.buffer == buffer and active.replaced == data.replaced
+      and active.map_revision == data.map_revision and active.filter == node.filter
+      and not opts.wheel and active.drag_id or serial
     local frame = {
+      drag_id = drag_id, replaced = data.replaced, filter = node.filter,
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
       x = opts.x, y = opts.y, width = opts.width, height = opts.height,
@@ -410,6 +436,11 @@ return function(lent, entry_for)
       if not valid() then return end
       if not row then return end
       if column then
+        local link = node.on_link and view:link(row.id, column)
+        if link then
+          node.on_link(link, row, column)
+          return
+        end
         ui.set_cursor(key, row.id)
         local mapping = data.maps.n["<CR>"]
         if node.activate_on_click and not reader.marked and mapping and mapping.target then
@@ -494,7 +525,6 @@ return function(lent, entry_for)
         motion = { shape = result.shape, find = result.find, goal = result.goal, display = result.display }
       end
       motion.cursor, motion.anchor = result.cursor, result.anchor
-      motion.column = reader.column or motion.anchor ~= nil or (result.target and not vertical[result.target])
       if operator and result.text then
         operator(result)
         if valid() then view:commit { motion = motion } end

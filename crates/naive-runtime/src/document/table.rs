@@ -5,6 +5,7 @@ use std::ops::Range;
 #[derive(PartialEq)]
 pub(super) struct TableBlock {
     pub markdown: String,
+    resolved: Option<naive_ui::ResolvedBlock>,
     offsets: HashMap<usize, Range<usize>>,
     sources: Vec<Vec<Option<usize>>>,
 }
@@ -18,12 +19,38 @@ fn number(row: &TextRow) -> Result<usize> {
 
 impl TableBlock {
     pub fn parse(markdown: &str) -> Result<(Self, Vec<SourceLine>)> {
-        let mut logical = TextFormat::markdown_lines(markdown);
+        let resolved = if markdown.contains('[') || markdown.contains('<') {
+            let blocks = naive_ui::MarkdownBlocks::new(markdown);
+            match blocks.blocks() {
+                [block] if block.kind == naive_ui::BlockKind::Table => Some(blocks.resolved(0)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Self::from_source(markdown, resolved)
+    }
+
+    pub fn from_source(
+        markdown: &str,
+        resolved: Option<naive_ui::ResolvedBlock>,
+    ) -> Result<(Self, Vec<SourceLine>)> {
+        let mut logical = match &resolved {
+            Some(block) => block
+                .lines()
+                .into_iter()
+                .skip(usize::from(block.leading_gap(None)))
+                .collect(),
+            None => TextFormat::markdown_lines(markdown),
+        };
         let mut columns = 0;
         let mut has_body = false;
         if logical.first().map(number).transpose()? != Some(0) {
-            let (width, body, mut labels) = TextFormat::markdown_table_header(markdown)
-                .ok_or_else(|| Error::runtime("expected a Markdown table"))?;
+            let (width, body, mut labels) = match &resolved {
+                Some(block) => block.table_header(),
+                None => TextFormat::markdown_table_header(markdown),
+            }
+            .ok_or_else(|| Error::runtime("expected a Markdown table"))?;
             columns = width;
             has_body = body;
             labels.append(&mut logical);
@@ -37,6 +64,7 @@ impl TableBlock {
             + 1;
         let mut block = Self {
             markdown: markdown.into(),
+            resolved,
             offsets: HashMap::new(),
             sources: vec![vec![]; height],
         };
@@ -97,13 +125,24 @@ impl TableBlock {
     }
 
     pub fn source_byte(&self, line: usize, byte: usize) -> Option<usize> {
-        self.sources[line].get(byte).copied().flatten()
+        self.sources[line]
+            .get(byte)
+            .copied()
+            .flatten()
+            .map(|byte| byte + self.resolved.as_ref().map_or(0, |b| b.base))
     }
 
     pub fn layout(&self, lines: &[SourceLine], width: usize) -> Result<(Document, Vec<Row>)> {
         let mut doc = Document::default();
         let mut rows = vec![];
-        let mut rendered = TextFormat::Markdown.message_rows(&self.markdown, width);
+        let mut rendered = match &self.resolved {
+            Some(block) => block
+                .rows(width)
+                .into_iter()
+                .skip(usize::from(block.leading_gap(Some(width))))
+                .collect(),
+            None => TextFormat::Markdown.message_rows(&self.markdown, width),
+        };
         if let [only] = rendered.as_slice()
             && only.cells.is_none()
             && only.text.is_empty()
@@ -150,6 +189,12 @@ impl TableBlock {
                 rows.push(Row {
                     line,
                     byte: cells.first().map_or(0, |c| c.1.start),
+                    fallback_column: row
+                        .cells
+                        .as_ref()
+                        .and_then(|c| c.columns.first())
+                        .map_or(0, |c| c.start),
+                    actions: row.actions,
                     text: row.text,
                     spans,
                     indent: 0,
@@ -162,6 +207,8 @@ impl TableBlock {
                 rows.push(Row {
                     line,
                     byte: 0,
+                    fallback_column: 0,
+                    actions: vec![],
                     text: String::new(),
                     spans: vec![],
                     indent: 0,

@@ -9,6 +9,7 @@ pub(super) enum Version {
 
 #[derive(PartialEq)]
 pub(super) struct Media {
+    pub action: Option<String>,
     pub size: (u32, u32),
     pub column: usize,
     pub max_rows: u16,
@@ -49,6 +50,7 @@ impl Media {
             }
         };
         Ok(Self {
+            action: t.get("action")?,
             size,
             column,
             max_rows,
@@ -60,6 +62,7 @@ impl Media {
 
 #[derive(Default, PartialEq)]
 pub(super) struct SourceLine {
+    pub actions: Vec<TextAction>,
     pub media: Option<Box<Media>>,
     pub id: String,
     pub text: String,
@@ -70,15 +73,17 @@ pub(super) struct SourceLine {
     pub fill: Option<Span>,
 }
 
-#[derive(PartialEq)]
+#[derive(Default, PartialEq)]
 pub(super) struct Item {
-    pub id: Rc<str>,
+    pub ready: Option<layout::Ready>,
+    pub id: Arc<str>,
     pub parent: Option<String>,
     pub lines: Vec<SourceLine>,
     pub table: Option<Box<super::table::TableBlock>>,
     pub has_media: bool,
     pub folded: bool,
     pub foldable: bool,
+    pub gap: bool,
     pub words: bool,
     pub preview: Option<Span>,
     pub open: Option<Span>,
@@ -93,10 +98,12 @@ impl Item {
             id,
             parent,
             lines: _,
+            ready: _,
             table,
             has_media: _,
             folded,
             foldable,
+            gap,
             words,
             preview,
             open,
@@ -108,6 +115,7 @@ impl Item {
             && *table == other.table
             && *folded == other.folded
             && *foldable == other.foldable
+            && *gap == other.gap
             && *words == other.words
             && *preview == other.preview
             && *open == other.open
@@ -146,6 +154,13 @@ fn part(t: &Table, k: &str) -> Result<Option<Span>> {
     t.get::<Option<Table>>(k)?.map(span).transpose()
 }
 fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
+    if let Some(data) = t.raw_get::<Option<AnyUserData>>("block")? {
+        let block = data.borrow::<stream::Block>()?;
+        if *block.0.id != id(&t)? {
+            return Err(Error::runtime("changed Markdown block ID"));
+        }
+        return Ok(Rc::clone(&block.0));
+    }
     if let Some(markdown) = t.get::<Option<mlua::LuaString>>("markdown_table")? {
         if t.contains_key("lines")?
             || t.contains_key("gutter")?
@@ -159,12 +174,19 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
         let text = markdown.to_str()?;
         if let Some(&i) = store.ids.get(id.as_str()) {
             let old = &store.items[i];
-            if old.parent == parent && old.table.as_ref().is_some_and(|b| b.markdown == *text) {
+            if old.parent == parent
+                && old
+                    .table
+                    .as_ref()
+                    .is_some_and(|b| !text.is_empty() && b.markdown == *text)
+            {
                 return Ok(Rc::clone(old));
             }
         }
         let (block, lines) = super::table::TableBlock::parse(&text)?;
         return Ok(Rc::new(Item {
+            ready: None,
+            gap: false,
             id: id.into(),
             parent,
             lines,
@@ -192,6 +214,8 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
             .map(Media::parse)
             .transpose()?
             .map(Box::new);
+        let mut actions = Vec::new();
+        let mut at = 0;
         let spans = if media.is_some() {
             for field in ["text", "spans", "fill", "prefix", "continuation"] {
                 if row.contains_key(field)? {
@@ -205,7 +229,21 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
             }
             parts
                 .sequence_values::<Table>()
-                .map(|s| span(s?))
+                .map(|s| {
+                    let s = s?;
+                    let action = s.get::<Option<String>>("action")?;
+                    let run = span(s)?;
+                    let end = at + run.text.len();
+                    if let Some(value) = action {
+                        actions.push(TextAction {
+                            range: at..end,
+                            value: value.into(),
+                            underline: false,
+                        });
+                    }
+                    at = end;
+                    Ok(run)
+                })
                 .collect::<Result<Vec<_>>>()?
         } else {
             vec![span(row.clone())?]
@@ -233,6 +271,7 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
             return Err(Error::runtime("expected a one-cell fill on an empty line"));
         }
         lines.push(SourceLine {
+            actions,
             id: name,
             media,
             text,
@@ -264,6 +303,8 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
         (None, None, None)
     };
     Ok(Rc::new(Item {
+        ready: None,
+        gap: false,
         id: id(&t)?.into(),
         table: None,
         lines,
@@ -283,8 +324,8 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
 pub(super) struct Store {
     pub revision: u64,
     pub items: Vec<Rc<Item>>,
-    pub ids: Rc<HashMap<Rc<str>, usize>>,
-    pub parents: HashSet<Rc<str>>,
+    pub ids: Rc<HashMap<Arc<str>, usize>>,
+    pub parents: HashSet<Arc<str>>,
 }
 impl Store {
     fn commit(&mut self, mut items: Vec<Rc<Item>>) -> Result<u64> {
@@ -295,9 +336,9 @@ impl Store {
                 let Some((key, _)) = ids.get_key_value(parent.as_str()) else {
                     return Err(Error::runtime("parent must precede its children"));
                 };
-                parents.insert(Rc::clone(key));
+                parents.insert(Arc::clone(key));
             }
-            if ids.insert(Rc::clone(&item.id), i).is_some() {
+            if ids.insert(Arc::clone(&item.id), i).is_some() {
                 return Err(Error::runtime("duplicate item ID"));
             }
             if let Some(&j) = self.ids.get(&item.id)

@@ -320,7 +320,11 @@
 ---@field setup? fun(resource: Naive.WindowResource)
 ---@field on_close? fun(id: integer, state: table) Runs once per retired window.
 
+---@class Naive.DocumentSpan: Naive.Span
+---@field action? string Destination for on_link.
+
 ---@class Naive.DocumentMedia
+---@field action? string Destination for clicks within the image.
 ---@field width_px integer Positive pixel width.
 ---@field height_px integer Positive pixel height.
 ---@field max_rows integer Visual height limit from 1 to 1000.
@@ -333,7 +337,7 @@
 ---@field version? string|integer Include export metadata in selection validation.
 ---@field id string
 ---@field text? string Supply text, spans or media.
----@field spans? Naive.Span[] Concatenated source with inline styles.
+---@field spans? Naive.DocumentSpan[] Concatenated source with inline styles.
 ---@field prefix? Naive.Span Decoration before the first display row.
 ---@field continuation? Naive.Span Equal-width decoration for subsequent rows.
 ---@field fill? Naive.Span One cell repeated across an empty line.
@@ -367,7 +371,7 @@
 ---@field item string
 ---@field line string
 ---@field byte integer Zero-based byte at a grapheme boundary in the logical line.
----@field source_byte? integer Original zero-based Markdown block byte on a table character.
+---@field source_byte? integer Original zero-based Markdown byte (message-relative for streams) on a table character.
 
 ---@class Naive.DocumentTarget: Naive.DocumentPosition
 ---@field revision integer
@@ -468,7 +472,14 @@
 ---@field shape? "character"|"line"|"block" Present during visual selection.
 ---@field top? Naive.DocumentPosition
 
+---@class Naive.MarkdownStream
+---@field resize fun(self: Naive.MarkdownStream, width: integer) Queue reflow at a positive column count.
+---@field append fun(self: Naive.MarkdownStream, text: string) Queue a UTF-8 delta.
+---@field poll fun(self: Naive.MarkdownStream, index?: integer): Naive.DocumentPatch?, boolean Returns the next patch and whether all queued input has been processed.
+---@field close fun(self: Naive.MarkdownStream) Discard pending work.
+
 ---@class Naive.Buffers
+---@field markdown fun(opts: {prefix: string, width: integer}): Naive.MarkdownStream
 ---@field get_or_create fun(resource: Naive.WindowResource, key: string): Naive.Document
 
 ---@class Naive.Placement
