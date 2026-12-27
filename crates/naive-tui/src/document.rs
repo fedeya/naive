@@ -19,6 +19,12 @@ pub fn draw(
         naive_client::Binding::ToggleFold,
         Command::ListKey(panel, "za".into(), Some(view.generation)),
     ));
+    if view.searching {
+        hits.escape.push((
+            panel,
+            Command::ListKey(panel, "<Esc>".into(), Some(view.generation)),
+        ));
+    }
     crate::list::navigation(hits, panel, nav, area, 1, Some(view.generation));
     if let Some((_, scroll)) = hits.scrolls.last_mut() {
         let key = |keys: &str| Command::ListKey(panel, keys.into(), Some(view.generation));

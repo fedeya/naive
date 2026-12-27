@@ -15,5 +15,5 @@ return function(ctx)
       ui.span(naive.str.truncate(step:gsub("%c", " "), room), "muted"),
       ui.span(elapsed, "muted"),
     } }
-  end, { height = 1 })
+  end, { height = 1, dim_with = ctx.window and ctx.window:key("naive.history") })
 end

@@ -108,6 +108,15 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
             out.set("fold", true)?;
             return Ok(Some(out));
         }
+        Op::Move
+            if cmd.target.primitive() == "last"
+                && cmd.count == 0
+                && anchor.is_none()
+                && reader.tails() =>
+        {
+            out.set("follow", true)?;
+            return Ok(Some(out));
+        }
         Op::Move | Op::Select | Op::Yank | Op::Operator => {
             let range = if cmd.action == Op::Yank && shape.is_some() {
                 reader.selection(at)
@@ -321,6 +330,11 @@ impl Mount {
         Ok(Some((self.frame.get("drag")?, motion)))
     }
 
+    /// Whether a click moves the focus to this document.
+    pub fn takes_clicks(&self) -> bool {
+        self.frame.get("focus_on_click").unwrap_or_default()
+    }
+
     pub fn action(&self, key: &ItemId, keys: Option<&str>) -> Option<(Function, Option<Table>)> {
         let ItemId::Integer(id) = key else {
             return None;
@@ -437,6 +451,7 @@ impl Mount {
             following: self.frame.get::<Table>("reader")?.get("follow")?,
             drag_id,
             generation,
+            searching: reader.searching(),
             navigation: None,
             rows: vec![],
         };

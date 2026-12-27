@@ -33,7 +33,7 @@ return function(ctx, components, win, visible, status, split)
     if win ~= draft or not draw then return empty end
     return function() return draw(context) end
   end
-  area.queued = owned(components.queued, pane)
+  area.queued = owned(components.queued, area)
   area.requests = owned(components.requests, area)
   area.composer = owned(components.composer, pane)
 

@@ -20,6 +20,8 @@ pub struct Paint {
     pub reverse: bool,
     pub bold: bool,
     pub italic: bool,
+    /// The background keeps its color in panels without focus.
+    pub lit: bool,
 }
 
 #[derive(Clone, Default)]
