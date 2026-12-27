@@ -438,6 +438,7 @@ impl Hub {
                             version: naive_protocol::VERSION,
                             daemon_id: self.id,
                             storage_failed: app.storage_failed(),
+                            default_backend: Some(app.default_backend.clone()),
                             host_label: if remote { "remote" } else { "local" }.into(),
                             capabilities: if remote {
                                 vec!["remote".into()]
@@ -675,6 +676,7 @@ impl Hub {
                     return Err("Duplicate session".into());
                 }
                 let new = NewSession {
+                    host: None,
                     conversation,
                     project: project.map(|p| p.0),
                     parent: parent_uuid.map(session).transpose()?,

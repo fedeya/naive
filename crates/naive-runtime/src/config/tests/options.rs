@@ -347,7 +347,7 @@ fn agent_selection_is_locked_during_a_turn() {
     let enter = FloatAction::Key("<CR>".into());
     let command = Command::Float(app.float().unwrap().id(), enter);
     let update = rt.update(&mut app, Msg::Command(command));
-    assert!(update.persist && update.effect == Effect::Connect("claude".into()));
+    assert!(update.persist && update.effect == Effect::Connect("claude".into(), None));
     assert_eq!(app.backend(session), "claude");
     assert!(submit(&mut rt, &mut app).is_empty());
     assert_eq!(
@@ -485,7 +485,7 @@ fn command_previews_a_cold_backend_and_applies_dependent_choices_together() {
     run(&mut rt, &mut app, panel.clone());
     assert_eq!(
         filter(&mut rt, &mut app, "agent claude model="),
-        Effect::Connect("claude".into())
+        Effect::Connect("claude".into(), None)
     );
     rt.update(&mut app, Msg::BackendOptions("claude".into(), catalog()));
     rt.update(&mut app, Msg::Timer);

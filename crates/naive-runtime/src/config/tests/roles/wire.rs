@@ -370,3 +370,122 @@ fn native_events_use_the_local_session_in_each_role() {
         side.lua(r#"eq({request="r1", finish="interrupted", move={"/old", true, "/work"}}, seen)"#);
     }
 }
+
+#[test]
+fn mounted_hosts_isolate_topics_replies_and_service_failures() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime.drain_plugins();
+    side.lua(
+        r#"
+ eq(1,#naive.hosts.list())
+ naive.hosts.connect({name="studio",command={"pipe"},key="key"},function(ok) ready=ok end)
+ "#,
+    );
+    let requests = side.runtime.host_requests().unwrap();
+    assert_eq!(requests[0].0, "studio");
+    assert_eq!(requests[0].1.as_ref().unwrap()["command"][0], "pipe");
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    side.lua(
+        r#"
+ assert(ready and naive.hosts.list()[2].name=="studio")
+ local opts={host="studio"}
+ naive.bridge.on("test.topic",function() wrong=true end)
+ naive.bridge.on("test.topic",function(_,host) origin=host end,opts)
+ naive.bridge.handle("test.answer",function(_,host) return host end,opts)
+ naive.bridge.emit("test.emit",{},opts)
+ naive.host.system({"pwd"},opts,function(result) failure=result.error or "wrong reply" end)
+ "#,
+    );
+    let sent = side.runtime.drain_plugins();
+    assert!(sent.iter().any(|m| m.host.as_deref() == Some("studio")
+        && matches!(&m.message,PluginMessage::PluginEvent{topic,..} if topic=="test.emit")));
+    let id = sent
+        .iter()
+        .find_map(|m| match &m.message {
+            PluginMessage::PluginRequest { id, method, .. }
+                if method == "naive.host.system" && m.host.as_deref() == Some("studio") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    side.runtime
+        .receive_plugin(
+            None,
+            &PluginMessage::PluginReply {
+                id,
+                result: PluginResult::Empty,
+            },
+        )
+        .unwrap();
+    for msg in [
+        PluginMessage::PluginEvent {
+            topic: "test.topic".into(),
+            payload: None,
+        },
+        PluginMessage::PluginRequest {
+            id: 42,
+            method: "test.answer".into(),
+            payload: None,
+        },
+    ] {
+        side.runtime
+            .receive_host_plugin(Some("studio"), &msg)
+            .unwrap();
+    }
+    timers(&mut side);
+    side.lua(r#"assert(not wrong and not failure and origin=="studio"); naive.hosts.disconnect("studio")"#);
+    assert!(side.runtime.drain_plugins().iter().any(|m|m.host.as_deref()==Some("studio") && matches!(&m.message, PluginMessage::PluginReply{id:42,result:PluginResult::Ok(v)} if v=="studio")));
+    assert_eq!(
+        side.runtime.host_requests().unwrap(),
+        [("studio".into(), None)]
+    );
+    side.runtime.host_changed("studio", None, None).unwrap();
+    timers(&mut side);
+    side.lua(r#"eq("The connection was lost",failure)"#);
+}
+
+#[test]
+fn lua_creates_a_session_on_the_requested_host_after_resolution() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    side.app.record_workspace_commands(true);
+    side.lua(
+        r#"
+        package.loaded.mounted = { create = function()
+          naive.sessions.create { host = "studio", cwd = "/work", backend = "remote-only" }
+          return ""
+        end }
+    "#,
+    );
+    let (update, _) = side
+        .runtime
+        .run_action(&mut side.app, "mounted", "create", "")
+        .unwrap();
+    let Effect::Open(token, path) = update.effect else {
+        panic!()
+    };
+    assert_eq!(side.app.open_host(token), Some("studio"));
+    side.runtime
+        .update(&mut side.app, Msg::Resolved(token, Ok(path)));
+    side.lua(
+        r#"
+        local s = naive.sessions.list({active=true})[1]
+        assert(s.host == "studio" and s.provider == "remote-only")
+        naive.sessions.set_title(s.id, "on studio")
+    "#,
+    );
+    assert!(matches!(side.app.take_workspace_commands().as_slice(),[
+        naive_client::WorkspaceCommand::CreateSession{uuid,host:Some(host),..},
+        naive_client::WorkspaceCommand::SetTitle{session,..}
+    ] if host=="studio" && session==uuid));
+}

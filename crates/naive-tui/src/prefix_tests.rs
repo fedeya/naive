@@ -108,6 +108,7 @@ async fn tab_previews_and_pickers_return_to_the_same_pty() {
     let (mut app, mut runtime, mut tui, tx) = setup();
     let (output, mut rx) = mpsc::channel(8);
     let spec = TerminalSpec {
+        host: None,
         cwd: std::env::temp_dir(),
         argv: ["/bin/sh", "-c", "stty raw -echo; printf R; exec cat"]
             .map(Into::into)
@@ -185,6 +186,7 @@ async fn captured_split_uses_the_last_row_and_only_routes_chords_with_neighbors(
     let (output, mut rx) = mpsc::channel(8);
     let chat = app.panel();
     let spec = TerminalSpec {
+        host: None,
         cwd: std::env::temp_dir(),
         argv: ["/bin/sh", "-c", "stty raw -echo; printf R; exec cat"]
             .map(Into::into)
@@ -247,6 +249,7 @@ async fn zoom_from_a_captured_split_keeps_typing_in_the_terminal() {
     let (mut app, mut runtime, mut tui, tx) = setup();
     let (output, _rx) = mpsc::channel(8);
     let spec = TerminalSpec {
+        host: None,
         cwd: std::env::temp_dir(),
         argv: vec!["/bin/cat".into()],
     };
@@ -400,6 +403,7 @@ async fn creating_a_tab_from_a_reusable_shell_keeps_the_existing_shell_one_switc
     let (mut app, mut runtime, mut tui, tx) = setup();
     let (output, _rx) = mpsc::channel(8);
     let spec = TerminalSpec {
+        host: None,
         cwd: std::env::temp_dir(),
         argv: vec!["/bin/cat".into()],
     };
@@ -512,6 +516,7 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
     let (output, mut rx) = mpsc::channel(8);
     let modes = r"stty raw -echo; printf '\033[?1004h\033[?1002h\033[?1006h'; exec cat";
     let spec = TerminalSpec {
+        host: None,
         cwd: std::env::temp_dir(),
         argv: ["/bin/sh", "-c", modes].map(Into::into).into(),
     };
@@ -616,6 +621,7 @@ async fn dragging_over_a_program_without_mouse_support_selects_its_unwrapped_lin
     let (mut app, mut runtime, mut tui, tx) = setup();
     let (output, _rx) = mpsc::channel(8);
     let spec = TerminalSpec {
+        host: None,
         cwd: std::env::temp_dir(),
         argv: vec!["/bin/cat".into()],
     };
@@ -679,6 +685,7 @@ async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
     let (output, mut rx) = mpsc::channel(8);
     let script = "stty raw -echo; set -m; head -c 1; cat";
     let spec = TerminalSpec {
+        host: None,
         cwd: std::env::temp_dir(),
         argv: ["/bin/sh", "-c", script].map(Into::into).into(),
     };

@@ -260,7 +260,7 @@ async fn reopening_restores_navigation_drafts_and_lazy_loading() {
     let mut db = Store::open(dir.path()).await.unwrap();
     let (mut app, first) = App::restore(db.load().await.unwrap());
     let first = app.update(Msg::Command(first)).effect;
-    assert_eq!(first, Effect::Connect("other".into()));
+    assert_eq!(first, Effect::Connect("other".into(), None));
     assert_eq!(app.saved_state(), saved);
     assert_eq!(app.current().unwrap().draft, "draft b");
     let request = app.update(Msg::Command(Command::Alternate));

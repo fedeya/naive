@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, PartialEq, Eq)]
 pub enum WorkspaceCommand {
     CreateSession {
+        host: Option<String>,
         uuid: Uuid,
         cwd: PathBuf,
         project: Option<PathBuf>,
@@ -96,6 +97,7 @@ impl App {
         let sessions = self.projection.workspace.sessions();
         let s = &sessions[id.index()];
         commands.push(WorkspaceCommand::CreateSession {
+            host: s.host.clone(),
             uuid: s.uuid,
             cwd: s.directory.clone(),
             project: s.project.clone(),
@@ -111,13 +113,13 @@ impl App {
     }
 
     pub(super) fn record_backend(&mut self, id: SessionId, remember: bool) {
-        let default = &self.default_backend;
+        let backend = self.backend(id).to_owned();
         if let Some(commands) = &mut self.commands
             && let Some(s) = self.projection.workspace.get(id)
         {
             commands.push(WorkspaceCommand::SetBackend {
                 session: s.uuid,
-                backend: s.provider_or(default).to_owned(),
+                backend,
                 options: s.options.clone(),
                 remember,
             });

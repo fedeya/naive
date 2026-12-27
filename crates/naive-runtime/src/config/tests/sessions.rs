@@ -1548,7 +1548,7 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
         };
         assert_eq!(
             run(&mut rt, &mut app, switch),
-            Effect::Connect("claude".into())
+            Effect::Connect("claude".into(), None)
         );
         assert!(!app.current().unwrap().loading_older);
         let effect = composer(&mut rt, &mut app, "continue");

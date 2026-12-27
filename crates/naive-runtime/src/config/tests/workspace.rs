@@ -831,6 +831,7 @@ fn lua_can_mount_a_live_terminal_without_a_session_and_detect_replacement() {
     let mut rt = config.runtime;
     let mut app = App::default();
     let shell = naive_client::TerminalSpec {
+        host: None,
         cwd: "/a".into(),
         argv: vec![],
     };
@@ -875,6 +876,7 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
     let mut rt = config.runtime;
     let mut app = App::default();
     let spec = TerminalSpec {
+        host: None,
         cwd: "/work".into(),
         argv: vec![],
     };
@@ -952,6 +954,7 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
         side_by_side: false,
     };
     let shell = TerminalSpec {
+        host: None,
         cwd: "/project".into(),
         argv: vec![],
     };
@@ -1339,6 +1342,7 @@ fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
     let mut rt = parse("").unwrap().runtime;
     let mut app = App::default();
     let spec = TerminalSpec {
+        host: None,
         cwd: "/tmp".into(),
         argv: vec![],
     };
@@ -1404,7 +1408,7 @@ fn shell_exit_renumbers_the_agent_and_the_last_exit_leaves_a_usable_prompt() {
     assert_eq!(app.terminal_windows().count(), 0);
     assert_eq!(app.panel(), app.panels.prompt());
     assert_eq!(app.mode(), Mode::Insert);
-    assert!(matches!(app.open("/alpha".into()), Effect::Connect(_)));
+    assert!(matches!(app.open("/alpha".into()), Effect::Connect(..)));
 }
 
 #[test]
@@ -1419,16 +1423,16 @@ fn shell_first_respects_saved_drafts_and_side_chats() {
     let (mut app, first) = App::restore(app.saved_state());
     let rt = parse(r#"naive.g.default_tab = "shell""#).unwrap().runtime;
     rt.bind_hooks(&mut app);
-    assert!(matches!(app.dispatch(first), Effect::Connect(_)));
+    assert!(matches!(app.dispatch(first), Effect::Connect(..)));
     assert_eq!(app.current().unwrap().draft, "unfinished");
     app.dispatch(Command::SetDraft {
         session,
         text: String::new(),
     });
-    assert!(matches!(app.open("/work".into()), Effect::Connect(_)));
+    assert!(matches!(app.open("/work".into()), Effect::Connect(..)));
     assert!(matches!(
         app.create_child(session, Default::default()).unwrap().1,
-        Effect::Connect(_)
+        Effect::Connect(..)
     ));
     assert_eq!(app.mode(), Mode::Insert);
 }
@@ -1651,6 +1655,7 @@ fn terminal_tab_exit(floating: bool) {
     rt.compose(&mut app, 130, 25);
     app.show_terminal(
         TerminalSpec {
+            host: None,
             cwd: "/a".into(),
             argv: vec![],
         },
@@ -1714,6 +1719,7 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
     let home = app.panel();
     app.show_terminal(
         TerminalSpec {
+            host: None,
             cwd: "/work".into(),
             argv: vec![],
         },
@@ -1877,6 +1883,7 @@ fn resources_follow_visibility_and_owner_lifetime_across_tabs_and_exit() {
     rt.compose(&mut app, 120, 30);
     app.show_terminal(
         TerminalSpec {
+            host: None,
             cwd: "/one".into(),
             argv: vec![],
         },

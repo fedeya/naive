@@ -122,6 +122,7 @@ pub struct Runtime {
     pub(crate) cell: Option<(u16, u16)>,
     pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
+    discoveries: HashMap<u64, Function>,
     /// Creation callbacks for conversations waiting for their directory.
     launching: HashMap<u64, Function>,
     moving: HashMap<u64, Function>,
@@ -659,6 +660,7 @@ impl Runtime {
             cell: None,
             had_pending_graphics: false,
             discovery: None,
+            discoveries: HashMap::new(),
             launching: HashMap::new(),
             moving: HashMap::new(),
             processes: HashMap::new(),
@@ -1463,6 +1465,7 @@ impl Runtime {
     fn create_session(&mut self, app: &mut App, open: &Table) -> mlua::Result<Effect> {
         let backend = open.get::<Option<String>>("backend")?;
         let new = naive_client::NewSession {
+            host: open.get("host")?,
             conversation: open.get::<Option<_>>("native_id")?.map(|native_id| {
                 naive_client::ConversationRef {
                     provider: backend.clone().unwrap_or_default(),
@@ -1700,6 +1703,13 @@ impl Runtime {
             }
             UiEvent::Process(id, event) => self.process(app, id, event),
             UiEvent::Net(id, event) => self.net(app, id, event),
+            UiEvent::HostDiscovered(id, mut paths) => {
+                let Some(done) = self.discoveries.remove(&id) else {
+                    return Ok(Effect::None);
+                };
+                paths.sort_by_cached_key(|p| project_name(p).to_lowercase());
+                self.call(app, done, paths)
+            }
             UiEvent::Discovered(mut paths) => {
                 let Some(done) = self.discovery.take() else {
                     return Ok(Effect::None);
@@ -2326,7 +2336,7 @@ impl Runtime {
                 } else {
                     OpenIntent::Resume
                 };
-                app.resolve(open.get("path")?, intent)
+                app.resolve_on_host(open.get("path")?, intent, open.get("host")?)
             }
         } else {
             acted = false;
@@ -2359,12 +2369,21 @@ impl Runtime {
             });
         }
         if let Some(name) = pending.get::<Option<String>>("connect")? {
-            self.deferred.push_back(Effect::Connect(name));
+            self.deferred.push_back(Effect::Connect(
+                name,
+                app.current().and_then(|s| s.host.clone()),
+            ));
         }
         let effect = match discover {
             Some(done) => {
-                self.discovery = Some(done);
-                app.discover()
+                if let Some(host) = pending.get::<Option<String>>("scan_host")? {
+                    let (id, effect) = app.discover_on(host);
+                    self.discoveries.insert(id, done);
+                    effect
+                } else {
+                    self.discovery = Some(done);
+                    app.discover()
+                }
             }
             None => match load {
                 Some(load) => self.queue_history(app, load, None, effect),

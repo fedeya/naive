@@ -1181,6 +1181,7 @@ pub(super) fn terminal_list(lua: &Lua, live: &[LiveTerminal]) -> Result<Table> {
 
 pub(super) fn terminal_item(lua: &Lua, terminal: &LiveTerminal) -> Result<Table> {
     let item = lua.create_table()?;
+    item.set("host", terminal.spec.host.as_deref())?;
     item.set("cwd", terminal.spec.cwd.as_path())?;
     item.set("command", terminal.spec.argv.clone())?;
     item.set("resource", Resource::terminal(lua, terminal.resource)?)?;
@@ -1841,12 +1842,15 @@ fn turns(
 /// Scoped to one list, so catalog changes and new defaults take effect
 /// on the next read without invalidating snapshots held by callbacks.
 #[derive(Default)]
-struct OptionSnapshots<'a>(HashMap<(&'a str, &'a naive_client::Settings), Table>);
+struct OptionSnapshots<'a>(HashMap<(Option<&'a str>, &'a str, &'a naive_client::Settings), Table>);
 
 impl<'a> OptionSnapshots<'a> {
     fn item(&mut self, lua: &Lua, app: &'a App, s: &'a Session, project: &str) -> Result<Table> {
         let item = session_fields(lua, app, s, project)?;
-        let meta = match self.0.entry((app.backend(s.id), &s.options)) {
+        let meta = match self
+            .0
+            .entry((s.host.as_deref(), app.backend(s.id), &s.options))
+        {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let build: Function = lua.named_registry_value("naive.option_snapshot")?;
@@ -1874,6 +1878,7 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     let active = app.current().is_some_and(|current| current.id == s.id);
     let item = lua.create_table_with_capacity(0, 32)?;
     item.raw_set("id", s.id.index() + 1)?;
+    item.raw_set("host", s.host.as_deref())?;
     item.raw_set("uuid", s.uuid.to_string())?;
     if let Some(parent) = s.parent {
         item.raw_set("parent", parent.index() + 1)?;

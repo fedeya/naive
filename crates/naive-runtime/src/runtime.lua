@@ -261,6 +261,10 @@ end
 naive.bridge = require("naive.bridge")
 guard(naive.bridge, "naive.bridge", { "emit", "on", "handle", "call", "shared" })
 naive.host = require("naive.host")
+if naive.role == "client" then
+  naive.hosts = require("naive.hosts")
+  guard(naive.hosts, "naive.hosts", { "connect", "disconnect" })
+end
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
 naive.skills = require("naive.skills")
@@ -573,13 +577,14 @@ end
 
 ---@param done? fun(paths: string[])
 ---@return string[]?
-function naive.projects.scan(done)
+function naive.projects.scan(done, opts)
+  if opts and opts.host then request("scan_host", opts.host) end
   if done then return request("discover", done) end
   return tasks.wait(function(resume) request("discover", resume) end)
 end
 ---@param path string
-function naive.projects.open(path)
-  request("open", { path = path })
+function naive.projects.open(path, opts)
+  request("open", { path = path, host = opts and opts.host })
 end
 
 ---@param resource Naive.TerminalResource
@@ -595,8 +600,8 @@ function naive.terminals.open(opts)
   if opts.resource and not opts.tab and not opts.window and not opts.fresh then
     return request("open", { resource = opts.resource, split = opts.split })
   end
+  local session = naive.sessions.list({ active = true })[1]
   if not opts.cwd then
-    local session = naive.sessions.list({ active = true })[1]
     if session and not session.ready then
       if session.status == "new" then
         return naive.notify("Run :here to open a terminal in the project directory")
@@ -605,7 +610,9 @@ function naive.terminals.open(opts)
     end
   end
   local path = opts.cwd or naive.projects.current() or "."
-  request("open", { path = path, argv = opts.command or {}, split = opts.split, window = opts.tab or opts.window, fresh = opts.fresh })
+  local host = opts.host
+  if host == nil and session then host = session.host end
+  request("open", { host = host or nil, path = path, argv = opts.command or {}, split = opts.split, window = opts.tab or opts.window, fresh = opts.fresh })
 end
 
 function naive.windows.session()
@@ -983,7 +990,14 @@ function naive.sessions.create(opts, done)
   if opts.resource and not opts.tab and not opts.fresh then
     return request("open", { resource = opts.resource, split = opts.split })
   end
-  if opts.backend then check_backend(opts.backend) end
+  local host = opts.host
+  if parent then
+    local source = assert(naive.sessions.list({ id = parent })[1], "unknown parent")
+    assert(host == nil or host == source.host, "parent belongs to another host")
+    host = source.host
+  end
+  if host then assert(naive.hosts and naive.hosts._connected(host), "unknown host") end
+  if opts.backend and not host then check_backend(opts.backend) end
   if not opts.cwd then
     assert(parent and not opts.project, "expected a directory or a parent session")
     return request("open", {
@@ -1000,7 +1014,7 @@ function naive.sessions.create(opts, done)
       "an existing conversation only takes a title, links, project and background")
   end
   request("open", {
-    path = opts.cwd, create = true, parent = parent, project = opts.project, native_id = opts.native_id,
+    path = opts.cwd, host = host, create = true, parent = parent, project = opts.project, native_id = opts.native_id,
     backend = opts.backend, prepare = opts.prepare, options = opts.options, title = opts.title,
     links = opts.links, prompt = opts.prompt, background = opts.background, done = done,
     launch = (opts.native_id or opts.prompt or opts.background or done) and true or false,
@@ -1040,8 +1054,8 @@ end
 ---@param name string
 ---@param options? table<string,string>
 function naive.sessions.set_backend(name, options)
-  check_backend(name)
   local session = naive.sessions.list({ active = true })[1]
+  if not (session and session.host) then check_backend(name) end
   if session then
     local id, from = session.id, session.provider
     local remember = true

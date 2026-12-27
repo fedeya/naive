@@ -436,6 +436,8 @@ pub enum DaemonReply {
         #[serde(default)]
         storage_failed: bool,
         host_label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_backend: Option<String>,
         capabilities: Vec<String>,
         providers: Vec<Provider>,
         sessions: Vec<SessionSummary>,

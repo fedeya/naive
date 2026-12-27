@@ -198,6 +198,7 @@ impl Bench {
         let print = "i=0; while [ $i -lt 60 ]; do printf '\\033[3%dm%0150d\\n' $((i % 8)) $i; \
                      i=$((i + 1)); done; echo ready; sleep 60";
         let spec = TerminalSpec {
+            host: None,
             cwd: "/".into(),
             argv: ["sh", "-c", print].map(Into::into).into(),
         };
