@@ -55,7 +55,9 @@ impl Layout {
     }
     fn restore(&self, old: &Self, point: &Point) -> Option<Point> {
         if std::ptr::eq(self, old) {
-            return Some(point.clone());
+            let offset = self.source.offset(point.row, point.byte)?;
+            let (row, byte) = self.source.position(offset);
+            return Some(Point { row, byte });
         }
         let (p, r) = old.row(point.row);
         self.locate(
@@ -245,7 +247,7 @@ impl Reader {
         let mut follow = old
             .filter(|r| r.initial == initial)
             .map_or(initial.unwrap_or(false), |r| r.follow);
-        if moved || wheel != 0 || target.is_some() || pending.is_some_and(|p| p.reveal.is_some()) {
+        if moved || target.is_some() || pending.is_some_and(|p| p.reveal.is_some()) {
             follow = false
         }
         if let Some(v) = pending.and_then(|p| p.follow) {
@@ -311,7 +313,11 @@ impl Reader {
             if let Some(p) = &reveal {
                 start = show(start, p.row)
             }
+            let before_wheel = start;
             start = start.saturating_add_signed(wheel).min(last);
+            if start != before_wheel {
+                follow = false;
+            }
             if reveal.is_some()
                 || mark.is_some() && (scrolling || !moved && old.is_some_and(|o| o.scrolled))
             {

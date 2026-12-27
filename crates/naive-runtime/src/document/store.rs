@@ -2,11 +2,17 @@ use super::*;
 use std::collections::HashSet;
 
 #[derive(PartialEq)]
+pub(super) enum Version {
+    Text(String),
+    Integer(i64),
+}
+
+#[derive(PartialEq)]
 pub(super) struct SourceLine {
     pub id: String,
     pub text: String,
     pub spans: Vec<Span>,
-    pub version: Value,
+    pub version: Option<Version>,
     pub prefix: Option<Span>,
     pub continuation: Option<Span>,
     pub fill: Option<Span>,
@@ -77,10 +83,12 @@ fn parse(t: Table) -> Result<Rc<Item>> {
             vec![span(row.clone())?]
         };
         let text: String = spans.iter().map(|p| p.text.as_str()).collect();
-        let version = row.get("version")?;
-        if !matches!(version, Value::Integer(_) | Value::String(_) | Value::Nil) {
-            return Err(Error::runtime("expected a string or integer version"));
-        }
+        let version = match row.get("version")? {
+            Value::Nil => None,
+            Value::Integer(n) => Some(Version::Integer(n)),
+            Value::String(s) => Some(Version::Text(s.to_str()?.to_string())),
+            _ => return Err(Error::runtime("expected a string or integer version")),
+        };
         let prefix = part(&row, "prefix")?;
         let continuation = part(&row, "continuation")?;
         let fill = part(&row, "fill")?;
@@ -167,6 +175,7 @@ impl Store {
                 return Err(Error::runtime("duplicate item ID"));
             }
             if let Some(&j) = self.ids.get(&item.id)
+                && !Rc::ptr_eq(&self.items[j], item)
                 && self.items[j] == *item
             {
                 *item = Rc::clone(&self.items[j])
@@ -182,19 +191,28 @@ impl Store {
         if base != self.revision {
             return Ok(None);
         }
-        for key in ops.pairs::<String, Value>() {
-            if !matches!(
-                key?.0.as_str(),
-                "updated" | "inserted" | "removed" | "moved"
-            ) {
+        for entry in ops.pairs::<String, Table>() {
+            let (key, array) = entry?;
+            if !matches!(key.as_str(), "updated" | "inserted" | "removed" | "moved") {
                 return Err(Error::runtime("unknown patch operation"));
+            }
+            let len = array.raw_len();
+            let mut count = 0;
+            for pair in array.pairs::<Value, Value>() {
+                if !matches!(pair?.0, Value::Integer(i) if i > 0 && i as usize <= len) {
+                    return Err(Error::runtime(format!("expected a dense array for {key}")));
+                }
+                count += 1;
+            }
+            if count != len {
+                return Err(Error::runtime(format!("expected a dense array for {key}")));
             }
         }
         let mut updates = vec![];
         let mut seen = HashSet::new();
         let mut structural = false;
         for t in ops
-            .get::<Option<Vec<Table>>>("updated")?
+            .raw_get::<Option<Vec<Table>>>("updated")?
             .unwrap_or_default()
         {
             let item = parse(t)?;
@@ -226,7 +244,7 @@ impl Store {
             items[i] = item
         }
         for key in ops
-            .get::<Option<Vec<String>>>("removed")?
+            .raw_get::<Option<Vec<String>>>("removed")?
             .unwrap_or_default()
         {
             let i = items
@@ -236,7 +254,7 @@ impl Store {
             items.remove(i);
         }
         for op in ["moved", "inserted"] {
-            for t in ops.get::<Option<Vec<Table>>>(op)?.unwrap_or_default() {
+            for t in ops.raw_get::<Option<Vec<Table>>>(op)?.unwrap_or_default() {
                 let item = if op == "moved" {
                     let key = id(&t)?;
                     let i = items

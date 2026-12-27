@@ -331,6 +331,8 @@ pub struct DocumentRow {
 
 #[derive(Clone)]
 pub struct SourceRow {
+    pub generation: i64,
+    pub revision: u64,
     pub item: Rc<str>,
     pub line: String,
     pub byte: usize,

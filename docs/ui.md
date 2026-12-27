@@ -1492,7 +1492,7 @@ local next_revision = log:patch(base, {
 })
 ```
 
-A stale base returns nil before applying any changes. Invalid IDs, indices or parent order raise an error and preserve the previous revision. Each successful patch returns the new revision. All four arrays are optional. Operations run in this order.
+A stale base returns nil before applying any changes. Invalid IDs, indices or parent order raise an error and preserve the previous revision. Each successful patch returns the new revision. All four arrays are optional. Supply dense arrays with integer keys starting at one. Holes and extra fields are rejected. Operations run in this order.
 
 1. `updated` supplies complete replacements for existing items by ID.
 2. `removed` lists IDs to delete.
@@ -1501,7 +1501,7 @@ A stale base returns nil before applying any changes. Invalid IDs, indices or pa
 
 Indices start at one in the current order after earlier operations and, for moves, after taking out the moving item. Omit the index to append. Parents must precede their children in the final order.
 
-Use `ui.document { key = "live", buffer = log, follow = true }` to start at the last display row and keep it visible as data arrives. Follow defaults to false. Movement, selection, explicit navigation and wheel scrolling pause it in that reader. Change the mount option or call `ctx.reader:follow(true)` to resume. Pass false to stop or omit the argument to query the state. Another reader of the same buffer keeps its own position.
+Use `ui.document { key = "live", buffer = log, follow = true }` to start at the last display row and keep it visible as data arrives. Follow defaults to false. Movement, selection, explicit navigation and wheel scrolling that moves the viewport pause it in that reader. Scrolling down at the end keeps follow active. Change the mount option or call `ctx.reader:follow(true)` to resume. Pass false to stop or omit the argument to query the state. Another reader of the same buffer keeps its own position.
 
 **Cost and scope.** Rust caches each visible item's wraps and grapheme stops per reader. A replacement compares full items. A patch parses only supplied items. Layout reuses unchanged items at the same width and fold state, and includes pixel cell size for measured placeholders. Composing a changed projection walks item references and their prefix offsets. Movement reuses the projection. Vim scans traversed text and a yank materializes the selected bytes. `ui.selection()` requests all display rows. Prefer callback positions for navigation.
 

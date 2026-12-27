@@ -320,6 +320,8 @@ impl Mount {
                 *cols = x(cols.start) as usize..x(cols.end) as usize
             }
             let geometry = SourceRow {
+                generation,
+                revision: layout.revision,
                 item: Rc::clone(&p.item.id),
                 line: p.item.lines[r.line].id.clone(),
                 byte: r.byte,

@@ -2487,11 +2487,14 @@ fn document_stream_keeps_untouched_items_and_both_readers() {
         let elapsed = now.elapsed();
         let a = panes[0].document.as_ref().unwrap();
         let last = a.rows.last().unwrap();
+        assert_eq!(last.geometry.generation, a.generation);
+
         assert_eq!(&*last.geometry.item, "4000");
         assert_eq!(last.geometry.line, "5");
         assert_eq!(a.navigation.as_ref().unwrap().selected, last.key);
         if ch == 'Z' {
             let n = samples.len();
+            assert_eq!(last.geometry.revision, n as u64 + 2);
             let read = panes[1].document.as_ref().unwrap();
             assert!(
                 read.rows
@@ -2589,4 +2592,164 @@ fn document_patch_is_atomic_and_moves_reuse_layout() {
         );
         WRAPS.with_borrow(|w| assert_eq!(w.iter().map(|v| &*v.0).collect::<Vec<_>>(), ["a", "d"]));
     }
+}
+
+#[test]
+fn document_callbacks_refresh_sibling_text_after_handling_selecting_and_operating() {
+    let config=parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "report")
+        b:replace { { id = "item", lines = { { id = "line", text = "one two" } } } }
+        local status = "initial"
+        ui.root(function()
+          return ui.column {
+            ui.text({status}, { height = 1 }),
+            ui.document { key = "body", buffer = b },
+          }
+        end)
+        naive.keymap.set("n", "H", function(ctx)
+          status = "handled"
+          return ctx:handled()
+        end, { buffer = b })
+        naive.keymap.set("n", "Q", function(ctx)
+          return ctx:operator(function(value) status = "operator " .. value.text end)
+        end, { buffer = b })
+        naive.keymap.set("n", "S", function(ctx)
+          status = "selected"
+          local last = ctx.document:advance_bytes(ctx.cursor, 3)
+          ctx.reader:select(ctx:range(ctx.cursor, last, "character", "exclusive"))
+        end, { buffer = b })
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime
+        .compose(&mut app, 80, 10)
+        .iter()
+        .find(|p| p.document.is_some())
+        .unwrap()
+        .id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    runtime.compose(&mut app, 80, 10);
+    let mut pending = PendingKeys::default();
+    let mut labels = Vec::new();
+    for keys in ["H", "Qiw", "S"] {
+        for ch in keys.chars() {
+            if let Some(cmd) = pending.push_for(&app, ch, |_| panic!("expected document mapping")) {
+                run(&mut runtime, &mut app, cmd);
+                runtime.compose(&mut app, 80, 10);
+            }
+        }
+        let panes = runtime.compose(&mut app, 80, 10);
+        labels.push(
+            panes.iter().find_map(|p| p.text.as_ref()).unwrap().lines[0].spans[0]
+                .text
+                .clone(),
+        );
+    }
+    assert_eq!(labels, ["handled", "operator one", "selected"]);
+    assert_eq!(
+        runtime
+            .compose(&mut app, 80, 10)
+            .iter()
+            .find_map(|p| p.document.as_ref())
+            .unwrap()
+            .rows[0]
+            .selection,
+        Some(0..3)
+    );
+}
+
+#[test]
+fn document_wheel_only_pauses_follow_when_the_viewport_moves() {
+    let config=parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "tail")
+        local function item(i) return { id = tostring(i), lines = { { id = "line", text = tostring(i) } } } end
+        local items = {}
+        for i = 1, 20 do items[i] = item(i) end
+        b:replace(items)
+        ui.root(function() return ui.document { key = "tail", buffer = b, follow = true } end)
+        naive.keymap.set("n", "X", function(ctx)
+          following = ctx.reader:follow()
+          b:patch(b.revision, { inserted = { { item = item(20 + b.revision) } } })
+        end, { buffer = b })
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime.compose(&mut app, 80, 8)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    runtime.compose(&mut app, 80, 8);
+    for (wheel, following, last) in [(3, true, "21"), (-3, false, "18")] {
+        run(&mut runtime, &mut app, Command::ScrollList(panel, wheel));
+        runtime.compose(&mut app, 80, 8);
+        let cmd = PendingKeys::default()
+            .push_for(&app, 'X', |_| panic!())
+            .unwrap();
+        run(&mut runtime, &mut app, cmd);
+        let view = runtime.compose(&mut app, 80, 8)[0]
+            .document
+            .as_ref()
+            .unwrap();
+        let tail = view.rows.last().unwrap();
+        assert_eq!(&*tail.geometry.item, last);
+        assert_eq!(view.navigation.as_ref().unwrap().selected, tail.key);
+        assert_eq!(
+            runtime.lua.globals().get::<bool>("following").unwrap(),
+            following
+        );
+    }
+}
+
+#[test]
+fn document_move_to_end_reports_the_last_grapheme() {
+    let config=parse(r#"
+        local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "report")
+        b:replace { { id = "item", lines = { { id = "line", text = "c" } } } }
+        naive.ui.root(function() return naive.ui.document { key = "body", buffer = b } end)
+        naive.keymap.set("n", "M", function(ctx)
+          local first, last = ctx.document:item_bounds("item")
+          assert(last.byte == 1 and ctx.document:slice(first, last) == "c")
+          ctx.reader:move(last)
+          moved = true
+        end, { buffer = b })
+        naive.keymap.set("n", "X", function(ctx) byte = ctx.cursor.byte end, { buffer = b })
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime.compose(&mut app, 80, 8)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    runtime.compose(&mut app, 80, 8);
+    for ch in ['M', 'X'] {
+        let cmd = PendingKeys::default()
+            .push_for(&app, ch, |_| panic!())
+            .unwrap();
+        run(&mut runtime, &mut app, cmd);
+        runtime.compose(&mut app, 80, 8);
+    }
+    assert!(runtime.lua.globals().get::<bool>("moved").unwrap());
+    assert_eq!(runtime.lua.globals().get::<usize>("byte").unwrap(), 0);
+}
+
+#[test]
+fn document_patch_rejects_invalid_arrays_without_publishing() {
+    parse(r#"
+        local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "log")
+        local item = { id = "item", lines = { { id = "line", text = "c" } } }
+        b:replace { item }
+        for _, ops in ipairs {
+          { updated = item },
+          { removed = { [2] = "item" } },
+          { inserted = { extra = true } },
+          { moved = { [1] = { id = "item" }, [3] = { id = "item" } } },
+          { updated = { [0] = item } },
+          { removed = "item" },
+        } do
+          assert(not pcall(b.patch, b, 1, ops), "accepted malformed " .. next(ops))
+          assert(b.revision == 1)
+        end
+        assert(b:patch(1, { updated = {}, removed = { "item" } }) == 2)
+    "#).unwrap();
 }
