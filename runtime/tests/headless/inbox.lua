@@ -390,4 +390,224 @@ wrap:lua([[assert(top == 180 and cursor == 240 and anchor == 180)]])
 wrap:feed("<Esc>j")
 wrap:lua([[assert(naive.ui.selection().items[1].item == "b")]])
 wrap:feed("kX")
-wrap:lua([[assert(cursor == 0 and not anchor)]])
+wrap:lua([[assert(cursor == 240 and not anchor)]])
+
+local vim = naive.headless.new { width = 136, height = 28 }
+vim:open("/work/reader")
+vim:feed("<Esc><leader>D^viw")
+vim:lua([[
+  local s = naive.ui.selection()
+  assert(s.text(s.items) == "Keep")
+  function expect_register(text, kind, name)
+    local value = assert(require("naive.objects").get(name))
+    assert(value.text == text and value.kind == kind, value.kind .. "/" .. value.text)
+  end
+]])
+vim:feed('s"ay')
+vim:lua([[
+  assert(not naive.windows.current().floating)
+  expect_register("Keep", "character", "a")
+]])
+vim:feed("wy$")
+vim:lua([[expect_register("the export?", "character")]])
+vim:feed('0^v3ly"ap')
+vim:lua([[
+  expect_register("Keep", "character")
+  assert(naive.sessions.draft(1) == "Keep")
+]])
+vim:feed("q")
+vim:lua([[
+  local resource = naive.resources.create {
+    render = function(win) return naive.ui.document {key="words",buffer=win.primary} end,
+  }
+  words = naive.buffers.get_or_create(resource, "source")
+  data = {
+    {id="first",lines={{id="a",text="a\t界é👩‍💻 xyz"}, {id="b",text="1234567890"}}},
+    {id="second",lines={{id="a",text="one two three four five six"}}},
+  }
+  for n=3,90 do data[n]={id=tostring(n),lines={{id="a",text="Entry "..n}}} end
+  words:replace(data)
+  naive.windows.open(words, {split="right"})
+  naive.keymap.set({"n","x"}, "X", function(ctx) point = ctx end, {buffer=words})
+]])
+vim:feed("2lv2lX")
+vim:lua([[assert(point.shape=="character" and point.anchor.byte==2 and point.cursor.byte==8)]])
+vim:resize(94,18)
+vim:feed("y")
+vim:lua([[expect_register("界é👩‍💻", "character")]])
+vim:feed("0l<C-v>jy")
+vim:lua([[expect_register("\t\n234", "block")]])
+vim:feed("gg0yf界")
+vim:lua([[expect_register("a\t界","character")]])
+vim:feed("yt界")
+vim:lua([[expect_register("a\t","character")]])
+vim:feed('3G"b2y2w')
+vim:lua([[expect_register("one two three four ", "character", "b")]])
+vim:feed("Gy$")
+vim:lua([[expect_register("Entry 90","character")]])
+vim:feed("ggVjy")
+vim:lua([[expect_register("a\t界é👩‍💻 xyz\n1234567890","line")]])
+vim:feed("3Gviw<Esc>yiw")
+vim:lua([[expect_register("one","character")]])
+vim:feed("vly")
+vim:lua([[expect_register("on","character")]])
+vim:feed("vy")
+vim:lua([[expect_register("o","character")]])
+vim:feed("y")
+vim:lua([[data[2].lines[1].text="replacement"; words:replace(data)]])
+vim:feed("w")
+vim:lua([[expect_register("o","character")]])
+
+vim:feed("gg0diwxiX")
+vim:lua([[
+  assert(point.cursor.byte == 0 and point.cursor.item == "first")
+  expect_register("o","character")
+]])
+vim:feed("2lv")
+vim:lua([[table.insert(data,1,table.remove(data)); words:replace(data)]])
+vim:feed("X")
+vim:lua([[
+  assert(point.shape=="character" and point.cursor.byte==2)
+  data[2].lines[1].text="new"
+  words:replace(data)
+]])
+vim:feed("X")
+vim:lua([[assert(not point.anchor and not point.shape)]])
+
+wrap:feed("gg2gjX")
+wrap:lua([[assert(cursor==120)]])
+wrap:resize(71,10)
+wrap:feed("gjX")
+wrap:lua([[assert(cursor==225)]])
+wrap:feed("gkX")
+wrap:lua([[assert(cursor==120)]])
+wrap:feed("ygj")
+wrap:lua([[assert(require("naive.objects").get().text == ("界"):rep(35))]])
+
+local themes = naive.headless.new { width = 136, height = 28 }
+themes:open("/work/colors")
+local schemes = themes:lua([[
+  local names = {}
+  for name in pairs(require("naive.ui.schemes")) do names[#names + 1] = name end
+  return table.concat(names, ",")
+]])
+local function title_cells()
+  local frame = themes:inspect()
+  for _, win in ipairs(frame.windows) do
+    if win.id == frame.focused then
+      local left, top = table.unpack(win.bounds)
+      local cells = {}
+      for x, y, symbol, fg, bg in themes:cells() do
+        if y == top then cells[x - left] = { symbol, fg, bg } end
+      end
+      assert(cells[1][1] == "K" and cells[6][1] == "t", themes:screen())
+      return cells
+    end
+  end
+  error("missing Inbox")
+end
+themes:feed("<Esc>")
+for name in schemes:gmatch("[%w%-]+") do
+  local colors = themes:lua(([[
+    naive.colorscheme(%q)
+    local hl = naive.ui.highlight.get
+    return table.concat({ hl("panel").bg, hl("line").fg, hl("text.selected").bg,
+      hl("visual").fg, hl("accent").fg }, ",")
+  ]]):format(name))
+  local panel, line, selection, cursor, accent = colors:match("(#%x+),(#%x+),(#%x+),(#%x+),(#%x+)")
+  themes:feed("<leader>D")
+  assert(title_cells()[1][3] == line, name)
+  themes:feed("^w")
+  local row = title_cells()
+  assert(row[1][3] == panel and row[6][3] == cursor and row[7][3] == panel, name)
+  themes:feed("viw")
+  row = title_cells()
+  for _, x in ipairs { 1, 5, 9, 10 } do
+    assert(row[x][3] == panel and row[x][2] == accent, name)
+  end
+  assert(row[6][3] == selection and row[7][3] == selection, name)
+  assert(row[8][3] == cursor and row[8][2] == panel, name)
+  themes:feed("<Esc>q")
+end
+
+vim:lua([[
+  data = { { id = "words", lines = {
+    { id = "a", text = "one two" }, { id = "b", text = "" },
+    { id = "c", text = "three" }, { id = "d", text = "" },
+  } } }
+  words:replace(data)
+]])
+vim:feed("gg0jvyX")
+vim:lua([[expect_register("\n", "character"); assert(not point.anchor and not point.shape)]])
+vim:feed("ggvjy")
+vim:lua([[expect_register("one two\n\n", "character")]])
+vim:feed("GvyX")
+vim:lua([[expect_register("", "character"); assert(not point.anchor and not point.shape)]])
+
+vim:feed('gg0"ayiwy')
+vim:lua([[words:replace(data)]])
+vim:feed("iwX")
+vim:lua([[assert(point.cursor.byte == 0); expect_register("one", "character")]])
+vim:feed('"ay')
+vim:lua([[data[1].lines[1].text = "new text"; words:replace(data)]])
+vim:feed("i")
+vim:lua([[words:replace(data)]])
+vim:feed("wX")
+vim:lua([[assert(point.cursor.byte == 0); expect_register("one", "character", "a")]])
+vim:feed("wX")
+vim:lua([[assert(point.cursor.byte == 4)]])
+vim:feed("0y")
+vim:lua([[words:replace(data)]])
+vim:feed("i<Esc>wX")
+vim:lua([[assert(point.cursor.byte == 4); expect_register("one", "character")]])
+vim:feed("0y")
+vim:lua([[words:replace(data)]])
+vim:feed("<Esc>wX")
+vim:lua([[assert(point.cursor.byte == 4); expect_register("one", "character")]])
+vim:feed("0y")
+vim:lua([[point = nil; words:replace(data)]])
+vim:feed("X")
+vim:lua([[assert(point.cursor.byte == 0)]])
+vim:feed("y")
+vim:lua([[naive.ui.redraw()]])
+vim:feed("iw")
+vim:lua([[expect_register("new", "character")]])
+
+local function draft_with(text)
+  local draft = naive.headless.new { width = 60, height = 20 }
+  draft:open("/work/labels")
+  draft:feed("<Esc>i")
+  draft:input { Paste = text }
+  draft:feed("<Esc>gg0")
+  return draft
+end
+
+vim:lua([[
+  data[1].lines = { { id = "a", text = "a b c" }, { id = "b", text = "a dzefzgh" } }
+  words:replace(data)
+]])
+local search = draft_with("a b c\na dzefzgh")
+for keys, char in pairs { ["fbfzj0;"] = "z", ["fbfzj$,"] = "z", ["fbtzj0;"] = "d", ["fbtzj$,"] = "g" } do
+  for _, app in ipairs { vim, search } do
+    app:feed("gg0" .. keys .. "vy")
+    app:lua(("local r = require('naive.objects').get(); assert(r.text == %q, r.text)"):format(char))
+  end
+end
+
+local links = "see x @[Review](session:0190aaaa-bbbb-cccc-dddd-eeeeffff0000) and then "
+  .. "@[Plan](session:0190aaaa-bbbb-cccc-dddd-eeeeffff0001) end"
+local tail = "second line\nthird"
+local function check_draft(app, keys, expected)
+  app:feed(keys)
+  app:lua(("local s = naive.sessions.draft(1); assert(s == %q, s)"):format(expected))
+end
+local labels = draft_with(links .. "\n" .. tail)
+assert(labels:screen():find("see x @Review and then @Plan end", 1, true))
+check_draft(labels, "gjrQ", links .. "\nQ" .. tail:sub(2))
+check_draft(labels, "u2G0gkrQ", "Q" .. links:sub(2) .. "\n" .. tail)
+check_draft(labels, "ugg0dgj", tail)
+check_draft(labels, "u2G0dgk", tail)
+local wrapped = draft_with(links .. ("x"):rep(80))
+local first = assert(wrapped:screen():match("@Plan end(x+)"))
+check_draft(wrapped, "gjrQ", links .. first .. "Q" .. ("x"):rep(79 - #first))
+check_draft(wrapped, "ugg0dgj", ("x"):rep(80 - #first))

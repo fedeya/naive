@@ -81,12 +81,14 @@ pub fn draw(
             area.width,
             list.row_height,
         );
-        let selected = focused && nav.selected == row.key;
+        let highlight_row = row.cursor.is_none() && row.selection.is_none();
+        let selected = highlight_row && focused && nav.selected == row.key;
+        let active = highlight_row && row.active;
         let bg = if let Some(name) = &row.background {
             palette.bg(name)
         } else if selected {
             palette.fg("line")
-        } else if row.active {
+        } else if active {
             palette.bg("selected")
         } else {
             palette.bg("panel")
@@ -96,7 +98,7 @@ pub fn draw(
             let mut color = bg;
             if row.background.is_none()
                 && !selected
-                && !row.active
+                && !active
                 && let Some(name) = &line.background
             {
                 color = palette.bg(name);
@@ -107,6 +109,18 @@ pub fn draw(
             if row.marked {
                 for at in rect.positions() {
                     palette.select(&mut frame.buffer_mut()[at]);
+                }
+            }
+            if let Some(range) = &row.selection {
+                for x in range.start..range.end.min(rect.width) {
+                    palette.select(&mut frame.buffer_mut()[(rect.x + x, rect.y)]);
+                }
+            }
+            if let Some(range) = &row.cursor {
+                for x in range.start..range.end.min(rect.width) {
+                    frame.buffer_mut()[(rect.x + x, rect.y)]
+                        .set_bg(palette.fg("visual"))
+                        .set_fg(palette.bg("panel"));
                 }
             }
             crate::graphics::draw_line(frame, &mut hits.graphics, rect, line, palette);

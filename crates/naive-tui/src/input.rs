@@ -300,6 +300,13 @@ fn key_command(
 ) -> Option<Command> {
     use KeyCode::*;
     let binding = |action| binding_command(app, hits, action);
+    if app.mode() == Mode::Normal
+        && key.code == Char('v')
+        && key.modifiers == KeyModifiers::CONTROL
+        && app.focused_list().is_some_and(|l| l.document.is_some())
+    {
+        return pending.push_for(app, '\x16', binding);
+    }
     if let Char(ch) = key.code
         && key.modifiers == KeyModifiers::CONTROL
         && app.mode() == Mode::Insert
@@ -326,7 +333,10 @@ fn key_command(
         pending.clear();
         return pending.push_for(app, '\t', binding);
     }
-    if key.code == Esc && !pending.prefix().is_empty() {
+    if !pending.prefix().is_empty()
+        && (key.code == Esc
+            || (key.code == Enter && app.focused_list().is_some_and(|l| l.document.is_some())))
+    {
         pending.clear();
         return None;
     }

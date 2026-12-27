@@ -7,8 +7,9 @@ mod conceal;
 mod layout;
 mod text;
 mod theme;
+pub mod vim;
 pub use activity::Activity;
-pub use conceal::{Conceal, DraftCursor};
+pub use conceal::{Conceal, DraftCursor, DraftLayout};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
     CellText, Cells, DiffLine, Graphic, HtmlRows, PixelRow, Pixels, Section, TAB, TextAction,
@@ -302,6 +303,8 @@ pub struct Row {
     pub active: bool,
     /// Inside the visual selection.
     pub marked: bool,
+    pub selection: Option<std::ops::Range<u16>>,
+    pub cursor: Option<std::ops::Range<u16>>,
 }
 
 #[derive(Clone, Default)]

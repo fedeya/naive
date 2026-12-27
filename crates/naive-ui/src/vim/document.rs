@@ -1,0 +1,361 @@
+//! Index one immutable projection. Offsets include virtual newlines, never
+//! wrap breaks. Only export materializes text across source lines.
+use super::{Cursor, Selection, Source};
+use naive_client::modal::{ModalAction, Shape};
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+struct Line {
+    base: usize,
+    text: String,
+    stops: Vec<(usize, usize)>,
+}
+
+impl Line {
+    fn end(&self) -> usize {
+        self.base + self.text.len()
+    }
+    fn index(&self, p: usize) -> usize {
+        self.stops.partition_point(|&(b, _)| b <= p) - 1
+    }
+    fn col(&self, p: usize) -> usize {
+        self.stops[self.index(p)].1
+    }
+    fn at(&self, col: usize) -> usize {
+        self.stops[self.stops.partition_point(|&(_, x)| x <= col) - 1].0
+    }
+    fn block(&self, left: usize, right: usize) -> Range<usize> {
+        let end = self.stops.partition_point(|&(_, x)| x < right);
+        self.at(left)..self.stops.get(end).map_or(self.end(), |stop| stop.0)
+    }
+}
+
+#[derive(Default)]
+pub struct Document {
+    lines: Vec<Line>,
+    rows: Vec<Range<usize>>,
+    #[cfg(test)]
+    reads: std::cell::Cell<usize>,
+}
+
+impl Source for Document {
+    fn destination(&self, c: &mut Cursor, cmd: &ModalAction) -> Option<usize> {
+        let i = c.at;
+        let target = cmd.target.primitive();
+        let n = cmd.count.max(1);
+        let line = self.number(i);
+        let last = self.lines.len() - 1;
+        let goal = c.goal.take();
+        Some(match target {
+            "first" | "last" | "unit" => {
+                let index = match target {
+                    "unit" => (line + n - 1).min(last),
+                    "last" if cmd.count == 0 => last,
+                    _ => (n - 1).min(last),
+                };
+                self.lines[index].base
+            }
+            "down" | "up" | "row_down" | "row_up" => {
+                let display = target.starts_with("row_");
+
+                let (index, max, origin) = if display {
+                    let row = self.row(i);
+                    (row, self.rows.len() - 1, self.rows[row].start)
+                } else {
+                    (line, last, self.line_start(i))
+                };
+                let next = if target.ends_with("down") {
+                    (index + n).min(max)
+                } else {
+                    index.saturating_sub(n)
+                };
+                if next == index {
+                    return None;
+                }
+                let col = goal
+                    .filter(|g| g.0 == display)
+                    .map_or_else(|| self.line(i).col(i) - self.line(i).col(origin), |g| g.1);
+                c.goal = Some((display, col));
+                if display {
+                    let r = &self.rows[next];
+                    let l = self.line(r.start);
+                    l.at(l.col(r.start) + col)
+                        .min(self.before(r.end).max(r.start))
+                } else {
+                    self.normal(self.lines[next].at(col))
+                }
+            }
+            _ => return None,
+        })
+    }
+    fn size(&self) -> usize {
+        self.lines.last().map_or(0, Line::end)
+    }
+    fn before(&self, i: usize) -> usize {
+        let l = self.line(i.saturating_sub(1));
+        l.stops[l.index(i.saturating_sub(1))].0
+    }
+    fn after(&self, i: usize) -> usize {
+        let l = self.line(i);
+        l.stops
+            .get(l.index(i) + 1)
+            .map_or_else(|| (i + 1).min(self.size()), |s| s.0)
+    }
+    fn glyph(&self, i: usize) -> &str {
+        #[cfg(test)]
+        self.reads.set(self.reads.get() + 1);
+        let l = self.line(i);
+        if i == l.end() {
+            return if i == self.size() { "" } else { "\n" };
+        }
+        &l.text[i - l.base..l.stops[l.index(i) + 1].0 - l.base]
+    }
+    fn line_start(&self, i: usize) -> usize {
+        self.line(i).base
+    }
+    fn line_end(&self, i: usize) -> usize {
+        self.line(i).end()
+    }
+}
+
+impl Document {
+    pub fn append(&mut self, text: String, width: usize) -> Vec<(usize, String)> {
+        let base = self.lines.last().map_or(0, |l| l.end() + 1);
+        let mut stops = Vec::new();
+        let mut rows = Vec::new();
+        let (mut start, mut col, mut x) = (0, 0, 0);
+        let mut display = String::new();
+        for (b, g) in text.grapheme_indices(true) {
+            let w = if g == "\t" {
+                (4 - col % 4).min(width.max(1))
+            } else {
+                g.width().max(1)
+            };
+            if x > 0 && x + w > width {
+                self.rows.push(base + start..base + b);
+                rows.push((start, std::mem::take(&mut display)));
+                start = b;
+                x = 0;
+            }
+            stops.push((base + b, col));
+            if g == "\t" {
+                display.push_str(&" ".repeat(w))
+            } else if g.width() == 0 || w > width || g.chars().any(char::is_control) {
+                display.push('�')
+            } else {
+                display.push_str(g)
+            }
+            x += w;
+            col += w;
+        }
+        stops.push((base + text.len(), col));
+        self.rows.push(base + start..base + text.len());
+        rows.push((start, display));
+        self.lines.push(Line { base, text, stops });
+        rows
+    }
+
+    fn number(&self, p: usize) -> usize {
+        self.lines.partition_point(|l| l.base <= p) - 1
+    }
+    fn line(&self, p: usize) -> &Line {
+        &self.lines[self.number(p)]
+    }
+    fn row(&self, p: usize) -> usize {
+        self.rows.partition_point(|r| r.start <= p) - 1
+    }
+    pub fn position(&self, p: usize) -> (usize, usize) {
+        (self.row(p), p - self.line_start(p))
+    }
+    pub fn offset(&self, row: usize, byte: usize) -> Option<usize> {
+        let r = self.rows.get(row)?;
+        let l = self.line(r.start);
+        Some(self.normal(l.stops[l.index(l.base + byte.min(l.text.len()))].0))
+    }
+    fn cell(&self, p: usize) -> Range<usize> {
+        let l = self.line(p);
+        let i = l.index(p);
+        let x = l.stops[i].1;
+        x..l.stops.get(i + 1).map_or(x + 1, |s| s.1)
+    }
+
+    fn slice(&self, l: &Line, sel: &Selection) -> Range<usize> {
+        let r = &sel.span;
+        if sel.shape == Shape::Block {
+            let a = self.cell(r.start);
+            let b = self.cell(if r.end == self.line_start(r.end) {
+                r.end
+            } else {
+                self.before(r.end)
+            });
+            l.block(a.start.min(b.start), a.end.max(b.end))
+        } else {
+            r.start.max(l.base)..r.end.min(l.end())
+        }
+    }
+
+    pub fn copy(&self, sel: &Selection) -> String {
+        let mut out = String::new();
+        let a = self.number(sel.span.start);
+        let b = self.number(sel.span.end);
+        for (n, l) in self.lines[a..=b].iter().enumerate() {
+            if n > 0 {
+                out.push('\n')
+            }
+            let r = self.slice(l, sel);
+            out.push_str(&l.text[r.start - l.base..r.end - l.base]);
+        }
+        out
+    }
+
+    pub fn paint(
+        &self,
+        row: usize,
+        at: Option<usize>,
+        sel: Option<&Selection>,
+    ) -> (Option<Range<usize>>, Option<Range<usize>>) {
+        let r = &self.rows[row];
+        let l = self.line(r.start);
+        let x = l.col(r.start);
+        let cursor = at.filter(|&p| self.row(p) == row).map(|p| {
+            let c = self.cell(p);
+            c.start - x..c.end - x
+        });
+        let marked = sel.and_then(|s| {
+            if l.end() < s.span.start
+                || l.base > s.span.end
+                || (s.shape == Shape::Character && l.base == s.span.end && !s.span.is_empty())
+            {
+                return None;
+            }
+            let part = self.slice(l, s);
+            let a = part.start.max(r.start);
+            let b = part.end.min(r.end);
+            if a < b {
+                Some(l.col(a) - x..l.col(b) - x)
+            } else if r.is_empty()
+                && (s.shape != Shape::Block
+                    || self.cell(s.span.start).start == 0
+                    || self.cell(s.span.end).start == 0)
+            {
+                Some(0..1)
+            } else {
+                None
+            }
+        });
+        (cursor, marked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vim::{motion, object};
+    use naive_client::modal::{Op, Target};
+
+    fn command(name: &str) -> ModalAction {
+        ModalAction {
+            target: Target::Primitive(name.into()),
+            ..ModalAction::new(Op::Move)
+        }
+    }
+
+    #[test]
+    fn local_objects_and_jumps_read_bounded_text_in_a_warm_index() {
+        let mut doc = Document::default();
+        for _ in 0..20_000 {
+            doc.append("Test result".into(), 40);
+        }
+        let mut c = Cursor::default();
+        doc.resolve(&mut c, &command("last")).unwrap();
+        assert_eq!(doc.reads.get(), 0);
+        doc.resolve(&mut c, &command("word")).unwrap();
+        let range = doc.resolve(&mut c, &command("inner:w")).unwrap();
+        assert_eq!(doc.copy(&range), "result");
+        assert!(doc.reads.get() < 32);
+    }
+
+    #[test]
+    fn blank_character_includes_only_its_own_line_break() {
+        let mut doc = Document::default();
+        for text in ["a", "", "", "b", ""] {
+            doc.append(text.into(), 10);
+        }
+        let blank = doc.visual(2, 2, Shape::Character);
+        assert_eq!(doc.copy(&blank), "\n");
+        assert_eq!(doc.paint(1, None, Some(&blank)).1, Some(0..1));
+        assert_eq!(doc.paint(2, None, Some(&blank)).1, None);
+        assert_eq!(
+            doc.copy(&doc.visual(doc.size(), doc.size(), Shape::Character)),
+            ""
+        );
+        for kind in [Shape::Line, Shape::Block] {
+            assert_eq!(doc.copy(&doc.visual(2, 2, kind)), "");
+        }
+    }
+
+    #[test]
+    fn tabs_and_graphemes_share_intervals_across_soft_wraps() {
+        let mut doc = Document::default();
+        let text = "a\t界e\u{301}👩‍💻";
+        let rows = doc.append(text.into(), 6);
+        assert_eq!(rows, [(0, "a   界".into()), (5, "e\u{301}👩‍💻".into())]);
+        let sel = doc.visual(1, 5, Shape::Character);
+        assert_eq!(doc.paint(0, Some(2), Some(&sel)), (Some(4..6), Some(1..6)));
+        assert_eq!(doc.paint(1, Some(8), Some(&sel)), (Some(1..3), Some(0..1)));
+        assert_eq!(doc.copy(&sel), "\t界e\u{301}");
+        assert_eq!(doc.offset(1, 10), Some(8));
+        assert_eq!(doc.before(doc.size()), 8);
+    }
+
+    #[test]
+    fn vertical_goal_survives_short_lines_and_block_edges_include_whole_cells() {
+        let mut doc = Document::default();
+        for s in ["界abc", "x", "ab界d"] {
+            doc.append(s.into(), 4);
+        }
+        let mut c = Cursor {
+            at: 4,
+            ..Default::default()
+        };
+        doc.resolve(&mut c, &command("down")).unwrap();
+        assert_eq!(doc.position(c.at), (2, 0));
+        doc.resolve(&mut c, &command("down")).unwrap();
+        assert_eq!(doc.position(c.at), (3, 2));
+        let block = doc.visual(4, c.at, Shape::Block);
+        assert_eq!(doc.copy(&block), "ab\n\n界");
+        c.at = 0;
+        let range = doc.resolve(&mut c, &command("row_down")).unwrap();
+        assert_eq!(doc.copy(&range), "界ab");
+        assert_eq!(doc.position(c.at), (1, 5));
+    }
+
+    #[test]
+    fn indexed_and_contiguous_motions_and_nested_objects_agree() {
+        let mut doc = Document::default();
+        let text = "(alpha (beta)\n  γ界\nlast) 雪";
+        for line in text.split('\n') {
+            doc.append(line.into(), 5);
+        }
+        for (i, _) in text.grapheme_indices(true) {
+            for target in [
+                "word", "back", "end_word", "right", "left", "nonblank", "end",
+            ] {
+                assert_eq!(motion(&doc, i, target, 2), motion(text, i, target, 2));
+            }
+            for key in ['w', '(', 'W'] {
+                assert_eq!(
+                    object(&doc, i, false, key, 1),
+                    object(text, i, false, key, 1)
+                );
+            }
+        }
+        let mut c = Cursor {
+            at: text.find('γ').unwrap(),
+            ..Default::default()
+        };
+        let inner = doc.resolve(&mut c, &command("inner:(")).unwrap();
+        assert_eq!(doc.copy(&inner), "alpha (beta)\n  γ界\nlast");
+    }
+}

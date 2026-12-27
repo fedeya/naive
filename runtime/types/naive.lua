@@ -327,7 +327,7 @@
 ---@class Naive.DocumentPosition
 ---@field item string
 ---@field line string
----@field byte integer Zero-based source byte.
+---@field byte integer Zero-based source byte at a grapheme boundary.
 
 ---@class Naive.DocumentTarget: Naive.DocumentPosition
 ---@field revision integer
@@ -340,6 +340,7 @@
 ---@field target? Naive.DocumentTarget
 ---@field cursor? Naive.DocumentPosition
 ---@field anchor? Naive.DocumentPosition
+---@field shape? "character"|"line"|"block" Present during visual selection.
 ---@field top? Naive.DocumentPosition
 
 ---@class Naive.Buffers

@@ -1,6 +1,7 @@
 //! Lua configuration, view composition and callbacks. A `Role` selects the daemon, a client or both.
 mod agent;
 pub mod config;
+mod document;
 mod expression;
 mod files;
 mod float;

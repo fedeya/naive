@@ -315,6 +315,11 @@ fn modal_scenario(name: &str) {
 }
 
 #[test]
+fn reader_mappings_share_prefixes_with_text_commands() {
+    modal_scenario("reader_keys");
+}
+
+#[test]
 fn visual_draft_mappings_receive_the_selected_graphemes_and_shape() {
     modal_scenario("visual");
 }

@@ -182,10 +182,26 @@ impl ListSpec {
                 state.raw_set("marked", marked)?;
                 state.raw_set("width", bounds.width)?;
                 let value: Value = self.render.call((self.rows.items[key].1.clone(), state))?;
+                let cells = match &value {
+                    Value::Table(rows) if self.document.is_some() => {
+                        rows.get::<Option<Table>>("cells")?
+                    }
+                    _ => None,
+                };
+                let range = |start: &str, end: &str| -> Result<Option<std::ops::Range<u16>>> {
+                    if let Some(t) = &cells
+                        && let Some(a) = t.get::<Option<u16>>(start)?
+                    {
+                        return Ok(Some(a..t.get(end)?));
+                    }
+                    Ok(None)
+                };
                 list.rows.push(Row {
                     key: key.clone(),
                     active,
-                    marked,
+                    marked: marked && self.document.is_none(),
+                    selection: range("start", "end")?,
+                    cursor: range("cursor", "cursor_end")?,
                     background: match &value {
                         Value::Table(rows) => rows.get("background")?,
                         _ => None,
