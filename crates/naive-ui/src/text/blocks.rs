@@ -1,7 +1,7 @@
 //! A Markdown message as top-level blocks. While a reply streams, only the blocks
 //! that the new text can still change are parsed again, and a reader lays out the
 //! ones it shows.
-use std::{collections::HashMap, fmt::Write, ops::Range, rc::Rc};
+use std::{collections::HashMap, fmt::Write, ops::Range, sync::Arc};
 
 use pulldown_cmark::{BrokenLink, CowStr, DefaultBrokenLinkCallback, Event, LinkType, Tag};
 
@@ -108,7 +108,7 @@ type Found = (BlockKind, Range<usize>);
 /// How the references of a block resolve against the whole message.
 #[derive(Clone, Debug, Default)]
 struct Links {
-    found: HashMap<String, Option<Rc<Definition>>>,
+    found: HashMap<String, Option<Arc<Definition>>>,
     /// At least one reference has a definition.
     linked: bool,
     /// Bytes that its references add, or more if it is shadowed.
@@ -119,12 +119,13 @@ struct Links {
 
 /// The top-level blocks of one message. Together, their rows are the rows of the
 /// whole message, except that an empty message has no blocks and one empty row.
+/// Another thread can lay them out while a reader keeps its previous rows.
 #[derive(Clone, Debug, Default)]
 pub struct MarkdownBlocks {
     text: String,
     blocks: Vec<MarkdownBlock>,
     /// In the order of the source. The first one with a label wins.
-    definitions: Vec<Rc<Definition>>,
+    definitions: Vec<Arc<Definition>>,
     /// The first block with rows. No block before it has a gap below.
     first: usize,
     /// The parser may stop resolving references at some point of the message.
@@ -374,7 +375,7 @@ impl MarkdownBlocks {
         &mut self,
         kept: usize,
         from: usize,
-        tail: Vec<Rc<Definition>>,
+        tail: Vec<Arc<Definition>>,
         delta: &mut BlockDelta,
     ) {
         let at = self.definitions.partition_point(|old| old.start < from);
@@ -474,11 +475,11 @@ impl MarkdownBlocks {
 }
 
 /// Find the blocks and the definitions of links from a byte where a block starts.
-fn parse(text: &str, from: usize) -> (Vec<Found>, Vec<Rc<Definition>>) {
+fn parse(text: &str, from: usize) -> (Vec<Found>, Vec<Arc<Definition>>) {
     let parser = parser(&text[from..], None::<DefaultBrokenLinkCallback>);
     let mut definitions: Vec<_> = (parser.reference_definitions().iter())
         .map(|(label, definition)| {
-            Rc::new(Definition {
+            Arc::new(Definition {
                 label: label.into(),
                 url: definition.dest.to_string(),
                 title: definition.title.as_deref().unwrap_or_default().into(),
@@ -537,7 +538,7 @@ fn links<'a>(
     text: &'a str,
     skip: usize,
     longest: usize,
-    find: impl Fn(&str) -> Option<&'a Rc<Definition>>,
+    find: impl Fn(&str) -> Option<&'a Arc<Definition>>,
 ) -> Links {
     let mut found = HashMap::new();
     let parser = parser(
@@ -919,6 +920,17 @@ mod tests {
                 ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn another_thread_can_lay_out_a_block() {
+        let text = "See [one].\n\n| a |\n|---|\n| b |\n\n[one]: http://x";
+        let blocks = Arc::new(MarkdownBlocks::new(text));
+        let worker = Arc::clone(&blocks);
+        let rows = std::thread::spawn(move || worker.rows(0, 60, &[], None));
+        let rows = rows.join().unwrap();
+        assert_eq!(rows[0].text, "See one (http://x).");
+        assert_eq!(print(&rows), print(&blocks.rows(0, 60, &[], None)));
     }
 
     #[test]
