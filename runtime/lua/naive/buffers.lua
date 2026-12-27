@@ -29,6 +29,8 @@ return function(lent, entry_for)
   require("naive.text_keys")(keys)
   keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
   keys.motions.za = "fold"
+  keys.motions["<C-f>"], keys.motions["<C-b>"] = "page_down", "page_up"
+  keys.motions["<C-d>"], keys.motions["<C-u>"] = "half_page_down", "half_page_up"
   keys.operators.d, keys.operators.c = "delete", "change"
   local models = setmetatable({}, { __mode = "k" })
   local slots, presented, serial = {}, {}, 0
@@ -415,7 +417,9 @@ return function(lent, entry_for)
     frame.valid, frame.maps = valid, data.maps
     local function load(item, backward, count, offset)
       assert(node.load and valid() and lent.pending(), "cannot load a document page")
+      local before = data.store:deferred()
       node.load(item, backward, count, offset)
+      assert(data.store:deferred() < before, "page loader made no progress")
       assert(frame.revision ~= data.revision, "page loader did not replace the deferred range")
       local prior = view
       view = lent.mount_reader(data.store, prior, {

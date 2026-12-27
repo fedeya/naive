@@ -171,6 +171,28 @@ impl Source for Document {
                 };
                 self.logical(index).base
             }
+            "page_up" | "page_down" | "half_page_up" | "half_page_down" => {
+                let height = c.page?;
+                let step = if target.starts_with("half_") {
+                    (height / 2).max(1)
+                } else {
+                    height
+                };
+                let row = c.display_row.unwrap_or_else(|| self.row(i));
+                let next = if target.ends_with("down") {
+                    row.saturating_add(step).min(self.rows() - 1)
+                } else {
+                    row.saturating_sub(step)
+                };
+                if next == row {
+                    return None;
+                }
+                c.display_row = Some(next);
+                if let Some(cell) = self.mapped_cells(next).and_then(|cells| cells.first()) {
+                    return self.checked_offset(next, cell.1.start);
+                }
+                self.range(next).start
+            }
             "down" | "up" | "row_down" | "row_up" => {
                 let display = target.starts_with("row_");
 
@@ -833,6 +855,33 @@ mod tests {
         ModalAction {
             target: Target::Primitive(name.into()),
             ..ModalAction::new(Op::Move)
+        }
+    }
+
+    #[test]
+    fn pages_use_screen_height_and_land_on_the_target_rows_first_cell() {
+        let mut prose = Document::default();
+        prose.append("abcdef".into(), 2);
+        let mut table = Document::default();
+        table.append_mapped(
+            "xyz".into(),
+            vec![vec![(0..1, 0..1)], vec![(0..1, 1..2)], vec![(0..1, 2..3)]],
+            0,
+        );
+        let doc = Document::joined([prose, table].into_iter().map(Arc::new));
+        let mut c = Cursor {
+            page: Some(5),
+            ..Default::default()
+        };
+        for (key, row, byte) in [
+            ("half_page_down", 2, 4),
+            ("half_page_down", 4, 1),
+            ("page_down", 5, 2),
+            ("half_page_up", 3, 0),
+            ("page_up", 0, 0),
+        ] {
+            doc.resolve(&mut c, &command(key)).unwrap();
+            assert_eq!(doc.position(c.at), (row, byte));
         }
     }
 

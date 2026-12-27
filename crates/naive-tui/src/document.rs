@@ -20,14 +20,7 @@ pub fn draw(
         naive_client::Binding::ToggleFold,
         Command::ListKey(panel, "za".into(), Some(view.generation)),
     ));
-    crate::list::navigation(
-        hits,
-        panel,
-        nav,
-        area,
-        1,
-        Command::ListKey(panel, "<CR>".into(), Some(view.generation)),
-    );
+    crate::list::navigation(hits, panel, nav, area, 1, Some(view.generation));
     let area = area.inner(ratatui::layout::Margin::new(view.margin, 0));
     let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {

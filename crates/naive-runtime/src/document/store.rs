@@ -592,6 +592,12 @@ impl Store {
 }
 impl UserData for Store {
     fn add_methods<M: mlua::UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("deferred", |_, s, ()| {
+            s.items.iter().try_fold(0usize, |sum, item| {
+                sum.checked_add(item.deferred)
+                    .ok_or_else(|| Error::runtime("too many deferred pages"))
+            })
+        });
         m.add_method_mut("replace", |_, s, items: Table| {
             s.commit(
                 items

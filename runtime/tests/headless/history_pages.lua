@@ -75,6 +75,83 @@ check("set_turn", function()
   local selected = long:lua("print(naive.registers.get().text)")
   assert(selected == table.concat(lines, "\n", 19 * 17 + 1, 50 * 17), selected:sub(-36))
 end)
+local function rapid(separator, stride)
+  local app = naive.headless.new { width = 100, height = 50 }
+  app:open("/work/pages")
+  app:lua("naive.g.hide_sidebar = true")
+  local text, start = {}, {}
+  for i = 1, 80 do
+    local prompt = ("Question %03d"):format(i)
+    app:submit(prompt)
+    start[i] = #text + 1
+    text[start[i]] = prompt
+    local body = {}
+    for j = 1, 12 + i * stride % 12 do
+      body[j] = ("Answer %03d paragraph %02d"):format(i, j)
+      text[#text + 1] = body[j]
+    end
+    app:notify("reply", { session = 1, text = table.concat(body, separator) })
+  end
+  app:feed("<Esc><C-k>")
+  return function(key, count, turn, paragraph, visual)
+    local forward = key == "f" or key == "d"
+    local chord = "<C-" .. key .. ">"
+    check((visual and "V" or "") .. count .. chord, function()
+      local from = forward and "gg" or "G"
+      app:feed("<Esc>Gyy" .. from .. (visual and "V" or "") .. chord:rep(count) .. (visual and "y" or "yy"))
+      local got = app:lua("print(naive.registers.get().text)")
+      local at = start[turn] + paragraph
+      local first, last = visual and forward and 1 or at, visual and not forward and #text or at
+      local want = table.concat(text, "\n", first, last)
+      assert(got == want, ("%d vs %d bytes, ends at %s instead of %s"):format(#got, #want, got:sub(-23), text[last]))
+    end)
+  end
+end
+
+local page = rapid("\n\n", 7)
+page("f", 35, 41, 22)
+page("f", 36, 43, 0)
+page("f", 37, 44, 7)
+page("f", 45, 53, 17, true)
+page("d", 90, 52, 6, true)
+page("b", 45, 30, 1, true)
+page("u", 90, 30, 5, true)
+local compact = rapid("\n", 1)
+compact("d", 90, 80, 20, true)
+compact("b", 45, 1, 0, true)
+
+check("non-progressing page loader", function()
+  local plugin = naive.headless.new { width = 60, height = 16 }
+  plugin:open("/work/loader")
+  plugin:feed("<Esc>")
+  plugin:lua([[
+    local ui = naive.ui
+    local resource = naive.resources.create { render = function() end }
+    local buffer = naive.buffers.get_or_create(resource, "log")
+    calls = 0
+    local function publish()
+      buffer:replace {
+        { id = "start", lines = { { id = "1", text = "Start" } } },
+        { id = "pending-" .. calls, deferred = 2 },
+        { id = "last", lines = { { id = "1", text = "Last" } } },
+      }
+    end
+    publish()
+    ui.root(function()
+      return ui.document { key = "log", buffer = buffer, load = function()
+        calls = calls + 1
+        assert(calls < 2, "retried without progress")
+        publish()
+      end }
+    end)
+  ]])
+  local ok, err = pcall(function()
+    plugin:feed("j")
+  end)
+  assert(not ok and tostring(err):find("page loader made no progress", 1, true), tostring(err))
+  plugin:lua("assert(calls == 1)")
+end)
+
 local colors = naive.headless.new { width = 70, height = 24 }
 colors:open("/work/colors")
 colors:lua([[
