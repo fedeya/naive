@@ -45,17 +45,10 @@ struct Operator {
     default: Option<String>,
 }
 
-#[derive(Clone)]
-struct Mapping {
-    run: Function,
-    desc: Option<String>,
-    object: bool,
-}
-
 #[derive(Default)]
 struct Bindings {
     operators: RefCell<HashMap<char, Operator>>,
-    maps: RefCell<HashMap<(Scope, bool), HashMap<String, Mapping>>>,
+    maps: RefCell<HashMap<(Scope, bool), HashMap<String, Table>>>,
     registers: RefCell<HashMap<char, Table>>,
     leader: Cell<char>,
 }
@@ -78,8 +71,8 @@ impl Bindings {
             .borrow()
             .get(&(scope, operator))
             .and_then(|map| map.get(key))
-            .map(|entry| entry.run.clone())
-            .ok_or_else(|| mlua::Error::runtime("Mapping removed"))
+            .ok_or_else(|| mlua::Error::runtime("Mapping removed"))?
+            .get(2)
     }
 
     fn operator(&self, cmd: &ModalAction, value: Table) -> Result<Function> {
@@ -333,36 +326,25 @@ impl Grammar {
             let key = edit
                 .get::<String>(1)?
                 .replace("<leader>", &leader.to_string());
-            if edit.get::<mlua::Value>(2)?.is_string()
-                || edit.get::<bool>("expr")?
-                || edit.get::<bool>("motion")?
-            {
-                continue;
-            }
-            let entry = edit
-                .get::<Option<Function>>(2)?
-                .map(|run| -> Result<_> {
-                    Ok(Mapping {
-                        run,
-                        desc: edit.get(3)?,
-                        object: edit.get("object")?,
-                    })
-                })
-                .transpose()?;
-            let apply = |map: &mut HashMap<String, Mapping>| {
-                if let Some(entry) = &entry {
-                    map.retain(|old, _| !key.starts_with(old) && !old.starts_with(&key));
-                    map.insert(key.clone(), entry.clone());
-                } else {
-                    map.remove(&key);
-                }
-            };
+            let callback = edit.get::<mlua::Value>(2)?.is_function()
+                && !edit.get::<bool>("expr")?
+                && !edit.get::<bool>("motion")?;
             for target in [Scope::Draft, Scope::Conversation, Scope::List] {
-                if target == Scope::Draft && scope.is_none() {
+                if scope.as_deref().is_some_and(|s| s != target.name()) {
                     continue;
                 }
-                if scope.as_deref().is_none_or(|s| s == target.name()) {
-                    apply(maps.entry((target, operator)).or_default());
+                let map = maps.entry((target, operator)).or_default();
+                if edit.get::<bool>("default")?
+                    && let Some(existing) = map.get(&key)
+                    && !existing.get::<bool>("default")?
+                {
+                    continue;
+                }
+                if callback && (target != Scope::Draft || scope.is_some()) {
+                    map.retain(|old, _| !key.starts_with(old) && !old.starts_with(&key));
+                    map.insert(key.clone(), edit.clone());
+                } else {
+                    map.remove(&key);
                 }
             }
         }
@@ -406,7 +388,13 @@ impl Grammar {
         Ok(())
     }
 
-    fn resolve(&self, surface: Surface, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
+    fn resolve(
+        &self,
+        surface: Surface,
+        keys: &str,
+        mode: Mode,
+        mappings: bool,
+    ) -> Result<Option<ModalAction>> {
         let scope = match surface {
             Surface::Workspace => Scope::Conversation,
             Surface::List => Scope::List,
@@ -424,7 +412,7 @@ impl Grammar {
             }
             Surface::Field => Scope::Field,
         };
-        let cmd = self.parser(scope).resolve(keys, mode)?;
+        let cmd = self.parser(scope).parse(keys, mode, mappings)?;
         if cmd.is_none()
             && scope.text()
             && matches!(mode, Mode::Visual(_))
@@ -486,7 +474,7 @@ impl Modal for Grammar {
         keys: &str,
         mode: Mode,
     ) -> std::result::Result<Option<ModalAction>, String> {
-        self.resolve(surface, keys, mode)
+        self.resolve(surface, keys, mode, true)
             .map_err(|err| err.to_string())
     }
     fn range(

@@ -160,9 +160,10 @@ return function(lent, entry_for)
   end
 
   local function unchanged(prior, view, at, start)
-    local before = prior.layout
-    if not at or not prior.marked then return false end
-    local a, b = before.rows[prior.index].number, before.by_id[prior.marked].number
+    local before, state = prior.layout, prior.motion or prior
+    if not at or not state.anchor then return false end
+    local a = before.rows[locate(before, state.cursor)].number
+    local b = before.rows[locate(before, state.anchor)].number
     local c, d = view.rows[at].number, view.rows[start].number
     if b - a ~= d - c then return false end
     for i = math.min(a, b), math.max(a, b) do
@@ -182,6 +183,22 @@ return function(lent, entry_for)
       text[#text + 1], previous = source:sub(row.byte + 1, last), row
     end
     return table.concat(text)
+  end
+
+  local updates = setmetatable({}, { __mode = "k" })
+  function lent.commit_reader(ctx)
+    local change = updates[ctx]
+    if not change then return end
+    updates[ctx] = nil
+    local reader = change.reader
+    if change.cursor and not reader.motion then
+      reader.motion = { cursor = change.cursor, column = true, find = reader.find }
+    end
+    reader.reveal = change.reveal
+    if change.folds then
+      for item, closed in pairs(change.folds) do reader.folds[item] = closed end
+      reader.fold_changed = true
+    end
   end
 
   function ui._document(node, host, key, width, height, cursor, anchor, wheel)
@@ -368,30 +385,35 @@ return function(lent, entry_for)
       local access = {}
       local function writable()
         assert(valid() and lent.pending(), "expected an active reader action")
+        if not updates[ctx] then updates[ctx] = { reader = reader } end
+        return updates[ctx]
       end
       function access:move(pos)
-        writable()
+        local change = writable()
         offset(pos)
-        reader.motion = {cursor = position(pos), column = true}
+        change.cursor, access.result = position(pos), nil
       end
       function access:select(range)
-        writable()
+        local change = writable()
         assert(range.kind == "range", "expected ctx:range")
-        access.result = range
+        change.cursor, access.result = nil, range
       end
       function access:reveal(pos)
-        writable()
+        local change = writable()
         offset(pos)
-        reader.reveal = position(pos)
+        change.reveal = position(pos)
       end
       function access:folded(item)
         assert(valid() and view.first[item], "unknown or stale item")
+        local change = updates[ctx]
+        if change and change.folds and change.folds[item] ~= nil then return change.folds[item] end
         return not not folds[item]
       end
       function access:fold(item, closed)
-        writable()
+        local change = writable()
         assert(view.first[item] and type(closed) == "boolean", "expected item and fold state")
-        folds[item], reader.fold_changed = closed, true
+        change.folds = change.folds or {}
+        change.folds[item] = closed
       end
       ctx.reader = access
       return ctx, offset
@@ -429,10 +451,6 @@ return function(lent, entry_for)
         if value then policy.put(value, result.before, result.put) else policy.missing() end
         return
       end
-      if operator and result.text then
-        operator(result)
-        return
-      end
       if not result.cursor then reader.find = result.find; return end
       local function resolve(pos)
         if not pos then return end
@@ -440,9 +458,18 @@ return function(lent, entry_for)
         point.byte = pos.byte
         return point
       end
-      result.cursor, result.anchor = resolve(result.cursor), resolve(result.anchor)
-      result.column = reader.column or result.anchor ~= nil or (result.target and not vertical[result.target])
-      reader.motion = result
+      local motion = result
+      if operator and result.text then
+        motion = { shape = result.shape, find = result.find, goal = result.goal, display = result.display }
+      end
+      motion.cursor, motion.anchor = resolve(result.cursor), resolve(result.anchor)
+      motion.column = reader.column or motion.anchor ~= nil or (result.target and not vertical[result.target])
+      if operator and result.text then
+        operator(result)
+        if valid() then reader.motion = motion end
+        return
+      end
+      reader.motion = motion
       if result.text then
         local value = { text = result.text, kind = result.kind, session = naive.windows.session() }
         modal.yank(value, result.register)
@@ -455,7 +482,11 @@ return function(lent, entry_for)
     frame.input = spec.input
     function frame.enter(mapping)
       local cb = mapping[2]
-      if type(cb) == "function" then cb((frame.context())) end
+      if type(cb) == "function" then
+        local ctx = frame.context()
+        cb(ctx)
+        if valid() then lent.commit_reader(ctx) end
+      end
     end
     return spec
   end

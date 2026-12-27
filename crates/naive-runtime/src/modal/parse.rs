@@ -75,7 +75,7 @@ impl Parser<'_> {
         };
         if let Some(entry) = map.get(prefix) {
             cmd.target = Target::Mapping(prefix.into());
-            if entry.object {
+            if entry.get::<bool>("object")? {
                 if matches!(mode, Mode::Visual(_)) {
                     cmd.action = Op::Select;
                 }
@@ -87,7 +87,7 @@ impl Parser<'_> {
         let mut matched = false;
         for (key, entry) in map {
             if let Some(suffix) = key.strip_prefix(prefix) {
-                self.hint(suffix, entry.desc.as_deref())?;
+                self.hint(suffix, entry.get::<Option<String>>(3)?.as_deref())?;
                 matched = true;
             }
         }
@@ -97,7 +97,11 @@ impl Parser<'_> {
         Ok(matched)
     }
 
-    pub fn resolve(&self, mut keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
+    pub fn resolve(&self, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
+        self.parse(keys, mode, true)
+    }
+
+    pub fn parse(&self, mut keys: &str, mode: Mode, mappings: bool) -> Result<Option<ModalAction>> {
         let visual = matches!(mode, Mode::Visual(_));
         let text = self.scope.text();
         if keys.ends_with('\x1b') {
@@ -122,7 +126,7 @@ impl Parser<'_> {
         let Some(first) = keys.chars().next() else {
             return Ok(Some(cmd));
         };
-        if visual && self.mapped(mode, keys, &mut cmd)? {
+        if visual && mappings && self.mapped(mode, keys, &mut cmd)? {
             return Ok(Some(cmd));
         }
 
@@ -158,7 +162,7 @@ impl Parser<'_> {
             if cmd.count != 0 || second != 0 {
                 cmd.count = (cmd.count.max(1) * second.max(1)).min(MAX_COUNT);
             }
-            let mapped = self.mapped(Mode::OperatorPending, keys, &mut cmd)?;
+            let mapped = mappings && self.mapped(Mode::OperatorPending, keys, &mut cmd)?;
             if self.hints.is_some() {
                 if keys.is_empty() {
                     self.hint(head, Some("Current item"))?;

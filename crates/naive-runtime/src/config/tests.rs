@@ -142,6 +142,40 @@ fn text_expressions_leave_workspace_bindings_to_their_own_modes() {
 }
 
 #[test]
+fn replacing_text_targets_retires_indexed_callbacks_in_both_modes() {
+    use naive_client::modal::{Mode, Shape, Surface, Target};
+
+    let config = parse(
+        r#"
+        local map = naive.keymap.set
+        local modes = {"x","o"}
+        for _, key in ipairs({"J","K","L","M"}) do
+            map(modes, key, function() return 1,1 end)
+        end
+        map(modes, "J", "w")
+        map(modes, "K", function() return "w" end, {expr=true})
+        map(modes, "L", naive.motions.right)
+        "#,
+    )
+    .unwrap();
+    let modal = config.keymap.modal.unwrap();
+    for surface in [Surface::Workspace, Surface::List] {
+        for (mode, prefix) in [(Mode::Normal, "y"), (Mode::Visual(Shape::Line), "")] {
+            let mapped = |key| {
+                modal
+                    .parse(surface, &format!("{prefix}{key}"), mode)
+                    .unwrap()
+                    .is_some_and(|cmd| matches!(cmd.target, Target::Mapping(_)))
+            };
+            assert!(mapped('M'));
+            for key in ['J', 'K', 'L'] {
+                assert!(!mapped(key), "{surface:?} {mode:?} {key}");
+            }
+        }
+    }
+}
+
+#[test]
 fn prefix_edits_are_independent_and_use_the_final_settings() {
     let map = parse(
         r#"

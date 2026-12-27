@@ -158,6 +158,7 @@ function lent.key_action(run, ctx, valid, finish)
   if not valid or valid() then
     local apply = finish(ctx.reader and ctx.reader.result or result, last)
     if apply then apply() end
+    if valid then lent.commit_reader(ctx) end
   end
 end
 
