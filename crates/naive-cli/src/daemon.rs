@@ -32,20 +32,26 @@ pub async fn handshake(
     frame: &ClientFrame,
 ) -> io::Result<Result<DaemonReply, String>> {
     let path = stream.peer_addr()?.as_pathname().map(Path::to_owned);
-    exchange(stream, frame, path).await
+    exchange(stream, frame, Endpoint::Local(path)).await
 }
+pub enum Endpoint {
+    Local(Option<PathBuf>),
+    Remote,
+}
+
 pub async fn exchange(
     stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     frame: &ClientFrame,
-    path: Option<PathBuf>,
+    endpoint: Endpoint,
 ) -> io::Result<Result<DaemonReply, String>> {
+    let remote = matches!(endpoint, Endpoint::Remote);
     stream
         .write_all(&wire::encode(frame, &[])?)
         .await
-        .map_err(|_| incompatible())?;
+        .map_err(|error| if remote { error } else { incompatible() })?;
     let legacy = async {
         sleep(Duration::from_millis(250)).await;
-        if let Some(path) = path
+        if let Endpoint::Local(Some(path)) = endpoint
             && let Ok(mut probe) = UnixStream::connect(path).await
             && crate::protocol::send(&mut probe, &crate::protocol::Request::Cell(None))
                 .await
@@ -65,6 +71,7 @@ pub async fn exchange(
         _=legacy=>Err(incompatible()),
         result=timeout(START,wire::read(stream))=>match result? {
             Ok(DaemonEvent::Reply{id:0,result})=>Ok(result),
+            Err(error) if remote && error.kind() != io::ErrorKind::InvalidData => Err(error),
             _=>Err(incompatible()),
         }
     }
@@ -326,6 +333,20 @@ pub async fn stop(source: &Source, force: bool) -> io::Result<&'static str> {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[tokio::test]
+    async fn a_remote_drop_during_hello_is_not_a_version_mismatch() {
+        let (mut client, mut server) = tokio::io::duplex(1024);
+        server.shutdown().await.unwrap();
+        let hello = ClientFrame::Request {
+            id: 0,
+            request: ClientRequest::Hello(naive_protocol::VERSION),
+        };
+        let error = exchange(&mut client, &hello, Endpoint::Remote)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
 
     #[tokio::test]
     async fn legacy_reader_waiting_for_a_fifth_header_byte_is_identified_promptly() {

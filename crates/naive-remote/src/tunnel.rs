@@ -29,6 +29,7 @@ const SILENCE: Duration = Duration::from_secs(20);
 pub enum Mode {
     Attach = 0,
     Pair = 1,
+    Auto = 2,
 }
 
 /// What each side says about itself once the connection is encrypted.
@@ -65,7 +66,7 @@ fn builder<'a>(
     psk: &'a [u8; 32],
 ) -> io::Result<Builder<'a>> {
     let pattern = match mode {
-        Mode::Attach => ATTACH,
+        Mode::Attach | Mode::Auto => ATTACH,
         Mode::Pair => PAIR,
     };
     let builder = Builder::new(pattern.parse().map_err(invalid)?)
@@ -73,7 +74,7 @@ fn builder<'a>(
         .and_then(|b| b.local_private_key(&identity.private))
         .map_err(invalid)?;
     match mode {
-        Mode::Attach => Ok(builder),
+        Mode::Attach | Mode::Auto => Ok(builder),
         Mode::Pair => builder.psk(0, psk).map_err(invalid),
     }
 }
@@ -149,6 +150,7 @@ fn finish(state: HandshakeState) -> io::Result<Tunnel> {
 
 /// Whom the client wants to reach.
 pub enum Expect<'a> {
+    Auto,
     Code(&'a str),
     Key(&'a [u8]),
 }
@@ -161,6 +163,7 @@ pub async fn initiate(
     name: &str,
 ) -> io::Result<Peer> {
     let (mode, psk) = match expect {
+        Expect::Auto => (Mode::Auto, [0; 32]),
         Expect::Code(code) => (Mode::Pair, secret(code)),
         Expect::Key(_) => (Mode::Attach, [0; 32]),
     };
@@ -211,7 +214,7 @@ pub async fn respond(
 ) -> io::Result<Peer> {
     let mut start = [0; 7];
     net.read_exact(&mut start).await?;
-    let mode = [Mode::Attach, Mode::Pair]
+    let mode = [Mode::Attach, Mode::Pair, Mode::Auto]
         .into_iter()
         .find(|mode| start == prologue(*mode))
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;

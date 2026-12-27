@@ -276,9 +276,6 @@ impl Pool {
         if focused {
             runtime.enqueue(app.focus_recent());
         }
-        if let Some(error) = &reason {
-            app.notify(format!("{name} · {error}"))
-        }
         runtime.projection_changed();
         runtime
             .host_changed(

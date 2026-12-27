@@ -59,7 +59,11 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         request: C::Hello(naive_protocol::VERSION),
     };
     let remote = local_socket.is_none();
-    let welcome = match crate::daemon::exchange(&mut stream, &hello, local_socket).await {
+    let endpoint = match local_socket {
+        Some(path) => crate::daemon::Endpoint::Local(Some(path)),
+        None => crate::daemon::Endpoint::Remote,
+    };
+    let welcome = match crate::daemon::exchange(&mut stream, &hello, endpoint).await {
         Ok(result) => result.map_err(other)?,
         Err(_) if restart.is_some() => return Ok(None),
         Err(e) => return Err(e),

@@ -13,6 +13,19 @@ local function ensure(state, doc, a, b)
   end
 end
 
+local function visible(ctx, turn, last)
+  for i = last and #turn.rows or 1, last and 1 or #turn.rows, last and -1 or 1 do
+    local a, b = ctx.document:item_bounds(turn.rows[i].id)
+    if a then
+      return last and b or a
+    end
+  end
+  if turn.parent then
+    local a, b = ctx.document:item_bounds(turn.parent)
+    return last and b or a
+  end
+end
+
 local function seek(state, ctx, index)
   if index < 1 or index > state.total then
     return ctx:no_target()
@@ -20,7 +33,7 @@ local function seek(state, ctx, index)
   ensure(state, ctx.document, index, index)
   local t = state.at[index]
   if t and t.rows[1] then
-    local first = ctx.document:item_bounds(t.rows[1].id)
+    local first = visible(ctx, t)
     if first then
       state.targets[ctx.key] = index
       ctx.reader:move(first)
@@ -107,7 +120,7 @@ local function maps(state)
       end
       local left = ctx.count
       local turn = state.owner[ctx.cursor.item]
-      if turn and #key > 1 and ctx.mode == "n" then
+      if turn and not turn.parent and #key > 1 and ctx.mode == "n" then
         return seek(state, ctx, turn.index + step * left)
       end
       while state.rows[i + step] do
@@ -523,7 +536,34 @@ local function preview(header, item, width)
   end
 end
 
-local function project(state, t, original)
+local function turn_spec(state, t)
+  local prompt = t.prompt_item
+  prompt.index = 0
+  prompt.chunks, prompt.bytes = { t.prompt }, #t.prompt
+  return setmetatable({ prompt = prompt, session = state.session }, { __index = t })
+end
+
+local function blocks(state, t, render, view)
+  local nodes = state.draw(render, turn_spec(state, t), view)
+  assert(type(nodes) == "table" and not nodes.kind, "Expected an array of transcript blocks")
+  local first = nodes[1]
+  if type(first) == "table" and first.kind == "fold" and first.series then
+    assert(type(first.key) == "string" and first.key ~= "", "Expected a nonempty block key")
+    assert(type(first.series) == "function", "Expected a series summary function")
+    return nodes, first
+  end
+  return nodes
+end
+
+local function copy_turn(t)
+  local copy = {}
+  for k, v in pairs(t) do
+    copy[k] = v
+  end
+  return copy
+end
+
+local function project(state, t, original, group, order)
   local api = naive.transcript
   local width = state.width
   local view = { width = width + 2 * state.margin, window = state.window, session = state.session }
@@ -737,8 +777,9 @@ local function project(state, t, original)
     end
     images()
   end
-  function visit(nodes, parent, path, composed)
-    for _, node in ipairs(nodes) do
+  function visit(nodes, parent, path, composed, start)
+    for i = start or 1, #nodes do
+      local node = nodes[i]
       if not composed then
         current = nil
       end
@@ -767,13 +808,26 @@ local function project(state, t, original)
       end
     end
   end
-  local prompt = t.prompt_item
-  prompt.index = 0
-  prompt.chunks, prompt.bytes = { t.prompt }, #t.prompt
-  local spec = setmetatable({ prompt = prompt, session = state.session }, { __index = t })
-  local nodes = state.draw(original and api.views.full or state.render, spec, view)
-  assert(type(nodes) == "table" and not nodes.kind, "Expected an array of transcript blocks")
-  visit(nodes, nil, prefix)
+  if original or state.render == api.views.full then
+    visit(blocks(state, t, api.views.full, view), nil, prefix)
+  elseif t.failure then
+    error(t.failure)
+  elseif group then
+    if t.header then
+      local turns = {}
+      for i = group.first, group.last do
+        turns[#turns + 1] = turn_spec(state, order[i])
+      end
+      local summary = #turns == 1 and t.leading.summary or state.draw(t.leading.series, turns, view)
+      fold(group.id, nil, summary, true)
+    else
+      ids[group.id] = true
+    end
+    visit(t.leading.children, group.id, prefix .. "fold/" .. t.leading.key .. "/", false)
+    visit(t.nodes, not t.tail and group.id or nil, prefix, false, 2)
+  else
+    visit(t.nodes, nil, prefix)
+  end
   if t.notice then
     text(prefix .. "notice", nil, t.notice, "warning")
   end
@@ -901,7 +955,7 @@ local function publish(state, order, changes)
   state.rows, state.owner, state.order, state.index, state.parents = rows, owner, order, index, parents
 end
 
-function materialize(state, index, changed, resized)
+local function read_turn(state, index, changed, resized)
   local api = naive.transcript
   local entry = naive.sessions.turns(state.session, {
     output = true,
@@ -937,17 +991,53 @@ function materialize(state, index, changed, resized)
   local reflow = not dirty and resized and (t.sensitive or state.columns < (t.minwidth or 0))
   if dirty or t.pending or changed or reflow or old.index ~= index then
     if not dirty then
-      local copy = {}
-      for k, v in pairs(old) do
-        copy[k] = v
-      end
-      t = copy
+      t = copy_turn(old)
     end
     t.index = index
+    t.identity = not dirty and old.identity or {}
+    if state.render ~= api.views.full then
+      local view = { width = state.width + 2 * state.margin, window = state.window, session = state.session }
+      local ok, nodes, first = pcall(blocks, state, t, state.render, view)
+      if ok then
+        t.nodes, t.leading, t.failure = nodes, first, nil
+      else
+        t.nodes, t.leading, t.failure = nil, nil, nodes
+      end
+    end
+  end
+  return t
+end
+
+local function render_turn(state, t, group, order)
+  local index = t.index
+  local header = group and group.first == index and group.id or nil
+  local parent = group and group.id
+  local tail = group and group.last == index
+  local old = state.turns[t.run]
+  if
+    old ~= t
+    or t.parent ~= parent
+    or t.tail ~= tail
+    or t.header ~= header
+    or header and (group.changed or t.last_run ~= order[group.last].run)
+  then
+    if old == t then
+      t = copy_turn(old)
+    end
+    t.header, t.parent, t.tail = header, parent, tail
+    t.last_run = header and order[group.last].run
     t.rows, t.jobs, t.pending, t.minwidth = {}, {}, nil, 0
-    t.sensitive = state.render ~= api.views.full or t.prompt_item.data ~= nil
-    local ok, err = pcall(project, state, t)
+    t.sensitive = state.render ~= naive.transcript.views.full or t.prompt_item.data ~= nil
+    local ok, err = pcall(project, state, t, false, group, order)
+    if not t.leading then
+      t.nodes = nil
+    end
     if not ok then
+      if group then
+        group.failed = true
+        t.leading, t.nodes = nil, nil
+        t.header, t.parent, t.tail = nil, nil, nil
+      end
       local warning = { id = t.run .. "/warning", lines = { diagnostic(err) } }
       t.rows, t.jobs, t.pending = { warning }, {}, nil
       if not pcall(project, state, t, true) then
@@ -968,7 +1058,6 @@ function materialize(state, index, changed, resized)
         end
       end
     end
-    t.identity = not dirty and old.identity or {}
     t.height = 0
     for _, row in ipairs(t.rows) do
       if not row.parent then
@@ -979,6 +1068,78 @@ function materialize(state, index, changed, resized)
   return t
 end
 
+function materialize(state, index, changed, resized, accept, cache)
+  if not accept and state.scanned and state.scanned[index] then
+    return state.scanned[index]
+  end
+  local function read(n)
+    if cache and cache[n] then
+      return cache[n]
+    end
+    local t = read_turn(state, n, changed, resized)
+    if cache then
+      cache[n] = t
+    end
+    return t
+  end
+  local t = read(index)
+  local leading = t.leading
+  if not leading then
+    t = render_turn(state, t)
+    if accept then
+      accept(t)
+    end
+    return t
+  end
+  local order = { [index] = t }
+  local group = { first = index, last = index }
+  for _, step in ipairs { -1, 1 } do
+    for n = index + step, step < 0 and 1 or state.total, step do
+      if step > 0 and order[n - 1].leading.series_end then
+        break
+      end
+      local next_turn = read(n)
+      local fold = next_turn.leading
+      if not fold or fold.key ~= leading.key or fold.series ~= leading.series or step < 0 and fold.series_end then
+        break
+      end
+      order[n] = next_turn
+      if step < 0 then
+        group.first = n
+      else
+        group.last = n
+      end
+    end
+  end
+  for n = group.first, group.last do
+    local old = state.turns[order[n].run]
+    if old ~= order[n] then
+      group.changed = true
+    end
+    if not group.id and old and old.header and old.leading and old.leading.key == leading.key then
+      group.id = old.header
+    end
+  end
+  group.id = group.id or "series/" .. order[group.first].run .. "/" .. leading.key
+  for n = group.first, group.last do
+    local member = order[n]
+    if group.failed then
+      member = copy_turn(member)
+      member.leading = nil
+      order[n] = render_turn(state, member)
+    else
+      order[n] = render_turn(state, member, group, order)
+    end
+    if accept then
+      accept(order[n])
+    end
+  end
+  if not accept then
+    state.scanned = order
+  end
+  return order[index]
+end
+
 local function load(state, id, backward, count, offset)
   local page = state.rows[state.index[id]]
   assert(page and page.deferred, "stale page")
@@ -986,10 +1147,15 @@ local function load(state, id, backward, count, offset)
   assert(first >= page.first and count > 0 and first + count - 1 <= page.last, "invalid page range")
   local snapshot = setmetatable({ searching = true }, { __index = state })
   local order = { table.unpack(state.order) }
-  for index = first, first + count - 1 do
-    local t = materialize(snapshot, index, false, false)
-    state.at[index], state.turns[t.run], state.offsets[t.run] = t, t, t.offsets
+  local cache = {}
+  local function accept(t)
+    state.at[t.index], state.turns[t.run], state.offsets[t.run] = t, t, t.offsets
     order[#order + 1] = t
+  end
+  for index = first, first + count - 1 do
+    if not state.at[index] then
+      materialize(snapshot, index, false, false, accept, cache)
+    end
   end
   table.sort(order, function(a, b)
     return a.index < b.index
@@ -1017,7 +1183,24 @@ local function pages(state, key, from, backward, selection)
     offset = offset + 1
     local index = (n - 1) % state.total + 1
     local t = state.at[index] or materialize(snapshot, index, false, false)
-    return t.rows,
+    local rows = t.rows
+    if t.parent then
+      local turns = state.at[index] and state.at or snapshot.scanned
+      local first, last = index, index
+      while turns[first - 1] and turns[first - 1].parent == t.parent do
+        first = first - 1
+      end
+      while turns[last + 1] and turns[last + 1].parent == t.parent do
+        last = last + 1
+      end
+      rows = {}
+      for i = first, last do
+        local part = turns[i].rows
+        table.move(part, 1, #part, #rows + 1, rows)
+      end
+      offset = offset + (backward and index - first or last - index)
+    end
+    return rows,
       n < 1 or n > state.total,
       function(doc)
         ensure(state, doc, selection and start or index, index)
@@ -1066,12 +1249,9 @@ local function sync(state, widths, views, sizes, version)
   for _, job in pairs(state.jobs) do
     job.live = false
   end
-  local function include(index)
-    if at[index] then
-      return at[index]
-    end
-    local t = materialize(state, index, changed, resized)
-    at[index] = t
+  local cache = {}
+  local function accept(t)
+    at[t.index] = t
     if not by_run[t.run] then
       order[#order + 1] = t
       by_run[t.run], offsets[t.run] = t, t.offsets
@@ -1085,7 +1265,9 @@ local function sync(state, widths, views, sizes, version)
         state.jobs[key].live = true
       end
     end
-    return t
+  end
+  local function include(index)
+    return at[index] or materialize(state, index, changed, resized, accept, cache)
   end
   local function fill(index, step, left)
     while index >= 1 and index <= total and left > 0 do
@@ -1290,25 +1472,17 @@ return function(area, opts)
       if not t or not t.rows[1] then
         return
       end
-      local at = ctx.document:item_bounds(t.rows[1].id)
+      local at = visible(ctx, t)
       if not at then
         return
       end
       if selection then
         local from = state.at[selection]
-        local function last(turn)
-          for i = #turn.rows, 1, -1 do
-            local _, point = ctx.document:item_bounds(turn.rows[i].id)
-            if point then
-              return point
-            end
-          end
-        end
         local start
         if index >= selection then
-          start, at = ctx.document:item_bounds(from.rows[1].id), last(t)
+          start, at = visible(ctx, from), visible(ctx, t, true)
         else
-          start = last(from)
+          start = visible(ctx, from, true)
         end
         if start and at then
           ctx.reader:move(at, { anchor = start, shape = "line" })
@@ -1393,7 +1567,12 @@ return function(area, opts)
       if src and src.item == saved.item and (src.base or 0) <= saved.offset then
         jump = { item = row.id, top_offset = saved.offset - (src.base or 0) }
         if row.parent then
-          jump.folds = { [row.parent] = false }
+          jump.folds = {}
+          local parent = row.parent
+          while parent do
+            jump.folds[parent] = false
+            parent = state.rows[state.index[parent]].parent
+          end
         end
       end
     end

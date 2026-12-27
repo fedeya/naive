@@ -1,5 +1,6 @@
 //! The computers that may open this workspace, known by their public keys.
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -18,33 +19,55 @@ pub struct Device {
     pub paired: u64,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Registry {
+    devices: Vec<Device>,
+    revoked: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Stored {
+    Current(Registry),
+    Legacy(Vec<Device>),
+}
+
 pub struct Devices {
     path: PathBuf,
-    list: Vec<Device>,
+    registry: Registry,
     /// The latest code and when it expires.
     code: Option<(String, Instant)>,
 }
 
 impl Devices {
     pub fn open(path: PathBuf) -> io::Result<Self> {
-        let list = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => vec![],
+        let registry = match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes)? {
+                Stored::Current(registry) => registry,
+                Stored::Legacy(devices) => Registry {
+                    devices,
+                    ..Registry::default()
+                },
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Registry::default(),
             Err(error) => return Err(error),
         };
         Ok(Self {
             path,
-            list,
+            registry,
             code: None,
         })
     }
 
     pub fn list(&self) -> &[Device] {
-        &self.list
+        &self.registry.devices
     }
 
     pub fn find(&self, key: &str) -> Option<&Device> {
-        self.list.iter().find(|device| device.key == key)
+        self.registry
+            .devices
+            .iter()
+            .find(|device| device.key == key)
     }
 
     /// A new code replaces the previous one.
@@ -64,30 +87,49 @@ impl Devices {
         if self.offered(now) != Some(code) {
             return Ok(false);
         }
+        let result = self.record(key, name)?;
+        self.code = None;
+        Ok(result)
+    }
+
+    pub fn revoked(&self, key: &str) -> bool {
+        self.registry.revoked.contains(key)
+    }
+
+    pub fn authorize(&mut self, key: String, name: &str) -> io::Result<bool> {
+        if self.revoked(&key) {
+            return Ok(false);
+        }
+        self.record(key, name)
+    }
+
+    fn record(&mut self, key: String, name: &str) -> io::Result<bool> {
         let paired = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut list = self.list.clone();
+        let mut registry = self.registry.clone();
+        registry.revoked.remove(&key);
+        let list = &mut registry.devices;
         list.retain(|device| device.key != key);
         list.push(Device {
             key,
             name: crate::clean(name),
             paired,
         });
-        save(&self.path, &list)?;
-        self.list = list;
-        self.code = None;
+        save(&self.path, &registry)?;
+        self.registry = registry;
         Ok(true)
     }
 
     pub fn revoke(&mut self, key: &str) -> io::Result<()> {
-        self.list.retain(|device| device.key != key);
-        save(&self.path, &self.list)
+        self.registry.devices.retain(|device| device.key != key);
+        self.registry.revoked.insert(key.to_owned());
+        save(&self.path, &self.registry)
     }
 }
 
-fn save(path: &Path, list: &[Device]) -> io::Result<()> {
+fn save(path: &Path, list: &Registry) -> io::Result<()> {
     let directory = path.parent().unwrap_or(Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer_pretty(&mut file, list)?;

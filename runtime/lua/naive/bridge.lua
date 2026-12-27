@@ -449,6 +449,7 @@ function M._attach(to)
     return
   end
   local current = connection
+  if client then naive.emit("bridge.connect") end
   for _, mirror in ipairs(mirrors) do
     mirror.load()
   end

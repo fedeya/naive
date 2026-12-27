@@ -577,10 +577,13 @@ function ui.select(items, opts, choose) end
 
 ---@class Naive.Fold
 ---@field key string Unique within a turn.
+---@field series_end? boolean Keep this turn’s trailing blocks visible and end the series.
+---@field series? fun(turns: Naive.TranscriptTurn[], view: {window: integer, width: integer}): Naive.Line Summary for consecutive turns starting with this fold.
 ---@field summary Naive.Line
 ---@field children Naive.Node[]
 
 ---@class Naive.TranscriptTurn
+---@field notice? string
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field session Naive.SessionId
 ---@field index integer

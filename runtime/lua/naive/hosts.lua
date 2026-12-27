@@ -94,6 +94,7 @@ function M._changed(name, label, reason)
   mounted[name], pending[name] = label, nil
   naive.bridge._host(name, label ~= nil)
   naive.defer(0, function()
+    naive.ui.redraw()
     naive.emit("hosts.changed", { name = name, connected = label ~= nil, error = reason })
     if type(done) == "function" then
       done(label ~= nil, reason)

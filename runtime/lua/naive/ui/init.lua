@@ -119,7 +119,10 @@ end
 ---@param spec Naive.Fold
 ---@return Naive.Node
 function ui.fold(spec)
-  return { kind = "fold", key = spec.key, summary = spec.summary, children = spec.children }
+  return {
+    kind = "fold", key = spec.key, summary = spec.summary, children = spec.children,
+    series = spec.series, series_end = spec.series_end,
+  }
 end
 
 ---@return Naive.Node
