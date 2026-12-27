@@ -227,6 +227,22 @@ app:feed("kkk")
 app:click(6, 3)
 expect(app, false, "click while reading")
 
+for _, keys in ipairs { "j", "gj", "<Down>", "<C-d>", "<C-f>" } do
+  app = working()
+  local from = row(app, "reply 59")
+  app:click(4, from)
+  assert(expect(app, true, "click above the last row").line == "59")
+  app:feed(keys)
+  assert(expect(app, true, keys .. " after a click").line == "60", keys)
+  app:notify("append", { text = "\n" .. lines("later", 30) })
+  shown(app, "later 30", keys .. " after a click")
+  expect(app, true, keys .. " after a click and more output")
+end
+app = working()
+app:click(4, (row(app, "reply 55")))
+app:feed("j")
+assert(expect(app, false, "j above the last row").line == "56")
+
 app = working()
 app:notify("finish", {})
 app:feed("gg")
@@ -476,3 +492,23 @@ app:wait(20)
 expect(app, false, "a saved position")
 local got = app:lua(place)
 assert(got == kept, ("a saved position moves from %s to %s\n%s"):format(kept, got, app:screen()))
+
+app = conversation { height = 20 }
+for i = 1, 5 do
+  app:submit("Question " .. i)
+  app:notify("append", { text = lines("answer", i + 1) })
+  app:notify("finish", {})
+end
+app:feed("<Esc><C-k>")
+for _, direction in ipairs { "up", "down" } do
+  for i = 1, 20 do
+    app:scroll(10, 5, direction)
+    local screen = app:screen()
+    app:lua("naive.ui.redraw()")
+    local label = ("redraw after %d steps %s"):format(i, direction)
+    assert(app:screen() == screen, label .. "\n" .. screen .. "\n" .. app:screen())
+  end
+  if direction == "up" then
+    assert(row(app, "› Question 1") == 1, app:screen())
+  end
+end

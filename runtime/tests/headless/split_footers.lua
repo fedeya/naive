@@ -80,3 +80,29 @@ app:lua(([[
 ]]):format(left))
 local now = footers()
 assert(not now[1] and now[2], "only the other split keeps working\n" .. app:screen())
+
+app = naive.headless.new { width = 121, height = 24 }
+app:open("/work/splits")
+app:lua([[
+  require("naive.defaults").setup {
+    sidebar = false,
+    conversation = function(ctx)
+      return naive.ui.column { ctx.history {}, ctx.activity(), ctx.composer() }
+    end,
+  }
+]])
+app:submit("First question")
+app:lua([[naive.sessions.create { cwd = "/work/splits" }]])
+app:submit("Second question")
+app:lua([[naive.windows.open(naive.sessions.list({ id = 1 })[1].conversation, { split = "right" })]])
+app:feed("<Esc><C-k>")
+for _, keys in ipairs { "<C-h>", "<C-l>" } do
+  app:feed(keys)
+  local screen = app:screen()
+  local _, actions = screen:gsub("interrupt", "")
+  local _, hints = screen:gsub("Ctrl%-a x interrupt", "")
+  assert(actions == 2 and hints == 1, ("%d actions, %d shortcuts\n%s"):format(actions, hints, screen))
+  local at = screen:find("Ctrl-a x interrupt", 1, true)
+  local start = screen:sub(1, at):match(".*\n()")
+  assert((utf8.len(screen:sub(start, at)) > 60) == (keys == "<C-l>"), screen)
+end

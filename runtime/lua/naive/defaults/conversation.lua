@@ -47,7 +47,11 @@ return function(ctx, components, win, visible, status, split)
     local render = opts.render or naive.transcript.footer
     if not render then return end
     if not opts.render and not session.busy then return end
-    return ui.text(render, { context = "turn", height = opts.height or 1, dim_with = win:key("naive.history") })
+    local function live(turn)
+      turn.sessions = ctx.sessions
+      return render(turn)
+    end
+    return ui.text(live, { context = "turn", height = opts.height or 1, dim_with = win:key("naive.history") })
   end
 
   if components.conversation then return components.conversation(area, parts) end

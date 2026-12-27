@@ -662,7 +662,7 @@ function ui.select(items, opts, choose) end
 
 ---@class Naive.TranscriptFooterContext
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
----@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history.
+---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history or ctx.activity.
 ---@field window integer
 ---@field session Naive.SessionId
 ---@field width integer

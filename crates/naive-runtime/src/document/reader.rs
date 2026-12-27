@@ -81,6 +81,16 @@ impl Layout {
             byte,
         })
     }
+    /// Whether a cursor placed on this row stays on it. One on padding, a gap
+    /// or a border moves to the text it belongs to.
+    fn holds(&self, row: usize) -> bool {
+        let r = self.row(row).1;
+        r.row_index.is_some()
+            || self
+                .source
+                .offset(row, r.byte)
+                .is_some_and(|at| self.source.position(at).0 == row)
+    }
     fn restore(&self, old: &Self, point: &Point) -> Option<Point> {
         if std::ptr::eq(self, old) {
             let (part, r) = self.row(point.row);
@@ -395,9 +405,10 @@ impl Reader {
             self.state.shape.unwrap_or(Shape::Character),
         ))
     }
-    /// Whether the cursor can resume following by going down to the end.
+    /// Whether going down to the end follows from there. A cursor that rests
+    /// above the end of a followed document keeps following when it arrives.
     pub(super) fn resumes(&self) -> bool {
-        self.initial == Some(true) && !self.follow && self.state.anchor.is_none()
+        self.initial == Some(true) && (!self.follow || self.rest) && self.state.anchor.is_none()
     }
     pub(super) fn mount(
         store: &Store,
@@ -686,9 +697,14 @@ impl Reader {
             if reveal.is_some() || mark.is_some() && (scrolling || !moved && scrolled) {
                 scrolling = true
             } else if scrolling {
-                let visible = pos.row.clamp(start, start + height - 1);
-                if visible != pos.row {
-                    pos = layout.start(visible)
+                let rows = start..(start + height).min(count);
+                if !rows.contains(&pos.row) {
+                    let nearest = if pos.row < start {
+                        rows.clone().find(|&row| layout.holds(row))
+                    } else {
+                        rows.clone().rfind(|&row| layout.holds(row))
+                    };
+                    pos = layout.start(nearest.unwrap_or(pos.row.clamp(start, rows.end - 1)));
                 }
             } else {
                 if pending.is_some_and(|p| p.center) && !(start..start + height).contains(&pos.row)
