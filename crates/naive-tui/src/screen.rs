@@ -73,6 +73,13 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// Embedded images may need encoding or resizing before the next upload.
+    pub fn has_embedded_images(&self) -> bool {
+        self.graphics
+            .iter()
+            .any(crate::graphics::Strip::is_embedded)
+    }
+
     pub fn buffer(&self) -> &Buffer {
         if let [strip] = self.graphics.as_slice()
             && strip.deferred()

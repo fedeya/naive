@@ -307,7 +307,7 @@ async fn write(
         let (size, cell) = *terminal.borrow_and_update();
         painter.set_cell(cell);
         let terminal_keys = picture.terminal_keys;
-        let bytes = if cell.is_some() {
+        let bytes = if cell.is_some() && picture.has_embedded_images() {
             let (next, result) = tokio::task::spawn_blocking(move || {
                 let result = painter.paint(&picture, size);
                 (painter, result)

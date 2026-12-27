@@ -14,7 +14,7 @@ use image::{
 };
 use naive_ui::{Graphic, Pixels};
 
-use super::{Fit, Placement, UPLOAD_BUDGET, Upload};
+use super::{Fit, Layout, Placement, Planned, UPLOAD_BUDGET, Upload};
 
 const PNG_THRESHOLD: usize = 64 << 10;
 const LIMIT: usize = UPLOAD_BUDGET / 4 * 3;
@@ -101,6 +101,10 @@ impl Frame {
             }
             crop = pixels;
             data = &crop;
+        } else if let Some(image) = self.full()
+            && image.data.len() <= budget
+        {
+            return Some(image.clone());
         } else if data.len() < PNG_THRESHOLD
             && let Some(image) = encode(key, w, h, format, data, limit)
         {
@@ -178,64 +182,166 @@ fn graphic(key: &str, width: u32, height: u32, pixels: Pixels, data: &[u8]) -> A
     })
 }
 
-/// A visible source rectangle shares one upload across repeated placements.
-#[derive(Default)]
-pub(super) struct Regions(BTreeMap<String, Region>);
-
-pub(super) struct Region {
-    pub key: String,
-    pub bytes: usize,
-    width: u32,
-    height: u32,
-    /// Only a new upload needs its pixels in the plan.
-    pub pixels: Option<Arc<Graphic>>,
+/// Kitty can scale to whole cells only. Leave fractional edges at their
+/// original pixel size so a reduced interior cannot cover adjacent content.
+fn tiles(place: Placement, cell: (u16, u16), mut emit: impl FnMut(Placement)) {
+    if place.fit != Fit::Actual {
+        return emit(place);
+    }
+    let cuts = |length: u32, offset: u16, unit: u16| {
+        let unit = u32::from(unit);
+        let offset = u32::from(offset);
+        let first = ((unit - offset) % unit).min(length);
+        let last = length.saturating_sub((offset + length) % unit).max(first);
+        [0, first, last, length]
+    };
+    let axis = |start: u16, offset: u16, unit: u16, skip: u32| {
+        let pixel = u32::from(offset) + skip;
+        (
+            start + (pixel / u32::from(unit)) as u16,
+            (pixel % u32::from(unit)) as u16,
+        )
+    };
+    for &[top, bottom] in cuts(place.height, place.offset.1, cell.1).array_windows() {
+        for &[left, right] in cuts(place.width, place.offset.0, cell.0).array_windows() {
+            let (width, height) = (right - left, bottom - top);
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let (x, dx) = axis(place.cells.x, place.offset.0, cell.0, left);
+            let (y, dy) = axis(place.cells.y, place.offset.1, cell.1, top);
+            let cols = width.div_ceil(cell.0.into()) as u16;
+            let rows = height.div_ceil(cell.1.into()) as u16;
+            emit(Placement {
+                x: place.x + left,
+                y: place.y + top,
+                width,
+                height,
+                cells: ratatui::layout::Rect::new(x, y, cols, rows),
+                offset: (dx, dy),
+                fit: if width.is_multiple_of(cell.0.into()) && height.is_multiple_of(cell.1.into())
+                {
+                    Fit::Cells
+                } else {
+                    Fit::Actual
+                },
+                ..place
+            });
+        }
+    }
 }
 
-impl Regions {
-    pub fn prepare(
-        &mut self,
+/// Charge each visible frame once. Keep small frames and patches intact, then
+/// divide the remaining space among distinct crops, including repeated layers.
+pub(super) fn fit(
+    wanted: &mut BTreeMap<String, Planned<'_>>,
+    mut budget: usize,
+    active: &BTreeMap<String, Upload>,
+) -> usize {
+    let mut frames: Vec<_> = wanted
+        .extract_if(.., |_, plan| matches!(plan.layout, Layout::Embedded { .. }))
+        .collect();
+    frames.sort_by_key(|(_, plan)| plan.bytes);
+    let mut crops = Vec::new();
+    let mut left = frames.len();
+    for (key, plan) in frames {
+        if plan.bytes <= budget / left {
+            budget -= plan.bytes;
+            left -= 1;
+            wanted.insert(key, plan);
+        } else {
+            let Layout::Embedded { frame, placed, .. } = plan.layout else {
+                unreachable!()
+            };
+            let mut sources = BTreeMap::new();
+            for place in plan.places {
+                tiles(place, placed.cell, |tile| {
+                    let source = [tile.x, tile.y, tile.width, tile.height];
+                    sources.entry(source).or_insert_with(Vec::new).push(tile);
+                });
+            }
+            for ([_, _, w, h], places) in sources {
+                crops.push((u64::from(w) * u64::from(h), frame, plan.layout, places));
+            }
+        }
+    }
+
+    crops.sort_by_key(|(area, ..)| *area);
+    let mut left = crops.len();
+    for (_, frame, layout, mut places) in crops {
+        let allowance = budget / left;
+        left -= 1;
+        let Some(region) = Region::prepare(frame, places[0], allowance, active) else {
+            continue;
+        };
+        for place in &mut places {
+            *place = region.place(*place);
+        }
+        budget -= region.bytes;
+        wanted.insert(
+            region.key,
+            Planned {
+                layout,
+                places,
+                bytes: region.bytes,
+                image: region.pixels.unwrap_or_else(|| frame.info.clone()),
+            },
+        );
+    }
+    budget
+}
+
+struct Region {
+    key: String,
+    bytes: usize,
+    width: u32,
+    height: u32,
+    pixels: Option<Arc<Graphic>>,
+}
+
+impl Region {
+    fn prepare(
         frame: &Frame,
         place: Placement,
         budget: usize,
         active: &BTreeMap<String, Upload>,
-    ) -> Option<&Region> {
+    ) -> Option<Self> {
         let source = format!(
-            "{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:",
             frame.info.key, place.x, place.y, place.width, place.height
         );
-        let entry = match self.0.entry(source) {
-            std::collections::btree_map::Entry::Occupied(found) => return Some(found.into_mut()),
-            std::collections::btree_map::Entry::Vacant(entry) => entry,
-        };
-        let key = format!("{}:{budget}", entry.key());
-        let region = if let Some(previous) = active.get(&key) {
-            let shown = previous.places.first()?;
-            Region {
-                key,
+        let range = (
+            std::ops::Bound::Included(source.as_str()),
+            std::ops::Bound::Unbounded,
+        );
+        if let Some((key, previous)) = active.range::<str, _>(range).next()
+            && let Some(limit) = key
+                .strip_prefix(&source)
+                .and_then(|s| s.parse::<usize>().ok())
+            && previous.bytes <= budget
+            && let Some(shown) = previous.places.first()
+            && (budget <= limit || (shown.width, shown.height) == (place.width, place.height))
+        {
+            return Some(Region {
+                key: key.clone(),
                 bytes: previous.bytes,
                 width: shown.width,
                 height: shown.height,
                 pixels: None,
-            }
-        } else {
-            let pixels = frame.region(&key, place, budget)?;
-            Region {
-                key,
-                bytes: pixels.data.len(),
-                width: pixels.width,
-                height: pixels.height,
-                pixels: Some(pixels),
-            }
-        };
-        Some(entry.insert(region))
-    }
-}
-
-impl Region {
-    pub fn place(&self, mut place: Placement) -> Placement {
-        if place.fit == Fit::Actual && (self.width, self.height) != (place.width, place.height) {
-            place.fit = Fit::Cells;
+            });
         }
+        let key = format!("{source}{budget}");
+        let pixels = frame.region(&key, place, budget)?;
+        Some(Region {
+            key,
+            bytes: pixels.data.len(),
+            width: pixels.width,
+            height: pixels.height,
+            pixels: Some(pixels),
+        })
+    }
+
+    fn place(&self, place: Placement) -> Placement {
         Placement {
             x: 0,
             y: 0,
@@ -250,6 +356,38 @@ impl Region {
 mod tests {
     use super::*;
     use ratatui::layout::Rect;
+
+    #[test]
+    fn partial_cells_keep_their_offsets_and_end_at_the_original_pixel() {
+        let original = Placement {
+            cells: Rect::new(1, 2, 4, 3),
+            x: 40,
+            y: 20,
+            width: 26,
+            height: 39,
+            offset: (3, 5),
+            fit: Fit::Actual,
+            z: 7,
+        };
+        let mut area = 0;
+        tiles(original, (8, 16), |p| {
+            assert_eq!(
+                u32::from(p.cells.x) * 8 + u32::from(p.offset.0),
+                11 + p.x - 40
+            );
+            assert_eq!(
+                u32::from(p.cells.y) * 16 + u32::from(p.offset.1),
+                37 + p.y - 20
+            );
+            assert!(p.x + p.width <= 66 && p.y + p.height <= 59);
+            assert_eq!(p.z, 7);
+            let aligned = p.width == u32::from(p.cells.width) * 8
+                && p.height == u32::from(p.cells.height) * 16;
+            assert_eq!(p.fit == Fit::Cells, aligned);
+            area += p.width * p.height;
+        });
+        assert_eq!(area, 26 * 39);
+    }
 
     #[test]
     fn a_frame_that_already_fits_still_shares_a_smaller_lossless_upload() {
@@ -282,8 +420,7 @@ mod tests {
             z: 2,
         };
         let mut active = BTreeMap::new();
-        let mut first = Regions::default();
-        let small = first.prepare(&frame, place, 128, &active).unwrap();
+        let small = Region::prepare(&frame, place, 128, &active).unwrap();
         let shown = small.place(place);
         assert!(shown.width < place.width && shown.height < place.height);
         assert_eq!(shown.cells, place.cells);
@@ -296,14 +433,10 @@ mod tests {
                 reusable: false,
             },
         );
-        let mut next = Regions::default();
-        let same = next.prepare(&frame, place, 128, &active).unwrap();
+        let same = Region::prepare(&frame, place, 128, &active).unwrap();
         assert!(same.pixels.is_none());
         assert_eq!(same.place(place), shown);
-        let mut larger = Regions::default();
-        let exact = larger
-            .prepare(&frame, place, UPLOAD_BUDGET, &active)
-            .unwrap();
+        let exact = Region::prepare(&frame, place, UPLOAD_BUDGET, &active).unwrap();
         assert_ne!(small.key, exact.key);
         assert_eq!(exact.place(place), Placement { x: 0, ..place });
         assert_eq!(

@@ -560,8 +560,12 @@ pub(crate) fn resolve(
 }
 
 impl Strip {
+    pub(crate) fn is_embedded(&self) -> bool {
+        matches!(self.layout, Layout::Embedded { .. })
+    }
+
     pub(crate) fn keep_when_covered(&self) -> bool {
-        !matches!(self.layout, Layout::Embedded { .. })
+        !self.is_embedded()
     }
 
     fn upload(&self, screen: Rect, cell: (u16, u16)) -> Option<(String, usize, Placement)> {
@@ -598,43 +602,33 @@ fn placements<'a>(
 ) -> Plan<'a> {
     let mut wanted = BTreeMap::<String, Planned>::new();
     let mut budget = UPLOAD_BUDGET;
-    let mut regions = frame::Regions::default();
+    let mut embedded = 0usize;
     for strip in strips {
-        let Some((mut key, mut bytes, mut place)) = strip.upload(buffer.area, cell) else {
+        let Some((key, mut bytes, place)) = strip.upload(buffer.area, cell) else {
             continue;
         };
         let image = if let Layout::Embedded { frame, .. } = &strip.layout {
-            if let Some(full) = frame.full()
-                && (full.data.len() <= budget || wanted.contains_key(&key))
-            {
-                bytes = full.data.len();
-                full
-            } else {
-                let Some(region) = regions.prepare(frame, place, budget, active) else {
-                    continue;
-                };
-                key = region.key.clone();
-                bytes = region.bytes;
-                place = region.place(place);
-                region.pixels.as_ref().unwrap_or(&strip.image)
+            let full = frame.full();
+            bytes = full.map_or(UPLOAD_BUDGET + 1, |image| image.data.len());
+            if !wanted.contains_key(&key) {
+                embedded = embedded.saturating_add(bytes);
             }
+            full.unwrap_or(&strip.image)
         } else {
-            &strip.image
-        };
-        if !wanted.contains_key(&key) {
-            if bytes > budget {
-                continue;
+            if !wanted.contains_key(&key) {
+                if bytes > budget {
+                    continue;
+                }
+                budget -= bytes;
             }
-            budget -= bytes;
-        }
-        if !matches!(strip.layout, Layout::Embedded { .. }) {
             for pos in strip.fallback().intersection(buffer.area).positions() {
                 buffer[pos].reset();
                 if let Layout::Viewport { background, .. } = strip.layout {
                     buffer[pos].set_bg(background);
                 }
             }
-        }
+            &strip.image
+        };
         wanted
             .entry(key)
             .or_insert_with(|| Planned {
@@ -646,9 +640,14 @@ fn placements<'a>(
             .places
             .push(place);
     }
+    let remaining = if embedded <= budget {
+        budget - embedded
+    } else {
+        frame::fit(&mut wanted, budget, active)
+    };
     Plan {
         visible: wanted,
-        remaining: budget,
+        remaining,
     }
 }
 

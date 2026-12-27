@@ -560,11 +560,7 @@ mod tests {
         assert!(outer.term.kitty_graphics().unwrap().image(1).is_none());
     }
 
-    #[test]
-    fn an_image_of_the_conversation_survives_those_of_a_program() {
-        use crate::graphics::Strip;
-        let mut program = emulator(20, 6, (8, 16));
-        let mut outer = Outer::new((8, 16));
+    fn chat() -> crate::graphics::Strip {
         let reply = Arc::new(Graphic {
             key: "reply".into(),
             width: 1,
@@ -573,18 +569,25 @@ mod tests {
             data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==".into(),
         });
         let transcript = Rect::new(0, 0, 8, 8);
+        let samples = naive_ui::Thumbnail::new(b"AAAAAAAAAAA=", 1, 2, 1, 1).unwrap();
+        crate::graphics::Strip::viewport(
+            reply,
+            transcript,
+            transcript,
+            None,
+            samples.into(),
+            ratatui::style::Color::Reset,
+        )
+    }
+
+    #[test]
+    fn an_image_of_the_conversation_survives_those_of_a_program() {
+        let mut program = emulator(20, 6, (8, 16));
+        let mut outer = Outer::new((8, 16));
         let pane = Rect::new(40, 0, 20, 6);
         send(&mut program, "a=T,f=32,s=8,v=16,i=1", &[90; 8 * 16 * 4]);
         let frame = |outer: &mut Outer, program: &Terminal| {
-            let samples = naive_ui::Thumbnail::new(b"AAAAAAAAAAA=", 1, 2, 1, 1).unwrap();
-            let mut strips = vec![Strip::viewport(
-                reply.clone(),
-                transcript,
-                transcript,
-                None,
-                samples.into(),
-                ratatui::style::Color::Reset,
-            )];
+            let mut strips = vec![chat()];
             strips.extend(outer.renderer.capture(program).unwrap().images(pane));
             let mut shown = outer.paint(&strips);
             shown.sort_by_key(|placement| placement.viewport_col);
@@ -951,6 +954,7 @@ mod tests {
         let command =
             format!("\x1b_Ga=T,t=t,f=32,s=3000,v=2200,i=7,c=80,r=24,C=1,q=2;{path}\x1b\\");
         let spec = TerminalSpec {
+            host: None,
             cwd: std::env::temp_dir(),
             argv: vec![
                 "/bin/sh".into(),
@@ -1008,14 +1012,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_noisy_frame_keeps_its_alpha_and_a_zoom_recovers_original_pixels() {
-        let mut state = 7u32;
-        let mut data = vec![0; 3000 * 2200 * 4];
-        for pixel in data.as_chunks_mut::<4>().0 {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            pixel.copy_from_slice(&state.to_le_bytes());
-        }
+        let data = noise(3000, 2200);
         let mut program = large_frame(&data).await;
         let pane = Rect::new(0, 0, 80, 24);
         let mut outer = Outer::new((8, 16));
@@ -1102,6 +1099,168 @@ mod tests {
                 .kitty_graphics()
                 .unwrap()
                 .image(zoom[0].image_id)
+                .is_none()
+        );
+    }
+
+    fn noise(width: usize, height: usize) -> Vec<u8> {
+        let mut state = 7u32;
+        let mut data = vec![0; width * height * 4];
+        for pixel in data.as_chunks_mut::<4>().0 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            pixel.copy_from_slice(&state.to_le_bytes());
+        }
+        data
+    }
+
+    fn send_file(program: &mut Terminal, keys: &str, data: &[u8]) {
+        let file = tempfile::Builder::new()
+            .prefix("tty-graphics-protocol-naive-")
+            .tempfile()
+            .unwrap();
+        std::fs::write(file.path(), data).unwrap();
+        send(program, keys, file.path().as_os_str().as_encoded_bytes());
+    }
+
+    #[test]
+    fn an_oversized_background_leaves_room_for_a_tile_and_its_updates() {
+        let pane = Rect::new(0, 0, 80, 24);
+        let mut program = emulator(80, 24, (8, 16));
+        send_file(
+            &mut program,
+            "a=T,t=t,f=32,s=3456,v=2304,i=3,c=80,r=24,C=1",
+            &noise(3456, 2304),
+        );
+        let tile = [246, 171, 39, 255].repeat(64 * 64);
+        program.vt_write(b"\x1b[8;17H");
+        send_file(&mut program, "a=T,t=t,f=32,s=64,v=64,i=7,C=1,z=1", &tile);
+        let mut outer = Outer::new((8, 16));
+        let strips = outer.renderer.capture(&program).unwrap().images(pane);
+        assert_eq!(strips.len(), 2);
+        let mut shown = outer.paint(&strips);
+        shown.sort_by_key(|p| p.z);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(cells(&shown[0]), (0, 0, 80, 24));
+        assert_eq!(cells(&shown[1]), (16, 7, 8, 4));
+        assert_eq!(outer.pixels(shown[1].image_id), tile);
+        let total = shown
+            .iter()
+            .map(|p| outer.pixels(p.image_id).len().div_ceil(3) * 4)
+            .sum::<usize>();
+        assert!(total <= UPLOAD_BUDGET);
+        let tile_id = shown[1].image_id;
+        let mut bytes = Vec::new();
+        outer
+            .painter
+            .paint(&strips, &[], &mut Buffer::empty(pane), false, &mut bytes)
+            .unwrap();
+        assert!(bytes.is_empty());
+
+        repaint(&mut program, (3, 5), (12, 20), 91);
+        let mut strips = outer.renderer.capture(&program).unwrap().images(pane);
+        assert_eq!(strips.len(), 3);
+        strips.push(chat());
+        for _ in 0..2 {
+            let mut layers = outer.paint(&strips);
+            assert_eq!(layers.len(), 4);
+            layers.sort_by_key(|p| p.z);
+            assert!(layers.iter().any(|p| p.image_id == shown[0].image_id));
+            assert_eq!(layers[2].image_id, tile_id);
+            let patch = &layers[3];
+            assert_eq!(cells(patch), (16, 7, 2, 2));
+            assert_eq!((patch.cell_offset_x, patch.cell_offset_y), (3, 5));
+            assert_eq!((patch.pixel_width, patch.pixel_height), (12, 20));
+            assert_eq!(
+                outer.pixels(patch.image_id),
+                [91, 91, 91, 255].repeat(12 * 20)
+            );
+            assert!(layers.iter().any(|p| source(p) == [0, 0, 1, 2]));
+            strips.reverse();
+        }
+        outer
+            .painter
+            .paint(&strips, &[], &mut Buffer::empty(pane), false, &mut bytes)
+            .unwrap();
+        assert!(bytes.is_empty());
+        send(&mut program, "a=d,d=I,i=3", b"");
+        let remaining = outer.show(&program, pane);
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|p| p.image_id == tile_id));
+        assert!(outer.paint(&[]).is_empty());
+        for p in remaining {
+            assert!(
+                outer
+                    .term
+                    .kitty_graphics()
+                    .unwrap()
+                    .image(p.image_id)
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn two_large_frames_share_space_and_the_survivor_recovers_its_pixels() {
+        let pane = Rect::new(0, 0, 80, 24);
+        let mut program = emulator(80, 24, (8, 16));
+        let data = noise(2048, 2048);
+        send_file(
+            &mut program,
+            "a=T,t=t,f=32,s=2048,v=2048,i=3,c=40,r=24,C=1",
+            &data,
+        );
+        program.vt_write(b"\x1b[1;41H");
+        send_file(
+            &mut program,
+            "a=T,t=t,f=32,s=2048,v=2048,i=4,c=40,r=24,C=1",
+            &data,
+        );
+        let mut outer = Outer::new((8, 16));
+        let mut strips = outer.renderer.capture(&program).unwrap().images(pane);
+        let mut shown = outer.paint(&strips);
+        shown.sort_by_key(|p| p.viewport_col);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(cells(&shown[0]), (0, 0, 40, 24));
+        assert_eq!(cells(&shown[1]), (40, 0, 40, 24));
+        assert_ne!(shown[0].image_id, shown[1].image_id);
+        let mut total = 0;
+        for p in &shown {
+            assert!((1773..=1774).contains(&p.source_width));
+            assert_eq!(p.source_width, p.source_height);
+            total += outer.pixels(p.image_id).len().div_ceil(3) * 4;
+        }
+        assert!(total <= UPLOAD_BUDGET);
+        strips.reverse();
+        let mut bytes = Vec::new();
+        outer
+            .painter
+            .paint(&strips, &[], &mut Buffer::empty(pane), false, &mut bytes)
+            .unwrap();
+        assert!(bytes.is_empty());
+        send(&mut program, "a=d,d=I,i=3", b"");
+        let remaining = outer.show(&program, pane);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(cells(&remaining[0]), (40, 0, 40, 24));
+        assert!(outer.pixels(remaining[0].image_id) == data);
+        for p in shown {
+            assert!(
+                outer
+                    .term
+                    .kitty_graphics()
+                    .unwrap()
+                    .image(p.image_id)
+                    .is_none()
+            );
+        }
+        assert!(outer.paint(&[]).is_empty());
+        assert!(
+            outer
+                .term
+                .kitty_graphics()
+                .unwrap()
+                .image(remaining[0].image_id)
                 .is_none()
         );
     }
