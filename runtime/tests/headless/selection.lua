@@ -174,3 +174,54 @@ eq("out replies", select("out", "replies"))
 eq("Lays out replies while they arrive, and tables with them", select("Lays", "with them"))
 eq("File\nmarkdown.rs\nhtml.rs", select("File", "html.rs"))
 eq("824\n635", select("824", "635"))
+
+app = naive.headless.new({ width = 80, height = 34 })
+app:lua('require("naive.defaults").setup { sidebar = false }')
+app:lua("naive.transcript.on_click = function(value) clicked = value end")
+app:open("/work/delta")
+app:submit("Compare")
+app:notify("reply", { session = 1, text = [[
+Before.
+
+| Name | Notes | Count |
+|---|---|--:|
+| alpha | see [the guide](https://example.test/guide) and  more | 1 |
+| | superlongidentifierhere | 22 |
+| omega | done | |
+
+A paragraph that wraps in a narrow window. After.]] })
+local drags = {
+  { "alpha", "more", "alpha\tsee the guide and  more" },
+  { "guide", "tifierhere", "guide and  more\nsuperlongidentifierhere" },
+  { "alpha", "22", "alpha\tsee the guide and  more\t1\n\tsuperlongidentifierhere\t22" },
+  { "alpha", "omega", "alpha\n\nomega" },
+  { "more", "omega", "more\t1\n\tsuperlongidentifierhere\t22\nomega" },
+}
+local function back(from, to)
+  local fx, fy = find(from)
+  local tx, ty = find(to)
+  app:drag(tx + utf8.len(to) - 1, ty, fx, fy)
+  return copied()
+end
+for _, width in ipairs({ 80, 29, 52, 80 }) do
+  app:resize(width, 34)
+  assert((app:screen():find("┌", 1, true) ~= nil) == (width > 29), app:screen())
+  for _, drag in ipairs(drags) do
+    eq(drag[3], select(drag[1], drag[2]))
+    eq(drag[3], back(drag[1], drag[2]))
+  end
+  eq("A paragraph that wraps in a narrow window.", select("A paragraph", "window."))
+  app:lua("clicked = nil")
+  select("the guide", "the guide")
+  eq("nil", app:lua("=clicked"))
+  app:click(find("the guide"))
+  assert(app:lua("=clicked"):find("https://example.test/guide", 1, true))
+end
+app:resize(29, 34)
+assert(app:screen():find("Name: alpha", 1, true), app:screen())
+eq("alpha\tsee the guide", select("Name: alpha", "the guide"))
+eq(
+  "alpha\tsee the guide and  more\t1\n\tsuperlongidentifierhere\t22\nomega\tdone\t\n\n"
+    .. "A paragraph that wraps in a narrow window. After.",
+  select("Name: alpha", "After.")
+)
