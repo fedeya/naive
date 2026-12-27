@@ -66,7 +66,7 @@ pub struct Tui {
     dragging: Option<naive_client::PanelId>,
     divider: Option<naive_client::Divider>,
     /// A click or a selection in progress.
-    press: Option<selection::Press>,
+    press: Option<selection::Gesture>,
     /// Whether the window of whoever uses this workspace is active.
     focused: bool,
     pending: PendingKeys,
@@ -435,7 +435,13 @@ impl Tui {
                 app,
                 &mut self.editors,
                 &mut self.transcripts,
-                self.appearance,
+                view::Options {
+                    appearance: self.appearance,
+                    document_drag: self
+                        .press
+                        .as_ref()
+                        .and_then(selection::Gesture::active_document),
+                },
                 workspace,
                 &mut self.children,
             );
@@ -447,11 +453,13 @@ impl Tui {
             {
                 strip.flush_samples(frame.buffer_mut());
             }
-            self.press.take_if(|press| {
-                self.hits.text_region(press.region.as_position()) != Some(press.region)
-            });
+            self.press.take_if(|press| !press.valid(&self.hits));
             if let Some(press) = &self.press {
-                press.draw(frame.buffer_mut(), &palette::Palette(workspace.theme()));
+                press.draw(
+                    &self.hits,
+                    frame.buffer_mut(),
+                    &palette::Palette(workspace.theme()),
+                );
             }
             let draft = self.hits.vim == Some(app.panel());
             let text_hint = if draft {
@@ -597,7 +605,7 @@ impl Tui {
         {
             return false;
         }
-        let click = if dialog || captured.is_some() {
+        let mut click = if dialog || captured.is_some() {
             None
         } else {
             if self.hits.vim == Some(app.panel())
@@ -607,12 +615,16 @@ impl Tui {
             }
             input::command(app, &self.hits, &mut self.pending, event)
         };
+        if let Some(gesture) = selection::Gesture::document(&self.hits, point, region, &mut click) {
+            self.press = Some(gesture);
+            return true;
+        }
         let pictures = self.screen.pictures();
         let picture = pictures.borrow();
         let lines = if dialog { &[][..] } else { &self.hits.lines };
         let mut press = selection::Press::new(point, region, click, picture.buffer(), lines);
         press.uncover(&self.hits.passive);
-        self.press = Some(press);
+        self.press = Some(selection::Gesture::Screen(press));
         !dialog
     }
 
@@ -780,7 +792,8 @@ impl Tui {
             }
             if let Some(mut press) = self.press.take() {
                 use selection::Follow;
-                match press.follow(&event) {
+                match press.follow(&event, &self.hits) {
+                    Follow::Dismiss => return None,
                     Follow::Forward => self.press = Some(press),
                     Follow::Cancel => self.hits.redraw_after(Duration::ZERO),
                     Follow::Consumed => {

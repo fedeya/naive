@@ -23,17 +23,27 @@ use naive_client::{
     App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Setup, Status,
 };
 
+#[derive(Default)]
+pub struct Options {
+    pub appearance: Appearance,
+    pub document_drag: Option<(PanelId, i64)>,
+}
+
 pub fn render(
     frame: &mut Frame,
     app: &mut App,
     editors: &mut Editors,
     transcripts: &mut Transcripts,
-    appearance: Appearance,
+    options: Options,
     layout: &mut impl Workspace,
     children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
 ) -> Hits {
     let palette = &Palette(layout.theme());
-    let mut hits = Hits::default();
+    let appearance = options.appearance;
+    let mut hits = Hits {
+        document_drag: options.document_drag,
+        ..Hits::default()
+    };
     app.set_displayed(Vec::new());
     let area = frame.area();
     frame.render_widget(
@@ -1008,7 +1018,10 @@ pub(super) mod tests {
             app,
             &mut editors,
             &mut Transcripts::default(),
-            appearance,
+            Options {
+                appearance,
+                ..Default::default()
+            },
             runtime,
             &mut Default::default(),
         )
@@ -1103,7 +1116,7 @@ pub(super) mod tests {
                         &mut app,
                         &mut editors,
                         &mut Transcripts::default(),
-                        Appearance::default(),
+                        Options::default(),
                         &mut runtime,
                         &mut Default::default(),
                     );
@@ -1553,7 +1566,7 @@ pub(super) mod tests {
                         app,
                         &mut editors,
                         &mut Transcripts::default(),
-                        Appearance::default(),
+                        Options::default(),
                         &mut config.runtime,
                         &mut Default::default(),
                     );

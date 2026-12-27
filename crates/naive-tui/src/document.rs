@@ -22,8 +22,13 @@ pub fn draw(
         1,
         Command::ListKey(panel, "<CR>".into(), Some(view.generation)),
     );
+    let dragging = hits.document_drag == Some((panel, view.generation));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
-        let bg = if row.cursor.is_none() && row.selection.is_none() && nav.selected == row.key {
+        let bg = if (!row.geometry.mapped || !dragging && row.selected_bytes.is_none())
+            && row.cursor.is_none()
+            && row.selection.is_none()
+            && nav.selected == row.key
+        {
             if focused {
                 palette.fg("line")
             } else {
@@ -34,12 +39,21 @@ pub fn draw(
         };
         frame.render_widget(Block::new().bg(bg), rect);
         frame.render_widget(palette.line(&row.line.spans).bg(bg), rect);
-        if let Some(range) = &row.selection {
+        if !dragging && let Some(range) = &row.selection {
             for x in range.start..range.end.min(rect.width) {
                 palette.select(&mut frame.buffer_mut()[(rect.x + x, rect.y)]);
             }
         }
-        if let Some(range) = &row.cursor {
+        if !dragging && let Some(bytes) = &row.selected_bytes {
+            for (cols, source) in row.geometry.cells.iter() {
+                if bytes.contains(&source.start) {
+                    for x in cols.clone() {
+                        palette.select(&mut frame.buffer_mut()[(rect.x + x as u16, rect.y)]);
+                    }
+                }
+            }
+        }
+        if !dragging && let Some(range) = &row.cursor {
             for x in range.start..range.end.min(rect.width) {
                 frame.buffer_mut()[(rect.x + x, rect.y)]
                     .set_bg(palette.fg("visual"))

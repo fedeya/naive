@@ -1,20 +1,23 @@
 use super::*;
-use naive_client::{Bounds, Change, ItemStatus, Outcome, SessionLocks, TerminalSplit};
+use naive_client::{Bounds, Change, ItemStatus, LastResult, Outcome, SessionLocks, TerminalSplit};
+use naive_runtime::Role;
 
 struct Viewer {
     app: App,
     client: Client,
-    requests: mpsc::Receiver<Vec<u8>>,
+    requests: mpsc::UnboundedReceiver<Vec<u8>>,
     tui: Tui,
     runtime: Runtime,
 }
 
 impl Viewer {
     fn new() -> Self {
-        let (tx, requests) = mpsc::channel(32);
+        let (client, requests) = Client::new(mpsc::unbounded_channel().0);
+        let mut app = App::default();
+        app.record_workspace_commands(true);
         Self {
-            app: App::default(),
-            client: Client::new(tx, mpsc::unbounded_channel().0),
+            app,
+            client,
             requests,
             tui: Tui::new(mpsc::channel(1).1),
             runtime: config::Source::Bundled
@@ -262,7 +265,7 @@ impl Host {
     }
     async fn join(&mut self, app: &mut App, peer: u64) -> mpsc::Receiver<()> {
         let (out, rx) = Outbox::new();
-        self.input(app, Input::Join(peer, 0, out)).await;
+        self.input(app, Input::Join(peer, 0, out, false)).await;
         self.hub.peers[&peer].out.events();
         rx
     }
@@ -280,15 +283,16 @@ async fn external_row_lock_acquisition_and_release_reach_an_attached_viewer() {
     daemon.open("/a".into());
     let store = naive_store::Store::open(host.dir.path()).await.unwrap();
     let locks = store.locks();
-    locks.bind(0, 42);
+    let uuid = daemon.sessions()[0].uuid;
+    locks.bind(uuid, 42);
     daemon.locks = Some(Box::new(locks));
     let mut viewer = Viewer::new();
     let id = viewer.summary(&daemon);
     let _rx = host.join(&mut daemon, 1).await;
     let other = naive_store::Store::open(host.dir.path()).await.unwrap();
     let external = other.locks();
-    external.bind(0, 42);
-    assert!(external.acquire(0));
+    external.bind(uuid, 42);
+    assert!(external.acquire(uuid));
     host.hub.refresh_ownership(&daemon);
     host.deliver(1, &mut viewer);
     assert!(viewer.app.read_only(id));
@@ -492,4 +496,257 @@ fn prefetch_tracks_and_releases_non_visible_subscriptions() {
     });
     assert!(viewer.requests.try_recv().is_err());
     assert!(viewer.app.sessions()[b.index()].turns.is_empty());
+}
+
+#[tokio::test]
+async fn terminal_burst_survives_a_stalled_writer() {
+    let (mut client, rx) = Client::new(mpsc::unbounded_channel().0);
+    let keys = (b'a'..=b'z').cycle().take(2000);
+    for key in keys.clone() {
+        client
+            .binary(C::TerminalInput { id: 4, len: 1 }, &[key], None)
+            .unwrap();
+    }
+    let (mut reader, writer) = tokio::io::duplex(64);
+    let drain = tokio::spawn(wire::write(writer, rx));
+    for (i, key) in keys.enumerate() {
+        assert!(matches!(wire::read(&mut reader).await.unwrap(),
+            ClientFrame::Request { id, request: C::TerminalInput { id: 4, len: 1 } } if id == i as u64 + 1));
+        assert_eq!(wire::payload(&mut reader, 1).await.unwrap(), [key]);
+        client.acknowledge(i as u64 + 1).unwrap();
+    }
+    client.request(C::Detach, None).unwrap();
+    assert!(matches!(
+        wire::read(&mut reader).await.unwrap(),
+        ClientFrame::Request {
+            request: C::Detach,
+            ..
+        }
+    ));
+    drop(client);
+    drain.await.unwrap().unwrap();
+}
+
+#[test]
+fn a_snapshot_preserves_only_the_submitters_draft_on_checkout_failure() {
+    let mut daemon = App::default();
+    let (id, _) = daemon
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                prepare: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let mut author = Viewer::new();
+    let local = author.summary(&daemon);
+    author.app.submit_shared(local, "pending".into(), None);
+    author.sync();
+    let C::Submit {
+        session,
+        text,
+        origin,
+    } = author.request()
+    else {
+        panic!()
+    };
+    assert_eq!(session, daemon.current().unwrap().uuid);
+    daemon.submit_shared(id, text, origin);
+    author.receive(E::Reply {
+        id: author.client.next,
+        result: Ok(R::Ok),
+    });
+    let mut observer = Viewer::new();
+    for viewer in [&mut author, &mut observer] {
+        viewer.summary(&daemon);
+        viewer.client.snapshot(
+            &mut viewer.app,
+            session_snapshot(daemon.current().unwrap(), &daemon.default_backend),
+        );
+        viewer.sync();
+        assert!(viewer.requests.is_empty());
+    }
+    daemon.fail_setup(id, "failed".into());
+    for (viewer, expected) in [(&mut author, "pending"), (&mut observer, "")] {
+        let local = viewer.summary(&daemon);
+        assert_eq!(viewer.app.sessions()[local.index()].draft, expected);
+        viewer.sync();
+        assert!(viewer.requests.is_empty());
+    }
+}
+
+#[test]
+fn a_direct_submission_sends_one_request_even_with_the_agent_effect() {
+    let mut viewer = Viewer::new();
+    viewer.app.open("/work".into());
+    let id = viewer.app.current().unwrap().id;
+    let effect = viewer.app.submit_shared(id, "send once".into(), None);
+    viewer.client.sync(&mut viewer.app, &effect).unwrap();
+    viewer
+        .client
+        .effect(&mut viewer.app, &mut viewer.tui, effect)
+        .unwrap();
+    viewer.sync();
+    let uuid = viewer.app.current().unwrap().uuid;
+    assert!(matches!(viewer.request(), C::CreateSession { uuid: Some(u), .. } if u == uuid));
+    assert!(
+        matches!(viewer.request(), C::Submit { session, text, .. } if session == uuid && text == "send once")
+    );
+    assert!(matches!(viewer.request(), C::SetFocus { session: Some(u) } if u == uuid));
+    assert!(matches!(viewer.request(), C::SubscribeSession { session, .. } if session == uuid));
+    assert!(viewer.requests.is_empty());
+}
+
+#[test]
+fn a_focused_completion_acknowledges_the_daemon_timestamp_once() {
+    let (daemon, run) = running();
+    let mut viewer = Viewer::new();
+    let id = viewer.summary(&daemon);
+    let session = daemon.current().unwrap().uuid;
+    viewer.app.dispatch(Command::Focus(id));
+    viewer.sync();
+    while viewer.requests.try_recv().is_ok() {}
+    viewer.client.snapshot(
+        &mut viewer.app,
+        session_snapshot(daemon.current().unwrap(), &daemon.default_backend),
+    );
+    viewer.receive(E::AgentEvent(
+        session,
+        AgentEvent::turn(run, Change::Finished(Outcome::Completed)),
+    ));
+    viewer.sync();
+    assert!(viewer.requests.is_empty());
+    let mut summary = SessionSummary::from_session(daemon.workspace(), daemon.current().unwrap());
+    summary.status = naive_protocol::SessionStatus::Completed;
+    summary.completed_at = 123456;
+    summary.unread = true;
+    viewer.receive(E::SessionUpdated(Box::new(summary)));
+    assert!(viewer.app.take_workspace_commands().is_empty());
+    viewer.sync();
+    viewer.sync();
+    assert!(matches!(viewer.request(), C::MarkRead {session:uuid,through:123456} if uuid==session));
+    assert!(viewer.requests.is_empty());
+}
+
+#[test]
+fn edits_and_terminal_batches_share_one_request_window() {
+    use TerminalCommand::{Resize, Write};
+    let mut viewer = Viewer::new();
+    let id = viewer.app.workspace_mut().create("/work".into());
+    let uuid = viewer.app.sessions()[id.index()].uuid;
+    for i in 0..200 {
+        assert!(
+            viewer
+                .app
+                .set_link(id, format!("link-{i}"), Some("open".into()))
+        );
+    }
+    viewer.sync();
+    let size = naive_pty::PtySize {
+        cols: 90,
+        rows: 30,
+        ..Default::default()
+    };
+    let mut batch = vec![
+        Write(4, vec![b'a']),
+        Write(4, vec![b'b']),
+        Resize(4, size),
+        Write(4, vec![b'c']),
+        Write(5, vec![b'd']),
+    ];
+    viewer.client.terminal_batch(&mut batch).unwrap();
+    assert!(batch.is_empty());
+    assert_eq!(viewer.requests.len(), REQUEST_WINDOW);
+    let reply = |viewer: &mut Viewer, id| {
+        viewer.receive(E::Reply {
+            id,
+            result: Ok(R::Ok),
+        })
+    };
+    reply(&mut viewer, 2);
+    reply(&mut viewer, 2);
+    assert_eq!(viewer.requests.len(), REQUEST_WINDOW + 1);
+    for id in 1..=204 {
+        let bytes = viewer.requests.try_recv().unwrap();
+        let mut payload = bytes.as_slice();
+        let Some(ClientFrame::Request { id: sent, request }) =
+            naive_protocol::frame::decode(&mut payload).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(sent, id);
+        match (id, request) {
+            (
+                1..=200,
+                C::SetLink {
+                    session,
+                    key,
+                    value,
+                },
+            ) => {
+                assert_eq!(session, uuid);
+                assert_eq!(key, format!("link-{}", id - 1));
+                assert_eq!(value.as_deref(), Some("open"));
+            }
+            (201, C::TerminalInput { id: 4, len: 2 }) => assert_eq!(payload, b"ab"),
+            (202, C::TerminalResize { id: 4, size: sent }) => {
+                assert_eq!(sent, terminal::size(size))
+            }
+            (203, C::TerminalInput { id: 4, len: 1 }) => assert_eq!(payload, b"c"),
+            (204, C::TerminalInput { id: 5, len: 1 }) => assert_eq!(payload, b"d"),
+            (_, other) => panic!("unexpected request {id}: {other:?}"),
+        }
+        if id != 2 {
+            reply(&mut viewer, id);
+        }
+        assert!(viewer.client.in_flight.len() <= REQUEST_WINDOW);
+    }
+    assert!(viewer.requests.is_empty());
+    assert!(viewer.client.in_flight.is_empty());
+    assert!(viewer.client.backlog.is_empty());
+}
+
+#[test]
+fn plugin_frames_follow_queued_edits_without_consuming_request_slots() {
+    use naive_protocol::PluginMessage::PluginEvent;
+    let mut viewer = Viewer::new();
+    let id = viewer.app.workspace_mut().create("/work".into());
+    for i in 0..=REQUEST_WINDOW {
+        assert!(viewer.app.set_link(id, i.to_string(), Some("open".into())));
+    }
+    viewer.sync();
+    for topic in ["edited", "ready"] {
+        viewer
+            .client
+            .send(
+                ClientFrame::Plugin(PluginEvent {
+                    topic: topic.into(),
+                    payload: None,
+                }),
+                &[],
+            )
+            .unwrap();
+    }
+    assert!(viewer.app.set_link(id, "last".into(), Some("open".into())));
+    viewer.sync();
+    for i in 0..REQUEST_WINDOW {
+        assert!(matches!(viewer.request(), C::SetLink { key, .. } if key == i.to_string()));
+    }
+    assert!(viewer.requests.is_empty());
+    viewer.client.acknowledge(1).unwrap();
+    assert!(
+        matches!(viewer.request(), C::SetLink { key, .. } if key == REQUEST_WINDOW.to_string())
+    );
+    for expected in ["edited", "ready"] {
+        let bytes = viewer.requests.try_recv().unwrap();
+        assert!(
+            matches!(naive_protocol::frame::decode(&mut bytes.as_slice()).unwrap(),
+            Some(ClientFrame::Plugin(PluginEvent { topic, .. })) if topic == expected)
+        );
+    }
+    assert!(viewer.requests.is_empty());
+    viewer.client.acknowledge(2).unwrap();
+    assert!(matches!(viewer.request(), C::SetLink { key, .. } if key == "last"));
 }

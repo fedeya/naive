@@ -8,7 +8,59 @@ pub(super) enum Version {
 }
 
 #[derive(PartialEq)]
+pub(super) struct Media {
+    pub size: (u32, u32),
+    pub column: usize,
+    pub max_rows: u16,
+    pub max_columns: u16,
+    pub alt: std::sync::Arc<str>,
+}
+impl Media {
+    fn parse(t: Table) -> Result<Self> {
+        let dimension = |key| match t.get::<Value>(key)? {
+            Value::Integer(n @ 1..) if u32::try_from(n).is_ok() => Ok(n as u32),
+            _ => Err(Error::runtime("expected a positive media dimension")),
+        };
+        let size = (dimension("width_px")?, dimension("height_px")?);
+        let limit = |key| match dimension(key)? {
+            n @ 1..=1000 => Ok(n as u16),
+            _ => Err(Error::runtime(format!("media {key} exceeds 1000"))),
+        };
+        let max_rows = limit("max_rows")?;
+        let max_columns = if t.contains_key("max_columns")? {
+            limit("max_columns")?
+        } else {
+            1000
+        };
+        let column = match t.get("column")? {
+            Value::Nil => 0,
+            Value::Integer(n @ 0..) => n as usize,
+            _ => return Err(Error::runtime("expected a nonnegative column")),
+        };
+        let alt = match t.get("alt")? {
+            Value::Nil => std::sync::Arc::default(),
+            Value::String(s) if !s.to_str()?.contains(['\r', '\n']) => {
+                std::sync::Arc::from(&*s.to_str()?)
+            }
+            _ => {
+                return Err(Error::runtime(
+                    "expected a UTF-8 media label without line breaks",
+                ));
+            }
+        };
+        Ok(Self {
+            size,
+            column,
+            max_rows,
+            max_columns,
+            alt,
+        })
+    }
+}
+
+#[derive(Default, PartialEq)]
 pub(super) struct SourceLine {
+    pub media: Option<Box<Media>>,
     pub id: String,
     pub text: String,
     pub spans: Vec<Span>,
@@ -23,7 +75,8 @@ pub(super) struct Item {
     pub id: Rc<str>,
     pub parent: Option<String>,
     pub lines: Vec<SourceLine>,
-    pub limit: Option<Function>,
+    pub table: Option<Box<super::table::TableBlock>>,
+    pub has_media: bool,
     pub folded: bool,
     pub foldable: bool,
     pub words: bool,
@@ -31,6 +84,36 @@ pub(super) struct Item {
     pub open: Option<Span>,
     pub closed: Option<Span>,
     pub leaf: Option<Span>,
+}
+
+impl Item {
+    /// Compare everything but the lines.
+    pub fn same_settings(&self, other: &Self) -> bool {
+        let Self {
+            id,
+            parent,
+            lines: _,
+            table,
+            has_media: _,
+            folded,
+            foldable,
+            words,
+            preview,
+            open,
+            closed,
+            leaf,
+        } = self;
+        *id == other.id
+            && *parent == other.parent
+            && *table == other.table
+            && *folded == other.folded
+            && *foldable == other.foldable
+            && *words == other.words
+            && *preview == other.preview
+            && *open == other.open
+            && *closed == other.closed
+            && *leaf == other.leaf
+    }
 }
 
 fn id(t: &Table) -> Result<String> {
@@ -62,7 +145,40 @@ pub(super) fn span(t: Table) -> Result<Span> {
 fn part(t: &Table, k: &str) -> Result<Option<Span>> {
     t.get::<Option<Table>>(k)?.map(span).transpose()
 }
-fn parse(t: Table) -> Result<Rc<Item>> {
+fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
+    if let Some(markdown) = t.get::<Option<mlua::LuaString>>("markdown_table")? {
+        if t.contains_key("lines")?
+            || t.contains_key("gutter")?
+            || t.contains_key("preview")?
+            || t.get::<bool>("folded")?
+        {
+            return Err(Error::runtime("expected a standalone Markdown table item"));
+        }
+        let id = id(&t)?;
+        let parent = t.get("parent")?;
+        let text = markdown.to_str()?;
+        if let Some(&i) = store.ids.get(id.as_str()) {
+            let old = &store.items[i];
+            if old.parent == parent && old.table.as_ref().is_some_and(|b| b.markdown == *text) {
+                return Ok(Rc::clone(old));
+            }
+        }
+        let (block, lines) = super::table::TableBlock::parse(&text)?;
+        return Ok(Rc::new(Item {
+            id: id.into(),
+            parent,
+            lines,
+            table: Some(Box::new(block)),
+            has_media: false,
+            foldable: false,
+            folded: false,
+            words: false,
+            open: None,
+            closed: None,
+            leaf: None,
+            preview: None,
+        }));
+    }
     let mut lines = vec![];
     let mut seen = HashSet::new();
     for row in t.get::<Table>("lines")?.sequence_values::<Table>() {
@@ -71,7 +187,19 @@ fn parse(t: Table) -> Result<Rc<Item>> {
         if !seen.insert(name.clone()) {
             return Err(Error::runtime("duplicate line ID"));
         }
-        let spans = if let Some(parts) = row.get::<Option<Table>>("spans")? {
+        let media = row
+            .get::<Option<Table>>("media")?
+            .map(Media::parse)
+            .transpose()?
+            .map(Box::new);
+        let spans = if media.is_some() {
+            for field in ["text", "spans", "fill", "prefix", "continuation"] {
+                if row.contains_key(field)? {
+                    return Err(Error::runtime("supply media or text content"));
+                }
+            }
+            vec![]
+        } else if let Some(parts) = row.get::<Option<Table>>("spans")? {
             if row.contains_key("text")? {
                 return Err(Error::runtime("supply text or spans"));
             }
@@ -106,6 +234,7 @@ fn parse(t: Table) -> Result<Rc<Item>> {
         }
         lines.push(SourceLine {
             id: name,
+            media,
             text,
             spans,
             version,
@@ -117,12 +246,8 @@ fn parse(t: Table) -> Result<Rc<Item>> {
     if lines.is_empty() {
         return Err(Error::runtime("expected at least one line"));
     }
-    let limit = t.get("line_limit")?;
+    let has_media = lines.iter().any(|l| l.media.is_some());
     let foldable = t.get::<Option<bool>>("foldable")? != Some(false);
-    if Option::<Function>::is_some(&limit) && (foldable || lines.iter().any(|l| !l.text.is_empty()))
-    {
-        return Err(Error::runtime("expected a nonfolding placeholder"));
-    }
     let (open, closed, leaf) = if let Some(g) = t.get::<Option<Table>>("gutter")? {
         let open = span(g.get("open")?)?;
         let closed = part(&g, "closed")?;
@@ -140,8 +265,9 @@ fn parse(t: Table) -> Result<Rc<Item>> {
     };
     Ok(Rc::new(Item {
         id: id(&t)?.into(),
+        table: None,
         lines,
-        limit,
+        has_media,
         foldable,
         open,
         closed,
@@ -215,7 +341,7 @@ impl Store {
             .raw_get::<Option<Vec<Table>>>("updated")?
             .unwrap_or_default()
         {
-            let item = parse(t)?;
+            let item = parse(t, self)?;
             let i = *self
                 .ids
                 .get(&item.id)
@@ -263,7 +389,7 @@ impl Store {
                         .ok_or_else(|| Error::runtime("unknown move"))?;
                     items.remove(i)
                 } else {
-                    parse(t.get("item")?)?
+                    parse(t.get("item")?, self)?
                 };
                 let at = match t.get::<Value>("index")? {
                     Value::Nil => items.len() + 1,
@@ -285,7 +411,7 @@ impl UserData for Store {
             s.commit(
                 items
                     .sequence_values::<Table>()
-                    .map(|t| parse(t?))
+                    .map(|t| parse(t?, s))
                     .collect::<Result<_>>()?,
             )
         });

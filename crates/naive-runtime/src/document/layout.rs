@@ -4,7 +4,9 @@ use store::{Item, Store};
 #[cfg(test)]
 thread_local! {pub(crate) static WRAPS: std::cell::RefCell<Vec<(Rc<str>,usize,usize)>>=const{std::cell::RefCell::new(Vec::new())};}
 
+#[derive(Clone)]
 pub(super) struct Row {
+    pub row_index: Option<usize>,
     pub line: usize,
     pub byte: usize,
     pub text: String,
@@ -32,8 +34,22 @@ impl Part {
         width: usize,
         folded: bool,
         children: bool,
-        cell: Option<&Table>,
+        cell: Option<(u16, u16)>,
+        reuse: Option<&Self>,
     ) -> Result<Self> {
+        if let Some(block) = &item.table {
+            let (source, rows) = block.layout(&item.lines, width)?;
+            #[cfg(test)]
+            WRAPS.with_borrow_mut(|w| w.push((Rc::clone(&item.id), item.lines.len(), 0)));
+            return Ok(Self {
+                item: Rc::clone(item),
+                rows,
+                source: Rc::new(source),
+                folded,
+                foldable: false,
+                children,
+            });
+        }
         let mut source = Document::default();
         let mut rows = vec![];
         let mut can_fold = children || item.lines.len() > 1;
@@ -41,32 +57,43 @@ impl Part {
             .open
             .as_ref()
             .map_or(0, |s| s.text.width().min(width - 1));
-        let count = if let Some(limit) = &item.limit {
-            let Value::Integer(n) = limit.call((width, cell))? else {
-                return Err(Error::runtime("invalid placeholder height"));
-            };
-            if n < 1 || n as usize > item.lines.len() {
-                return Err(Error::runtime("invalid placeholder height"));
-            }
-            n as usize
-        } else if folded {
-            1
-        } else {
-            item.lines.len()
-        };
+        let count = if folded { 1 } else { item.lines.len() };
         #[cfg(test)]
-        WRAPS.with_borrow_mut(|w| {
-            w.push((
-                Rc::clone(&item.id),
-                count,
-                item.lines
-                    .iter()
-                    .take(count)
-                    .filter(|l| !l.text.is_empty())
-                    .count(),
-            ))
-        });
+        let mut text_wraps = 0;
         for (line, l) in item.lines.iter().take(count).enumerate() {
+            if let Some(media) = &l.media {
+                let room = width
+                    .saturating_sub(media.column)
+                    .clamp(1, media.max_columns.into());
+                let (_, height) = naive_ui::Thumbnail::fit_cells(
+                    media.size,
+                    (room as u16, media.max_rows),
+                    cell.unwrap_or((1, 2)),
+                );
+                source.append_media(std::sync::Arc::clone(&media.alt), height.into());
+                for index in 1..=height {
+                    rows.push(Row {
+                        line,
+                        byte: 0,
+                        text: String::new(),
+                        indent: 0,
+                        spans: vec![],
+                        preview: false,
+                        row_index: Some(index.into()),
+                    });
+                }
+                continue;
+            }
+            if let Some(old) = reuse {
+                let first = old.source.first_row(line);
+                source
+                    .append_indexed(&old.source, line)
+                    .ok_or_else(|| Error::runtime("missing cached line"))?;
+                let height = source.rows() - rows.len();
+                rows.extend_from_slice(&old.rows[first..first + height]);
+                can_fold = old.foldable;
+                continue;
+            }
             let inset = l
                 .prefix
                 .as_ref()
@@ -94,6 +121,10 @@ impl Part {
                         text = &text[..*cut]
                     }
                 }
+            }
+            #[cfg(test)]
+            if !text.is_empty() {
+                text_wraps += 1;
             }
             let wraps = source.append_wrapped(text.into(), room, item.words);
             can_fold |= item.preview.is_some() && wraps.len() > 1;
@@ -183,9 +214,12 @@ impl Part {
                     indent,
                     spans,
                     preview: suffix.is_some(),
+                    row_index: None,
                 });
             }
         }
+        #[cfg(test)]
+        WRAPS.with_borrow_mut(|w| w.push((Rc::clone(&item.id), count, text_wraps)));
         Ok(Self {
             item: Rc::clone(item),
             rows,
@@ -253,7 +287,7 @@ impl Layout {
             let folded = item.foldable && folds.get(&*item.id).copied().unwrap_or(item.folded);
             let children = store.parents.contains(&item.id);
             let cached = prior.and_then(|p| {
-                if p.width != width || (item.limit.is_some() && p.cell != cell) {
+                if p.width != width {
                     return None;
                 }
                 let old = &p.parts[if same_order { i } else { *p.ids.get(&item.id)? }];
@@ -264,8 +298,17 @@ impl Layout {
                 ids.insert(Rc::clone(&item.id), parts.len());
             }
             parts.push(match cached {
-                Some(old) => Rc::clone(old),
-                None => Rc::new(Part::build(item, width, folded, children, pixels.as_ref())?),
+                Some(old) if !item.has_media || prior.is_some_and(|p| p.cell == cell) => {
+                    Rc::clone(old)
+                }
+                _ => Rc::new(Part::build(
+                    item,
+                    width,
+                    folded,
+                    children,
+                    cell,
+                    cached.map(Rc::as_ref),
+                )?),
             });
         }
         let source = Document::joined(parts.iter().map(|part| Rc::clone(&part.source)));
@@ -295,12 +338,25 @@ impl Layout {
         let (part, row) = self.row(i);
         (&part.item, row.line, self.source.text(n))
     }
+    pub fn unchanged(&self, a: usize, old: &Self, b: usize) -> bool {
+        let (p, r) = self.row(self.source.first_row(a));
+        let (q, s) = old.row(old.source.first_row(b));
+        self.source.text(a) == old.source.text(b)
+            && r.preview == s.preview
+            && p.folded == q.folded
+            && p.children == q.children
+            && (Rc::ptr_eq(&p.item, &q.item) && r.line == s.line
+                || p.item.same_settings(&q.item) && p.item.lines[r.line] == q.item.lines[s.line])
+    }
     pub fn same(&self, a: usize, old: &Self, b: usize) -> bool {
         let (x, i, s) = self.logical(a);
         let (y, j, t) = old.logical(b);
         x.id == y.id
             && x.lines[i].id == y.lines[j].id
             && s == t
+            && x.lines[i].media.as_ref().map(|m| &m.alt)
+                == y.lines[j].media.as_ref().map(|m| &m.alt)
+            && (std::ptr::eq(x, y) || x.table.is_none() && y.table.is_none())
             && x.lines[i].version == y.lines[j].version
     }
 }

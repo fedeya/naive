@@ -2,7 +2,7 @@
 use std::{
     env,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
@@ -16,7 +16,7 @@ use crate::{config::Source, projects};
     name = "naive",
     bin_name = "naive",
     version,
-    after_help = "Run without a command to open the workspace. Every terminal shows the same one."
+    after_help = "Run without a command to open the workspace. Each terminal has its own view."
 )]
 struct Cli {
     /// Use bundled defaults and skip user configuration.
@@ -42,18 +42,17 @@ struct Cli {
 enum Command {
     /// Drive an isolated, replayable workspace without a terminal or providers.
     Dev(crate::dev::Args),
-    /// Open the workspace on another computer over SSH.
-    ///
-    /// Naive runs on the host, where --clean and --config select the
-    /// workspace just as they do locally.
+    /// Open a local UI for a shared daemon.
     Connect {
-        /// SSH alias, host name or [user@]host.
-        #[arg(value_hint = ValueHint::Hostname)]
+        /// Paired name or [transport:]address[:port].
         host: String,
-        /// Naive executable on the host. Use an absolute path if it isn't on PATH.
-        #[arg(long, default_value = "naive", value_name = "PATH")]
-        remote_bin: String,
+        /// Use the legacy SSH terminal with this remote executable.
+        #[arg(long, value_name = "PATH")]
+        remote_bin: Option<String>,
     },
+    #[cfg(unix)]
+    #[command(hide = true, subcommand)]
+    Remote(crate::remote::Command),
     /// Serve this agent session's Naive tools over MCP on stdio.
     #[cfg(unix)]
     Mcp,
@@ -91,16 +90,13 @@ pub fn run() -> io::Result<()> {
             )
             .exit();
     }
-    if let Some(Command::Connect { host, remote_bin }) = args.command {
-        if args.standalone {
-            Cli::command()
-                .error(
-                    clap::error::ErrorKind::ArgumentConflict,
-                    "--standalone cannot be used with connect",
-                )
-                .exit();
-        }
-        return connect(&host, &remote_bin, args.clean, args.config.as_deref());
+    if matches!(args.command, Some(Command::Connect { .. })) && args.standalone {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--standalone cannot be used with connect",
+            )
+            .exit();
     }
     if let Some(Command::Window(command)) = args.command {
         return crate::ipc::send(command);
@@ -119,6 +115,16 @@ pub fn run() -> io::Result<()> {
         Source::discover()
     };
     match args.command {
+        #[cfg(unix)]
+        Some(Command::Remote(cmd)) => crate::remote::run(cmd),
+        #[cfg(unix)]
+        Some(Command::Connect {
+            host,
+            remote_bin: None,
+        }) => crate::remote::connect(source, host),
+        Some(Command::Connect { host, remote_bin }) => {
+            ssh(&host, remote_bin.as_deref().unwrap_or("naive"), source)
+        }
         #[cfg(unix)]
         Some(Command::Mcp) => naive_mcp::proxy(),
         #[cfg(unix)]
@@ -141,13 +147,13 @@ pub fn run() -> io::Result<()> {
     }
 }
 
-fn connect(host: &str, binary: &str, clean: bool, config: Option<&Path>) -> io::Result<()> {
+fn ssh(host: &str, binary: &str, source: Source) -> io::Result<()> {
     crate::require_terminal()?;
     let quote = |path: &str| format!("'{}'", path.replace('\'', "'\\''"));
     let mut remote = quote(binary);
-    if clean {
+    if matches!(source, Source::Bundled) {
         remote.push_str(" --clean");
-    } else if let Some(path) = config {
+    } else if let Source::Explicit(path) = source {
         let path = path.to_str().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "Remote paths must be UTF-8")
         })?;

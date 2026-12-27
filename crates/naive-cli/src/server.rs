@@ -78,13 +78,13 @@ impl Connections {
             tokio::select! {
                 Some(input) = self.hub.rx.recv() => return Incoming::Peer(Box::new(input)),
                 Some((id, event)) = self.hub.output.recv() => return Incoming::Output(id, event),
-                stream = listener.accept() => {
+                (stream, remote) = listener.accept() => {
                     while self.tasks.try_join_next().is_some() {}
                     self.last_id += 1;
                     let id = self.last_id;
                     let tx = self.hub.tx.clone();
                     self.tasks.spawn(async move {
-                        let _ = crate::workspace::wire::serve(stream, id, tx).await;
+                        let _ = crate::workspace::wire::serve(stream, id, tx, remote).await;
                     });
                     return Incoming::Accepted
                 }
@@ -298,7 +298,10 @@ async fn write(
                 continue;
             }
             Ok(()) = pictures.changed() => started = true,
-            Ok(()) = terminal.changed(), if started => {}
+            Ok(()) = terminal.changed(), if started => {
+                painter = Painter::new(terminal.borrow().1);
+                keys = false;
+            }
         }
         let picture = pictures.borrow_and_update().clone();
         let (size, cell) = *terminal.borrow_and_update();

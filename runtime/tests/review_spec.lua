@@ -534,6 +534,7 @@ t.it("places previews after wrapped captions and browses images in document orde
       local line = item.line
       if count == 1 then assert(line[#line].text:find("caption")) end
       local image = items[index + 1]
+      t.eq(count == 1 and "First screenshot with a long caption" or "Image", image.media.alt)
       assert(image.fit(32)[1].pixels)
       image.open_image()
       t.eq(count, opened)
@@ -565,6 +566,7 @@ t.it("keeps each table preview under its own heading even when the captions wrap
   for i, item in ipairs(items) do
     if item.fit then
       count = count + 1
+      t.eq(count == 1 and "Expanded" or "Only show the unfinished tasks", item.media.alt)
       local caption = items[i - 1]
       local label = count == 1 and "Before" or "After"
       assert(caption.line[2].text == label, caption.line[2].text)

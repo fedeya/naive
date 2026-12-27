@@ -46,24 +46,44 @@ impl Source {
 
     /// Load the same init.lua for one side of the workspace.
     pub fn load_as(&self, role: Role) -> io::Result<Config> {
+        self.load_scoped(role, false)
+    }
+
+    pub fn load_scoped(&self, role: Role, remote: bool) -> io::Result<Config> {
         let other = |e: mlua::Error| io::Error::other(e.to_string());
-        match self {
-            Self::Bundled => parse_config("", None, role).map_err(other),
-            Self::Default(path) => match load_file_as(path, role) {
+        let config = match self {
+            Self::Bundled => parse_scoped("", None, role, remote).map_err(other),
+            Self::Default(path) => match load_file_as(path, role, remote) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    parse_config("", Some(path), role).map_err(other)
+                    parse_scoped("", Some(path), role, remote).map_err(other)
                 }
                 result => result,
             },
-            Self::Explicit(path) => load_file_as(path, role),
-        }
+            Self::Explicit(path) => load_file_as(path, role, remote),
+        }?;
+        let args = match self {
+            Self::Bundled => vec!["--clean".to_owned()],
+            Self::Default(_) => vec![],
+            Self::Explicit(path) => vec![
+                "--config".into(),
+                std::path::absolute(path)?.to_string_lossy().into_owned(),
+            ],
+        };
+        config
+            .runtime
+            .lua
+            .globals()
+            .get::<Table>("naive")
+            .and_then(|api| api.set("config_args", args))
+            .map_err(other)?;
+        Ok(config)
     }
 }
 
-fn load_file_as(path: &Path, role: Role) -> io::Result<Config> {
+fn load_file_as(path: &Path, role: Role, remote: bool) -> io::Result<Config> {
     let source = fs::read_to_string(path)
         .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", path.display())))?;
-    parse_config(&source, Some(path), role).map_err(|e| {
+    parse_scoped(&source, Some(path), role, remote).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} · {e}", path.display()),
@@ -73,7 +93,7 @@ fn load_file_as(path: &Path, role: Role) -> io::Result<Config> {
 
 #[cfg(test)]
 fn load_file(path: &Path) -> io::Result<Config> {
-    load_file_as(path, Role::Combined)
+    load_file_as(path, Role::Combined, false)
 }
 
 #[cfg(test)]
@@ -90,14 +110,23 @@ pub fn lua_for(file: Option<&Path>) -> mlua::Result<Lua> {
     Ok(lua)
 }
 
+#[cfg(test)]
 fn parse_config(source: &str, file: Option<&Path>, role: Role) -> mlua::Result<Config> {
+    parse_scoped(source, file, role, false)
+}
+fn parse_scoped(
+    source: &str,
+    file: Option<&Path>,
+    role: Role,
+    remote: bool,
+) -> mlua::Result<Config> {
     let lua = lua_for(file)?;
     let (settings, finish): (Table, Function) = lua.load(include_str!("keymap.lua")).call((
         DEFAULT_LEADER.to_string(),
         Keymap::DEFAULT_INSERT_TIMEOUT_MS,
         lua.create_function(|_, name: String| Ok(naive_client::Binding::named(&name).is_ok()))?,
     ))?;
-    let mut runtime = Runtime::load_as(lua.clone(), role)?;
+    let mut runtime = Runtime::load_scoped(lua.clone(), role, remote)?;
     naive_backend::Registry::install(&lua)?;
     let bundled = settings.get::<String>("backend")?;
     lua.load("require('naive.roles').install_backends()")

@@ -12,9 +12,9 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor, DraftLayout};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    CellPosition, CellText, Cells, DiffLine, Graphic, HtmlRows, PixelRow, Pixels, Section, TAB,
-    TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows,
-    html_lines, html_rows, parse_diff,
+    BlockDelta, BlockKind, CellPosition, CellText, Cells, DiffLine, Graphic, HtmlRows,
+    MarkdownBlock, MarkdownBlocks, PixelRow, Pixels, Section, TAB, TextAction, TextFormat, TextRow,
+    TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_lines, html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 
@@ -331,15 +331,22 @@ pub struct DocumentRow {
     pub selection: Option<std::ops::Range<u16>>,
     pub cursor: Option<std::ops::Range<u16>>,
     pub geometry: SourceRow,
+    /// Line-relative selection for rows with disjoint intervals.
+    pub selected_bytes: Option<std::ops::Range<usize>>,
 }
 
 #[derive(Clone)]
 pub struct SourceRow {
+    /// Logical order across segments, independent of wrapping.
+    pub number: usize,
+    pub mapped: bool,
     pub generation: i64,
     pub revision: u64,
     pub item: Rc<str>,
     pub line: String,
     pub byte: usize,
+    /// One-based strip within a media line. All strips share byte zero.
+    pub row_index: Option<usize>,
     /// Row-relative screen columns and half-open UTF-8 source intervals.
     pub cells: Rc<[(std::ops::Range<usize>, std::ops::Range<usize>)]>,
 }

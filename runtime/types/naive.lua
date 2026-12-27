@@ -320,10 +320,19 @@
 ---@field setup? fun(resource: Naive.WindowResource)
 ---@field on_close? fun(id: integer, state: table) Runs once per retired window.
 
+---@class Naive.DocumentMedia
+---@field width_px integer Positive pixel width.
+---@field height_px integer Positive pixel height.
+---@field max_rows integer Visual height limit from 1 to 1000.
+---@field max_columns? integer Width limit after the inset, from 1 to 1000. Defaults to 1000.
+---@field column? integer Zero-based starting column, clamped to the last available cell.
+---@field alt? string Single-line UTF-8 label exported once per media line.
+
 ---@class Naive.DocumentLine
+---@field media? Naive.DocumentMedia One logical stop at byte zero.
 ---@field version? string|integer Include export metadata in selection validation.
 ---@field id string
----@field text? string Supply either text or spans.
+---@field text? string Supply text, spans or media.
 ---@field spans? Naive.Span[] Concatenated source with inline styles.
 ---@field prefix? Naive.Span Decoration before the first display row.
 ---@field continuation? Naive.Span Equal-width decoration for subsequent rows.
@@ -332,11 +341,11 @@
 
 ---@class Naive.DocumentItem
 ---@field id string
----@field lines Naive.DocumentLine[]
+---@field lines? Naive.DocumentLine[] Supply lines or markdown_table.
+---@field markdown_table? string One Markdown table. Row IDs start at "1". Tabs separate cells in each logical line.
 ---@field parent? string ID of an earlier item.
 ---@field folded? boolean Initial fold state in each reader.
 ---@field foldable? boolean Set false to disable folding this item.
----@field line_limit? fun(width: integer, cell: {width: integer, height: integer}?): integer Visible height of a nonfolding item of empty lines.
 ---@field wrap_words? boolean Prefer breaks after spaces.
 ---@field gutter? {open: Naive.Span, closed?: Naive.Span, leaf?: Naive.Span}
 ---@field preview? Naive.Span Suffix on a folded one-row preview.
@@ -357,7 +366,8 @@
 ---@class Naive.DocumentPosition
 ---@field item string
 ---@field line string
----@field byte integer Zero-based source byte at a grapheme boundary.
+---@field byte integer Zero-based byte at a grapheme boundary in the logical line.
+---@field source_byte? integer Original zero-based Markdown block byte on a table character.
 
 ---@class Naive.DocumentTarget: Naive.DocumentPosition
 ---@field revision integer
@@ -387,6 +397,19 @@
 ---@field revision integer
 ---@field buffer? Naive.Document
 
+---@class Naive.RangeSource
+---@field buffer Naive.Document
+---@field revision integer
+---@field first Naive.DocumentPosition
+---@field last Naive.DocumentPosition
+---@field shape "character"|"line"|"block"
+---@field text string Plain text of the range.
+---@field lines {item: string, line: string, text: string}[] Whole logical lines that the range touches.
+
+---@class Naive.RangeOptions
+---@field export fun(source: Naive.RangeSource): string? Text for a yank or an operator. Anything but valid UTF-8 text cancels it.
+---@field validate? fun(source: Naive.RangeSource): boolean? Runs before the export. Anything but true cancels.
+
 ---@class Naive.DocumentAction
 ---@field column? integer Panel column for a click.
 ---@field selection? {anchor: Naive.DocumentPosition, head: Naive.DocumentPosition, shape: string}
@@ -398,7 +421,7 @@
 ---@field mode "n"|"x"|"o"
 ---@field register? string
 ---@field motion fun(self: Naive.DocumentAction, to: Naive.DocumentPosition, shape: string, rule: string): table
----@field range fun(self: Naive.DocumentAction, first: Naive.DocumentPosition, last: Naive.DocumentPosition, shape: string, rule: string): table
+---@field range fun(self: Naive.DocumentAction, first: Naive.DocumentPosition, last: Naive.DocumentPosition, shape: string, rule: string, opts?: Naive.RangeOptions): table
 ---@field operator string|fun(self: Naive.DocumentAction, run: fun(value: Naive.OperatorSnapshot), opts?: {default?: string}): table
 ---@field no_target fun(self: Naive.DocumentAction): table
 ---@field handled fun(self: Naive.DocumentAction): table
@@ -519,6 +542,8 @@
 ---@field setup fun(id: string, options: table<string, string|boolean>) Session choice defaults and boolean connection flags. The ID "*" covers every backend.
 
 ---@class Naive.ProcessOptions
+---@field foreground? boolean Give the local terminal to this command until it exits.
+---@field service? boolean Keep the daemon alive without blocking stop or restart.
 ---@field cwd? string Defaults to the current project.
 ---@field env? table<string, string> Added to the inherited environment.
 ---@field stdin_path? string Regular file relative to cwd or absolute. Mutually exclusive with stdin.
@@ -680,6 +705,33 @@
 ---@field title string Empty when the program sent only a body.
 ---@field body string
 
+---@class Naive.Register
+---@field text string
+---@field kind? string `character`, `line`, `block` or the name of an object. `character` by default.
+---@field session? integer
+---@field [string] any
+
+---@class Naive.Registers
+---@field get fun(name?: string): Naive.Register? Copy of a register from `a` to `z`. The unnamed one by default.
+---@field set fun(value: Naive.Register, name?: string) Store a copy in the unnamed register and an optional named one.
+
+---@class Naive.YankEvent
+---@field text string
+---@field kind string
+---@field register? string Nil for the unnamed register.
+---@field partial boolean A folded preview hid part of the text.
+---@field session integer
+---@field buffer? Naive.Document Absent outside documents.
+
+---@class Naive.PutEvent
+---@field value? Naive.Register Nil for an empty register.
+---@field register? string
+---@field before boolean
+---@field count integer
+---@field session integer
+---@field buffer Naive.Document
+---@field cancelled? boolean Skip the remaining listeners and the rest of the mapping.
+
 ---@class Naive.SelectionEvent
 ---@field text string Wrapped rows are joined and line numbers are left out.
 
@@ -748,6 +800,8 @@
 ---| (fun(name: "terminal.bell", callback: fun(event: Naive.TerminalEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "yank", callback: fun(event: Naive.YankEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "put", callback: fun(event: Naive.PutEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.start", callback: fun(event: Naive.StartEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "workspace.focus", callback: fun(event: {attached: boolean, focused: boolean}), opts?: Naive.ListenerOptions): fun())
@@ -785,6 +839,7 @@
 ---@field keymap Naive.Keymap
 ---@field motions table<string, function>
 ---@field modal Naive.Modal
+---@field registers Naive.Registers Shared by drafts, documents, conversations and lists.
 ---@field commands Naive.Commands
 ---@field tools Naive.Tools
 ---@field instructions Naive.Instructions
@@ -817,6 +872,9 @@
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
 ---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript
+---@field remote Naive.Remote
+---@field config_args string[] Flags selecting the local configuration.
+---@field socket? string Workspace socket in a running daemon.
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field keeps_agents boolean Whether running turns continue through naive.restart. Set after init.lua.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.

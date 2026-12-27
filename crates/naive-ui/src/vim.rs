@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Cursor<'a> {
     pub at: usize,
+    pub display_row: Option<usize>,
     pub layout: Option<&'a crate::DraftLayout>,
     pub goal: Option<(bool, usize)>,
     pub find: Option<(char, char)>,
@@ -19,11 +20,30 @@ pub struct Cursor<'a> {
 pub struct Selection {
     pub span: Range<usize>,
     pub shape: Shape,
+    /// A selected stop can occupy zero bytes at the end of the byte span.
+    includes_end: bool,
+}
+
+impl Selection {
+    pub fn is_empty(&self) -> bool {
+        self.span.is_empty() && !self.includes_end
+    }
+
+    fn contains_stop(&self, at: usize) -> bool {
+        self.span.contains(&at) || (at == self.span.end && self.includes_end)
+    }
 }
 
 pub trait Source {
     fn destination(&self, c: &mut Cursor, cmd: &ModalAction) -> Option<usize>;
     fn column(&self, p: usize) -> usize;
+    fn cursor_step(&self, p: usize, forward: bool) -> usize {
+        if forward {
+            self.after(p)
+        } else {
+            self.before(p)
+        }
+    }
     fn normal(&self, p: usize) -> usize {
         if p == self.line_end(p) && p > self.line_start(p) {
             self.before(p)
@@ -31,16 +51,23 @@ pub trait Source {
             p
         }
     }
+    fn visual_end(&self, at: usize) -> usize {
+        self.after(at)
+    }
     fn visual(&self, anchor: usize, at: usize, shape: Shape) -> Selection {
         let (a, b) = (at.min(anchor), at.max(anchor));
         let span = if shape == Shape::Line {
             self.line_start(a)..self.line_end(b)
         } else if shape == Shape::Character {
-            a..self.after(b)
+            a..self.visual_end(b)
         } else {
             a..self.after(b).min(self.line_end(b))
         };
-        Selection { span, shape }
+        Selection {
+            includes_end: shape != Shape::Character || span.end == b,
+            span,
+            shape,
+        }
     }
 
     /// Resolve a motion once, returning its operator range before clamping
@@ -122,6 +149,7 @@ pub trait Source {
                 c.at = self.before(b);
                 return Some(Selection {
                     span: a..b,
+                    includes_end: false,
                     shape: Shape::Character,
                 });
             }
@@ -144,6 +172,7 @@ pub trait Source {
             self.visual(a, b, Shape::Line)
         } else {
             Selection {
+                includes_end: false,
                 span: a..if inclusive { self.after(b) } else { b },
                 shape: Shape::Character,
             }
@@ -264,11 +293,11 @@ pub fn motion(s: &(impl Source + ?Sized), i: usize, target: &str, count: usize) 
     Some(match target {
         "left" => {
             let a = s.line_start(i);
-            repeat(i, count, |p| s.before(p).max(a))
+            repeat(i, count, |p| s.cursor_step(p, false).max(a))
         }
         "right" => {
             let b = s.line_end(i);
-            repeat(i, count, |p| s.after(p).min(b))
+            repeat(i, count, |p| s.cursor_step(p, true).min(b))
         }
         "start" => s.line_start(i),
         "nonblank" => {
@@ -305,12 +334,11 @@ pub fn find(
             if pos == boundary {
                 return None;
             }
-            pos = if forward { s.after(pos) } else { s.before(pos) };
+            pos = s.cursor_step(pos, forward);
             if forward && pos == boundary {
                 return None;
             }
-            if again && till && n == 0 && (if forward { s.before(pos) } else { s.after(pos) }) == at
-            {
+            if again && till && n == 0 && s.cursor_step(pos, !forward) == at {
                 continue;
             }
             if s.glyph(pos).starts_with(target) {
@@ -319,7 +347,7 @@ pub fn find(
         }
     }
     if till {
-        pos = if forward { s.before(pos) } else { s.after(pos) };
+        pos = s.cursor_step(pos, !forward);
     }
     Some(pos)
 }

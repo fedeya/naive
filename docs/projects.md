@@ -371,7 +371,7 @@ order.prompt = order.prompt .. " Always start with database migrations."
 
 The [projects module](../runtime/lua/naive/projects.lua) has an ordered list of sources. By default, [zoxide](https://github.com/ajeetdsouza/zoxide) puts the directories you visit most at the top, and the directories under each `NAIVE_PROJECTS` root follow by name. Repeated paths appear once. Without zoxide, only the roots remain. Naive reads its ranking and never changes it.
 
-A source is a function that calls `done` once with absolute paths. `projects.command` builds one from any program that prints a path per line.
+A source is a function that calls `done` once with absolute paths. `projects.command` builds one from any program that prints a path per line. These programs, including zoxide, run on the workspace host through `naive.host.system`.
 
 ```lua
 local projects = require("naive.projects")

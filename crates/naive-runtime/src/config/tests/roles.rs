@@ -261,6 +261,12 @@ fn a_call_for_the_other_side_names_the_role_and_the_wrapper() {
             "on_client",
         ),
         (
+            Role::Daemon,
+            "naive.registers.get()",
+            "naive.registers",
+            "on_client",
+        ),
+        (
             Role::Client,
             "naive.tools.call()",
             "naive.tools.call",
@@ -1007,6 +1013,7 @@ fn only_the_daemon_prepares_the_directory_of_a_session() {
                 ),
                 role,
             );
+            side.app.record_workspace_commands(role == Role::Client);
             let new = naive_client::NewSession {
                 prompt: Some("fix it".into()),
                 prepare: true,
@@ -1026,13 +1033,18 @@ fn only_the_daemon_prepares_the_directory_of_a_session() {
                 _ => r#"eq({ "hook", "/work" }, ran)"#,
             });
             if role == Role::Client {
+                side.app.take_workspace_commands();
                 side.lua(
                     r#"
                     fails("wrap in naive.on_daemon", naive.sessions.prepare, 1)
-                    fails("wrap in naive.on_daemon", naive.sessions.place, 1, { cwd = "/work" })
+                    fails("wrap in naive.on_daemon", naive.sessions.place, 1, { cwd = "/elsewhere" })
                     eq({}, ran)
                     "#,
                 );
+                let session = side.app.current().unwrap();
+                assert_eq!(session.directory, std::path::Path::new("/work"));
+                assert!(session.queued());
+                assert!(side.app.take_workspace_commands().is_empty());
             }
         }
     }
@@ -1219,4 +1231,34 @@ fn a_daemon_controls_its_notices_of_any_kind() {
     pair.daemon.lua("notice:close()");
     pair.settle();
     assert_eq!(shown(&pair), None);
+}
+
+#[test]
+fn client_lua_actions_record_workspace_edits_in_order() {
+    use naive_client::WorkspaceCommand;
+    let mut side = Side::new("", Role::Client);
+    side.app.open("/work".into());
+    let session = side.app.current().unwrap().uuid;
+    side.app.record_workspace_commands(true);
+    side.lua(r#"naive.sessions.set_title(1, "  review  ")"#);
+    side.lua(r#"naive.sessions.set_stage(1, "ready")"#);
+    side.lua(r#"naive.sessions.set_link(1, "pr", "open")"#);
+    assert_eq!(
+        side.app.take_workspace_commands(),
+        [
+            WorkspaceCommand::SetTitle {
+                session,
+                title: Some("review".into())
+            },
+            WorkspaceCommand::SetStage {
+                session,
+                stage: Some("ready".into())
+            },
+            WorkspaceCommand::SetLink {
+                session,
+                key: "pr".into(),
+                value: Some("open".into())
+            },
+        ]
+    );
 }

@@ -191,6 +191,10 @@ headless!(
 );
 headless!(activity, "runtime/tests/headless/activity.lua");
 headless!(selection, "runtime/tests/headless/selection.lua");
+headless!(
+    document_tables,
+    "runtime/tests/headless/document_tables.lua"
+);
 headless!(links, "runtime/tests/headless/links.lua");
 headless!(mounts, "runtime/tests/headless/mounts.lua");
 headless!(footer, "runtime/tests/headless/footer.lua");
@@ -318,6 +322,16 @@ fn modal_scenario(name: &str) {
 #[test]
 fn reader_mappings_share_prefixes_with_text_commands() {
     modal_scenario("reader_keys");
+}
+
+#[test]
+fn third_party_objects_export_yanks_through_public_registers() {
+    modal_scenario("registers");
+}
+
+#[test]
+fn structured_yanks_cancel_when_the_reader_moves_or_hides_their_text() {
+    modal_scenario("registers_edges");
 }
 
 #[test]

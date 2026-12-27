@@ -34,6 +34,7 @@ local function guard(api, prefix, names)
 end
 guard(naive.fs, "naive.fs", { "stat", "list", "read", "write", "mkdir", "tempdir", "remove",
   "rename", "copy", "symlink", "readlink", "realpath", "chmod", "lock" })
+guard(naive.registers, "naive.registers", { "set" })
 guard(naive.runtimepath, "naive.runtimepath", { "find", "add" })
 guard(io, "io", { "open", "popen", "lines", "input", "output", "tmpfile", "write", "read" })
 guard(os, "os", { "execute", "remove", "rename", "tmpname", "exit" })
@@ -137,8 +138,15 @@ local context = {}
 function context:motion(to, shape, rule)
   return { kind = "motion", last = to, shape = shape, rule = rule }
 end
-function context:range(first, last, shape, rule)
-  return { kind = "range", first = first, last = last, shape = shape, rule = rule }
+function context:range(first, last, shape, rule, opts)
+  local range = { kind = "range", first = first, last = last, shape = shape, rule = rule }
+  if opts then
+    assert(self.document, "a structured range needs a document")
+    assert(type(opts.export) == "function", "expected an export function")
+    assert(opts.validate == nil or type(opts.validate) == "function", "expected a validate function")
+    range.export, range.validate = opts.export, opts.validate
+  end
+  return range
 end
 function context:operator(run, opts)
   assert(type(run) == "function")
@@ -346,11 +354,14 @@ local function start(command, opts, on_exit)
     "expected a program followed by its arguments")
   opts = opts or {}
   assert(opts.stdin == nil or opts.stdin_path == nil, "choose either stdin or stdin_path")
+  if opts.foreground then
+    assert(naive.role ~= "daemon" and not (opts.stdin or opts.stdin_path or opts.on_stdout or opts.binary or opts.service), "foreground requires a local terminal and inherited stdin and stdout")
+  end
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
     env = opts.env, stdin = opts.stdin, stdin_path = opts.stdin_path, timeout = opts.timeout,
-    binary = opts.binary, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
+    foreground = opts.foreground, service = opts.service, binary = opts.binary, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
     on_exit = on_exit,
   })
   return setmetatable({ id = processes, writable = opts.stdin == true }, Process)
@@ -1116,6 +1127,7 @@ naive.group = events.group
 naive.on = events.on
 naive.emit = events.emit
 naive.dispatch = events.dispatch
+naive.remote = require("naive.remote")
 
 function hooks.before_submit(event, state)
   state.task = tasks.spawn(function() naive.dispatch("session.before_submit", event) end)

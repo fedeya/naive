@@ -35,18 +35,38 @@ impl Layout {
         t.set("item", &*part.item.id)?;
         t.set("line", part.item.lines[r.line].id.as_str())?;
         t.set("byte", p.byte)?;
+        if let Some(block) = &part.item.table {
+            t.set("source_byte", block.source_byte(r.line, p.byte))?;
+        }
         t.set("index", p.row + 1)?;
+        t.set("row_index", r.row_index)?;
         Ok(t)
     }
-    pub fn locate(&self, item: &str, line: &str, byte: usize, strip: bool) -> Option<Point> {
+    pub fn locate(&self, item: &str, line: &str, byte: usize, strip: usize) -> Option<Point> {
         let i = *self.ids.get(item)?;
         let p = &self.parts[i];
         let row = self.source.segment_start(i).0;
-        let n = p.item.lines.iter().position(|l| l.id == line)?;
+        let n = if p.item.table.is_some() {
+            let n = line.parse::<usize>().ok()?.checked_sub(1)?;
+            if p.item.lines.get(n)?.id != line {
+                return None;
+            }
+            n
+        } else {
+            p.item.lines.iter().position(|l| l.id == line)?
+        };
         if n >= p.source.lines() {
-            return (strip && p.item.limit.is_some()).then(|| self.start(row + p.rows.len() - 1));
+            return None;
         }
         let start = p.source.first_row(n);
+        if p.rows[start].row_index.is_some() {
+            let end = if n + 1 == p.source.lines() {
+                p.rows.len()
+            } else {
+                p.source.first_row(n + 1)
+            };
+            return Some(self.start(row + (start + strip).min(end - 1)));
+        }
         let (offset, byte) = p.source.position(p.source.offset(start, byte)?);
         Some(Point {
             row: row + offset,
@@ -55,6 +75,10 @@ impl Layout {
     }
     fn restore(&self, old: &Self, point: &Point) -> Option<Point> {
         if std::ptr::eq(self, old) {
+            let (part, r) = self.row(point.row);
+            if r.row_index.is_some() || part.item.table.is_some() {
+                return Some(point.clone());
+            }
             let offset = self.source.offset(point.row, point.byte)?;
             let (row, byte) = self.source.position(offset);
             return Some(Point { row, byte });
@@ -64,7 +88,7 @@ impl Layout {
             &p.item.id,
             &p.item.lines[r.line].id,
             point.byte,
-            self.revision == old.revision,
+            r.row_index.unwrap_or(1) - 1,
         )
     }
     fn first(&self, id: &str) -> Option<Point> {
@@ -116,6 +140,7 @@ impl Motion {
 pub(super) struct Pending {
     motion: Option<Motion>,
     reveal: Option<Point>,
+    reveal_line: bool,
     folds: HashMap<String, bool>,
     follow: Option<bool>,
 }
@@ -130,6 +155,7 @@ pub(super) struct Reader {
     folds: Rc<HashMap<String, bool>>,
     navigation: Option<Table>,
     pending: Pending,
+    moved: bool,
 }
 impl Reader {
     pub(super) fn cursor(&self) -> Option<usize> {
@@ -328,7 +354,18 @@ impl Reader {
                     pos = layout.start(visible)
                 }
             } else {
-                start = show(start, pos.row)
+                start = show(start, pos.row);
+                if pending.is_some_and(|p| p.reveal_line)
+                    && layout.row(pos.row).1.row_index == Some(1)
+                {
+                    let next = layout.source.line_number(pos.row) + 1;
+                    let end = if next < layout.source.lines() {
+                        layout.source.first_row(next)
+                    } else {
+                        count
+                    };
+                    start = show(start, end.min(pos.row + height) - 1);
+                }
             }
             top = Some(
                 previous
@@ -359,6 +396,7 @@ impl Reader {
             folds,
             navigation,
             pending: Pending::default(),
+            moved: motion.is_none() && moved,
         })
     }
     pub(super) fn state(&self, lua: &Lua) -> Result<Table> {
@@ -383,6 +421,7 @@ impl Reader {
         t.set("shape", self.state.shape.map(name))?;
         t.set("column", self.state.column)?;
         t.set("find", self.state.find.map(|(d, c)| format!("{d}{c}")))?;
+        t.set("moved", self.moved)?;
         t.set("follow", self.follow)?;
         t.set("token", self.layout.token)?;
         Ok(t)
@@ -397,13 +436,28 @@ impl Layout {
         };
         let byte = usize::try_from(byte).map_err(|_| Error::runtime("invalid byte"))?;
         let point = self
-            .locate(&item, &line, byte, false)
+            .locate(&item, &line, byte, 0)
             .ok_or_else(|| Error::runtime("unknown position"))?;
         let n = self.source.line_number(point.row);
         if !self.source.text(n).is_char_boundary(byte) {
             return Err(Error::runtime("invalid byte"));
         }
         Ok((point.row, n, byte))
+    }
+
+    /// Whether the lines between two positions, and the items they belong to,
+    /// are still the ones `old` showed.
+    fn covers(&self, old: &Self, a: &Table, z: &Table) -> Result<bool> {
+        let lines = |layout: &Self| -> Result<_> {
+            let (_, a, _) = layout.address(a)?;
+            let (_, z, _) = layout.address(z)?;
+            Ok((a.min(z), a.max(z)))
+        };
+        let (Ok((first, last)), Ok((start, end))) = (lines(self), lines(old)) else {
+            return Ok(false);
+        };
+        Ok(last - first == end - start
+            && (0..=last - first).all(|d| self.unchanged(first + d, old, start + d)))
     }
 
     fn position(&self, lua: &Lua, n: usize, byte: usize) -> Result<Table> {
@@ -415,6 +469,9 @@ impl Layout {
         t.set("item", &*item.id)?;
         t.set("line", item.lines[i].id.as_str())?;
         t.set("byte", byte)?;
+        if let Some(block) = &item.table {
+            t.set("source_byte", block.source_byte(i, byte))?;
+        }
         Ok(t)
     }
 
@@ -464,6 +521,7 @@ impl UserData for Reader {
         });
         m.add_method_mut("commit", |_, r, t: Table| {
             if let Some(m) = t.get::<Option<Table>>("motion")? {
+                r.pending.reveal_line = m.get("reveal_line")?;
                 r.pending.motion = Some(Motion::read(&m)?)
             }
             if let Some(map) = t.get::<Option<HashMap<String, bool>>>("folds")? {
@@ -565,9 +623,18 @@ impl UserData for Reader {
             let t = lua.create_table()?;
             t.set("item", &*item.id)?;
             t.set("line", item.lines[i].id.as_str())?;
-            t.set("text", text)?;
+            t.set(
+                "text",
+                item.lines[i].media.as_ref().map_or(text, |m| &*m.alt),
+            )?;
             Ok(Some(t))
         });
+        m.add_method(
+            "covers",
+            |_, r, (old, a, z): (AnyUserData, Table, Table)| {
+                r.layout.covers(&old.borrow::<Self>()?.layout, &a, &z)
+            },
+        );
         m.add_method("locate", |_, r, p: Table| Ok(r.layout.address(&p)?.0 + 1));
     }
 }
@@ -584,9 +651,117 @@ impl Reader {
         t.set("text", r.text.as_str())?;
         t.set("indent", r.indent)?;
         t.set("preview", r.preview)?;
+        if part.item.table.is_some() {
+            t.set("mapped", true)?;
+        }
         if let [s] = part.item.lines[r.line].spans.as_slice() {
             t.set("style", s.style.as_str())?
         }
         Ok(Some(t))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_layout_survives_sibling_updates_and_tracks_raw_bytes() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        let update:Function=lua.load(r#"
+            return function(store,title,cell)
+                store:replace {
+                    {id="title",lines={{id="title",text=title}}},
+                    {id="report",markdown_table="\n| A | B |\n| -- | -- |\n| &amp; | ["..cell.."](https://example.test) |"}
+                }
+            end
+        "#).eval()?;
+        let mount = |old: Option<&Reader>, width: usize, title: &str, cell: &str| {
+            update.call::<()>((data.clone(), title, cell))?;
+            let opts = lua.create_table()?;
+            opts.set("width", width)?;
+            opts.set("height", 20)?;
+            Reader::mount(&*data.borrow::<Store>()?, old, opts, 1)
+        };
+        let first = mount(None, 90, "before", "界")?;
+        let same = mount(Some(&first), 90, "after", "界")?;
+        let narrow = mount(Some(&same), 14, "after", "界")?;
+        let changed = mount(Some(&narrow), 14, "after", "other")?;
+        let parts = [&first, &same, &narrow, &changed].map(|r| &r.layout.parts[1]);
+        assert!(Rc::ptr_eq(parts[0], parts[1]));
+        assert!(!Rc::ptr_eq(parts[1], parts[2]));
+        assert!(!Rc::ptr_eq(parts[2], parts[3]));
+        for r in [&first, &same, &narrow] {
+            assert_eq!(r.layout.source.text(2), "&\t界");
+            let p = r.layout.locate("report", "2", 2, 0).unwrap();
+            let raw = r.layout.point(&lua, &p)?.get::<usize>("source_byte")?;
+            let md = &r.layout.parts[1].item.table.as_ref().unwrap().markdown;
+            assert_eq!(raw, md.find('界').unwrap());
+            assert!(
+                r.layout
+                    .source
+                    .cells(p.row)
+                    .iter()
+                    .any(|(_, b)| *b == (2..5))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_item_keeps_text_and_strip_anchors_per_reader() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store = ...
+            store:replace { {id="turn",lines={
+                {id="before",text="Before"},
+                {id="image",media={width_px=2,height_px=1,max_rows=10,alt="Café 界"}},
+                {id="after",text="After 界"},
+                {id="end",text="End"},
+            }} }
+        "#,
+        )
+        .call::<()>(data.clone())?;
+        let store = data.borrow::<Store>()?;
+        let mount = |old: Option<&Reader>, width: usize, cell: Option<(u16, u16)>, wheel: i32| {
+            let opts = lua.create_table()?;
+            opts.set("width", width)?;
+            opts.set("height", 2)?;
+            opts.set("wheel", wheel)?;
+            if let Some((w, h)) = cell {
+                let pixels = lua.create_table()?;
+                pixels.set("width", w)?;
+                pixels.set("height", h)?;
+                opts.set("cell", pixels)?;
+            }
+            Reader::mount(&store, old, opts, 1)
+        };
+        layout::WRAPS.with_borrow_mut(|w| w.clear());
+        let mut left = mount(None, 40, Some((9, 18)), 11)?;
+        let right = mount(None, 32, Some((10, 24)), 4)?;
+        assert_eq!(left.layout.source.rows(), 13);
+        assert_eq!(right.layout.source.rows(), 10);
+        let right = mount(Some(&right), 32, Some((10, 24)), 0)?;
+        assert_eq!(right.top.as_ref().unwrap().row, 4);
+        assert_eq!(right.layout.row(4).1.row_index, Some(4));
+        left.state.anchor = left.state.cursor.clone();
+        left.state.cursor.as_mut().unwrap().byte = 2;
+        for (cell, top) in [(Some((10, 24)), 9), (None, 11)] {
+            left = mount(Some(&left), 40, cell, 0)?;
+            assert_eq!(left.top.as_ref().unwrap().row, top);
+            let doc = &left.layout.source;
+            let selection = left.selection(left.cursor().unwrap()).unwrap();
+            assert_eq!(doc.copy(&selection), "Aft");
+            assert_eq!(
+                doc.copy(&doc.visual(0, doc.size(), Shape::Line)),
+                "Before\nCafé 界\nAfter 界\nEnd"
+            );
+            assert_eq!(right.top.as_ref().unwrap().row, 4);
+        }
+        layout::WRAPS.with_borrow(|w| assert_eq!(w.iter().map(|v| v.2).sum::<usize>(), 6));
+        Ok(())
     }
 }

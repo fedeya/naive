@@ -251,10 +251,14 @@ impl Runtime {
     /// Load the bundled modules of one side. The rest of the API either ignores
     /// what the other side registers or says where the call belongs.
     pub fn load_as(lua: Lua, role: Role) -> mlua::Result<Self> {
+        Self::load_scoped(lua, role, false)
+    }
+    pub(crate) fn load_scoped(lua: Lua, role: Role, remote: bool) -> mlua::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         api.set("role", role.name())?;
+        api.set("remote_host", remote)?;
         let modal = crate::modal::install(&lua, &api)?;
         api.set(
             "executable",
@@ -363,11 +367,36 @@ impl Runtime {
                 |lua, (html, width, opts): (String, Option<usize>, Option<Table>)| {
                     let logical = opts.is_some_and(|opts| opts.get("logical").unwrap_or(false));
                     let (lines, images) = if logical {
+                        use unicode_segmentation::UnicodeSegmentation;
+                        use unicode_width::UnicodeWidthStr;
                         let html = naive_ui::html_lines(&html);
-                        (
-                            crate::workspace::project_rows(lua, html.rows, None)?,
-                            html.images,
-                        )
+                        let lines = crate::workspace::project_rows(lua, &html.rows, None)?;
+                        for (&index, urls) in &html.images {
+                            let row = &html.rows[index];
+                            let labels = lua.create_table()?;
+                            let mut column = 0;
+                            let mut glyphs = row.text.graphemes(true);
+                            let mut next = 0;
+                            for action in &row.actions {
+                                if urls.get(next).is_none_or(|url| url != &*action.value) {
+                                    continue;
+                                }
+                                let mut label = String::new();
+                                while column < action.range.end {
+                                    let Some(g) = glyphs.next() else { break };
+                                    if column >= action.range.start {
+                                        label.push_str(g);
+                                    }
+                                    column += g.width();
+                                }
+                                labels.raw_push(label)?;
+                                next += 1;
+                            }
+                            lines
+                                .raw_get::<Table>(index + 1)?
+                                .set("image_alts", labels)?;
+                        }
+                        (lines, html.images)
                     } else {
                         let width =
                             width.ok_or_else(|| mlua::Error::runtime("expected HTML width"))?;
@@ -656,6 +685,11 @@ impl Runtime {
             .get(name)
     }
 
+    pub fn workspace_start(&self, socket: &std::path::Path) -> mlua::Result<()> {
+        let api: Table = self.lua.globals().get("naive")?;
+        api.set("socket", socket.to_str())?;
+        api.get::<Function>("emit")?.call("workspace.start")
+    }
     /// Agents run in another process, so `naive.restart` leaves them working.
     pub fn keep_agents(&self) -> mlua::Result<()> {
         let api: Table = self.lua.globals().get("naive")?;
@@ -894,6 +928,24 @@ impl Runtime {
         method: &str,
         argument: &str,
     ) -> mlua::Result<(Update, String)> {
+        let (update, output) = self.start_action(app, module, method, argument)?;
+        let value = output.get::<Option<String>>("value")?.ok_or_else(|| {
+            mlua::Error::runtime(
+                app.notice()
+                    .unwrap_or("Expected a string from UI action")
+                    .to_owned(),
+            )
+        })?;
+        Ok((update, value))
+    }
+
+    pub fn start_action(
+        &mut self,
+        app: &mut App,
+        module: &str,
+        method: &str,
+        argument: &str,
+    ) -> mlua::Result<(Update, Table)> {
         let output = self.lua.create_table()?;
         let action = self
             .lua
@@ -909,14 +961,7 @@ impl Runtime {
         self.callbacks.insert(id, action);
         let update = self.update(app, Msg::Command(Command::Callback(id)));
         self.callbacks.remove(&id);
-        let value = output.get::<Option<String>>("value")?.ok_or_else(|| {
-            mlua::Error::runtime(
-                app.notice()
-                    .unwrap_or("Expected a string from UI action")
-                    .to_owned(),
-            )
-        })?;
-        Ok((update, value))
+        Ok((update, output))
     }
 
     /// Emit once after resolving a daemon UUID to a local session. Updates
@@ -1569,6 +1614,16 @@ impl Runtime {
                     return Ok(Effect::None);
                 };
                 self.call(app, callback, value.as_ref())
+            }
+            UiEvent::SelectDocument(panel, range) => {
+                let Some(doc) = self.scene.document(panel) else {
+                    return Ok(Effect::None);
+                };
+                let Some((callback, motion)) = doc.drag(&self.lua, &range)? else {
+                    return Ok(Effect::None);
+                };
+                app.dispatch(Command::FocusPanel(panel));
+                self.call(app, callback, motion)
             }
             UiEvent::ReaderAction(id) => {
                 let run = self.modal.take_action(id)?;
@@ -2481,6 +2536,8 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         stream_stdout: callbacks.stdout.is_some(),
         stream_stderr: callbacks.stderr.is_some(),
         binary: callbacks.binary,
+        foreground: spec.get("foreground")?,
+        service: spec.get("service")?,
     };
     Ok((ProcessRequest::Start(id, process), callbacks))
 }

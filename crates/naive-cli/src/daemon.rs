@@ -31,11 +31,18 @@ pub async fn handshake(
     stream: &mut UnixStream,
     frame: &ClientFrame,
 ) -> io::Result<Result<DaemonReply, String>> {
+    let path = stream.peer_addr()?.as_pathname().map(Path::to_owned);
+    exchange(stream, frame, path).await
+}
+pub async fn exchange(
+    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+    frame: &ClientFrame,
+    path: Option<PathBuf>,
+) -> io::Result<Result<DaemonReply, String>> {
     stream
         .write_all(&wire::encode(frame, &[])?)
         .await
         .map_err(|_| incompatible())?;
-    let path = stream.peer_addr()?.as_pathname().map(Path::to_owned);
     let legacy = async {
         sleep(Duration::from_millis(250)).await;
         if let Some(path) = path
@@ -150,13 +157,20 @@ impl Lock {
         self.socket.with_extension("")
     }
 
+    pub fn path(&self) -> &Path {
+        &self.socket
+    }
     pub fn listen(self) -> io::Result<Listener> {
         private_run_dir(self.socket.parent().expect("socket directory"))?;
-        match fs::remove_file(&self.socket) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+        let remote = naive_remote::socket(&self.socket);
+        for socket in [&self.socket, &remote] {
+            match fs::remove_file(socket) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
         Ok(Listener {
+            remote: UnixListener::bind(remote)?,
             listener: UnixListener::bind(&self.socket)?,
             socket: self.socket,
             lock: Some(self.file),
@@ -166,15 +180,20 @@ impl Lock {
 
 pub struct Listener {
     listener: UnixListener,
+    remote: UnixListener,
     socket: PathBuf,
     lock: Option<File>,
 }
 
 impl Listener {
-    pub async fn accept(&self) -> UnixStream {
+    pub async fn accept(&self) -> (UnixStream, bool) {
         loop {
-            match self.listener.accept().await {
-                Ok((stream, _)) => return stream,
+            let (result, remote) = tokio::select! {
+                s = self.listener.accept() => (s, false),
+                s = self.remote.accept() => (s, true),
+            };
+            match result {
+                Ok((stream, _)) => return (stream, remote),
                 Err(_) => sleep(Duration::from_millis(100)).await,
             }
         }
@@ -184,6 +203,7 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.socket);
+        let _ = fs::remove_file(naive_remote::socket(&self.socket));
         std::mem::forget(self.lock.take());
     }
 }
@@ -219,8 +239,13 @@ pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_
     let mut server: Option<(Child, u64)> = None;
     loop {
         if let Ok(stream) = UnixStream::connect(&paths.socket).await
-            && let Some(farewell) =
-                crate::workspace::client::attach(stream, source, restart).await?
+            && let Some(farewell) = crate::workspace::client::attach(
+                stream,
+                || source.load_as(naive_runtime::Role::Client),
+                restart,
+                Some(paths.socket.clone()),
+            )
+            .await?
         {
             return Ok(farewell);
         }
