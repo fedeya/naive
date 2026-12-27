@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use mlua::{Error, Function, IntoLuaMulti, Lua, MultiValue, Result, Table, Value};
 use naive_client::{App, Bounds, Float, FloatAction, Mode, parse_keys};
-use naive_ui::{FloatNode, FloatView, Line, Node, Span, View, Viewport};
+use naive_ui::{Border, FloatNode, FloatView, Line, Node, Span, View, Viewport};
 
 use crate::workspace::{extent, lend, line, lines, node_extent};
 
@@ -164,13 +164,17 @@ fn layout(
     mut handlers: Option<&mut Vec<Target>>,
 ) -> Result<FloatView> {
     let passive = handlers.is_none();
-    let min = if passive { 1 } else { 3 };
-    let size = |key, limit: u16| -> Result<u16> {
+    let mut fields = 0;
+    let tree = parse(spec.get("view")?, height, cell, passive, &mut fields, 0)?;
+    let size = |key, limit: u16, min: u16| -> Result<u16> {
         Ok(extent(spec.get(key)?)?
             .resolve(limit)
             .clamp(min, limit.max(min)))
     };
-    let (columns, rows) = (size("width", width)?, size("height", height)?);
+    let narrowest = if passive { 1 } else { 3 };
+    let shortest = if passive || !framed(&tree) { 1 } else { 3 };
+    let columns = size("width", width, narrowest)?;
+    let rows = size("height", height, shortest)?;
     let anchor = spec.get::<Option<String>>("anchor")?;
     let (right, bottom) = match anchor.as_deref() {
         None => (None, None),
@@ -194,8 +198,6 @@ fn layout(
         width: columns,
         height: rows,
     };
-    let mut fields = 0;
-    let tree = parse(spec.get("view")?, rows, cell, passive, &mut fields, 0)?;
     if fields > 1 {
         return Err(Error::runtime("A float can only have one text field"));
     }
@@ -219,15 +221,66 @@ fn layout(
         }
         views.push((area, node));
     }
-    Ok(FloatView { bounds, views })
+    let dim = match spec.get("dim")? {
+        Value::Nil => true,
+        Value::Boolean(dim) => dim,
+        other => return Err(expected("Float dim", "a boolean", &other)),
+    };
+    let background = match spec.get("background")? {
+        Value::Nil => "float".into(),
+        Value::String(name) => name.to_str()?.to_owned(),
+        other => return Err(expected("Float background", "a highlight group", &other)),
+    };
+    Ok(FloatView {
+        bounds,
+        dim: dim && !passive,
+        background,
+        views,
+    })
 }
 
 type Leaf = (FloatNode, Target);
+
+/// A frame needs a row for each end and one for its contents.
+fn framed(node: &Node<Leaf>) -> bool {
+    match &node.view {
+        View::Frame(..) => true,
+        View::Row(children) | View::Column(children) => children.iter().any(framed),
+        _ => false,
+    }
+}
 
 fn label(node: &Table, key: &str) -> Result<Vec<Span>> {
     match node.get::<Value>(key)? {
         Value::Nil => Ok(Vec::new()),
         value => line(value),
+    }
+}
+
+fn expected(field: &str, kind: &str, value: &Value) -> Error {
+    Error::runtime(format!("{field} must be {kind}, got {}", value.type_name()))
+}
+
+fn border(value: Value) -> Result<Border> {
+    let name = match &value {
+        Value::Nil => return Ok(Border::default()),
+        Value::String(name) => name.to_string_lossy(),
+        other => {
+            return Err(expected(
+                "Frame border",
+                "\"none\", \"single\", \"rounded\" or \"double\"",
+                other,
+            ));
+        }
+    };
+    match name.as_str() {
+        "none" => Ok(Border::None),
+        "single" => Ok(Border::Single),
+        "rounded" => Ok(Border::Rounded),
+        "double" => Ok(Border::Double),
+        _ => Err(Error::runtime(format!(
+            "Unknown frame border: {name}. Use \"none\", \"single\", \"rounded\" or \"double\""
+        ))),
     }
 }
 
@@ -270,6 +323,7 @@ fn parse(
                 status: label(&node, "status")?,
                 footer: label(&node, "footer")?,
                 style: node.get::<Option<String>>("style")?.unwrap_or_default(),
+                border: border(node.get("border")?)?,
             };
             View::Frame((frame, Target::default()), Box::new(child))
         }

@@ -65,6 +65,15 @@ end
 local function color(name)
   return (app:lua(("=naive.ui.highlight.get(%q).bg"):format(name)):match("#%x+"))
 end
+local function searching()
+  local bar = color("search.bar")
+  for _, _, _, _, bg in app:cells() do
+    if bg == bar then
+      return true
+    end
+  end
+  return false
+end
 local function last_notice(text)
   app:lua(([[local n = notices[#notices]; assert(n and n:find(%q, 1, true), tostring(n))]]):format(text))
 end
@@ -74,7 +83,7 @@ at("text", "1", 0)
 local start = top()
 
 press("/needle")
-assert(app:screen():find("Search", 1, true) and app:screen():find("/needle", 1, true), app:screen())
+assert(searching() and app:screen():find(" / needle", 1, true), app:screen())
 do
   local x, y = row_of("needle one")
   local u, v = row_of("needle two")
@@ -82,7 +91,7 @@ do
   assert(current ~= other and other ~= plain and current ~= plain, current .. other .. plain)
 end
 press("<CR>")
-assert(not app:screen():find("Esc cancel", 1, true), app:screen())
+assert(not searching(), app:screen())
 do
   local x, y = row_of("needle one")
   local u, v = row_of("needle two")
@@ -236,7 +245,7 @@ app:lua([[
 ]])
 press("/")
 app:lua([[assert(taken == "10", tostring(taken)); naive.keymap.del("n", "/")]])
-assert(not app:screen():find("Esc cancel", 1, true))
+assert(not searching(), app:screen())
 press("gg/zebra<CR>")
 at("grid", "2", 6)
 

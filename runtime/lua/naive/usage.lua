@@ -243,16 +243,14 @@ return function()
         for _, span in ipairs(line) do length = length + naive.str.width(span.text) end
         rows = rows + math.max(1, math.ceil(length / math.max(1, width - 2)))
       end
-      local height = math.min(ctx.height, rows + 2)
-      last = rows + 2 - height
-      return {
-        width = width, height = height,
-        view = ui.frame {
-          ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = move }),
-          title = " Agent usage ", style = "accent",
-          footer = " Esc close   r refresh " .. (last > 0 and "  j/k scroll " or ""),
-        },
-      }
+      local view = ui.card.float(ctx, {
+        width = width, rows = rows, title = "Agent usage", margin = 3, scroll = true,
+        hints = rows + 2 > ctx.height and { { "r", "refresh" }, { "j/k", "scroll" }, { "Esc", "close" } }
+          or { { "r", "refresh" }, { "Esc", "close" } },
+        ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = move }),
+      })
+      last = math.max(0, rows - view.rows)
+      return view
     end,
   }
 end

@@ -309,7 +309,7 @@ Open [`:plugins`](ui.md#optional-plugins) to read the bundled plugin guides. Pre
 
 ### Panel focus
 
-Naive darkens the background of panels without focus, including [Lua panels](ui.md#text-panels-available-today). Text keeps its colors, so you can keep reading a panel without focusing it. The prompt and the current transcript keep their background together when either has focus. In the default layout, the cursor shows when the prompt has focus. Between [split windows](ui.md#conversation-windows), the separator around the focused window uses the accent color.
+Naive darkens the background of panels without focus, including [Lua panels](ui.md#text-panels-available-today). Text keeps its colors, so you can keep reading a panel without focusing it. The prompt and the current transcript keep their background together when either has focus. In the default layout, the cursor shows when the prompt has focus. Between [split windows](ui.md#conversation-windows), the separators around the focused window take a muted accent color.
 
 Set `naive.g.inactive_dim` in `init.lua` to a number from `0` (off) to `1` (strongest). The default is `0.4`. For a subtler effect, try this setting.
 

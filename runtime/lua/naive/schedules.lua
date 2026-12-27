@@ -305,7 +305,7 @@ function M.pick()
       .. (info.problem and " · " .. info.problem or "")
   end
   naive.ui.select(rows, {
-    header = "Schedules", empty = "No schedules", action = "delete",
+    preset = "wide", header = "Schedules", empty = "No schedules", action = "delete",
     format_item = function(row)
       local info = M.describe(row.entry)
       return (info.what:gsub("%s+", " ")), detail(info)

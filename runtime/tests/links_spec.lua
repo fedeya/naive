@@ -1,5 +1,9 @@
 local t = require("test")
 
+local function reply(text)
+  naive.sessions.turns = function() return { { items = { { kind = "message", text = text } } } } end
+end
+
 t.it("lists distinct web links from the latest replies first and opens the selected URL", function(app)
   app:open("/work/project")
   local url = "https://example.org/wiki/A_(B)?a=1&b=$test#topic"
@@ -37,9 +41,7 @@ end)
 
 t.it("filters :links and reports browser errors on click", function(app)
   app:open("/work/project")
-  naive.sessions.turns = function()
-    return { { items = { { kind = "message", text = "https://a.test and **https://b.test**." } } } }
-  end
+  reply("https://a.test and **https://b.test**.")
   naive.system = function(argv)
     if argv[1] == "uname" then return { code = 0, stdout = "Linux\n" } end
     t.eq({ "xdg-open", "https://b.test" }, argv)
@@ -52,6 +54,21 @@ t.it("filters :links and reports browser errors on click", function(app)
   t.eq(1, #app:dialog().rows)
   app:click(1)
   t.eq("Cannot open link · No browser", app:notice())
+end)
+
+t.it("previews the whole link to tell similar ones apart", function(app)
+  app:open("/work/project")
+  local prefix = "https://example.org/" .. ("long/"):rep(20)
+  reply(prefix .. "one and " .. prefix .. "two")
+  app:feed(" u")
+  for _, size in ipairs({ { 120, 36 }, { 80, 24 } }) do
+    local dialog = assert(app:dialog(table.unpack(size)))
+    t.eq(2, #dialog.rows)
+    assert(not table.concat(dialog.rows):find("one", 1, true))
+    t.eq(prefix .. "one", table.concat(dialog.preview))
+  end
+  app:feed("<Down>")
+  t.eq(prefix .. "two", table.concat(assert(app:dialog(120, 36)).preview))
 end)
 
 t.it("leaves the picker closed without a session or supported links", function(app)
