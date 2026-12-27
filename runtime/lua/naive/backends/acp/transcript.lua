@@ -1,5 +1,5 @@
-local worker = naive --[[@as Naive.Worker]]
 local diff = require("naive.backends.diff")
+local images = require("naive.backends.images")
 local session = require("naive.backends.session")
 local M = {}
 
@@ -45,26 +45,28 @@ local function tool(state, update)
   end
   if update.status == "completed" or update.status == "failed" then item.status = update.status end
   if type(update.content) == "table" then
+    if item.data then
+      item.data.thumbnail, item.data.thumbnail_index, item.data.images = nil, nil, nil
+    end
     local lines = {}
-    for _, block in ipairs(update.content) do
-      if block.type == "diff" and type(block.newText) == "string" then
+    local add = images.tool()
+    for index, block in ipairs(update.content) do
+      if type(block) == "table" and block.type == "diff" and type(block.newText) == "string" then
         item.kind = "edit"
         local before = type(block.oldText) == "string" and block.oldText or ""
         lines[#lines + 1] = block.path .. "\n" .. diff.change(before, block.newText)
-      elseif block.type == "content" then
+      elseif type(block) == "table" and block.type == "content" then
         local content = block.content
         if type(content) == "table" and content.type == "image" then
           item.data = item.data or {}
-          if not item.data.thumbnail and type(content.data) == "string" then
-            item.data.thumbnail = worker.thumbnail { base64 = content.data }
-          end
+          add(item.data, index, content.data)
           lines[#lines + 1] = "[Image]"
         else
           lines[#lines + 1] = text(content)
         end
       end
     end
-    if #lines > 0 then item.text = table.concat(lines, "\n") end
+    item.text = table.concat(lines, "\n")
   end
   if own then session(item, item.data.input) end
   if state.run then state.run:item(item) end

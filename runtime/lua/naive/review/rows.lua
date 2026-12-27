@@ -2,6 +2,7 @@ local diff = require("naive.review.diff")
 local order = require("naive.review.order")
 local ui = require("naive.ui")
 local checks = require("naive.review.checks")
+local timestamp = require("naive.timestamp")
 local compact = require("naive.review.bots")
 local span = ui.span
 
@@ -51,31 +52,73 @@ local function body_rows(item)
   return decorate(ui.markdown(body, nil, { logical = true }))
 end
 
-local function message(item, emit, guide, label, report)
-  local date = text(item.createdAt, text(item.submittedAt)):sub(1, 10)
-  local marker = report and "  ▾ "
-  local left = { span(guide or marker or "    ", "muted"), span(author(item.author), "special", true) }
-  if label then left[#left + 1] = span("  " .. label, label == "approved" and "accent" or "muted") end
-  emit(join(left, { span(date, "muted") }), "author")
-  local prefix = guide and "    │  " or "    "
-  local function emit_lines(lines, summary)
-    for i, line in ipairs(lines) do
-      line.indent = prefix
-      table.insert(line, 1, span(prefix, "muted"))
-      emit(line, summary and "summary:" .. i or i)
-    end
+local function posted(item)
+  return timestamp(item.createdAt) or timestamp(item.submittedAt)
+end
+
+local function ago(at)
+  if not at then return "" end
+  local seconds = math.floor(os.time() - at)
+  if seconds < 60 then return "just now" end
+  if seconds < 3600 then return seconds // 60 .. "m ago" end
+  if seconds < 86400 then return seconds // 3600 .. "h ago" end
+  if seconds < 604800 then return seconds // 86400 .. "d ago" end
+  if seconds < 2592000 then return seconds // 604800 .. "w ago" end
+  if seconds < 31536000 then return seconds // 2592000 .. "mo ago" end
+  return seconds // 31536000 .. "y ago"
+end
+
+local function byline(data, add)
+  local created = timestamp(data.createdAt)
+  local opened = created and " opened " .. ago(created) or ""
+  local line = { span(author(data.author), "special", true), span(opened, "muted") }
+  local label, at = "Updated", timestamp(data.updatedAt)
+  if data.state == "MERGED" then label, at = "Merged", timestamp(data.mergedAt)
+  elseif data.state == "CLOSED" then label, at = "Closed", timestamp(data.closedAt)
+  elseif at == created then at = nil end
+  if at then line[#line + 1] = span("  " .. label .. " " .. ago(at), "muted") end
+  add(line, nil, nil, "byline")
+end
+
+local function body(lines, prefix, emit)
+  for i, line in ipairs(lines) do
+    line.indent = prefix
+    table.insert(line, 1, span(prefix, "muted"))
+    emit(line, i)
   end
-  if report then
-    emit_lines(ui.markdown(report.preview, nil, { logical = true }), true)
-    emit({}, "body")
-  end
+end
+
+local function comment(item, key, at, add)
+  local preview, links = compact(list(item.author).login or "", text(item.body))
   local lines = body_rows(item)
-  if report and report.links and text(item.bodyHTML):find("%S") then
-    for _, link in ipairs(report.links) do
-      lines[#lines + 1] = { span(link.label .. "  ", "muted", true), span(link.url, "info"), url = link.url }
+  local label = span("Comment", "muted")
+  if item.state == "APPROVED" then label = span("✓ Approved", "accent")
+  elseif item.state == "CHANGES_REQUESTED" then label = span("Changes requested", "removed")
+  elseif item.state then label = span(item.state:lower():gsub("_", " "), "info") end
+  local empty = #lines == 0 and not preview
+  local header = join({ span(empty and " • " or " ▾ ", "muted"), span(author(item.author), "special", true) },
+    { label, span(at and "  " .. ago(at) or "", "muted") })
+  header.background = "surface"
+  add(header, nil, not empty and key or nil, key)
+  local prefix = " │  "
+  local function child(line, suffix, full)
+    local row = add(line, nil, nil, key .. ":" .. suffix)
+    row.parent, row.url, row.full = key, line.url, full
+    return row
+  end
+  if preview then
+    body(ui.markdown(preview, nil, { logical = true }), prefix, function(line, i)
+      child(line, "summary:" .. i, false)
+    end)
+    child({ span(" ╰─ ", "muted"), span("Show full comment", "info", true) }, "expand", false).report = true
+    child({ span(prefix, "muted"), span("Show summary", "info", true) }, "collapse", true).report = true
+    if links and text(item.bodyHTML):find("%S") then
+      for _, link in ipairs(links) do
+        lines[#lines + 1] = { span(link.label .. "  ", "muted", true), span(link.url, "info"), url = link.url }
+      end
     end
   end
-  emit_lines(lines)
+  body(lines, prefix, function(line, i) child(line, i, preview and true) end)
 end
 
 local function location(thread)
@@ -106,15 +149,17 @@ local function discussion(thread, add, hunk)
     if hunk then item.file, item.hunk = hunk.position, hunk.key end
     return item
   end
-  emit(join({
-    span("   ▾ ", "muted"),
-    span(title, inactive and "muted" or "info", true),
-  }, right))
-  for i, comment in ipairs(comments) do
-    message(comment, function(line, part) emit(line, comment.id .. ":" .. part) end,
-      i == 1 and "    ╭  " or "    ├  ")
+  local at = posted(comments[#comments] or {})
+  if at then right[#right + 1] = span("  " .. (count > 0 and "Last reply " or "") .. ago(at), "muted") end
+  local header = join({ span("   ▾ ", "muted"), span(title, inactive and "muted" or "info", true) }, right)
+  header.background = "surface"
+  emit(header)
+  for i, item in ipairs(comments) do
+    local by = { span(i == 1 and " ╭─ " or " ├─ ", "muted"), span(author(item.author), "special", true) }
+    emit(join(by, { span(ago(posted(item)), "muted") }), item.id .. ":author")
+    body(body_rows(item), " │  ", function(line, part) emit(line, item.id .. ":" .. part) end)
   end
-  local last = { span("    ╰─", "muted") }
+  local last = { span(" ╰─", "muted") }
   if thread.viewerCanReply then
     last[2], last[3] = span(" r ", "accent", true), span("reply", "muted")
   end
@@ -166,42 +211,33 @@ local function stack(pr, add)
 end
 
 local function comments(pr, add)
-  local pending, closed = {}, {}
+  local entries, pending = {}, 0
+  local function push(item, at, thread)
+    entries[#entries + 1] = { item = item, at = at, thread = thread, index = #entries + 1 }
+  end
   for _, thread in ipairs(pr.threads or {}) do
-    table.insert((thread.isResolved or thread.isOutdated) and closed or pending, thread)
+    if not thread.isResolved and not thread.isOutdated then pending = pending + 1 end
+    local nodes = thread.comments.nodes
+    push(thread, posted(nodes[#nodes] or {}), true)
   end
-  local label = pr.threads and (#pending .. (#pending == 1 and " open thread" or " open threads")) or "Threads"
-  add(join({ span("  " .. label, "info", true) }, { review_status(pr) }), nil, nil, "Comments")
-  for _, group in ipairs({ pending, closed }) do
-    for _, thread in ipairs(group) do discussion(thread, add) end
-  end
-  if not pr.threads then add("    " .. (pr.errors.threads or "Loading threads…"), "muted") end
-  local conversation = {}
-  for _, item in ipairs(list(pr.data.comments)) do table.insert(conversation, item) end
+  for _, item in ipairs(list(pr.data.comments)) do push(item, posted(item)) end
   for _, item in ipairs(list(pr.data.reviews)) do
-    if text(item.body) ~= "" or item.state ~= "COMMENTED" then table.insert(conversation, item) end
+    if text(item.body) ~= "" or item.state ~= "COMMENTED" then push(item, posted(item)) end
   end
-  if #conversation > 0 then
-    local function time(item) return text(item.createdAt, text(item.submittedAt)) end
-    table.sort(conversation, function(a, b) return time(a) < time(b) end)
-    if pr.threads and #pr.threads > 0 then add("") end
-    add("   Conversation", "info")
-    for index, item in ipairs(conversation) do
-      if index > 1 then add("") end
-      local label = item.state and item.state:lower():gsub("_", " ")
-      local preview, links = compact(list(item.author).login or "", text(item.body))
-      local key = preview and "report:" .. (item.id or item.url or index)
-      local report = key and { preview = preview, links = links }
-      message(item, function(line, part)
-        if not key then add(line, nil, nil, "message:" .. (item.id or item.url or index) .. ":" .. part) return end
-        local id = part == "author" and key or key .. ":" .. part
-        local row = add(line, nil, part == "author" and key or nil, id)
-        row.report, row.url = key, line.url
-        if part == "body" then row.details = true
-        elseif part ~= "author" then row.parent = type(part) == "number" and key .. ":body" or key end
-      end, nil, label, report)
-    end
-  elseif pr.threads and #pr.threads == 0 then add("    No comments", "muted") end
+  table.sort(entries, function(a, b)
+    if a.at == b.at then return a.index < b.index end
+    return (a.at or -math.huge) > (b.at or -math.huge)
+  end)
+  local label = pending .. (pending == 1 and " open thread" or " open threads")
+  local left = { span(" Newest first", "info", true) }
+  if pr.threads then left[#left + 1] = span("  ·  " .. label, "muted") end
+  add(join(left, { review_status(pr) }), nil, nil, "Comments")
+  if not pr.threads then add("    " .. (pr.errors.threads or "Loading threads…"), "muted")
+  elseif #entries == 0 then add("    No comments", "muted") end
+  for _, entry in ipairs(entries) do
+    if entry.thread then discussion(entry.item, add)
+    else comment(entry.item, "comment:" .. (entry.item.id or entry.index), entry.at, add) end
+  end
 end
 
 local function attach(buffer, row, threads)
@@ -310,7 +346,7 @@ local function commits(pr, add, buffer)
       elseif #patch.files == 0 then add("No changed files", "muted")
       else
         for _, file in ipairs(patch.files) do
-          local key = row.id .. ":" .. file.filename
+          local key = row.id .. ":file:" .. file.filename
           add(join({ span(file.filename, "info", true) }, stats(file)), nil, nil, key)
           if type(file.patch) == "string" then
             file.lines = file.lines or diff.parse(file.patch)
@@ -382,8 +418,9 @@ return function(pr)
       add(line, nil, nil, index == 1 and "Overview" or nil)
     end
     add("")
+    byline(data, add)
     add(join({
-      span(author(data.author) .. "  ", "muted"), span(data.headRefName, "special"),
+      span(data.headRefName, "special"),
       span(" → ", "muted"), span(data.baseRefName, "info"),
     }, { span(data.headRefOid:sub(1, 7), "muted") }))
     local changes = stats(data)

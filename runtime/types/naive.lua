@@ -759,6 +759,14 @@
 ---@field [integer] Naive.DraftOptions
 
 ---@class Naive.Host
+---@field role "daemon"|"client"|"combined" Which side of the workspace this Lua state is. A single process is both.
+---@field on_daemon fun(fn: fun(): ...): ... Run now if this side has the sessions, agents and tools. Otherwise do nothing.
+---@field on_client fun(fn: fun(): ...): ... Run now if this side has a screen and a keyboard. Otherwise do nothing.
+---@field bridge Naive.Bridge Messages between the daemon and its clients.
+---@field host Naive.HostServices Files and programs of the computer where the sessions run.
+---@field defaults {setup: fun(opts?: Naive.Components)} The bundled layout. Loaded on first use.
+---@field checkouts table Where new sessions run. The same table as `require("naive.checkouts")`.
+---@field schedules table The same table as `require("naive.schedules")`.
 ---@field o Naive.DraftOptions Global defaults for modal drafts.
 ---@field bo Naive.BufferOptions Effective values by session ID or current draft in an action. Assign nil to inherit.
 ---@field traceback fun(message: string): string
@@ -798,12 +806,12 @@
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
 ---@field syntax {highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
----@field image {decode: (fun(source: string|Naive.ImageSource): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?)} Suspends the calling action while decoding.
+---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field keeps_agents boolean Whether running turns continue through naive.restart. Set after init.lua.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.
----@field group fun(name: string, opts?: {clear?: boolean}): Naive.EventGroup
+---@field group fun(name: string, opts?: {clear?: boolean, role?: "daemon"|"client"}): Naive.EventGroup With a role, its listeners only run on that side.
 ---@field dispatch fun(name: string, event?: table): table Run listeners in order in the calling task and return the shared event.
 ---@field emit fun(name: string, event?: table) Schedule each listener as a separate action.
 ---@field on_restart fun(callback: fun(data: string)): function? Handle data passed across a restart.

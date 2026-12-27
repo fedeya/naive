@@ -1,11 +1,12 @@
 local t = require("test")
 local recap = require("naive.recap")
-local queue, timers, questions = {}, {}, {}
+local queue, timers, questions, cancelled = {}, {}, {}, {}
 naive.g.titles = false
 naive.defer = function(ms, callback)
   if ms == 0 then queue[#queue + 1] = callback end
   if ms == 180000 then timers[#timers + 1] = callback end
 end
+naive.cancel_timer = function(callback) cancelled[callback] = true end
 naive.keymap.set("n", "Z", function()
   while #queue > 0 do table.remove(queue, 1)() end
 end)
@@ -78,7 +79,10 @@ t.describe("Session recap", function()
 
   t.it("ignores detached clients and superseded timers", function(app)
     start(app)
+    t.eq(nil, cancelled[timers[1]])
     turn(app, "Again")
+    t.eq(true, cancelled[timers[1]])
+    t.eq(nil, cancelled[timers[2]])
     focus(app, false)
     timers[1]()
     app:feed("Z")

@@ -360,6 +360,7 @@ impl Tui {
         let cell = self.screen.cell();
         workspace.set_cell(cell);
         let shared = self.screen.shares_cells();
+        let has_graphics = self.screen.has_graphics();
         for child in self.children.values_mut() {
             child.set_cell(cell, shared);
         }
@@ -375,6 +376,12 @@ impl Tui {
             );
             self.pending.cancel_unfocused(app.panel());
             self.editors.cancel_unfocused(app, self.hits.vim);
+            if (self.press.is_some() || self.hits.completion.is_some())
+                && let Some(dialog) = &mut self.hits.dialog
+                && let [strip] = dialog.graphics.as_mut_slice()
+            {
+                strip.flush_samples(frame.buffer_mut());
+            }
             self.press.take_if(|press| {
                 self.hits.text_region(press.region.as_position()) != Some(press.region)
             });
@@ -414,6 +421,11 @@ impl Tui {
             } else {
                 None
             };
+            let mut graphics = std::mem::take(match &mut self.hits.dialog {
+                Some(dialog) => &mut dialog.graphics,
+                None => &mut self.hits.graphics,
+            });
+            let mut covered = Vec::new();
             if self.hits.completion.is_none() || prefix.is_some() {
                 let area = frame.area();
                 let (views, delay) = workspace.passive_floats(app, area.width, area.height, prefix);
@@ -422,33 +434,39 @@ impl Tui {
                 }
                 self.hits.prefix_visible = prefix.is_some() && !views.is_empty();
                 let palette = palette::Palette(workspace.theme());
-                let graphics = match &mut self.hits.dialog {
-                    Some(dialog) => &mut dialog.graphics,
-                    None => &mut self.hits.graphics,
-                };
+                if !views.is_empty()
+                    && let [strip] = graphics.as_mut_slice()
+                {
+                    strip.flush_samples(frame.buffer_mut());
+                }
                 for view in views {
-                    let layer = float::draw(frame, None, &view, &mut self.editors, &palette);
-                    self.hits.passive.push(layer.area);
-                    graphics.retain(|strip| !strip.area.intersects(layer.area));
+                    let layer = float::draw(
+                        frame,
+                        float::Layer::Passive(&mut self.hits.passive),
+                        &view,
+                        &mut self.editors,
+                        &palette,
+                    );
+                    covered
+                        .extend(graphics.extract_if(.., |strip| strip.area.intersects(layer.area)));
                     graphics.extend(layer.graphics);
                 }
             }
             let keys = app.mode() == Mode::Terminal && app.float().is_none();
-            let graphics = if self.hits.completion.is_none() {
-                if let Some(dialog) = &mut self.hits.dialog {
-                    std::mem::take(&mut dialog.graphics)
-                } else {
-                    std::mem::take(&mut self.hits.graphics)
-                }
-            } else {
-                Vec::new()
-            };
+            if self.hits.completion.is_some() {
+                covered.append(&mut graphics);
+            }
+            covered.retain(graphics::Strip::keep_when_covered);
+            graphics::resolve(&mut graphics, has_graphics, |visible| {
+                workspace.resolve_graphics(app, visible);
+            });
             let shape = self.hits.cursor_shape.filter(|_| keys);
             screen::Extras {
                 terminal_keys: keys,
                 cursor_shape: shape,
                 decorations: std::mem::take(&mut self.hits.decorations),
                 graphics,
+                covered,
             }
         });
         let captured = Self::captured(app);
@@ -527,7 +545,8 @@ impl Tui {
         let pictures = self.screen.pictures();
         let picture = pictures.borrow();
         let lines = if dialog { &[][..] } else { &self.hits.lines };
-        let press = selection::Press::new(point, region, click, picture.buffer(), lines);
+        let mut press = selection::Press::new(point, region, click, picture.buffer(), lines);
+        press.uncover(&self.hits.passive);
         self.press = Some(press);
         !dialog
     }
@@ -654,11 +673,19 @@ impl Tui {
                     }
                     Input::Event(id, event) => {
                         let switched = !self.screen.is_latest(id);
-                        let accepted = self.screen.accept(id, event);
+                        let cell = self.screen.cell();
+                        let (event, resized) = self.screen.accept(id, event);
                         if switched && self.screen.is_latest(id) {
                             self.reset_input();
                         }
-                        match accepted {
+                        let remeasure = switched
+                            && cell != self.screen.cell()
+                            && self
+                                .hits
+                                .dialog
+                                .as_ref()
+                                .is_some_and(|dialog| dialog.has_image);
+                        match (event, resized || remeasure) {
                             (event, true) => {
                                 self.deferred.extend(event);
                                 return None;
@@ -742,7 +769,7 @@ impl Tui {
                     .hits
                     .passive
                     .iter()
-                    .any(|area| area.contains((mouse.column, mouse.row).into()))
+                    .any(|layer| layer.area.contains((mouse.column, mouse.row).into()))
             {
                 if self.pending.busy() && mouse.kind != MouseEventKind::Moved {
                     self.cancel_prefix();

@@ -199,7 +199,7 @@ return function(lent, entry_for)
     return count
   end
 
-  local function layout(data, width, folds, cell, previous, limits)
+  local function layout(data, width, folds, cell, filter, previous, limits)
     local source = lent.source()
     local rows, by_id, lines, logical, first = {}, {}, {}, {}, {}
     local hidden, closed, rendered, starts, foldable = {}, {}, {}, {}, {}
@@ -297,12 +297,14 @@ return function(lent, entry_for)
       local parent = item.parent
       if parent and (hidden[parent] or closed[parent]) then
         hidden[item.id] = hidden[parent] or parent
+      elseif filter and not filter(item.id) then
+        hidden[item.id] = parent or true
       else
         append(item)
       end
     end
     return { source = source, first = first, logical = logical, revision = data.revision, width = width,
-      limits = limits,
+      limits = limits, filter = filter,
       rows = rows, by_id = by_id, lines = lines, hidden = hidden, closed = closed, rendered = rendered, starts = starts, foldable = foldable }
   end
 
@@ -316,7 +318,7 @@ return function(lent, entry_for)
         if old ~= count then changed = true end
       end
     end
-    if changed then return layout(data, view.width, folds, cell, view, limits) end
+    if changed then return layout(data, view.width, folds, cell, view.filter, view, limits) end
     return view
   end
 
@@ -333,9 +335,10 @@ return function(lent, entry_for)
   end
 
   local function unchanged(prior, view, at, start)
-    local before = prior.layout
-    if not at or not prior.marked then return false end
-    local a, b = before.rows[prior.index].number, before.by_id[prior.marked].number
+    local before, state = prior.layout, prior.motion or prior
+    if not at or not state.anchor then return false end
+    local a = before.rows[locate(before, state.cursor)].number
+    local b = before.rows[locate(before, state.anchor)].number
     local c, d = view.rows[at].number, view.rows[start].number
     if b - a ~= d - c then return false end
     for i = math.min(a, b), math.max(a, b) do
@@ -355,6 +358,22 @@ return function(lent, entry_for)
       text[#text + 1], previous = source:sub(row.byte + 1, last), row
     end
     return table.concat(text)
+  end
+
+  local updates = setmetatable({}, { __mode = "k" })
+  function lent.commit_reader(ctx)
+    local change = updates[ctx]
+    if not change then return end
+    updates[ctx] = nil
+    local reader = change.reader
+    if change.cursor and not reader.motion then
+      reader.motion = { cursor = change.cursor, column = true, find = reader.find }
+    end
+    reader.reveal = change.reveal
+    if change.folds then
+      for item, closed in pairs(change.folds) do reader.folds[item] = closed end
+      reader.fold_changed = true
+    end
   end
 
   function ui._document(node, host, key, width, height, cursor, anchor, wheel, cell)
@@ -381,8 +400,9 @@ return function(lent, entry_for)
     end
     local active = presented[key]
     local w, h = cell and cell.width, cell and cell.height
-    if not active or active.buffer ~= buffer or prior.fold_changed or not view or view.width ~= width or view.revision ~= data.revision then
-      view = layout(data, width, folds, cell)
+    if not active or active.buffer ~= buffer or prior.fold_changed or not view or view.width ~= width
+      or view.revision ~= data.revision or view.filter ~= node.filter then
+      view = layout(data, width, folds, cell, node.filter)
     elseif next(view.limits) and (prior.cell_width ~= w or prior.cell_height ~= h) then
       view = remeasure(data, view, folds, cell)
     end
@@ -414,7 +434,7 @@ return function(lent, entry_for)
       result.byte = lent.source_byte(view.source, index, pos.byte)
       return result
     end
-    if start and (from or prior.fold_changed or prior.layout.revision ~= view.revision)
+    if start and (from or prior.fold_changed or prior.layout.filter ~= view.filter or prior.layout.revision ~= view.revision)
       and not unchanged(prior, view, at, start) then
       start = nil
     end
@@ -591,30 +611,36 @@ return function(lent, entry_for)
       local access = {}
       local function writable()
         assert(valid() and lent.pending(), "expected an active reader action")
+        if not updates[ctx] then updates[ctx] = { reader = reader } end
+        return updates[ctx]
       end
       function access:move(pos)
-        writable()
+        local change = writable()
         offset(pos)
-        reader.motion = {cursor = position(pos), column = true}
+        change.cursor, access.result = position(pos), nil
       end
       function access:select(range)
-        writable()
+        local change = writable()
         assert(range.kind == "range", "expected ctx:range")
-        access.result = range
+        change.cursor, access.result = nil, range
       end
       function access:reveal(pos)
-        writable()
+        local change = writable()
         offset(pos)
-        reader.reveal = position(pos)
+        change.reveal = position(pos)
       end
       function access:folded(item)
         assert(valid() and view.first[item], "unknown or stale item")
+        local change = updates[ctx]
+        if change and change.folds and change.folds[item] ~= nil then return change.folds[item] end
         return view.closed[item]
       end
       function access:fold(item, closed)
-        writable()
+        local change = writable()
         assert(view.first[item] and type(closed) == "boolean", "expected item and fold state")
-        if view.foldable[item] then folds[item], reader.fold_changed = closed, true end
+        if not view.foldable[item] then return end
+        change.folds = change.folds or {}
+        change.folds[item] = closed
       end
       ctx.reader = access
       return ctx, offset
@@ -661,10 +687,6 @@ return function(lent, entry_for)
         if value then policy.put(value, result.before, result.put) else policy.missing() end
         return
       end
-      if operator and result.text then
-        operator(result)
-        return
-      end
       if not result.cursor then reader.find = result.find; return end
       local function resolve(pos)
         if not pos then return end
@@ -677,14 +699,23 @@ return function(lent, entry_for)
         if not result.text then return end
       end
       local partial = false
-      if result.last_row then
+      if not operator and result.last_row then
         for i = result.cursor.index, result.last_row do
           if rows[i].preview then partial = true; break end
         end
       end
-      result.cursor, result.anchor = resolve(result.cursor), resolve(result.anchor)
-      result.column = reader.column or result.anchor ~= nil or (result.target and not vertical[result.target])
-      reader.motion = result
+      local motion = result
+      if operator and result.text then
+        motion = { shape = result.shape, find = result.find, goal = result.goal, display = result.display }
+      end
+      motion.cursor, motion.anchor = resolve(result.cursor), resolve(result.anchor)
+      motion.column = reader.column or motion.anchor ~= nil or (result.target and not vertical[result.target])
+      if operator and result.text then
+        operator(result)
+        if valid() then reader.motion = motion end
+        return
+      end
+      reader.motion = motion
       if result.text then
         local value = { text = result.text, kind = result.kind, session = naive.windows.session() }
         modal.yank(value, result.register)
@@ -706,6 +737,7 @@ return function(lent, entry_for)
       end
       ctx.mode, ctx.count, ctx.count_given = reader.marked and "x" or "n", 1, false
       cb(lent.key_context(ctx))
+      if valid() then lent.commit_reader(ctx) end
     end
     return spec
   end

@@ -67,6 +67,9 @@ function naive.ui.loader(load, limit)
   end, function(key) return queued[key] ~= nil end
 end
 
+local roles = require("naive.roles")
+naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
+
 ---@class Naive.Pending: Naive.KeyBatch
 ---@field float? Naive.Float
 ---@field close? boolean
@@ -158,6 +161,7 @@ function lent.key_action(run, ctx, valid, finish)
   if not valid or valid() then
     local apply = finish(ctx.reader and ctx.reader.result or result, last)
     if apply then apply() end
+    if valid then lent.commit_reader(ctx) end
   end
 end
 
@@ -198,7 +202,10 @@ function naive.clipboard.write(text)
   pending.clipboard = text
 end
 
-naive.image = {}
+naive.image = { cached = lent.image_cached }
+function lent.image_visibility(pending)
+  if naive.image.on_missing then naive.image.on_missing(pending) end
+end
 local function decoded(poll)
   local guard <close> = setmetatable({}, { __close = function() poll(true) end })
   while true do
@@ -215,6 +222,7 @@ function naive.image.original(thumbnail)
   outside("naive.image.original")
   return decoded(lent.original_image(thumbnail))
 end
+naive.image.resolution = lent.image_resolution
 
 naive.paths = require("naive.paths")
 function naive.fs.index(path)
@@ -240,6 +248,9 @@ function naive.restart(opts)
   request("restart", { force = opts.force, data = naive.resources._pack(opts.data) })
 end
 
+naive.bridge = require("naive.bridge")
+guard(naive.bridge, "naive.bridge", { "emit", "on", "handle", "call", "shared" })
+naive.host = require("naive.host")
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
 naive.skills = require("naive.skills")
@@ -675,7 +686,13 @@ naive.terminals.on_toggle = hook("toggle")
 naive.resources = require("naive.resources")(lent, function(spec)
   request("window", spec)
 end)
-naive.tabs = require("naive.tabpages")
+if naive.role == "daemon" then
+  hooks.enter = function() return true end
+  hooks.delete = function() return {} end
+  hooks.toggle = function() end
+else
+  naive.tabs = require("naive.tabpages")
+end
 
 ---@param direction Naive.Split
 function naive.windows.split(direction)

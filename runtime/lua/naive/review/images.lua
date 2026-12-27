@@ -113,7 +113,7 @@ function M.new(changed)
       end
       rows[#rows + 1] = {
         id = "image:" .. item.id .. ":" .. n,
-        line = {}, thread = item.thread, parent = item.parent, report = item.report, file = item.file, hunk = item.hunk,
+        line = {}, thread = item.thread, parent = item.parent, full = item.full, file = item.file, hunk = item.hunk,
         open_image = open, image = image, fit = fit,
       }
     end

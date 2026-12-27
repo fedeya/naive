@@ -1,11 +1,11 @@
 local M = {}
-local offers = {}
-local group = naive.group("suggestions", { clear = true })
+local offers = naive.bridge.shared("suggestions", function() naive.ui.redraw() end)
+---@type table<table, true>
+local dismissed = setmetatable({}, { __mode = "k" })
+local group = naive.group("suggestions", { clear = true, role = "daemon" })
 
 local function clear(event)
-  if not offers[event.session.id] then return end
-  offers[event.session.id] = nil
-  naive.ui.redraw()
+  if offers.get(event.session.uuid) then offers.set(event.session.uuid, nil) end
 end
 group:on("session.before_submit", clear)
 group:on("session.start", clear)
@@ -18,25 +18,24 @@ group:on("session.signal", function(event)
   if s.status ~= "done" or s.background > 0 or s.provider ~= s.conversation_provider then return end
   local text = data.text:match("^%s*(.-)%s*$")
   if text:sub(1, 1) == "/" or text:find("%c") or not text:find("[%w\128-\255]") or text == "…" then return end
-  offers[s.id] = { text = text, provider = s.provider }
-  naive.ui.redraw()
+  offers.set(s.uuid, { text = text, provider = s.provider })
 end)
 
 ---@param session Naive.Session
 ---@return string?, table<string, fun(text: string)>?
 function M.for_draft(session)
   local id = session.id
-  local offer = offers[id]
-  if not offer or session.has_draft or session.status ~= "done" or session.provider ~= offer.provider then return end
+  local offer = offers.get(session.uuid)
+  if not offer or dismissed[offer] or session.has_draft or session.status ~= "done" or session.provider ~= offer.provider then return end
   local accepted = false
   return offer.text, {
     ["<Tab>"] = function(text)
-      if accepted or text ~= "" or offers[id] ~= offer then return end
+      if accepted or text ~= "" or offers.get(session.uuid) ~= offer then return end
       accepted = true
       naive.sessions.set_draft(id, offer.text, { undo = true })
     end,
     ["<Esc>"] = function()
-      if not accepted and offers[id] == offer then offers[id] = nil end
+      if not accepted then dismissed[offer] = true end
     end,
   }
 end

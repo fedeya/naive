@@ -147,6 +147,7 @@ function M.cancel(session, id)
 end
 
 local function arm(seconds)
+  if naive.role == "client" then return naive.bridge.emit("naive.schedules.check") end
   naive.defer(math.max(0, seconds) * 1000, M.check, true)
 end
 
@@ -157,7 +158,7 @@ end
 function M.register(name, action)
   assert(type(name) == "string" and name ~= "" and type(action) == "table" and type(action.run) == "function",
     "Expected a name and an action with run")
-  actions[name] = action
+  actions[name] = naive.role == "client" and { describe = action.describe } or action
 end
 
 ---Do something for a session at a time, repeatedly or once something happens.
@@ -270,6 +271,7 @@ end
 ---a session opens, when a schedule changes and when the timer fires.
 function M.check()
   if naive.g.schedules == false then return end
+  if naive.role == "client" then return naive.bridge.emit("naive.schedules.check") end
   local now, nearest = os.time(), nil
   for _, session in ipairs(naive.sessions.list({ writable = true, link_prefix = prefix })) do
     for _, entry in ipairs(M.list(session)) do
@@ -319,5 +321,8 @@ function M.pick()
   end)
 end
 
-naive.group("schedules", { clear = true }):on("session.enter", function() M.check() end, { desc = "Resume schedules" })
+local group = naive.group("schedules", { clear = true, role = "daemon" })
+group:on("session.enter", function() M.check() end, { desc = "Resume schedules" })
+group:on("daemon.start", function() M.check() end, { desc = "Resume schedules" })
+naive.on_daemon(function() naive.bridge.on("naive.schedules.check", function() M.check() end) end)
 return M
