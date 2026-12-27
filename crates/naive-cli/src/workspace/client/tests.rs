@@ -707,3 +707,46 @@ fn edits_and_terminal_batches_share_one_request_window() {
     assert!(viewer.client.in_flight.is_empty());
     assert!(viewer.client.backlog.is_empty());
 }
+
+#[test]
+fn plugin_frames_follow_queued_edits_without_consuming_request_slots() {
+    use naive_protocol::PluginMessage::PluginEvent;
+    let mut viewer = Viewer::new();
+    let id = viewer.app.workspace_mut().create("/work".into());
+    for i in 0..=REQUEST_WINDOW {
+        assert!(viewer.app.set_link(id, i.to_string(), Some("open".into())));
+    }
+    viewer.sync();
+    for topic in ["edited", "ready"] {
+        viewer
+            .client
+            .send(
+                ClientFrame::Plugin(PluginEvent {
+                    topic: topic.into(),
+                    payload: None,
+                }),
+                &[],
+            )
+            .unwrap();
+    }
+    assert!(viewer.app.set_link(id, "last".into(), Some("open".into())));
+    viewer.sync();
+    for i in 0..REQUEST_WINDOW {
+        assert!(matches!(viewer.request(), C::SetLink { key, .. } if key == i.to_string()));
+    }
+    assert!(viewer.requests.is_empty());
+    viewer.client.acknowledge(1).unwrap();
+    assert!(
+        matches!(viewer.request(), C::SetLink { key, .. } if key == REQUEST_WINDOW.to_string())
+    );
+    for expected in ["edited", "ready"] {
+        let bytes = viewer.requests.try_recv().unwrap();
+        assert!(
+            matches!(naive_protocol::frame::decode(&mut bytes.as_slice()).unwrap(),
+            Some(ClientFrame::Plugin(PluginEvent { topic, .. })) if topic == expected)
+        );
+    }
+    assert!(viewer.requests.is_empty());
+    viewer.client.acknowledge(2).unwrap();
+    assert!(matches!(viewer.request(), C::SetLink { key, .. } if key == "last"));
+}

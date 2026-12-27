@@ -22,7 +22,7 @@ struct Client {
     pending: HashMap<u64, Pending>,
     viewing: HashSet<u64>,
     in_flight: HashSet<u64>,
-    backlog: VecDeque<(u64, Vec<u8>)>,
+    backlog: VecDeque<(Option<u64>, Vec<u8>)>,
     colors: Option<[Option<[u8; 3]>; 2]>,
     terminals: mpsc::UnboundedSender<TerminalCommand>,
 }
@@ -295,22 +295,27 @@ impl Client {
     }
 
     fn send(&mut self, frame: ClientFrame, data: &[u8]) -> io::Result<()> {
-        let bytes = wire::encode(&frame, data)?;
-        if let ClientFrame::Request { id, .. } = frame {
-            if self.in_flight.len() == REQUEST_WINDOW {
-                self.backlog.push_back((id, bytes));
-                return Ok(());
-            }
-            self.in_flight.insert(id);
-        }
-        self.tx.send(bytes).map_err(other)
+        let id = match frame {
+            ClientFrame::Request { id, .. } => Some(id),
+            ClientFrame::Plugin(_) => None,
+        };
+        self.backlog.push_back((id, wire::encode(&frame, data)?));
+        self.flush()
     }
 
     fn acknowledge(&mut self, id: u64) -> io::Result<()> {
-        if self.in_flight.remove(&id)
-            && let Some((next, bytes)) = self.backlog.pop_front()
+        self.in_flight.remove(&id);
+        self.flush()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        while let Some((id, bytes)) = self
+            .backlog
+            .pop_front_if(|(id, _)| id.is_none() || self.in_flight.len() < REQUEST_WINDOW)
         {
-            self.in_flight.insert(next);
+            if let Some(id) = id {
+                self.in_flight.insert(id);
+            }
             self.tx.send(bytes).map_err(other)?;
         }
         Ok(())
