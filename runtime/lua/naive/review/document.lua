@@ -215,6 +215,7 @@ function M.mount(pr)
     key = "review",
     title = "Pull request",
     buffer = doc.buffer,
+    cursorline = true,
     activate_on_click = true,
     filter = pr.report_filter,
     navigate = pr.navigation[doc.buffer],

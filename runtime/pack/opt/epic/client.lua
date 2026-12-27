@@ -586,6 +586,7 @@ local resource = {
             title = "Epic",
             buffer = reply and draft or buffer,
             navigate = reply and reply.navigate,
+            cursorline = true,
             activate_on_click = true,
           },
           ui.text({ { ui.span(naive.str.truncate(help, win.width), "muted") } }, { key = "help", height = 1 }),

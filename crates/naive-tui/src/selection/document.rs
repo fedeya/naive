@@ -4,9 +4,8 @@ use naive_ui::SourceRow;
 
 pub(crate) struct Drag {
     panel: PanelId,
-    generation: i64,
-    revision: u64,
-    anchor: DocumentPoint,
+    id: i64,
+    rows: Vec<(Rect, SourceRow)>,
 }
 
 fn byte(row: &SourceRow, column: u16) -> usize {
@@ -46,40 +45,88 @@ fn hit(hits: &Hits, panel: PanelId, at: Position) -> Option<(u16, &SourceRow, u1
 impl Drag {
     pub fn start(hits: &Hits, origin: Position) -> Option<Self> {
         let panel = hits.panel_at(origin)?;
-        let (_, row, x) = hit(hits, panel, origin)?;
+        let (_, row, _) = hit(hits, panel, origin)?;
         Some(Self {
             panel,
-            generation: row.generation,
-            revision: row.revision,
-            anchor: point(row, byte(row, x)),
+            id: row.drag_id,
+            rows: covered(hits, panel, origin, origin)
+                .map(|(_, rect, r)| (*rect, r.clone()))
+                .collect(),
         })
     }
 }
 
+fn covered(
+    hits: &Hits,
+    panel: PanelId,
+    a: Position,
+    b: Position,
+) -> impl Iterator<Item = &(PanelId, Rect, SourceRow)> {
+    let range = a.y.min(b.y)..=a.y.max(b.y);
+    hits.documents
+        .iter()
+        .filter(move |(id, rect, _)| *id == panel && range.contains(&rect.y))
+}
+
 impl Press<Drag> {
+    pub fn follow_document(&mut self, event: &Event, hits: &Hits) -> Follow {
+        if !self.valid(hits) {
+            return Follow::Dismiss;
+        }
+        let result = self.track(event, |p, at| p.finish(hits, at));
+        if let Follow::Run(Command::ClickItem(panel, _, column)) = result {
+            let Some((rect, Command::Activate(current, Some(key)))) = hits.target_at(self.origin)
+            else {
+                return Follow::Dismiss;
+            };
+            if panel != self.source.panel || *current != panel || self.origin.x - rect.x != column {
+                return Follow::Dismiss;
+            }
+            return Follow::Run(Command::ClickItem(panel, key.clone(), column));
+        }
+        if result == Follow::Redraw
+            && let Some(at) = self.head
+        {
+            self.source.rows.clear();
+            self.source.rows.extend(
+                covered(hits, self.source.panel, self.origin, at)
+                    .map(|(_, rect, r)| (*rect, r.clone())),
+            );
+        }
+        result
+    }
+
     fn endpoint<'a>(&self, hits: &'a Hits, at: Position) -> Option<(u16, &'a SourceRow, u16)> {
         if hits.panel_at(at) != Some(self.source.panel) {
             return None;
         }
         let (y, row, x) = hit(hits, self.source.panel, at)?;
-        (row.generation == self.source.generation && row.revision == self.source.revision)
-            .then_some((y, row, x))
+        (row.drag_id == self.source.id).then_some((y, row, x))
     }
 
     pub fn valid(&self, hits: &Hits) -> bool {
+        let head = self.head.unwrap_or(self.origin);
+        let mut rows = covered(hits, self.source.panel, self.origin, head);
         hits.text_region(self.origin) == Some(self.region)
-            && self.endpoint(hits, self.origin).is_some_and(|(_, row, x)| {
-                row.item.as_ref() == self.source.anchor.item
-                    && row.line == self.source.anchor.line
-                    && row.row_index == self.source.anchor.row_index
-                    && byte(row, x) == self.source.anchor.byte
+            && self.endpoint(hits, self.origin).is_some()
+            && self.endpoint(hits, head).is_some()
+            && self.source.rows.iter().all(|(area, old)| {
+                rows.next().is_some_and(|(_, rect, row)| {
+                    rect == area
+                        && row.drag_id == self.source.id
+                        && (row.revision == old.revision) == (row.generation == old.generation)
+                        && std::sync::Arc::ptr_eq(&row.item, &old.item)
+                        && row.line == old.line
+                        && row.byte == old.byte
+                        && row.row_index == old.row_index
+                        && row.cells == old.cells
+                })
             })
-            && self.head.is_none_or(|at| self.endpoint(hits, at).is_some())
+            && rows.next().is_none()
     }
 
     pub fn active(&self) -> Option<(PanelId, i64)> {
-        self.head
-            .map(|_| (self.source.panel, self.source.generation))
+        self.head.map(|_| (self.source.panel, self.source.id))
     }
 
     fn endpoints<'a>(&self, hits: &'a Hits, head: Position) -> Option<[(&'a SourceRow, usize); 2]> {
@@ -104,8 +151,7 @@ impl Press<Drag> {
         let key = |(row, byte): (&SourceRow, usize)| (row.number, byte);
         for (id, rect, row) in &hits.documents {
             if *id != self.source.panel
-                || row.generation != self.source.generation
-                || row.revision != self.source.revision
+                || row.drag_id != self.source.id
                 || !(lo.0..=hi.0).contains(&rect.y)
             {
                 continue;
@@ -163,8 +209,8 @@ impl Press<Drag> {
         Follow::Run(Command::SelectDocument(
             self.source.panel,
             Box::new(DocumentSelection {
-                generation: self.source.generation,
-                revision: self.source.revision,
+                generation: a.generation,
+                revision: a.revision,
                 anchor: point(a, x),
                 cursor: point(b, y),
             }),
@@ -181,7 +227,7 @@ impl Press<Drag> {
         let b = (cursor.number, y);
         let selected = a.min(b)..=a.max(b);
         for (id, rect, row) in &hits.documents {
-            if *id != self.source.panel || row.generation != self.source.generation {
+            if *id != self.source.panel || row.drag_id != self.source.id {
                 continue;
             }
             if row.row_index.is_some() {
@@ -218,6 +264,7 @@ mod tests {
         let back = app.panels.transcript();
         let area = Rect::new(3, 4, 16, 1);
         let row = SourceRow {
+            drag_id: 1,
             number: 0,
             mapped: false,
             generation: 10,
