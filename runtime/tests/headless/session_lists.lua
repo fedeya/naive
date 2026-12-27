@@ -273,7 +273,9 @@ do
     for _ = 1, 50 do
       app:wait(20)
       got = app:lua("print(table.concat(asked, ' '))"):gsub("\n", "")
-      if #got >= #expected then break end
+      if #got >= #expected then
+        break
+      end
     end
     app:lua("asked = {}")
     assert(got == expected, ("expected %q, found %q"):format(expected, got))

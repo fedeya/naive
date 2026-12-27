@@ -52,7 +52,9 @@ local function moved(expected)
   for _ = 1, 50 do
     app:wait(20)
     got = app:lua("print(table.concat(moves, ' '))"):gsub("\n", "")
-    if #got >= #expected then break end
+    if #got >= #expected then
+      break
+    end
   end
   app:lua("moves = {}")
   assert(got == expected, ("expected %q, found %q"):format(expected, got))
