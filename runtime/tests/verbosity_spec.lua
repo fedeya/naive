@@ -235,3 +235,61 @@ t.describe("Transcript summary", function()
     end
   end)
 end)
+
+t.describe("Agent updates", function()
+  local function update(kind, items, ms)
+    local origin = { kind = kind, data = { agents = { { status = "completed" } } } }
+    return {
+      prompt = { id = "", kind = "prompt", status = "completed", data = { origin = origin } },
+      items = items, duration_ms = ms, status = "done",
+    }
+  end
+
+  t.it("counts automatic turns once and only adds known durations", function()
+    local agent = call("delegate", "completed", "Delegate", "agent")
+    local first = update("naive.messages", { command, message }, 61000)
+    local last = update("naive.results", { tool, agent, message }, 4000)
+    local fold = views.summary(first, view)[1]
+    t.eq({ ui.item(first.prompt), ui.item(command) }, fold.children)
+    t.eq(fold.series, views.summary(last, view)[1].series)
+    local function label(width)
+      return text { summary = fold.series({ first, last }, { width = width }) }
+    end
+    t.eq("Worked for 1m 5s · 2 agent updates · 2 tool calls · 1 delegation", label(88))
+    t.eq("Worked for 1m 5s", label(32))
+    last.duration_ms = nil
+    t.eq("Worked · 2 agent updates · 2 tool calls · 1 delegation", label(80))
+  end)
+
+  t.it("keeps user input, decisions, errors, provider changes and incomplete reports visible", function()
+    local turn = update("naive.results", { message })
+    local function separate()
+      t.eq(ui.item(turn.prompt), views.summary(turn, view)[1])
+    end
+    turn.prompt.data.previous_provider = "codex"
+    separate()
+    turn.prompt.data.previous_provider = nil
+    local agent = turn.prompt.data.origin.data.agents[1]
+    agent.status = "failed"
+    separate()
+    agent.status = "completed"
+    local decision = call("choose", "completed", "Choose", "tool")
+    decision.data = { tool = "naive_request_decision" }
+    turn.items = { command, decision, message }
+    local blocks = views.summary(turn, view)
+    assert(blocks[1].series_end)
+    t.eq("Worked · 1 agent update · 1 tool call", text(blocks[1]))
+    t.eq(ui.item(decision), blocks[2])
+    t.eq(ui.item(message), blocks[3])
+    for _, item in ipairs { prompt, failed, running, call("custom", "completed", "Other", "custom") } do
+      turn.items = { item, message }
+      separate()
+      t.eq(ui.item(item), views.summary(turn, view)[2])
+    end
+    turn.items = {}
+    separate()
+    turn.items = { message }
+    turn.prompt.data.origin.kind = "naive.schedule"
+    separate()
+  end)
+end)

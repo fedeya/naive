@@ -100,9 +100,50 @@ local function duration(ms)
   return ("%dh %dm"):format(seconds // 3600, seconds // 60 % 60)
 end
 
-local function worked_line(ms, calls, edits, width)
-  local parts = { ms and "Worked for " .. duration(ms) or "Worked" }
-  add_counts(parts, calls, edits)
+local actions = { request_decision = true, request_review = true, propose_plan = true, AskUserQuestion = true }
+
+local function interactive(item)
+  local tool = item.kind == "tool" and type(item.data) == "table" and item.data.tool
+  return type(tool) == "string" and actions[tool:gsub("^mcp__naive__", ""):gsub("^naive_", "")]
+end
+
+local function work(item)
+  return item.status == "completed" and (activity[item.kind] or item.kind == "message" or item.kind == "agent")
+    and not interactive(item)
+end
+
+local function coordination_end(turn, answer)
+  if turn.notice or turn.error or turn.prompt.status ~= "completed" then return end
+  if turn.items[answer].status ~= "completed" or (turn.requests and #turn.requests > 0) then return end
+  local data = turn.prompt.data
+  if type(data) ~= "table" or data.previous_provider then return end
+  local origin = data.origin
+  if type(origin) ~= "table" or (origin.kind ~= "naive.results" and origin.kind ~= "naive.messages") then return end
+  local agents = type(origin.data) == "table" and origin.data.agents
+  if type(agents) ~= "table" or #agents == 0 then return end
+  for _, agent in ipairs(agents) do
+    if type(agent) ~= "table" or agent.background then return end
+    if origin.kind == "naive.results" and agent.status ~= "completed" then return end
+  end
+  for i = 1, answer - 1 do
+    local item = turn.items[i]
+    if item.status == "completed" and interactive(item) then return i end
+    if not work(item) then return end
+  end
+  return answer
+end
+
+local function totals(counts, item)
+  if item.kind == "edit" then counts.edits = counts.edits + 1 end
+  if item.kind == "command" or item.kind == "tool" then counts.calls = counts.calls + 1 end
+  if item.kind == "agent" then counts.agents = counts.agents + 1 end
+end
+
+local function worked_line(counts, width)
+  local parts = { counts.ms and "Worked for " .. duration(counts.ms) or "Worked" }
+  if counts.updates then parts[#parts + 1] = plural(counts.updates, "agent update") end
+  add_counts(parts, counts.calls, counts.edits)
+  if counts.agents > 0 then parts[#parts + 1] = plural(counts.agents, "delegation") end
   local room = width - 2 * naive.transcript.gutter - 2
   while #parts > 1 and naive.str.width(table.concat(parts, " · ")) > room do
     table.remove(parts)
@@ -110,36 +151,56 @@ local function worked_line(ms, calls, edits, width)
   return { ui.span(#parts[1] > room and "Worked" or table.concat(parts, " · "), "muted") }
 end
 
+local function last_answer(turn)
+  for i = #turn.items, 1, -1 do
+    if turn.items[i].kind == "message" then return i end
+  end
+end
+
+local function updates(turns, view)
+  local counts = { ms = 0, calls = 0, edits = 0, agents = 0, updates = #turns }
+  for _, turn in ipairs(turns) do
+    counts.ms = counts.ms and turn.duration_ms and counts.ms + turn.duration_ms
+    for _, item in ipairs(turn.items) do
+      if interactive(item) then break end
+      totals(counts, item)
+    end
+  end
+  return worked_line(counts, view.width)
+end
+
 ---@type Naive.TranscriptProjection
 local function turn_summary(turn, view)
   if active[turn.status] then return compact(turn, view) end
   if turn.status ~= "done" then return naive.transcript.views.full(turn, view) end
 
-  local answer
-  for i = #turn.items, 1, -1 do
-    if turn.items[i].kind == "message" then
-      answer = i
-      break
-    end
-  end
-
+  local answer = last_answer(turn)
   local blocks = { ui.item(turn.prompt) }
-  local ms = turn.duration_ms
-  local children, calls, edits = {}, 0, 0
+  local stop = answer == #turn.items and coordination_end(turn, answer)
+  if stop then
+    for i = 1, stop - 1 do blocks[#blocks + 1] = ui.item(turn.items[i]) end
+    local fold = ui.fold {
+      key = "coordination", children = blocks, summary = updates({ turn }, view),
+      series = updates, series_end = stop < answer,
+    }
+    local result = { fold }
+    for i = stop, #turn.items do result[#result + 1] = ui.item(turn.items[i]) end
+    return result
+  end
+  local children, counts = {}, { calls = 0, edits = 0, agents = 0, ms = turn.duration_ms }
   local function flush()
     if #children == 0 then return end
     blocks[#blocks + 1] = ui.fold {
       key = "worked:" .. children[1].source.id,
-      summary = worked_line(ms, calls, edits, view.width),
+      summary = worked_line(counts, view.width),
       children = children,
     }
-    children, calls, edits, ms = {}, 0, 0, nil
+    children, counts = {}, { calls = 0, edits = 0, agents = 0 }
   end
   for i, item in ipairs(turn.items) do
-    if i ~= answer and item.status == "completed" and (activity[item.kind] or item.kind == "message") then
+    if i ~= answer and work(item) then
       children[#children + 1] = ui.item(item)
-      if item.kind == "edit" then edits = edits + 1 end
-      if item.kind == "command" or item.kind == "tool" then calls = calls + 1 end
+      totals(counts, item)
     else
       flush()
       blocks[#blocks + 1] = ui.item(item)

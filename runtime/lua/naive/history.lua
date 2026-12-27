@@ -458,7 +458,62 @@ local function preview(header, item, width)
   end
 end
 
-local function project(state, t, original)
+local function turn_spec(state, t)
+  local prompt = t.prompt_item
+  prompt.index = 0
+  prompt.chunks, prompt.bytes = { t.prompt }, #t.prompt
+  return setmetatable({ prompt = prompt, session = state.session }, { __index = t })
+end
+
+local function blocks(state, t, render, view)
+  local nodes = state.draw(render, turn_spec(state, t), view)
+  assert(type(nodes) == "table" and not nodes.kind, "Expected an array of transcript blocks")
+  local first = nodes[1]
+  if type(first) == "table" and first.kind == "fold" and first.series then
+    assert(type(first.key) == "string" and first.key ~= "", "Expected a nonempty block key")
+    assert(type(first.series) == "function", "Expected a series summary function")
+    return nodes, first
+  end
+  return nodes
+end
+
+local function fold_range(state, order, start)
+  local first = order[start].leading
+  local last, changed, id = start, false, nil
+  for i = start, #order do
+    local t = order[i]
+    if not t.leading or t.leading.key ~= first.key or t.leading.series ~= first.series then
+      break
+    end
+    local old = state.turns[t.run]
+    if old ~= t then
+      changed = true
+    end
+    if not id and old and old.header and old.leading and old.leading.key == first.key then
+      id = old.header
+    end
+    last = i
+    if t.leading.series_end then
+      break
+    end
+  end
+  return {
+    first = start,
+    last = last,
+    changed = changed,
+    id = id or "series/" .. order[start].run .. "/" .. first.key,
+  }
+end
+
+local function copy_turn(t)
+  local copy = {}
+  for k, v in pairs(t) do
+    copy[k] = v
+  end
+  return copy
+end
+
+local function project(state, t, original, group, order)
   local api = naive.transcript
   local width = state.width
   local view = { width = width + 2 * state.margin, window = state.window, session = state.session }
@@ -670,8 +725,9 @@ local function project(state, t, original)
     end
     images()
   end
-  function visit(nodes, parent, path, composed)
-    for _, node in ipairs(nodes) do
+  function visit(nodes, parent, path, composed, start)
+    for i = start or 1, #nodes do
+      local node = nodes[i]
       if not composed then
         current = nil
       end
@@ -700,13 +756,26 @@ local function project(state, t, original)
       end
     end
   end
-  local prompt = t.prompt_item
-  prompt.index = 0
-  prompt.chunks, prompt.bytes = { t.prompt }, #t.prompt
-  local spec = setmetatable({ prompt = prompt, session = state.session }, { __index = t })
-  local nodes = state.draw(original and api.views.full or state.render, spec, view)
-  assert(type(nodes) == "table" and not nodes.kind, "Expected an array of transcript blocks")
-  visit(nodes, nil, prefix)
+  if original or state.render == api.views.full then
+    visit(blocks(state, t, api.views.full, view), nil, prefix)
+  elseif t.failure then
+    error(t.failure)
+  elseif group then
+    if t.header then
+      local turns = {}
+      for i = group.first, group.last do
+        turns[#turns + 1] = turn_spec(state, order[i])
+      end
+      local summary = #turns == 1 and t.leading.summary or state.draw(t.leading.series, turns, view)
+      fold(group.id, nil, summary, true)
+    else
+      ids[group.id] = true
+    end
+    visit(t.leading.children, group.id, prefix .. "fold/" .. t.leading.key .. "/", false)
+    visit(t.nodes, not t.tail and group.id or nil, prefix, false, 2)
+  else
+    visit(t.nodes, nil, prefix)
+  end
   if t.notice then
     text(prefix .. "notice", nil, t.notice, "warning")
   end
@@ -891,17 +960,63 @@ local function sync(state, widths)
     local reflow = not dirty and resized and (t.sensitive or state.columns < (t.minwidth or 0))
     if dirty or t.pending or changed or reflow or (old.index ~= index and state.render ~= api.views.full) then
       if not dirty then
-        local copy = {}
-        for k, v in pairs(old) do
-          copy[k] = v
-        end
-        t = copy
+        t = copy_turn(old)
       end
       t.index = index
+      t.identity = not dirty and old.identity or {}
+      if state.render ~= api.views.full then
+        local view = { width = width + 2 * state.margin, window = state.window, session = state.session }
+        local ok, nodes, first = pcall(blocks, state, t, state.render, view)
+        if ok then
+          t.nodes, t.leading, t.failure = nodes, first, nil
+        else
+          t.nodes, t.leading, t.failure = nil, nil, nodes
+        end
+      end
+    end
+    t.index = index
+    order[index], offsets[t.run] = t, sizes
+  end
+  local group
+  for index, t in ipairs(order) do
+    if group and index > group.last then
+      group = nil
+    end
+    if not group and t.leading then
+      group = fold_range(state, order, index)
+    end
+    local header = group and group.first == index and group.id or nil
+    local parent = group and group.id
+    local tail = group and group.last == index
+    local old = state.turns[t.run]
+    if
+      old ~= t
+      or t.parent ~= parent
+      or t.tail ~= tail
+      or t.header ~= header
+      or header and (group.changed or t.last_run ~= order[group.last].run)
+    then
+      if old == t then
+        t = copy_turn(old)
+        order[index] = t
+      end
+      t.header, t.parent, t.tail = header, parent, tail
+      t.last_run = header and order[group.last].run
       t.rows, t.jobs, t.pending, t.minwidth = {}, {}, nil, 0
       t.sensitive = state.render ~= api.views.full or t.prompt_item.data ~= nil
-      local ok, err = pcall(project, state, t)
+      local ok, err = pcall(project, state, t, false, group, order)
+      if not t.leading then
+        t.nodes = nil
+      end
       if not ok then
+        if group then
+          for i = index + 1, group.last do
+            order[i] = copy_turn(order[i])
+            order[i].leading = nil
+          end
+          group, t.leading, t.nodes = nil, nil, nil
+          t.header, t.parent, t.tail = nil, nil, nil
+        end
         local warning = { id = t.run .. "/warning", lines = { diagnostic(err) } }
         t.rows, t.jobs, t.pending = { warning }, {}, nil
         if not pcall(project, state, t, true) then
@@ -925,14 +1040,12 @@ local function sync(state, widths)
       if t.pending then
         pending = true
       end
-      t.identity = not dirty and old.identity or {}
       changes[#changes + 1] = t
     end
     for _, key in ipairs(t.jobs) do
       state.jobs[key].live = true
     end
-    t.index = #order + 1
-    order[t.index], by_run[t.run], offsets[t.run] = t, t, sizes
+    by_run[t.run] = t
   end
   publish(state, order, not structural and changes or nil)
   state.turns, state.offsets = by_run, offsets
@@ -1012,13 +1125,27 @@ return function(area, opts)
       return false
     end
     return ui.document_action(key, function(ctx)
-      local at = ctx.document:item_bounds(t.rows[1].id)
+      local function first_visible(turn)
+        for _, row in ipairs(turn.rows) do
+          local pos = ctx.document:item_bounds(row.id)
+          if pos then
+            return pos
+          end
+        end
+        if turn.parent then
+          return ctx.document:item_bounds(turn.parent)
+        end
+      end
+      local at = first_visible(t)
       if not at then
         return
       end
       local from = selection and state.order[selection]
       if from then
-        local start = ctx.document:item_bounds(from.rows[1].id)
+        local start = first_visible(from)
+        if not start then
+          return
+        end
         ctx.reader:move(at, { anchor = start, shape = "line" })
       else
         ctx.reader:move(at, { center = true })
@@ -1095,7 +1222,12 @@ return function(area, opts)
       if src and src.item == saved.item and (src.base or 0) <= saved.offset then
         jump = { item = row.id, top_offset = saved.offset - (src.base or 0) }
         if row.parent then
-          jump.folds = { [row.parent] = false }
+          jump.folds = {}
+          local parent = row.parent
+          while parent do
+            jump.folds[parent] = false
+            parent = state.rows[state.index[parent]].parent
+          end
         end
       end
     end

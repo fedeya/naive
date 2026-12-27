@@ -328,4 +328,58 @@ check("resize pool", function()
   wait_for_workers(app)
   app:lua("assert(peak<=4,peak) assert(total==60,total) assert(active==0,active)")
 end)
+check("series in a plugin", function()
+  local app = start([[
+    local function checks(turns)
+      if #turns == 3 then error("invalid series") end
+      return {ui.span("Checks " .. #turns)}
+    end
+    T.render=function(turn, view)
+      if turn.status~="done" then return T.views.full(turn, view) end
+      return {
+        ui.fold{key="checks",summary="Check",series=checks,children={ui.item(turn.prompt)}},
+        ui.item(turn.items[1])
+      }
+    end
+  ]])
+  app:notify("append", { text = "First answer" })
+  app:notify("finish", {})
+  app:submit("Second question")
+  app:notify("append", { text = "Second answer" })
+  app:notify("finish", {})
+  check_history(app, { "Checks 2", "Second answer" })
+  assert(not app:screen():find("First answer"), app:screen())
+  app:submit("Third question")
+  app:notify("append", { text = "Third answer" })
+  app:notify("finish", {})
+  check_history(app, { "invalid series", "Review", "First answer", "Second answer", "Third answer" }, true)
+end)
+check("a review ends the series after the work leading up to it", function()
+  local app = start([[
+    T.render=T.views.summary
+    function update()
+      local report = require("naive.reports").message(naive.sessions.list()[1], "Progress", false)
+      naive.sessions.follow_up(1, report.text, { origin = report.origin })
+    end
+  ]])
+  local function answer(text)
+    app:notify("append", { text = text })
+    app:notify("finish", {})
+  end
+  answer("Checking both clients.")
+  app:lua("update()")
+  answer("Still checking.")
+  app:lua("update()")
+  app:notify("tool", { id = "test", title = "Test", text = "Passed" })
+  app:notify(
+    "tool",
+    { id = "review", kind = "tool", title = "Request review", data = { tool = "naive_request_review" } }
+  )
+  answer("Ready to review.")
+  app:lua("update()")
+  answer("Documentation ready.")
+  check_history(app, { "2 agent updates · 1 tool call", "Request review", "Ready to review.", "Documentation ready." })
+  assert(not app:screen():find("Still checking."), app:screen())
+  assert(select(2, app:screen():gsub("Worked", "")) == 2, app:screen())
+end)
 assert(#failures == 0, table.concat(failures, "\n"))
