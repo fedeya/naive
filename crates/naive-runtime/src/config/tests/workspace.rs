@@ -2951,7 +2951,7 @@ fn document_drags_require_current_source_bytes_even_before_repaint() {
     assert!(app.visual_selection());
     runtime
         .lua
-        .load(r#"assert(require("naive.objects").get().text == "hang")"#)
+        .load(r#"assert(naive.registers.get().text == "hang")"#)
         .exec()
         .unwrap();
 }

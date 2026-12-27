@@ -137,6 +137,21 @@ return function(lent, entry_for)
   end
 
   local updates = setmetatable({}, { __mode = "k" })
+  local policies = setmetatable({}, { __mode = "k" })
+
+  local function same(a, b)
+    return a.item == b.item and a.line == b.line and a.byte == b.byte
+  end
+
+  local function spans(policy, a, b, shape)
+    return policy.shape == shape
+      and (same(a, policy.first) and same(b, policy.last) or same(a, policy.last) and same(b, policy.first))
+  end
+
+  local function exported(text)
+    if type(text) == "string" and utf8.len(text) then return text end
+  end
+
   function lent.commit_reader(ctx)
     local change = updates[ctx]
     if not change then return end
@@ -171,6 +186,8 @@ return function(lent, entry_for)
     opts.follow, opts.navigate, opts.filter = node.follow, jump, node.filter
     local view = lent.mount_reader(data.store, prior, opts)
     local reader = view:state()
+    local policy = prior and policies[prior]
+    if policy and reader.anchor and not reader.moved then policies[view] = policy end
     local at, start = reader.cursor and reader.cursor.index, reader.anchor and reader.anchor.index
     local active = presented[key]
     serial = serial + 1
@@ -195,19 +212,38 @@ return function(lent, entry_for)
       return view:valid() and presented[key] == frame and frame.revision == data.revision
         and frame.map_revision == data.map_revision and not data.entry.disposed
     end
-    local function export(a, b)
+    local function covered(a, b)
       local lines = {}
       for n = math.min(a, b), math.max(a, b) do
         local line = view:line(n)
         lines[#lines + 1] = { item = line.item, line = line.line, text = line.text }
       end
-      local text = node.export_lines(lines)
-      if valid() and type(text) == "string" then return text end
+      return lines
+    end
+    local function export(a, b)
+      local text = node.export_lines(covered(a, b))
+      if valid() then return exported(text) end
+    end
+    local function structured(range, low, high, shape, text)
+      local source = {
+        buffer = buffer, revision = frame.revision, first = position(range.first), last = position(range.last),
+        shape = shape, text = text, lines = covered(view:row(low).number, view:row(high).number),
+      }
+      if range.validate and range.validate(source) ~= true then return end
+      if not valid() then return end
+      local result = range.export(source)
+      if valid() then return exported(result) end
+    end
+    local function export_selection(policy, text)
+      if not spans(policy, reader.anchor, reader.cursor, reader.shape) then return end
+      if not view:covers(policy.view, policy.first, policy.last) then return end
+      return structured(policy.range, math.min(at, start), math.max(at, start), reader.shape, text)
     end
     function spec.copy(selected)
       if not valid() then return end
       if reader.anchor and selected[1] and selected[1].index == math.min(at, start)
         and selected[#selected].index == math.max(at, start) then
+        if policies[view] then return export_selection(policies[view], view:copy()) end
         if node.export_lines and reader.shape == "line" then return export(view:row(at).number, view:row(start).number) end
         return view:copy()
       end
@@ -317,12 +353,13 @@ return function(lent, entry_for)
     local apply
     function frame.drag(motion)
       if not valid() then return end
+      policies[view] = nil
       motion.kind, motion.find = motion.shape, reader.find
       apply(motion)
       return motion.selected
     end
 
-    function spec.input(sequence, row, operator, resume)
+    function spec.input(sequence, row, operator, resume, range)
       if not valid() or row and row.id ~= reader.selected then return end
       local result = lent.source_input(view, sequence)
       if not valid() then return end
@@ -335,25 +372,41 @@ return function(lent, entry_for)
         if resume then resume() end
         return
       end
-      if result then apply(result, operator, resume) end
+      if result then apply(result, operator, resume, range) end
     end
 
-    function apply(result, operator, resume)
-      local modal = naive.modal
+    function apply(result, operator, resume, range)
       if result.put then
-        local value = modal.get(result.register)
-        local policy = modal.list.spec
-        if value then policy.put(value, result.before, result.put) else policy.missing() end
+        local event = naive.dispatch("put", {
+          value = naive.registers.get(result.register), register = result.register,
+          before = result.before, count = result.put, session = naive.windows.session(), buffer = buffer,
+        })
+        if resume and not event.cancelled then resume() end
         return
       end
       if not result.cursor then view:find(result.find); return end
-      if result.last_row and node.export_lines then
+      local policy = range and range.export and range
+      local selected = reader.anchor and policies[view]
+      local last_row = result.last_row
+      if result.text and (policy or selected) then
+        if policy then
+          local low, high, stop = view:locate(policy.first), view:locate(policy.last), policy.last.byte
+          if low > high then low, high, stop = high, low, policy.first.byte end
+          if policy.rule == "exclusive" and result.kind == "character" and stop == 0 then high = high - 1 end
+          last_row = last_row or math.max(low, high)
+          result.text = structured(policy, low, last_row, result.kind, result.text)
+        else
+          last_row = math.max(at, start)
+          result.text = export_selection(selected, result.text)
+        end
+        if not result.text then return end
+      elseif result.last_row and node.export_lines then
         result.text = export(view:row(result.cursor.index).number, view:row(result.last_row).number)
         if not result.text then return end
       end
       local partial = false
-      if not operator and result.last_row then
-        for i = result.cursor.index, result.last_row do
+      if not operator and last_row then
+        for i = result.cursor.index, last_row do
           if view:row(i).preview then partial = true; break end
         end
       end
@@ -368,11 +421,24 @@ return function(lent, entry_for)
         if valid() then view:commit { motion = motion } end
         return
       end
+      if result.anchor and (policy or selected) then
+        local first, last = position(view:row(result.anchor.index)), position(view:row(result.cursor.index))
+        first.byte, last.byte = result.anchor.byte, result.cursor.byte
+        if policy then
+          policies[view] = { range = policy, view = view, first = first, last = last, shape = result.shape }
+        elseif range and range.kind == "range"
+          or not spans({ first = reader.anchor, last = reader.cursor, shape = reader.shape }, first, last, result.shape) then
+          policies[view] = nil
+        end
+      end
       view:commit { motion = motion }
       if result.text then
-        local value = { text = result.text, kind = result.kind, session = naive.windows.session() }
-        modal.yank(value, result.register)
-        require("naive.clipboard").yanked(value, result.register, partial)
+        local session = naive.windows.session()
+        naive.registers.set({ text = result.text, kind = result.kind, session = session }, result.register)
+        naive.emit("yank", {
+          text = result.text, kind = result.kind, register = result.register, partial = partial,
+          session = session, buffer = buffer,
+        })
         result.text = nil
       end
       if resume then resume() end

@@ -60,6 +60,7 @@ end
 
 local function yank(keys, expected)
   app:feed(keys)
+  app:wait(20)
   local value = app:inspect().clipboard
   assert(value == expected, ("%q vs %q\n%s"):format(value, expected, app:screen()))
 end
@@ -352,10 +353,12 @@ require("naive.review").open("https://github.com/example/demo/pull/37")
   assert(select(2, split:gsub("Deployment details", "")) == 1, split)
   bot:feed("5j<CR>yy")
   bot:lua('assert(opened == "https://example.org/preview", tostring(opened))')
+  bot:wait(20)
   assert(bot:inspect().clipboard == "Preview  https://example.org/preview", bot:inspect().clipboard)
   bot:feed("<Tab>X")
   bot:lua('assert(at == "comment:deploy"); naive.windows.focus(first.id)')
   bot:feed("y")
+  bot:wait(20)
   assert(
     bot:inspect().clipboard == "Project: demo\nDeployment: ✓ Ready\nActions: Preview\nUpdated: 12-22 21:11Z",
     bot:inspect().clipboard

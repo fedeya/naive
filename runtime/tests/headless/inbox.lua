@@ -305,6 +305,7 @@ do
   filtered:lua('assert(naive.ui.cursor().anchor); filter = function(id) return id ~= "section" end; naive.ui.redraw()')
   filtered:lua("assert(not naive.ui.cursor().anchor)")
   filtered:feed("<Esc>ggVGy")
+  filtered:wait(20)
   assert(filtered:inspect().clipboard == "first\nlast", filtered:inspect().clipboard)
 end
 

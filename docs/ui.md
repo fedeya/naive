@@ -774,6 +774,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 | `opencode_moves` | Moving the OpenCode session after Naive moves its own. |
 | `sounds` | Input and completion sounds, and the bell of terminals in the background. Use `:sounds` to mute them temporarily instead. |
 | `clipboard` | Copying [text selected with the mouse](#copy-text). |
+| `clipboard.yank` | Copying unnamed [yanks](#registers) to the clipboard, and the notice after a named one. |
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
 | `empty_sessions` | Removing [unused new sessions](projects.md#starting-and-returning) the first time you switch away. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
@@ -790,6 +791,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `terminal.bell` | `terminal` | A program rings the bell, at most four times per second. `terminal` has the fields of `naive.terminals.list()` plus `visible` and `focused`. |
 | `terminal.notification` | `terminal`, `title`, `body` | A program requests a desktop notification with OSC 9 or OSC 777. Treat both strings as untrusted text. The title can be empty. |
 | `selection.finish` | `text` | The mouse button is released after [dragging over text](#copy-text) outside a shared document. |
+| `yank` | `text`, `kind`, `register`, `partial`, `session`, `buffer` | A [yank](#registers) stored its text in a register. A cancelled yank, a deletion and `naive.registers.set` emit nothing. |
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
 | `backend.options` | `backend` | The named backend published its option catalog. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
@@ -841,17 +843,41 @@ naive.group("clipboard", { clear = true }):on("selection.finish", function(event
 end)
 ```
 
-From the keyboard, `y` in a [conversation](#conversation-objects) or a [draft](#draft-inputs) copies to the clipboard as well as to the unnamed register. Use `yia` for an answer longer than the screen. A named register, as in `"ayia`, leaves the clipboard alone, and so does deleting text. To keep yanks inside Naive, remove the hooks that run after them.
+From the keyboard, `y` in a [conversation](#conversation-objects) or a [draft](#draft-inputs) copies to the clipboard as well as to the unnamed register. Use `yia` for an answer longer than the screen. A named register, as in `"ayia`, leaves the clipboard alone, and so does deleting text. A listener of the [`yank` event](#registers) copies the text. To keep yanks inside Naive, remove it.
 
 ```lua
-local modal = require("naive.modal")
-modal.workspace.spec.copied = nil
-modal.text.copied = nil
+naive.group("clipboard.yank"):clear()
 ```
 
 `naive.clipboard.write(text)` works from any action and accepts up to 1 MiB.
 
 Naive asks the terminal you are using to set its clipboard with OSC 52, which also works over SSH. The terminal never confirms it. Some terminals need permission first, tmux needs `set -g set-clipboard on`, and Terminal.app on macOS does not support it. Where it is unavailable, pass the text to a program such as `pbcopy` with [`naive.system`](#run-programs). The style `text.selected` colors this selection and those in Visual mode.
+
+#### Registers
+
+Drafts, documents, conversations and lists share one bank of registers. A plugin reads and writes it with `naive.registers`.
+
+```lua
+naive.registers.set({ text = "cargo test", kind = "line" }, "t")
+local value = naive.registers.get("t")
+naive.group("yank-history", { clear = true }):on("yank", function(event)
+  table.insert(history, { text = event.text, kind = event.kind, session = event.session })
+end)
+```
+
+- `get(name?)` returns a copy of the value, or nil for an empty register. Omit the name for the unnamed register. Named registers go from `a` to `z`.
+- `set(value, name?)` stores a copy. It always updates the unnamed register and also the named one if given. It is unavailable during render. `text` is required and must be valid UTF-8. An invalid value or name raises an error and leaves the registers alone. `kind` is `character` by default. Use `line` or `block` for text that a draft should put in that shape. Other fields are kept.
+- The `yank` event runs as a later action, after the register changes. Use the fields of the event, since another yank can replace the register first. `register` is nil for the unnamed one. `partial` is true if a folded preview hid part of the text. `buffer` is the document, and is absent in a draft. A conversation adds the fields of its [snapshot](#extending-the-modal-editor), such as `uuid`, `first` and `last`. Assigning `copied` in a legacy `naive.modal` spec replaces the event for that surface.
+- Emit the event yourself after `set` if a custom action should count as a yank. It takes the same fields.
+
+In a document, `p` and `P` dispatch a `put` event. The [bundled listener](../runtime/lua/naive/defaults/registers.lua) appends or prepends the text to the draft. Clear its group to replace it everywhere, or map `p` with `{ buffer = buf }` for one document. Set `event.cancelled = true` when nothing was put. That skips the remaining listeners and the rest of a mapping such as `yypj`.
+
+```lua
+naive.group("put", { clear = true }):on("put", function(event)
+  if not event.value then event.cancelled = true return end
+  notes.insert(event.value.text:rep(event.count), event.before)
+end)
+```
 
 #### Ordered events
 
@@ -862,9 +888,10 @@ Use `naive.dispatch(name, event)` when you need the result before continuing. It
 | `session.before_backend_change` | `remember`, `cancelled` | Before changing from `event.from` to `event.to`. Set `remember` to save and restore options by provider. |
 | `session.agent_label` | `label` | While rendering a pending switch. The label defaults to the selected agent’s name. Keep this callback synchronous and free of side effects. |
 | `session.before_prepare` | `source` | Before choosing the directory of a session. Replace the [checkout source](projects.md#where-new-sessions-run) for that session only. |
+| `put` | `cancelled` | `p` or `P` in a [document](#registers). `value` is the register or nil, with `register`, `before`, `count`, `session` and `buffer`. |
 | `session.before_submit` | `text`, `context`, `resume`, `cancelled` | Before sending a new turn, including background follow-ups. A cancelled or failed listener stops delivery and preserves an untouched draft. |
 
-Each event includes a snapshot in `event.session`. Use its ID across waits because focus can change. See [switching agents](backends.md#switching-agents) for an example.
+Each `session` event includes a snapshot in `event.session`. Use its ID across waits because focus can change. See [switching agents](backends.md#switching-agents) for an example.
 
 ### Build your own dialog
 
@@ -1488,7 +1515,7 @@ return ui.document { key = "body", buffer = inbox, navigate = win.state.jump }
 
 - Use `filter(item_id)` on a document mount to include different parts of the same snapshot in each reader. Returning false hides the item and its descendants. Keep the predicate pure and replace the function when the choice changes. The reader checks selection endpoints and covered lines again when the filter changes.
 - Use `decorate(position, width, cell)` on the document for visible-row decoration. It can return a table with `background`, `pixels`, `graphics` or a `suffix` span. The suffix appears after the last wrap if space permits and stays outside the source. Use it for a running clock or live job status.
-- Use `export_lines(lines)` on the document to format a linewise yank, for example a patch or tab-separated table. Each entry gives the logical `item`, `line` and `text`. Return a string or nil to cancel. Character and block copies use source bytes. Set a buffer line's `version` when export metadata can change independently of those bytes. A changed version within a selection invalidates it on refresh.
+- Use `export_lines(lines)` on the document to format a linewise yank, for example a patch or tab-separated table. Each entry gives the logical `item`, `line` and `text`. Return a string or nil to cancel. Character and block copies use source bytes. Set a buffer line's `version` when export metadata can change independently of those bytes. A changed version within a selection invalidates it on refresh. An object can supply [its own export](#structured-exports), which takes priority.
 
 **Media lines.** Use one line for each chart, image or thumbnail. A media line has a single position at byte zero. `j` and `k` cross it in one step each way. `gj`, `gk` and the wheel traverse its visual rows. Logical jumps reveal the whole image up to the viewport height. Clicking any strip targets the same line. The optional single-line UTF-8 `alt` defaults to an empty string. Yanks, selection copies and `export_lines` receive it once. Byte operations such as `slice` see an empty source line.
 
@@ -1527,7 +1554,7 @@ end, { buffer = tests })
 - Use `h l`, `w b e`, `W B E`, `0 ^ $`, `f F t T`, `; ,` and `gg G`. Counts address logical lines with `G` or `gg`. Use `j k` for logical lines and `gj gk` for wrapped rows. Vertical movement remembers a display column across short lines. In a draft, row motions use the displayed labels and map their destinations back to source bytes. A failed find still sets the target for `;` and `,`.
 - Use `v`, `V` or Ctrl-V to select characters, logical lines or a rectangle. Swap ends with `o`. Escape cancels pending keys or exits selection. Try `viw`, `va(`, `yi"`, `y$`, `yy` or `"a2y3w`. Counts multiply up to 9,999. Logical vertical yanks include whole lines. Display row yanks exclude the destination. Folded children are outside the current projection.
 - A refresh invalidates a pending operator. A valid continuation such as `iw` after `y` is discarded as a unit. Press Escape first to start an independent motion that could also complete the old operator.
-- `y` copies the selection to the unnamed register. A character selection on a blank line includes its newline if one exists. A named yank also updates that register and skips the clipboard. Put in the draft with `p` or `"ap` to preserve the shape. In a reader, `p` appends and `P` prepends to an available draft with undo. Neither submits. Edits and dot replay belong to the draft.
+- `y` copies the selection to the unnamed register. A character selection on a blank line includes its newline if one exists. A named yank also updates that register and skips the clipboard. Put in the draft with `p` or `"ap` to preserve the shape. In a reader, `p` appends and `P` prepends to an available draft with undo, unless a plugin [replaces them](#registers). Neither submits. Edits and dot replay belong to the draft.
 - Positions use source bytes at grapheme boundaries. Tabs advance to four-column stops. Copies retain tabs and omit soft wraps. A rectangle includes each grapheme it touches. Replacing a snapshot preserves a selection only if all covered lines have the same identity, order and text. Callbacks receive `ctx.shape` during selection.
 
 **Incremental updates.** Capture the revision when requesting a page or stream update. A plugin can prepend a page and update the tail in one publication.
@@ -1555,7 +1582,7 @@ Use `ui.document { key = "live", buffer = log, follow = true }` to start at the 
 
 Lua owns projections, default keys, actions and clipboard policy. Inbox and Review both need source positions after wrapping, even with gutters, tabs and wide text. Rust supplies a native document view with cell intervals for those positions.
 
-**Mouse selection.** Drag with the left mouse button to select source characters. Releasing copies the same text as a characterwise visual yank to the unnamed register and clipboard, leaving the reader in Visual mode. Extend with `j`, `k` or `w`, swap ends with `o`, yank to a register with `"ay` or clear with `Esc`. A drag skips gutters, prefixes, fills and suffixes and includes an image label once across all its rows. It bypasses `selection.finish`. Escape or loss of focus during a drag cancels it. If the presented reader or buffer revision changes, the drag expires.
+**Mouse selection.** Drag with the left mouse button to select source characters. Releasing copies the same text as a characterwise visual yank to the unnamed register and clipboard, leaving the reader in Visual mode. Extend with `j`, `k` or `w`, swap ends with `o`, yank to a register with `"ay` or clear with `Esc`. A drag skips gutters, prefixes, fills and suffixes and includes an image label once across all its rows. It emits [`yank`](#registers) and bypasses `selection.finish`. Escape or loss of focus during a drag cancels it. If the presented reader or buffer revision changes, the drag expires.
 
 ### Text mappings
 
@@ -1601,6 +1628,29 @@ end, opts)
 ```
 
 A motion moves the cursor, extends the current selection or supplies an operator target. A range replaces a visual selection or supplies an object. Use `character`, `line` or `block` with `inclusive` or `exclusive` for the higher end. Return `ctx:no_target()` to cancel or `ctx:handled()` to consume an action. Double the entire binding (`gQgQ`) to apply the default object, or counted logical lines without a default. Operators receive the selected source in `text` and `source`, its `kind`, the requested `register`, the combined `count` and a zero-based half-open byte `range` with `start` and `end`.
+
+#### Structured exports
+
+A range in a document can say how it is copied. Pass `export` and an optional `validate` as the last argument of `ctx:range`.
+
+```lua
+map({"x", "o"}, "it", function(ctx)
+  local turn = turns[ctx.cursor.item]
+  local version = turn.version
+  local first, last = ctx.document:item_bounds(turn.id)
+  return ctx:range(first, last, "line", "inclusive", {
+    validate = function() return turn.version == version end,
+    export = function(source) return "Assistant: " .. source.text end,
+  })
+end, {buffer = log})
+```
+
+- `yit` and custom operators call `validate(source)` and then `export(source)`. The returned string is the text of the yank. Both run synchronously and receive `buffer`, `revision`, the `first` and `last` positions of the range, `shape`, the plain `text` and the covered `lines`, each with `item`, `line` and `text`.
+- There is no fallback to plain text. If the document is stale, `validate` returns anything but `true`, or `export` fails or returns anything but valid UTF-8 text, nothing is copied. Registers and the clipboard keep their contents and `yank` is not emitted.
+- `vit` attaches the export to the selection of that reader. Updates to other items keep it. `y` cancels if a covered line, its style or version, or a setting of its item changed since the selection. It also cancels if a resize moved an end of the selection or changed the text shown by a folded preview. Changed text, a changed version or a covered line that was hidden also clear the selection.
+- Naive only sees what the reader shows. Use `validate` for data kept elsewhere, such as the body of a folded child.
+- Moving either end or changing the shape discards the export, and `y` copies the plain text. Swapping ends with `o` keeps it. `ui.selection().text` follows the same rules for the whole selection.
+- Ranges in a draft cannot have an export.
 
 Document actions can move the active reader with `ctx.reader:move(pos)`, select an object with `:select(ctx:range(...))`, reveal a position with `:reveal(pos)`, and query or set folds with `:folded(item)` and `:fold(item, closed)`. You can combine these calls in one action. Positions refer to the presented document and the handles expire with the reader. The last move or selection wins, and `:folded()` sees pending fold changes. If the reader expires before the action finishes, the pending changes are discarded. By default, a click places the cursor on the row. Press Enter to run its `<CR>` mapping, or enable `activate_on_click` for item actions. Use `naive.motions.down`, `up`, `row_down` or `row_up` directly as a key destination to bind a primitive.
 
@@ -1951,7 +2001,7 @@ Changing a binding in Lua changes what the engine resolves on the next keystroke
 
 The conversation reader receives turns and the session. Return text or nil. Set `all = true` for all loaded turns or `output = true` for tool bodies. Use `objects.resolve("ia")` inside an action to read an object directly.
 
-An operator takes a snapshot and the optional register name. Snapshots carry `kind` and `text`. Conversation copies also include `session`, `uuid`, `root` and inclusive indices `first` and `last`. Draft selections use `character`, `line` or `block` as their kind. A doubled operator uses its `default` object when available, otherwise the current unit. Counts multiply in `2m3w`. Choose a free operator key, since explicit conversation mappings take priority in normal mode. Use `modal.yank(value, name)` to update the unnamed and optional named register and `modal.get(name)` to read one.
+An operator takes a snapshot and the optional register name. Snapshots carry `kind` and `text`. Conversation copies also include `session`, `uuid`, `root` and inclusive indices `first` and `last`. Draft selections use `character`, `line` or `block` as their kind. A doubled operator uses its `default` object when available, otherwise the current unit. Counts multiply in `2m3w`. Choose a free operator key, since explicit conversation mappings take priority in normal mode. Use [`naive.registers`](#registers) to read or update a register.
 
 #### Visual and operator-pending mappings
 
