@@ -1,6 +1,7 @@
 use mlua::{Error, Result, Table, Value};
 use naive_client::ItemId;
 use naive_ui::{Line, Span};
+
 fn clean(text: String) -> String {
     if text.bytes().all(|b| (0x20..0x7f).contains(&b)) || !text.chars().any(char::is_control) {
         text
@@ -13,7 +14,7 @@ pub(crate) fn item_key(value: Value) -> Result<ItemId> {
     match value {
         Value::String(s) if !s.as_bytes().is_empty() => Ok(ItemId::Text(s.to_str()?.to_string())),
         Value::Integer(i) => Ok(ItemId::Integer(i)),
-        _ => Err(Error::runtime("List items need a string or integer id")),
+        _ => Err(Error::runtime("Expected a string or integer item ID")),
     }
 }
 
@@ -41,7 +42,6 @@ pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
     }
 }
 
-/// Parse image placements once for both list items and workspace text.
 pub(super) fn styled(row: Value) -> Result<Line> {
     let mut line = Line {
         spans: line(row.clone())?,

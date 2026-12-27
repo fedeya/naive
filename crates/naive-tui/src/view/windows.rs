@@ -8,6 +8,7 @@ use naive_client::{Action, AgentEvent, Change, Effect, Msg, PendingKeys, WindowA
 use naive_runtime::{Runtime, config::Source};
 use ratatui::{Terminal, backend::TestBackend};
 
+mod history;
 mod positions;
 
 /// A position in a text.
@@ -1034,7 +1035,10 @@ fn turn_cursor_and_selection_stay_with_the_window() {
     assert!(lines.join("").contains("turns 1–2"), "{lines:?}");
     assert!(lines.last().unwrap().contains("NORMAL"));
     screen.lua(&format!("local s=naive.ui.document_state('@window:{}:naive.history'); assert(s.anchor and s.anchor.item~=s.cursor.item)",left.get()));
-    assert!(screen.app.panels.window(right).unwrap().cursor.is_none());
+    screen.lua(&format!(
+        "local s=assert(naive.ui.document_state('@window:{}:naive.history')); assert(not s.anchor)",
+        right.get()
+    ));
     screen.runtime.update(
         &mut screen.app,
         Msg::Command(Command::Window(WindowAction::Close)),
@@ -1042,8 +1046,11 @@ fn turn_cursor_and_selection_stay_with_the_window() {
     assert_eq!(screen.app.panel(), left);
     let (hits, _) = screen.render(120);
     screen.event(&hits, Event::Key(KeyEvent::from(KeyCode::Esc)));
-    let view = screen.app.panels.window(left).unwrap();
-    assert!(view.cursor.is_none() && view.selection.is_none());
+    screen.render(120);
+    screen.lua(&format!(
+        "local s=assert(naive.ui.document_state('@window:{}:naive.history')); assert(not s.anchor)",
+        left.get()
+    ));
 }
 
 #[test]
@@ -1294,7 +1301,7 @@ fn thinking_blocks_can_be_selected_before_the_summary_arrives() {
     use naive_client::{ItemInfo, ItemSnapshot, ItemStatus};
     let mut screen = Screen::new();
     let run = screen.start("Inspect");
-    for text in ["", "Checking the files"] {
+    for text in ["", "Checking the files\nsecond\nlast"] {
         let change = Change::Item(ItemSnapshot {
             id: "thought".into(),
             info: ItemInfo {
@@ -1320,7 +1327,11 @@ fn thinking_blocks_can_be_selected_before_the_summary_arrives() {
         );
         if !text.is_empty() {
             screen.keys("za");
-            assert!(!screen.render(120).1.join("").contains("Checking the files"));
+            let preview = screen.render(120).1.join("");
+            assert!(!preview.contains("Checking the files"));
+            assert!(preview.contains("second") && preview.contains("last"));
+        } else {
+            assert!(drawn.contains("· Thinking…"), "{drawn}");
         }
     }
 }

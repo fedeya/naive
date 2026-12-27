@@ -18,7 +18,7 @@ For a separate configuration directory, put a `.luarc.json` beside `init.lua`. R
 }
 ```
 
-The global `naive` defaults to `Naive.Host` in editor tooling. Use `Naive.Context` for render callbacks and `Naive.RowState` for list renderers. A [backend](backends.md) runs in a separate Lua state. Its global only exposes JSON helpers and the version. The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) uses `local worker = naive --[[@as Naive.Worker]]` for that view. Annotate a backend table with `---@type Naive.Backend` and its submission handle with `---@param run Naive.Run`.
+The global `naive` defaults to `Naive.Host` in editor tooling. Use `Naive.Context` for render callbacks and `Naive.DocumentItem` for buffer items. A [backend](backends.md) runs in a separate Lua state. Its global only exposes JSON helpers and the version. The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) uses `local worker = naive --[[@as Naive.Worker]]` for that view. Annotate a backend table with `---@type Naive.Backend` and its submission handle with `---@param run Naive.Run`.
 
 Run `lua-language-server --check=. --checklevel=Hint` from the repository root to check the Lua files. Rust still validates plugin input at runtime.
 
@@ -897,7 +897,7 @@ naive.emit("review.ready", { branch = "feature" })
 
 #### Copy text
 
-Drag over a conversation, a terminal, a list or a dialog to copy what you see. Naive shows **Copied** when you release the button. Lines that only wrap on screen are copied whole. Code keeps its tabs and leaves out its margin and line numbers. A table in a reply is copied without its box, or without the names of the columns when a narrow window lists each row. Each row is copied as one line with a tab between its cells, so it pastes into a spreadsheet. A cell that wraps is copied whole, without the address that Naive adds after a link, so the same cells give the same text at any width. A drag that starts and ends in the same column copies only that column, which also selects one cell of several lines. In terminals and dialogs, tabs are copied as spaces. Plain lists are copied row by row as drawn. The selection stays inside the pane where it started, which stands still until you release the button. It cannot reach text outside the visible part. `Esc` cancels it. Clicks on links, folds and sessions act when you release the button.
+Drag over a document, terminal or dialog to copy what you see. Naive shows **Copied** when you release the button. Lines that only wrap on screen are copied whole. Code keeps its tabs and leaves out its margin and line numbers. A table in a reply is copied without its box, or without the names of the columns when a narrow window lists each row. Each row is copied as one line with a tab between its cells, so it pastes into a spreadsheet. A cell that wraps is copied whole, without the address that Naive adds after a link, so the same cells give the same text at any width. A drag that starts and ends in the same column copies only that column, which also selects one cell of several lines. In terminals and dialogs, tabs are copied as spaces. Plain lists are copied row by row as drawn. The selection stays inside the pane where it started, which stands still until you release the button. It cannot reach text outside the visible part. `Esc` cancels it. Clicks on links, folds and sessions act when you release the button.
 
 For these screen selections, a [bundled listener](../runtime/lua/naive/clipboard.lua) decides what to do with the text. Replace it to change the message or to use the text for something else, such as quoting it in the draft.
 
@@ -922,7 +922,7 @@ Naive asks the terminal you are using to set its clipboard with OSC 52, which al
 
 #### Registers
 
-Drafts, documents, conversations and lists share one bank of registers. A plugin reads and writes it with `naive.registers`.
+Drafts and documents share one bank of registers. A plugin reads and writes it with `naive.registers`.
 
 ```lua
 naive.registers.set({ text = "cargo test", kind = "line" }, "t")
@@ -1371,7 +1371,7 @@ Sizes are recalculated on resize. Nested views share rounded cell boundaries. Fo
 | `ui.input { key = "search", height = 1, initial = "", on_submit = search }` | Edit one line. Press `i` or click to edit. `Enter` calls `search(value)`. |
 | `ui.document { key = "results", buffer = results }` | Mount a [shared read-only document](#shared-read-only-documents). |
 | `ui.text({ { label } }, { height = 1 })` | Draw [styled lines with clickable spans](#clickable-text). |
-| `ui.span("Ready", "accent")` | Style text, a list row or an input badge. |
+| `ui.span("Ready", "accent")` | Style text, a document row or an input badge. |
 | `ui.windows { key = "review", resource = ctx.session.conversation }` | Mount a [conversation group](#conversation-windows) or a [live terminal](#terminal-windows). |
 | `ui.surface(id, opts)` | Place a native view using a handle from the render context. |
 
@@ -1425,7 +1425,7 @@ end
 - Give each split a unique, stable `key`. The second child goes to the right by default. Set `direction = "down"` to place it below the first.
 - `size` is the initial width or height of the first child in cells or a fraction of the region (default `0.5`). After a drag or keyboard resize the client remembers the requested cell count by key, including while the split is absent. Both minima default to one cell. Allow one extra cell for the divider. Omit the split in Lua when its minima cannot fit.
 - `naive.windows.in_layout_split()` tells an action whether the focused panel is inside a workspace split. `naive.windows.resize_cells(direction, cells)` moves the nearest visible divider on that axis, starting inside the window group. Dragging preserves focus.
-- Migrate `ui.windows { left = ... }` to a layout split around the group. Place headings in the appropriate column. A root list has its own key and stays outside `naive.windows.list()`. Omit that child in Lua to hide it. The former `companion` field and `on_dismiss` callback are removed.
+- Migrate `ui.windows { left = ... }` to a layout split around the group. Place headings in the appropriate column. A root document has its own key and stays outside `naive.windows.list()`. Omit that child in Lua to hide it. The former `companion` field and `on_dismiss` callback are removed.
 
 ### Composing window contents
 
@@ -1451,7 +1451,7 @@ end)
 
 `render(win, visible)` runs once per visible window in tree order. `win:view()` calls the resource provider. Each window has a stable `id`, a `resource`, its `uri`, a `focused` flag, a local `state` table and its available `width` and `height`. The second argument lists those same windows, including `win`. The [conversation renderer](../runtime/lua/naive/defaults/conversation.lua) uses it with `ctx.last_conversation` to choose one composer for each visible session. Each leaf also reports `zoomed`, and conversations expose `following`, `cursor` and `selection_start`.
 
-Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and draft keys remain workspace-wide. Give each session’s draft a distinct key. Use `projection` for a custom transcript projection.
+Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, documents and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and draft keys remain workspace-wide. Give each session’s draft a distinct key. Use `projection` for a custom transcript projection.
 
 Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](guide.md#conversation-splits).
 
@@ -1634,7 +1634,7 @@ results:replace {
 - `byte` indexes the clean UTF-8 line used by slices and yanks. Tabs separate cells, including empty ones. A newline separates rows. On a cell character, `source_byte` gives the zero-based byte of that character in the original Markdown block. It stays stable through reflow. The list layout reserves a blank row for the hidden header and retains a header cursor there without painting it over a repeated label.
 - Dragging and characterwise visual selection use the same logical endpoints. Borders, padding, repeated labels and appended link addresses have no source intervals. Dragging entirely on those decorations leaves the clipboard unchanged.
 
-**Styled outlines.** A report can keep one snapshot for readers of different widths. The transient list builder shares expansion state and has no source positions. Plain document lines alone cannot express groups of independently actionable items or keep markers out of a selection.
+**Styled outlines.** A report can keep one snapshot for readers of different widths. Each reader tracks its own folds. Group lines into items for independent actions and place markers in the gutter to keep them out of copied text.
 
 ```lua
 local marker = { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted") }
@@ -1900,7 +1900,7 @@ end)
 
 Keep an anonymous handle from `create` to reopen it later. For a named document, use `get_or_create { uri = "tests://suite", render = render }`. The first call supplies the spec. The default scope is the active session. Choose `scope = "client"` to share a model across sessions. A mounted view pins the resource. After the last view of a Lua document closes, the next lookup creates a fresh named resource. Registered schemes own their URIs. Omit the inline renderer when using a registered scheme.
 
-The renderer receives the window’s `id`, `resource`, `width`, `height`, `focused` flag and a private `state` table. Store shared data in a closure and per-window fields such as folds in `win.state`. Return rows or columns of text, lists and local inputs. Include a focusable widget such as a list. Widget keys are local to a window. Capture `win:key("cases")` to address that list from actions using `ui.cursor` or `ui.set_cursor`.
+The renderer receives the window’s `id`, `resource`, `width`, `height`, `focused` flag and a private `state` table. Store shared data in a closure and per-window fields such as folds in `win.state`. Return rows or columns of text, documents and local inputs. Include a focusable widget such as `ui.document`. Widget keys are local to a window. Capture `win:key("cases")` to address that document from actions using `ui.document_state` or `ui.document_action`.
 
 Hiding a window preserves its ID, widgets and state. Closing, replacing or deleting the session retires the affected windows. An optional `on_close(id, state)` runs once per retired window. `naive.resources.states(resource)` maps window IDs to their live state tables, including hidden ones. `naive.resources.visible(resource)` reports whether any copy is visible. If composition fails, the native fallback counts the active conversation and draft as visible whenever their respective panes are shown. Plugin windows stay hidden until their views return.
 

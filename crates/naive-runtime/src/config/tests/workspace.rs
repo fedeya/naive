@@ -1163,7 +1163,10 @@ fn transcript_renderers_receive_only_metadata_and_fail_locally() {
         },
     };
     let text = render_item(runtime, item, 70);
-    assert!(text.contains("Building"), "{text}");
+    assert!(
+        text.contains("Building") && text.contains("bad renderer"),
+        "{text}"
+    );
     assert!(!text.contains("private output"), "{text}");
 }
 

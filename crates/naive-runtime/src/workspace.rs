@@ -52,8 +52,6 @@ fn window_snapshot(
     }
     snapshot.set("zoomed", view.zoomed)?;
     snapshot.set("floating", view.floating)?;
-    snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
-    snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
     Ok(snapshot)
 }
 
@@ -142,12 +140,7 @@ impl Scene {
                 window,
                 session,
                 anchor,
-            }) if app.view_anchor(*window, *session).is_some() == anchor.is_some()
-                && app
-                    .panels
-                    .window(*window)
-                    .and_then(|view| view.cursor)
-                    .is_none() => {}
+            }) if app.view_anchor(*window, *session).is_some() == anchor.is_some() => {}
             Msg::Command(Command::FocusPanel(id))
                 if app.panels.window(app.panels.owner(*id)).is_some()
                     || app.panels.window(app.panels.owner(app.panel())).is_some() =>
@@ -1643,16 +1636,10 @@ pub(super) fn lend<R>(
                         continue;
                     };
                     let snapshot = window_snapshot(lua, app, id, view)?;
-                    snapshot.set(
-                        "anchor_turn",
-                        view.block.or(view.anchor).map(|a| a.turn + 1),
-                    )?;
+                    snapshot.set("anchor_turn", view.anchor.map(|a| a.turn + 1))?;
                     snapshot.set(
                         "anchor_item",
-                        view.block
-                            .or(view.anchor)
-                            .filter(|a| !a.is_display())
-                            .map(|a| a.item),
+                        view.anchor.filter(|a| !a.is_display()).map(|a| a.item),
                     )?;
                     snapshot.set("group", leaf.group)?;
                     snapshot.set("independent", leaf.independent)?;

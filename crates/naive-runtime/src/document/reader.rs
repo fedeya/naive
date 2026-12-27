@@ -166,7 +166,12 @@ impl Layout {
                 if let Some(mapped) = next.first_row(line).checked_add_signed(relative)
                     && mapped < next.rows()
                     && next.line_number(mapped) == line
-                    && source.row_column(row, point.byte).is_none()
+                    && source
+                        .mapped_cells(row)
+                        .is_some_and(|cells| cells.is_empty())
+                    && next
+                        .mapped_cells(mapped)
+                        .is_some_and(|cells| cells.is_empty())
                 {
                     return Some(self.start(base + mapped));
                 }
@@ -551,7 +556,11 @@ impl Reader {
                 .and_then(|p| layout.restore_top(prior?, p));
             let mut start = previous.as_ref().map_or(0, |p| p.row.min(last));
             let current = state.cursor.as_ref().and_then(|point| {
-                if !moved && state.anchor.is_none() && prior?.row(point.row).1.row_index.is_none() {
+                if !moved
+                    && old.is_some_and(|r| !r.explicit)
+                    && state.anchor.is_none()
+                    && prior?.row(point.row).1.row_index.is_none()
+                {
                     layout.restore_top(prior?, point)
                 } else {
                     restore(point)

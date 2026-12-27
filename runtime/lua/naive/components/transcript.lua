@@ -1,6 +1,6 @@
 local ui = require("naive.ui")
 
-local buffer
+local buffer, columns, height
 local function init()
   local welcome = naive.resources.create {
     title = "Welcome",
@@ -20,6 +20,9 @@ return function(ctx, render)
       init()
     end
     local function prepare(widths, _, readers)
+      if columns == widths[1] and height == readers[1].height then
+        return
+      end
       if buffer.revision == 0 then
         naive.keymap.set("n", "<CR>", function()
           require("naive.pickers").new_session()
@@ -36,6 +39,7 @@ return function(ctx, render)
       center("the terminal is dead.", "muted")
       center("yet here you are.", "accent")
       buffer:replace { { id = "welcome", lines = lines } }
+      columns, height = width, readers[1].height
     end
     return ui.document {
       key = "welcome",

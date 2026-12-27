@@ -531,6 +531,11 @@ local function preview(header, item, width)
   end
   local rows = naive.syntax.shell(tail, math.max(1, width - 4))
   for i = math.max(1, #rows - 1), #rows do
+    if item.kind == "thinking" then
+      for _, span in ipairs(rows[i]) do
+        span.style = "muted"
+      end
+    end
     header.lines[#header.lines + 1] =
       { id = "preview" .. i, spans = rows[i], prefix = ui.span(i == #rows and "╰ " or "│ ", "muted") }
   end
@@ -684,13 +689,13 @@ local function project(state, t, original, group, order)
       if state.columns < t.minwidth then
         t.sensitive = true
       end
+      v.live_preview = t.status == "working" and t.items[#t.items] == item
       local rendered = state.draw(renderer, item, v)
-      local closed = not (
-        t.status == "working"
-        and t.items[#t.items] == item
-        and type(item.data) == "table"
-        and item.data.thumbnail
-      )
+      if kind == "thinking" and not item.foldable then
+        text(key, parent, { single_line(rendered.summary) })
+        return
+      end
+      local closed = not (v.live_preview and type(item.data) == "table" and item.data.thumbnail)
       for _, r in ipairs(t.requests or {}) do
         if kind == "edit" and r.kind == "approval" and (not r.data or not r.data.item or r.data.item == item.id) then
           closed = false
@@ -698,13 +703,14 @@ local function project(state, t, original, group, order)
       end
       fold(key, parent, rendered.summary, closed, "▸ ")
       parent = key
-      v.expanded = true
+      v.expanded, v.live_preview = true, false
       local expanded = state.draw(renderer, item, v)
       local header = t.rows[#t.rows]
       header.expanded = single_line(expanded.summary, nil, "▾ ")
       if
-        (kind == "command" or kind == "tool" or kind == "edit")
-        and (item.status == "running" or item.status == "failed" or item.status == "interrupted")
+        (kind == "thinking" and item.status == "running")
+        or ((kind == "command" or kind == "tool" or kind == "edit")
+          and (item.status == "running" or item.status == "failed" or item.status == "interrupted"))
       then
         preview(header, item, state.columns)
       end

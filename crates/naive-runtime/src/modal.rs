@@ -304,7 +304,7 @@ impl Grammar {
             }
             if callback && scope.is_some() {
                 map.retain(|old, _| !key.starts_with(old) && !old.starts_with(&key));
-                map.insert(key.clone(), edit.clone());
+                map.insert(key, edit);
             } else {
                 map.remove(&key);
             }

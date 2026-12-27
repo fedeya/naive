@@ -131,7 +131,7 @@ fn numbered(range: std::ops::Range<usize>) -> String {
         .collect()
 }
 
-fn image_tool(id: &str, text: &str, status: naive_client::ItemStatus) -> Change {
+pub(super) fn image_tool(id: &str, text: &str, status: naive_client::ItemStatus) -> Change {
     use naive_client::{ItemInfo, ItemSnapshot};
     let thumbnail = serde_json::json!({
         "columns": 1, "rows": 1, "rgba": "/wAA/w==", "width": 960, "height": 400,

@@ -86,7 +86,6 @@ map("n", "[t", naive.windows.previous_turn)
 map("n", "]t", naive.windows.next_turn)
 require("naive.defaults.objects")
 
-
 local tabs = require("naive.tabs")
 shared("b", function() naive.g.hide_sidebar = not naive.g.hide_sidebar end, { desc = "Toggle sidebar" })
 shared("B", naive.tabs.toggle_bar, { desc = "Toggle tab bar" })

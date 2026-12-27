@@ -279,14 +279,6 @@ pub enum Command {
     Interrupt(RunId),
     Respond(Response),
     Window(WindowAction),
-    Block {
-        window: WindowId,
-        session: SessionId,
-        target: Anchor,
-        /// The first visible row, or None to follow new output.
-        top: Option<Anchor>,
-        toggle: bool,
-    },
     Read {
         window: WindowId,
         session: SessionId,
@@ -487,13 +479,8 @@ impl App {
     }
 
     pub fn visual_selection(&self) -> bool {
-        match self.focused_list() {
-            Some(list) => list.anchor.is_some(),
-            None => self
-                .panels
-                .window(self.panel())
-                .is_some_and(|view| view.selection.is_some()),
-        }
+        self.focused_list()
+            .is_some_and(|list| list.anchor.is_some())
     }
 
     pub fn focused_list(&self) -> Option<&ListState> {
@@ -662,7 +649,7 @@ impl App {
             };
         }
         let mut redraw = true;
-        let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. } | Command::Block { window, session, .. })
+        let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. })
             if self.view.active == Some(*session) && *window == self.panels.transcript())
             || matches!(
                 &msg,
@@ -890,7 +877,6 @@ impl App {
                     } else if empty {
                         self.resolve_anchor(session);
                     }
-                    self.prune_views(session);
                 }
                 if applied && (finished || loaded) {
                     self.touch_history(session);
@@ -2116,10 +2102,10 @@ impl App {
                 })
                 .map(|i| i.id.clone());
             let positioned = anchor.is_some()
-                || self.panels.views_mut().any(|v| {
-                    v.resource == ResourceId::Conversation(key)
-                        && (v.anchor.is_some() || !v.expanded.is_empty())
-                });
+                || self
+                    .panels
+                    .views_mut()
+                    .any(|v| v.resource == ResourceId::Conversation(key) && v.anchor.is_some());
             if self.projection.workspace.unload_history(key, positioned)
                 && let Some(item) = item
             {
@@ -2356,11 +2342,6 @@ impl App {
                 self.panels.set_anchor(self.panel(), None);
             }
             Command::Normal => {
-                if let Some(view) = self.panels.window_mut(self.panel()) {
-                    view.cursor = None;
-                    view.selection = None;
-                    view.block = None;
-                }
                 self.view.mode = Mode::Normal;
                 self.focus_panel(self.panels.transcript());
             }
@@ -2645,52 +2626,6 @@ impl App {
             Command::Window(action) => {
                 if let Err(reason) = self.window_action(action) {
                     self.view.notice = Some(reason.into());
-                } else if action == WindowAction::PreviousTurn
-                    && let Some(id) = self.view.active
-                {
-                    return self.earlier(id, self.view_anchor(self.panel(), id));
-                }
-            }
-            Command::Block {
-                window,
-                session,
-                target,
-                top,
-                toggle,
-            } => {
-                if self.view.active == Some(session)
-                    && target.offset == 0
-                    && self.view.windows.visible.contains(&window)
-                    && self
-                        .current()
-                        .and_then(|s| s.turns.get(target.turn))
-                        .is_some_and(|turn| {
-                            if target.is_display() {
-                                true
-                            } else if toggle {
-                                target
-                                    .item
-                                    .checked_sub(1)
-                                    .and_then(|i| turn.items.get(i))
-                                    .is_some_and(|item| item.is_foldable())
-                            } else {
-                                target.item <= turn.items.len()
-                            }
-                        })
-                    && let Some(view) = self.panels.window_mut(window)
-                    && view.resource == ResourceId::Conversation(session)
-                {
-                    view.block = Some(target);
-                    view.move_to(top);
-                    view.cursor = None;
-                    view.selection = None;
-                    if toggle && !view.expanded.remove(&target) {
-                        view.expanded.insert(target);
-                    }
-                    self.focus_panel(window);
-                    if !toggle {
-                        return self.earlier(session, top);
-                    }
                 }
             }
             Command::Read {

@@ -756,7 +756,30 @@ function naive.windows.set_turn(cursor, selection)
   assert(selection == nil or (math.type(selection) == "integer" and selection > 0), "expected a selection index")
   local win = naive.windows.current()
   if win and win.state and win.state.set_turn and win.state.set_turn(cursor, selection) then return end
-  request("window", { action = "set_turn", cursor = cursor - 1, selection = selection and selection - 1 })
+  naive.notify("Turn outside loaded history")
+end
+
+local function move_turn(step)
+  local win = naive.windows.current()
+  local at = win and (win.cursor or win.anchor_turn)
+  if not at or not win.state or not win.state.set_turn then return end
+  local anchor = win.selection_start
+  if step == 0 then
+    if anchor then anchor = nil else anchor = at end
+  end
+  win.state.set_turn(math.max(1, at + step), anchor)
+end
+
+function naive.windows.previous_turn()
+  move_turn(-1)
+end
+
+function naive.windows.next_turn()
+  move_turn(1)
+end
+
+function naive.windows.select_turn()
+  move_turn(0)
 end
 
 ---@param amount integer
@@ -774,7 +797,7 @@ function naive.windows.resize_cells(direction, cells)
   request("window", { action = "resize_cells", direction = direction, amount = cells })
 end
 
-for _, action in ipairs({ "swap", "zoom", "previous_turn", "next_turn", "select_turn" }) do
+for _, action in ipairs({ "swap", "zoom" }) do
   naive.windows[action] = function() request("window", { action = action }) end
 end
 

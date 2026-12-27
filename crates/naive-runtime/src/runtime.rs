@@ -2167,13 +2167,6 @@ impl Runtime {
                         direction(&spec.get::<String>("direction")?)?,
                         spec.get("amount")?,
                     ),
-                    "previous_turn" => WindowAction::PreviousTurn,
-                    "next_turn" => WindowAction::NextTurn,
-                    "select_turn" => WindowAction::SelectTurn,
-                    "set_turn" => WindowAction::SetTurn {
-                        cursor: spec.get("cursor")?,
-                        selection: spec.get("selection")?,
-                    },
                     _ => return Err(mlua::Error::runtime("Unknown window action")),
                 }))
             }

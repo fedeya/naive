@@ -534,11 +534,6 @@ fn workspace(
             );
         }
     }
-    for (window, session, at_end) in std::mem::take(&mut hits.settled) {
-        if app.settle_window(window, session, at_end) {
-            hits.redraw_after(std::time::Duration::ZERO);
-        }
-    }
     if let Some(area) = badge {
         mode_badge(palette, frame, app, area, visual);
     }

@@ -1,4 +1,4 @@
-//! Frontend-independent workspace layout and visible list rows.
+//! Frontend-independent workspace layout and visible document rows.
 use naive_client::{App, ItemId, PanelId};
 use std::rc::Rc;
 
