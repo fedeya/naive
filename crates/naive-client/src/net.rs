@@ -145,6 +145,8 @@ pub struct RelayEntry {
 /// address, a query or a header value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayResult {
+    /// The caller disconnected before the upstream sent response headers.
+    pub cancelled: bool,
     pub method: String,
     /// What the caller added to the path, for a relay that forwards paths.
     pub path: Option<String>,

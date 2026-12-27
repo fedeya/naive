@@ -552,6 +552,7 @@
 ---@field on_close? fun() Naive closed it because its session was deleted.
 
 ---@class Naive.RelayResult
+---@field cancelled boolean True if the caller disconnected before the upstream sent response headers.
 ---@field method string
 ---@field path? string What the caller added to the path, without the query. Only with `paths`.
 ---@field status? integer What the upstream answered.

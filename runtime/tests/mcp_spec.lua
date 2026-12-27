@@ -381,6 +381,21 @@ t.describe("MCP servers", function()
     t.eq({ 1, opened[1].url }, { #opened, servers.docs.url })
   end)
 
+  t.it("keeps the last answer when the caller cancels a request", function(app)
+    local opened = relays()
+    naive.mcp.add("docs", { url = "https://example.com/docs", headers = { Authorization = "Bearer secret" } })
+    local ctx = context(app, "/work/shop")
+    naive.mcp.prepare(ctx)
+    local answer = opened[1].spec.on_result
+    answer { method = "POST", status = 200 }
+    local healthy = naive.mcp.status(ctx.session)
+    t.eq(true, healthy.docs.ok)
+    for _, method in ipairs { "POST", "GET" } do
+      answer { method = method, cancelled = true, error = "The caller disconnected" }
+      t.eq(healthy, naive.mcp.status(ctx.session))
+    end
+  end)
+
   t.it("forgets the last answer when it missed some", function(app)
     local opened = relays()
     naive.mcp.add("docs", { url = "https://example.com/docs", headers = { Authorization = "Bearer secret" } })

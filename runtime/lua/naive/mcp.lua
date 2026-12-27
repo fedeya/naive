@@ -209,6 +209,9 @@ local function connect(name, spec, ctx)
   local route = { url = spec.url }
   local options = request(spec, ctx)
   options.on_result = function(result)
+    if result.cancelled then
+      return
+    end
     if result.missed then
       route.last = nil
     end
