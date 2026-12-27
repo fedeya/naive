@@ -132,6 +132,24 @@ return function(lent, entry_for)
   end
 
   local updates = setmetatable({}, { __mode = "k" })
+  local policies = setmetatable({}, { __mode = "k" })
+
+  local function same(a, b)
+    return a.item == b.item and a.line == b.line and a.byte == b.byte
+  end
+
+  local function retain(policy, reader)
+    local a, b = position(reader.anchor), position(reader.cursor)
+    if not policy or not a then return end
+    if not policy.first then
+      policy.first, policy.last, policy.shape = a, b, reader.shape
+      return policy
+    end
+    local first, last = policy.first, policy.last
+    local kept = same(a, first) and same(b, last) or same(a, last) and same(b, first)
+    if kept and policy.shape == reader.shape then return policy end
+  end
+
   function lent.commit_reader(ctx)
     local change = updates[ctx]
     if not change then return end
@@ -155,6 +173,7 @@ return function(lent, entry_for)
     opts.follow, opts.navigate, opts.filter = node.follow, jump, node.filter
     local view = lent.mount_reader(data.store, prior, opts)
     local reader = view:state()
+    policies[view] = retain(prior and policies[prior], reader)
     local at, start = reader.cursor and reader.cursor.index, reader.anchor and reader.anchor.index
     local active = presented[key]
     serial = serial + 1
@@ -178,19 +197,38 @@ return function(lent, entry_for)
       return view:valid() and presented[key] == frame and frame.revision == data.revision
         and frame.map_revision == data.map_revision and not data.entry.disposed
     end
-    local function export(a, b)
+    local function covered(a, b)
       local lines = {}
       for n = math.min(a, b), math.max(a, b) do
         local line = view:line(n)
         lines[#lines + 1] = { item = line.item, line = line.line, text = line.text }
       end
-      local text = node.export_lines(lines)
+      return lines
+    end
+    local function export(a, b)
+      local text = node.export_lines(covered(a, b))
       if valid() and type(text) == "string" then return text end
+    end
+    local function number(pos) return view:row(view:locate(pos)).number end
+    local function structured(range, a, b, shape, text)
+      local source = {
+        buffer = buffer, revision = frame.revision, first = position(range.first), last = position(range.last),
+        shape = shape, text = text, lines = covered(a, b),
+      }
+      if range.validate and not range.validate(source) then return end
+      if not valid() then return end
+      local result = range.export(source)
+      if valid() and type(result) == "string" then return result end
+    end
+    local function export_selection(policy, text)
+      if not view:covers(policy.view, policy.first, policy.last) then return end
+      return structured(policy.range, number(reader.anchor), number(reader.cursor), reader.shape, text)
     end
     function spec.copy(selected)
       if not valid() then return end
       if reader.anchor and selected[1] and selected[1].index == math.min(at, start)
         and selected[#selected].index == math.max(at, start) then
+        if policies[view] then return export_selection(policies[view], view:copy()) end
         if node.export_lines and reader.shape == "line" then return export(view:row(at).number, view:row(start).number) end
         return view:copy()
       end
@@ -297,7 +335,7 @@ return function(lent, entry_for)
 
     frame.activate = spec.on_activate
 
-    function spec.input(sequence, row, operator, resume)
+    function spec.input(sequence, row, operator, resume, range)
       if not valid() or row and row.id ~= reader.selected then return end
       local result = lent.source_input(view, sequence)
       if not valid() then return end
@@ -311,20 +349,34 @@ return function(lent, entry_for)
         return
       end
       if not result then return end
-      local modal = naive.modal
       if result.put then
-        local value = modal.get(result.register)
-        local policy = modal.list.spec
-        if value then policy.put(value, result.before, result.put) else policy.missing() end
+        naive.dispatch("put", {
+          value = naive.registers.get(result.register), register = result.register,
+          before = result.before, count = result.put, session = naive.windows.session(), buffer = buffer,
+        })
         return
       end
       if not result.cursor then view:find(result.find); return end
-      if result.last_row and node.export_lines then
+      local policy = range and range.export and range
+      local selected = reader.anchor and policies[view]
+      if result.text and (policy or selected) then
+        if policy then
+          local a, b, stop = number(policy.first), number(policy.last), policy.last.byte
+          if a > b then a, b, stop = b, a, policy.first.byte end
+          if policy.rule == "exclusive" and b > a
+            and (result.kind == "line" or result.kind == "character" and stop == 0) then b = b - 1 end
+          result.text = structured(policy, a, b, result.kind, result.text)
+        else
+          result.text = export_selection(selected, result.text)
+        end
+        if not result.text then return end
+        policy = policy or selected
+      elseif result.last_row and node.export_lines then
         result.text = export(view:row(result.cursor.index).number, view:row(result.last_row).number)
         if not result.text then return end
       end
       local partial = false
-      if not operator and result.last_row then
+      if not operator and result.last_row and not policy then
         for i = result.cursor.index, result.last_row do
           if view:row(i).preview then partial = true; break end
         end
@@ -341,10 +393,16 @@ return function(lent, entry_for)
         return
       end
       view:commit { motion = motion }
+      if range and range.kind == "range" and result.anchor then
+        policies[view] = policy and { range = policy, view = view } or nil
+      end
       if result.text then
-        local value = { text = result.text, kind = result.kind, session = naive.windows.session() }
-        modal.yank(value, result.register)
-        require("naive.clipboard").yanked(value, result.register, partial)
+        local session = naive.windows.session()
+        naive.registers.set({ text = result.text, kind = result.kind, session = session }, result.register)
+        naive.emit("yank", {
+          text = result.text, kind = result.kind, register = result.register, partial = partial,
+          session = session, buffer = buffer,
+        })
         result.text = nil
       end
       if resume then resume() end

@@ -167,6 +167,46 @@ pub(crate) fn snapshot(lua: &Lua, value: TextSelection) -> Result<Table> {
     Ok(table)
 }
 
+fn copy(lua: &Lua, value: &Table) -> Result<Table> {
+    let table = lua.create_table()?;
+    for pair in value.pairs::<mlua::Value, mlua::Value>() {
+        let (key, value) = pair?;
+        table.raw_set(key, value)?;
+    }
+    Ok(table)
+}
+
+/// The public view of the register bank. Callers never share the stored table.
+fn registers(lua: &Lua, bindings: Rc<Bindings>) -> Result<Table> {
+    let table = lua.create_table()?;
+    let bank = bindings.clone();
+    table.set(
+        "get",
+        lua.create_function(move |lua, name: Option<String>| {
+            bank.get(name.as_deref().map(letter).transpose()?)
+                .map(|value| copy(lua, &value))
+                .transpose()
+        })?,
+    )?;
+    table.set(
+        "set",
+        lua.create_function(move |lua, (value, name): (Table, Option<String>)| {
+            let value = copy(lua, &value)?;
+            if !value.raw_get::<mlua::Value>("text")?.is_string() {
+                return Err(mlua::Error::runtime("Expected register text"));
+            }
+            match value.raw_get::<mlua::Value>("kind")? {
+                mlua::Value::Nil => value.raw_set("kind", "character")?,
+                mlua::Value::String(_) => {}
+                _ => return Err(mlua::Error::runtime("Expected a register kind")),
+            }
+            bindings.yank(value, name.as_deref().map(letter).transpose()?);
+            Ok(())
+        })?,
+    )?;
+    Ok(table)
+}
+
 fn yieldable(lua: &Lua, resolve: Function) -> Result<Function> {
     lua.load(
         r#"
@@ -187,6 +227,7 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
     let module = lua.create_table()?;
     let text = lua.create_table()?;
     module.set("text", text.clone())?;
+    api.set("registers", registers(lua, bindings.clone())?)?;
     let bank = bindings.clone();
     module.set(
         "get",

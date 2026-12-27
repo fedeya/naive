@@ -406,6 +406,21 @@ impl Layout {
         Ok((point.row, n, byte))
     }
 
+    /// Whether the lines between two positions, and the items they belong to,
+    /// are still the ones `old` showed.
+    fn covers(&self, old: &Self, a: &Table, z: &Table) -> Result<bool> {
+        let lines = |layout: &Self| -> Result<_> {
+            let (_, a, _) = layout.address(a)?;
+            let (_, z, _) = layout.address(z)?;
+            Ok((a.min(z), a.max(z)))
+        };
+        let (Ok((first, last)), Ok((start, end))) = (lines(self), lines(old)) else {
+            return Ok(false);
+        };
+        Ok(last - first == end - start
+            && (0..=last - first).all(|d| self.unchanged(first + d, old, start + d)))
+    }
+
     fn position(&self, lua: &Lua, n: usize, byte: usize) -> Result<Table> {
         let (item, i, text) = self.logical(n);
         if !text.is_char_boundary(byte) {
@@ -568,6 +583,12 @@ impl UserData for Reader {
             t.set("text", text)?;
             Ok(Some(t))
         });
+        m.add_method(
+            "covers",
+            |_, r, (old, a, z): (AnyUserData, Table, Table)| {
+                r.layout.covers(&old.borrow::<Self>()?.layout, &a, &z)
+            },
+        );
         m.add_method("locate", |_, r, p: Table| Ok(r.layout.address(&p)?.0 + 1));
     }
 }

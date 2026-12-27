@@ -367,6 +367,7 @@ safe:open("/work/chat")
 safe:submit("Check build")
 safe:notify("approval", { session = 1, text = "Run tests?" })
 safe:feed("<Esc>iabc<Esc>gg0yiw")
+safe:wait(20)
 local clipboard = safe:inspect().clipboard
 assert(clipboard == "abc")
 safe:lua([[
@@ -391,6 +392,7 @@ local function failed(rhs)
   safe:feed("Z")
   assert(safe:inspect().focused == panel, rhs)
   safe:lua("pending()")
+  safe:wait(20)
   assert(safe:inspect().clipboard == clipboard, rhs)
 end
 local function check_edges(adjacent)

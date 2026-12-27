@@ -1,7 +1,7 @@
 local modal = require("naive.modal")
 local spec = modal.list.spec
 spec.visual.x = "ignore"
-spec.copied = require("naive.clipboard").yanked
+spec.copied = require("naive.defaults.registers").yanked
 
 function spec.read(first, last)
   local rows = naive.ui.selection()

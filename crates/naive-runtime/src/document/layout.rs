@@ -295,6 +295,14 @@ impl Layout {
         let (part, row) = self.row(i);
         (&part.item, row.line, self.source.text(n))
     }
+    pub fn unchanged(&self, a: usize, old: &Self, b: usize) -> bool {
+        let (p, r) = self.row(self.source.first_row(a));
+        let (q, s) = old.row(old.source.first_row(b));
+        p.folded == q.folded
+            && p.children == q.children
+            && (Rc::ptr_eq(&p.item, &q.item) && r.line == s.line
+                || p.item.same_settings(&q.item) && p.item.lines[r.line] == q.item.lines[s.line])
+    }
     pub fn same(&self, a: usize, old: &Self, b: usize) -> bool {
         let (x, i, s) = self.logical(a);
         let (y, j, t) = old.logical(b);

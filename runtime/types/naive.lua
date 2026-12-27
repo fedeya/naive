@@ -387,6 +387,19 @@
 ---@field revision integer
 ---@field buffer? Naive.Document
 
+---@class Naive.RangeSource
+---@field buffer Naive.Document
+---@field revision integer
+---@field first Naive.DocumentPosition
+---@field last Naive.DocumentPosition
+---@field shape "character"|"line"|"block"
+---@field text string Plain text of the range.
+---@field lines {item: string, line: string, text: string}[] Whole logical lines that the range touches.
+
+---@class Naive.RangeOptions
+---@field export fun(source: Naive.RangeSource): string? Text for a yank or an operator. Anything but a string cancels it.
+---@field validate? fun(source: Naive.RangeSource): boolean? Runs before the export. A false value cancels.
+
 ---@class Naive.DocumentAction
 ---@field column? integer Panel column for a click.
 ---@field selection? {anchor: Naive.DocumentPosition, head: Naive.DocumentPosition, shape: string}
@@ -398,7 +411,7 @@
 ---@field mode "n"|"x"|"o"
 ---@field register? string
 ---@field motion fun(self: Naive.DocumentAction, to: Naive.DocumentPosition, shape: string, rule: string): table
----@field range fun(self: Naive.DocumentAction, first: Naive.DocumentPosition, last: Naive.DocumentPosition, shape: string, rule: string): table
+---@field range fun(self: Naive.DocumentAction, first: Naive.DocumentPosition, last: Naive.DocumentPosition, shape: string, rule: string, opts?: Naive.RangeOptions): table
 ---@field operator string|fun(self: Naive.DocumentAction, run: fun(value: Naive.OperatorSnapshot), opts?: {default?: string}): table
 ---@field no_target fun(self: Naive.DocumentAction): table
 ---@field handled fun(self: Naive.DocumentAction): table
@@ -680,6 +693,33 @@
 ---@field title string Empty when the program sent only a body.
 ---@field body string
 
+---@class Naive.Register
+---@field text string
+---@field kind? string `character`, `line`, `block` or the name of an object. `character` by default.
+---@field session? integer
+---@field [string] any
+
+---@class Naive.Registers
+---@field get fun(name?: string): Naive.Register? Copy of a register. The unnamed one by default.
+---@field set fun(value: Naive.Register, name?: string) Store a copy in the unnamed register and an optional named one.
+
+---@class Naive.YankEvent
+---@field text string
+---@field kind string
+---@field register? string Nil for the unnamed register.
+---@field partial boolean A folded preview hid part of the text.
+---@field session integer
+---@field buffer? Naive.Document Absent outside documents.
+
+---@class Naive.PutEvent
+---@field value? Naive.Register Nil for an empty register.
+---@field register? string
+---@field before boolean
+---@field count integer
+---@field session integer
+---@field buffer Naive.Document
+---@field cancelled? boolean Skip the remaining listeners.
+
 ---@class Naive.SelectionEvent
 ---@field text string Wrapped rows are joined and line numbers are left out.
 
@@ -748,6 +788,8 @@
 ---| (fun(name: "terminal.bell", callback: fun(event: Naive.TerminalEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "yank", callback: fun(event: Naive.YankEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "put", callback: fun(event: Naive.PutEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.start", callback: fun(event: Naive.StartEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "workspace.focus", callback: fun(event: {attached: boolean, focused: boolean}), opts?: Naive.ListenerOptions): fun())
@@ -785,6 +827,7 @@
 ---@field keymap Naive.Keymap
 ---@field motions table<string, function>
 ---@field modal Naive.Modal
+---@field registers Naive.Registers Shared by drafts, documents, conversations and lists.
 ---@field commands Naive.Commands
 ---@field tools Naive.Tools
 ---@field instructions Naive.Instructions

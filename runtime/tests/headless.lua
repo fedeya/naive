@@ -1989,6 +1989,7 @@ review:lua([[
 ]])
 local function yank(keys, expected)
   review:feed(keys)
+  review:wait(20)
   assert(review:inspect().clipboard == expected, tostring(review:inspect().clipboard) .. "\n" .. review:screen())
 end
 review:lua([[
@@ -2239,10 +2240,12 @@ do
   app:feed("Rghj<CR>")
   assert(app:screen():find("+aaa", 1, true), app:screen())
   app:feed("Gyih")
+  app:wait(20)
   assert(app:inspect().clipboard == "@@ -1 +1 @@\n-old\n+aaa")
   app:feed("gsj<CR>jR<CR>")
   app:lua('assert(opened == "https://github.com/demo/demo/actions/runs/1/job/7")')
   app:feed("gdz4G0viwy")
+  app:wait(20)
   assert(app:inspect().clipboard == "aaa")
   app:feed("V")
   app:lua([[
@@ -2262,6 +2265,7 @@ do
     assert(not naive.ui.cursor().anchor)
     assert(require("naive.objects").get().text == "aaa")
   ]])
+  app:wait(20)
   assert(app:inspect().clipboard == "aaa")
 end
 

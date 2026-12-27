@@ -321,6 +321,11 @@ fn reader_mappings_share_prefixes_with_text_commands() {
 }
 
 #[test]
+fn third_party_objects_export_yanks_through_public_registers() {
+    modal_scenario("registers");
+}
+
+#[test]
 fn visual_draft_mappings_receive_the_selected_graphemes_and_shape() {
     modal_scenario("visual");
 }
