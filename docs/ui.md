@@ -1484,7 +1484,7 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>` or `<Tab>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
 
-**Markdown tables.** A report or a conversation can place a table between ordinary items. Supply one complete Markdown table in place of `lines`. Update the item through the same `replace` or `patch` call. A table can have a `parent`. Put fold controls, gutters and previews on that parent.
+**Markdown tables.** A report or a conversation can place a table between ordinary items. Supply one complete Markdown table in place of `lines`. While streaming, send incomplete tables as `lines` until the table is complete. Update the item through the same `replace` or `patch` call. A table can have a `parent`. Put fold controls, gutters and previews on that parent.
 
 ```lua
 local results = naive.buffers.get_or_create(report, "results")

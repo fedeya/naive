@@ -79,6 +79,7 @@ struct Mapping {
     rows: Vec<std::rc::Rc<[CellInterval]>>,
     positions: Vec<Option<usize>>,
     first: Vec<usize>,
+    fallback: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -355,13 +356,15 @@ impl Document {
 
     /// Append a logical line of a mapped block. Each visual row can visit
     /// several disjoint line-relative byte ranges, in any display order.
-    pub fn append_mapped(&mut self, text: String, rows: Vec<Vec<CellInterval>>) {
-        assert!(!rows.is_empty() && self.segments.is_empty());
+    /// A position with no visible cells uses the fallback row within this line.
+    pub fn append_mapped(&mut self, text: String, rows: Vec<Vec<CellInterval>>, fallback: usize) {
+        assert!(fallback < rows.len() && self.segments.is_empty());
         let base = self.lines.last().map_or(0, |l| l.end() + 1);
         self.has_mapping = true;
         let mapping = self.mapping.get_or_insert_with(Default::default);
         assert_eq!(mapping.rows.len(), self.rows.len());
         mapping.first.push(self.rows.len());
+        mapping.fallback.push(self.rows.len() + fallback);
         mapping.positions.resize(base + text.len() + 1, None);
         for cells in rows {
             for (_, bytes) in &cells {
@@ -558,7 +561,7 @@ impl Document {
             return s.row + s.index.row(p - s.byte);
         }
         if let Some(m) = &self.mapping {
-            return m.positions[p].unwrap_or_else(|| m.first[self.number(p)]);
+            return m.positions[p].unwrap_or_else(|| m.fallback[self.number(p)]);
         }
         let last = self.rows.partition_point(|r| r.start <= p) - 1;
         if self.rows[last].is_empty() && last > 0 && self.rows[last - 1].start == p {
@@ -743,6 +746,7 @@ mod tests {
                 vec![(2..3, 0..1), (6..8, 3..6)],
                 vec![(2..3, 1..2), (6..7, 6..7)],
             ],
+            1,
         );
         let mut intro = Document::default();
         intro.append("x".into(), 10);

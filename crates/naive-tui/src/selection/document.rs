@@ -83,15 +83,26 @@ impl Press<Drag> {
     }
 
     fn endpoints<'a>(&self, hits: &'a Hits, head: Position) -> Option<[(&'a SourceRow, usize); 2]> {
-        let (_, a, _) = self.endpoint(hits, self.origin)?;
+        let (_, a, x) = self.endpoint(hits, self.origin)?;
         let (_, b, y) = self.endpoint(hits, head)?;
         let start = (self.origin.y, self.origin.x);
         let end = (head.y, head.x);
         let (lo, hi) = (start.min(end), start.max(end));
-        let plain = !a.mapped && !b.mapped;
-        let mut first = None;
-        let mut last = None;
-        'rows: for (id, rect, row) in &hits.documents {
+        let exact = |row: &'a SourceRow, column: u16| {
+            if !row.mapped {
+                return Some((row, byte(row, column)));
+            }
+            row.cells
+                .iter()
+                .find(|(cols, _)| cols.contains(&usize::from(column)))
+                .map(|(_, bytes)| (row, bytes.start))
+        };
+        let anchor = exact(a, x);
+        let cursor = exact(b, y);
+        let mut touched = false;
+        let mut bounds = None;
+        let key = |(row, byte): (&SourceRow, usize)| (row.number, byte);
+        for (id, rect, row) in &hits.documents {
             if *id != self.source.panel
                 || row.generation != self.source.generation
                 || row.revision != self.source.revision
@@ -99,44 +110,50 @@ impl Press<Drag> {
             {
                 continue;
             }
+            let mut include = |at| {
+                let point = (row, at);
+                let (first, last) = bounds.get_or_insert((point, point));
+                if key(point) < key(*first) {
+                    *first = point
+                }
+                if key(point) > key(*last) {
+                    *last = point
+                }
+            };
             if row.row_index.is_some() {
-                first.get_or_insert((row, 0));
-                last = Some((row, 0));
-                if plain {
+                touched = true;
+                include(0);
+            }
+            for (cols, bytes) in row.cells.iter() {
+                let left = rect.x + cols.start as u16;
+                let right = rect.x + cols.end as u16;
+                if bytes.is_empty()
+                    || cols.is_empty()
+                    || (rect.y, left) > hi
+                    || (rect.y, right) <= lo
+                {
+                    continue;
+                }
+                touched |= !row.mapped || lo.1 != hi.1 || (left..right).contains(&lo.1);
+                include(bytes.start);
+                if touched && anchor.is_some() && cursor.is_some() {
                     break;
                 }
             }
-            for (cols, bytes) in row.cells.iter() {
-                if !bytes.is_empty()
-                    && !cols.is_empty()
-                    && (!row.mapped
-                        || lo.1 != hi.1
-                        || (rect.x + cols.start as u16..rect.x + cols.end as u16).contains(&lo.1))
-                    && (rect.y, rect.x + cols.start as u16) <= hi
-                    && (rect.y, rect.x + cols.end as u16) > lo
-                {
-                    first.get_or_insert((row, bytes.start));
-                    last = Some((row, bytes.start));
-                    if plain {
-                        break 'rows;
-                    }
-                }
+            if touched && let (Some(a), Some(b)) = (anchor, cursor) {
+                return Some([a, b]);
             }
         }
-        let (first, last) = (first?, last?);
+        if !touched {
+            return None;
+        }
+        let (first, last) = bounds?;
         let (from, to) = if start <= end {
             (first, last)
         } else {
             (last, first)
         };
-        Some([
-            if a.mapped {
-                from
-            } else {
-                (a, self.source.anchor.byte)
-            },
-            if b.mapped { to } else { (b, byte(b, y)) },
-        ])
+        Some([anchor.unwrap_or(from), cursor.unwrap_or(to)])
     }
 
     pub fn finish(&self, hits: &Hits, head: Position) -> Follow {

@@ -24,7 +24,7 @@ pub fn draw(
     );
     let dragging = hits.document_drag == Some((panel, view.generation));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
-        let bg = if !row.geometry.mapped
+        let bg = if (!row.geometry.mapped || !dragging && row.selected_bytes.is_none())
             && row.cursor.is_none()
             && row.selection.is_none()
             && nav.selected == row.key

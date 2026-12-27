@@ -380,12 +380,12 @@ impl Mount {
             }
             let intervals = p.source.mapped_cells(i - base);
             let (cursor, marked, selected_bytes) = if let Some(cells) = intervals {
-                let cursor = (show && current == i)
+                let cursor = (app.panel() == id && current == i)
                     .then(|| {
                         let byte = at - doc.line_start(at);
                         cells
                             .iter()
-                            .find(|(_, b)| b.contains(&byte))
+                            .find(|(cols, b)| !cols.is_empty() && b.contains(&byte))
                             .map(|(cols, _)| cols.clone())
                     })
                     .flatten();

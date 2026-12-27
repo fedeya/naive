@@ -144,3 +144,88 @@ for _, width in ipairs { 90, 52, 34, 24 } do
   empty(width >= 52 and "┌" or "Notes:")
   empty("https")
 end
+
+local function report(markdown)
+  app = naive.headless.new { width = 40, height = 18 }
+  app:open("/work/report")
+  app:feed("<Esc>")
+  app:lua(([[
+    local ui = naive.ui
+    local res = naive.resources.create { render = function() end }
+    local doc = naive.buffers.get_or_create(res, "report")
+    doc:replace {
+      { id = "intro", lines = { { id = "title", text = "Before" } } },
+      { id = "table", markdown_table = %q },
+      { id = "end", lines = { { id = "tail", text = "After" } } },
+    }
+    ui.root(function() return ui.document { key = "report", buffer = doc } end)
+  ]]):format(markdown))
+end
+
+local function drag_both(x, y, u, v, expected)
+  app:drag(x, y, u, v)
+  eq(expected, copied())
+  app:feed("<Esc>")
+  app:drag(u, v, x, y)
+  eq(expected, copied())
+end
+
+local function wrapped()
+  report("| A | Notes |\n|---|---|\n| h1 | h2 |\n| one two three four five six seven | xval |")
+  local x, y = find("┌")
+  local u, v = find("┘")
+  drag_both(x, y, u, v, "A\tNotes\nh1\th2\none two three four five six seven\txval")
+  app:feed("<Esc>")
+  local a, b = find("xval")
+  local c, d = find("seven")
+  drag_both(a, b, c, d, "seven\tx")
+end
+
+local function vertical()
+  report("| A | Notes |\n|---|---|\n| alpha long | uno |\n| beta x | dos |\n| gamma | tres |")
+  local x, y = find("long")
+  drag_both(x, y, x, y + 2, "long\tuno\nbeta x\tdos\ngamma")
+end
+
+local function cursor()
+  report("| A | Notes |\n|---|---|\n| alpha | first |\n| | |\n| beta | last |")
+  local function bg(x, y)
+    for col, row, _, _, color in app:cells() do
+      if col == x and row == y then
+        return color
+      end
+    end
+    error("missing cell")
+  end
+  local x, y = find("A ")
+  local plain = bg(x, y)
+  app:feed("j")
+  assert(bg(x, y) ~= plain, "invisible header cursor\n" .. app:screen())
+  app:feed("jj")
+  local _, last = find("beta")
+  assert(bg(x, last - 1) ~= plain, "invisible empty row")
+  app:feed("l")
+  assert(bg(x, last - 1) ~= plain, "invisible empty row after l")
+  app:feed("Gk")
+  assert(bg(x, last) ~= plain, "invisible last row")
+end
+
+local function empty_header()
+  report("| | |\n|---|---|\n| x | y |")
+  find("x")
+  app:feed("jj0v$y")
+  eq("x\ty", copied())
+end
+
+local function references()
+  report("| [x][r]&#x301; | n |\n|---|---|\n| a | b |\n\n[r]: http://example.test")
+  find("http://example.test")
+  app:feed("j0v$y")
+  eq("x́\tn", copied())
+end
+
+wrapped()
+vertical()
+cursor()
+empty_header()
+references()
