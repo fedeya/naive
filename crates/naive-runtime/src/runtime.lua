@@ -67,6 +67,9 @@ function naive.ui.loader(load, limit)
   end, function(key) return queued[key] ~= nil end
 end
 
+local roles = require("naive.roles")
+naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
+
 ---@class Naive.Pending: Naive.KeyBatch
 ---@field float? Naive.Float
 ---@field close? boolean
@@ -195,6 +198,9 @@ function naive.restart(opts)
   request("restart", { force = opts.force, data = naive.resources._pack(opts.data) })
 end
 
+naive.bridge = require("naive.bridge")
+guard(naive.bridge, "naive.bridge", { "emit", "on", "handle", "call", "shared" })
+naive.host = require("naive.host")
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
 naive.skills = require("naive.skills")
@@ -630,7 +636,13 @@ naive.terminals.on_toggle = hook("toggle")
 naive.resources = require("naive.resources")(lent, function(spec)
   request("window", spec)
 end)
-naive.tabs = require("naive.tabpages")
+if naive.role == "daemon" then
+  hooks.enter = function() return true end
+  hooks.delete = function() return {} end
+  hooks.toggle = function() end
+else
+  naive.tabs = require("naive.tabpages")
+end
 
 ---@param direction Naive.Split
 function naive.windows.split(direction)

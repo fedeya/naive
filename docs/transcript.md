@@ -254,7 +254,7 @@ end
 
 Prefix the kind with the name of your plugin. The data can be any JSON value. The agent keeps the history, so the origin is sent as a short frame before the prompt and comes back when the conversation loads. The agent can read it. Naive leaves it out of the transcript, `naive.sessions.turns` and copied text. A prompt whose origin has no function is shown in full, and so is one that could not be delivered.
 
-The bundled [reports](../runtime/lua/naive/reports.lua) and [schedules](../runtime/lua/naive/schedules.lua) use this. To see the results of [delegated tasks](agent-tools.md#delegate-tasks) as they were sent, set `naive.transcript.origins["naive.results"] = nil`.
+The bundled [reports](../runtime/lua/naive/reports/client.lua) and [schedules](../runtime/lua/naive/schedules.lua) use this. To see the results of [delegated tasks](agent-tools.md#delegate-tasks) as they were sent, set `naive.transcript.origins["naive.results"] = nil`.
 
 ## Tool bodies
 

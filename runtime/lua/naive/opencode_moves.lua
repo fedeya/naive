@@ -1,5 +1,5 @@
 local link = "naive:opencode:move"
-local group = naive.group("opencode_moves", { clear = true })
+local group = naive.group("opencode_moves", { clear = true, role = "daemon" })
 
 group:on("session.moved", function(event)
   local session = event.session

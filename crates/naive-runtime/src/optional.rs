@@ -10,10 +10,13 @@ pub fn entries(runtime: &Path) -> io::Result<BTreeMap<String, (String, String)>>
     let mut entries = BTreeMap::new();
     for entry in fs::read_dir(runtime.join("pack/opt"))? {
         let dir = entry?.path();
-        let path = dir.join("init.lua");
-        if !path.is_file() {
+        let Some(path) = ["init.lua", "client.lua", "daemon.lua"]
+            .map(|file| dir.join(file))
+            .into_iter()
+            .find(|path| path.is_file())
+        else {
             continue;
-        }
+        };
         let name = dir.file_name().unwrap().to_string_lossy();
         if !name
             .bytes()
@@ -54,8 +57,11 @@ mod tests {
         fs::write(opt.join("board/README.md"), "# Board").unwrap();
         fs::create_dir_all(opt.join("plain")).unwrap();
         fs::write(opt.join("plain/init.lua"), "return {}").unwrap();
+        fs::create_dir_all(opt.join("split")).unwrap();
+        fs::write(opt.join("split/daemon.lua"), "-- Only tools\nreturn {}").unwrap();
         let index = entries(root.path()).unwrap();
-        assert_eq!(index.len(), 2);
+        assert_eq!(index.len(), 3);
+        assert_eq!(index["split"].0, "-- Only tools\n");
         assert_eq!(index["board"].0, "-- Notes\n");
         assert_eq!(index["board"].1, "# Board");
         assert!(index["plain"].1.is_empty());

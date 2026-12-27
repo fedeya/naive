@@ -72,3 +72,33 @@ t.it("keeps epic tools off if another plugin owns the resource", function()
   pack.add("naive.epic")
   assert(epic_entry().enabled)
 end)
+
+t.it("sets up both halves of a split package, and only repeats the one that failed", function()
+  local catalog = require("naive.pack")({ board = { line = "", readme = "" } })
+  local calls, fail = {}, true
+  for _, side in ipairs({ "daemon", "client" }) do
+    package.preload["naive.board." .. side] = function()
+      return { setup = function(opts)
+        calls[#calls + 1] = side .. opts.n
+        if side == "daemon" and fail then error("no disk") end
+      end }
+    end
+  end
+  assert(not pcall(catalog.add, "naive.board", { n = 1 }))
+  assert(not catalog.list()[1].enabled)
+  fail = false
+  catalog.add("naive.board", { n = 2 })
+  t.eq({ "client1", "daemon1", "daemon2" }, calls)
+  assert(catalog.list()[1].enabled)
+end)
+
+t.it("adds packages outside of the catalog without listing them", function()
+  local calls = {}
+  package.preload["my-plugin"] = function()
+    return { daemon = function() calls[#calls + 1] = "daemon" end, client = function() calls[#calls + 1] = "client" end }
+  end
+  pack.add("my-plugin")
+  pack.add("my-plugin")
+  t.eq({ "client", "daemon" }, calls)
+  for _, entry in ipairs(pack.list()) do assert(entry.name ~= "my-plugin") end
+end)

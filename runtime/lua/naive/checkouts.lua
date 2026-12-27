@@ -228,46 +228,107 @@ M.on_create = nil
 ---@type fun(id: Naive.SessionId)?
 M.on_submit = naive.sessions.prepare
 
-local approvals = {}
+local bridge = naive.bridge
+local questions = bridge.shared("checkouts.approvals", function() naive.ui.redraw() end)
+---@type table<string, {id: integer, answer: fun(index: integer), review?: fun(answer: fun(index: integer))}>
+local waiting = {}
+local last = 0
 
 ---@class Naive.CheckoutApproval: Naive.RequestSpec
 ---@field session Naive.SessionId
 ---@field description string
+---@field data? unknown What the source passed to its view.
 ---@field open fun(index?: integer)
+
+---Dialogs with the details of an approval, by the name that its source gives.
+---@type table<string, fun(item: Naive.CheckoutApproval, answer: fun(index: integer))>
+M.views = {
+  worktrunk = function(item, answer) require("naive.worktrunk.client")(item, answer) end,
+}
+
+---@param uuid string
+local function forget(uuid)
+  waiting[uuid] = nil
+  if questions.get(uuid) then questions.set(uuid, nil) end
+end
+
+---@param method string
+---@param payload unknown
+local function ask(method, payload)
+  local _, reason = bridge.call(method, payload)
+  if reason then error(reason, 0) end
+end
+
+local items = setmetatable({}, { __mode = "k" })
 
 ---@param session? Naive.Session
 ---@return Naive.CheckoutApproval?
 function M.pending(session)
-  return session and session.status == "preparing" and approvals[session.id] or nil
+  local uuid = session and session.status == "preparing" and session.uuid
+  local question = uuid and questions.get(uuid)
+  if not question then return end
+  if items[question] then return items[question] end
+  local item = {
+    id = "checkout", kind = "approval", session = session.id, title = question.title, description = "",
+    actions = question.actions, data = question.data,
+  }
+  local function answer(index)
+    if questions.get(uuid) ~= question or not item.actions[index] then return end
+    ask("checkouts.answer", { session = uuid, approval = question.id, index = index })
+  end
+  function item.open(index)
+    if questions.get(uuid) ~= question then return end
+    if index then return answer(index) end
+    if not question.view then return waiting[uuid].review(answer) end
+    local view = assert(M.views[question.view], "Unknown approval view: " .. question.view)
+    view(item, answer)
+  end
+  items[question] = item
+  return item
 end
 
 ---Pause a checkout for an inline choice. The detail view can be closed and reopened.
 ---@param session Naive.Session
 ---@param title string
 ---@param actions Naive.RequestAction[]
----@param review fun(answer: fun(index: integer))
+---@param review {view: string, data?: unknown}|fun(answer: fun(index: integer)) A dialog in `views` and its plain data. A function only works in a single process.
 ---@return string
 function M.approval(session, title, actions, review)
-  local id = session.id
+  local uuid = session.uuid
+  local named = type(review) == "table"
+  assert(named or naive.role == "combined", "A daemon cannot open a dialog. Name one of naive.checkouts.views")
   return naive.task.wait(function(done)
-    local item = { id = "checkout", kind = "approval", session = id, title = title, description = "", actions = actions }
+    last = last + 1
+    local entry = { id = last, review = not named and review or nil }
     local function clear()
-      if approvals[id] == item then approvals[id] = nil end
+      if waiting[uuid] == entry then forget(uuid) end
     end
-    local function answer(index)
-      if approvals[id] ~= item or not actions[index] then return end
+    function entry.answer(index)
+      if waiting[uuid] ~= entry or not actions[index] then return end
       clear()
       done(actions[index].id)
     end
-    function item.open(index)
-      if approvals[id] ~= item then return end
-      if index then return answer(index) end
-      review(answer)
-    end
-    approvals[id] = item
+    waiting[uuid] = entry
+    questions.set(uuid, {
+      id = entry.id, title = title, actions = actions,
+      view = named and review.view or nil, data = named and review.data or nil,
+    })
     return clear
   end)
 end
+
+naive.on_daemon(function()
+  bridge.handle("checkouts.answer", function(reply)
+    local entry = waiting[reply.session]
+    if entry and entry.id == reply.approval then entry.answer(reply.index) end
+  end)
+  bridge.handle("checkouts.here", function(uuid)
+    local session = naive.sessions.list({ uuid = uuid })[1]
+    if not session or session.ready then return end
+    forget(uuid)
+    naive.sessions.place(session.id, { cwd = session.root })
+  end)
+end)
 
 ---A program needs its working directory before the first prompt.
 ---@param id Naive.SessionId
@@ -282,8 +343,8 @@ end
 ---@param id Naive.SessionId
 ---@param path string
 function M.prepare(id, path)
-  approvals[id] = nil
   local session = naive.sessions.list({ id = id })[1]
+  if session then forget(session.uuid) end
   local event = naive.dispatch("session.before_prepare", { session = session, source = M.create })
   event.source(path, function(checkout, reason)
     if checkout then return naive.sessions.place(id, checkout) end
@@ -291,13 +352,12 @@ function M.prepare(id, path)
   end, function(step) naive.sessions.report(id, step) end, session)
 end
 
+if naive.role == "client" then M.on_submit, M.created, M.prepare = nil, nil, nil end
+
 ---Stop waiting and use the project itself for the active session.
 function M.here()
   local session = naive.sessions.list({ active = true })[1]
-  if session and not session.ready then
-    approvals[session.id] = nil
-    return naive.sessions.place(session.id, { cwd = session.root })
-  end
+  if session and not session.ready then return ask("checkouts.here", session.uuid) end
   naive.notify("This session already has a directory")
 end
 
