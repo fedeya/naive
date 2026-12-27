@@ -542,6 +542,9 @@ impl App {
         self.storage_failed
     }
 
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.view.notice.take()
+    }
     pub fn notice(&self) -> Option<&str> {
         if self.storage_failed {
             return Some("SQLite error · changes won't be saved");
@@ -1190,11 +1193,13 @@ impl App {
             self.projection.read_only.remove(&id);
         }
     }
-    pub fn clear_title(&mut self, id: SessionId) {
+    pub fn clear_title(&mut self, id: SessionId) -> bool {
         if self.claim(id) {
             self.projection.workspace.clear_title(id);
             self.projection.organized += 1;
+            return true;
         }
+        false
     }
     pub fn read_only(&self, id: SessionId) -> bool {
         self.reserved(id)
@@ -1339,6 +1344,48 @@ impl App {
         naive_core::resolve(specs, &layers)
     }
 
+    pub fn change_backend(
+        &mut self,
+        session: SessionId,
+        backend: String,
+        remember: bool,
+        options: Settings,
+    ) -> Option<Effect> {
+        let switching = self.backend(session) != backend;
+        if !switching && options.is_empty() {
+            return Some(Effect::None);
+        }
+        if !self.claim(session) {
+            return None;
+        }
+        let source = (remember || !switching).then_some(session);
+        if !self.valid_options(&backend, source, &options) {
+            self.view.notice = Some("These options are no longer available".into());
+            return None;
+        }
+        if switching
+            && !self
+                .projection
+                .workspace
+                .set_backend(session, backend, remember)
+        {
+            self.view.notice =
+                Some("Wait for the current turn to finish before switching agents".into());
+            return None;
+        }
+        for (key, value) in options {
+            self.projection.workspace.set_option(session, key, value);
+        }
+        if !switching {
+            return Some(Effect::None);
+        }
+        if let Some(error) = self.projection.offline.get(self.backend(session)) {
+            self.view.notice = Some(error.clone());
+        } else if self.capabilities(session).is_none() {
+            return Some(Effect::Connect(self.backend(session).to_owned()));
+        }
+        Some(Effect::None)
+    }
     fn valid_options(&self, backend: &str, id: Option<SessionId>, options: &Settings) -> bool {
         if options.is_empty() {
             return true;
@@ -2164,36 +2211,9 @@ impl App {
                 remember,
                 options,
             } => {
-                let switching = self.backend(session) != backend;
-                if (!switching && options.is_empty()) || !self.claim(session) {
-                    return Effect::None;
-                }
-                let source = (remember || !switching).then_some(session);
-                if !self.valid_options(&backend, source, &options) {
-                    self.view.notice = Some("These options are no longer available".into());
-                    return Effect::None;
-                }
-                if switching
-                    && !self
-                        .projection
-                        .workspace
-                        .set_backend(session, backend, remember)
-                {
-                    self.view.notice =
-                        Some("Wait for the current turn to finish before switching agents".into());
-                    return Effect::None;
-                }
-                for (key, value) in options {
-                    self.projection.workspace.set_option(session, key, value);
-                }
-                if !switching {
-                    return Effect::None;
-                }
-                if let Some(error) = self.projection.offline.get(self.backend(session)) {
-                    self.view.notice = Some(error.clone());
-                } else if self.capabilities(session).is_none() {
-                    return Effect::Connect(self.backend(session).to_owned());
-                }
+                return self
+                    .change_backend(session, backend, remember, options)
+                    .unwrap_or(Effect::None);
             }
             Command::Submit if self.field_focused() => {
                 return self.dispatch(Command::Input(self.panel(), InputAction::Submit));

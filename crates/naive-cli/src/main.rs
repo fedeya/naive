@@ -498,6 +498,9 @@ async fn event_loop(
                 )
             )]
             Effect::Agent(mut action) => {
+                if shared && matches!(action, naive_client::Action::Submit(_)) {
+                    connections.hub.publish(app, &mut runtime);
+                }
                 #[cfg(unix)]
                 if let naive_client::Action::Submit(submit) = &mut action {
                     match agent_config(&runtime, app, submit.run.session) {

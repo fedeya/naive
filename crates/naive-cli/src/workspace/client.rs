@@ -5,13 +5,12 @@ use naive_protocol::{SessionStatus as S, Terminal};
 use naive_runtime::{Role, config};
 use naive_tui::{Farewell, TerminalCommand, Tui};
 use tokio::{
-    io::AsyncWriteExt,
     net::UnixStream,
     time::{Instant, sleep_until},
 };
 
 struct Client {
-    tx: Sender,
+    tx: mpsc::Sender<Vec<u8>>,
     next: u64,
     known: HashMap<Uuid, SessionSummary>,
     queued: HashSet<Uuid>,
@@ -19,6 +18,8 @@ struct Client {
     subscriptions: HashSet<Uuid>,
     runs: HashMap<Uuid, usize>,
     pending: HashMap<u64, Pending>,
+    viewing: HashSet<u64>,
+    colors: Option<[Option<[u8; 3]>; 2]>,
     terminals: mpsc::UnboundedSender<TerminalCommand>,
 }
 enum Pending {
@@ -40,13 +41,10 @@ pub async fn attach(
         id: 0,
         request: C::Hello(naive_protocol::VERSION),
     };
-    if stream.write_all(&wire::encode(&hello, &[])?).await.is_err() {
-        return Ok(None);
-    }
-    let welcome = match wire::read::<E>(&mut stream).await {
-        Ok(E::Reply { id: 0, result }) => result.map_err(other)?,
-        Err(_) => return Ok(None),
-        _ => return Err(other("Invalid daemon handshake")),
+    let welcome = match crate::daemon::handshake(&mut stream, &hello).await {
+        Ok(result) => result.map_err(other)?,
+        Err(_) if restart.is_some() => return Ok(None),
+        Err(e) => return Err(e),
     };
     let R::Welcome {
         version,
@@ -60,7 +58,7 @@ pub async fn attach(
         return Err(other("Missing workspace"));
     };
     if !naive_protocol::compatible(version) {
-        return Err(other("Incompatible workspace"));
+        return Err(crate::daemon::incompatible());
     }
     if let Ok(inside) = std::env::var("NAIVE_SOCKET")
         && capabilities.contains(&format!("control:{inside}"))
@@ -91,6 +89,8 @@ pub async fn attach(
         subscriptions: HashSet::new(),
         runs: HashMap::new(),
         pending: HashMap::new(),
+        viewing: Default::default(),
+        colors: None,
         terminals: commands,
     };
     for s in sessions {
@@ -99,9 +99,7 @@ pub async fn attach(
     for p in providers {
         provider(&mut runtime, &mut app, p);
     }
-    for t in terminals {
-        client.request(C::AttachTerminal(t.id), None)?;
-    }
+
     let first = app
         .live_sessions()
         .max_by_key(|s| s.updated_at)
@@ -116,7 +114,8 @@ pub async fn attach(
                     E::Reply {
                         result: Ok(R::TerminalOpened(t)),
                         ..
-                    } => t.len,
+                    }
+                    | E::TerminalReset(t) => t.len,
                     E::Reply {
                         result: Ok(R::File { len, .. }),
                         ..
@@ -147,6 +146,9 @@ pub async fn attach(
     let (mut connections, mut tui) =
         server::Connections::open(server::Listener::Once(Some(server_side)), None)?;
     tui.appearance = config.appearance;
+    for t in terminals {
+        register(&mut app, &mut tui, t);
+    }
     let ui = async {
         let mut frames = Frames::default();
         let mut processes = crate::process::Processes::new();
@@ -172,6 +174,11 @@ pub async fn attach(
                 && let Err(reason) = tui.copy(text)
             {
                 app.notify(reason.into());
+            }
+            let colors = Tui::terminal_colors(&runtime);
+            if client.colors != Some(colors) {
+                client.colors = Some(colors);
+                client.request(C::TerminalColors(colors), None)?;
             }
             client.sync(&app)?;
             match update.effect {
@@ -201,6 +208,7 @@ pub async fn attach(
                 }
                 if frames.take_due(Instant::now()) {
                     tui.draw(&mut app, &mut runtime);
+                    client.sync_terminals(&app, &mut tui)?;
                 }
                 let timer = runtime.next_timer().map(Instant::from_std);
                 tokio::select! {
@@ -219,7 +227,7 @@ pub async fn attach(
                         E::Restart(path, data) => return Ok(Some(Farewell::Restart(path.0, data))),
                         event => break client.event(&mut app, &mut runtime, &mut tui, event, bytes)?
                     },
-                    command = tui.next_command(&mut app) => match command {
+                    command = tui.next_command(&mut app), if !tui.awaiting_terminal(&app) => match command {
                         Some(command) => break Msg::Command(command),
                         None => frames.request(Instant::now(), true),
                     }
@@ -233,6 +241,16 @@ pub async fn attach(
         result = crate::attach::attach(console) => result,
         result = connection => { result?; Err(other("Naive stopped unexpectedly")) }
     }
+}
+fn register(app: &mut App, tui: &mut Tui, t: Terminal) {
+    app.register_terminal(
+        t.id,
+        TerminalSpec {
+            cwd: t.cwd.0,
+            argv: t.argv,
+        },
+    );
+    tui.terminal_process(app, t.id, t.title);
 }
 fn provider(runtime: &mut Runtime, app: &mut App, p: Provider) {
     runtime.update(
@@ -328,6 +346,22 @@ impl Client {
             .advertise(id, advertised, setup, s.background);
         self.known.insert(s.uuid, s);
         id
+    }
+    fn sync_terminals(&mut self, app: &App, tui: &mut Tui) -> io::Result<()> {
+        for terminal in app.terminals() {
+            let ResourceId::Terminal(id) = terminal.resource else {
+                continue;
+            };
+            if app.terminal_visible(terminal.resource) {
+                if self.viewing.insert(id) {
+                    self.request(C::AttachTerminal(id), None)?;
+                }
+            } else if self.viewing.remove(&id) {
+                tui.detach_terminal(id);
+                self.request(C::DetachTerminal(id), None)?;
+            }
+        }
+        Ok(())
     }
     fn sync(&mut self, app: &App) -> io::Result<()> {
         for s in app.sessions() {
@@ -433,7 +467,9 @@ impl Client {
             }
             self.known.insert(uuid, new);
             for request in requests {
-                self.request(request, None)?;
+                let pending = matches!(request, C::Submit { .. })
+                    .then(|| Pending::Submit(s.latest().unwrap().id));
+                self.request(request, pending)?;
             }
         }
         let focus = app.current().map(|s| s.uuid);
@@ -517,6 +553,7 @@ impl Client {
                         }
                     }
                     Action::Submit(s) => {
+                        self.runs.remove(&session);
                         return self.request(
                             C::Submit {
                                 session,
@@ -549,6 +586,53 @@ impl Client {
             Effect::Ui(_) => unreachable!(),
         }
     }
+    fn withdraw_pending(&self, app: &mut App, id: SessionId) {
+        for pending in self.pending.values() {
+            if let Pending::Submit(run) = pending
+                && run.session == id
+            {
+                app.workspace_mut().withdraw_submission(*run);
+            }
+        }
+    }
+    fn replay(
+        &mut self,
+        app: &mut App,
+        tui: &mut Tui,
+        terminal: Terminal,
+        bytes: &[u8],
+        pending: Option<Pending>,
+    ) -> io::Result<()> {
+        let Terminal {
+            id,
+            cwd,
+            argv,
+            size,
+            title,
+        } = terminal;
+        if matches!(pending, Some(Pending::Terminal(_))) {
+            self.viewing.insert(id);
+        } else if !self.viewing.contains(&id) {
+            return Ok(());
+        }
+        let spec = TerminalSpec { cwd: cwd.0, argv };
+        tui.attach_terminal(id, terminal::grid(size), self.terminals.clone(), bytes)?;
+        app.register_terminal(id, spec.clone());
+        tui.terminal_process(app, id, title);
+        if let Some(Pending::Terminal(placement)) = pending {
+            let split = match placement {
+                TerminalPlacement::NewSplit(s) | TerminalPlacement::Split(s) => Some(s),
+                _ => None,
+            };
+            if let Err(reason) = app.show_terminal(
+                spec,
+                TerminalPlacement::Resume(ResourceId::Terminal(id), split),
+            ) {
+                app.notify(reason.into());
+            }
+        }
+        Ok(())
+    }
     fn event(
         &mut self,
         app: &mut App,
@@ -558,6 +642,9 @@ impl Client {
         bytes: Vec<u8>,
     ) -> io::Result<Msg> {
         match event {
+            E::TerminalReset(snapshot) => {
+                self.replay(app, tui, snapshot.terminal, &bytes, None)?;
+            }
             E::Reply { id, result } => {
                 let pending = self.pending.remove(&id);
                 match (result, pending) {
@@ -588,44 +675,21 @@ impl Client {
                         }
                     }
                     (Err(reason), Some(Pending::Submit(run))) => {
-                        return Ok(Msg::Agent(AgentEvent::Turn {
-                            run,
-                            change: naive_client::Change::Finished(naive_client::Outcome::Failed(
-                                reason,
-                            )),
-                        }));
+                        let uuid = app.sessions()[run.session.index()].uuid;
+                        app.workspace_mut().withdraw_submission(run);
+                        self.queued.remove(&uuid);
+                        if self.subscriptions.contains(&uuid) {
+                            self.request(C::SubscribeSession(uuid), None)?;
+                        }
+                        if self.runs.contains_key(&uuid) {
+                            app.notify("Another client submitted first · draft restored".into());
+                        } else {
+                            app.notify(reason);
+                        }
                     }
                     (Err(reason), _) => app.notify(reason),
                     (Ok(R::TerminalOpened(snapshot)), pending) if !snapshot.exited => {
-                        let Terminal {
-                            id,
-                            cwd,
-                            argv,
-                            size,
-                            ..
-                        } = snapshot.terminal;
-                        let spec = TerminalSpec { cwd: cwd.0, argv };
-                        tui.attach_terminal(
-                            id,
-                            terminal::grid(size),
-                            self.terminals.clone(),
-                            &bytes,
-                        )?;
-                        app.register_terminal(id, spec.clone());
-                        if let Some(Pending::Terminal(placement)) = pending {
-                            let split = match placement {
-                                TerminalPlacement::NewSplit(s) | TerminalPlacement::Split(s) => {
-                                    Some(s)
-                                }
-                                _ => None,
-                            };
-                            if let Err(reason) = app.show_terminal(
-                                spec,
-                                TerminalPlacement::Resume(ResourceId::Terminal(id), split),
-                            ) {
-                                app.notify(reason.into());
-                            }
-                        }
+                        self.replay(app, tui, snapshot.terminal, &bytes, pending)?;
                     }
                     (Ok(R::SessionSnapshot(snapshot)), _) => {
                         let uuid = snapshot.session;
@@ -634,7 +698,12 @@ impl Client {
                                 .pending
                                 .values()
                                 .any(|p| matches!(p,Pending::Submit(run) if run.session==id));
-                            if !submitting || snapshot.live.is_some() {
+                            if !submitting
+                                || snapshot.live.is_some()
+                                || snapshot.queued_prompt.is_some()
+                            {
+                                self.withdraw_pending(app, id);
+                                self.runs.remove(&uuid);
                                 app.workspace_mut().replace_history(
                                     id,
                                     snapshot.turns,
@@ -692,6 +761,7 @@ impl Client {
             E::ProviderUpdated(p) => provider(runtime, app, p),
             E::TurnStarted(uuid, live) => {
                 if let Some(id) = app.session_by_uuid(uuid) {
+                    self.withdraw_pending(app, id);
                     self.runs.insert(uuid, live.live().run().index);
                     if app.sessions()[id.index()].queued() {
                         let n = app.sessions()[id.index()].has_older();
@@ -715,6 +785,18 @@ impl Client {
             }
             E::AgentEvent(uuid, mut e) => {
                 if let Some(id) = app.session_by_uuid(uuid) {
+                    match &e {
+                        AgentEvent::Title { .. } | AgentEvent::History { .. } => {}
+                        AgentEvent::Turn { run, .. }
+                        | AgentEvent::Signal { run, .. }
+                        | AgentEvent::Background { run, .. }
+                        | AgentEvent::Context { run, .. }
+                        | AgentEvent::Directory { run, .. } => {
+                            if self.runs.get(&uuid) != Some(&run.index) {
+                                return Ok(Msg::Wake);
+                            }
+                        }
+                    }
                     let s = &app.sessions()[id.index()];
                     let run = if matches!(
                         e,
@@ -751,13 +833,15 @@ impl Client {
                 runtime.receive_plugin(None, &message).map_err(other)?;
                 return Ok(Msg::Timer);
             }
-            E::TerminalOpened(t) => self.request(C::AttachTerminal(t.id), None)?,
+            E::TerminalOpened(t) => register(app, tui, t),
+            E::TerminalTitle { id, title } => tui.terminal_process(app, id, title),
             E::TerminalOutput { id, .. } => {
                 tui.feed_terminal(app, id, bytes);
                 return Ok(Msg::Terminal(tui.terminal_events(app)));
             }
             E::TerminalResized { id, size, .. } => tui.resize_terminal(id, terminal::grid(size))?,
             E::TerminalExited { id, .. } => {
+                self.viewing.remove(&id);
                 tui.feed_terminal(app, id, vec![]);
             }
             E::CheckImages(mut keys) => {

@@ -185,6 +185,30 @@ impl Tui {
         self.cancel_prefix();
     }
 
+    pub fn terminal_colors(workspace: &impl naive_ui::Workspace) -> [Option<[u8; 3]>; 2] {
+        let theme = workspace.theme();
+        [
+            theme.styles.get("text").and_then(|p| p.fg),
+            theme.styles.get("base").and_then(|p| p.bg),
+        ]
+    }
+    pub fn terminal_process(&mut self, app: &mut App, id: u64, title: String) {
+        let resource = ResourceId::Terminal(id);
+        let name = (!title.is_empty()).then_some(title);
+        if let Some(child) = self.children.get(&resource) {
+            child.set_process(name.clone());
+        }
+        app.set_foreground(
+            resource,
+            naive_client::Foreground::new(move || name.clone()),
+        );
+    }
+    pub fn awaiting_terminal(&self, app: &App) -> bool {
+        Self::captured(app).is_some_and(|id| !self.children.contains_key(&id))
+    }
+    pub fn detach_terminal(&mut self, id: u64) {
+        self.children.remove(&ResourceId::Terminal(id));
+    }
     pub fn terminal_size(&self) -> naive_pty::PtySize {
         terminal::content_size(self.screen.size(), true, self.screen.cell())
     }
@@ -195,10 +219,12 @@ impl Tui {
         tx: mpsc::UnboundedSender<TerminalCommand>,
         bytes: &[u8],
     ) -> std::io::Result<()> {
-        self.children.insert(
-            ResourceId::Terminal(id),
-            terminal::Terminal::shared(id, size, tx, bytes)?,
-        );
+        let resource = ResourceId::Terminal(id);
+        let mut child = terminal::Terminal::shared(id, size, tx, bytes)?;
+        if let Some(old) = self.children.get(&resource) {
+            child.resume_view(old);
+        }
+        self.children.insert(resource, child);
         Ok(())
     }
     pub fn resize_terminal(&mut self, id: u64, size: naive_pty::PtySize) -> std::io::Result<()> {

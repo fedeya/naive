@@ -67,19 +67,23 @@ pub enum TerminalCommand {
 }
 enum Endpoint {
     Local(PtyHost),
-    Shared(u64, mpsc::UnboundedSender<TerminalCommand>),
+    Shared(
+        u64,
+        mpsc::UnboundedSender<TerminalCommand>,
+        RefCell<Option<String>>,
+    ),
 }
 impl Endpoint {
     fn foreground_process(&self) -> Option<String> {
         match self {
             Self::Local(p) => p.foreground_process(),
-            _ => None,
+            Self::Shared(_, _, name) => name.borrow().clone(),
         }
     }
     fn write(&self, bytes: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
         match self {
             Self::Local(p) => p.write(bytes),
-            Self::Shared(id, tx) => tx
+            Self::Shared(id, tx, _) => tx
                 .send(TerminalCommand::Write(*id, bytes))
                 .map_err(|_| TrySendError::Disconnected(vec![])),
         }
@@ -90,10 +94,45 @@ impl Endpoint {
         p.snapshot()
     }
 }
-pub struct Responder(Emulator);
+fn color_scheme(bg: Option<RgbColor>) -> Option<ColorScheme> {
+    bg.map(|RgbColor { r, g, b }| {
+        let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
+        if light > 127_500 {
+            ColorScheme::Light
+        } else {
+            ColorScheme::Dark
+        }
+    })
+}
+
+pub struct Responder(Emulator, Option<ColorScheme>);
 impl Responder {
     pub fn new(size: PtySize) -> io::Result<Self> {
-        emulator(size).map(Self).map_err(io::Error::other)
+        emulator(size)
+            .map(|e| Self(e, None))
+            .map_err(io::Error::other)
+    }
+    pub fn colors(&mut self, fg: Option<[u8; 3]>, bg: Option<[u8; 3]>) -> io::Result<Vec<u8>> {
+        let rgb = |[r, g, b]: [u8; 3]| RgbColor { r, g, b };
+        let bg = bg.map(rgb);
+        self.0
+            .set_default_fg_color(fg.map(rgb))
+            .map_err(io::Error::other)?
+            .set_default_bg_color(bg)
+            .map_err(io::Error::other)?;
+        let scheme = color_scheme(bg);
+        let mut bytes = [0; 16];
+        if self.1 != scheme {
+            self.1 = scheme;
+            self.0.set_color_scheme(scheme);
+            if let Some(scheme) = scheme
+                && self.0.mode(Mode::COLOR_SCHEME_REPORT).unwrap_or(false)
+                && let Ok(n) = scheme.encode_report(&mut bytes)
+            {
+                return Ok(bytes[..n].to_vec());
+            }
+        }
+        Ok(vec![])
     }
     pub fn process(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.0.vt_write(bytes);
@@ -110,7 +149,8 @@ impl Responder {
         use ghostty_vt::terminal::ModeKind;
         let mut bytes = Vec::new();
         for number in [
-            1, 7, 9, 25, 47, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004,
+            1, 7, 9, 25, 47, 66, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004,
+            2031,
         ] {
             if let Ok(active) = self.0.mode(Mode::new(number, ModeKind::Dec))
                 && active != matches!(number, 7 | 25)
@@ -118,7 +158,40 @@ impl Responder {
                 bytes.extend(format!("\x1b[?{number}{}", if active { 'h' } else { 'l' }).bytes());
             }
         }
+        if let Ok(flags) = self.0.kitty_keyboard_flags()
+            && !flags.is_empty()
+        {
+            bytes.extend(format!("\x1b[={}u", flags.bits()).bytes());
+        }
+        if let Ok(mut state) = ghostty_vt::RenderState::new()
+            && let Ok(snapshot) = state.update(&self.0)
+            && let Ok(Some(shape)) = render::cursor_shape(&snapshot)
+        {
+            bytes.extend(shape.to_string().bytes());
+        }
+        if let Ok(region) = self.region() {
+            bytes.extend(region);
+        }
         bytes
+    }
+    fn region(&self) -> ghostty_vt::error::Result<Vec<u8>> {
+        use ghostty_vt::{
+            fmt::{Format, Formatter, FormatterOptions},
+            selection::Selection,
+            terminal::{Point, PointCoordinate},
+        };
+        let point = Point::Viewport(PointCoordinate { x: 0, y: 0 });
+        let selection = Selection::new(self.0.grid_ref(point)?, self.0.grid_ref(point)?, false);
+        let format = |region| {
+            let options = FormatterOptions::new()
+                .with_format(Format::Vt)
+                .with_selection(&selection)
+                .with_scrolling_region(region);
+            Formatter::new(&self.0, options)?.format_alloc()
+        };
+        let cell = format(false)?;
+        let data = format(true)?;
+        Ok(data.strip_prefix(&cell[..]).unwrap_or_default().to_vec())
     }
 }
 pub(super) struct Terminal {
@@ -200,7 +273,7 @@ impl Terminal {
         drain(&mut emulator);
         let hold = hold(&mut emulator).map_err(io::Error::other)?;
         Ok(Self {
-            pty: Rc::new(Endpoint::Shared(id, tx)),
+            pty: Rc::new(Endpoint::Shared(id, tx, RefCell::default())),
             proposed: None,
             emulator,
             hold,
@@ -215,6 +288,15 @@ impl Terminal {
             last_bell: None,
             started: Instant::now(),
         })
+    }
+    pub(super) fn set_process(&self, name: Option<String>) {
+        if let Endpoint::Shared(_, _, process) = &*self.pty {
+            process.replace(name);
+        }
+    }
+    pub(super) fn resume_view(&mut self, old: &Self) {
+        self.proposed = old.proposed;
+        self.focused = old.focused;
     }
     pub fn spawn(
         spec: &TerminalSpec,
@@ -302,6 +384,9 @@ impl Terminal {
             return;
         }
         self.focused = focused;
+        if focused && let Some(size) = self.proposed.take() {
+            let _ = self.resize(size);
+        }
         let event = if focused {
             focus::Event::Gained
         } else {
@@ -349,18 +434,13 @@ impl Terminal {
         self.emulator
             .set_default_fg_color(fg)?
             .set_default_bg_color(bg)?;
-        let scheme = bg.map(|RgbColor { r, g, b }| {
-            let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
-            if light > 127_500 {
-                ColorScheme::Light
-            } else {
-                ColorScheme::Dark
-            }
-        });
+        let scheme = color_scheme(bg);
         if self.scheme != scheme {
             self.scheme = scheme;
             self.emulator.set_color_scheme(scheme);
-            if let Some(scheme) = scheme {
+            if let Some(scheme) = scheme
+                && matches!(&*self.pty, Endpoint::Local(_))
+            {
                 self.report(Mode::COLOR_SCHEME_REPORT, |bytes| {
                     scheme.encode_report(bytes)
                 });
@@ -391,7 +471,7 @@ impl Terminal {
     }
 
     fn resize(&mut self, size: PtySize) -> io::Result<()> {
-        if let Endpoint::Shared(id, tx) = &*self.pty {
+        if let Endpoint::Shared(id, tx, _) = &*self.pty {
             if self.proposed != Some(size) {
                 tx.send(TerminalCommand::Resize(*id, size))
                     .map_err(io::Error::other)?;
@@ -519,6 +599,12 @@ impl Terminal {
             }
         };
         if let Action::Write(bytes) = action {
+            if let Some(size) = self.proposed
+                && size != self.size
+            {
+                self.proposed = None;
+                let _ = self.resize(size);
+            }
             if let Err(TrySendError::Full(_)) = self.pty.write(bytes) {
                 self.warning = Some("Terminal busy · input not sent".into());
                 return Action::Redraw;
@@ -592,6 +678,45 @@ mod tests {
 
     fn replies(term: &mut Emulator) -> Vec<u8> {
         drain(term).0
+    }
+
+    #[test]
+    fn responder_answers_osc_colors_and_scheme_from_controller() {
+        let mut responder = Responder::new(size(Size::new(80, 25))).unwrap();
+        responder.colors(Some([255; 3]), Some([16; 3])).unwrap();
+        assert_eq!(
+            responder.process(b"\x1b]10;?\x07\x1b]11;?\x07\x1b[?996n\x1b[?2031h"),
+            b"\x1b]10;rgb:ffff/ffff/ffff\x07\x1b]11;rgb:1010/1010/1010\x07\x1b[?997;1n"
+        );
+        assert_eq!(
+            responder.colors(Some([0; 3]), Some([255; 3])).unwrap(),
+            b"\x1b[?997;2n"
+        );
+    }
+
+    #[test]
+    fn keyboard_cursor_and_margins_survive_truncated_replay() {
+        let grid = size(Size::new(80, 25));
+        let mut responder = Responder::new(grid).unwrap();
+        responder.process(b"\x1b[>31u\x1b=\x1b[?2031h\x1b[6 q\x1b[3;20r");
+        responder.process(&vec![b'x'; (1 << 20) + 100]);
+        let mut viewer = emulator(grid).unwrap();
+        viewer.vt_write(&responder.modes());
+        assert_eq!(viewer.kitty_keyboard_flags().unwrap().bits(), 31);
+        assert!(viewer.mode(Mode::KEYPAD_KEYS).unwrap());
+        assert!(viewer.mode(Mode::COLOR_SCHEME_REPORT).unwrap());
+        assert_eq!(
+            render::cursor_shape(
+                &ghostty_vt::RenderState::new()
+                    .unwrap()
+                    .update(&viewer)
+                    .unwrap()
+            )
+            .unwrap(),
+            Some(SetCursorStyle::SteadyBar)
+        );
+        viewer.vt_write(b"\x1b[20;1H\n");
+        assert_eq!(viewer.cursor_y().unwrap(), 19);
     }
 
     #[test]

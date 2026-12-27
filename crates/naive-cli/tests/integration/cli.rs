@@ -746,6 +746,160 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn shell_flood_keeps_viewer_and_unattached_client_responsive() {
+        let agent = Agent::new();
+        let mut viewer = agent.open();
+        viewer.open_project();
+        let mut other = agent.open();
+        other.wait("NORMAL");
+        viewer.send("\x1b");
+        viewer.wait("NORMAL");
+        viewer.send(" t");
+        viewer.wait("TERMINAL");
+        viewer.send("python3 -c 'print(\"x\"*4194304)' && echo $((300000+42))\r");
+        viewer.wait("300042");
+        viewer.send("echo $((788888+1))\r");
+        viewer.wait("788889");
+        other.send("i");
+        other.wait("INSERT");
+        other.paste("independent");
+        other.wait("independent");
+    }
+
+    #[test]
+    fn four_thousand_deltas_reach_both_clients() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+        return {capabilities={},connect=function() return {
+          submit=function(run)
+            run:started("burst")
+            for i=1,4096 do run:delta("a","x") end
+            run:delta("a","burst-done")
+            run:finish("completed")
+          end
+        } end}
+        "#,
+        )
+        .unwrap();
+        let mut first = agent.open();
+        first.open_project();
+        let mut second = agent.open();
+        second.wait("NORMAL");
+        first.paste("go");
+        first.send("\r");
+        first.wait("burst-done");
+        second.wait("burst-done");
+        second.send(":lua naive.notify('length-' .. #naive.sessions.turns(1)[1].items[1].text)\r");
+        second.wait("length-4106");
+        first.paste("ready again");
+        first.wait("ready again");
+    }
+
+    #[test]
+    fn simultaneous_submits_keep_the_losing_draft_and_the_winning_turn() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+        return {capabilities={},connect=function() return {
+          submit=function(run,text)
+            run:started("race")
+            run:delta("answer","tick-1 for " .. text)
+            naive.spawn({"/bin/sh","-c","sleep 0.4; echo tick-2"},{
+              on_line=function(line)
+                run:delta("answer"," " .. line)
+                run:finish("completed")
+              end, on_exit=function() end,
+            })
+          end
+        } end}
+        "#,
+        )
+        .unwrap();
+        let mut a = agent.open();
+        a.open_project();
+        let mut b = agent.open();
+        b.wait("NORMAL");
+        b.send("i");
+        b.wait("INSERT");
+        a.paste("from-A");
+        b.paste("from-B");
+        a.wait("from-A");
+        b.wait("from-B");
+        let name = agent.dir().file_name().unwrap().to_str().unwrap();
+        let pattern = format!("{}.*config.lua server", name.trim_start_matches('.'));
+        let signal = |sig: &str| {
+            assert!(
+                Command::new("pkill")
+                    .args([sig, "-f", &pattern])
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        signal("-STOP");
+        a.send("\r");
+        b.send("\r");
+        std::thread::sleep(Duration::from_millis(200));
+        signal("-CONT");
+        let mut drafts = 0;
+        for (client, own) in [(&mut a, "from-A"), (&mut b, "from-B")] {
+            let seen = client.wait("tick-2");
+            assert!(seen.contains("tick-1"));
+            client.send("\x1b");
+            client.wait("NORMAL");
+            client.send(":lua local t=naive.sessions.turns(1); naive.notify(((#t..'/'..t[1].prompt..'/'..t[1].items[1].text..'/'..naive.sessions.draft(1)..'/'..'ok'):gsub(' ','_')))\r");
+            let seen = client.wait("/ok");
+            let other = if own == "from-A" { "from-B" } else { "from-A" };
+            if seen.contains(&format!("1/{other}/tick-1_for_{other}_tick-2/{own}/ok")) {
+                drafts += 1;
+            } else {
+                assert!(
+                    seen.contains(&format!("1/{own}/tick-1_for_{own}_tick-2//ok")),
+                    "{seen}"
+                );
+            }
+        }
+        assert_eq!(drafts, 1);
+    }
+
+    #[test]
+    fn backend_connect_failure_reaches_the_client() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"return {capabilities={},connect=function() error("connection-refused-236",0) end}"#,
+        )
+        .unwrap();
+        let mut client = agent.open();
+        client.wait("alpha");
+        client.send("\r");
+        client.wait("connection-refused-236");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn lua_sees_a_silent_foreground_job() {
+        let agent = Agent::new();
+        let mut client = agent.open();
+        client.open_project();
+        let mut observer = agent.open();
+        observer.wait("NORMAL");
+        client.send("\x1b");
+        client.wait("NORMAL");
+        client.send(" t");
+        client.wait("TERMINAL");
+        client.send("echo job-$((6+3)); sleep 12\r");
+        client.wait("job-9");
+        std::thread::sleep(Duration::from_millis(750));
+        observer.send(":lua naive.notify('running-'..naive.terminals.list()[1].process)\r");
+        observer.wait("running-sleep");
+        client.send("\x03");
+    }
+
+    #[test]
     fn scrolling_a_shared_transcript_keeps_the_other_view_at_the_bottom() {
         let agent = Agent::new();
         fs::write(
@@ -1008,12 +1162,13 @@ exec /bin/sh -c "$4"
 old = termios.tcgetattr(0)
 try:
     tty.setraw(0)
-    os.write(1, b'\x1b[c\x1b[6n')
+    os.write(1, b'\x1b[c\x1b[6n\x1b]10;?\x07\x1b]11;?\x07\x1b[?996n')
     data = b''
     while select.select([0], [], [], 0.5)[0]:
         data += os.read(0, 4096)
 finally:
     termios.tcsetattr(0, termios.TCSANOW, old)
+assert all(data.count(prefix) == 1 for prefix in (b'\x1b]10;rgb:', b'\x1b]11;rgb:', b'\x1b[?997;')), data
 print("query-counts", data.count(b'\x1b[?62;22c'), len(re.findall(rb'\x1b\[\d+;\d+R', data)), sep='-')
 "#,
         )

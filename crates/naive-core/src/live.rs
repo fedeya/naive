@@ -322,6 +322,24 @@ impl Session {
 }
 
 impl Workspace {
+    pub fn withdraw_submission(&mut self, run: RunId) {
+        let Some(s) = self.sessions.get_mut(run.session.0) else {
+            return;
+        };
+        if let Some(turn) = s.latest()
+            && turn.id == run
+            && !turn.observed
+            && matches!(turn.status, Status::Sending | Status::Queued)
+        {
+            if turn.draft_revision.is_some() {
+                s.local.draft = s.draft_for_save();
+            }
+            s.turns.pop();
+            s.history_revision += 1;
+            s.revision += 1;
+        }
+    }
+
     /// Continue a turn that another process kept running.
     pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
         self.sessions.get_mut(id.0)?.adopt(live, true)

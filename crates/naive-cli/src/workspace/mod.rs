@@ -18,6 +18,7 @@ use std::{
     path::PathBuf,
 };
 use tokio::sync::mpsc;
+use wire::Outbox;
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -26,12 +27,12 @@ type Answer = Result<(R, Vec<u8>), String>;
 fn ok() -> Answer {
     Ok((R::Ok, vec![]))
 }
-type Sender = mpsc::Sender<Vec<u8>>;
 pub enum Input {
-    Join(u64, u64, Sender),
+    Join(u64, u64, Outbox),
     Left(u64),
+    Title(u64, String),
     Frame(u64, ClientFrame, Vec<u8>),
-    Stop(u64, bool, Sender),
+    Stop(u64, bool, Outbox),
     Done(u64, u64, Answer),
 }
 impl Input {
@@ -42,6 +43,7 @@ impl Input {
                 _,
                 ClientFrame::Request {
                     request: C::CreateSession { .. }
+                        | C::Submit { .. }
                         | C::ImportSession { .. }
                         | C::SetTitle { .. }
                         | C::SetStage { .. }
@@ -58,10 +60,11 @@ impl Input {
     }
 }
 struct Peer {
-    out: Sender,
+    out: Outbox,
     failed: bool,
     sessions: HashMap<Uuid, usize>,
-    terminals: HashMap<u64, u64>,
+    terminals: HashMap<u64, terminal::Viewer>,
+    colors: [Option<[u8; 3]>; 2],
     checks: VecDeque<Vec<String>>,
 }
 impl Peer {
@@ -69,9 +72,7 @@ impl Peer {
         if self.failed {
             return;
         }
-        let result = wire::encode(event, data)
-            .and_then(|bytes| self.out.try_send(bytes).map_err(io::Error::other));
-        self.failed = result.is_err();
+        self.failed = self.out.send(event, data).is_err();
     }
     fn reply(&mut self, id: u64, answer: Answer) {
         let (result, data) = match answer {
@@ -152,7 +153,10 @@ impl Hub {
     }
     fn disconnect(&mut self, id: u64, runtime: &mut Runtime) {
         self.plugins(runtime);
-        if self.peers.remove(&id).is_some() {
+        if let Some(peer) = self.peers.remove(&id) {
+            for shell in peer.terminals.into_keys() {
+                self.reclaim(shell, id);
+            }
             self.windows.retain(|(peer, _), _| *peer != id);
             self.pending.retain(|(peer, _), _| *peer != id);
             let _ = runtime.disconnect_peer(id);
@@ -224,7 +228,12 @@ impl Hub {
         let event = E::ProviderUpdated(p.clone());
         self.broadcast(&event);
     }
-    pub fn publish(&mut self, app: &App, runtime: &mut Runtime) -> bool {
+    pub fn publish(&mut self, app: &mut App, runtime: &mut Runtime) -> bool {
+        if self.attached()
+            && let Some(text) = app.take_notice()
+        {
+            self.broadcast(&E::Notice(text));
+        }
         self.plugins(runtime);
         for s in app.sessions() {
             let uuid = s.uuid;
@@ -346,9 +355,7 @@ impl Hub {
                     Ok(R::Ok)
                 };
                 let stop = result.is_ok();
-                if let Ok(bytes) = wire::encode(&E::Reply { id, result }, &[]) {
-                    let _ = out.try_send(bytes);
-                }
+                let _ = out.send(&E::Reply { id, result }, &[]);
                 return stop;
             }
             Input::Join(peer, id, out) => {
@@ -357,6 +364,7 @@ impl Hub {
                     failed: false,
                     sessions: Default::default(),
                     terminals: Default::default(),
+                    colors: Default::default(),
                     checks: Default::default(),
                 };
                 p.reply(
@@ -394,6 +402,12 @@ impl Hub {
                 self.peers.insert(peer, p);
                 if runtime.connect_peer(peer).is_err() {
                     self.disconnect(peer, runtime);
+                }
+            }
+            Input::Title(id, title) => {
+                if let Some(shell) = self.shells.get_mut(&id) {
+                    shell.title.clone_from(&title);
+                    self.broadcast(&E::TerminalTitle { id, title });
                 }
             }
             Input::Left(peer) => self.disconnect(peer, runtime),
@@ -478,18 +492,39 @@ impl Hub {
                         };
                         runtime.enqueue(effect);
                     }
-                    C::OpenTerminal { .. }
+                    C::CloseTerminal(shell) => self.close_shell(peer, id, shell),
+                    C::TerminalColors(_)
+                    | C::OpenTerminal { .. }
                     | C::AttachTerminal(_)
                     | C::DetachTerminal(_)
                     | C::TerminalInput { .. }
-                    | C::TerminalResize { .. }
-                    | C::CloseTerminal(_) => {
+                    | C::TerminalResize { .. } => {
                         let result = self.terminal(peer, request, data, control, app).await;
                         self.peers.get_mut(&peer).unwrap().reply(id, result);
                     }
                     _ => {
+                        let edited = match &request {
+                            C::SetBackend { session, .. }
+                            | C::SetTitle { session, .. }
+                            | C::SetStage { session, .. }
+                            | C::SetLink { session, .. } => Some(*session),
+                            _ => None,
+                        };
                         let result = self.request(peer, request, app, runtime, agents);
                         if let Some(p) = self.peers.get_mut(&peer) {
+                            if result.is_err()
+                                && let Some(s) = edited
+                                    .and_then(|uuid| app.session_by_uuid(uuid))
+                                    .and_then(|id| app.workspace().get(id))
+                            {
+                                p.send(
+                                    &E::SessionUpdated(Box::new(SessionSummary::from_session(
+                                        app.workspace(),
+                                        s,
+                                    ))),
+                                    &[],
+                                );
+                            }
                             p.reply(id, result);
                         }
                     }
@@ -677,21 +712,20 @@ impl Hub {
                 session: uuid,
                 backend,
                 options,
-            } => app.dispatch(Command::SetBackend {
-                session: session(uuid)?,
-                backend,
-                options,
-                remember: true,
-            }),
+            } => app
+                .change_backend(session(uuid)?, backend, true, options)
+                .ok_or("Cannot change backend")?,
             C::SetTitle {
                 session: uuid,
                 title,
             } => {
                 let id = session(uuid)?;
-                if let Some(title) = title {
-                    app.set_title(id, title);
-                } else {
-                    app.clear_title(id);
+                let changed = match title {
+                    Some(title) => app.set_title(id, title),
+                    None => app.clear_title(id),
+                };
+                if !changed {
+                    return Err("Cannot change title".into());
                 }
                 Effect::None
             }
@@ -699,7 +733,9 @@ impl Hub {
                 session: uuid,
                 stage,
             } => {
-                app.set_stage(session(uuid)?, stage);
+                if !app.set_stage(session(uuid)?, stage) {
+                    return Err("Cannot change stage".into());
+                }
                 Effect::None
             }
             C::SetLink {
@@ -707,7 +743,9 @@ impl Hub {
                 key,
                 value,
             } => {
-                app.set_link(session(uuid)?, key, value);
+                if !app.set_link(session(uuid)?, key, value) {
+                    return Err("Cannot change link".into());
+                }
                 Effect::None
             }
             C::DeleteSession(uuid) => {
@@ -728,5 +766,63 @@ impl Hub {
         };
         runtime.enqueue(effect);
         ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submit_queues_a_save_even_while_checkout_is_pending() {
+        let request = C::Submit {
+            session: Uuid::now_v7(),
+            text: "after checkout".into(),
+            origin: None,
+        };
+        assert!(Input::Frame(1, ClientFrame::Request { id: 1, request }, vec![]).mutates());
+    }
+
+    #[tokio::test]
+    async fn refused_metadata_edits_return_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let (mut agents, _, _) = Agents::local(config.backends, dir.path()).unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        let id = app.workspace_mut().create(dir.path().into());
+        app.set_read_only(id, true);
+        let session = app.sessions()[id.index()].uuid;
+        for request in [
+            C::SetBackend {
+                session,
+                backend: "other".into(),
+                options: Default::default(),
+            },
+            C::SetStage {
+                session,
+                stage: Some("new".into()),
+            },
+            C::SetTitle {
+                session,
+                title: Some("new".into()),
+            },
+            C::SetTitle {
+                session,
+                title: None,
+            },
+            C::SetLink {
+                session,
+                key: "key".into(),
+                value: Some("value".into()),
+            },
+        ] {
+            assert!(
+                hub.request(1, request, &mut app, &mut config.runtime, &mut agents)
+                    .is_err()
+            );
+        }
     }
 }

@@ -64,9 +64,9 @@ Detach as usual or close the SSH connection. Run the same command to reconnect. 
 
 ## Different window sizes
 
-Each client lays out its own panes and renders at its own size. An embedded shell or editor has one PTY grid. When two clients show it, the most recent pane size request sets its rows, columns and pixel dimensions for both. A smaller pane clips the shared grid. Changing the grid leaves the surrounding layouts alone.
+Each client lays out its own panes and renders at its own size. An embedded shell or editor has one PTY grid. The last client to focus, resize or type into the pane controls its size and default colors. When it leaves, another visible pane reclaims the grid. A smaller pane clips the shared grid. Changing the grid leaves the surrounding layouts alone.
 
-On attach the client replays up to 1 MiB of terminal output at the current size. The daemon tracks VT modes and answers queries even with no viewers. Replaying output does not repeat bells, notifications or replies. Earlier scrollback and content painted before the replay window can be missing. Redraw a full-screen application if necessary.
+Only clients showing the terminal subscribe to its output. On attach or when more than 2 MiB of frames accumulate for that terminal, the client replays a fresh snapshot of up to 1 MiB at the current size. The daemon tracks VT modes and answers queries even with no viewers. Replaying output does not repeat bells, notifications or replies. Earlier scrollback and content painted before the replay window can be missing. Redraw a full-screen application if necessary.
 
 ## Which workspace you get
 
@@ -88,4 +88,4 @@ The background workspace requires Unix sockets. On other systems `naive` behaves
 
 The [binary tests](../crates/naive-cli/tests/integration/cli.rs) open real terminals on one workspace, kill one, detach, attach again to the same shell and stop it. Others restart or crash the workspace during a turn and check that the same process answers a pending approval. Tests next to the code cover stalled terminals, different sizes, stale sockets and rejected clients.
 
-Each terminal shows the same view today. Independent navigation per terminal, as well as a public protocol for other frontends, remain [open work](../roadmap.md#phase-2-directing-agents).
+If two clients submit at the same time, the daemon accepts one turn. Both see that prompt and answer. The other prompt returns to its client’s draft.

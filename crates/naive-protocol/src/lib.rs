@@ -375,6 +375,7 @@ pub enum ClientRequest {
         conversation: ConversationRef,
     },
 
+    TerminalColors([Option<[u8; 3]>; 2]),
     OpenTerminal {
         cwd: HostPath,
         argv: Vec<String>,
@@ -460,6 +461,7 @@ pub enum DaemonEvent {
     CheckImages(Vec<String>),
     Image(ImageHeader),
     TerminalOpened(Terminal),
+    TerminalReset(TerminalSnapshot),
     TerminalOutput {
         id: u64,
         seq: u64,
