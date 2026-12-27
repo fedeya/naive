@@ -1217,6 +1217,7 @@ exec /bin/sh -c "$4"
         wait_visible(&client, &mut view, "NORMAL");
         assert!(host.stop(true).contains("Naive stopped"));
         wait_hidden(&client, &mut view, "This computer");
+        wait_visible(&client, &mut view, "Disconnected from studio, reconnecting");
         let mut control = host.open();
         let mut grid = screen();
         wait_visible(&control, &mut grid, "StudioProject");

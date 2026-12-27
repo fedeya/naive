@@ -51,6 +51,7 @@ local function personal(node)
     and not node.ShareeNode
     and not node.Shared
     and not node.SharedIn
+    and (node.AltSharerUserID == nil or node.AltSharerUserID == 0)
     and (node.Sharer == nil or node.Sharer == 0)
     and (node.Tags == nil or type(node.Tags) == "table" and not next(node.Tags))
 end
@@ -61,8 +62,20 @@ local function same_user(me, id)
     and (math.type(id) == "integer" and id > 0 or type(id) == "string" and id:find("^[1-9]%d*$") ~= nil)
 end
 
-function M.bind()
-  return ipv4(status().Self)
+local function clear_forward(port)
+  local config = naive.json.decode(tailscale("serve", "status", "--json"))
+  local rule = type(config) == "table" and config.TCP and config.TCP[tostring(port)]
+  if rule and rule.TCPForward == "127.0.0.1:" .. port then
+    tailscale("serve", "--tcp=" .. port, "off")
+  end
+end
+
+function M.bind(port)
+  local ip = ipv4(status().Self)
+  if ip then
+    clear_forward(port)
+  end
+  return ip
 end
 
 function M.authorize(peer)
@@ -71,9 +84,18 @@ function M.authorize(peer)
     if not ip then
       return false
     end
+    local me = status().Self
+    if not ipv4(me) then
+      return false
+    end
+    for _, own in ipairs(me.TailscaleIPs) do
+      if own == ip then
+        return false
+      end
+    end
     local info = naive.json.decode(tailscale("whois", "--json", peer))
     local node = info.Node
-    if not personal(node) or not same_user(status().Self, info.UserProfile.ID) then
+    if not personal(node) or not same_user(me, info.UserProfile.ID) then
       return false
     end
     if node.User and node.User ~= info.UserProfile.ID then
@@ -89,21 +111,19 @@ function M.authorize(peer)
   return ok and allowed == true
 end
 
-local forwarded = false
 function M.share(port, bound)
-  forwarded = not bound
+  local me = status().Self
+  local name = assert(address(me), "Tailscale has no name for this computer")
   if bound then
-    return assert(address(status().Self), "Tailscale has no name for this computer")
+    assert(bound == ipv4(me), "Tailscale address changed")
+  else
+    tailscale("serve", "--bg", "--tcp=" .. port, "tcp://127.0.0.1:" .. port)
   end
-  tailscale("serve", "--bg", "--tcp=" .. port, "tcp://127.0.0.1:" .. port)
-  return assert(address(status().Self), "Tailscale has no name for this computer")
+  return { address = name, forwarded = not bound }
 end
 
-function M.unshare(port)
-  if forwarded then
-    tailscale("serve", "--tcp=" .. port, "off")
-  end
-end
+M.unshare = clear_forward
+M.revoke_hint = "Remove a lost device from Tailscale too."
 
 function M.connect(to, port, auto)
   if auto then

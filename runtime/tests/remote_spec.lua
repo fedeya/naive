@@ -30,7 +30,11 @@ local function fixture(files)
   end
   naive.notify = function(text)
     api.notices[#api.notices + 1] = text
-    return { close = function() end }
+    return {
+      close = function()
+        api.closed = text
+      end,
+    }
   end
   naive.task.wait = function(start)
     local result
@@ -112,6 +116,14 @@ local function fixture(files)
       return process
     end
     api.options = opts
+    if line == "tailscale serve status --json" then
+      local rule = api.forward and { TCPForward = api.forward }
+      return { code = 0, stdout = naive.json.encode { TCP = { ["4281"] = rule } }, stderr = "" }
+    end
+    if line == "tailscale serve --tcp=4281 off" then
+      assert(api.forward == "127.0.0.1:4281")
+      api.forward = nil
+    end
     if api.auto and line:find("--auto", 1, true) then
       return api.auto
     end
@@ -144,6 +156,12 @@ local function fixture(files)
   naive.bridge = require("naive.bridge")
   naive.config_args = {}
   api.remote = require("naive.remote")
+  function api.tick(ms)
+    local timer, delay = next(api.timers)
+    t.eq(ms, delay)
+    api.timers[timer] = nil
+    timer()
+  end
   function api.saved()
     return naive.json.decode(api.files[dir .. "/remote.json"])
   end
@@ -181,7 +199,7 @@ t.it("shows the reason a nested client could not connect", function()
   app.code = "aaaa bbbb"
   app.answers["connect -- work"] = { code = 1, lines = { "naive: This computer is no longer paired" } }
   app.remote.connect("work")
-  t.eq("This computer is no longer paired", app.notices[1])
+  t.eq("This computer is no longer paired", app.notices[#app.notices])
 end)
 
 t.it("keeps names unique and recognizes a computer that paired again", function()
@@ -250,10 +268,10 @@ t.it("shares through the chosen transport and comes back after a restart", funct
   t.eq({
     "tailscale status --json",
     "/bin/naive remote serve --port 4281 --socket /tmp/naive.sock",
-    "tailscale serve --bg --tcp=4281 tcp://127.0.0.1:4281",
     "tailscale status --json",
+    "tailscale serve --bg --tcp=4281 tcp://127.0.0.1:4281",
   }, app.ran)
-  t.eq({ transport = "tailscale", port = 4281, socket = naive.socket }, app.saved().sharing)
+  t.eq({ transport = "tailscale", port = 4281, socket = naive.socket, forwarded = true }, app.saved().sharing)
   assert(app.dialog)
 
   local again = fixture(app.files)
@@ -264,6 +282,7 @@ t.it("shares through the chosen transport and comes back after a restart", funct
   end
   again.remote.share()
   t.eq({ type = "revoke", key = "k1" }, again.asked)
+  again.forward = "127.0.0.1:4281"
   again.pick = function(items)
     return items[3]
   end
@@ -297,12 +316,12 @@ t.it("asks the transport once per start and retries when it failed", function()
   local again = fixture(app.files)
   register(again.remote)
   naive.dispatch("workspace.start")
-  t.eq({ 2, "offline", true }, { asked, again.notices[1], again.remote.sharing() })
+  t.eq({ 2, "offline", false, true }, { asked, again.notices[1], again.remote.sharing(), again.killed })
   broken = false
   again.pick = app.pick
   again.remote.share()
   t.eq(3, asked)
-  assert(again.dialog)
+  assert(again.dialog and not next(again.timers))
 end)
 
 t.it("stops when the network refuses and says what to do", function()
@@ -401,7 +420,7 @@ t.it("authorizes only the direct untagged peer of the same Tailscale user", func
     return require("naive.remote.tailscale").authorize(peer)
   end
   app.remote.share()
-  assert(app.ran[2]:find("--bind 100.64.1.1 --authorize", 1, true))
+  assert(app.ran[3]:find("--bind 100.64.1.1 --authorize", 1, true))
   assert(check(17, { Tags = {} }))
   app.say { type = "pair_request", id = 42, peer = peer }
   naive.sleep()
@@ -409,6 +428,7 @@ t.it("authorizes only the direct untagged peer of the same Tailscale user", func
   assert(not check(19, {}) and not check(0, {}) and not check("17", {}))
   assert(not check(17, { Tags = { "tag:dev" } }))
   assert(not check(17, { Sharer = 19 }) and not check(17, { ShareeNode = true }))
+  assert(not check(17, { AltSharerUserID = 19 }))
   local transport = require("naive.remote.tailscale")
   answer.stdout = "bad"
   assert(not transport.authorize(peer))
@@ -425,11 +445,11 @@ t.it("disables approval on opt-out and on loopback fallback", function()
     app.remote.share()
     assert(app.dialog and not app.notices[1])
     if fallback then
-      assert(app.ran[2]:find("--authorize", 1, true))
-      t.eq("/bin/naive remote serve --port 4281 --socket /tmp/naive.sock", app.ran[3])
-      assert(app.ran[4]:find("tailscale serve", 1, true))
+      assert(app.ran[3]:find("--authorize", 1, true))
+      t.eq("/bin/naive remote serve --port 4281 --socket /tmp/naive.sock", app.ran[4])
+      assert(app.ran[6]:find("tailscale serve --bg", 1, true))
     else
-      assert(not app.ran[2]:find("--authorize", 1, true))
+      assert(not app.ran[3]:find("--authorize", 1, true))
     end
   end
 end)
@@ -470,7 +490,9 @@ t.it("pins the approved host and mounts it without a prompt", function()
   app.remote.connect("work")
   t.eq("/bin/naive remote pair --auto", app.ran[2])
   t.eq("100.64.1.2", naive.json.decode(app.options.stdin).command[3])
-  t.eq({ 0, "aa11", "Paired with work" }, { #app.prompts, app.dials[1].key, app.notices[1] })
+  t.eq("Pairing with work…", app.notices[1])
+  t.eq(app.notices[1], app.closed)
+  t.eq({ 0, "aa11", "Paired with work" }, { #app.prompts, app.dials[1].key, app.notices[2] })
   app.online = true
   app.reply(true)
   assert(app.saved().mounted.aa11)
@@ -484,7 +506,8 @@ t.it("prompts only for the code refusal and cancels an in-flight mount", functio
   local app = local_client()
   app.auto = { code = 1, stderr = "naive: Connection refused\n" }
   app.remote.connect("work")
-  t.eq({ 0, "Connection refused" }, { #app.prompts, app.notices[1] })
+  t.eq({ 0, "Connection refused" }, { #app.prompts, app.notices[2] })
+  t.eq("Pairing with work…", app.closed)
   app.auto.stderr = "naive: Pairing code required\n"
   app.code = "code"
   app.remote.connect("work")
@@ -508,7 +531,7 @@ local function restored()
   return app
 end
 
-t.it("restores quietly, backs off, retries on Enter and resets after success", function()
+t.it("restores quietly, backs off, retries on Enter and resets after a stable connection", function()
   local app = restored()
   for _, ms in ipairs { 2000, 5000, 15000, 30000, 30000 } do
     app.reply(false, "offline")
@@ -518,7 +541,15 @@ t.it("restores quietly, backs off, retries on Enter and resets after success", f
     timer()
   end
   t.eq({ 6, 0 }, { #app.dials, #app.notices })
+  local now = 100
+  os.time = function()
+    return now
+  end
   app.reply(true)
+  app.drop("offline")
+  app.tick(30000)
+  app.reply(true)
+  now = now + 20
   app.drop("offline")
   local _, delay = next(app.timers)
   t.eq(2000, delay)
@@ -527,7 +558,7 @@ t.it("restores quietly, backs off, retries on Enter and resets after success", f
   end
   app.remote.connect()
   assert(app.items[1].detail:find("reconnecting…"))
-  assert(not next(app.timers) and #app.dials == 7)
+  assert(not next(app.timers) and #app.dials == 8)
   app.reply(false, "offline")
   naive.dispatch("bridge.disconnect")
   assert(not next(app.timers) and app.saved().mounted.k)
@@ -535,6 +566,8 @@ end)
 
 t.it("stops retries on revoked access, a changed key or a protocol mismatch", function()
   for _, reason in ipairs {
+    "Unknown transport · pipe",
+    "Duplicate session UUID",
     "no longer paired",
     "Another computer answered",
     "Incompatible Naive workspace",
@@ -544,6 +577,8 @@ t.it("stops retries on revoked access, a changed key or a protocol mismatch", fu
     app.reply(false, reason)
     assert(not next(app.timers) and not app.saved().mounted)
     t.eq("work · " .. reason, app.notices[1])
+    app.remote.connect()
+    assert(app.items[1].detail:find(reason, 1, true))
   end
 end)
 
@@ -557,5 +592,142 @@ t.it("cancels pending retries on disconnect and forget", function()
     assert(not next(app.timers) and not app.saved().mounted)
     t.eq(1, #app.dials)
     t.eq(key == "<C-d>" and 1 or 0, #app.remote.computers())
+  end
+end)
+
+t.it("rejects the sharing host even when whois confirms the same owner", function()
+  local app = fixture()
+  network(app)
+  app.answers["tailscale whois"] = {
+    code = 0,
+    stderr = "",
+    stdout = naive.json.encode { Node = { Addresses = { "100.64.1.1/32" } }, UserProfile = { ID = 17 } },
+  }
+  assert(not require("naive.remote.tailscale").authorize("100.64.1.1:5000"))
+end)
+
+t.it("reports a live loss once while startup and retries stay quiet", function()
+  local app = restored()
+  app.reply(false, "offline")
+  app.tick(2000)
+  app.reply(true)
+  t.eq({}, app.notices)
+  app.drop("lost connection")
+  app.tick(5000)
+  app.reply(false, "network unavailable")
+  app.remote.connect()
+  assert(app.items[1].detail:find("network unavailable", 1, true))
+  app.tick(15000)
+  app.reply(false, "timeout")
+  t.eq({ "Disconnected from work, reconnecting…" }, app.notices)
+end)
+
+t.it("rechecks mount intent and pairing before retrying from another client", function()
+  for _, field in ipairs { "mounted", "computers" } do
+    local app = restored()
+    app.reply(false, "offline")
+    local saved = app.saved()
+    saved[field] = nil
+    app.files["/data/remote.json"] = naive.json.encode(saved)
+    app.tick(2000)
+    assert(not next(app.timers) and #app.dials == 1)
+    t.eq(0, #app.remote.complete_disconnect(""))
+  end
+end)
+
+local function sharing(forwarded)
+  return fixture {
+    ["/data/remote.json"] = naive.json.encode {
+      sharing = { transport = "tailscale", socket = "/tmp/naive.sock", port = 4281, forwarded = forwarded },
+    },
+  }
+end
+
+t.it("restores sharing once Tailscale finishes starting and cancels on Stop", function()
+  for _, stop in ipairs { false, true } do
+    local app = sharing()
+    app.answers["tailscale status"].stdout = '{"BackendState":"Starting"}'
+    naive.dispatch("workspace.start")
+    assert(not app.remote.sharing())
+    app.tick(2000)
+    network(app)
+    if stop then
+      app.pick = function(items)
+        return items[#items]
+      end
+      app.remote.share()
+      assert(not app.saved().sharing and not app.remote.sharing())
+    else
+      app.tick(5000)
+      assert(app.remote.sharing() and app.saved().sharing.forwarded == false)
+    end
+    assert(not next(app.timers))
+  end
+end)
+
+t.it("removes only Naive's matching forwarding rule on upgrade, rebind and stop", function()
+  for _, previous in ipairs { "legacy", "forwarded", "unrelated", "absent" } do
+    local app = sharing(previous == "forwarded" or nil)
+    network(app)
+    local ours = previous == "legacy" or previous == "forwarded"
+    if ours then
+      app.forward = "127.0.0.1:4281"
+    end
+    if previous == "unrelated" then
+      app.forward = "127.0.0.1:9000"
+    end
+    naive.dispatch("workspace.start")
+    assert(app.remote.sharing())
+    if ours then
+      t.eq("tailscale serve --tcp=4281 off", app.ran[3])
+    end
+    assert(app.ran[ours and 4 or 3]:find("--bind 100.64.1.1", 1, true))
+    assert(app.saved().sharing.forwarded == false)
+    if previous == "legacy" then
+      app.forward = "127.0.0.1:4281"
+    end
+    app.pick = function(items)
+      return items[#items]
+    end
+    app.remote.share()
+    t.eq(previous == "unrelated" and "127.0.0.1:9000" or nil, app.forward)
+    assert(not app.saved().sharing)
+  end
+end)
+
+t.it("starts a fresh direct gateway after failed publication", function()
+  local app = sharing()
+  network(app)
+  local way = require("naive.remote.tailscale")
+  local publish = way.share
+  way.share = function()
+    error("offline", 0)
+  end
+  naive.dispatch("workspace.start")
+  assert(app.killed and not app.remote.sharing())
+  way.share = publish
+  app.tick(2000)
+  assert(app.remote.sharing())
+  local starts = 0
+  for _, command in ipairs(app.ran) do
+    if command:find("--bind 100.64.1.1", 1, true) then
+      starts = starts + 1
+    end
+    assert(not command:find("serve --bg", 1, true))
+  end
+  t.eq(2, starts)
+end)
+
+t.it("explains which key was blocked and when to remove a lost Tailscale device", function()
+  for _, auto in ipairs { true, false } do
+    local app = fixture()
+    network(app)
+    app.remote.setup { auto_pair = auto }
+    app.remote.share()
+    app.pick = function(items)
+      return items[1].key and items[1] or items[2]
+    end
+    app.remote.share()
+    t.eq("Blocked the key for laptop." .. (auto and " Remove a lost device from Tailscale too." or ""), app.notices[1])
   end
 end)
