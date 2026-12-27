@@ -22,13 +22,9 @@ pub fn draw(
         1,
         Command::ListKey(panel, "<CR>".into(), Some(view.generation)),
     );
-    let dragging = hits.document_drag == Some((panel, view.generation));
+    let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
-        let bg = if (!row.geometry.mapped || !dragging && row.selected_bytes.is_none())
-            && row.cursor.is_none()
-            && row.selection.is_none()
-            && nav.selected == row.key
-        {
+        let bg = if view.cursorline && nav.selected == row.key {
             if focused {
                 palette.fg("line")
             } else {

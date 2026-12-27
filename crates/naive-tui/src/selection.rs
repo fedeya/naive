@@ -49,7 +49,7 @@ impl Gesture {
     pub fn follow(&mut self, event: &Event, hits: &Hits) -> Follow {
         match self {
             Self::Screen(p) => p.follow(event),
-            Self::Document(d) => d.track(event, |p, at| p.finish(hits, at)),
+            Self::Document(d) => d.follow_document(event, hits),
         }
     }
 

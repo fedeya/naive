@@ -13,8 +13,9 @@ pub use conceal::{Conceal, DraftCursor, DraftLayout};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
     BlockDelta, BlockKind, CellPosition, CellText, Cells, DiffLine, Graphic, HtmlRows,
-    MarkdownBlock, MarkdownBlocks, PixelRow, Pixels, Section, TAB, TextAction, TextFormat, TextRow,
-    TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_lines, html_rows, parse_diff,
+    MarkdownBlock, MarkdownBlocks, PixelRow, Pixels, ResolvedBlock, Section, TAB, TextAction,
+    TextFormat, TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_lines,
+    html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 
@@ -331,6 +332,8 @@ pub struct Row {
 
 #[derive(Clone)]
 pub struct DocumentView {
+    pub cursorline: bool,
+    pub drag_id: i64,
     pub generation: i64,
     pub navigation: Option<Navigation>,
     pub rows: Vec<DocumentRow>,
@@ -349,18 +352,19 @@ pub struct DocumentRow {
 
 #[derive(Clone)]
 pub struct SourceRow {
+    pub drag_id: i64,
     /// Logical order across segments, independent of wrapping.
     pub number: usize,
     pub mapped: bool,
     pub generation: i64,
     pub revision: u64,
-    pub item: Rc<str>,
+    pub item: std::sync::Arc<str>,
     pub line: String,
     pub byte: usize,
     /// One-based strip within a media line. All strips share byte zero.
     pub row_index: Option<usize>,
     /// Row-relative screen columns and half-open UTF-8 source intervals.
-    pub cells: Rc<[(std::ops::Range<usize>, std::ops::Range<usize>)]>,
+    pub cells: std::sync::Arc<[(std::ops::Range<usize>, std::ops::Range<usize>)]>,
 }
 
 #[derive(Clone, Default, PartialEq)]

@@ -472,6 +472,8 @@
 ---@field row_index? integer One-based visual row within a media line.
 
 ---@class Naive.DocumentMount: Naive.Size
+---@field cursorline? boolean Highlight the current display row in addition to the cursor cell. Defaults to false.
+---@field on_link? fun(destination: string, row: Naive.DocumentRowPosition, column: integer) Handles clicks on inline destinations.
 ---@field follow? boolean
 ---@field filter? fun(item: string): boolean Include this item and consider its children. Replace the function when visibility changes.
 ---@field navigate? {from?: Naive.Document, item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
