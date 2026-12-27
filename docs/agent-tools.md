@@ -72,7 +72,7 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 
 Each task is a row in the parent's transcript. Select it with `j` or `k` and press `Enter` to [open its session](projects.md#subagents), `<leader>wv` to open it on the right or `<leader>ws` below. `:children` and `<leader>as` list it with its current status even when it is [hidden from the sidebar](projects.md#subagents-in-the-sidebar).
 
-Each result comes back as one row, such as `▸ ✓ Review the parser  Claude · completed`. Press `za` to read it in place or `Enter` to open its session. A message from another agent also takes one row, with its sender. The parent agent still receives the full text. The [reports module](../runtime/lua/naive/reports.lua) writes these prompts and [draws them](transcript.md#prompts-from-plugins) in Lua.
+Each result comes back as one row, such as `▸ ✓ Review the parser  Claude · completed`. Press `za` to read it in place or `Enter` to open its session. A message from another agent also takes one row, with its sender. The parent agent still receives the full text. The [reports module](../runtime/lua/naive/reports.lua) writes these prompts. Its [client half](../runtime/lua/naive/reports/client.lua) [draws them](transcript.md#prompts-from-plugins).
 
 ### Give a task its own worktree
 
@@ -231,6 +231,8 @@ naive.mcp.add("docs", {
 | `oauth` | Set to true or a table to [sign in](#sign-in-to-a-server) through Naive. Requires `url`. |
 | `relay` | Whether the agent reaches a `url` server [through Naive](#keep-credentials-in-naive). Defaults to true for a server with headers. |
 
+Both [roles](ui.md#daemon-and-client) load the same `init.lua`. Register a server once. The client ignores registrations and the daemon resolves them with its own session, tools and model. Use a function to read secrets only there. The client asks for `:mcp` rows by session UUID. Keep secrets out of URLs and command arguments because those appear in the inspector.
+
 A name has letters, digits, `_` or `-`. It cannot start or end with `_` or contain `__`, which separates a server from its tools. `naive` and names that start with `naive_` belong to the [built-in server](#transport). Adding an existing name replaces it in place. Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
 
 Pass a function to decide per session. It receives the same context as an [instruction callback](#configure-the-agent-in-lua). Return nil to leave the server out.
@@ -256,7 +258,7 @@ A `url` server with `headers` goes through a relay in Naive. The agent's entry k
 agent ── http://127.0.0.1:<port>/<id> + session credential ──▶ Naive ── your url + your headers ──▶ server
 ```
 
-Type `:mcp` to see how each relayed server is doing. The row starts with `reachable`, or with the last problem, such as `credentials refused (401)` or `not reachable`. The preview adds what to check or why the connection failed. A server shows `not used yet` until its session starts a conversation, because Naive learns the state from the agent's own requests. The same applies after you change its `url`, until the next turn. `no answer yet` means that no answer has said anything about the server. That includes the case where Naive [lost some of them](ui.md#relay-http-with-private-headers) and the last one it knew may be out of date.
+The daemon runs `naive.mcp.prepare` and `prune` beside the provider so the loopback address is reachable there. It keeps relay credentials and status there and sends the client a snapshot without those credentials. Type `:mcp` to see how each relayed server is doing. The row starts with `reachable`, or with the last problem, such as `credentials refused (401)` or `not reachable`. The preview adds what to check or why the connection failed. A server shows `not used yet` until its session starts a conversation, because Naive learns the state from the agent's own requests. The same applies after you change its `url`, until the next turn. `no answer yet` means that no answer has said anything about the server. That includes the case where Naive [lost some of them](ui.md#relay-http-with-private-headers) and the last one it knew may be out of date.
 
 ```lua
 -- The provider connects by itself and receives the headers.
@@ -307,7 +309,9 @@ naive.mcp.add("team", {
 
 Naive allows internal hosts you name in the server URL or `issuer`. It rejects other private IP literals in discovery, but a DNS name can still resolve to a private address. If metadata is missing, an explicit `issuer` lets Naive discover that authorization server directly. Naive registers a native client when possible. Otherwise configure `client_id` and register `http://127.0.0.1:<port>/callback`. Set `port` only if the provider requires a fixed port. By default Naive chooses a free one. Naive hosts no client metadata document. Use HTTPS except for local testing. Set `issuer` to pin the authorization server, especially when a registered client needs `client_secret` on another origin. Avoid exporting secrets in the environment inherited by provider processes. A scope challenge takes priority over configured `scopes` and the server's advertised defaults.
 
-OAuth always uses the relay. Leave out `headers.Authorization` and `relay = false`. The agent can start a turn while signed out. After sign-in, each session reconnects on its next turn to get the tools. If the server is down during initialization, Naive waits 30 seconds before retrying on a subsequent turn. The delay doubles up to ten minutes and resets when the connection succeeds or you sign in again.
+Sign in from a client on the same computer as the daemon. The client opens the browser and can copy the address. The browser redirects to a loopback listener on the daemon computer, so a remote client explains the limit instead of starting sign-in. The daemon checks the callback, exchanges the code and stores and renews the tokens. The client receives the authorization URL and account status. The verifier, client secret and tokens stay on the daemon.
+
+OAuth always uses the relay. Leave out `headers.Authorization` and `relay = false`. The agent can start a turn while signed out. After sign-in, each session reconnects on its next turn to get the tools. If initialization fails or the provider disconnects while waiting for a hung server, Naive waits 30 seconds before retrying on a subsequent turn. The delay doubles up to ten minutes and resets when the connection succeeds or you sign in again.
 
 - Claude Code reconnects the named server. A server error leaves the other tools and background tasks running. Only a CLI that lacks the reconnect control needs a restart for a revision change. Claude must confirm a permission change before the prompt goes out. An interrupted change requires confirmation on the next turn.
 - Reconnecting a server in Codex ends background commands the conversation left running, such as a development server. Start any commands you need to keep running in a separate terminal.
@@ -315,7 +319,7 @@ OAuth always uses the relay. Leave out `headers.Authorization` and `relay = fals
 
 Naive starts renewals for expired grants together before the provider connects and waits up to five seconds in total. The provider receives the same server snapshot used for renewal. Slow renewals continue in the background. A 401 gives the agent instructions to retry after sign-in or renewal. Naive never replays a tool call. While at least one relay uses the account, Naive renews ahead of expiry when a refresh token is available and on a 401, updating running relays in place. Removing the OAuth server closes its relays. Opening the inspector alone never starts renewal. If renewal fails temporarily, Naive keeps the refresh grant and retries after a delay. Sign in again if the issuer ends the grant. A 403 requesting more scope also needs a new sign-in.
 
-Accounts share a private JSON file (mode 0600) under `naive.paths.data("oauth")` by name, server URL, token audience, configured client ID and pinned issuer. The file is readable by programs running as you. Trust the upstream server and local plugins. For a custom inspector use `naive.mcp.account(name):status()`, `naive.mcp.sign_in(name)` and `naive.mcp.sign_out(name)` in an active session. Other plugins can [use OAuth directly](ui.md#sign-in-from-a-plugin).
+Accounts share a private JSON file (mode 0600) under `naive.paths.data("oauth")` by name, server URL, token audience, configured client ID and pinned issuer. The file is readable by programs running as you. Trust the upstream server and local plugins. In a combined process a custom inspector can use `naive.mcp.account(name):status()`, `naive.mcp.sign_in(name)` and `naive.mcp.sign_out(name)` in an active session. In split mode call those functions on the daemon with an explicit session context. The client can call `naive.bridge.call("mcp.inspect", session.uuid)` for display rows or `naive.mcp.show()` for the bundled picker. Other plugins can [use OAuth directly](ui.md#sign-in-from-a-plugin).
 
 ## Share skills
 

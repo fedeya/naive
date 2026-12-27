@@ -1,5 +1,8 @@
 //! Drive the Claude Code adapter with messages recorded from the real CLI.
-use super::{Output, Protocol};
+use super::{
+    Output, Protocol,
+    replay::{TALL_PNG, WIDE_PNG},
+};
 use crate::{
     Provider,
     process::{Event, Exit, Request, Spec},
@@ -1185,19 +1188,28 @@ fn hiding_leaves_ordinary_text_alone() {
 }
 
 #[test]
-fn read_keeps_an_inline_image_and_text() {
+fn read_keeps_image_positions_and_text() {
     let mut agent = Agent::new();
     agent.submit("inspect");
     agent.begin();
     agent.tool("read", "Read", &json!({"file_path":"/app/sample.png"}));
-    agent.receive(json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[
+    let image = |data: &str| json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":data}});
+    let first = image(TALL_PNG);
+    let second = image(WIDE_PNG);
+    agent.receive(
+        json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[
         {"type":"tool_result","tool_use_id":"read","content":[
-            {"type":"image","source":{"type":"base64","media_type":"image/png",
-                "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg=="}},
-            {"type":"text","text":"caption"}]}]}}));
+            image("!"),first,{"type":"text","text":"caption"},second,first]}]}}),
+    );
     let item = &agent.turn().items[0];
-    assert_eq!(item.info.data["thumbnail"]["height"], 2);
-    assert_eq!(item.text, "[Image]\ncaption");
+    let data = &item.info.data;
+    assert_eq!(data["thumbnail_index"], 2);
+    assert_eq!(data["thumbnail"]["height"], 2);
+    assert_eq!(data["images"][0]["index"], 4);
+    assert_eq!(data["images"][0]["thumbnail"]["width"], 2);
+    assert_eq!(data["images"][1]["index"], 5);
+    assert_eq!(data["images"][1]["thumbnail"], data["thumbnail"]);
+    assert_eq!(item.text, "[Image]\n[Image]\ncaption\n[Image]\n[Image]");
 }
 
 #[test]

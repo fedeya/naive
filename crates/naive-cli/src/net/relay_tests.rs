@@ -1053,3 +1053,23 @@ async fn a_late_result_reports_the_generation_that_sent_the_request() {
     first.await.unwrap().unwrap();
     assert_eq!(result(&mut net).await.1.generation, 0);
 }
+
+#[tokio::test]
+async fn an_abandoned_post_reports_the_original_generation() {
+    let (upstream, mut requests) = stub().await;
+    let mut net = Net::new();
+    let relays = net.relays();
+    let entry = relays.open(7, spec(&upstream), None).unwrap();
+    let waiting = tokio::spawn(agent().post(&entry.url).bearer_auth(&entry.token).send());
+    let mut seen = next(&mut requests).await;
+    relays.set(7, spec(&upstream)).unwrap();
+    waiting.abort();
+    assert!(seen.hung_up().await);
+    let (id, failure) = result(&mut net).await;
+    assert_eq!(id, 7);
+    assert_eq!(failure.method, "POST");
+    assert_eq!(failure.generation, 0);
+    assert_eq!(failure.status, None);
+    assert_eq!(failure.error.as_deref(), Some("The caller disconnected"));
+    assert!(failure.headers.is_empty());
+}

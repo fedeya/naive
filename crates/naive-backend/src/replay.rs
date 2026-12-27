@@ -7,6 +7,9 @@ use naive_core::{
 };
 use serde_json::{Value, json};
 
+pub(super) const TALL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==";
+pub(super) const WIDE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGNgYPgPRAAFAgH/wSuWnwAAAABJRU5ErkJggg==";
+
 struct Protocol(Connection);
 
 impl Default for Protocol {
@@ -1738,7 +1741,9 @@ fn restored_files_reserve_the_same_space_as_live_images() {
     let encoded = STANDARD.encode(std::fs::read(&path).unwrap());
     let view = json!({"type":"imageView","id":"view","path":path});
     let mcp = json!({"type":"mcpToolCall","id":"shot","server":"browser","tool":"capture",
-        "status":"completed","result":{"content":[{"type":"image","data":encoded},{"type":"text","text":"caption"}]}});
+        "status":"completed","result":{"content":[
+            {"type":"image","data":"!"},{"type":"image","data":encoded},{"type":"text","text":"caption"},
+            {"type":"image","data":TALL_PNG},{"type":"image","data":encoded}]}});
     let missing = json!({"type":"imageView","id":"missing","path":dir.path().join("missing.png")});
     let mut ws = Workspace::default();
     let mut p = Protocol::default();
@@ -1767,7 +1772,13 @@ fn restored_files_reserve_the_same_space_as_live_images() {
     assert_eq!(thumb["width"], 320);
     assert_eq!(thumb["rows"], 80);
     assert_eq!(live[1].info.data["thumbnail"], *thumb);
-    assert_eq!(live[1].text, "[Image]\ncaption");
+    let data = &live[1].info.data;
+    assert_eq!(data["thumbnail_index"], 2);
+    assert_eq!(data["images"][0]["index"], 4);
+    assert_eq!(data["images"][0]["thumbnail"]["height"], 2);
+    assert_eq!(data["images"][1]["index"], 5);
+    assert_eq!(data["images"][1]["thumbnail"], *thumb);
+    assert_eq!(live[1].text, "[Image]\n[Image]\ncaption\n[Image]\n[Image]");
     assert!(live[2].info.data["thumbnail"].is_null());
     assert!(live[2].text.ends_with("missing.png"));
     assert_eq!(live[3].info.data["images"][0]["thumbnail"], *thumb);

@@ -501,6 +501,26 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     }
 }
 
+struct Pending<'a> {
+    id: u64,
+    events: &'a Events,
+    closed: &'a watch::Receiver<()>,
+    result: RelayResult,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if self.closed.has_changed().is_err() {
+            return;
+        }
+        let mut result = std::mem::take(&mut self.result);
+        if result.status.is_none() && result.error.is_none() {
+            result.error = Some("The caller disconnected".into());
+        }
+        self.events.push(self.id, NetEvent::Relayed(result));
+    }
+}
+
 async fn forward(
     shared: &Shared,
     id: u64,
@@ -551,17 +571,16 @@ async fn forward(
     for (name, value) in &target.headers {
         headers.insert(name, value.clone());
     }
-    let result = |status, error, headers| {
-        let result = RelayResult {
+    let mut pending = Pending {
+        id,
+        events: &shared.events,
+        closed: &closed,
+        result: RelayResult {
             generation: target.generation,
             method: head.method.to_string(),
-            path: target.paths.then(|| rest.clone()),
-            status,
-            error,
-            headers,
-            missed: 0,
-        };
-        shared.events.push(id, NetEvent::Relayed(result));
+            path: target.paths.then_some(rest),
+            ..RelayResult::default()
+        },
     };
     let client = shared
         .client
@@ -590,7 +609,7 @@ async fn forward(
     let upstream = match sent {
         Ok(upstream) => upstream,
         Err(error) => {
-            result(None, Some(error), vec![]);
+            pending.result.error = Some(error);
             return refuse(StatusCode::BAD_GATEWAY, "The server could not be reached");
         }
     };
@@ -600,7 +619,9 @@ async fn forward(
         let values: Vec<&str> = values.filter_map(|value| value.to_str().ok()).collect();
         (!values.is_empty()).then(|| (name.to_string(), values.join(", ")))
     });
-    result(Some(status.as_u16()), None, reported.collect());
+    pending.result.status = Some(status.as_u16());
+    pending.result.headers = reported.collect();
+    drop(pending);
     if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
         return refuse(
             StatusCode::BAD_GATEWAY,

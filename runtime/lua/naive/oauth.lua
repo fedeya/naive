@@ -498,6 +498,10 @@ local function discover(self, asked)
   end
   for _, name in ipairs { "authorization_endpoint", "token_endpoint" } do
     if not trusted(meta[name], self) then
+      local endpoint = parse(meta[name])
+      if endpoint and endpoint.scheme == "https" then
+        fail("its " .. name:gsub("_", " ") .. " is at a private address")
+      end
       fail("its sign-in server does not use HTTPS")
     end
   end
@@ -856,8 +860,10 @@ local function sign_in(self, attempt, asked)
   attempt.url = endpoint .. (endpoint:find("?", 1, true) and "&" or "?") .. form(params)
   changed(self)
 
-  naive.task.spawn(function()
-    pcall(M.open, attempt.url)
+  naive.on_client(function()
+    naive.task.spawn(function()
+      pcall(M.open, attempt.url)
+    end)
   end)
   local code, problem = naive.task.wait(function(done)
     attempt.finish = done
@@ -1214,6 +1220,7 @@ end
 ---@param opts Naive.OAuthOptions
 ---@return Naive.OAuthAccount
 function M.account(opts)
+  assert(naive.role ~= "client", "OAuth accounts are only available in the daemon · use naive.on_daemon")
   M.check(opts)
   local url = opts.url or opts.resource
   local identity = { url, opts.name, opts.issuer or "", opts.client_id or "" }

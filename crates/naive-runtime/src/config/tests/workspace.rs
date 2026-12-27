@@ -2212,6 +2212,11 @@ fn render_rejects_effects_even_through_saved_functions_and_recovers() {
         "naive.cancel_timer(print)",
         "naive.system({'echo'})",
         "assert(naive.net.relay({url = 'https://example.com'}))",
+        "naive.host.system({'echo'})",
+        "naive.host.read('/tmp')",
+        "naive.bridge.emit('broken')",
+        "naive.bridge.on('broken', print)",
+        "naive.bridge.call('broken')",
         "naive.net.connect({host = 'localhost', port = 4}, {})",
     ] {
         let mut config = parse(&format!(r#"

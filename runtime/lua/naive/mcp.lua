@@ -234,7 +234,7 @@ function M.resolve(ctx)
   return next(servers) and servers or nil
 end
 
-local group = naive.group("mcp", { clear = true })
+local group = naive.group("mcp", { clear = true, role = "daemon" })
 group:on("session.signal", function(event)
   local data = event.data
   if data.kind ~= "mcp_connect" then
@@ -261,13 +261,7 @@ group:on("session.before_submit", function(event)
   if #entries == 0 then
     return
   end
-  local model
-  for _, option in ipairs(event.session.options or {}) do
-    if option.id == "model" then
-      model = option.value
-    end
-  end
-  local snapshot = table.pack(read(naive.tools.context(event.session, model)))
+  local snapshot = table.pack(read(naive.tools.inspect(event.session)))
   local servers = snapshot[2]
   local tasks = {}
   for _, spec in pairs(servers) do
@@ -400,6 +394,9 @@ local function connect(name, spec, ctx)
       route.step_up, route.challenge = true, asked
     elseif asked and not route.step_up and (result.status == 401 or result.status == 403) then
       route.challenge = asked
+    end
+    if account and result.status == 401 then
+      route.retry_at = nil
     end
     if account and result.method == "POST" and ok == false and not route.connected then
       if result.status == 401 then
@@ -650,6 +647,37 @@ function M.account(name, ctx)
   return oauth.account(spec.oauth)
 end
 
+local function start(name, ctx, account, ready)
+  local unwatch, url
+  unwatch = account:watch(function(event)
+    local status = account:status()
+    if status.state == "signing_in" then
+      if status.url and status.url ~= url then
+        url = status.url
+        if ready then
+          ready(url)
+        end
+        naive.notify(("Sign in to %s in the browser · :mcp has the address"):format(name))
+      end
+      return
+    end
+    unwatch()
+    if ready and not url then
+      ready()
+    end
+    if status.problem then
+      naive.notify(("Could not sign in to %s · %s"):format(name, status.problem))
+    elseif event == "signed_in" then
+      if signed[account] then
+        signed[account].refusals = 0
+      end
+      naive.notify("Signed in to " .. name)
+    end
+  end)
+  local route = (routes[ctx.session] or {})[name]
+  account:sign_in { challenge = route and route.account == account and route.challenge or nil }
+end
+
 ---Open the browser to sign in to a server.
 ---@param name string
 ---@param ctx? Naive.AgentContext Defaults to the active session.
@@ -661,28 +689,7 @@ function M.sign_in(name, ctx)
   if account:status().state == "signing_in" then
     return
   end
-  local unwatch, url
-  unwatch = account:watch(function(event)
-    local status = account:status()
-    if status.state == "signing_in" then
-      if status.url and status.url ~= url then
-        url = status.url
-        naive.notify(("Sign in to %s in the browser · :mcp has the address"):format(name))
-      end
-      return
-    end
-    unwatch()
-    if status.problem then
-      naive.notify(("Could not sign in to %s · %s"):format(name, status.problem))
-    elseif event == "signed_in" then
-      if signed[account] then
-        signed[account].refusals = 0
-      end
-      naive.notify("Signed in to " .. name)
-    end
-  end)
-  local route = (routes[(ctx or naive.tools.active()).session] or {})[name]
-  account:sign_in { challenge = route and route.account == account and route.challenge or nil }
+  start(name, ctx or naive.tools.active(), account)
 end
 
 ---Forget the sign-in of a server.
@@ -710,6 +717,86 @@ local function names(values)
   end
 end
 
+local function inspect(ctx)
+  local order, servers, _, wrong = read(ctx)
+  if wrong then
+    error(wrong, 0)
+  end
+  local status, open, items = M.status(ctx.session), routes[ctx.session] or {}, {}
+  for _, name in ipairs(order) do
+    local spec = servers[name]
+    if spec then
+      local target = spec.url or table.concat({ spec.command, table.unpack(spec.args or {}) }, " ")
+      local private = names(spec.url and spec.headers or spec.env)
+      items[#items + 1] = {
+        name = name,
+        target = target,
+        http = spec.url ~= nil,
+        private = private,
+        relay = spec.relay,
+        sign = spec.oauth and oauth.account(spec.oauth):status(),
+        last = open[name] and open[name].url == spec.url and status[name] or nil,
+      }
+    end
+  end
+  return items
+end
+
+local function context(uuid)
+  if type(uuid) == "string" then
+    return naive.tools.inspect(naive.sessions.list({ uuid = uuid })[1])
+  end
+end
+
+local function change(args)
+  local ctx = context(args.uuid)
+  if not ctx then
+    return nil, "Session closed"
+  end
+  local name = args.name
+  local account, reason = M.account(name, ctx)
+  if not account then
+    return nil, reason
+  end
+  if args.action == "cancel" then
+    account:cancel()
+  elseif args.action == "out" then
+    account:sign_out()
+    return { notice = account:status().problem or ("Signed out of " .. name) }
+  elseif args.action == "in" then
+    if account:status().state == "signing_in" then
+      return { url = account:status().url }
+    end
+    return naive.task.wait(function(done)
+      start(name, ctx, account, function(url)
+        done { url = url }
+      end)
+    end)
+  end
+  return {}
+end
+
+naive.on_daemon(function()
+  naive.bridge.handle("mcp.change", function(args)
+    local ok, result, reason = pcall(change, args)
+    if not ok then
+      return nil, "Could not update MCP sign-in"
+    end
+    return result, reason
+  end)
+  naive.bridge.handle("mcp.inspect", function(uuid)
+    local ctx = context(uuid)
+    if not ctx then
+      return nil, "Session closed"
+    end
+    local ok, items = pcall(inspect, ctx)
+    if not ok then
+      return nil, "Could not resolve MCP servers"
+    end
+    return items
+  end)
+end)
+
 ---@param seconds integer
 local function ago(seconds)
   if seconds < 60 then
@@ -733,77 +820,84 @@ local function within(seconds)
 end
 
 function M.show()
-  local ctx = naive.tools.active()
-  if not ctx then
+  local session = naive.sessions.list({ active = true })[1]
+  if not session then
     return naive.notify("Open a session first")
+  end
+  local items, reason = naive.bridge.call("mcp.inspect", session.uuid)
+  if not items then
+    return naive.notify(reason)
   end
   local icons = require("naive.conversation").icons
   local accounts, pending = false, nil
-  local order, servers, _, wrong = read(ctx)
-  if wrong then
-    error(wrong, 0)
+  for _, item in ipairs(items) do
+    local private = item.private
+    local detail = { item.target, "" }
+    if private then
+      detail[#detail + 1] = ("%s · %s"):format(item.http and "Headers" or "Environment", private)
+    end
+    local sign = item.sign
+    if sign then
+      accounts, item.oauth = true, true
+      detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the sign-in"
+      if sign.state == "signing_in" then
+        item.state, item.url, item.pending = "signing in", sign.url, true
+        detail[#detail + 1] = "Signing in · finish in the browser, or press Ctrl-x to stop"
+        if sign.url and not naive.host.remote then
+          pending = true
+          detail[#detail + 1] = "If no browser opened, press Ctrl-y to copy this address and open it yourself"
+          detail[#detail + 1] = sign.url
+        end
+      elseif sign.retrying then
+        item.state = "retrying"
+        detail[#detail + 1] = "Waiting to renew the sign-in" .. (sign.problem and " · " .. sign.problem or "")
+      elseif sign.state == "signed_out" then
+        item.state, item.icon = sign.problem and "sign-in failed" or "sign in needed", icons.error
+        detail[#detail + 1] = sign.problem
+            and ("Sign-in failed · %s · press Ctrl-s to try again"):format(sign.problem)
+          or "Sign in needed · press Ctrl-s to sign in with the browser"
+      else
+        local expires = sign.expires_at and " · expires " .. within(math.max(sign.expires_at - oauth.now(), 0)) or ""
+        detail[#detail + 1] = "Signed in" .. expires .. (sign.problem and " · " .. sign.problem or "")
+      end
+    end
+    if item.relay and not (sign and sign.state ~= "signed_in") then
+      local last = item.last
+      if not sign then
+        detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the headers"
+      end
+      if not last then
+        item.state = sign and "signed in" or "not used yet"
+        detail[#detail + 1] = "Not used yet · this session has to start a conversation first"
+      elseif last.ok == nil then
+        item.state = sign and "signed in" or "no answer yet"
+        detail[#detail + 1] = "No answer yet · Naive has not seen one that says how it is"
+      elseif last.ok then
+        item.state, item.icon = sign and "signed in" or "reachable", icons.done
+        detail[#detail + 1] = "Reachable · answered " .. ago(os.time() - last.at)
+      else
+        item.state, item.icon = last.problem, icons.error
+        local problem = last.problem:gsub("^%l", string.upper) .. (last.hint and " · " .. last.hint or "")
+        detail[#detail + 1] = ("%s · %s"):format(problem, ago(os.time() - last.at))
+      end
+    elseif item.http and not sign then
+      detail[#detail + 1] = private and "Direct · the agent receives the headers"
+        or "Direct · the agent connects by itself"
+    end
+    item.detail = table.concat(detail, "\n")
   end
-  local status, open, items = M.status(ctx.session), routes[ctx.session] or {}, {}
-  for _, name in ipairs(order) do
-    local spec = servers[name]
-    if spec then
-      local target = spec.url or table.concat({ spec.command, table.unpack(spec.args or {}) }, " ")
-      local private = names(spec.url and spec.headers or spec.env)
-      local detail = { target, "" }
-      if private then
-        detail[#detail + 1] = ("%s · %s"):format(spec.url and "Headers" or "Environment", private)
-      end
-      local item = { name = name, target = target }
-      local sign = spec.oauth and oauth.account(spec.oauth):status()
-      if sign then
-        accounts, item.oauth = true, true
-        detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the sign-in"
-        if sign.state == "signing_in" then
-          item.state, item.url, item.pending = "signing in", sign.url, true
-          detail[#detail + 1] = "Signing in · finish in the browser, or press Ctrl-x to stop"
-          if sign.url then
-            pending = true
-            detail[#detail + 1] = "If no browser opened, press Ctrl-y to copy this address and open it yourself"
-            detail[#detail + 1] = sign.url
-          end
-        elseif sign.retrying then
-          item.state = "retrying"
-          detail[#detail + 1] = "Waiting to renew the sign-in" .. (sign.problem and " · " .. sign.problem or "")
-        elseif sign.state == "signed_out" then
-          item.state, item.icon = sign.problem and "sign-in failed" or "sign in needed", icons.error
-          detail[#detail + 1] = sign.problem
-              and ("Sign-in failed · %s · press Ctrl-s to try again"):format(sign.problem)
-            or "Sign in needed · press Ctrl-s to sign in with the browser"
-        else
-          local expires = sign.expires_at and " · expires " .. within(math.max(sign.expires_at - oauth.now(), 0)) or ""
-          detail[#detail + 1] = "Signed in" .. expires .. (sign.problem and " · " .. sign.problem or "")
-        end
-      end
-      if spec.relay and not (sign and sign.state ~= "signed_in") then
-        local last = open[name] and open[name].url == spec.url and status[name]
-        if not sign then
-          detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the headers"
-        end
-        if not last then
-          item.state = sign and "signed in" or "not used yet"
-          detail[#detail + 1] = "Not used yet · this session has to start a conversation first"
-        elseif last.ok == nil then
-          item.state = sign and "signed in" or "no answer yet"
-          detail[#detail + 1] = "No answer yet · Naive has not seen one that says how it is"
-        elseif last.ok then
-          item.state, item.icon = sign and "signed in" or "reachable", icons.done
-          detail[#detail + 1] = "Reachable · answered " .. ago(os.time() - last.at)
-        else
-          item.state, item.icon = last.problem, icons.error
-          local problem = last.problem:gsub("^%l", string.upper) .. (last.hint and " · " .. last.hint or "")
-          detail[#detail + 1] = ("%s · %s"):format(problem, ago(os.time() - last.at))
-        end
-      elseif spec.url and not sign then
-        detail[#detail + 1] = private and "Direct · the agent receives the headers"
-          or "Direct · the agent connects by itself"
-      end
-      item.detail = table.concat(detail, "\n")
-      items[#items + 1] = item
+  local function update(name, action)
+    if action == "in" and naive.host.remote then
+      return naive.notify("Sign in from a client on the same computer as the daemon for the browser callback")
+    end
+    local result, problem = naive.bridge.call("mcp.change", { uuid = session.uuid, name = name, action = action })
+    if not result then
+      return naive.notify(problem)
+    end
+    if result.notice then
+      naive.notify(result.notice)
+    elseif result.url and naive.role == "client" then
+      pcall(oauth.open, result.url)
     end
   end
   ---@param act fun(name: string, item: table)
@@ -827,7 +921,7 @@ function M.show()
     end,
     actions = accounts and {
       { key = "<C-s>", desc = "sign in", run = on_account(function(name)
-        M.sign_in(name, ctx)
+        update(name, "in")
       end) },
       {
         key = "<C-x>",
@@ -835,13 +929,7 @@ function M.show()
           return item and item.pending and "cancel" or "sign out"
         end,
         run = on_account(function(name, item)
-          if not item.pending then
-            return M.sign_out(name, ctx)
-          end
-          local account = M.account(name, ctx)
-          if account then
-            account:cancel()
-          end
+          update(name, item.pending and "cancel" or "out")
         end),
       },
       pending and {
