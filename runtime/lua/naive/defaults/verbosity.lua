@@ -100,22 +100,14 @@ local function duration(ms)
   return ("%dh %dm"):format(seconds // 3600, seconds // 60 % 60)
 end
 
-local actions = { request_decision = true, request_review = true, propose_plan = true, AskUserQuestion = true }
-
-local function interactive(item)
-  local tool = item.kind == "tool" and type(item.data) == "table" and item.data.tool
-  return type(tool) == "string" and actions[tool:gsub("^mcp__naive__", ""):gsub("^naive_", "")]
-end
-
 local function work(item, before_reply)
-  if interactive(item) then return false end
   if item.status == "failed" then
     return before_reply and (item.kind == "command" or item.kind == "tool" or item.kind == "edit")
   end
   return item.status == "completed" and (activity[item.kind] or item.kind == "message" or item.kind == "agent")
 end
 
-local function coordination_end(turn, answer)
+local function coordination(turn, answer)
   if turn.notice or turn.error or turn.prompt.status ~= "completed" then return end
   if turn.items[answer].status ~= "completed" or (turn.requests and #turn.requests > 0) then return end
   local data = turn.prompt.data
@@ -130,10 +122,9 @@ local function coordination_end(turn, answer)
   end
   for i = 1, answer - 1 do
     local item = turn.items[i]
-    if item.status == "completed" and interactive(item) then return i end
     if not work(item, true) then return end
   end
-  return answer
+  return true
 end
 
 local function totals(counts, item)
@@ -144,7 +135,11 @@ local function totals(counts, item)
 end
 
 local function worked_line(counts, width)
-  local parts = { counts.ms and "Worked for " .. duration(counts.ms) or "Worked" }
+  local label = "Worked"
+  if counts.ms and (not counts.estimated or counts.ms > 0) then
+    label = "Worked for " .. (counts.estimated and "~" or "") .. duration(counts.ms)
+  end
+  local parts = { label }
   if counts.updates then parts[#parts + 1] = plural(counts.updates, "agent update") end
   add_counts(parts, counts.calls, counts.edits)
   if counts.agents > 0 then parts[#parts + 1] = plural(counts.agents, "delegation") end
@@ -170,12 +165,23 @@ local function last_answer(turn)
   end
 end
 
+local function add_time(counts, turn, reply)
+  if not counts.ms then return end
+  local ms = turn.duration_ms
+  if not ms and reply and type(reply.data) == "table" then
+    local elapsed = reply.data.turn_elapsed_ms
+    if math.type(elapsed) == "integer" and elapsed >= 0 then
+      ms, counts.estimated = elapsed, true
+    end
+  end
+  counts.ms = ms and counts.ms + ms
+end
+
 local function updates(turns, view)
   local counts = { ms = 0, calls = 0, edits = 0, agents = 0, updates = #turns }
   for _, turn in ipairs(turns) do
-    counts.ms = counts.ms and turn.duration_ms and counts.ms + turn.duration_ms
+    add_time(counts, turn, turn.items[#turn.items])
     for _, item in ipairs(turn.items) do
-      if interactive(item) then break end
       totals(counts, item)
     end
   end
@@ -190,18 +196,15 @@ local function turn_summary(turn, view)
   local answer = last_answer(turn)
   local replied = answer and turn.items[answer].status == "completed" and not turn.error
   local blocks = { ui.item(turn.prompt) }
-  local stop = answer == #turn.items and coordination_end(turn, answer)
-  if stop then
-    for i = 1, stop - 1 do blocks[#blocks + 1] = ui.item(turn.items[i]) end
-    local fold = ui.fold {
-      key = "coordination", children = blocks, summary = updates({ turn }, view),
-      series = updates, series_end = stop < answer,
+  if answer == #turn.items and coordination(turn, answer) then
+    for i = 1, answer - 1 do blocks[#blocks + 1] = ui.item(turn.items[i]) end
+    return {
+      ui.fold { key = "coordination", children = blocks, summary = updates({ turn }, view), series = updates },
+      ui.item(turn.items[answer]),
     }
-    local result = { fold }
-    for i = stop, #turn.items do result[#result + 1] = ui.item(turn.items[i]) end
-    return result
   end
-  local children, counts = {}, { calls = 0, edits = 0, agents = 0, ms = turn.duration_ms }
+  local children, counts = {}, { calls = 0, edits = 0, agents = 0, ms = 0 }
+  add_time(counts, turn, replied and turn.items[answer])
   local function flush()
     if #children == 0 then return end
     blocks[#blocks + 1] = ui.fold {

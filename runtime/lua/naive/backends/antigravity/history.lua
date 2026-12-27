@@ -2,6 +2,7 @@ local worker = naive --[[@as Naive.Worker]]
 local compaction = require("naive.backends.compaction")
 local diffs = require("naive.backends.diff")
 local session = require("naive.backends.session")
+local timestamp = require("naive.timestamp")
 
 local opening, closing = "<naive-instructions>\n", "\n</naive-instructions>"
 local legacy = "You are running in Naive. Naive tools operate on this session.\n\n"
@@ -261,13 +262,31 @@ local function page_start(file, stop, limit)
   return 0
 end
 
+local function created(entry)
+  local ok, seconds = pcall(timestamp, entry.created_at)
+  if ok and seconds then return math.tointeger(seconds) end
+end
+
+local function reply_data(text, cwd, started, at)
+  if not started or not at or at < started then return end
+  local data = {}
+  if worker.message_data then
+    local ok, meta = pcall(worker.message_data, text, cwd, true)
+    if ok and type(meta) == "table" then data = meta end
+  end
+  data.turn_elapsed_ms = (at - started) * 1000
+  return data
+end
+
 ---@param lines fun(): string?
+---@param cwd? string
 ---@return Naive.HistoricalTurn[]
-local function decode(lines)
+local function decode(lines, cwd)
   ---@type Naive.HistoricalTurn[]
   local turns = {}
   ---@type Naive.HistoricalTurn?
   local turn
+  local started
   local pending, pending_head = {}, 1
 
   for line in lines do
@@ -278,6 +297,7 @@ local function decode(lines)
         if kind == "USER_INPUT" then
           local text = extract_prompt(entry.content)
           if text then
+            started = created(entry)
             turn = { prompt = text, items = {}, status = "completed" }
             turns[#turns + 1] = turn
             pending, pending_head = {}, 1
@@ -302,6 +322,7 @@ local function decode(lines)
               kind = "message",
               status = "completed",
               text = entry.content,
+              data = reply_data(entry.content, cwd, started, created(entry)),
             }
           end
           if type(entry.tool_calls) == "table" then
@@ -367,8 +388,9 @@ end
 ---@param path? string
 ---@param cursor? string
 ---@param limit integer
+---@param cwd? string
 ---@return Naive.HistoricalTurn[]? turns, string? reason, string? cursor
-local function read(path, cursor, limit)
+local function read(path, cursor, limit, cwd)
   local file <close> = path and io.open(path, "rb")
   if not file then
     return nil, "Antigravity transcript is not available locally"
@@ -391,7 +413,7 @@ local function read(path, cursor, limit)
     end
     pos = pos + #line
     return line
-  end)
+  end, cwd)
   return turns, nil, start > 0 and tostring(start) or nil
 end
 
@@ -399,9 +421,9 @@ end
 ---@param done Naive.HistoryDone
 ---@param cursor? string
 ---@param limit integer
----@param _cwd string
+---@param cwd string
 ---@param fallback fun()
-local function load(id, done, cursor, limit, _cwd, fallback)
+local function load(id, done, cursor, limit, cwd, fallback)
   local path = find(id)
   if not path then
     if not cursor and fallback then
@@ -409,7 +431,7 @@ local function load(id, done, cursor, limit, _cwd, fallback)
     end
     return done(nil, "Antigravity no longer has this conversation")
   end
-  local ok, turns, reason, older = pcall(read, path, cursor, limit)
+  local ok, turns, reason, older = pcall(read, path, cursor, limit, cwd)
   if not ok or not turns or (not cursor and #turns == 0 and fallback) then
     if not cursor and fallback then
       return fallback()

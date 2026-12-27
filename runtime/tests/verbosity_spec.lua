@@ -291,7 +291,46 @@ t.describe("Agent updates", function()
     t.eq("Worked · 2 agent updates · 2 tool calls · 1 edit · 2 errors", text { summary = summary })
   end)
 
-  t.it("keeps user input, decisions, provider changes and incomplete reports visible", function()
+  t.it("folds finished MCP requests and subsequent work in ordinary turns and agent updates", function()
+    for _, name in ipairs { "naive_request_decision", "mcp__naive__request_review", "propose_plan", "AskUserQuestion" } do
+      local request = call("choose", "completed", "Choose", "tool")
+      request.data = { tool = name }
+      local items = { command, request, tool, message }
+      local turn = update("naive.results", items)
+      local blocks = views.summary(turn, view)
+      t.eq(2, #blocks)
+      t.eq("Worked · 1 agent update · 3 tool calls", text(blocks[1]))
+      t.eq({ ui.item(turn.prompt), ui.item(command), ui.item(request), ui.item(tool) }, blocks[1].children)
+      t.eq(ui.item(message), blocks[2])
+      turn.prompt = prompt
+      local plain = views.summary(turn, view)
+      t.eq(3, #plain)
+      t.eq("Worked · 3 tool calls", text(plain[2]))
+      t.eq(ui.item(message), plain[3])
+      request.status = "failed"
+      t.eq("Worked · 3 tool calls · 1 error", text(views.summary(turn, view)[2]))
+    end
+  end)
+
+  t.it("uses reply timing only if a measured duration is unavailable", function()
+    local reply = call("final", "completed", "Done", "message")
+    reply.data = { turn_elapsed_ms = 83000 }
+    local first = update("naive.messages", { command, reply })
+    local last = update("naive.results", { message }, 2000)
+    local fold = views.summary(first, view)[1]
+    t.eq("Worked for ~1m 23s · 1 agent update · 1 tool call", text(fold))
+    local summary = fold.series({ first, last }, view)
+    t.eq("Worked for ~1m 25s · 2 agent updates · 1 tool call", text { summary = summary })
+    first.prompt = prompt
+    t.eq("Worked for ~1m 23s · 1 tool call", text(views.summary(first, view)[2]))
+    reply.data.turn_elapsed_ms = 0
+    t.eq("Worked · 1 tool call", text(views.summary(first, view)[2]))
+    reply.data.turn_elapsed_ms = 83000
+    first.duration_ms = 108000
+    t.eq("Worked for 1m 48s · 1 tool call", text(views.summary(first, view)[2]))
+  end)
+
+  t.it("keeps user input, pending requests, provider changes and incomplete reports visible", function()
     local turn = update("naive.results", { message })
     local function separate()
       t.eq(ui.item(turn.prompt), views.summary(turn, view)[1])
@@ -303,16 +342,10 @@ t.describe("Agent updates", function()
     agent.status = "failed"
     separate()
     agent.status = "completed"
-    local decision = call("choose", "completed", "Choose", "tool")
-    decision.data = { tool = "naive_request_decision" }
-    turn.items = { command, decision, message }
-    local blocks = views.summary(turn, view)
-    assert(blocks[1].series_end)
-    t.eq("Worked · 1 agent update · 1 tool call", text(blocks[1]))
-    t.eq(ui.item(decision), blocks[2])
-    t.eq(ui.item(message), blocks[3])
-    decision.status = "failed"
-    for _, item in ipairs { prompt, decision, running, call("custom", "completed", "Other", "custom") } do
+    turn.requests = { { kind = "approval" } }
+    separate()
+    turn.requests = nil
+    for _, item in ipairs { prompt, running, call("custom", "completed", "Other", "custom") } do
       turn.items = { item, message }
       separate()
       t.eq(ui.item(item), views.summary(turn, view)[2])

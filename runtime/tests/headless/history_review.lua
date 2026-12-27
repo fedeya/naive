@@ -368,7 +368,26 @@ check("series in a plugin", function()
   app:notify("finish", {})
   check_history(app, { "invalid series", "Review", "First answer", "Second answer", "Third answer" }, true)
 end)
-check("a review ends the series after the work leading up to it", function()
+check("a plugin can still end a series before the next turn", function()
+  local app = start([[
+    local function checks(turns) return "Batch of " .. #turns end
+    T.render=function(turn)
+      if turn.status~="done" then return T.views.full(turn) end
+      return {
+        ui.fold{key="checks",summary="Single",series=checks,series_end=turn.index==2,children={ui.item(turn.prompt)}},
+        ui.item(turn.items[1])
+      }
+    end
+  ]])
+  for i = 1, 3 do
+    if i > 1 then app:submit("Check " .. i) end
+    app:notify("append", { text = "Answer " .. i })
+    app:notify("finish", {})
+  end
+  check_history(app, { "Batch of 2", "Answer 2", "Single", "Answer 3" })
+  assert(not app:screen():find("Answer 1"), app:screen())
+end)
+check("a completed review and subsequent calls stay inside the agent series", function()
   local app = start([[
     T.render=T.views.summary
     function update()
@@ -389,11 +408,16 @@ check("a review ends the series after the work leading up to it", function()
     "tool",
     { id = "review", kind = "tool", title = "Request review", data = { tool = "naive_request_review" } }
   )
+  app:notify("tool", { id = "sync", kind = "tool", title = "Update epic", data = { tool = "naive_update_epic" } })
   answer("Ready to review.")
   app:lua("update()")
   answer("Documentation ready.")
-  check_history(app, { "2 agent updates · 1 tool call", "Request review", "Ready to review.", "Documentation ready." })
-  assert(not app:screen():find("Still checking."), app:screen())
-  assert(select(2, app:screen():gsub("Worked", "")) == 2, app:screen())
+  check_history(app, { "3 agent updates · 3 tool calls", "Documentation ready." })
+  for _, label in ipairs { "Still checking.", "Request review", "Update epic", "Ready to review." } do
+    assert(not app:screen():find(label, 1, true), app:screen())
+  end
+  assert(select(2, app:screen():gsub("Worked", "")) == 1, app:screen())
+  app:feed("<Esc><C-k>gg]iza")
+  check_history(app, { "Still checking.", "Request review", "Update epic", "Ready to review.", "Documentation ready." })
 end)
 assert(#failures == 0, table.concat(failures, "\n"))

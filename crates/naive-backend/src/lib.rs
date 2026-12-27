@@ -364,6 +364,10 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/thinking.lua"),
             ),
             (
+                "naive.timestamp",
+                include_str!("../../../runtime/lua/naive/timestamp.lua"),
+            ),
+            (
                 "naive.video",
                 include_str!("../../../runtime/lua/naive/video.lua"),
             ),
