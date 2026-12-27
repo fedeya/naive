@@ -938,6 +938,14 @@ impl Runtime {
         api.get::<Function>("emit")?.call((name, table))
     }
 
+    pub fn projection_changed(&mut self) {
+        self.scene.refresh();
+    }
+    pub fn enqueue(&mut self, effect: Effect) {
+        if effect != Effect::None {
+            self.deferred.push_back(effect);
+        }
+    }
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
         let background_callback = matches!(msg, Msg::Timer | Msg::Process(..) | Msg::Net(..));
@@ -1070,7 +1078,7 @@ impl Runtime {
                     );
                     (self.handle(app, event), background)
                 }
-                Effect::Agent(naive_client::Action::Submit(submit)) => {
+                Effect::Agent(naive_client::Action::Submit(submit)) if self.role.has_daemon() => {
                     let run = submit.run;
                     update.effect = Effect::None;
                     match self.begin_submit(app, submit) {
@@ -1181,8 +1189,48 @@ impl Runtime {
         self.call(app, callback, args)
     }
 
-    /// Only Lua knows where a session should run.
-    fn prepare(&mut self, app: &mut App, id: SessionId) -> mlua::Result<Effect> {
+    pub fn list_importable(
+        &mut self,
+        app: &mut App,
+        cwd: PathBuf,
+        provider: String,
+        done: impl Fn(Result<Vec<naive_protocol::Importable>, String>) + 'static,
+    ) -> mlua::Result<()> {
+        let imports: Table = self
+            .lua
+            .globals()
+            .get::<Function>("require")?
+            .call("naive.import")?;
+        let callback = self.lua.create_function(move |_, items: Vec<Table>| {
+            let collect = || -> mlua::Result<_> {
+                let mut matches = vec![];
+                for item in items {
+                    if item.get::<String>("backend")? != provider
+                        || item.get::<PathBuf>("cwd")? != cwd
+                    {
+                        continue;
+                    }
+                    matches.push(naive_protocol::Importable {
+                        conversation: naive_client::ConversationRef {
+                            provider: provider.clone(),
+                            native_id: item.get("id")?,
+                        },
+                        cwd: naive_protocol::HostPath(cwd.clone()),
+                        title: item.get("title")?,
+                        updated_at: item.get::<Option<f64>>("updated")?.unwrap_or_default() as i64,
+                    });
+                }
+                Ok(matches)
+            };
+            done(collect().map_err(|e| e.to_string()));
+            Ok(())
+        })?;
+        let effect = self.call(app, imports.get("list")?, callback)?;
+        self.enqueue(effect);
+        Ok(())
+    }
+
+    pub fn prepare(&mut self, app: &mut App, id: SessionId) -> mlua::Result<Effect> {
         let project = app.sessions()[id.index()].project().to_owned();
         let callback = self.checkouts.get("prepare")?;
         self.call(app, callback, (id.index() + 1, project))

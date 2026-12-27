@@ -3,6 +3,7 @@ mod agent;
 pub mod config;
 mod expression;
 mod files;
+pub use files::list_files;
 mod float;
 mod modal;
 #[cfg(any(test, feature = "live-lua"))]

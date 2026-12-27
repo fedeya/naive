@@ -415,7 +415,7 @@ exec /bin/sh -c "$4"
                 dir.join("lua/shell.lua"),
                 r#"
                 return {
-                  capabilities = { history = true, interrupt = true, respond = true },
+                  capabilities = { history = true, interrupt = true, respond = true, steer = true },
                   connect = function()
                     local live = {}
                     return {
@@ -440,6 +440,10 @@ exec /bin/sh -c "$4"
                           on_exit = function() end,
                         })
                         live[run.session] = process
+                      end,
+                      steer = function(run, text, done)
+                        run:final("steer", "accepted-" .. text)
+                        done()
                       end,
                       respond = function(run) live[run.session]:send({ ok = true }) end,
                       interrupt = function(run)
@@ -667,7 +671,15 @@ exec /bin/sh -c "$4"
         for _ in 0..2 {
             terminal.send(":lua naive.system({'sleep', '0.5'}, {cwd = '/'}, function() end)\r");
             terminal.send(":restart\r");
-            terminal.wait("first-reply");
+            let reopened = terminal.wait("\x1b[?1049h");
+            if !reopened
+                .rsplit_once("\x1b[?1049h")
+                .unwrap()
+                .1
+                .contains("first-reply")
+            {
+                terminal.wait("first-reply");
+            }
             assert!(Agent::alive(&pid));
         }
         terminal.send(" ay");
@@ -682,6 +694,148 @@ exec /bin/sh -c "$4"
         std::thread::sleep(Duration::from_millis(200));
         terminal.send(" ay");
         terminal.wait(&format!("end-{next}"));
+    }
+
+    #[test]
+    fn invalid_plugin_reply_only_disconnects_its_sender() {
+        use naive_protocol::{ClientFrame, ClientRequest, PluginMessage, VERSION, frame};
+        let agent = Agent::new();
+        let mut healthy = agent.open();
+        healthy.open_project();
+        let key = fs::read_dir(agent.dir().join("data"))
+            .unwrap()
+            .find_map(|entry| {
+                let name = entry.ok()?.file_name();
+                Some(
+                    name.to_str()?
+                        .strip_prefix("server-")?
+                        .strip_suffix(".lock")?
+                        .to_owned(),
+                )
+            })
+            .unwrap();
+        let uid = rustix::process::getuid().as_raw();
+        let mut bad =
+            std::os::unix::net::UnixStream::connect(format!("/tmp/naive-{uid}/{key}.sock"))
+                .unwrap();
+        bad.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for message in [
+            ClientFrame::Request {
+                id: 1,
+                request: ClientRequest::Hello(VERSION),
+            },
+            ClientFrame::Plugin(PluginMessage::PluginReply {
+                id: u64::MAX,
+                result: Ok(serde_json::Value::Null),
+            }),
+        ] {
+            bad.write_all(&frame::encode(&message).unwrap()).unwrap();
+        }
+        let mut data = Vec::new();
+        bad.read_to_end(&mut data).unwrap();
+        assert!(matches!(
+            frame::decode::<naive_protocol::DaemonEvent>(&mut data.as_slice()).unwrap(),
+            Some(naive_protocol::DaemonEvent::Reply {
+                id: 1,
+                result: Ok(_)
+            })
+        ));
+        healthy.paste("still here");
+        healthy.send("\r");
+        healthy.wait("begin-");
+    }
+
+    #[test]
+    fn scrolling_a_shared_transcript_keeps_the_other_view_at_the_bottom() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+        return {capabilities={},connect=function() return {
+          submit=function(run)
+            run:started("scroll")
+            run:final("lines","top-of-report\n" .. string.rep("middle\n",60) .. "bottom-of-report")
+            run:finish("completed")
+          end
+        } end}
+        "#,
+        )
+        .unwrap();
+        let mut first = agent.open();
+        first.open_project();
+        let mut second = agent.open();
+        second.wait("NORMAL");
+        first.paste("report");
+        first.send("\r");
+        first.wait("bottom-of-report");
+        second.wait("bottom-of-report");
+        second.send("gg");
+        second.wait("top-of-report");
+        first.paste("keep following");
+        let seen = first.wait("keep following");
+        assert!(!seen.contains("top-of-report"));
+        second.send("G");
+        second.wait("bottom-of-report");
+    }
+
+    #[test]
+    fn focus_mode_and_split_layout_stay_local() {
+        let agent = Agent::new();
+        let mut first = agent.open();
+        first.open_project();
+        first.paste("unsent");
+        first.wait("unsent");
+        let mut second = agent.open();
+        second.wait("NORMAL");
+        second.send(":lua naive.sessions.create({ parent = 1, title = 'Other view' })\r");
+        second.wait("INSERT");
+        second.send("\x1b");
+        second.wait("NORMAL");
+        second.send(":lua naive.windows.split('right')\r");
+        second.send(":lua naive.notify(naive.sessions.list({active=true})[1].id .. '-' .. #naive.windows.list() .. '-views')\r");
+        second.wait("2-3-views");
+        first.paste(" addition");
+        first.wait("addition");
+        first.send("\x1b");
+        first.wait("NORMAL");
+        first.send(":lua naive.notify(naive.sessions.list({active=true})[1].id .. '-' .. #naive.windows.list() .. '-' .. naive.sessions.draft(1))\r");
+        first.wait("1-1-unsent addition");
+    }
+
+    #[test]
+    fn two_clients_share_turns_and_approvals_without_sharing_drafts() {
+        let agent = Agent::new();
+        let mut first = agent.open();
+        first.open_project();
+        first.paste("hello agent");
+        first.wait("hello agent");
+        let mut second = agent.open();
+        let seen = second.wait("NORMAL");
+        assert!(!seen.contains("hello agent"));
+        second.send("i");
+        second.wait("INSERT");
+        second.paste("private note");
+        second.wait("private note");
+        first.send("\r");
+        let pid = Agent::pid(&first, "begin-");
+        second.wait(&format!("begin-{pid}"));
+        first.paste("revision");
+        first.send("\r");
+        second.wait("accepted-revision");
+        second.send("\x1b");
+        second.wait("NORMAL");
+        second.send(" ay");
+        first.wait(&format!("end-{pid}"));
+        second.wait(&format!("end-{pid}"));
+        second.send("i");
+        second.wait("INSERT");
+        second.paste(" suffix");
+        second.wait("suffix");
+        second.send("\x1b");
+        second.wait("NORMAL");
+        second.send("u");
+        second.send(":lua naive.notify(naive.sessions.draft(1) == 'private note' and ('undo' .. '-ok') or 'undo-failed')\r");
+        second.wait("undo-ok");
     }
 
     #[test]
@@ -828,8 +982,11 @@ exec /bin/sh -c "$4"
         first.wait("alpha");
         let mut second = Terminal::open(dir, 80);
         second.wait("beta");
-        first.paste("shared");
-        second.wait("shared");
+        first.paste("private-filter");
+        first.wait("private-filter");
+        second.paste("another-filter");
+        let seen = second.wait("another-filter");
+        assert!(!seen.contains("private-filter"));
 
         for _ in 0..2 {
             first.send("\x1b");
@@ -838,7 +995,32 @@ exec /bin/sh -c "$4"
         first.send(" t");
         first.wait("TERMINAL");
         first.send("VALUE=kept\r");
+        first.wait("VALUE=kept");
+        for _ in 0..2 {
+            second.send("\x1b");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        second.send(" t");
         second.wait("VALUE=kept");
+        fs::write(
+            dir.join("queries.py"),
+            r#"import os, re, select, termios, tty
+old = termios.tcgetattr(0)
+try:
+    tty.setraw(0)
+    os.write(1, b'\x1b[c\x1b[6n')
+    data = b''
+    while select.select([0], [], [], 0.5)[0]:
+        data += os.read(0, 4096)
+finally:
+    termios.tcsetattr(0, termios.TCSANOW, old)
+print("query-counts", data.count(b'\x1b[?62;22c'), len(re.findall(rb'\x1b\[\d+;\d+R', data)), sep='-')
+"#,
+        )
+        .unwrap();
+        second.send("python3 queries.py\r");
+        first.wait("query-counts-1-1");
+        second.wait("query-counts-1-1");
         first.child.kill().unwrap();
         first.child.wait().unwrap();
         second.send("echo is-$VALUE\r");
@@ -853,8 +1035,12 @@ exec /bin/sh -c "$4"
         assert!(second.child.wait().unwrap().success());
         assert!(workspace.stop(false).contains("--force"));
         let mut third = Terminal::open(dir, 90);
-        third.wait("NORMAL");
-        third.send("\x1b[24~");
+        third.wait("alpha");
+        for _ in 0..2 {
+            third.send("\x1b");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        third.send(" t");
         third.wait("is-kept");
         assert_eq!(workspace.stop(true).trim(), "Naive stopped");
         third.wait("Naive stopped");

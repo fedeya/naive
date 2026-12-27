@@ -90,6 +90,17 @@ impl TerminalPlacement {
 }
 
 impl App {
+    pub fn register_terminal(&mut self, id: u64, spec: TerminalSpec) {
+        let resource = ResourceId::Terminal(id);
+        if self.terminals.iter().all(|t| t.resource != resource) {
+            self.terminals.push(LiveTerminal {
+                resource,
+                spec,
+                foreground: None,
+            });
+            self.terminal_revision = self.terminal_revision.max(id) + 1;
+        }
+    }
     pub fn terminals(&self) -> &[LiveTerminal] {
         &self.terminals
     }

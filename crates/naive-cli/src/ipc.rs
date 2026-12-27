@@ -58,6 +58,37 @@ pub struct Request {
 }
 
 impl Request {
+    pub fn terminal(&self) -> u64 {
+        self.message.terminal
+    }
+    pub fn pending(&self) -> bool {
+        !self.reply.is_closed()
+    }
+    pub fn message(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(&self.message)
+    }
+    pub fn finish(self, accepted: bool) {
+        let _ = self.reply.send(if accepted {
+            Ok(())
+        } else {
+            Err("Window action unavailable")
+        });
+    }
+    pub fn local(
+        message: serde_json::Value,
+        tui: &Tui,
+        app: &mut App,
+        runtime: &mut Runtime,
+    ) -> serde_json::Result<(Option<Command>, bool)> {
+        let (reply, mut rx) = oneshot::channel();
+        let cmd = Self {
+            message: serde_json::from_value(message)?,
+            reply,
+        }
+        .apply(tui, app, runtime);
+        Ok((cmd, matches!(rx.try_recv(), Ok(Ok(())))))
+    }
+
     pub fn apply(self, tui: &Tui, app: &mut App, runtime: &mut Runtime) -> Option<Command> {
         if self.reply.is_closed() {
             return None;

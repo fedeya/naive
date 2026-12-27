@@ -199,6 +199,14 @@ fn independent_clients_share_state_and_protect_each_others_worktrees() {
     one.lua(r#"eq("Active", outcome)"#);
     daemon.lua("eq({}, cleaned)");
     assert_eq!(notification(&two.runtime).as_deref(), Some("Working"));
+    let mut late = Side::new("", Role::Client);
+    connect(&mut daemon, 4, &mut late);
+    pump(
+        &mut daemon,
+        &mut [(1, &mut one), (2, &mut two), (4, &mut late)],
+    );
+    assert_eq!(notification(&late.runtime).as_deref(), Some("Working"));
+    daemon.runtime.disconnect_peer(4).unwrap();
 
     daemon.runtime.disconnect_peer(2).unwrap();
     two.runtime.detach_bridge().unwrap();

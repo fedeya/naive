@@ -30,7 +30,7 @@ pub const fn compatible(version: u32) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostPath(#[serde(with = "naive_core::path")] pub PathBuf);
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Provider {
     pub name: String,
     pub offline: Option<String>,
@@ -38,7 +38,7 @@ pub struct Provider {
     pub options: Vec<OptionSpec>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SessionStatus {
     Idle,
     Pending,
@@ -51,7 +51,7 @@ pub enum SessionStatus {
     Failed,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub uuid: Uuid,
     pub host: Option<String>,
@@ -169,6 +169,8 @@ pub struct TerminalSize {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Terminal {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub argv: Vec<String>,
     pub id: u64,
     pub cwd: HostPath,
     pub title: String,
@@ -255,6 +257,20 @@ pub enum ClientFrame {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ClientRequest {
     Hello(u32),
+    Connect(String),
+    WindowResult {
+        token: u64,
+        accepted: bool,
+    },
+    Stop {
+        force: bool,
+    },
+    Restart {
+        force: bool,
+        data: Option<String>,
+    },
+    Detach,
+
     /// Replace this connection's focus, independently of its subscriptions.
     SetFocus {
         session: Option<Uuid>,
@@ -271,6 +287,10 @@ pub enum ClientRequest {
         through: i64,
     },
     CreateSession {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uuid: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<ConversationRef>,
         cwd: HostPath,
         project: Option<HostPath>,
         parent_uuid: Option<Uuid>,
@@ -410,6 +430,14 @@ pub enum DaemonReply {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum DaemonEvent {
+    Window {
+        token: u64,
+        message: Value,
+    },
+    ReadOnly(Uuid, bool),
+    Bye(String),
+    Restart(HostPath, Option<String>),
+    Notice(String),
     Reply {
         id: u64,
         result: Result<DaemonReply, String>,

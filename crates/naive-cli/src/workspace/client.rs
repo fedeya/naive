@@ -1,0 +1,772 @@
+use super::*;
+use crate::{Frames, server};
+use naive_client::{LastResult, ResourceId, SessionId, Summary, TerminalPlacement, TerminalSpec};
+use naive_protocol::{SessionStatus as S, Terminal};
+use naive_runtime::{Role, config};
+use naive_tui::{Farewell, TerminalCommand, Tui};
+use tokio::{
+    io::AsyncWriteExt,
+    net::UnixStream,
+    time::{Instant, sleep_until},
+};
+
+struct Client {
+    tx: Sender,
+    next: u64,
+    known: HashMap<Uuid, SessionSummary>,
+    queued: HashSet<Uuid>,
+    focus: Option<Uuid>,
+    subscriptions: HashSet<Uuid>,
+    runs: HashMap<Uuid, usize>,
+    pending: HashMap<u64, Pending>,
+    terminals: mpsc::UnboundedSender<TerminalCommand>,
+}
+enum Pending {
+    History(Uuid),
+    Discover(u64),
+    Open(u64),
+    Terminal(TerminalPlacement),
+    Submit(RunId),
+}
+fn other(e: impl std::fmt::Display) -> io::Error {
+    io::Error::other(e.to_string())
+}
+pub async fn attach(
+    mut stream: UnixStream,
+    source: &config::Source,
+    restart: Option<&str>,
+) -> io::Result<Option<Farewell>> {
+    let hello = ClientFrame::Request {
+        id: 0,
+        request: C::Hello(naive_protocol::VERSION),
+    };
+    if stream.write_all(&wire::encode(&hello, &[])?).await.is_err() {
+        return Ok(None);
+    }
+    let welcome = match wire::read::<E>(&mut stream).await {
+        Ok(E::Reply { id: 0, result }) => result.map_err(other)?,
+        Err(_) => return Ok(None),
+        _ => return Err(other("Invalid daemon handshake")),
+    };
+    let R::Welcome {
+        version,
+        sessions,
+        terminals,
+        providers,
+        capabilities,
+        ..
+    } = welcome
+    else {
+        return Err(other("Missing workspace"));
+    };
+    if !naive_protocol::compatible(version) {
+        return Err(other("Incompatible workspace"));
+    }
+    if let Ok(inside) = std::env::var("NAIVE_SOCKET")
+        && capabilities.contains(&format!("control:{inside}"))
+    {
+        return Err(other("This terminal is already inside Naive"));
+    }
+    let config = source.load_as(Role::Client)?;
+    let mut runtime = config.runtime;
+    runtime.keep_agents().map_err(other)?;
+    if let Some(data) = restart {
+        runtime.restarted(data.to_owned()).map_err(other)?;
+    }
+    runtime.attach_bridge().map_err(other)?;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    app.panels = config.panels;
+    app.titles = config.titles;
+    app.default_backend = config.backends.default;
+    app.option_defaults = config.backends.options;
+    let (tx, rx) = mpsc::channel(256);
+    let (commands, mut input) = mpsc::unbounded_channel();
+    let mut client = Client {
+        tx,
+        next: 0,
+        known: HashMap::new(),
+        queued: HashSet::new(),
+        focus: None,
+        subscriptions: HashSet::new(),
+        runs: HashMap::new(),
+        pending: HashMap::new(),
+        terminals: commands,
+    };
+    for s in sessions {
+        client.summary(&mut app, s);
+    }
+    for p in providers {
+        provider(&mut runtime, &mut app, p);
+    }
+    for t in terminals {
+        client.request(C::AttachTerminal(t.id), None)?;
+    }
+    let first = app
+        .live_sessions()
+        .max_by_key(|s| s.updated_at)
+        .map_or(Command::NewSession, |s| Command::Focus(s.id));
+    let (mut reader, writer) = stream.into_split();
+    let (incoming, mut events) = mpsc::channel(64);
+    let connection = async move {
+        let receive = async {
+            loop {
+                let event = wire::read::<E>(&mut reader).await?;
+                let len = match &event {
+                    E::Reply {
+                        result: Ok(R::TerminalOpened(t)),
+                        ..
+                    } => t.len,
+                    E::Reply {
+                        result: Ok(R::File { len, .. }),
+                        ..
+                    }
+                    | E::TerminalOutput { len, .. } => *len,
+                    E::Image(h) => h.png.saturating_add(h.source),
+                    _ => 0,
+                };
+                let bytes = wire::payload(&mut reader, len).await?;
+                if let E::Image(h) = &event {
+                    naive_protocol::frame::image(&mut bytes.as_slice(), h)?;
+                    let header: naive_backend::ImageHeader =
+                        serde_json::from_value(serde_json::to_value(h)?)?;
+                    header.receive(&mut bytes.as_slice()).await?;
+                }
+                let ending = matches!(event, E::Bye(_) | E::Restart(..));
+                if incoming.send((event, bytes)).await.is_err() {
+                    return Ok::<_, io::Error>(());
+                }
+                if ending {
+                    return std::future::pending().await;
+                }
+            }
+        };
+        tokio::select! {r=receive=>r,r=wire::write(writer,rx)=>r}
+    };
+    let (server_side, console) = tokio::io::duplex(65536);
+    let (mut connections, mut tui) =
+        server::Connections::open(server::Listener::Once(Some(server_side)), None)?;
+    tui.appearance = config.appearance;
+    let ui = async {
+        let mut frames = Frames::default();
+        let mut processes = crate::process::Processes::new();
+        let mut sockets = crate::net::Net::new();
+        let mut restart = None;
+        let mut msg = Msg::Command(first);
+        loop {
+            let immediate = matches!(msg, Msg::Command(_));
+            let update = runtime.update(&mut app, msg);
+            if update.redraw {
+                frames.request(Instant::now(), immediate);
+            }
+            for request in runtime.process_requests() {
+                processes.apply(
+                    request,
+                    tui.directory().unwrap_or(std::path::Path::new(".")),
+                );
+            }
+            for request in runtime.net_requests() {
+                sockets.apply(request);
+            }
+            if let Some(text) = runtime.take_clipboard()
+                && let Err(reason) = tui.copy(text)
+            {
+                app.notify(reason.into());
+            }
+            client.sync(&app)?;
+            match update.effect {
+                Effect::Restart { force: false, data } if processes.len() > 0 => {
+                    restart = Some((Instant::now() + crate::PATIENCE, data))
+                }
+                effect => client.effect(&mut app, &mut tui, effect)?,
+            }
+            for message in runtime.drain_plugins() {
+                client.send(ClientFrame::Plugin(message.message), &[])?;
+            }
+            msg = loop {
+                if let Some((deadline, _)) = &restart
+                    && (*deadline <= Instant::now() || processes.len() == 0)
+                {
+                    if processes.len() == 0 {
+                        let data = restart.take().and_then(|(_, data)| data);
+                        client.request(C::Restart { force: false, data }, None)?;
+                    } else {
+                        restart = None;
+                        app.notify("Cannot restart · client processes still running".into());
+                        frames.request(Instant::now(), true);
+                    }
+                }
+                if tui.is_attached() {
+                    connections.finished(true, false);
+                }
+                if frames.take_due(Instant::now()) {
+                    tui.draw(&mut app, &mut runtime);
+                }
+                let timer = runtime.next_timer().map(Instant::from_std);
+                tokio::select! {
+                    _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |p| p.0)), if restart.is_some() => {}
+                    _ = connections.next() => {}
+                    _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
+                    _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
+                    (id, event) = processes.next() => break Msg::Process(id, event),
+                    (id, event) = sockets.next() => break Msg::Net(id, event),
+                    Some(command) = input.recv() => match command {
+                        TerminalCommand::Write(id, bytes) => client.binary(C::TerminalInput { id, len: bytes.len() as u32 }, &bytes, None)?,
+                        TerminalCommand::Resize(id, size) => client.request(C::TerminalResize { id, size: terminal::size(size) }, None)?,
+                    },
+                    Some((event, bytes)) = events.recv() => match event {
+                        E::Bye(text) => return Ok(Some(Farewell::Bye(text))),
+                        E::Restart(path, data) => return Ok(Some(Farewell::Restart(path.0, data))),
+                        event => break client.event(&mut app, &mut runtime, &mut tui, event, bytes)?
+                    },
+                    command = tui.next_command(&mut app) => match command {
+                        Some(command) => break Msg::Command(command),
+                        None => frames.request(Instant::now(), true),
+                    }
+                }
+            };
+        }
+    };
+    tokio::select! {
+        biased;
+        result = ui => result,
+        result = crate::attach::attach(console) => result,
+        result = connection => { result?; Err(other("Naive stopped unexpectedly")) }
+    }
+}
+fn provider(runtime: &mut Runtime, app: &mut App, p: Provider) {
+    runtime.update(
+        app,
+        Msg::BackendCapabilities(p.name.clone(), p.capabilities),
+    );
+    runtime.update(app, Msg::BackendOptions(p.name, p.options));
+}
+impl Client {
+    fn send(&self, frame: ClientFrame, data: &[u8]) -> io::Result<()> {
+        self.tx.try_send(wire::encode(&frame, data)?).map_err(other)
+    }
+    fn binary(&mut self, request: C, data: &[u8], pending: Option<Pending>) -> io::Result<()> {
+        self.next += 1;
+        if let Some(pending) = pending {
+            self.pending.insert(self.next, pending);
+        }
+        self.send(
+            ClientFrame::Request {
+                id: self.next,
+                request,
+            },
+            data,
+        )
+    }
+    fn request(&mut self, request: C, pending: Option<Pending>) -> io::Result<()> {
+        let pending = match request {
+            C::SubscribeSession(uuid) | C::LoadOlder(uuid) => Some(Pending::History(uuid)),
+            _ => pending,
+        };
+        self.binary(request, &[], pending)
+    }
+    fn summary(&mut self, app: &mut App, s: SessionSummary) -> SessionId {
+        let summary = Summary {
+            completed_at: s.completed_at,
+            read_at: if s.unread { 0 } else { s.completed_at },
+            result: match s.status {
+                S::Completed => Some(LastResult::Completed),
+                S::Interrupted => Some(LastResult::Interrupted),
+                S::Failed => Some(LastResult::Failed),
+                _ => None,
+            },
+        };
+        let record = naive_core::Record {
+            uuid: Some(s.uuid),
+            project: s.project.as_ref().map(|p| p.0.clone()),
+            pending: matches!(s.status, S::Pending | S::Preparing | S::Queued)
+                || s.setup_error.is_some(),
+            title: s.title.clone(),
+            conversation: s.conversation.clone(),
+            activity: s.activity,
+            summary,
+            updated_at: s.updated_at,
+            options: s.options.clone(),
+            backend: s.backend.clone(),
+            stage: s.stage.clone(),
+            links: s.links.clone(),
+            parent: s.parent_uuid.and_then(|uuid| app.session_by_uuid(uuid)),
+            context: s.context,
+            ..naive_core::Record::new()
+        };
+        let id = if let Some(id) = app.session_by_uuid(s.uuid) {
+            app.workspace_mut().project(id, s.cwd.0.clone(), record);
+            id
+        } else {
+            app.workspace_mut().restore(s.cwd.0.clone(), record)
+        };
+        use naive_client::{AdvertisedTurn, Setup};
+        let advertised = match s.status {
+            S::Queued => Some(AdvertisedTurn::Queued),
+            S::Sending => Some(AdvertisedTurn::Sending),
+            S::Running if s.needs_input => Some(AdvertisedTurn::NeedsInput),
+            S::Running => Some(AdvertisedTurn::Running),
+            _ => None,
+        };
+        if s.setup_error.is_some() && app.sessions()[id.index()].queued() {
+            if self.queued.remove(&s.uuid) {
+                app.workspace_mut().restore_queued(id);
+            } else {
+                app.workspace_mut().replace_history(id, vec![], false);
+            }
+        }
+        let setup = match &s.setup_error {
+            Some(reason) => Some(Setup::Failed(reason.clone())),
+            None if matches!(s.status, S::Preparing | S::Queued) => Some(Setup::Running {
+                since: std::time::Instant::now(),
+                step: None,
+            }),
+            None if matches!(s.status, S::Pending) => Some(Setup::Deferred),
+            _ => None,
+        };
+        app.workspace_mut()
+            .advertise(id, advertised, setup, s.background);
+        self.known.insert(s.uuid, s);
+        id
+    }
+    fn sync(&mut self, app: &App) -> io::Result<()> {
+        for s in app.sessions() {
+            let uuid = s.uuid;
+            if s.deleted {
+                if self.known.remove(&uuid).is_some() {
+                    self.request(C::DeleteSession(uuid), None)?;
+                }
+                continue;
+            }
+            if !s.queued() {
+                self.queued.remove(&uuid);
+            }
+            if let Some(old) = self.known.get_mut(&uuid)
+                && old.unread
+                && app.current().is_some_and(|s| s.uuid == uuid)
+            {
+                let read = old.mark_read();
+                old.unread = false;
+                self.request(read, None)?;
+            }
+            if let Some(old) = self.known.get(&uuid)
+                && old.title == s.title
+                && old.stage == s.stage
+                && old.backend == s.backend
+                && old.options == s.options
+                && old.cwd.0 == s.directory
+                && old.links == s.links
+                && (!s.queued() || self.queued.contains(&uuid) || matches!(old.status, S::Queued))
+            {
+                continue;
+            }
+            let new = SessionSummary::from_session(app.workspace(), s);
+            let mut requests = vec![];
+            if let Some(old) = self.known.get(&uuid) {
+                if old.title != new.title {
+                    requests.push(C::SetTitle {
+                        session: uuid,
+                        title: new.title.clone(),
+                    });
+                }
+                if old.stage != new.stage {
+                    requests.push(C::SetStage {
+                        session: uuid,
+                        stage: new.stage.clone(),
+                    });
+                }
+                if old.backend != new.backend || old.options != new.options {
+                    requests.push(C::SetBackend {
+                        session: uuid,
+                        backend: app.backend(s.id).to_owned(),
+                        options: new.options.clone(),
+                    });
+                }
+                if old.cwd != new.cwd {
+                    requests.push(C::MoveSession {
+                        session: uuid,
+                        cwd: new.cwd.clone(),
+                    });
+                }
+                for key in old
+                    .links
+                    .keys()
+                    .chain(new.links.keys().filter(|k| !old.links.contains_key(*k)))
+                {
+                    if old.links.get(key) != new.links.get(key) {
+                        requests.push(C::SetLink {
+                            session: uuid,
+                            key: key.clone(),
+                            value: new.links.get(key).cloned(),
+                        });
+                    }
+                }
+            } else {
+                requests.push(C::CreateSession {
+                    uuid: Some(uuid),
+                    cwd: new.cwd.clone(),
+                    project: new.project.clone(),
+                    parent_uuid: new.parent_uuid,
+                    backend: new.backend.clone(),
+                    options: new.options.clone(),
+                    title: new.title.clone(),
+                    links: new.links.clone(),
+                    prepare: s.setup.is_some(),
+                    conversation: new.conversation.clone(),
+                });
+                if app.awaiting_terminal(s.id) && s.setup.is_some() {
+                    requests.push(C::PrepareCheckout(uuid));
+                }
+            }
+            if s.queued()
+                && !self
+                    .known
+                    .get(&uuid)
+                    .is_some_and(|old| matches!(old.status, S::Queued))
+                && self.queued.insert(uuid)
+            {
+                requests.push(C::Submit {
+                    session: uuid,
+                    text: s.latest().unwrap().prompt.clone(),
+                    origin: None,
+                });
+            }
+            self.known.insert(uuid, new);
+            for request in requests {
+                self.request(request, None)?;
+            }
+        }
+        let focus = app.current().map(|s| s.uuid);
+        if focus != self.focus {
+            self.focus = focus;
+            self.request(C::SetFocus { session: focus }, None)?;
+        }
+        let visible: HashSet<_> = app
+            .visible_sessions()
+            .map(|id| app.sessions()[id.index()].uuid)
+            .collect();
+        let old = std::mem::replace(&mut self.subscriptions, visible.clone());
+        for &uuid in old.difference(&visible) {
+            self.request(C::UnsubscribeSession(uuid), None)?;
+        }
+        for &uuid in visible.difference(&old) {
+            self.request(C::SubscribeSession(uuid), None)?;
+        }
+        Ok(())
+    }
+    fn effect(&mut self, app: &mut App, tui: &mut Tui, effect: Effect) -> io::Result<()> {
+        match effect {
+            Effect::None => Ok(()),
+            Effect::Quit => self.request(C::Detach, None),
+            Effect::Restart { force, data } => self.request(C::Restart { force, data }, None),
+            Effect::Discover(id) => self.request(C::ListProjects, Some(Pending::Discover(id))),
+            Effect::Open(id, path) => {
+                let path = if path.starts_with("~") {
+                    path
+                } else {
+                    std::env::current_dir()?.join(path)
+                };
+                self.request(C::ResolvePath(HostPath(path)), Some(Pending::Open(id)))
+            }
+            Effect::Connect(name) => self.request(C::Connect(name), None),
+            Effect::Terminal(spec, placement) => {
+                let existing = match placement {
+                    TerminalPlacement::Resume(resource, _) => Some(resource),
+                    TerminalPlacement::Reuse | TerminalPlacement::Split(_) => app
+                        .terminals()
+                        .iter()
+                        .find(|t| t.spec == spec)
+                        .map(|t| t.resource),
+                    _ => None,
+                };
+                if existing.is_some() {
+                    if let Err(reason) = app.show_terminal(spec, placement) {
+                        app.notify(reason.into());
+                    }
+                    return Ok(());
+                }
+                self.request(
+                    C::OpenTerminal {
+                        cwd: HostPath(spec.cwd),
+                        argv: spec.argv,
+                        size: terminal::size(tui.terminal_size()),
+                    },
+                    Some(Pending::Terminal(placement)),
+                )
+            }
+            Effect::Agent(action) => {
+                let id = action.session();
+                let session = app.sessions()[id.index()].uuid;
+                let run = self
+                    .runs
+                    .get(&session)
+                    .copied()
+                    .unwrap_or_else(|| action.run().map_or(0, |r| r.index));
+                let request = match action {
+                    Action::LoadHistory { cursor, .. } => {
+                        if cursor.is_some() {
+                            C::LoadOlder(session)
+                        } else if self
+                            .pending
+                            .values()
+                            .any(|p| matches!(p, Pending::History(uuid) if *uuid == session))
+                        {
+                            return Ok(());
+                        } else {
+                            C::SubscribeSession(session)
+                        }
+                    }
+                    Action::Submit(s) => {
+                        return self.request(
+                            C::Submit {
+                                session,
+                                text: s.text,
+                                origin: s.origin,
+                            },
+                            Some(Pending::Submit(s.run)),
+                        );
+                    }
+                    Action::Steer { text, .. } => {
+                        let (origin, text) = naive_client::Origin::detach(text);
+                        C::Steer {
+                            session,
+                            run,
+                            text,
+                            origin,
+                        }
+                    }
+                    Action::Interrupt(_) => C::Interrupt { session, run },
+                    Action::Respond(r) => C::RespondRequest {
+                        session,
+                        run,
+                        request: r.request,
+                        action: r.action,
+                        text: r.text,
+                    },
+                };
+                self.request(request, None)
+            }
+            Effect::Ui(_) => unreachable!(),
+        }
+    }
+    fn event(
+        &mut self,
+        app: &mut App,
+        runtime: &mut Runtime,
+        tui: &mut Tui,
+        event: E,
+        bytes: Vec<u8>,
+    ) -> io::Result<Msg> {
+        match event {
+            E::Reply { id, result } => {
+                let pending = self.pending.remove(&id);
+                match (result, pending) {
+                    (Ok(R::Projects(paths)), Some(Pending::Discover(token))) => {
+                        return Ok(Msg::Discovered(
+                            token,
+                            paths.into_iter().map(|p| p.0).collect(),
+                        ));
+                    }
+                    (Ok(R::ResolvedPath(path)), Some(Pending::Open(token))) => {
+                        return Ok(Msg::Resolved(token, Ok(path.0)));
+                    }
+                    (Err(reason), Some(Pending::Open(token))) => {
+                        return Ok(Msg::Resolved(token, Err(reason)));
+                    }
+                    (Err(reason), Some(Pending::History(uuid))) => {
+                        if self.subscriptions.contains(&uuid)
+                            && let Some(session) = app.session_by_uuid(uuid)
+                            && let Some(conversation) =
+                                app.sessions()[session.index()].conversation.clone()
+                        {
+                            return Ok(Msg::Agent(AgentEvent::History {
+                                session,
+                                conversation,
+                                older: None,
+                                result: Err(reason),
+                            }));
+                        }
+                    }
+                    (Err(reason), Some(Pending::Submit(run))) => {
+                        return Ok(Msg::Agent(AgentEvent::Turn {
+                            run,
+                            change: naive_client::Change::Finished(naive_client::Outcome::Failed(
+                                reason,
+                            )),
+                        }));
+                    }
+                    (Err(reason), _) => app.notify(reason),
+                    (Ok(R::TerminalOpened(snapshot)), pending) if !snapshot.exited => {
+                        let Terminal {
+                            id,
+                            cwd,
+                            argv,
+                            size,
+                            ..
+                        } = snapshot.terminal;
+                        let spec = TerminalSpec { cwd: cwd.0, argv };
+                        tui.attach_terminal(
+                            id,
+                            terminal::grid(size),
+                            self.terminals.clone(),
+                            &bytes,
+                        )?;
+                        app.register_terminal(id, spec.clone());
+                        if let Some(Pending::Terminal(placement)) = pending {
+                            let split = match placement {
+                                TerminalPlacement::NewSplit(s) | TerminalPlacement::Split(s) => {
+                                    Some(s)
+                                }
+                                _ => None,
+                            };
+                            if let Err(reason) = app.show_terminal(
+                                spec,
+                                TerminalPlacement::Resume(ResourceId::Terminal(id), split),
+                            ) {
+                                app.notify(reason.into());
+                            }
+                        }
+                    }
+                    (Ok(R::SessionSnapshot(snapshot)), _) => {
+                        let uuid = snapshot.session;
+                        if let Some(id) = app.session_by_uuid(uuid) {
+                            let submitting = self
+                                .pending
+                                .values()
+                                .any(|p| matches!(p,Pending::Submit(run) if run.session==id));
+                            if !submitting || snapshot.live.is_some() {
+                                app.workspace_mut().replace_history(
+                                    id,
+                                    snapshot.turns,
+                                    snapshot.has_older,
+                                );
+                                if let Some(text) = snapshot.queued_prompt {
+                                    app.workspace_mut().observe_queue(id, text);
+                                }
+                                if let Some(live) = snapshot.live {
+                                    self.runs.insert(uuid, live.live().run().index);
+                                    app.observe_turn(id, *live);
+                                }
+                            }
+                        }
+                    }
+                    (
+                        Ok(R::Older {
+                            session,
+                            turns,
+                            has_older,
+                        }),
+                        _,
+                    ) => {
+                        if let Some(id) = app.session_by_uuid(session)
+                            && let Some(conversation) =
+                                app.sessions()[id.index()].conversation.clone()
+                        {
+                            return Ok(Msg::Agent(AgentEvent::History {
+                                session: id,
+                                conversation,
+                                older: has_older.then(|| "daemon".into()),
+                                result: Ok(turns),
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            E::SessionUpdated(summary) => {
+                let new = app.session_by_uuid(summary.uuid).is_none();
+                let id = self.summary(app, *summary);
+                if app.awaiting_terminal(id) {
+                    runtime.enqueue(app.start_terminal(id));
+                }
+                if new {
+                    runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);
+                }
+            }
+            E::SessionDeleted(uuid) => {
+                self.known.remove(&uuid);
+                if let Some(id) = app.session_by_uuid(uuid) {
+                    app.forget(id);
+                }
+            }
+            E::ProviderUpdated(p) => provider(runtime, app, p),
+            E::TurnStarted(uuid, live) => {
+                if let Some(id) = app.session_by_uuid(uuid) {
+                    self.runs.insert(uuid, live.live().run().index);
+                    if app.sessions()[id.index()].queued() {
+                        let n = app.sessions()[id.index()].has_older();
+                        app.workspace_mut().replace_history(id, vec![], n);
+                    }
+                    app.observe_turn(id, *live);
+                }
+            }
+            E::TurnSteered {
+                session,
+                run,
+                text,
+                origin,
+            } => {
+                if self.runs.get(&session) == Some(&run)
+                    && let Some(id) = app.session_by_uuid(session)
+                    && let Some(t) = app.sessions()[id.index()].active_turn()
+                {
+                    app.observe_steer(t.id, text, origin);
+                }
+            }
+            E::AgentEvent(uuid, mut e) => {
+                if let Some(id) = app.session_by_uuid(uuid) {
+                    let s = &app.sessions()[id.index()];
+                    let run = if matches!(
+                        e,
+                        AgentEvent::Turn {
+                            change: naive_client::Change::Joined(..),
+                            ..
+                        }
+                    ) {
+                        RunId {
+                            session: id,
+                            index: s.turns.len(),
+                        }
+                    } else {
+                        s.latest().map_or(RunId::session(id), |t| t.id)
+                    };
+                    e.readdress(run);
+                    return Ok(Msg::Agent(e));
+                }
+            }
+            E::ReadOnly(uuid, locked) => {
+                if let Some(id) = app.session_by_uuid(uuid) {
+                    app.set_read_only(id, locked);
+                }
+            }
+            E::Window { token, message } => {
+                let (command, accepted) = crate::ipc::Request::local(message, tui, app, runtime)?;
+                self.request(C::WindowResult { token, accepted }, None)?;
+                if let Some(cmd) = command {
+                    return Ok(Msg::Command(cmd));
+                }
+            }
+            E::Notice(text) => app.notify(text),
+            E::Plugin(message) => {
+                runtime.receive_plugin(None, &message).map_err(other)?;
+                return Ok(Msg::Timer);
+            }
+            E::TerminalOpened(t) => self.request(C::AttachTerminal(t.id), None)?,
+            E::TerminalOutput { id, .. } => {
+                tui.feed_terminal(app, id, bytes);
+                return Ok(Msg::Terminal(tui.terminal_events(app)));
+            }
+            E::TerminalResized { id, size, .. } => tui.resize_terminal(id, terminal::grid(size))?,
+            E::TerminalExited { id, .. } => {
+                tui.feed_terminal(app, id, vec![]);
+            }
+            E::CheckImages(mut keys) => {
+                keys.retain(|k| naive_backend::reuse_image(k));
+                self.request(C::CachedImages(keys), None)?;
+            }
+            _ => {}
+        }
+        runtime.projection_changed();
+        Ok(Msg::Wake)
+    }
+}

@@ -18,7 +18,9 @@ use tokio::{
     time::{Duration, Instant, sleep, timeout},
 };
 
-use crate::protocol::{self, Control, Reply, Request};
+use crate::workspace::wire;
+use naive_protocol::{ClientFrame, ClientRequest, DaemonEvent};
+use tokio::io::AsyncWriteExt;
 
 const START: Duration = Duration::from_secs(15);
 const RETRY: Duration = Duration::from_millis(20);
@@ -176,7 +178,8 @@ pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_
     let mut server: Option<(Child, u64)> = None;
     loop {
         if let Ok(stream) = UnixStream::connect(&paths.socket).await
-            && let Some(farewell) = crate::attach::attach(stream).await?
+            && let Some(farewell) =
+                crate::workspace::client::attach(stream, source, restart).await?
         {
             return Ok(farewell);
         }
@@ -225,9 +228,19 @@ pub async fn stop(source: &Source, force: bool) -> io::Result<&'static str> {
     }
     let paths = Paths::new(&data, source)?;
     let running = if let Ok(mut stream) = UnixStream::connect(&paths.socket).await {
-        protocol::send(&mut stream, &Request::Stop { force }).await?;
-        if let Some(Reply::Control(Control::Refused(reason))) =
-            timeout(Duration::from_secs(5), protocol::reply(&mut stream)).await??
+        stream
+            .write_all(&wire::encode(
+                &ClientFrame::Request {
+                    id: 0,
+                    request: ClientRequest::Stop { force },
+                },
+                &[],
+            )?)
+            .await?;
+        if let DaemonEvent::Reply {
+            result: Err(reason),
+            ..
+        } = timeout(Duration::from_secs(5), wire::read(&mut stream)).await??
         {
             return Err(io::Error::other(reason));
         }

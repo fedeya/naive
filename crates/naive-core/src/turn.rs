@@ -34,7 +34,7 @@ pub enum History {
     Failed(String),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoricalTurn {
     pub prompt: String,
     pub items: Vec<ItemSnapshot>,
@@ -102,7 +102,7 @@ impl Origin {
     }
 
     /// Recover the original prompt. Anything malformed is part of the prompt.
-    pub(crate) fn detach(text: String) -> (Option<Self>, String) {
+    pub fn detach(text: String) -> (Option<Self>, String) {
         let Some((origin, prompt)) = unframe(&text, "origin") else {
             return (None, text);
         };
@@ -149,7 +149,7 @@ pub struct ContextWindow {
     pub limit: u64,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentEvent {
     /// Native title generation can finish after the turn that requested it.
     Title {
@@ -190,7 +190,7 @@ pub enum AgentEvent {
     },
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     /// Attach to an already accepted prompt without consuming a local draft.
     Joined(ConversationRef, String),
@@ -217,7 +217,7 @@ pub enum Change {
     Finished(Outcome),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub data: serde_json::Value,
     pub id: String,
@@ -228,7 +228,7 @@ pub struct Request {
     pub responding: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestAction {
     pub id: String,
     pub label: String,
@@ -277,14 +277,14 @@ impl Summary {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Completed,
     Interrupted,
     Failed(String),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     /// Visible in the transcript, with no provider run to interrupt yet.
     Queued,
@@ -293,7 +293,7 @@ pub enum Status {
     Finished(Outcome),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Turn {
     pub id: RunId,
     pub prompt: String,

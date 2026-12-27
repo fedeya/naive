@@ -68,6 +68,46 @@ impl SharedLiveTurn {
     }
 }
 
+impl Session {
+    pub fn shared_turn(&self, default: &str) -> Option<SharedLiveTurn> {
+        let turn = self.active_turn()?;
+        Some(
+            LiveTurn {
+                activity: Some(self.activity),
+                provider: self.provider_or(default).into(),
+                conversation: (turn.status == Status::Running)
+                    .then(|| self.conversation.clone())
+                    .flatten(),
+                turn: turn.clone(),
+                outcome: None,
+            }
+            .into(),
+        )
+    }
+    pub fn completed(&self) -> impl DoubleEndedIterator<Item = HistoricalTurn> + '_ {
+        self.turns.iter().filter_map(|turn| {
+            let Status::Finished(outcome) = &turn.status else {
+                return None;
+            };
+            Some(HistoricalTurn {
+                prompt: turn
+                    .origin
+                    .as_ref()
+                    .map_or_else(|| turn.prompt.clone(), |o| o.attach(&turn.prompt)),
+                outcome: outcome.clone(),
+                items: turn
+                    .items
+                    .iter()
+                    .map(|i| crate::ItemSnapshot {
+                        id: i.id.clone(),
+                        info: i.info.clone(),
+                        text: Some(i.text.clone()),
+                    })
+                    .collect(),
+            })
+        })
+    }
+}
 impl LiveTurn {
     pub fn submitted(provider: String, submission: &Submission) -> Self {
         let (_, text) = crate::Origin::detach(submission.text.clone());

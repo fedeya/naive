@@ -80,6 +80,7 @@ impl std::ops::Deref for Session {
 #[derive(Debug)]
 pub struct Session {
     pub local: SessionLocal,
+    pub advertised: Option<AdvertisedTurn>,
     /// None for local paths. Remote paths belong to this host.
     pub host: Option<String>,
     pub id: SessionId,
@@ -134,6 +135,13 @@ pub struct Session {
     pub deleted: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum AdvertisedTurn {
+    Queued,
+    Sending,
+    Running,
+    NeedsInput,
+}
 impl Session {
     fn new(id: SessionId, host: Option<String>, directory: PathBuf, record: Record) -> Self {
         let Record {
@@ -164,6 +172,7 @@ impl Session {
             directory,
             title,
             host,
+            advertised: None,
             local: SessionLocal {
                 draft,
                 ..Default::default()
@@ -453,6 +462,65 @@ pub struct Workspace {
 
 impl Workspace {
     /// Every slot by index, including those of deleted sessions.
+    pub fn advertise(
+        &mut self,
+        id: SessionId,
+        status: Option<AdvertisedTurn>,
+        setup: Option<Setup>,
+        background: usize,
+    ) {
+        let s = &mut self.sessions[id.0];
+        s.advertised = status;
+        s.background.1 = background;
+        if !matches!(
+            (&s.setup, &setup),
+            (Some(Setup::Running { .. }), Some(Setup::Running { .. }))
+        ) {
+            s.setup = setup;
+        }
+    }
+    pub fn project(&mut self, id: SessionId, directory: PathBuf, record: Record) {
+        let s = &mut self.sessions[id.0];
+        s.directory = directory;
+        s.title = record.title;
+        s.links = record.links;
+        s.project = record.project;
+        s.stage = record.stage;
+        s.backend = record.backend;
+        if s.options != record.options {
+            s.options = record.options;
+            s.options_revision += 1;
+        }
+        s.summary = record.summary;
+        s.activity = record.activity;
+        s.updated_at = record.updated_at;
+        s.context = record.context;
+        s.conversation = record.conversation;
+        s.parent = record.parent;
+        s.revision += 1;
+    }
+
+    pub fn observe_queue(&mut self, id: SessionId, text: String) {
+        let s = &mut self.sessions[id.0];
+        if s.turns.is_empty() {
+            s.push_prompt(Some(text));
+        }
+    }
+    pub fn replace_history(&mut self, id: SessionId, turns: Vec<HistoricalTurn>, older: bool) {
+        let s = &mut self.sessions[id.0];
+        s.turns = turns
+            .into_iter()
+            .enumerate()
+            .map(|(index, t)| Turn::historical(RunId { session: id, index }, t))
+            .collect();
+        s.older = older.then(|| "daemon".into());
+        s.history = History::Ready;
+        s.loading_older = false;
+        s.seen_activity = s.activity;
+        s.history_revision += 1;
+        s.revision += 1;
+    }
+
     pub fn sessions(&self) -> &[Session] {
         &self.sessions
     }
@@ -529,6 +597,11 @@ impl Workspace {
         }
     }
 
+    pub fn clear_title(&mut self, id: SessionId) {
+        if let Some(s) = self.sessions.get_mut(id.0) {
+            s.title = None;
+        }
+    }
     pub fn set_title(&mut self, id: SessionId, title: String) {
         if let Some(session) = self.sessions.get_mut(id.0) {
             session.title = Some(title);

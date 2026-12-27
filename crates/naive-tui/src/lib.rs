@@ -16,7 +16,7 @@ mod transcript;
 pub use console::{Console, Events, copy};
 pub use graphics::NativeImage;
 pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
-pub use terminal::TerminalOutput;
+pub use terminal::{Responder, TerminalCommand, TerminalOutput};
 mod view;
 
 use std::{
@@ -185,6 +185,31 @@ impl Tui {
         self.cancel_prefix();
     }
 
+    pub fn terminal_size(&self) -> naive_pty::PtySize {
+        terminal::content_size(self.screen.size(), true, self.screen.cell())
+    }
+    pub fn attach_terminal(
+        &mut self,
+        id: u64,
+        size: naive_pty::PtySize,
+        tx: mpsc::UnboundedSender<TerminalCommand>,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        self.children.insert(
+            ResourceId::Terminal(id),
+            terminal::Terminal::shared(id, size, tx, bytes)?,
+        );
+        Ok(())
+    }
+    pub fn resize_terminal(&mut self, id: u64, size: naive_pty::PtySize) -> std::io::Result<()> {
+        if let Some(child) = self.children.get_mut(&ResourceId::Terminal(id)) {
+            child.resize_grid(size)?;
+        }
+        Ok(())
+    }
+    pub fn feed_terminal(&mut self, app: &mut App, id: u64, bytes: Vec<u8>) -> bool {
+        self.terminal_output(app, TerminalOutput { id, bytes })
+    }
     pub fn terminal_output(&mut self, app: &mut App, output: TerminalOutput) -> bool {
         let resource = ResourceId::Terminal(output.id);
         let active = app.terminal_visible(resource);

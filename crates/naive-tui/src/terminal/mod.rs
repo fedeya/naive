@@ -61,8 +61,69 @@ pub(super) struct Drawn {
     pub redraw: Option<Duration>,
 }
 
+pub enum TerminalCommand {
+    Write(u64, Vec<u8>),
+    Resize(u64, PtySize),
+}
+enum Endpoint {
+    Local(PtyHost),
+    Shared(u64, mpsc::UnboundedSender<TerminalCommand>),
+}
+impl Endpoint {
+    fn foreground_process(&self) -> Option<String> {
+        match self {
+            Self::Local(p) => p.foreground_process(),
+            _ => None,
+        }
+    }
+    fn write(&self, bytes: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
+        match self {
+            Self::Local(p) => p.write(bytes),
+            Self::Shared(id, tx) => tx
+                .send(TerminalCommand::Write(*id, bytes))
+                .map_err(|_| TrySendError::Disconnected(vec![])),
+        }
+    }
+    #[cfg(test)]
+    fn snapshot(&self) -> naive_pty::PtySnapshot {
+        let Self::Local(p) = self else { unreachable!() };
+        p.snapshot()
+    }
+}
+pub struct Responder(Emulator);
+impl Responder {
+    pub fn new(size: PtySize) -> io::Result<Self> {
+        emulator(size).map(Self).map_err(io::Error::other)
+    }
+    pub fn process(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.0.vt_write(bytes);
+        drain(&mut self.0).0
+    }
+    pub fn resize(&mut self, size: PtySize) {
+        let (w, h) = cell(size);
+        let _ = self.0.resize(size.cols, size.rows, w, h);
+        if w > 0 && h > 0 {
+            let _ = images::enable(&mut self.0);
+        }
+    }
+    pub fn modes(&self) -> Vec<u8> {
+        use ghostty_vt::terminal::ModeKind;
+        let mut bytes = Vec::new();
+        for number in [
+            1, 7, 9, 25, 47, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004,
+        ] {
+            if let Ok(active) = self.0.mode(Mode::new(number, ModeKind::Dec))
+                && active != matches!(number, 7 | 25)
+            {
+                bytes.extend(format!("\x1b[?{number}{}", if active { 'h' } else { 'l' }).bytes());
+            }
+        }
+        bytes
+    }
+}
 pub(super) struct Terminal {
-    pty: Rc<PtyHost>,
+    pty: Rc<Endpoint>,
+    proposed: Option<PtySize>,
     emulator: Emulator,
     hold: Rc<RefCell<Hold>>,
     input: input::Input,
@@ -85,7 +146,7 @@ fn size(area: Size) -> PtySize {
 }
 
 /// Programs size their images from the pixels, so those follow the cells.
-fn content_size(area: Size, bar: bool, cell: Option<(u16, u16)>) -> PtySize {
+pub(super) fn content_size(area: Size, bar: bool, cell: Option<(u16, u16)>) -> PtySize {
     let rows = area.height.saturating_sub(u16::from(bar)).max(1);
     let cols = area.width.max(1);
     let (width, height) = cell.unwrap_or_default();
@@ -128,6 +189,33 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
 }
 
 impl Terminal {
+    pub(super) fn shared(
+        id: u64,
+        size: PtySize,
+        tx: mpsc::UnboundedSender<TerminalCommand>,
+        bytes: &[u8],
+    ) -> io::Result<Self> {
+        let mut emulator = emulator(size).map_err(io::Error::other)?;
+        emulator.vt_write(bytes);
+        drain(&mut emulator);
+        let hold = hold(&mut emulator).map_err(io::Error::other)?;
+        Ok(Self {
+            pty: Rc::new(Endpoint::Shared(id, tx)),
+            proposed: None,
+            emulator,
+            hold,
+            input: input::Input::new().map_err(io::Error::other)?,
+            size,
+            cell: None,
+            warning: None,
+            focused: false,
+            default_colors: None,
+            scheme: None,
+            alerts: vec![],
+            last_bell: None,
+            started: Instant::now(),
+        })
+    }
     pub fn spawn(
         spec: &TerminalSpec,
         area: Size,
@@ -154,7 +242,8 @@ impl Terminal {
             let _ = output.blocking_send(TerminalOutput { id, bytes });
         })?;
         Ok(Self {
-            pty: Rc::new(pty),
+            pty: Rc::new(Endpoint::Local(pty)),
+            proposed: None,
             emulator,
             hold,
             input,
@@ -293,7 +382,8 @@ impl Terminal {
                 self.alerts.push(alert);
             }
         }
-        if !bytes.is_empty()
+        if matches!(&*self.pty, Endpoint::Local(_))
+            && !bytes.is_empty()
             && let Err(TrySendError::Full(_)) = self.pty.write(bytes)
         {
             self.warning = Some("Terminal busy · reply not sent".into());
@@ -301,13 +391,27 @@ impl Terminal {
     }
 
     fn resize(&mut self, size: PtySize) -> io::Result<()> {
+        if let Endpoint::Shared(id, tx) = &*self.pty {
+            if self.proposed != Some(size) {
+                tx.send(TerminalCommand::Resize(*id, size))
+                    .map_err(io::Error::other)?;
+                self.proposed = Some(size);
+            }
+            return Ok(());
+        }
         if self.size == size {
             return Ok(());
         }
-        match self.pty.resize(size) {
+        let Endpoint::Local(pty) = &*self.pty else {
+            unreachable!()
+        };
+        match pty.resize(size) {
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             result => result?,
         }
+        self.resize_grid(size)
+    }
+    pub(super) fn resize_grid(&mut self, size: PtySize) -> io::Result<()> {
         let (width, height) = cell(size);
         self.emulator
             .resize(size.cols, size.rows, width, height)
@@ -488,6 +592,30 @@ mod tests {
 
     fn replies(term: &mut Emulator) -> Vec<u8> {
         drain(term).0
+    }
+
+    #[test]
+    fn late_viewers_recover_modes_without_repeating_replies_or_alerts() {
+        let grid = size(Size::new(80, 25));
+        let mut responder = Responder::new(grid).unwrap();
+        responder.process(b"\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?25l\x1b[?2004h");
+        responder.process(&vec![b'x'; (1 << 20) + 80]);
+        let mut replay = responder.modes();
+        replay.extend_from_slice(b"\x07\x1b[c\x1b[6n");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut viewer = Terminal::shared(1, grid, tx, &replay).unwrap();
+        for mode in [
+            Mode::ALT_SCREEN_SAVE,
+            Mode::BUTTON_MOUSE,
+            Mode::SGR_MOUSE,
+            Mode::BRACKETED_PASTE,
+        ] {
+            assert!(viewer.emulator.mode(mode).unwrap(), "{mode:?}");
+        }
+        assert!(!viewer.emulator.mode(Mode::CURSOR_VISIBLE).unwrap());
+        assert!(viewer.take_alerts().is_empty());
+        viewer.process(b"\x1b[c\x1b[6n", true);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

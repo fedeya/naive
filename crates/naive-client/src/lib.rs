@@ -26,11 +26,11 @@ use windows::Windows;
 pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
-    History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn, OptionChoice,
-    OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment,
-    Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status, Submission, Summary,
-    Turn, Uuid, valid_title,
+    Action, AdvertisedTurn, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef,
+    HistoricalTurn, History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn,
+    OptionChoice, OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId,
+    Segment, Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status, Submission,
+    Summary, Turn, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -322,6 +322,7 @@ impl DraftEdits {
 struct WorkspaceProjection {
     workspace: Workspace,
     offline: HashMap<String, String>,
+    read_only: std::collections::HashSet<SessionId>,
     capabilities: HashMap<String, Capabilities>,
     options: HashMap<String, Vec<OptionSpec>>,
     /// Advances when a session changes stage or is deleted, even without focus.
@@ -944,10 +945,35 @@ impl App {
         std::mem::take(&mut self.launched)
     }
 
+    pub fn clear_focus(&mut self) {
+        self.view.active = None;
+    }
+    pub fn workspace(&self) -> &Workspace {
+        &self.projection.workspace
+    }
+    pub fn workspace_mut(&mut self) -> &mut Workspace {
+        &mut self.projection.workspace
+    }
+    pub fn visible_sessions(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.view
+            .windows
+            .visible
+            .iter()
+            .filter_map(|&id| self.window_session(id).map(|s| s.id))
+            .chain(self.current().map(|s| s.id))
+    }
     fn create_at(
         &mut self,
         directory: PathBuf,
         new: NewSession,
+    ) -> Result<(SessionId, Effect), String> {
+        self.create_shared(directory, new, None)
+    }
+    pub fn create_shared(
+        &mut self,
+        directory: PathBuf,
+        new: NewSession,
+        uuid: Option<Uuid>,
     ) -> Result<(SessionId, Effect), String> {
         if let Some(reference) = &new.conversation {
             self.unowned(reference)?;
@@ -966,6 +992,7 @@ impl App {
         let id = self.projection.workspace.restore(
             directory.clone(),
             Record {
+                uuid,
                 conversation: new.conversation,
                 title: new.title,
                 links: new.links,
@@ -1153,6 +1180,22 @@ impl App {
         true
     }
 
+    pub fn set_read_only(&mut self, id: SessionId, locked: bool) {
+        if locked {
+            self.projection.read_only.insert(id);
+            if self.current().is_some_and(|s| s.id == id) {
+                self.notify(state::IN_USE.into());
+            }
+        } else {
+            self.projection.read_only.remove(&id);
+        }
+    }
+    pub fn clear_title(&mut self, id: SessionId) {
+        if self.claim(id) {
+            self.projection.workspace.clear_title(id);
+            self.projection.organized += 1;
+        }
+    }
     pub fn read_only(&self, id: SessionId) -> bool {
         self.reserved(id)
             || self
@@ -1213,7 +1256,7 @@ impl App {
         self.projection.organized
     }
 
-    fn forget(&mut self, id: SessionId) {
+    pub fn forget(&mut self, id: SessionId) {
         self.projection.workspace.delete(id);
         self.close_windows(id);
         self.view.history_cache.retain(|&key| key != id);
@@ -1239,6 +1282,18 @@ impl App {
         self.recent().map_or(Effect::None, |id| self.focus(id))
     }
 
+    pub fn providers(&self) -> impl Iterator<Item = (&str, Capabilities, &[OptionSpec])> {
+        self.projection.capabilities.iter().map(|(name, &caps)| {
+            (
+                name.as_str(),
+                caps,
+                self.projection
+                    .options
+                    .get(name)
+                    .map_or(&[][..], Vec::as_slice),
+            )
+        })
+    }
     pub fn capabilities(&self, id: SessionId) -> Option<&Capabilities> {
         self.projection.capabilities.get(self.backend(id))
     }
@@ -1579,6 +1634,29 @@ impl App {
             .map_or(Effect::None, Effect::Agent)
     }
 
+    pub fn submit_shared(&mut self, id: SessionId, text: String, origin: Option<Origin>) -> Effect {
+        if !self.claim(id) {
+            return Effect::None;
+        }
+        if self.sessions()[id.index()].setup.is_some() {
+            if self.sessions()[id.index()].queued() {
+                return Effect::None;
+            }
+            self.projection.workspace.set_draft(id, text);
+            if self.projection.workspace.queue(id) {
+                self.setup_events.push(SetupEvent::Submitted(id));
+            }
+            return Effect::None;
+        }
+        let Some(mut submission) = self.projection.workspace.follow_up(id, text, origin) else {
+            return Effect::None;
+        };
+        if self.needs_title(id) {
+            submission.title_seed = naive_core::title_from_prompt(&submission.text);
+        }
+        submission.options = self.settings(id);
+        Effect::Agent(Action::Submit(submission))
+    }
     fn send(&mut self, id: SessionId) -> Effect {
         if self.capabilities(id).is_some_and(|c| c.steer)
             && let Some(action) = self.projection.workspace.steer(id, None, None)
@@ -1812,7 +1890,10 @@ impl App {
             .is_some_and(|(owner, _)| *owner == id)
     }
 
-    fn start_terminal(&mut self, id: SessionId) -> Effect {
+    pub fn start_terminal(&mut self, id: SessionId) -> Effect {
+        if !self.awaiting_terminal(id) {
+            return Effect::None;
+        }
         let session = self.projection.workspace.get(id).unwrap();
         if session.setup.is_some() {
             return Effect::None;

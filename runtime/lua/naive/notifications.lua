@@ -151,6 +151,16 @@ if naive.role == "client" then
     end
     shown = {}
   end)
+  naive.bridge.shared("naive.notify.active", function(id, notice)
+    local toast = shown[id]
+    if notice then
+      if toast and not toast.closed then return toast:update(notice.content, notice.opts) end
+      shown[id] = naive.notify(notice.content, notice.opts)
+    elseif toast then
+      toast:close()
+      shown[id] = nil
+    end
+  end)
   naive.bridge.on("naive.notify", function(notice)
     for id, toast in pairs(shown) do
       if toast.closed then shown[id] = nil end

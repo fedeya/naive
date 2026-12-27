@@ -64,19 +64,32 @@ end
 
 local function forward_notices()
   local bridge, last = naive.bridge, 0
+  local active = bridge.shared("naive.notify.active")
   function naive.notify(content, opts)
     last = last + 1
-    local id, notice = last, {}
+    local id, notice, closed = last, {}, false
     local function send(text, options, update)
       naive.after_action(function()
-        bridge.emit("naive.notify", { id = id, content = text, opts = options, update = update })
+        if closed then return end
+        local message = { id = id, content = text, opts = options, update = update }
+        if options and (options.duration == 0 or (options.kind == "loading" and not options.duration)) then
+          active.set(id, message)
+        else
+          if active.get(id) then
+            active.set(id, nil)
+            message.update = false
+          end
+          bridge.emit("naive.notify", message)
+        end
       end)
     end
     function notice:update(text, options)
       send(text, options, true)
     end
     function notice:close()
+      closed = true
       naive.after_action(function()
+        if active.get(id) then active.set(id, nil) end
         bridge.emit("naive.notify", { id = id, close = true })
       end)
     end
