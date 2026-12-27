@@ -138,16 +138,20 @@ return function(lent, entry_for)
     return a.item == b.item and a.line == b.line and a.byte == b.byte
   end
 
-  local function retain(policy, reader)
-    local a, b = position(reader.anchor), position(reader.cursor)
-    if not policy or not a then return end
-    if not policy.first then
-      policy.first, policy.last, policy.shape = a, b, reader.shape
-      return policy
-    end
-    local first, last = policy.first, policy.last
-    local kept = same(a, first) and same(b, last) or same(a, last) and same(b, first)
-    if kept and policy.shape == reader.shape then return policy end
+  local function spans(policy, a, b, shape)
+    return policy.shape == shape
+      and (same(a, policy.first) and same(b, policy.last) or same(a, policy.last) and same(b, policy.first))
+  end
+
+  local function unmoved(reader, motion)
+    local function at(a, b) return a.index == b.index and a.byte == b.byte end
+    local a, b = reader.anchor, reader.cursor
+    return motion.anchor and motion.shape == reader.shape
+      and (at(motion.anchor, a) and at(motion.cursor, b) or at(motion.anchor, b) and at(motion.cursor, a))
+  end
+
+  local function exported(text)
+    if type(text) == "string" and utf8.len(text) then return text end
   end
 
   function lent.commit_reader(ctx)
@@ -173,7 +177,8 @@ return function(lent, entry_for)
     opts.follow, opts.navigate, opts.filter = node.follow, jump, node.filter
     local view = lent.mount_reader(data.store, prior, opts)
     local reader = view:state()
-    policies[view] = retain(prior and policies[prior], reader)
+    local policy = prior and policies[prior]
+    if policy and reader.anchor and not reader.moved then policies[view] = policy end
     local at, start = reader.cursor and reader.cursor.index, reader.anchor and reader.anchor.index
     local active = presented[key]
     serial = serial + 1
@@ -207,22 +212,22 @@ return function(lent, entry_for)
     end
     local function export(a, b)
       local text = node.export_lines(covered(a, b))
-      if valid() and type(text) == "string" then return text end
+      if valid() then return exported(text) end
     end
-    local function number(pos) return view:row(view:locate(pos)).number end
-    local function structured(range, a, b, shape, text)
+    local function structured(range, low, high, shape, text)
       local source = {
         buffer = buffer, revision = frame.revision, first = position(range.first), last = position(range.last),
-        shape = shape, text = text, lines = covered(a, b),
+        shape = shape, text = text, lines = covered(view:row(low).number, view:row(high).number),
       }
-      if range.validate and not range.validate(source) then return end
+      if range.validate and range.validate(source) ~= true then return end
       if not valid() then return end
       local result = range.export(source)
-      if valid() and type(result) == "string" then return result end
+      if valid() then return exported(result) end
     end
     local function export_selection(policy, text)
+      if not spans(policy, reader.anchor, reader.cursor, reader.shape) then return end
       if not view:covers(policy.view, policy.first, policy.last) then return end
-      return structured(policy.range, number(reader.anchor), number(reader.cursor), reader.shape, text)
+      return structured(policy.range, math.min(at, start), math.max(at, start), reader.shape, text)
     end
     function spec.copy(selected)
       if not valid() then return end
@@ -350,34 +355,36 @@ return function(lent, entry_for)
       end
       if not result then return end
       if result.put then
-        naive.dispatch("put", {
+        local event = naive.dispatch("put", {
           value = naive.registers.get(result.register), register = result.register,
           before = result.before, count = result.put, session = naive.windows.session(), buffer = buffer,
         })
+        if resume and not event.cancelled then resume() end
         return
       end
       if not result.cursor then view:find(result.find); return end
       local policy = range and range.export and range
       local selected = reader.anchor and policies[view]
+      local last_row = result.last_row
       if result.text and (policy or selected) then
         if policy then
-          local a, b, stop = number(policy.first), number(policy.last), policy.last.byte
-          if a > b then a, b, stop = b, a, policy.first.byte end
-          if policy.rule == "exclusive" and b > a
-            and (result.kind == "line" or result.kind == "character" and stop == 0) then b = b - 1 end
-          result.text = structured(policy, a, b, result.kind, result.text)
+          local low, high, stop = view:locate(policy.first), view:locate(policy.last), policy.last.byte
+          if low > high then low, high, stop = high, low, policy.first.byte end
+          if policy.rule == "exclusive" and result.kind == "character" and stop == 0 then high = high - 1 end
+          last_row = last_row or math.max(low, high)
+          result.text = structured(policy, low, last_row, result.kind, result.text)
         else
+          last_row = math.max(at, start)
           result.text = export_selection(selected, result.text)
         end
         if not result.text then return end
-        policy = policy or selected
       elseif result.last_row and node.export_lines then
         result.text = export(view:row(result.cursor.index).number, view:row(result.last_row).number)
         if not result.text then return end
       end
       local partial = false
-      if not operator and result.last_row and not policy then
-        for i = result.cursor.index, result.last_row do
+      if not operator and last_row then
+        for i = result.cursor.index, last_row do
           if view:row(i).preview then partial = true; break end
         end
       end
@@ -392,10 +399,14 @@ return function(lent, entry_for)
         if valid() then view:commit { motion = motion } end
         return
       end
-      view:commit { motion = motion }
-      if range and range.kind == "range" and result.anchor then
-        policies[view] = policy and { range = policy, view = view } or nil
+      if policy and result.anchor then
+        local first, last = position(view:row(result.anchor.index)), position(view:row(result.cursor.index))
+        first.byte, last.byte = result.anchor.byte, result.cursor.byte
+        policies[view] = { range = policy, view = view, first = first, last = last, shape = result.shape }
+      elseif selected and (range and range.kind == "range" or not unmoved(reader, result)) then
+        policies[view] = nil
       end
+      view:commit { motion = motion }
       if result.text then
         local session = naive.windows.session()
         naive.registers.set({ text = result.text, kind = result.kind, session = session }, result.register)

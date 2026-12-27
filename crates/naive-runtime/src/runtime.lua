@@ -34,6 +34,7 @@ local function guard(api, prefix, names)
 end
 guard(naive.fs, "naive.fs", { "stat", "list", "read", "write", "mkdir", "tempdir", "remove",
   "rename", "copy", "symlink", "readlink", "realpath", "chmod", "lock" })
+guard(naive.registers, "naive.registers", { "set" })
 guard(naive.runtimepath, "naive.runtimepath", { "find", "add" })
 guard(io, "io", { "open", "popen", "lines", "input", "output", "tmpfile", "write", "read" })
 guard(os, "os", { "execute", "remove", "rename", "tmpname", "exit" })

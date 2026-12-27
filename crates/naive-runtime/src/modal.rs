@@ -176,31 +176,44 @@ fn copy(lua: &Lua, value: &Table) -> Result<Table> {
     Ok(table)
 }
 
+fn register_name(value: mlua::Value) -> Result<Option<char>> {
+    match value {
+        mlua::Value::Nil => Ok(None),
+        mlua::Value::String(name) => match *name.as_bytes() {
+            [ch @ b'a'..=b'z'] => Ok(Some(ch.into())),
+            _ => Err(mlua::Error::runtime("Expected a register from a to z")),
+        },
+        _ => Err(mlua::Error::runtime("Expected a register from a to z")),
+    }
+}
+
 /// The public view of the register bank. Callers never share the stored table.
 fn registers(lua: &Lua, bindings: Rc<Bindings>) -> Result<Table> {
     let table = lua.create_table()?;
     let bank = bindings.clone();
     table.set(
         "get",
-        lua.create_function(move |lua, name: Option<String>| {
-            bank.get(name.as_deref().map(letter).transpose()?)
+        lua.create_function(move |lua, name: mlua::Value| {
+            bank.get(register_name(name)?)
                 .map(|value| copy(lua, &value))
                 .transpose()
         })?,
     )?;
     table.set(
         "set",
-        lua.create_function(move |lua, (value, name): (Table, Option<String>)| {
+        lua.create_function(move |lua, (value, name): (Table, mlua::Value)| {
+            let name = register_name(name)?;
             let value = copy(lua, &value)?;
-            if !value.raw_get::<mlua::Value>("text")?.is_string() {
-                return Err(mlua::Error::runtime("Expected register text"));
+            let utf8 = |value| matches!(value, mlua::Value::String(s) if s.to_str().is_ok());
+            if !utf8(value.raw_get("text")?) {
+                return Err(mlua::Error::runtime("Expected UTF-8 register text"));
             }
             match value.raw_get::<mlua::Value>("kind")? {
                 mlua::Value::Nil => value.raw_set("kind", "character")?,
-                mlua::Value::String(_) => {}
+                kind if utf8(kind.clone()) => {}
                 _ => return Err(mlua::Error::runtime("Expected a register kind")),
             }
-            bindings.yank(value, name.as_deref().map(letter).transpose()?);
+            bindings.yank(value, name);
             Ok(())
         })?,
     )?;

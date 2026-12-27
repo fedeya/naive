@@ -397,8 +397,8 @@
 ---@field lines {item: string, line: string, text: string}[] Whole logical lines that the range touches.
 
 ---@class Naive.RangeOptions
----@field export fun(source: Naive.RangeSource): string? Text for a yank or an operator. Anything but a string cancels it.
----@field validate? fun(source: Naive.RangeSource): boolean? Runs before the export. A false value cancels.
+---@field export fun(source: Naive.RangeSource): string? Text for a yank or an operator. Anything but valid UTF-8 text cancels it.
+---@field validate? fun(source: Naive.RangeSource): boolean? Runs before the export. Anything but true cancels.
 
 ---@class Naive.DocumentAction
 ---@field column? integer Panel column for a click.
@@ -700,7 +700,7 @@
 ---@field [string] any
 
 ---@class Naive.Registers
----@field get fun(name?: string): Naive.Register? Copy of a register. The unnamed one by default.
+---@field get fun(name?: string): Naive.Register? Copy of a register from `a` to `z`. The unnamed one by default.
 ---@field set fun(value: Naive.Register, name?: string) Store a copy in the unnamed register and an optional named one.
 
 ---@class Naive.YankEvent
@@ -718,7 +718,7 @@
 ---@field count integer
 ---@field session integer
 ---@field buffer Naive.Document
----@field cancelled? boolean Skip the remaining listeners.
+---@field cancelled? boolean Skip the remaining listeners and the rest of the mapping.
 
 ---@class Naive.SelectionEvent
 ---@field text string Wrapped rows are joined and line numbers are left out.

@@ -861,20 +861,21 @@ Drafts, documents, conversations and lists share one bank of registers. A plugin
 naive.registers.set({ text = "cargo test", kind = "line" }, "t")
 local value = naive.registers.get("t")
 naive.group("yank-history", { clear = true }):on("yank", function(event)
-  table.insert(history, naive.registers.get(event.register))
+  table.insert(history, { text = event.text, kind = event.kind, session = event.session })
 end)
 ```
 
-- `get(name?)` returns a copy of the value, or nil for an empty register. Omit the name for the unnamed register.
-- `set(value, name?)` stores a copy. It always updates the unnamed register and also the named one if given. `text` is required. `kind` is `character` by default. Use `line` or `block` for text that a draft should put in that shape. Other fields are kept.
-- The `yank` event runs after the register changes. `register` is nil for the unnamed one. `partial` is true if a folded preview hid part of the text. `buffer` is the document, and is absent in a draft. A conversation adds the fields of its [snapshot](#extending-the-modal-editor), such as `uuid`, `first` and `last`. Assigning `copied` in a legacy `naive.modal` spec replaces the event for that surface.
+- `get(name?)` returns a copy of the value, or nil for an empty register. Omit the name for the unnamed register. Named registers go from `a` to `z`.
+- `set(value, name?)` stores a copy. It always updates the unnamed register and also the named one if given. It is unavailable during render. `text` is required and must be valid UTF-8. An invalid value or name raises an error and leaves the registers alone. `kind` is `character` by default. Use `line` or `block` for text that a draft should put in that shape. Other fields are kept.
+- The `yank` event runs as a later action, after the register changes. Use the fields of the event, since another yank can replace the register first. `register` is nil for the unnamed one. `partial` is true if a folded preview hid part of the text. `buffer` is the document, and is absent in a draft. A conversation adds the fields of its [snapshot](#extending-the-modal-editor), such as `uuid`, `first` and `last`. Assigning `copied` in a legacy `naive.modal` spec replaces the event for that surface.
 - Emit the event yourself after `set` if a custom action should count as a yank. It takes the same fields.
 
-In a document, `p` and `P` dispatch a `put` event. The [bundled listener](../runtime/lua/naive/defaults/registers.lua) appends or prepends the text to the draft. Clear its group to replace it everywhere, or map `p` with `{ buffer = buf }` for one document.
+In a document, `p` and `P` dispatch a `put` event. The [bundled listener](../runtime/lua/naive/defaults/registers.lua) appends or prepends the text to the draft. Clear its group to replace it everywhere, or map `p` with `{ buffer = buf }` for one document. Set `event.cancelled = true` when nothing was put. That skips the remaining listeners and the rest of a mapping such as `yypj`.
 
 ```lua
 naive.group("put", { clear = true }):on("put", function(event)
-  if event.value then notes.insert(event.value.text:rep(event.count), event.before) end
+  if not event.value then event.cancelled = true return end
+  notes.insert(event.value.text:rep(event.count), event.before)
 end)
 ```
 
@@ -1619,8 +1620,8 @@ end, {buffer = log})
 ```
 
 - `yit` and custom operators call `validate(source)` and then `export(source)`. The returned string is the text of the yank. Both run synchronously and receive `buffer`, `revision`, the `first` and `last` positions of the range, `shape`, the plain `text` and the covered `lines`, each with `item`, `line` and `text`.
-- There is no fallback to plain text. If the document is stale, `validate` returns a false value, or `export` fails or returns anything but a string, nothing is copied. Registers and the clipboard keep their contents and `yank` is not emitted.
-- `vit` attaches the export to the selection of that reader. Updates to other items keep it. `y` cancels if a covered line, its style or version, or a setting of its item changed since the selection. Changed text, a changed version or a covered line that was hidden also clear the selection.
+- There is no fallback to plain text. If the document is stale, `validate` returns anything but `true`, or `export` fails or returns anything but valid UTF-8 text, nothing is copied. Registers and the clipboard keep their contents and `yank` is not emitted.
+- `vit` attaches the export to the selection of that reader. Updates to other items keep it. `y` cancels if a covered line, its style or version, or a setting of its item changed since the selection. It also cancels if a resize moved an end of the selection or changed the text shown by a folded preview. Changed text, a changed version or a covered line that was hidden also clear the selection.
 - Naive only sees what the reader shows. Use `validate` for data kept elsewhere, such as the body of a folded child.
 - Moving either end or changing the shape discards the export, and `y` copies the plain text. Swapping ends with `o` keeps it. `ui.selection().text` follows the same rules for the whole selection.
 - Ranges in a draft cannot have an export.

@@ -130,6 +130,7 @@ pub(super) struct Reader {
     folds: Rc<HashMap<String, bool>>,
     navigation: Option<Table>,
     pending: Pending,
+    moved: bool,
 }
 impl Reader {
     pub(super) fn cursor(&self) -> Option<usize> {
@@ -359,6 +360,7 @@ impl Reader {
             folds,
             navigation,
             pending: Pending::default(),
+            moved: motion.is_none() && moved,
         })
     }
     pub(super) fn state(&self, lua: &Lua) -> Result<Table> {
@@ -383,6 +385,7 @@ impl Reader {
         t.set("shape", self.state.shape.map(name))?;
         t.set("column", self.state.column)?;
         t.set("find", self.state.find.map(|(d, c)| format!("{d}{c}")))?;
+        t.set("moved", self.moved)?;
         t.set("follow", self.follow)?;
         t.set("token", self.layout.token)?;
         Ok(t)
