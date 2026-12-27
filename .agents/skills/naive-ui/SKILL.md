@@ -5,7 +5,15 @@ description: Design or change visible Naive UI so it matches the bundled dialogs
 
 # Keep Naive visually consistent
 
-Look at the closest bundled example first and reuse its container. The API is in [the UI guide](../../../docs/ui.md). Bundled code uses the same public Lua calls as plugins, so a missing option belongs in the shared helper.
+Aim for the calm, modern feel of `:plugins`, `:` and `<leader>s`: generous breathing room, clear hierarchy, quiet structure and zero redundant chrome. Look at the closest bundled example first and reuse its container. The API is in [the UI guide](../../../docs/ui.md). Bundled code uses the same public Lua calls as plugins, so a missing option belongs in the shared helper.
+
+## Quality bar
+
+- **Restraint over explanation.** Never label obvious gestures or repeat what the user just asked for. A `/` search bar needs `/`, the field and an error only when nothing matches — not a `"Search"` title or `"Enter jump  Esc cancel"` footer.
+- **One signal per state.** Do not stack redundant markers (for example, a box border on an already elevated surface, or a `▌` block next to a selection background and bold text).
+- **Proportionality and breathing room.** Size every dialog to its job: a three-item choice should feel compact (`select`), while a preview browser deserves space to read (`wide`). Give titles and footers vertical and horizontal air when height allows, and drop padding before hiding results, warnings or actions.
+- **Crisp alignment and typography.** Align secondary columns cleanly (right-align counts, shortcuts and status badges; keep command lists tabular). Reserve bold `text` for primary labels, `muted` for secondary metadata, `accent` sparingly for focus, keys and active state, and `warning`/`error` for real problems.
+- **Preserve live context.** Never dim or cover the workspace when the user needs to see live feedback behind the control (theme previews, window resize, incremental search).
 
 ## Separate with surfaces
 
@@ -42,6 +50,6 @@ Pass `opts.preset` to `naive.ui.select`.
 
 ## Check before delivery
 
-Drop padding and insets before hiding a result, a warning or a key. Check 40×14 and 60×18 along with the normal size. Capture both `naive` and `paper` with [naive-preview](../naive-preview/SKILL.md).
+Drop padding and insets before hiding a result, a warning or a key. Check 40×14 and 60×18 along with the normal size. Capture both `naive` and `paper` with [naive-preview](../naive-preview/SKILL.md) and inspect the rendered PNGs directly: ask whether the screen feels designed by the same hand as `:plugins`, `:` and `<leader>s`, and whether anything looks cramped, noisy or redundant.
 
 For a new surface, measure its contrast in every bundled scheme, as [colorscheme_spec.lua](../../../runtime/tests/colorscheme_spec.lua) does. A color that works in `naive` can disappear in `catppuccin-latte`.
