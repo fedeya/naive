@@ -273,6 +273,8 @@ edit:lua([[
   local map = naive.keymap.set
   naive.keymap.del("n", "w")
   map("n", "Z", "ciwNEW<Esc>")
+  map("n", "X", "ciwhello<Esc>")
+  map("n", "F", "afoo<Esc>")
   map("n", "B", "A!<Esc>")
   map("n", "H", "iabc<Esc>", { remap = true })
   map("n", "a", function() error("insert literal reached a shortcut") end)
@@ -294,6 +296,10 @@ end
 local original = "one two three"
 changed("ione two three<Esc>gg0Z", "NEW two three")
 changed("w.", "NEW NEW three")
+changed("uu", original)
+changed("gg0X", "hello two three")
+changed("F", "hellofoo two three")
+changed("i!<Esc>u", "hellofoo two three")
 changed("uu", original)
 changed("0B", original .. "!")
 changed(".", original .. "!!")
@@ -345,6 +351,16 @@ list:lua([[
 ]])
 list:feed("j<CR>")
 list:lua([[assert(activated == "b" and not called, tostring(activated))]])
+
+list:lua([[naive.keymap.set("x","J",function() stale=true end)]])
+list:feed("vJ<Esc>")
+list:lua([[
+  assert(stale)
+  stale=false
+  naive.keymap.set("x","J","l")
+]])
+list:feed("vJ<Esc>")
+list:lua("assert(not stale)")
 
 local safe = naive.headless.new { width = 110, height = 25 }
 safe:open("/work/chat")
@@ -567,3 +583,131 @@ for _, rhs in ipairs { "$x", "dl", "dw", "de" } do
 end
 edge:feed("gg0hx")
 edge:lua([[assert(naive.sessions.draft(1) == "bc")]])
+
+local scoped = naive.headless.new()
+scoped:open("/work/scoped")
+scoped:lua([[
+  local map = naive.keymap.set
+  map("x","j",function(text) hit = text end,{scope="draft"})
+  map("x","X","l")
+  map("x","X",function(text) hit = text end,{scope="draft"})
+  map("o","k",function(ctx) return ctx.cursor,ctx.cursor end,{scope="draft"})
+]])
+scoped:feed("iabc<C-n>def<Esc>gg0vj")
+scoped:lua([[assert(hit=="a",tostring(hit)); hit=nil]])
+scoped:feed("0vX")
+scoped:lua([[assert(hit=="a",tostring(hit))]])
+scoped:feed("0yk")
+scoped:lua([[assert(require("naive.objects").get().text=="a")]])
+scoped:lua([[
+  local map = naive.keymap.set
+  map("x","M",function(text) hit = text end,{scope="draft"})
+  map("n","Z","vMafoo<Esc>",{remap=true})
+  map("x","l",function() error("nonrecursive expansion") end,{scope="draft"})
+  naive.keymap.del("x","X",{scope="draft"})
+  hit=nil
+]])
+scoped:feed("gg0Z")
+scoped:lua([[assert(hit=="a"); assert(naive.sessions.draft(1)=="abc\ndef")]])
+scoped:feed("gg0vXy")
+scoped:lua([[
+  assert(require("naive.objects").get().text=="ab")
+  naive.keymap.set("x","j","l")
+  hit=nil
+]])
+scoped:feed("gg0vjy")
+scoped:lua([[assert(not hit and require("naive.objects").get().text=="ab")]])
+
+local reader = naive.headless.new { width = 65, height = 12 }
+reader:open("/work/reader")
+reader:feed("<Esc>")
+reader:lua([[
+  local ui = naive.ui
+  local resource = naive.resources.create { render = function() error("root") end }
+  doc = naive.buffers.get_or_create(resource, "test")
+  doc:replace {
+    { id = "one", lines = {{id="a", text="one two three"}} },
+    { id = "two", lines = {{id="a", text="apple pie"}, {id="b", text="detail"}} },
+    { id = "three", lines = {{id="a", text="final"}} },
+  }
+  ui.root(function() return ui.document {key="body",buffer=doc} end)
+  opts = {buffer=doc}
+  map = naive.keymap.set
+  map("n","X",function(ctx) pos=ctx.cursor.item .. ":" .. ctx.cursor.line .. ":" .. ctx.cursor.byte end,opts)
+]])
+local function at(keys, expected)
+  reader:lua("pos=nil")
+  reader:feed(keys .. "X")
+  reader:lua(("assert(pos==%q,tostring(pos))"):format(expected))
+end
+
+reader:lua([[
+  map("n","Q",function(ctx)
+    return ctx:operator(function(v)
+      seen=v.text
+    end)
+  end,opts)
+]])
+at("gg0yiw$QFt", "one:a:8")
+reader:lua([[
+  assert(seen=="thre",tostring(seen))
+  assert(require("naive.objects").get().text=="one")
+]])
+at(";", "one:a:4")
+
+reader:lua([[
+  naive.commands.add("pressed",function() pressed = true end)
+  map("n","<CR>",function() called=true end,opts)
+]])
+reader:click(2, 1)
+at("", "two:a:0")
+reader:lua([[assert(not called); map("n","<CR>","l",opts)]])
+reader:click(2, 0)
+at("", "one:a:0")
+at("<CR>", "one:a:1")
+reader:lua([[map("n","<CR>","<Cmd>pressed<CR>",opts)]])
+reader:click(2, 1)
+at("", "two:a:0")
+reader:lua("assert(not pressed)")
+reader:feed("<CR>")
+reader:lua("assert(pressed)")
+
+reader:lua([[
+  map("n","S",function(ctx)
+    ctx.reader:move(ctx.document:next_item(ctx.cursor,1))
+    ctx.reader:fold("two",true)
+    naive.sleep(60)
+    resumed=true
+  end,opts)
+]])
+at("gg0S", "one:a:0")
+reader:wait(100)
+reader:lua("assert(resumed)")
+at("jj", "two:b:0")
+
+reader:lua([[
+  map("n","Z",function(ctx)
+    local p = ctx.document:next_item(ctx.cursor,1)
+    ctx.reader:move(p)
+    ctx.reader:reveal(p)
+    ctx.reader:fold(p.item,true)
+    assert(ctx.reader:folded(p.item))
+    ctx.reader:fold(ctx.cursor.item,true)
+    completed = true
+  end,opts)
+]])
+at("gg0Z", "two:a:0")
+reader:lua("assert(completed)")
+at("j", "three:a:0")
+
+reader:lua([[
+  map("n","H",function(ctx)
+    ctx.reader:fold("two",false)
+    assert(not ctx.reader:folded("two"))
+    ctx.reader:select(ctx:range(ctx.cursor,ctx.document:advance_bytes(ctx.cursor,7),"character","exclusive"))
+    ctx.reader:reveal(ctx.cursor)
+  end,opts)
+]])
+reader:feed("gg0Hy")
+reader:lua([[assert(require("naive.objects").get().text=="one two")]])
+at("jj", "two:b:0")
