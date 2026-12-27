@@ -351,6 +351,10 @@ impl Hub {
                 p.reply(id, Err("Subscription ended".into()));
                 return false;
             };
+            if older && s.older_failed && s.completed().count() <= *count {
+                p.reply(id, Err("Failed to load earlier history".into()));
+                return false;
+            }
             let reply = if older {
                 let mut turns: Vec<_> = s.completed().collect();
                 turns.truncate(turns.len().saturating_sub(*count));
@@ -899,5 +903,75 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn older_history_failure_returns_an_error_instead_of_empty_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        let conversation = naive_client::ConversationRef {
+            provider: "demo".into(),
+            native_id: "thread-1".into(),
+        };
+        let id = app.workspace_mut().restore(
+            dir.path().into(),
+            naive_core::Record {
+                conversation: Some(conversation.clone()),
+                ..Default::default()
+            },
+        );
+        let uuid = app.sessions()[id.index()].uuid;
+        let _ = app.workspace_mut().load_history(id);
+        app.workspace_mut()
+            .apply(naive_client::AgentEvent::History {
+                session: id,
+                conversation: conversation.clone(),
+                older: Some("cursor-1".into()),
+                result: Ok(vec![naive_client::HistoricalTurn {
+                    prompt: "first".into(),
+                    items: Vec::new(),
+                    outcome: naive_client::Outcome::Completed,
+                    duration_ms: None,
+                }]),
+            });
+        assert!(app.workspace_mut().load_older(id).is_some());
+        app.workspace_mut()
+            .apply(naive_client::AgentEvent::History {
+                session: id,
+                conversation,
+                older: None,
+                result: Err("offline".into()),
+            });
+        let s = app.workspace().get(id).unwrap();
+        assert_eq!(s.history, History::Ready);
+        assert!(s.older_failed);
+
+        let (out, _wake) = Outbox::new();
+        let peer = Peer {
+            out,
+            failed: false,
+            sessions: HashMap::from([(uuid, 1)]),
+            terminals: HashMap::new(),
+            colors: [None, None],
+            checks: VecDeque::new(),
+        };
+        hub.peers.insert(1, peer);
+        hub.pending.insert((1, uuid), (7, true));
+
+        hub.publish(&mut app, &mut config.runtime);
+
+        assert!(hub.peers[&1].out.events().into_iter().any(|event| {
+            matches!(
+                event,
+                E::Reply {
+                    id: 7,
+                    result: Err(reason),
+                } if !reason.is_empty()
+            )
+        }));
     }
 }
