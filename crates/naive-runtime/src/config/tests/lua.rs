@@ -161,6 +161,31 @@ impl UserData for TestApp {
             }
             Ok(())
         });
+        methods.add_method_mut(
+            "mount",
+            |lua, this, (host, rows): (String, Option<Vec<Table>>)| {
+                this.runtime
+                    .host_changed(&host, Some(&host), None)
+                    .map_err(Error::runtime)?;
+                let ids = lua.create_table()?;
+                for row in rows.unwrap_or_default() {
+                    let workspace = this.app.workspace_mut();
+                    let id = workspace.restore_on_host(
+                        Some(host.clone()),
+                        row.get::<PathBuf>("cwd")?,
+                        Default::default(),
+                    );
+                    if let Some(title) = row.get("title")? {
+                        workspace.set_title(id, title);
+                    }
+                    ids.push(id.index() + 1)?;
+                }
+                this.runtime.projection_changed();
+                this.runtime.update(&mut this.app, Msg::Timer);
+                this.check_error()?;
+                Ok(ids)
+            },
+        );
         methods.add_method("current", |lua, this, ()| {
             this.app
                 .current()

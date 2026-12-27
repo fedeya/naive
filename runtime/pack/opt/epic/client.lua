@@ -317,11 +317,13 @@ local function asked(parts)
   return 0
 end
 
-local function edit(path)
-  if path and naive.host.remote then
-    return naive.notify("These notes are on another computer · " .. path)
+---@param path? string
+---@param host? string
+local function edit(path, host)
+  if path and (host or naive.host.remote) then
+    return naive.notify("These notes are on " .. (host or "another computer") .. " · " .. path)
   end
-  if path and not require("naive.editor").open(path) then
+  if path and not require("naive.editor").open(path, nil, false) then
     naive.notify("Set $EDITOR to edit " .. path)
   end
 end
@@ -332,7 +334,7 @@ local resource = {
     if not id then
       return
     end
-    local text, file, failed = "", nil, nil
+    local text, file, failed, host = "", nil, nil, nil
     local disposed = false
     local function read(done)
       bridge.call("epic.notes", id, function(latest, reason)
@@ -344,7 +346,7 @@ local resource = {
           file = latest.path
         end
         done(latest and latest.text)
-      end)
+      end, { host = host })
     end
     local delivery, tokens, pulls = "", "", {}
     local items, urls, editing, draft
@@ -368,7 +370,7 @@ local resource = {
       local sessions = naive.sessions.list()
       for _, session in ipairs(sessions) do
         if session.links[link] == id then
-          coordinator = session
+          coordinator, host = session, session.host
           tasks = epic.tasks(sessions, session.id)
           delivery, tokens, pulls = epic.metrics(session, tasks)
           break
@@ -528,7 +530,7 @@ local resource = {
           return ctx:handled()
         end, { buffer = buffer, desc = "Jump to pull requests" })
         naive.keymap.set("n", "e", function()
-          edit(file)
+          edit(file, host)
         end, { buffer = buffer, desc = "Edit notes" })
         naive.keymap.set("n", "q", function(ctx)
           naive.windows.close(ctx.window.id)
@@ -627,7 +629,12 @@ local function start(text)
     if not empty then
       return naive.notify("Send or clear the draft first")
     end
-    local created, reason = bridge.call("epic.create", { session = session.uuid, title = text })
+    local created, reason = bridge.call(
+      "epic.create",
+      { session = session.uuid, title = text },
+      nil,
+      { host = session.host }
+    )
     if not created then
       return naive.notify("Could not save the epic · " .. tostring(reason))
     end
@@ -667,9 +674,9 @@ local function show()
   local sessions, epics = naive.sessions.list(), {}
   for _, session in ipairs(sessions) do
     if session.active then
-      local _, id = epic.find(sessions, session.id)
+      local owner, id = epic.find(sessions, session.id)
       if id then
-        local notes, reason = bridge.call("epic.notes", id)
+        local notes, reason = bridge.call("epic.notes", id, nil, { host = owner.host })
         if not notes then
           return naive.notify(reason or "Notes not found")
         end
@@ -691,7 +698,10 @@ local function show()
     prompt = "Epics",
     action = "open",
     format_item = function(session)
-      return conversation.title(session), session.project .. " · " .. progress(epic.tasks(sessions, session.id))
+      return conversation.title(session),
+        require("naive.projects").on(session.project, session.host) .. " · " .. progress(
+          epic.tasks(sessions, session.id)
+        )
     end,
   }, function(session)
     if session then

@@ -17,10 +17,11 @@ local function spawn(id, args, draft)
   if not agent then return naive.notify("Usage: /spawn <agent[:model]> <task>") end
   local name, model = agent:match("^([^:]+):(.+)$")
   agent = name or agent
-  for _, backend in ipairs(naive.backends.list()) do
+  local session = naive.sessions.list({ id = id })[1]
+  for _, backend in ipairs(naive.backends.list(session and session.host)) do
     if agent == backend then
       if task == "" then return naive.notify("Add a task after " .. args:match("^%s*@?(%S+)")) end
-      if model and not require("naive.sources.agents").offers(agent, model) then
+      if model and not require("naive.sources.agents").offers(agent, model, session and session.host) then
         return naive.notify("Unknown model for " .. agent .. ": " .. model)
       end
       return naive.sessions.create({

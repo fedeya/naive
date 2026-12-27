@@ -1,7 +1,37 @@
 ---A function that calls `done` once with absolute paths, best first.
----@alias Naive.ProjectSource fun(done: fun(paths: string[]))
+---@alias Naive.ProjectSource fun(done: fun(paths: string[]), opts?: {host?: string})
 
 local M = {}
+
+---@type integer Milliseconds to wait for the projects of a mounted computer.
+M.timeout = 3000
+
+---@param host? string|boolean Nil or false for the primary, a name, or true for every computer.
+---@return (string|false)[]
+function M.hosts(host)
+  if host ~= true then return { host or false } end
+  local names = { false }
+  if naive.role ~= "daemon" then
+    for _, entry in ipairs(naive.hosts.list()) do
+      if entry.name then names[#names + 1] = entry.name end
+    end
+  end
+  return names
+end
+
+---@return string? host Of the active session.
+function M.active_host()
+  local session = naive.sessions.list({ active = true })[1]
+  return session and session.host
+end
+
+---Name something together with its computer. What is here needs no name.
+---@param text string
+---@param host? string
+---@return string
+function M.on(text, host)
+  return host and text .. " · " .. host or text
+end
 
 function M.resume(host, path)
   local best
@@ -47,10 +77,26 @@ if naive.role ~= "client" then
 end
 
 ---Give a standalone conversation a persistent directory of its own.
-function M.scratch(backend, options)
-  local path, reason = naive.bridge.call("naive.projects.scratch")
+---@param backend? string
+---@param options? table<string, string>
+---@param host? string|false Defaults to the computer of the active session. False is the primary.
+function M.scratch(backend, options, host)
+  if host == nil then host = M.active_host() end
+  host = host or nil
+  local path, reason = naive.bridge.call("naive.projects.scratch", nil, nil, { host = host })
   if not path then return naive.notify("Cannot create scratch directory · " .. reason) end
-  naive.sessions.create({ cwd = path, backend = backend, options = options })
+  naive.sessions.create({ cwd = path, host = host, backend = backend, options = options })
+end
+
+local scoped = setmetatable({}, { __mode = "k" })
+
+---Let a source search mounted computers too. It receives `opts.host` for each of
+---them and must report paths of that computer. Other sources only cover the primary.
+---@param source Naive.ProjectSource
+---@return Naive.ProjectSource
+function M.on_hosts(source)
+  scoped[source] = true
+  return source
 end
 
 ---Run a program on the workspace host that prints one path per line. Its absence is not an error.
@@ -59,21 +105,26 @@ end
 ---@return Naive.ProjectSource
 function M.command(command, opts)
   opts = opts or { cwd = "/", timeout = 2000 }
-  return function(done)
-    naive.host.system(command, opts, function(result)
+  return M.on_hosts(function(done, scope)
+    local request = opts
+    if scope and scope.host then
+      request = { host = scope.host }
+      for key, value in pairs(opts) do request[key] = value end
+    end
+    naive.host.system(command, request, function(result)
       ---@type string[]
       local paths = {}
       for path in result.stdout:gmatch("[^\r\n]+") do paths[#paths + 1] = path end
       done(paths)
     end)
-  end
+  end)
 end
 
 M.zoxide = M.command({ "zoxide", "query", "--list" })
 
 ---Directories directly under each NAIVE_PROJECTS root, by name.
 ---@type Naive.ProjectSource
-function M.roots(done) naive.projects.scan(done) end
+M.roots = M.on_hosts(function(done, opts) naive.projects.scan(done, opts) end)
 
 ---@type Naive.ProjectSource[]
 M.sources = { M.zoxide, M.roots }
@@ -85,6 +136,7 @@ function M.recent()
   for _, session in ipairs(naive.sessions.list()) do
     local root = session.root
     if not scratch(root) then
+      root = (session.host or "") .. "\0" .. root
       local index = by_root[root]
       if not index then
         list[#list + 1] = session
@@ -98,36 +150,58 @@ function M.recent()
 end
 
 ---@param done fun(projects: Naive.Project[])
-function M.list(done)
-  local sources = M.sources
-  ---@type table<integer, string[]>
-  local found = {}
-  local waiting = #sources
+---@param opts? {host?: string|boolean} The primary by default, a mounted computer, or true for all of them.
+function M.list(done, opts)
+  local hosts = M.hosts(opts and opts.host)
+  ---@type {host?: string, paths?: string[], source: Naive.ProjectSource}[]
+  local lookups = {}
+  for _, host in ipairs(hosts) do
+    for _, source in ipairs(M.sources) do
+      if not host or scoped[source] then lookups[#lookups + 1] = { host = host or nil, source = source } end
+    end
+  end
+  local waiting, give_up = #lookups, nil
 
   local function finish()
-    ---@type Naive.Project[], table<string, true>
-    local projects, seen = {}, {}
+    if give_up then naive.cancel_timer(give_up) end
+    ---@type Naive.Project[], table<string, true>, table<string, true>
+    local projects, seen, wanted = {}, {}, {}
+    for _, host in ipairs(hosts) do wanted[host or ""] = true end
     ---@param path string
     ---@param open boolean
-    local function add(path, open)
-      if seen[path] or scratch(path) then return end
-      seen[path] = true
-      projects[#projects + 1] = { name = path:match("([^/]+)/?$") or path, path = path, open = open }
+    ---@param host? string
+    local function add(path, open, host)
+      local key = (host or "") .. "\0" .. path
+      if seen[key] or scratch(path) then return end
+      seen[key] = true
+      projects[#projects + 1] = { name = path:match("([^/]+)/?$") or path, path = path, open = open, host = host }
     end
-    for _, session in ipairs(M.recent()) do add(session.root, true) end
-    for i = 1, #sources do
-      for _, path in ipairs(found[i]) do add(path, false) end
+    for _, session in ipairs(M.recent()) do
+      if wanted[session.host or ""] then add(session.root, true, session.host) end
+    end
+    for _, lookup in ipairs(lookups) do
+      for _, path in ipairs(lookup.paths or {}) do add(path, false, lookup.host) end
     end
     done(projects)
   end
 
   if waiting == 0 then return finish() end
-  for i, source in ipairs(sources) do
-    source(function(paths)
-      if found[i] then return end
-      found[i], waiting = paths, waiting - 1
-      if waiting == 0 then finish() end
-    end)
+  local function answer(lookup, paths)
+    if lookup.paths then return end
+    lookup.paths, waiting = paths, waiting - 1
+    if waiting == 0 then finish() end
+  end
+  if #hosts > 1 or hosts[1] then
+    give_up = function()
+      give_up = nil
+      for _, lookup in ipairs(lookups) do
+        if lookup.host then answer(lookup, {}) end
+      end
+    end
+    naive.defer(M.timeout, give_up)
+  end
+  for _, lookup in ipairs(lookups) do
+    lookup.source(function(paths) answer(lookup, paths) end, { host = lookup.host })
   end
 end
 

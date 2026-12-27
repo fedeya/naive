@@ -1,6 +1,7 @@
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 local organize = require("naive.sessions")
+local projects = require("naive.projects")
 local rows = require("naive.session_rows")
 
 ---@param ctx Naive.Context
@@ -14,9 +15,9 @@ return function(ctx)
   for _, session in ipairs(settled) do
     if session.active or not folded then items[#items + 1] = session end
   end
-  local first, several = organize.group(ctx.sessions[1]), false
+  local first, several = organize.located(ctx.sessions[1]), false
   for _, session in ipairs(ctx.sessions) do
-    if organize.group(session) ~= first then several = true break end
+    if organize.located(session) ~= first then several = true break end
   end
   return ui.list {
     key = "settled",
@@ -31,7 +32,7 @@ return function(ctx)
       end
       local _, label = organize.group(item)
       return rows.session(item, state, {
-        right = several and { ui.span(label, "sidebar.detail") } or nil, sessions = ctx.sessions,
+        right = several and { ui.span(projects.on(label, item.host), "sidebar.detail") } or nil, sessions = ctx.sessions,
       })
     end,
     copy = function(selected)

@@ -68,7 +68,7 @@ end
 ---@private
 M._shared = M.actions
 
----@alias Naive.LinkHandler fun(link: string, position: Naive.FilePosition): boolean?
+---@alias Naive.LinkHandler fun(link: string, position: Naive.FilePosition, host?: string|false): boolean? Without a host the link belongs to the active session. False is the primary.
 ---@type Naive.LinkHandler[]
 local handlers = {}
 ---@param handler Naive.LinkHandler
@@ -83,24 +83,45 @@ function M.register(handler)
   end
 end
 
+---@param host string
+---@return boolean
+local function connected(host)
+  for _, entry in ipairs(naive.hosts.list()) do
+    if entry.name == host then return true end
+  end
+  return false
+end
+
 local program
+---Open a link where its file is. A file of a computer that disconnected stays closed.
 ---@param link? string
-function M.open(link)
+---@param opts? {host?: string|false} The computer that has the file. Defaults to that of the active session. False is the primary.
+function M.open(link, opts)
   if not link then return end
   local position
   link, position = decode(link)
-  for _, handler in ipairs({ table.unpack(handlers) }) do
-    if handler(link, position) then return end
+  local host = opts and opts.host
+  if host == nil and naive.role == "client" then host = require("naive.projects").active_host() or false end
+  if host and not link:find("^%a[%w+.-]*:") and not connected(host) then
+    return naive.notify(host .. " is not connected · " .. link)
   end
-  return M.external(link)
+  for _, handler in ipairs({ table.unpack(handlers) }) do
+    if handler(link, position, host) then return end
+  end
+  return M.external(link, { host = host })
 end
 
-function M.external(link)
+---Open a link with the default app of this computer. It never takes a path of
+---another computer for one of its own.
+---@param link string
+---@param opts? {host?: string|false}
+function M.external(link, opts)
   link = resolve(link)
   if link:sub(1, 1) == "/" and naive.role == "client" then
-    local session = naive.sessions.list({ active = true })[1]
-    if naive.host.remote or (session and session.host) then
-      return naive.notify("This file is on another computer · " .. link)
+    local host = opts and opts.host
+    if host == nil then host = require("naive.projects").active_host() end
+    if naive.host.remote or host then
+      return naive.notify("This file is on " .. (host or "another computer") .. " · " .. link)
     end
   end
   if not program then
@@ -143,10 +164,11 @@ function M.pick()
     end
   end
   if #links == 0 then return naive.notify("No links in agent replies") end
+  local host = (naive.sessions.list({ id = id })[1] or {}).host or false
   naive.ui.select(links, {
     preset = "dropdown", prompt = "Agent links", action = "open", placeholder = "Filter files and URLs…",
     format_item = label, preview = label,
-  }, M.open)
+  }, function(link) M.open(link, { host = host }) end)
 end
 
 return M

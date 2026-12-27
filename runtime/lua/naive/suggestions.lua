@@ -25,12 +25,12 @@ end)
 ---@return string?, table<string, fun(text: string)>?
 function M.for_draft(session)
   local id = session.id
-  local offer = offers.get(session.uuid)
+  local offer = offers.get(session.uuid, session.host)
   if not offer or dismissed[offer] or session.has_draft or session.status ~= "done" or session.provider ~= offer.provider then return end
   local accepted = false
   return offer.text, {
     ["<Tab>"] = function(text)
-      if accepted or text ~= "" or offers.get(session.uuid) ~= offer then return end
+      if accepted or text ~= "" or offers.get(session.uuid, session.host) ~= offer then return end
       accepted = true
       naive.sessions.set_draft(id, offer.text, { undo = true })
     end,

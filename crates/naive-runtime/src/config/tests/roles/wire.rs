@@ -583,6 +583,62 @@ fn backend_connections_use_the_active_sessions_catalog() {
 }
 
 #[test]
+fn options_of_a_mounted_backend_need_no_session_there() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    let choice = |id: &str| naive_client::OptionChoice {
+        id: id.into(),
+        label: id.into(),
+        detail: String::new(),
+        options: vec![],
+    };
+    side.app.remote_provider(
+        "studio",
+        "codex".into(),
+        naive_client::Capabilities {
+            history: true,
+            interrupt: true,
+            steer: true,
+            respond: true,
+        },
+        vec![naive_client::OptionSpec {
+            id: "model".into(),
+            name: "Model".into(),
+            default: "far".into(),
+            strict: false,
+            choices: vec![choice("far"), choice("farther")],
+        }],
+        None,
+    );
+    side.lua(
+        r#"
+        package.loaded.multi = { read = function()
+          local function values(overrides, opts)
+            local found = {}
+            for _, option in ipairs(naive.sessions.options("codex", overrides, nil, opts)) do
+              found[#found + 1] = option.id .. "=" .. option.value
+            end
+            return found
+          end
+          eq({}, values())
+          eq({}, values(nil, {host=false}))
+          eq({"model=far"}, values(nil, {host="studio"}))
+          eq({"model=farther"}, values({model="farther"}, {host="studio"}))
+          eq({}, values(nil, {host="lab"}))
+          return ""
+        end }
+    "#,
+    );
+    side.runtime
+        .run_action(&mut side.app, "multi", "read", "")
+        .unwrap();
+}
+
+#[test]
 fn simultaneous_project_scans_can_finish_in_reverse_order() {
     let mut side = Side::new("", Role::Client);
     side.runtime.attach_bridge().unwrap();
