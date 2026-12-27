@@ -556,6 +556,7 @@
 ---@class Naive.RelayResult
 ---@field generation integer The relay generation used for this request.
 ---@field headers table<string, string> Requested response headers by lowercase name.
+---@field cancelled boolean True if the caller disconnected before the upstream sent response headers.
 ---@field method string
 ---@field path? string What the caller added to the path, without the query. Only with `paths`.
 ---@field status? integer What the upstream answered.

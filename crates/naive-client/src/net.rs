@@ -159,6 +159,8 @@ pub struct RelayEntry {
 pub struct RelayResult {
     /// Number of successful updates when the request took its target.
     pub generation: u64,
+    /// The caller disconnected before the upstream sent response headers.
+    pub cancelled: bool,
     pub method: String,
     /// What the caller added to the path, for a relay that forwards paths.
     pub path: Option<String>,

@@ -1557,6 +1557,7 @@ impl Runtime {
                     headers.set(name, value)?;
                 }
                 table.set("headers", headers)?;
+                table.set("cancelled", result.cancelled)?;
                 table.set("missed", Some(result.missed).filter(|count| *count > 0))?;
                 ("result", Value::Table(table))
             }

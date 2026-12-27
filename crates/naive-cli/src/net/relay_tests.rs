@@ -197,6 +197,7 @@ async fn a_request_reaches_the_upstream_with_its_headers_and_without_the_relay_c
     assert_eq!(response.text().await.unwrap(), r#"{"result":{}}"#);
     let answered = RelayResult {
         generation: 0,
+        cancelled: false,
         method: "POST".into(),
         path: None,
         status: Some(200),
@@ -205,6 +206,24 @@ async fn a_request_reaches_the_upstream_with_its_headers_and_without_the_relay_c
         missed: 0,
     };
     assert_eq!(result(&mut net).await, (7, answered));
+}
+
+#[tokio::test]
+async fn an_abandoned_get_reports_cancellation_before_headers() {
+    let (upstream, mut requests) = stub().await;
+    let mut net = Net::new();
+    let relays = net.relays();
+    let entry = relays.open(7, spec(&upstream), None).unwrap();
+    let waiting = tokio::spawn(agent().get(&entry.url).bearer_auth(&entry.token).send());
+    let mut seen = next(&mut requests).await;
+    waiting.abort();
+    assert!(seen.hung_up().await);
+    let (id, failure) = result(&mut net).await;
+    assert_eq!(id, 7);
+    assert_eq!(failure.method, "GET");
+    assert!(failure.cancelled);
+    assert_eq!(failure.status, None);
+    assert_eq!(failure.error.as_deref(), Some("The caller disconnected"));
 }
 
 #[tokio::test]
@@ -679,6 +698,7 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
             2,
             RelayResult {
                 generation: 0,
+                cancelled: false,
                 method: "GET".into(),
                 path: None,
                 status: Some(200),

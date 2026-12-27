@@ -515,6 +515,7 @@ impl Drop for Pending<'_> {
         }
         let mut result = std::mem::take(&mut self.result);
         if result.status.is_none() && result.error.is_none() {
+            result.cancelled = true;
             result.error = Some("The caller disconnected".into());
         }
         self.events.push(self.id, NetEvent::Relayed(result));

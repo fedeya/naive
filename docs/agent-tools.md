@@ -214,10 +214,15 @@ Codex, Claude Code and OpenCode each keep their own list of MCP servers. Add a s
 ```lua
 naive.mcp.add("playwright", { command = "npx", args = { "@playwright/mcp@latest" } })
 
-naive.mcp.add("docs", {
-  url = "https://mcp.example.com/mcp",
-  headers = { Authorization = "Bearer " .. os.getenv("DOCS_TOKEN") },
-})
+naive.mcp.add("docs", function()
+  local token = os.getenv("DOCS_TOKEN")
+  if token then
+    return {
+      url = "https://mcp.example.com/mcp",
+      headers = { Authorization = "Bearer " .. token },
+    }
+  end
+end)
 ```
 
 | Field | Meaning |
@@ -231,7 +236,7 @@ naive.mcp.add("docs", {
 | `oauth` | Set to true or a table to [sign in](#sign-in-to-a-server) through Naive. Requires `url`. |
 | `relay` | Whether the agent reaches a `url` server [through Naive](#keep-credentials-in-naive). Defaults to true for a server with headers. |
 
-Both [roles](ui.md#daemon-and-client) load the same `init.lua`. Register a server once. The client ignores registrations and the daemon resolves them with its own session, tools and model. Use a function to read secrets only there. The client asks for `:mcp` rows by session UUID. Keep secrets out of URLs and command arguments because those appear in the inspector.
+Both [roles](ui.md#daemon-and-client) load the same `init.lua`. Register a server once. The client ignores registrations and the daemon resolves them with its own session, tools and model. The function reads `DOCS_TOKEN` only when the daemon resolves the server, so a client without the variable can still load `init.lua`. The client asks for `:mcp` rows by session UUID. Keep secrets out of URLs and command arguments because those appear in the inspector.
 
 A name has letters, digits, `_` or `-`. It cannot start or end with `_` or contain `__`, which separates a server from its tools. `naive` and names that start with `naive_` belong to the [built-in server](#transport). Adding an existing name replaces it in place. Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
 

@@ -123,6 +123,24 @@ t.describe("MCP servers", function()
     t.eq("MCP server late · args must be a list of text", message)
   end)
 
+  t.it("names invalid server fields in the inspector", function(app)
+    naive.mcp.add("docs", function()
+      return { ulr = "https://example.test/mcp" }
+    end)
+    app:open("/work/shop")
+    app:feed(":")
+    app:filter("mcp")
+    app:feed("<CR>")
+    t.eq("MCP server docs · unknown field ulr", app:notice())
+    naive.mcp.add("docs", function()
+      error("private callback details")
+    end)
+    app:feed(":")
+    app:filter("mcp")
+    app:feed("<CR>")
+    t.eq("Could not resolve MCP servers", app:notice())
+  end)
+
   t.it("shows servers in the inspector without their private values", function(app)
     naive.mcp.add(
       "database",
@@ -385,6 +403,21 @@ t.describe("MCP servers", function()
     opened[1].set, refused["https://example.com/docs"] = set, nil
     local _, _, _, servers = use("Bearer second")
     t.eq({ 1, opened[1].url }, { #opened, servers.docs.url })
+  end)
+
+  t.it("keeps the last answer when the caller cancels a request", function(app)
+    local opened = relays()
+    naive.mcp.add("docs", { url = "https://example.com/docs", headers = { Authorization = "Bearer secret" } })
+    local ctx = context(app, "/work/shop")
+    naive.mcp.prepare(ctx)
+    local answer = opened[1].spec.on_result
+    answer { method = "POST", status = 200 }
+    local healthy = naive.mcp.status(ctx.session)
+    t.eq(true, healthy.docs.ok)
+    for _, method in ipairs { "POST", "GET" } do
+      answer { method = method, cancelled = true, error = "The caller disconnected" }
+      t.eq(healthy, naive.mcp.status(ctx.session))
+    end
   end)
 
   t.it("forgets the last answer when it missed some", function(app)

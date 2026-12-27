@@ -240,6 +240,33 @@ fn a_program_can_exchange_raw_bytes() {
 }
 
 #[test]
+fn a_plugin_can_distinguish_cancellation_from_a_server_error() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          assert(naive.net.relay({
+            url = "https://example.test",
+            on_result = function(result)
+              naive.notify(tostring(result.cancelled))
+            end,
+          }))
+        end)"#,
+    );
+    rt.set_relay(Box::new(RecordedRelay::default()));
+    run(&mut rt, &mut app, key);
+    for cancelled in [false, true] {
+        let event = NetEvent::Relayed(RelayResult {
+            method: "POST".into(),
+            error: Some("No response".into()),
+            cancelled,
+            ..Default::default()
+        });
+        send(&mut rt, &mut app, 1, event);
+        assert_eq!(notification(&rt).unwrap(), cancelled.to_string());
+    }
+}
+
+#[test]
 fn a_plugin_relays_http_and_hears_each_result() {
     let (mut rt, mut app, key) = setup(
         r#"
@@ -342,6 +369,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
     let answered = |status: Option<u16>, error: Option<&str>| {
         NetEvent::Relayed(RelayResult {
             generation: 0,
+            cancelled: false,
             path: status.map(|_| "/users".to_owned()),
             headers: status
                 .map(|_| {

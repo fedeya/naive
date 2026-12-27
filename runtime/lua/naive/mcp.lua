@@ -380,6 +380,9 @@ local function connect(name, spec, ctx)
   local route = { url = spec.url }
   local options = request(name, spec, ctx.session)
   options.on_result = function(result)
+    if result.cancelled then
+      return
+    end
     if result.missed then
       route.last = nil
     end
@@ -791,6 +794,9 @@ naive.on_daemon(function()
     end
     local ok, items = pcall(inspect, ctx)
     if not ok then
+      if type(items) == "string" and items:match("^MCP server [%w_-]+ · ") then
+        return nil, items
+      end
       return nil, "Could not resolve MCP servers"
     end
     return items
