@@ -29,7 +29,11 @@ local function session(id, parent, status, links)
 end
 
 local function use(sessions)
-  naive.sessions.list = function() return sessions end
+  naive.sessions.list = function(opts)
+    if opts and opts.id then return { sessions[opts.id] } end
+    return sessions
+  end
+  naive.sessions.turns = function(id) return { { prompt = "Turn " .. id } } end
   naive.sessions.set_link = function(id, key, value) sessions[id].links[key] = value end
 end
 
@@ -344,4 +348,30 @@ t.it("explains how to start without a session", function(app)
     assert(app:notice():find(notice, 1, true), app:notice())
   end
   t.eq(nil, next(disk))
+end)
+
+t.it("counts only verified plan items and leaves older plans unestimated", function()
+  t.eq(nil, epic.progress(epic.outline(notes)))
+  local outline = epic.outline("# Film\n## Plan\n- [x] Camera\n- [!] Water\n- [~] Rain\n- Audio\n## Decisions\n- [x] Noise")
+  t.eq("1/4 deliverables · 3 left · 1 active · 1 blocked", epic.progress(outline))
+end)
+
+t.it("keeps the original requester across retries and drops the link on resolution", function()
+  local disk = files()
+  disk["/epics/a.md"] = notes
+  local sessions = { session(1, nil, "working", { ["epic:notes"] = "a" }), session(2, 1, "working") }
+  use(sessions)
+  for _, section in ipairs({ "Open questions", "Reviews" }) do
+    local text = "Check the [capture](out/demo.mp4)?"
+    local key = epic.request_key(section, text)
+    local function update(id, add, remove)
+      return naive.tools.call(sessions[id], nil, "update_epic", {section=section,add=add,remove=remove}).updated
+    end
+    assert(update(2, text))
+    assert(not update(1, "  "..text))
+    t.eq({uuid="s2",anchor=epic.anchor("Turn 2")},naive.json.decode(sessions[1].links[key]))
+    assert(update(2, nil, text))
+    t.eq(nil,sessions[1].links[key])
+    assert(not disk["/epics/a.md"]:find(text,1,true))
+  end
 end)

@@ -343,3 +343,94 @@ for _, field in ipairs({ "id", "uuid" }) do
   client:feed("<CR>")
   assert(client:inspect().session == 1, client:screen())
 end
+
+do
+  local app = naive.headless.new({ width = 156, height = 32 })
+  local function shows(text)
+    assert(app:screen():find(text, 1, true), app:screen())
+  end
+  app:open("/work/corte")
+  app:submit("Build the film")
+  app:notify("reply", { session = 1, text = "Ready" })
+  app:lua([[
+    local epic = require("naive.epic")
+    epic.setup { poll_ms=100 }
+    local lead = naive.sessions.list({id=1})[1]
+    naive.tools.call(lead,nil,"start_epic",{title="Studio",items={
+      {section="Plan",text="[x] Camera — matches the storyboard"},
+      {section="Plan",text="[~] Water — compare the two renders"},
+      {section="Plan",text="[!] Export — waiting for color approval"},
+      {section="Plan",text="[ ] Sound — no clicks at cuts"},
+    }})
+    function update(id, section, add, remove)
+      local owner = naive.sessions.list({id=id})[1]
+      return naive.tools.call(owner,nil,"update_epic",{section=section,add=add,remove=remove})
+    end
+    naive.sessions.create { parent=1, background=true, title="Water", prompt="Render water",
+      links={["naive:subagent"]="spawn"} }
+  ]])
+  app:lua([[
+    question="Which pass? I recommend the second."
+    review="Check the [video](out/water.mp4) and [PR](https://github.com/example/demo/pull/7)"
+    update(2,"Open questions",question)
+  ]])
+  app:lua([[
+    update(2,"Reviews",review)
+    require("naive.links").register(function(path) opened=path;return true end)
+  ]])
+  app:lua([[assert(not update(1,"Open questions",question).updated)]])
+  app:notify("reply", { session = 2, text = "Two passes" })
+  app:lua('naive.sessions.follow_up(2,"Unrelated follow-up")')
+  app:notify("reply", { session = 2, text = "Done" })
+  app:lua('naive.sessions.set_draft(1,"Keep this draft")')
+  app:feed("<Esc>:epics<CR>")
+  shows("1/4 deliverables")
+  shows("3 left")
+  shows("1 active")
+  shows("1 blocked")
+  shows("Open questions  1")
+  shows("Reviews  1")
+  app:feed("gg3j<CR>")
+  shows("Review evidence")
+  app:feed("<CR>")
+  app:lua('assert(opened and opened:find("/work/corte/out/water.mp4",1,true),opened)')
+  app:feed("gg3j<CR><Down><CR>")
+  app:lua('assert(opened=="https://github.com/example/demo/pull/7")')
+  app:feed("ggjr")
+  shows("Reply to Water")
+  app:type("Use the second pass")
+  app:feed("<CR>")
+  app:wait(180)
+  app:lua([[
+    local turns = naive.sessions.turns(2)
+    assert(#turns==3 and turns[3].prompt:find(question,1,true) and turns[3].prompt:find("Use the second pass",1,true))
+    assert(turns[3].prompt_item.data.origin.kind=="epic.reply")
+    assert(naive.sessions.draft(1)=="Keep this draft")
+    assert(#naive.sessions.turns(1)==1)
+  ]])
+  app:notify("reply", { session = 2, text = "OK" })
+  app:wait(150)
+  shows("Which pass?")
+  app:feed("ggjr")
+  app:type("Stale reply")
+  app:lua('update(2,"Open questions",nil,question)')
+  app:feed("<CR>")
+  app:wait(220)
+  app:lua("assert(#naive.sessions.turns(2)==3)")
+  assert(not app:screen():find("Which pass?", 1, true), app:screen())
+  app:feed("ggjgd")
+  app:wait(120)
+  assert(app:inspect().session == 2, app:screen())
+  app:lua("assert(naive.windows.current().cursor == 1)")
+  shows("1/4 deliverables")
+  app:resize(72, 20)
+  app:feed("<Esc>:epics<CR>")
+  shows("Reviews  1")
+  app:feed("ggjza")
+  shows("Check the video")
+  app:resize(98, 20)
+  app:lua('update(1,"Plan","[x] Water — compare the two renders","[~] Water — compare the two renders")')
+  app:wait(200)
+  shows("2/4 deliverables")
+  shows("2 left")
+end

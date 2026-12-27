@@ -1,5 +1,6 @@
 local epic = require("naive.epic")
 local ui = require("naive.ui")
+local requests = require("naive.epic.requests")
 local conversation = require("naive.conversation")
 local github = require("naive.github")
 local organize = require("naive.sessions")
@@ -90,12 +91,12 @@ local bullet = {
   leaf = ui.span("    • ", "muted"),
 }
 
-local function markdown(block)
+local function markdown(block, text)
   if block.lines then
     return block.lines
   end
   local lines = {}
-  for i, spans in ipairs(ui.markdown(block.text, nil, { logical = true })) do
+  for i, spans in ipairs(ui.markdown(text, nil, { logical = true })) do
     lines[i] = {
       id = tostring(i),
       spans = spans,
@@ -113,8 +114,14 @@ end
 
 ---@param parts Epic.Section[]
 ---@param tasks Epic.Task[]
-local function contents(parts, tasks)
+local function contents(parts, tasks, coordinator)
   local items, sessions, folds, seen = {}, {}, {}, {}
+  local actions, owners = {}, {}
+  for _, task in ipairs(tasks) do
+    owners[task.session.uuid] = conversation.title(task.session)
+  end
+  local tracked = epic.progress(parts)
+  local states = { ["x"] = icons.done, ["~"] = icons.working, ["!"] = icons.waiting, [" "] = icons.new }
   local function unique(key)
     seen[key] = (seen[key] or 0) + 1
     return seen[key] .. ":" .. key
@@ -154,19 +161,46 @@ local function contents(parts, tasks)
     local parent
     if part.name then
       parent = unique("section:" .. part.name)
-      section(parent, part.name, part.items, part.name == epic.questions and "warning" or nil, epic.folded[part.name])
+      section(
+        parent,
+        part.name,
+        part.items,
+        part.name == epic.questions and "warning" or part.name == epic.reviews and "info" or nil,
+        epic.folded[part.name]
+      )
     end
     for _, block in ipairs(part.blocks) do
-      local id = unique(naive.json.encode { parent or "", block.item, block.text })
+      local state = part.name == "Plan" and block.item and epic.state(block.text)
+      local text = state and block.text:sub(4):gsub("^%s+", "") or block.text
+      local id = unique(naive.json.encode { parent or "", block.item, text })
+      local lines = markdown(block, text)
+      local gutter = block.item and bullet or { open = ui.span("    ") }
+      if state then
+        local icon = states[state]
+        local mark = ui.span("    " .. icon.text .. " ", icon.style)
+        gutter = { open = mark, closed = mark, leaf = mark }
+      end
+      if coordinator and block.item and epic.request(part.name) then
+        local target = requests.target(coordinator, part.name, block.text)
+        actions[id] = target
+        local owner = owners[target.uuid]
+        if owner then
+          lines = { table.unpack(lines) }
+          local first = lines[1]
+          local spans =
+            { ui.span(naive.str.truncate(epic.squash(owner), 24) .. " · ", "info"), table.unpack(first.spans or {}) }
+          lines[1] = { id = first.id, spans = spans, prefix = first.prefix, continuation = first.continuation }
+        end
+      end
       folds[id] = block.item
       items[#items + 1] = {
         id = id,
         parent = parent,
-        lines = markdown(block),
+        lines = lines,
         wrap_words = true,
         folded = block.item,
         foldable = block.item,
-        gutter = block.item and bullet or { open = ui.span("    ") },
+        gutter = gutter,
         preview = block.item and ui.span("…", "muted") or nil,
       }
     end
@@ -176,7 +210,7 @@ local function contents(parts, tasks)
     notes(parts[1])
     first = 2
   end
-  if parts[first] and parts[first].name == epic.questions then
+  while parts[first] and (epic.request(parts[first].name) or parts[first].name == "Plan" and tracked) do
     notes(parts[first])
     first = first + 1
   end
@@ -192,7 +226,7 @@ local function contents(parts, tasks)
   for i = first, #parts do
     notes(parts[i])
   end
-  return items, sessions, folds
+  return items, sessions, folds, actions, tracked
 end
 
 ---@param parts Epic.Section[]
@@ -237,15 +271,17 @@ local resource = {
     end
     local delivery, tokens = "", ""
     local tasks, visible, parts = {}, false, epic.outline(text)
-    local buffer, targets, folds, summary
+    local buffer, targets, folds, summary, coordinator, actions, progress_line
     local function publish()
-      local items, sessions, headers = contents(parts, tasks)
+      local items, sessions, headers, notes, plan = contents(parts, tasks, coordinator)
+      progress_line, actions = plan, notes
       buffer:replace(items)
       targets, folds, summary = sessions, headers, progress(tasks, asked(parts))
     end
     ---@param latest? string
     local function refresh(latest)
-      local previous, before = text, tasks
+      local previous, before, owner = text, tasks, coordinator
+      coordinator = nil
       local previous_delivery, previous_tokens = delivery, tokens
       if latest and latest ~= text and utf8.len(latest) then
         text, parts = latest, epic.outline(latest)
@@ -254,6 +290,7 @@ local resource = {
       local sessions = naive.sessions.list()
       for _, session in ipairs(sessions) do
         if session.links[link] == id then
+          coordinator = session
           tasks = epic.tasks(sessions, session.id)
           delivery, tokens = epic.metrics(session, tasks)
           break
@@ -264,6 +301,14 @@ local resource = {
       end
       if previous ~= text or #before ~= #tasks then
         return true
+      end
+      if (owner and owner.uuid) ~= (coordinator and coordinator.uuid) then
+        return true
+      end
+      for _, target in pairs(actions or {}) do
+        if not coordinator or coordinator.links[target.key] ~= target.raw then
+          return true
+        end
       end
       local check_order = false
       for i, task in ipairs(tasks) do
@@ -329,7 +374,9 @@ local resource = {
         naive.keymap.set("n", "<CR>", function(ctx)
           local key = ctx.target.item
           local session = targets[key]
-          if session then
+          if actions[key] and actions[key].section == epic.reviews then
+            requests.open(actions[key])
+          elseif session then
             update()
             if targets[key] ~= session then
               return ctx:no_target()
@@ -342,6 +389,18 @@ local resource = {
           end
           return ctx:handled()
         end, { buffer = buffer, target = "item", desc = "Open task or toggle fold" })
+        local function action(lhs, desc, run)
+          naive.keymap.set("n", lhs, function(ctx)
+            local target = actions[ctx.target.item]
+            if not target then
+              return ctx:no_target()
+            end
+            run(target)
+            return ctx:handled()
+          end, { buffer = buffer, target = "item", desc = desc })
+        end
+        action("r", "Reply to the requesting session", requests.reply)
+        action("gd", "Go to the source of a question or review", requests.jump)
         naive.keymap.set("n", "e", function()
           edit(file)
         end, { buffer = buffer, desc = "Edit notes" })
@@ -361,13 +420,19 @@ local resource = {
       render = function(win)
         local help = win.width < 45 and "  Enter open/fold · e edit · q close"
           or "  Enter open or fold · e edit notes · q close"
+        if next(actions) then
+          help = win.width < 45 and "  r reply · gd source · q close"
+            or win.width < 60 and "  Enter open · r reply · gd source · q close"
+            or "  Enter open/fold · r reply · gd source · e edit · q close"
+        end
         local room = math.max(0, win.width - 4)
         local function detail(line)
           return { ui.span("  " .. naive.str.truncate(line, room), "muted") }
         end
         local heading = {
           { ui.span("  " .. naive.str.truncate(name(text), room), "info", true) },
-          detail(summary),
+          progress_line and { ui.span("  " .. naive.str.truncate(progress_line, room), "accent", true) }
+            or detail("Tasks · " .. summary),
         }
         if delivery ~= "" and tokens ~= "" then
           local both = delivery .. " · " .. tokens
@@ -382,7 +447,7 @@ local resource = {
         return ui.column {
           ui.text(heading, { key = "heading", height = #heading }),
           ui.document { key = "epic", title = "Epic", buffer = buffer, activate_on_click = true },
-          ui.text({ { ui.span(help, "muted") } }, { key = "help", height = 1 }),
+          ui.text({ { ui.span(naive.str.truncate(help, win.width), "muted") } }, { key = "help", height = 1 }),
         }
       end,
     }

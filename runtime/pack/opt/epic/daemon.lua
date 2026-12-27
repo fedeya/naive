@@ -46,7 +46,9 @@ local function create(title, items)
     notes = notes .. "\n" .. title .. "\n"
   end
   for _, section in ipairs(epic.sections) do
-    notes = notes .. "\n## " .. section .. "\n"
+    if section ~= epic.reviews then
+      notes = notes .. "\n## " .. section .. "\n"
+    end
   end
   for _, item in ipairs(items or {}) do
     notes = epic.edit(notes, item.section, item.text)
@@ -57,6 +59,22 @@ local function create(title, items)
     return id
   end
   return nil, reason
+end
+
+local function record(coordinator, owner, section, add, remove)
+  if not epic.request(section) then
+    return
+  end
+  if remove then
+    naive.sessions.set_link(coordinator, epic.request_key(section, remove))
+  end
+  if add then
+    local source = naive.sessions.list({ id = owner })[1]
+    local turns = naive.sessions.turns(owner, { last = 1, items = 0 })
+    local turn = turns and turns[1]
+    local origin = { uuid = source.uuid, anchor = turn and turn.prompt and epic.anchor(turn.prompt) }
+    naive.sessions.set_link(coordinator, epic.request_key(section, add), naive.json.encode(origin))
+  end
 end
 
 ---Write the first notes and make a session their coordinator.
@@ -72,6 +90,9 @@ local function begin(session, title, items)
   end
   naive.sessions.set_link(session, link, id)
   naive.sessions.set_link(session, started_link, tostring(os.time()))
+  for _, item in ipairs(items or {}) do
+    record(session, session, item.section, item.text)
+  end
   return id
 end
 
@@ -340,7 +361,7 @@ local function register()
   })
 
   add("update_epic", {
-    description = "Add or remove one item in the notes of the epic that this session works on. Pass both to replace an item.",
+    description = "Add or remove one item in the notes of the epic that this session works on. Pass both to replace an item. Keep Plan checkboxes through completion. Include evidence links in Reviews.",
     input_schema = {
       type = "object",
       required = { "section" },
@@ -366,9 +387,13 @@ local function register()
       if args.add then
         brief(args.section, args.add)
       end
-      local _, id, notes = current(ctx)
+      local coordinator, id, notes = current(ctx)
       local edited = epic.edit(notes, args.section, args.add, args.remove)
+      if edited == notes then
+        return { section = args.section, updated = false }
+      end
       assert(write(id, edited))
+      record(coordinator.id, ctx.session, args.section, args.add, args.remove)
       naive.sessions.set_link(ctx.session, known_link, learned(ctx.links[known_link], notes, edited))
       if args.section == "Decisions" and args.add then
         decided[id] = true
