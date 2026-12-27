@@ -19,10 +19,12 @@ end
 
 ---The mounted computer that what you type reaches, or nothing for this one.
 ---@param session Naive.Session
+---@param width integer Of the whole line.
 ---@return string?
-local function computer(session)
+local function computer(session, width)
   local target = naive.terminals.current() or session
-  return target.host and "@" .. naive.str.truncate(target.host, 20)
+  local room = math.min(20, width - 17)
+  return target.host and room > 0 and "@" .. naive.str.truncate(target.host, room) or nil
 end
 
 ---@param ctx Naive.Context
@@ -33,7 +35,7 @@ return function(ctx, scope)
   local s = ctx.session
   if not s then git(nil) return native end
   local position = windows.position(ctx.conversation_window)
-  local host = computer(s)
+  local host = computer(s, ctx.width)
   if ctx.width < 54 then
     git(nil)
     local row, room = { native, height = 1 }, ctx.width - 14
@@ -59,12 +61,12 @@ return function(ctx, scope)
   local icons = naive.g.statusline_icons ~= false
   local padding = ctx.width >= 100 and "  " or " "
   local sections = {}
-  local function add(name, spans)
+  local function add(name, spans, always)
     local section = sections[name]
     local size = section and 3 or 2 * #padding
     if icons and name == "git" and not section then size = size + 1 end
     for _, span in ipairs(spans) do size = size + naive.str.width(span.text) end
-    if size > budget then return false end
+    if size > budget and not always then return false end
     budget = budget - size
     if section then
       section[#section + 1] = ui.span(" · ", "muted")
@@ -76,7 +78,7 @@ return function(ctx, scope)
     return true
   end
 
-  if host then add("git", { ui.span(host, "statusline.git", true) }) end
+  if host then add("git", { ui.span(host, "statusline.git", true) }, true) end
   if position then add("activity", { ui.span(position, "normal") }) end
   local status = conversation.status(s)
   if not s.busy and idle.waiting(s, idle.pending(ctx.sessions)) then status = "waiting" end

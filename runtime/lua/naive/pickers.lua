@@ -62,16 +62,29 @@ function M.projects()
   end)
 end
 
+---Whether new sessions get a directory of their own. The computer that runs them decides.
+---@param host? string
+---@return boolean? prepare, string? reason
+local function prepares(host)
+  if not host and not naive.host.remote then return checkouts.create ~= checkouts.directory end
+  return naive.bridge.call("checkouts.prepares", nil, nil, { host = host })
+end
+
 ---@param backend? string
 ---@param options? table<string, string>
 ---@param path? string
 ---@param host? string|false Offer the projects of one computer. Without it, a chosen agent means the primary.
 function M.new_session(backend, options, path, host)
+  local asking = false
   local function create(cwd, on)
-    naive.sessions.create({
-      cwd = cwd, host = on or nil, backend = backend, options = options,
-      prepare = checkouts.create ~= checkouts.directory,
-    })
+    if asking then return end
+    asking = true
+    local prepare, reason = prepares(on or nil)
+    asking = false
+    if prepare == nil then
+      return naive.notify("Cannot start a session on " .. (on or "the other computer") .. " · " .. tostring(reason))
+    end
+    naive.sessions.create({ cwd = cwd, host = on or nil, backend = backend, options = options, prepare = prepare })
   end
   if path then return create(path, host) end
   if host == nil then host = type(backend) ~= "string" end

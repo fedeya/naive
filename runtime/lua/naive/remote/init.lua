@@ -82,12 +82,34 @@ local function path()
   return require("naive.paths").data() .. "/remote.json"
 end
 
+---A name that tells a computer apart from the others and from this one.
+---@param name string
+---@param taken table<string, boolean>
+---@return string
+local function unique(name, taken)
+  local base, number = name, 2
+  while name == "local" or taken[name] do
+    name, number = base .. "-" .. number, number + 1
+  end
+  return name
+end
+
 ---@return {computers: Naive.RemoteComputer[], sharing?: {transport: string, port: integer, socket: string}}
 local function load()
   local file <close> = io.open(path(), "rb")
   local saved = file and naive.json.decode(file:read("a"))
   saved = type(saved) == "table" and saved or {}
   saved.computers = saved.computers or {}
+  local taken = {}
+  for _, computer in ipairs(saved.computers) do
+    taken[computer.name] = true
+  end
+  for _, computer in ipairs(saved.computers) do
+    if computer.name == "local" then
+      computer.name = unique("local", taken)
+      taken[computer.name] = true
+    end
+  end
   return saved
 end
 
@@ -197,7 +219,12 @@ local function visit(name)
   require("naive.pickers").new_session(nil, nil, nil, name)
 end
 
----@type table<string, true>
+---@class Naive.RemoteAttempt
+---@field notice table
+---@field dialing? boolean The client has the request.
+---@field cancelled? boolean
+
+---@type table<string, Naive.RemoteAttempt>
 local connecting = {}
 
 ---Bring the sessions of a computer into this workspace. The client reports why
@@ -208,17 +235,27 @@ local function mount(computer)
   if connecting[name] then
     return naive.notify("Already connecting to " .. name)
   end
-  connecting[name] = true
-  local notice = naive.notify("Connecting to " .. name, { kind = "loading" })
+  ---@type Naive.RemoteAttempt
+  local attempt = { notice = naive.notify("Connecting to " .. name, { kind = "loading" }) }
+  connecting[name] = attempt
   local ok, connected = pcall(function()
     local target = route(computer)
+    if attempt.cancelled then
+      return false
+    end
     target.name, target.key = name, computer.key
     return naive.task.wait(function(done)
       naive.hosts.connect(target, done)
+      attempt.dialing = true
     end)
   end)
-  connecting[name] = nil
-  notice:close()
+  if connecting[name] == attempt then
+    connecting[name] = nil
+  end
+  attempt.notice:close()
+  if attempt.cancelled then
+    return
+  end
   if not ok then
     error(connected, 0)
   end
@@ -243,9 +280,25 @@ local function attach(computer)
   return mount(computer)
 end
 
+---Take a computer out of the workspace, or stop connecting to it.
+---@param name string
+local function leave(name)
+  local attempt = connecting[name]
+  if is_mounted(name) or attempt and attempt.dialing and not attempt.cancelled then
+    naive.hosts.disconnect(name)
+  end
+  if attempt then
+    attempt.cancelled = true
+    attempt.notice:close()
+    if not attempt.dialing then
+      connecting[name] = nil
+    end
+  end
+end
+
 ---@param name string
 local function detach(name)
-  naive.hosts.disconnect(name)
+  leave(name)
   naive.notify((is_mounted(name) and "Disconnected from " or "Stopped connecting to ") .. name)
 end
 
@@ -253,8 +306,8 @@ end
 ---@return string[]
 local function attached()
   local names = mounted()
-  for name in pairs(connecting) do
-    if not is_mounted(name) then
+  for name, attempt in pairs(connecting) do
+    if not attempt.cancelled and not is_mounted(name) then
       names[#names + 1] = name
     end
   end
@@ -273,10 +326,7 @@ local function remember(computer)
       end
       taken[other.name] = other.key ~= computer.key
     end
-    local base, number = computer.name, 2
-    while taken[computer.name] do
-      computer.name, number = base .. "-" .. number, number + 1
-    end
+    computer.name = unique(computer.name, taken)
     table.insert(saved.computers, computer)
   end)
 end
@@ -366,9 +416,7 @@ local function forget(computer)
       end
     end
   end)
-  if is_mounted(computer.name) then
-    naive.hosts.disconnect(computer.name)
-  end
+  leave(computer.name)
   naive.notify("Forgot " .. computer.name .. " · it still allows this computer until you remove it there")
 end
 

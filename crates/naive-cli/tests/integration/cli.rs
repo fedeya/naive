@@ -789,31 +789,39 @@ exec /bin/sh -c "$4"
 
     #[test]
     fn interrupting_a_dial_returns_to_the_local_workspace() {
-        let laptop = Agent::new();
-        laptop.configure(r#"
-            naive.remote.register("stall", {
-              share=function() return "desk" end,
-              connect=function()
-                return {command={"sh","-c","echo dialing >/dev/tty; exec sleep 30"}}
-              end
-            })
-            naive.remote.computers=function()
-              return {{name="Slow",transport="stall",address="desk",port=4281,key=string.rep("ab",32)}}
-            end
-        "#);
-        laptop.configure(NEST);
-        let mut client = laptop.open();
-        client.open_project();
-        client.send("\x03");
-        client.wait("NORMAL");
-        client.send(":nest Slow\r");
-        client.wait("dialing");
-        let interrupt = Instant::now();
-        client.send("\x03");
-        client.wait("NORMAL");
-        assert!(interrupt.elapsed() < Duration::from_secs(10));
-        client.send("i");
-        client.wait("INSERT");
+        for (flags, command) in [
+            (&["--config", "config.lua"][..], ":nest Slow\r"),
+            (
+                &["--config", "config.lua", "--standalone"],
+                ":connect Slow\r",
+            ),
+        ] {
+            let laptop = Agent::new();
+            laptop.configure(r#"
+                naive.remote.register("stall", {
+                  share=function() return "desk" end,
+                  connect=function()
+                    return {command={"sh","-c","echo dialing >/dev/tty; exec sleep 30"}}
+                  end
+                })
+                naive.remote.computers=function()
+                  return {{name="Slow",transport="stall",address="desk",port=4281,key=string.rep("ab",32)}}
+                end
+            "#);
+            laptop.configure(NEST);
+            let mut client = Terminal::with_args(laptop.dir(), 100, flags);
+            client.open_project();
+            client.send("\x03");
+            client.wait("NORMAL");
+            client.send(command);
+            client.wait("dialing");
+            let interrupt = Instant::now();
+            client.send("\x03");
+            client.wait("NORMAL");
+            assert!(interrupt.elapsed() < Duration::from_secs(10));
+            client.send("i");
+            client.wait("INSERT");
+        }
     }
 
     #[test]
@@ -1156,6 +1164,12 @@ exec /bin/sh -c "$4"
         .replace("PORT", &port.to_string());
         host.configure(&transport);
         laptop.configure(&transport);
+        fs::create_dir(host.dir().join("projects/alpha/made")).unwrap();
+        host.configure(
+            r#"
+            require("naive.checkouts").create=function(path,done) done{cwd=path.."/made"} end
+        "#,
+        );
 
         let mut control = host.open();
         let mut grid = screen();
@@ -1196,6 +1210,14 @@ exec /bin/sh -c "$4"
         client.send(":connect studio\r");
         wait_visible(&client, &mut screen, "Connected to studio · 1 session");
         wait_visible(&client, &mut screen, "This computer");
+
+        let project = host.dir().join("projects/alpha");
+        client.send(&format!(":new project={} host=studio\r", project.display()));
+        wait_visible(&client, &mut screen, "@studio");
+        wait_visible(&client, &mut screen, "INSERT");
+        client.paste("go");
+        client.send("\r");
+        wait_visible(&client, &mut screen, "projects/alpha/made");
     }
 
     #[test]
@@ -1384,9 +1406,10 @@ exec /bin/sh -c "$4"
         refused.wait("no longer paired");
         assert!(!refused.child.wait().unwrap().success());
         let mut returned = laptop.open();
-        returned.wait("NORMAL");
+        let mut returned_grid = screen();
+        wait_visible(&returned, &mut returned_grid, "NORMAL");
         returned.send(":connect Office\r");
-        returned.wait("no longer paired");
+        wait_visible(&returned, &mut returned_grid, "no longer paired");
     }
 
     #[test]

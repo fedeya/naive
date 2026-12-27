@@ -16,7 +16,7 @@ The [default Lua sidebar](ui.md#lua-workspace) groups open sessions [by project 
 
 ## Sessions without a project
 
-Choose **No project** in **New session** (`<leader>n`) or run `:scratch`. Naive uses `mktemp -d` to create a fresh, empty folder named `.naive-scratch-XXXXXXXX` in the [data directory](persistence.md#where-the-data-lives). The agent, shell and editor start there. The folder is on the computer of the current session. This skips any configured worktree setup. The agent's usual permissions still apply.
+Choose **No project** in **New session** (`<leader>n`) or run `:scratch`. Naive uses `mktemp -d` to create a fresh, empty folder named `.naive-scratch-XXXXXXXX` in the [data directory](persistence.md#where-the-data-lives). The agent, shell and editor start there. `:scratch` creates the folder on the computer of the current session, or on the one in `host=`. With [another computer connected](remote.md), **New session** lists **No project** once for each computer, and the folder is on the one you choose. This skips any configured worktree setup. The agent's usual permissions still apply.
 
 Find the conversation again with `<leader>s` by title or by typing `No project`. These folders stay out of the project picker. Restarting Naive preserves the directory and draft. Deleting the session leaves its files on disk.
 
@@ -415,6 +415,8 @@ checkouts.create = checkouts.git()
 -- Or use Worktrunk, with its own paths and hooks.
 checkouts.create = checkouts.worktrunk()
 ```
+
+The computer that runs the session decides. A session on a [connected computer](remote.md) follows the `checkouts.create` configured there, whatever this one uses.
 
 This applies to **New session**. **Switch project** resumes a session of that project. If there is none, it creates one in the directory itself, which is also how you open an existing worktree.
 

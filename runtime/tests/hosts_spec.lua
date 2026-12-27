@@ -157,16 +157,33 @@ t.describe("Sidebar", function()
   end)
 end)
 
+t.it("reaches the sessions of a folded computer once the last other one leaves", function(app)
+  t.one_project()
+  app:restore { {}, {} }
+  app:mount("studio")
+  act(app, function()
+    require("naive.sessions").fold({ computer = false }, true)
+  end)
+  local active = app:current().id
+  app:feed("[s")
+  t.eq(active, app:current().id)
+  act(app, function()
+    naive.hosts._changed("studio", nil, "Disconnected")
+  end)
+  app:feed("[s")
+  assert(app:current().id ~= active)
+end)
+
 t.describe("Status line", function()
   local statusline = require("naive.components.statusline")
-  local function text(host, width)
+  local function text(host, width, others, terminals)
     naive.g.statusline_git = false
     local current = session(1, host, { active = true, ready = true })
     local node = statusline {
       active = 1,
       session = current,
-      sessions = { current },
-      terminals = {},
+      sessions = { current, table.unpack(others or {}) },
+      terminals = terminals or {},
       surfaces = { mode = 1, statusline = 2 },
       width = width,
       height = 24,
@@ -188,6 +205,16 @@ t.describe("Status line", function()
     assert(text("studio", 60):find("@studio", 1, true))
     t.eq(" @studio ", text("studio", 40))
     t.eq("", text(nil, 40))
+  end)
+
+  t.it("keeps the computer at any width, next to requests and terminals", function()
+    local others = { session(2, nil, { status = "needs_input" }) }
+    for _, width in ipairs { 54, 70, 80, 120 } do
+      local line = text("studio", width, others, { {} })
+      assert(line:find("@studio", 1, true), width .. " " .. line)
+    end
+    assert(not text("studio", 70, others, { {} }):find("Done", 1, true))
+    assert(text("studio", 24):find("@", 1, true))
   end)
 
   t.it("names the computer of the focused terminal", function()
@@ -299,6 +326,85 @@ t.describe("Projects", function()
     act(app, give_up)
     t.eq("/here", found[1].path)
     t.eq(1, #found)
+  end)
+
+  t.it("lets the computer that runs a session decide on its directory", function(app)
+    app:mount("studio")
+    local checkouts = require("naive.checkouts")
+    t.eq(false, (naive.bridge.call("checkouts.prepares")))
+    capture()
+    local answer, reason = true, nil
+    naive.bridge.call = function(method, _, _, peer)
+      t.eq({ "checkouts.prepares", "studio" }, { method, peer.host })
+      return answer, reason
+    end
+    run(app, "new host=studio project=/tmp")
+    t.eq({ "/tmp", "studio", true }, { created.cwd, created.host, created.prepare })
+    checkouts.create = checkouts.git()
+    answer = false
+    run(app, "new project=/tmp host=studio")
+    t.eq({ "/tmp", "studio", false }, { created.cwd, created.host, created.prepare })
+    run(app, "new project=/tmp")
+    t.eq({ nil, true }, { created.host, created.prepare })
+    created, answer, reason = nil, nil, "The connection was lost"
+    run(app, "new host=studio project=/tmp")
+    t.eq(nil, created)
+    t.eq("Cannot start a session on studio · The connection was lost", app:notice())
+  end)
+
+  t.it("asks the daemon for its own checkout source", function()
+    local checkouts = require("naive.checkouts")
+    checkouts.create = checkouts.git()
+    t.eq(true, (naive.bridge.call("checkouts.prepares")))
+  end)
+
+  t.it("looks for a project on the computer given after it", function(app)
+    app:mount("studio")
+    projects.sources = {
+      projects.on_hosts(function(done, opts)
+        done(opts.host and { "/srv/app", "/srv/far" } or { "/home/app", "/home/near" })
+      end),
+    }
+    capture()
+    run(app, "new project=app host=studio")
+    t.eq({ "/srv/app", "studio" }, { created.cwd, created.host })
+    run(app, "new project=app host=local")
+    t.eq({ "/home/app", nil }, { created.cwd, created.host })
+    run(app, "new project=far host=studio")
+    t.eq("/srv/far", created.cwd)
+    app:feed(":")
+    app:filter("new project=far ")
+    assert(rows(app):find("host", 1, true), rows(app))
+    app:filter("new project=near host=")
+    assert(rows(app):find("Unknown project · near", 1, true), rows(app))
+    created = nil
+    app:filter("new project=near host=studio")
+    t.eq("   Unknown project · near", rows(app))
+    app:feed("<CR>")
+    t.eq(nil, created)
+  end)
+
+  t.it("checks an agent on the computer given after it", function(app)
+    app:mount("studio")
+    local list = naive.backends.list
+    naive.backends.list = function(host)
+      return host == "studio" and { "remote-only" } or list()
+    end
+    capture()
+    run(app, "new agent=remote-only project=/tmp host=studio")
+    t.eq({ "remote-only", "studio" }, { created.backend, created.host })
+    created = nil
+    run(app, "new agent=codex project=/tmp host=studio")
+    t.eq(nil, created)
+  end)
+
+  t.it("takes local for this computer whatever the others are called", function(app)
+    app:mount("local")
+    capture()
+    run(app, "new host=local project=/tmp")
+    t.eq({ "/tmp", nil }, { created.cwd, created.host })
+    run(app, "new project=/tmp host=local")
+    t.eq({ "/tmp", nil }, { created.cwd, created.host })
   end)
 
   t.it("creates scratch sessions on the computer in view or the one given", function(app)

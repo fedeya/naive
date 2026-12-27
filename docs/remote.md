@@ -14,7 +14,7 @@ From then on, `:connect` lists it by name and `:connect work` connects directly.
 
 `naive connect work` opens a client for that computer alone. Detach as usual, for example with `:quit`. The CLI options `--clean` and `--config` select your **local** plugins, including the transport. The command exits with an error if the connection drops.
 
-Sharing survives `:restart`, `:update` and closing every terminal. It needs a running Naive, so open it once after turning the computer on. Run `:share` again for another code, the list of paired computers and **Stop sharing**. Press `Ctrl-x` in the `:connect` list to forget a computer on this side, which also disconnects it.
+Sharing survives `:restart`, `:update` and closing every terminal. It needs a running Naive, so open it once after turning the computer on. Run `:share` again for another code, the list of paired computers and **Stop sharing**. Press `Ctrl-x` in the `:connect` list to forget a computer on this side, which also disconnects it or stops connecting to it. The name `local` always means this computer in commands, so a computer with that name appears as `local-2`.
 
 To use SSH instead, run [`naive connect host --remote-bin naive`](server.md#connect-over-ssh) from a shell.
 

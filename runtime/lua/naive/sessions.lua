@@ -373,9 +373,9 @@ end
 ---@param outline Naive.SessionOutline
 ---@return Naive.Session[]
 local function visible(outline)
-  local rows = {}
+  local rows, grouped = {}, M.computers(outline) ~= nil
   for _, project in ipairs(outline.projects) do
-    local closed = M.folded(project) or M.folded({ computer = project.host or false })
+    local closed = M.folded(project) or grouped and M.folded({ computer = project.host or false })
     if outline.rooted then closed = project ~= outline.root end
     for _, group in ipairs(project.groups) do
       local folded = closed or M.folded(group.section)

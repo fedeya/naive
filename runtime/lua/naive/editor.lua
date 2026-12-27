@@ -152,7 +152,7 @@ end
 ---@param position Naive.FilePosition
 ---@param host? string
 local function neovim(command, path, position, host)
-  local cwd = naive.projects.current() or path:match("^(.*)/") or "/"
+  local cwd = active_host() == host and naive.projects.current() or path:match("^(.*)/") or "/"
   local term = running(cwd, host)
   if not term then
     local args = { path }

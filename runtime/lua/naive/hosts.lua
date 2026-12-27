@@ -6,11 +6,12 @@
 
 ---@class Naive.Hosts
 local M = {}
+local primary = "local"
 local mounted, pending, requests, catalogs = {}, {}, {}, {}
 
 ---@return Naive.MountedHost[] The primary, followed by the mounted hosts by name.
 function M.list()
-  local list = { { label = naive.host.remote and "remote" or "local", remote = naive.host.remote, connected = true } }
+  local list = { { label = naive.host.remote and "remote" or primary, remote = naive.host.remote, connected = true } }
   for name, label in pairs(mounted) do
     list[#list + 1] = { name = name, label = label, remote = true, connected = true }
   end
@@ -47,6 +48,7 @@ function M.connect(opts, done)
   local name = opts.name
   assert(type(name) == "string" and name ~= "", "expected a host name")
   assert(utf8.len(name), "expected a UTF-8 host name")
+  assert(name ~= primary, primary .. " always names this computer")
   assert(not mounted[name] and not pending[name], "host already attached or connecting")
   assert(not done or type(done) == "function", "expected a callback")
   assert(

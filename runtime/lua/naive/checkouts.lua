@@ -324,6 +324,7 @@ naive.on_daemon(function()
     local entry = waiting[reply.session]
     if entry and entry.id == reply.approval then entry.answer(reply.index) end
   end)
+  bridge.handle("checkouts.prepares", function() return M.create ~= M.directory end)
   bridge.handle("checkouts.here", function(uuid)
     local session = naive.sessions.list({ uuid = uuid })[1]
     if not session or session.ready then return end

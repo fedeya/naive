@@ -66,9 +66,13 @@ local function emit(session, ended)
 end
 
 if naive.role == "client" then
-  naive.bridge.on("session.idle", function(event)
-    event.session = naive.sessions.list({ uuid = event.session })[1]
-    if event.session then naive.emit("session.idle", event) end
+  naive.bridge.on("session.idle", function(event, host)
+    for _, session in ipairs(naive.sessions.list({ uuid = event.session })) do
+      if session.host == host then
+        event.session = session
+        return naive.emit("session.idle", event)
+      end
+    end
   end, { host = true })
 end
 

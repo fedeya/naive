@@ -142,9 +142,13 @@ end)
 
 t.describe("Links", function()
   local links = require("naive.links")
-  local host, notice, opened, inspected
+  local host, notice, opened, inspected, mounted
   local function prepare(code)
     naive.role = "client"
+    mounted = true
+    naive.hosts.list = function()
+      return { { label = "local" }, mounted and { name = "studio", label = "Studio" } or nil }
+    end
     notice, opened, inspected = nil, {}, {}
     naive.sessions.list = function()
       return { { id = 1, active = true, host = host } }
@@ -213,6 +217,54 @@ t.describe("Links", function()
     links.open("/work/main.lua", { host = false })
     t.eq({ { "local:/work/main.lua" }, { "local:/work/main.lua" } }, { inspected, opened })
   end)
+
+  t.it("keeps the links of a picker on the computer that they came from", function()
+    local choose
+    local function pick()
+      prepare(4)
+      naive.sessions.list = function(filter)
+        if filter and filter.id == 2 then
+          return { { id = 2, host = "studio" } }
+        end
+        return { { id = mounted and 2 or 1, active = true, host = mounted and "studio" or nil } }
+      end
+      naive.windows.session = function()
+        return 2
+      end
+      naive.sessions.turns = function()
+        return { { items = { { kind = "message", text = "/work/shot.png https://a.test" } } } }
+      end
+      naive.ui.select = function(_, _, done)
+        choose = done
+      end
+      links.pick()
+    end
+    pick()
+    choose("/work/shot.png")
+    t.eq({ { "studio:/work/shot.png" }, {} }, { inspected, opened })
+    pick()
+    mounted = false
+    choose("/work/shot.png")
+    t.eq({ {}, {} }, { inspected, opened })
+    t.eq("studio is not connected · /work/shot.png", notice)
+    choose("https://a.test")
+    t.eq("open https://a.test", opened[#opened])
+  end)
+
+  t.it("does not fall back to this computer when the other one leaves while a link opens", function()
+    host = "studio"
+    prepare()
+    naive.host.system = function()
+      host, mounted = nil, false
+      return { code = 1, stdout = "", error = "The connection was lost" }
+    end
+    links.register(function()
+      naive.host.system()
+    end)
+    links.open("/work/shot.png")
+    t.eq({}, opened)
+    t.eq("This file is on studio · /work/shot.png", notice)
+  end)
 end)
 
 t.it("says which computer a notice comes from and drops its progress on disconnect", function()
@@ -242,6 +294,31 @@ t.it("says which computer a notice comes from and drops its progress on disconne
   t.eq({ "Fetching" }, closed)
   naive.dispatch("hosts.changed", { name = "studio", connected = false })
   t.eq({ "Fetching", "studio · Fetching" }, closed)
+end)
+
+t.it("reports a finished turn for the session of the computer that sent it", function()
+  local receive = client()
+  naive.hosts._changed("studio", "Studio")
+  local here = { id = 1, uuid = "same" }
+  local there = { id = 2, uuid = "same", host = "studio" }
+  naive.sessions.list = function(filter)
+    return filter and filter.uuid == "same" and { here, there } or {}
+  end
+  package.loaded["naive.idle"] = nil
+  require("naive.idle")
+  local heard = {}
+  naive.emit = function(name, event)
+    if name == "session.idle" then
+      heard[#heard + 1] = event.session.id
+    end
+  end
+  local event = { type = "event", topic = "session.idle", payload = { session = "same", outcome = "completed" } }
+  receive(event, "studio")
+  receive(event)
+  t.eq({ 2, 1 }, heard)
+  there = nil
+  receive(event, "studio")
+  t.eq({ 2, 1 }, heard)
 end)
 
 t.describe("Connecting", function()
@@ -389,6 +466,62 @@ t.describe("Connecting", function()
     flush()
     disconnect("studio")
     t.eq("Not connected to studio", notices[3])
+  end)
+
+  ---@param computer table
+  local function forget(computer)
+    connect()
+    for _, action in ipairs(picker.opts.actions) do
+      if action.desc == "forget" then
+        action.run { computer = computer, label = computer.name }
+      end
+    end
+  end
+
+  t.it("stops connecting to a computer that is forgotten", function()
+    prepare()
+    connect("studio")
+    naive.hosts._drain()
+    forget(files.computers[1])
+    t.eq({ name = "studio" }, naive.hosts._drain()[1])
+    naive.hosts._changed("studio", "Studio")
+    flush()
+    for _, notice in ipairs(notices) do
+      assert(not notice:find("Connected to", 1, true), notice)
+    end
+  end)
+
+  t.it("never dials a computer that is forgotten while its transport looks for it", function()
+    prepare()
+    local found
+    remote.register("pipe", {
+      share = function() end,
+      connect = function()
+        return naive.task.wait(function(done)
+          found = done
+        end)
+      end,
+    })
+    connect("studio")
+    forget(files.computers[1])
+    found { command = { "pipe" } }
+    flush()
+    t.eq({}, naive.hosts._drain())
+    disconnect()
+    t.eq("No other computer is connected", notices[#notices])
+  end)
+
+  t.it("keeps the name of this computer for this computer", function()
+    prepare()
+    local ok, reason = pcall(naive.hosts.connect, { name = "local", key = "k", command = { "pipe" } })
+    assert(not ok and tostring(reason):find("always names this computer"), reason)
+    files.computers[1].name = "local"
+    t.eq("local-2", remote.computers()[1].name)
+    naive.system = function()
+      return { code = 0, stdout = '{"key":"k2","name":"local"}', stderr = "" }
+    end
+    connect("two")
+    t.eq("local-3", naive.hosts._drain()[1].name)
   end)
 
   t.it("shows mounted computers in the picker with an action to disconnect", function()

@@ -94,52 +94,57 @@ local function complete(name, tail, ctx)
     values.host = nil
     host = nil
     for _, entry in ipairs(hosts) do
-      if chosen == (entry.name or entry.label) then host = entry.name or false end
+      if host == nil and chosen == (entry.name or entry.label) then host = entry.name or false end
     end
     if host == nil then return {}, "Unknown computer · " .. chosen end
   end
-  local agents = naive.backends.list(host or nil)
-  if backend then
-    local known = false
-    for _, id in ipairs(agents) do if id == backend then known = true end end
-    if not known then return {}, "Unknown agent · " .. backend end
-  elseif switch and key ~= "agent" then
-    return {}, "Choose an agent first"
-  end
-  if (project or key == "project") and not (new or directory) then return {}, "Unexpected project" end
-  local path
-  if project then
-    local choices = directories(ctx, project, host)
-    if not choices then return {}, "Loading projects…" end
-    for _, choice in ipairs(choices) do
-      if choice.id == project then
-        if choice.ambiguous then return {}, "Ambiguous project · use its path" end
-        path = choice.path
-      end
-    end
-    if not path then return {}, "Unknown project · " .. project end
-  end
+  local session = switch and naive.windows.session() or nil
 
-  local session
-  if switch then
-    session = naive.windows.session()
-    if session == 0 then return {}, "Open a session first" end
-  end
-  local options = {}
-  if next(values) and key == "agent" then return {}, "Choose the agent before its options" end
-  if host and not backend and (next(values) or key and key ~= "agent" and key ~= "project" and key ~= "host") then
-    return {}, "Choose an agent first"
-  end
-  if not backend and not key and not next(values) then
-    options = host and {} or naive.sessions.options(naive.g.backend, nil, nil, { host = false })
-  elseif next(values) or key ~= "agent" and key ~= "project" and key ~= "host" then
-    options = catalog(ctx, backend or naive.g.backend, values, session, host)
-    if #options == 0 and next(values) then return {}, "The agent has not listed its options yet" end
-  end
-  local by_id = {}
-  for _, option in ipairs(options) do by_id[option.id] = option end
-  for id, value in pairs(values) do
-    if not by_id[id] or by_id[id].value ~= value then return {}, "Invalid option · " .. id .. "=" .. value end
+  ---Check the other arguments against the computer that will run the session.
+  ---@param on string|false
+  ---@return {agents: string[], path?: string, options: Naive.SessionOption[], by_id: table<string, Naive.SessionOption>}?
+  ---@return string? reason
+  local function resolve(on)
+    local agents = naive.backends.list(on or nil)
+    if backend then
+      local known = false
+      for _, id in ipairs(agents) do if id == backend then known = true end end
+      if not known then return nil, "Unknown agent · " .. backend end
+    elseif switch and key ~= "agent" then
+      return nil, "Choose an agent first"
+    end
+    if (project or key == "project") and not (new or directory) then return nil, "Unexpected project" end
+    local path
+    if project then
+      local choices = directories(ctx, project, on)
+      if not choices then return nil, "Loading projects…" end
+      for _, choice in ipairs(choices) do
+        if choice.id == project then
+          if choice.ambiguous then return nil, "Ambiguous project · use its path" end
+          path = choice.path
+        end
+      end
+      if not path then return nil, "Unknown project · " .. project end
+    end
+    if session == 0 then return nil, "Open a session first" end
+
+    local options = {}
+    if next(values) and key == "agent" then return nil, "Choose the agent before its options" end
+    if on and not backend and (next(values) or key and key ~= "agent" and key ~= "project" and key ~= "host") then
+      return nil, "Choose an agent first"
+    end
+    if not backend and not key and not next(values) then
+      options = on and {} or naive.sessions.options(naive.g.backend, nil, nil, { host = false })
+    elseif next(values) or key ~= "agent" and key ~= "project" and key ~= "host" then
+      options = catalog(ctx, backend or naive.g.backend, values, session, on)
+      if #options == 0 and next(values) then return nil, "The agent has not listed its options yet" end
+    end
+    local by_id = {}
+    for _, option in ipairs(options) do by_id[option.id] = option end
+    for id, value in pairs(values) do
+      if not by_id[id] or by_id[id].value ~= value then return nil, "Invalid option · " .. id .. "=" .. value end
+    end
+    return { agents = agents, path = path, options = options, by_id = by_id }
   end
 
   local items = {}
@@ -161,6 +166,28 @@ local function complete(name, tail, ctx)
     if scratch then return projects.scratch(agent, settings, host) end
     pickers[name](cwd)
   end
+
+  if key == "host" and mounted then
+    for _, entry in ipairs(hosts) do
+      local id, on = entry.name or entry.label, entry.name or false
+      if id:sub(1, #query) == query then
+        local found, reason = resolve(on)
+        if not found and id == query then return {}, reason end
+        offer(id, reason or entry.name and "Mounted" or "This computer", quote(id), found and function()
+          host, chosen = on, id
+          apply(backend, found.path, values)
+        end)
+      end
+    end
+    return items, "Unknown computer"
+  end
+
+  local found, reason = resolve(host)
+  if not found then
+    if mounted and not chosen and not key then offer("host", "Choose computer", "host=") end
+    return items, reason
+  end
+  local path, options, by_id = found.path, found.options, found.by_id
   if not key then
     if mounted and not chosen and not next(values) then offer("host", "Choose computer", "host=") end
     if new and not project then offer("project", "Choose project", "project=") end
@@ -168,17 +195,8 @@ local function complete(name, tail, ctx)
     for _, option in ipairs(options) do
       if not values[option.id] then offer(option.id, option.value, option.id .. "=") end
     end
-  elseif key == "host" and mounted then
-    for _, entry in ipairs(hosts) do
-      local id = entry.name or entry.label
-      offer(id, entry.name and "Mounted" or "This computer", quote(id), function()
-        host, chosen = entry.name or false, id
-        apply(backend, path, values)
-      end)
-    end
-    return items, "Unknown computer"
   elseif key == "agent" and not directory then
-    for _, agent in ipairs(agents) do
+    for _, agent in ipairs(found.agents) do
       offer(agent, "Agent", agent, function() apply(agent, path, values) end)
     end
   elseif name == "projects" then
