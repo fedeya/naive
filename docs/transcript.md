@@ -84,13 +84,15 @@ In normal mode, type `:set verbosity=` to see the available views. A dot marks t
 |---|---|
 | `:set verbosity=full` | Show every item. This is the default. |
 | `:set verbosity=compact` | Fold the commands, tools, edits and thinking between two messages into one row. Press `za` to expand it. |
-| `:set verbosity=summary` | Fold completed work, intermediate messages and consecutive agent updates under `Worked`. Keep the last reply visible. |
+| `:set verbosity=summary` | Fold work, intermediate messages and consecutive agent updates under `Worked`. Keep the last reply visible. |
 | `:set verbosity=minimal` | Keep prompts, messages, running items and unsuccessful items. |
 | `:set verbosity=custom` | Restore your own projection. Available when you have supplied one. |
 
 In compact mode, each call joins its group as soon as it starts, including a single call. While the agent works, the last group also shows its latest call. Failed, declined and interrupted calls stay inside and are counted in the header, such as `5 tool calls · 1 edit · 1 failed`. An edit waiting for approval stays below its group so you can review the diff.
 
-Summary mode uses compact mode while the agent is working. After completion, a row like `Worked for 2m 34s · 12 tool calls · 3 edits` shows the turn duration and counts the calls and edits inside that group. Click it or press `za` to read the steps in order. Only the first group shows the duration. Narrow windows drop counts first. Follow-up prompts, unsuccessful calls and custom items stay visible and separate groups. Failed and interrupted turns show all items. To start in summary mode, set `naive.transcript.render = naive.transcript.views.summary` in `init.lua`.
+Summary mode uses compact mode while the agent is working. After a successful turn, a row like `Worked for 2m 34s · 12 tool calls · 3 edits · 2 errors` counts the work inside that group. Failed commands, tool calls and edits before the final reply count toward both their activity total and the error count. Click the row or press `za` to see each attempt in order. Only the first group shows the duration. Narrow windows keep the error count ahead of other counts and duration.
+
+Failures without a completed reply or after the reply stay visible. Follow-up prompts, declined or interrupted calls and custom items separate groups. Failed and interrupted turns show all items. To start in summary mode, set `naive.transcript.render = naive.transcript.views.summary` in `init.lua`.
 
 Consecutive successful agent reports and messages share one row, such as `Worked for 1m 5s · 2 agent updates · 3 tool calls · 1 delegation`. Each automatic turn counts once, even if several agents reported together. The duration adds up the individual turns when all their durations are known. The reply to your own prompt stays visible, along with the last reply in the series. Your next prompt, a scheduled wake-up, a provider change, or a failed report starts a separate turn in the view. A review or decision request ends the group and stays visible.
 

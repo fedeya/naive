@@ -183,16 +183,35 @@ t.describe("Transcript summary", function()
     local items = { update, thought }
     for i = 1, 12 do items[#items + 1] = call("call" .. i, "completed") end
     for i = 1, 3 do items[#items + 1] = call("edit" .. i, "completed", "Edit", "edit") end
-    items[#items + 1] = failed
+    local declined = call("declined", "declined")
+    items[#items + 1] = declined
     items[#items + 1] = tool
     items[#items + 1] = message
     local turn = { prompt = prompt, items = items, status = "done", duration_ms = 154999 }
     local blocks = views.summary(turn, view)
     t.eq("Worked for 2m 34s · 12 tool calls · 3 edits", text(blocks[2]))
-    t.eq(ui.item(failed), blocks[3])
+    t.eq(ui.item(declined), blocks[3])
     t.eq("Worked · 1 tool call", text(blocks[4]))
     t.eq("Worked for 2m 34s", text(views.summary(turn, { window = 1, width = 25 })[2]))
     t.eq("Worked", text(views.summary(turn, { window = 1, width = 12 })[2]))
+  end)
+
+  t.it("counts failed attempts before the reply and prioritizes errors on narrow screens", function()
+    local retry = call("retry", "failed")
+    local turn = {
+      prompt = prompt, items = { failed, update, retry, command, message }, status = "done", duration_ms = 154000,
+    }
+    local blocks = views.summary(turn, view)
+    t.eq(3, #blocks)
+    t.eq("Worked for 2m 34s · 3 tool calls · 2 errors", text(blocks[2]))
+    t.eq("warning", blocks[2].summary[2].style)
+    t.eq({ ui.item(failed), ui.item(update), ui.item(retry), ui.item(command) }, blocks[2].children)
+    t.eq(ui.item(message), blocks[3])
+    t.eq("Worked for 2m 34s · 2 errors", text(views.summary(turn, { width = 40 })[2]))
+    t.eq("Worked · 2 errors", text(views.summary(turn, { width = 25 })[2]))
+    t.eq("Worked", text(views.summary(turn, { width = 12 })[2]))
+    turn.items = { message, failed }
+    t.eq(views.full(turn), views.summary(turn, view))
   end)
 
   t.it("formats short and long turns without inventing counts for commentary", function()
@@ -261,7 +280,18 @@ t.describe("Agent updates", function()
     t.eq("Worked · 2 agent updates · 2 tool calls · 1 delegation", label(80))
   end)
 
-  t.it("keeps user input, decisions, errors, provider changes and incomplete reports visible", function()
+  t.it("sums errors across agent updates without splitting the series", function()
+    local first = update("naive.messages", { failed, message })
+    local edit = call("patch", "failed", "Edit", "edit")
+    local last = update("naive.results", { edit, command, message })
+    local fold = views.summary(first, view)[1]
+    t.eq("Worked · 1 agent update · 1 tool call · 1 error", text(fold))
+    t.eq(fold.series, views.summary(last, view)[1].series)
+    local summary = fold.series({ first, last }, view)
+    t.eq("Worked · 2 agent updates · 2 tool calls · 1 edit · 2 errors", text { summary = summary })
+  end)
+
+  t.it("keeps user input, decisions, provider changes and incomplete reports visible", function()
     local turn = update("naive.results", { message })
     local function separate()
       t.eq(ui.item(turn.prompt), views.summary(turn, view)[1])
@@ -281,7 +311,8 @@ t.describe("Agent updates", function()
     t.eq("Worked · 1 agent update · 1 tool call", text(blocks[1]))
     t.eq(ui.item(decision), blocks[2])
     t.eq(ui.item(message), blocks[3])
-    for _, item in ipairs { prompt, failed, running, call("custom", "completed", "Other", "custom") } do
+    decision.status = "failed"
+    for _, item in ipairs { prompt, decision, running, call("custom", "completed", "Other", "custom") } do
       turn.items = { item, message }
       separate()
       t.eq(ui.item(item), views.summary(turn, view)[2])

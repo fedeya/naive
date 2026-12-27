@@ -107,9 +107,12 @@ local function interactive(item)
   return type(tool) == "string" and actions[tool:gsub("^mcp__naive__", ""):gsub("^naive_", "")]
 end
 
-local function work(item)
+local function work(item, before_reply)
+  if interactive(item) then return false end
+  if item.status == "failed" then
+    return before_reply and (item.kind == "command" or item.kind == "tool" or item.kind == "edit")
+  end
   return item.status == "completed" and (activity[item.kind] or item.kind == "message" or item.kind == "agent")
-    and not interactive(item)
 end
 
 local function coordination_end(turn, answer)
@@ -128,12 +131,13 @@ local function coordination_end(turn, answer)
   for i = 1, answer - 1 do
     local item = turn.items[i]
     if item.status == "completed" and interactive(item) then return i end
-    if not work(item) then return end
+    if not work(item, true) then return end
   end
   return answer
 end
 
 local function totals(counts, item)
+  if item.status == "failed" then counts.errors = (counts.errors or 0) + 1 end
   if item.kind == "edit" then counts.edits = counts.edits + 1 end
   if item.kind == "command" or item.kind == "tool" then counts.calls = counts.calls + 1 end
   if item.kind == "agent" then counts.agents = counts.agents + 1 end
@@ -145,10 +149,19 @@ local function worked_line(counts, width)
   add_counts(parts, counts.calls, counts.edits)
   if counts.agents > 0 then parts[#parts + 1] = plural(counts.agents, "delegation") end
   local room = width - 2 * naive.transcript.gutter - 2
+  local warning
+  if counts.errors then
+    local label = " · " .. plural(counts.errors, "error")
+    local remaining = room - naive.str.width(label)
+    if remaining >= #"Worked" then
+      room = remaining
+      warning = ui.span(label, "warning")
+    end
+  end
   while #parts > 1 and naive.str.width(table.concat(parts, " · ")) > room do
     table.remove(parts)
   end
-  return { ui.span(#parts[1] > room and "Worked" or table.concat(parts, " · "), "muted") }
+  return { ui.span(#parts[1] > room and "Worked" or table.concat(parts, " · "), "muted"), warning }
 end
 
 local function last_answer(turn)
@@ -175,6 +188,7 @@ local function turn_summary(turn, view)
   if turn.status ~= "done" then return naive.transcript.views.full(turn, view) end
 
   local answer = last_answer(turn)
+  local replied = answer and turn.items[answer].status == "completed" and not turn.error
   local blocks = { ui.item(turn.prompt) }
   local stop = answer == #turn.items and coordination_end(turn, answer)
   if stop then
@@ -198,7 +212,7 @@ local function turn_summary(turn, view)
     children, counts = {}, { calls = 0, edits = 0, agents = 0 }
   end
   for i, item in ipairs(turn.items) do
-    if i ~= answer and work(item) then
+    if i ~= answer and work(item, replied and i < answer) then
       children[#children + 1] = ui.item(item)
       totals(counts, item)
     else

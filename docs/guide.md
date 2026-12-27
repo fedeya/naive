@@ -300,7 +300,7 @@ The [bundled composer](../runtime/lua/naive/components/composer.lua) uses the sa
 
 Run `:colorscheme` to preview 13 [color schemes](ui.md#colors-and-message-layout). Put `naive.colorscheme("paper")` in `init.lua` to start with a light theme. Try the [compact theme](../examples/theme.lua) with `naive --config examples/theme.lua`.
 
-Type `:set verbosity=summary` to fold intermediate messages and completed work when the agent finishes. Press `za` on `Worked` to read the steps. Use `:set verbosity=compact` to group the tool calls between messages, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](transcript.md#choosing-which-blocks-to-show) in Lua.
+Type `:set verbosity=summary` to fold intermediate messages and work when the agent finishes. The row counts failed attempts before the final reply. Press `za` on `Worked` to read the steps. Use `:set verbosity=compact` to group the tool calls between messages, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](transcript.md#choosing-which-blocks-to-show) in Lua.
 
 Use [`naive.ui.root`](ui.md#lua-workspace) to replace the entire workspace. Try either example with your usual session database. Open a session and press `Space b` to switch views.
 
