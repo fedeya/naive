@@ -254,6 +254,7 @@ return function(lent, entry_for)
   ---A reader keeps its identity until its slot is released.
   local function retain(slot, frame)
     local buffer = frame.buffer
+    slot.restoring = frame.restoring and buffer or nil
     slot.ids[buffer] = slot.ids[buffer] or {}
     slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
   end
@@ -264,6 +265,10 @@ return function(lent, entry_for)
     local slot = slots[key]
     local prior = slot and slot.readers[buffer]
     local jump = node.navigate
+    local restoring
+    if opts.saved and node.restore and not jump and (not prior or slot.restoring == buffer) then
+      jump, restoring = node.restore(opts.saved)
+    end
     if jump and jump.from and slot and (not prior or prior:requested(jump)) and slot.readers[jump.from] then
       prior, opts.transfer = slot.readers[jump.from], true
     end
@@ -286,6 +291,7 @@ return function(lent, entry_for)
       drag_id = drag_id, replaced = data.replaced, filter = node.filter,
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
+      on_present = node.on_present, on_hidden = node.on_hidden, restoring = restoring,
       x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
     function frame.publish()
@@ -609,9 +615,12 @@ return function(lent, entry_for)
     return spec
   end
 
+  local active_buffers = {}
   local function publish(live, drawn, frames, mounted, visible, composed)
+    local shown = {}
     presented = {}
     for _, frame in ipairs(frames) do
+      shown[frame.buffer] = frame.on_hidden or false
       local key, host = frame.key, frame.host
       local slot = slots[key]
       if not slot or slot.resource ~= live[host] then
@@ -620,6 +629,15 @@ return function(lent, entry_for)
       retain(slot, frame)
       slots[key], presented[key] = slot, frame
       visible[frame.buffer.resource] = true
+    end
+    if composed then
+      for buffer, close in pairs(active_buffers) do
+        if close and shown[buffer] == nil then close() end
+      end
+      active_buffers = shown
+      for _, frame in ipairs(frames) do
+        if frame.on_present then frame.on_present() end
+      end
     end
     local pins = {}
     for key, slot in pairs(slots) do
@@ -639,6 +657,7 @@ return function(lent, entry_for)
   local function dispose(entry)
     for _, buffer in pairs(entry.buffers or {}) do
       local data = models[buffer]
+      active_buffers[buffer] = nil
       data.maps, data.store = {}, nil
     end
     entry.buffers = nil

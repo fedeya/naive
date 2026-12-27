@@ -80,6 +80,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
 
 #[derive(Default)]
 struct Options {
+    disable_links: bool,
     defer_layout: bool,
     gap: u8,
     parent: Option<String>,
@@ -105,6 +106,9 @@ fn project(
     let prepare = |i: usize| {
         let block = &blocks.blocks()[i];
         let mut resolved = blocks.resolved(i);
+        if opts.disable_links {
+            resolved.clear_actions()
+        }
         if let Some(actions) = &opts.actions {
             let first = actions.partition_point(|a| a.range.end <= resolved.base);
             let last = actions.partition_point(|a| a.range.start < block.range.end);
@@ -297,7 +301,7 @@ impl Stream {
 
     #[cfg(test)]
     fn new(prefix: String, width: usize) -> Result<Self> {
-        Self::open(prefix, width, None, 0, false)
+        Self::open(prefix, width, None, 0, false, false)
     }
     fn open(
         prefix: String,
@@ -305,6 +309,7 @@ impl Stream {
         parent: Option<String>,
         gap: u8,
         defer_layout: bool,
+        disable_links: bool,
     ) -> Result<Self> {
         let target = Arc::new(AtomicUsize::new(width));
         let pending = Arc::downgrade(&target);
@@ -317,6 +322,7 @@ impl Stream {
                 let mut previous = width;
                 let mut opts = Options {
                     defer_layout,
+                    disable_links,
                     parent,
                     gap,
                     ..Default::default()
@@ -422,6 +428,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
         "markdown_blocks",
         lua.create_function(|lua, (text, opts): (String, Table)| {
             let mut options = Options {
+                disable_links: opts.get("disable_links")?,
                 gap: opts.get::<Option<u8>>("gap")?.unwrap_or_default(),
                 parent: opts.get("parent")?,
                 ..Default::default()
@@ -457,6 +464,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
                 opts.get("parent")?,
                 opts.get::<Option<u8>>("gap")?.unwrap_or_default(),
                 opts.get("defer_layout")?,
+                opts.get("disable_links")?,
             )?)))
         })?,
     )
@@ -470,7 +478,7 @@ mod tests {
 
     #[test]
     fn split_stream_keeps_two_prepared_widths_and_incremental_actions() -> Result<()> {
-        let mut stream = Stream::open("a:".into(), 80, None, 0, true)?;
+        let mut stream = Stream::open("a:".into(), 80, None, 0, true, false)?;
         stream.widths(80, vec![44])?;
         let source = "word ".repeat(13);
         stream.submit(

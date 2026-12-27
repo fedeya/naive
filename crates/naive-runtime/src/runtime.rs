@@ -447,6 +447,17 @@ impl Runtime {
                 },
             )?,
         )?;
+        syntax.set(
+            "shell",
+            lua.create_function(|lua, (text, width): (mlua::BorrowedStr, Option<usize>)| {
+                let width = width.unwrap_or(usize::MAX).max(1);
+                crate::workspace::project_rows(
+                    lua,
+                    naive_ui::ToolBody::Shell.rows(&text, width),
+                    None,
+                )
+            })?,
+        )?;
         api.set("syntax", syntax)?;
         let markdown = lua.create_table()?;
         markdown.set(

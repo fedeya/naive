@@ -149,7 +149,12 @@ impl Part {
             .open
             .as_ref()
             .map_or(0, |s| s.text.width().min(width - 1));
-        let count = if folded { 1 } else { item.lines.len() };
+        let show_all = if item.expanded.is_some() {
+            folded
+        } else {
+            !folded
+        };
+        let count = if show_all { item.lines.len() } else { 1 };
         #[cfg(test)]
         let mut text_wraps = 0;
         for (line, l) in item.lines.iter().take(count).enumerate() {
@@ -210,6 +215,14 @@ impl Part {
             let indent = gutter + inset;
             let room = width - indent;
             let mut text = l.text.as_str();
+            if line > 0
+                && item.expanded.is_some()
+                && let Some((cut, _)) = Document::default()
+                    .append_wrapped(text.into(), room, false)
+                    .get(1)
+            {
+                text = &text[..*cut];
+            }
             let mut suffix = None;
             if folded && let Some(end) = &item.preview {
                 can_fold |= text.width() > room
@@ -394,6 +407,7 @@ impl Layout {
                 );
                 continue;
             }
+            let item = item.resolve()?;
             let folded = item.foldable && folds.get(&*item.id).copied().unwrap_or(item.folded);
             let children = store.parents.contains(&item.id);
             let cached = prior.and_then(|p| {

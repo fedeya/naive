@@ -10,7 +10,7 @@ return {
     rpc:on("tool", function(p)
       run:item {
         id = p.id,
-        kind = "command",
+        kind = p.kind or "command",
         status = p.status or "completed",
         title = p.title,
         text = p.text,

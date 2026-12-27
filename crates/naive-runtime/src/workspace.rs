@@ -109,6 +109,7 @@ pub(crate) struct Scene {
     span_actions: HashMap<PanelId, Vec<Option<Function>>>,
     visible_run: Option<(RunId, std::time::Instant)>,
     panes: Vec<Pane>,
+    footers: HashMap<PanelId, naive_ui::StyledText>,
     rows_dirty: bool,
     data_dirty: bool,
     observed: Vec<(PanelId, u64, u64)>,
@@ -127,7 +128,7 @@ pub(crate) struct Lists {
 
 enum TextSource {
     Content(TextSpec),
-    Turn(PanelId, Function),
+    Turn(PanelId, Function, bool),
 }
 
 struct Source {
@@ -471,6 +472,7 @@ impl Scene {
                         cell,
                         spec: lua.create_table()?,
                         frame: lua.create_table()?,
+                        reading: None,
                     });
                     (id, None, None)
                 }
@@ -493,13 +495,17 @@ impl Scene {
                 } => {
                     let plain = match (&text, context.as_deref()) {
                         (Value::String(s), None) => Some(s.to_str()?),
-                        (Value::Function(render), Some("turn")) if !scroll => {
+                        (Value::Function(render), Some("turn" | "turn_footer")) if !scroll => {
                             let window = owner
                                 .filter(|id| app.window_session(*id).is_some())
                                 .ok_or_else(|| {
                                     Error::runtime("Turn text needs a conversation window")
                                 })?;
-                            styled = Some(TextSource::Turn(window, render.clone()));
+                            styled = Some(TextSource::Turn(
+                                window,
+                                render.clone(),
+                                context.as_deref() == Some("turn_footer"),
+                            ));
                             None
                         }
                         (_, Some(_)) => {
@@ -657,7 +663,51 @@ impl Scene {
         Ok(())
     }
 
-    fn prepare(&self, lua: &Lua, lent: &Table, app: &App) -> Result<()> {
+    fn prepare(&mut self, lua: &Lua, lent: &Table, app: &App) -> Result<()> {
+        self.footers.clear();
+        let vim = self.modal_input(app.panel());
+        for i in 0..self.sources.len() {
+            let source = &self.sources[i];
+            let Some(TextSource::Turn(window, render, true)) = &source.text else {
+                continue;
+            };
+            let Some(j) = self.sources.iter().position(|s| {
+                s.id == *window
+                    && s.document.is_some()
+                    && s.bounds.x == source.bounds.x
+                    && s.bounds.width == source.bounds.width
+                    && s.bounds.y + s.bounds.height == source.bounds.y
+            }) else {
+                continue;
+            };
+            let height = self.sources[j].bounds.height + source.bounds.height;
+            let mut actions = vec![];
+            let text = transcript::TurnView {
+                lua,
+                lent,
+                app,
+                window: *window,
+                vim,
+                visible_run: &mut self.visible_run,
+            }
+            .draw(
+                render,
+                source.bounds.width,
+                height.saturating_sub(1),
+                &mut actions,
+            )
+            .unwrap_or_else(turn_error);
+            let used = text.lines.len().min(usize::from(height - 1)) as u16;
+            self.span_actions.insert(source.id, actions);
+            self.footers.insert(source.id, text);
+            if used != source.bounds.height {
+                self.rows_dirty = true;
+            }
+            self.sources[j].bounds.height = height - used;
+            self.sources[i].bounds.y = self.sources[j].bounds.y + height - used;
+            self.sources[i].bounds.height = used;
+        }
+
         let mut jobs = Vec::<(Function, Vec<u16>)>::new();
         for source in &self.sources {
             if let Some(doc) = &source.document
@@ -1140,6 +1190,13 @@ impl Workspace for Runtime {
                         })
                         .collect();
                     lua.set_app_data(Lists { by_key, token });
+                    for source in &scene.sources {
+                        if let Some((session, anchor)) =
+                            source.document.as_ref().and_then(|d| d.reading)
+                        {
+                            app.read_window(source.id, session, anchor);
+                        }
+                    }
                 } else if let Some(lists) = previous {
                     lua.set_app_data(Lists { token, ..lists });
                 }
@@ -1198,13 +1255,15 @@ impl Workspace for Runtime {
         }
         let vim = scene.modal_input(app.panel());
         for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
-            if let Some(spec) = &source.text {
+            if let Some(text) = scene.footers.remove(&source.id) {
+                pane.text = Some(text);
+            } else if let Some(spec) = &source.text {
                 let mut actions = Vec::new();
                 let result = rendering(&self.lua, || match spec {
                     TextSource::Content(spec) => {
                         spec.draw(&self.lua, &self.lent, source.bounds, title, &mut actions)
                     }
-                    TextSource::Turn(window, render) => transcript::TurnView {
+                    TextSource::Turn(window, render, auto) => transcript::TurnView {
                         lua: &self.lua,
                         lent: &self.lent,
                         app,
@@ -1215,7 +1274,17 @@ impl Workspace for Runtime {
                     .draw(
                         render,
                         source.bounds.width,
-                        source.bounds.height,
+                        if *auto {
+                            scene
+                                .sources
+                                .iter()
+                                .find(|s| s.id == *window && s.document.is_some())
+                                .map_or(source.bounds.height, |doc| {
+                                    (doc.bounds.height + source.bounds.height).saturating_sub(1)
+                                })
+                        } else {
+                            source.bounds.height
+                        },
                         &mut actions,
                     ),
                 });
@@ -1886,13 +1955,35 @@ fn turns(
         let run = turn.id.index + 1;
         spec.set("run", run)?;
         spec.set("structure", turn.structure_revision)?;
+        spec.set("active", turn.active())?;
         let previous = offsets
             .map(|t| t.raw_get::<Option<Table>>(run))
             .transpose()?
             .flatten();
-        let previous = previous.filter(|p| {
+        let same_structure = previous.as_ref().is_some_and(|p| {
             p.raw_get::<Option<u64>>(1).ok().flatten() == Some(turn.structure_revision)
         });
+        let cache = previous
+            .as_ref()
+            .map(|p| p.raw_get::<Option<Table>>(2))
+            .transpose()?
+            .flatten();
+        let revision = turn
+            .items
+            .iter()
+            .fold(0u64, |sum, item| sum.wrapping_add(item.revision));
+        if same_structure
+            && let Some(p) = &cache
+            && p.raw_get::<Option<mlua::LuaString>>("prompt")?
+                .is_some_and(|s| *s.as_bytes() == *turn.prompt.as_bytes())
+            && p.raw_get::<Option<usize>>("count")? == Some(turn.items.len())
+            && p.raw_get::<Option<bool>>("active")? == Some(turn.active())
+            && p.raw_get::<Option<u64>>("revision")? == Some(revision)
+        {
+            list.raw_push(run)?;
+            continue;
+        }
+        spec.set("revision", revision)?;
         spec.set("notice", turn.notice.as_deref())?;
         spec.set("prompt", turn.prompt.as_str())?;
         spec.set("prompt_item", transcript::prompt(lua, turn)?)?;
@@ -1901,11 +1992,19 @@ fn turns(
         let items = lua.create_table()?;
         let skipped = skip.min(turn.items.len());
         skip -= skipped;
-        for item in &turn.items[skipped..] {
+        for (n, item) in turn.items[skipped..].iter().enumerate() {
             let entry = transcript_item(lua, item)?;
             if output || !item.info.is_tool() {
                 let from = previous
                     .as_ref()
+                    .filter(|_| {
+                        same_structure
+                            || cache.as_ref().is_some_and(|p| {
+                                p.raw_get::<Option<u64>>(2 * n + 1).ok().flatten()
+                                    == Some(item.revision)
+                                    && p.raw_get::<String>(2 * n + 2).is_ok_and(|id| id == item.id)
+                            })
+                    })
                     .map(|p| p.raw_get::<Option<usize>>(item.id.as_str()))
                     .transpose()?
                     .flatten()
@@ -2014,6 +2113,7 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     let backend = app.backend(s.id);
     item.raw_set("provider", backend)?;
     item.raw_set("send_failed", s.send_failed)?;
+    item.raw_set("loaded_turns", s.turns.len())?;
     item.raw_set("has_older", s.has_older())?;
     item.raw_set("older_failed", s.older_failed)?;
     item.raw_set("unseen_turns", s.unseen_turns())?;

@@ -1,0 +1,233 @@
+local failures = {}
+local function check(name, test)
+  local ok, why = pcall(test)
+  if not ok then
+    failures[#failures + 1] = name .. " " .. tostring(why):sub(1, 240)
+  end
+end
+local function start(setup)
+  local app = naive.headless.new { width = 90, height = 30, backend = "history" }
+  app:open("/work/review")
+  app:lua([[
+    naive.g.hide_sidebar=true
+    T=naive.transcript
+    ui=naive.ui
+    function state() return ui.document_state("@window:"..naive.windows.current().id..":naive.history") end
+  ]] .. (setup or ""))
+  app:submit("Review")
+  return app
+end
+check("duplicate", function()
+  local app = start([[
+ T.render=function(turn)
+   local r={ui.item(turn.prompt)}
+   if turn.index==2 then return {ui.text("x",{key="n"}),ui.text("y",{key="n"})} end
+   for _,item in ipairs(turn.items) do r[#r+1]=ui.item(item) end
+   return r
+ end
+ ]])
+  app:notify("finish", {})
+  app:submit("Bad projection")
+  app:notify("append", { text = "hello" })
+  app:notify("append", { text = " world" })
+  app:notify("finish", {})
+  app:submit("Next")
+  local s = app:screen()
+  for _, label in ipairs { "Review", "Bad projection", "hello world", "Next", "Lua ·" } do
+    assert(s:find(label, 1, true), label)
+  end
+  assert(not s:find("hellohello", 1, true))
+end)
+local patch = "@@ -10,2 +10,2 @@\n ctx\n-old line\n+new line"
+for _, status in ipairs { "failed", "running", "interrupted" } do
+  check(status .. " preview", function()
+    local app = start()
+    app:notify(
+      "tool",
+      { id = "log", title = "Build", status = status, text = "hidden\nerror[E0308]: mismatched types\nend of log\n" }
+    )
+    local s = app:screen()
+    assert(not s:find("hidden") and s:find("error[E0308]", 1, true) and s:find("end of log"))
+    app:feed("<Esc><C-k>gg]iza")
+    s = app:screen()
+    assert(s:find("hidden") and not s:match("end of log.*end of log"))
+  end)
+end
+check("edit", function()
+  local app = start()
+  app:notify("tool", { kind = "edit", id = "changes", title = "Edit", text = patch })
+  app:feed("<Esc><C-k>gg]iza")
+  assert(app:screen():find("11 -old line", 1, true) and app:screen():find("11 +new line", 1, true))
+  app:feed("jV3jy")
+  app:lua(("assert(naive.registers.get().text==%q,naive.registers.get().text)"):format(patch))
+end)
+check("header width", function()
+  local app = start()
+  app:notify(
+    "tool",
+    { id = "build", title = "Run  cargo build", status = "failed", data = { exit_code = 101 }, text = "line 1\nline 2" }
+  )
+  assert(app:screen():find("exit 101", 1, true))
+  app:feed("<Esc><C-k><leader>wv")
+  local _, count = app:screen():gsub("exit 101", "")
+  assert(count == 2, app:screen())
+end)
+check("fold command", function()
+  local app = start([[naive.keymap.set("n","Q","<Cmd>transcript.toggle_fold<CR>")]])
+  app:notify("tool", { id = "run", title = "Build", text = "command output" })
+  app:feed("<Esc><C-k>gg]iQ")
+  assert(app:screen():find("command output"))
+  app:feed("Q")
+  assert(not app:screen():find("command output"))
+end)
+for _, pair in ipairs {
+  { "ia", "Hello" },
+  { "aa", "Hello" },
+  { "ip", "Review" },
+  { "ap", "Review" },
+  { "is", "User: Review\n\nAssistant: Hello\n\nUser: Next" },
+  { "id", patch },
+  { "iz", "custom Review" },
+  { "y", "Review" },
+} do
+  check("y" .. pair[1], function()
+    local app = start()
+    app:notify("tool", { kind = "edit", id = "changes", title = "Edit", text = patch })
+    app:notify("append", { text = "Hello" })
+    app:notify("finish", {})
+    app:submit("Next")
+    app:lua([[require("naive.objects").object("iz",function(turns) return "custom "..turns[1].prompt end)]])
+    app:feed("<Esc><C-k>ggy" .. pair[1])
+    app:lua(("assert(naive.registers.get().text==%q,naive.registers.get().text)"):format(pair[2]))
+  end)
+end
+check("projection", function()
+  local app = start([[
+ T.render=function(turn,v)
+   return {ui.text("view "..v.window.." width "..v.width,{key="window"})}
+ end
+ ]])
+  assert(app:screen():find("width 90"))
+  app:resize(50, 22)
+  assert(app:screen():find("width 50"))
+end)
+check("formats", function()
+  local app = start([[
+ T.render=function()
+   return {ui.text("src/lib.rs:17:needle",{key="s",format="search"}),
+    ui.text("@@ -7 +7 @@\n-old\n+new",{key="d",format="diff"}),
+    ui.text("\27[31mfailure\27[0m",{key="shell",format="shell"}),
+    ui.text("let i = 1;",{key="code",format="code",language="rs"}),
+    ui.text("**bold**",{key="md",format="markdown"}),
+    ui.text("**plain**",{key="p",format="plain"}),
+    ui.text({{ui.span("start"),ui.span(("x"):rep(90).."clipped")}}, {key="clip"})}
+ end
+ ]])
+  local s = app:screen()
+  for _, label in ipairs { "src/lib.rs", "17  needle", "7 +new", "failure", "let i = 1;", "bold", "**plain**", "start" } do
+    assert(s:find(label, 1, true), label)
+  end
+  for _, label in ipairs { "[31m", "**bold**", "clipped" } do
+    assert(not s:find(label, 1, true), label)
+  end
+end)
+check("window identity", function()
+  local app = start([[
+ T.render=function(turn,v)
+   return {ui.text("view "..v.window,{key="window"})}
+ end
+ ]])
+  app:feed("<Esc><C-k><leader>wv")
+  local a, b = app:screen():match("view (%d+).*view (%d+)")
+  assert(a and b and a ~= b)
+end)
+check("links disabled", function()
+  local app = start([[T.actions=nil T.on_click=function() clicked=true end]])
+  app:notify("append", { text = "[target](https://example.org)" })
+  for x, y, c in app:cells() do
+    if c == "t" then
+      app:click(x, y)
+    end
+  end
+  app:lua("assert(not clicked)")
+end)
+check("compact gap", function()
+  local app = start("T.render=T.views.compact")
+  app:notify("tool", { id = "1", title = "Build", text = "contents" })
+  assert(app:screen():match("Review[^\n]*\n *\n"))
+end)
+check("footer", function()
+  local app = start([[T.footer=function() return rows end]])
+  app:lua("empty=state().height rows={'one','two','three','four'}")
+  assert(app:screen():find("four"))
+  app:lua("assert(state().height==empty-4) rows={}")
+  app:lua("assert(state().height==empty)")
+  app:lua("rows={'1','2','↓ New messages'}")
+  assert(app:screen():find("↓ New messages"))
+end)
+local counted = [[
+ local start=naive.buffers.markdown
+ active,peak,total=0,0,0
+ naive.buffers.markdown=function(opts)
+   local job=start(opts)
+   active,total=active+1,total+1
+   peak=math.max(peak,active)
+   return {append=function(_,...) return job:append(...) end,resize=function(_,...) return job:resize(...) end,
+     close=function() active=active-1 job:close() end,poll=function() return job:poll() end}
+ end
+]]
+local large = ("a paragraph\n\n"):rep(750) .. "done"
+check("finished answer", function()
+  local app = start(counted)
+  app:notify("tool", { kind = "message", title = "", id = "answer", text = large })
+  app:wait(200)
+  app:lua("assert(total==1 and active==0)")
+  app:notify("tool", { id = "log", title = "Build", text = "later" })
+  app:lua("assert(total==1 and active==0,total)")
+end)
+check("running footer", function()
+  local app = start()
+  app:notify("append", { text = ("earlier\n"):rep(60) })
+  app:feed("<Esc><C-k>gg")
+  app:wait(30)
+  app:notify("append", { text = "new text" })
+  assert(app:screen():find("↓ New messages", 1, true), app:screen())
+end)
+check("inactive projection", function()
+  local app = start(counted)
+  app:notify("append", { text = large })
+  for _, name in ipairs { "compact", "summary", "minimal", "full" } do
+    app:lua("T.render=T.views." .. name)
+    app:lua("assert(active<=1,active)")
+  end
+  app:lua("T.invalidate() assert(active==0)")
+end)
+check("workers", function()
+  local app = start(counted)
+  app:notify("append", { text = large })
+  for _, name in ipairs { "compact", "summary", "minimal", "full" } do
+    app:lua("T.render=T.views." .. name)
+  end
+  for _ = 1, 10 do
+    app:lua("T.invalidate()")
+  end
+  app:notify("finish", {})
+  app:wait(250)
+  app:lua("assert(total>0 and active==0,active)")
+end)
+check("resize pool", function()
+  local app = start(counted)
+  for i = 1, 60 do
+    app:notify("append", { text = large })
+    app:notify("finish", {})
+    if i < 60 then
+      app:submit("Read " .. i)
+    end
+  end
+  app:wait(1000)
+  app:lua("peak=active")
+  app:resize(60, 25)
+  app:wait(1000)
+  app:lua("assert(peak<=4 and active==0,peak)")
+end)
+assert(#failures == 0, table.concat(failures, "\n"))

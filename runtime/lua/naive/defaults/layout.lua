@@ -28,7 +28,6 @@ naive.resources.register("sessions", {
   end,
 })
 
-local presented_height
 
 ---@param ctx Naive.Context
 ---@param components Naive.Components
@@ -52,10 +51,10 @@ return function(ctx, components, window)
     local win = ctx.conversation_window
     local read = ui.document_state("@window:" .. win.id .. ":naive.history")
     if read and read.buffer.resource == win.resource then
-      local growth = math.max(0, ctx.height - (presented_height or ctx.height))
+      local state = naive.resources.states(win.resource)[win.id]
+      local growth = math.max(0, ctx.height - (state and state.screen_height or ctx.height))
       win.following = read.follow or read.rows <= read.height + growth
     end
-    presented_height = ctx.height
   end
   status = components.statusline and components.statusline(ctx, workspace and "workspace" or nil)
   local height = ctx.height

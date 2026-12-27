@@ -163,6 +163,10 @@ fn placement(above: &Drawn, heading: bool, width: Option<usize>) -> Above {
 }
 
 impl ResolvedBlock {
+    pub fn clear_actions(&mut self) {
+        self.actions.clear();
+    }
+
     /// Override link targets with byte ranges from the containing message.
     pub fn set_actions(&mut self, actions: &[TextAction]) {
         let mut combined: Vec<_> = actions

@@ -213,6 +213,7 @@ pub(crate) struct Mount {
     pub cell: Option<(u16, u16)>,
     pub spec: Table,
     pub frame: Table,
+    pub reading: Option<(naive_client::SessionId, Option<naive_client::Anchor>)>,
 }
 impl Mount {
     pub fn inner(&self, mut area: Bounds) -> Result<(Bounds, u16)> {
@@ -297,6 +298,19 @@ impl Mount {
     ) -> Result<DocumentView> {
         let (bounds, margin) = self.inner(bounds)?;
         let opts = lua.create_table()?;
+        self.reading = None;
+        let position = self.node.get::<Option<Function>>("position")?;
+        let session = app.window_session(id).map(|s| s.id);
+        if position.is_some()
+            && let Some(session) = session
+            && let Some(a) = app.view_anchor(id, session)
+        {
+            let saved = lua.create_table()?;
+            saved.set("turn", a.turn + 1)?;
+            saved.set("item", a.item)?;
+            saved.set("offset", if a.is_text() { a.offset } else { 0 })?;
+            opts.set("saved", saved)?;
+        }
         opts.set("x", bounds.x)?;
         opts.set("y", bounds.y)?;
         opts.set("width", bounds.width)?;
@@ -361,6 +375,30 @@ impl Mount {
             return Ok(view);
         };
         let top = reader.top.as_ref().map_or(0, |p| p.row);
+        if let (Some(f), Some(session)) = (position, session)
+            && !self.frame.get::<bool>("restoring")?
+        {
+            let (segment, base, _) = doc.segment(top);
+            let part = &layout.parts[segment];
+            let byte = part
+                .source
+                .offset(top - base, layout.start(top).byte)
+                .unwrap_or_default();
+            if let Some(point) = f.call::<Option<Table>>((&*part.item.id, byte))? {
+                let anchor = if view.following {
+                    None
+                } else {
+                    Some(naive_client::Anchor {
+                        turn: point.get::<usize>("turn")?.saturating_sub(1),
+                        item: point.get("item")?,
+                        offset: point.get("offset")?,
+                    })
+                };
+                if app.view_anchor(id, session) != anchor {
+                    self.reading = Some((session, anchor));
+                }
+            }
+        }
         let current = reader.state.cursor.as_ref().map_or(0, |p| p.row);
         let height = bounds.height as usize;
         let key = |i: usize| ItemId::Integer(layout.key(i.min(doc.rows() - 1)));

@@ -297,7 +297,10 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
         return Err(Error::runtime("expected at least one line"));
     }
     let expanded = if let Some(values) = t.get::<Option<Vec<Table>>>("expanded")? {
-        if lines.len() != 1 || lines[0].media.is_some() || !lines[0].actions.is_empty() {
+        if lines
+            .iter()
+            .any(|line| line.media.is_some() || !line.actions.is_empty())
+        {
             return Err(Error::runtime("expected a single text header"));
         }
         let spans = values.into_iter().map(span).collect::<Result<Vec<_>>>()?;
@@ -348,15 +351,68 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
     }))
 }
 
+struct Deferred {
+    load: Function,
+    content: std::cell::OnceCell<Rc<Item>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Entry {
+    base: Rc<Item>,
+    lazy: Option<Rc<Deferred>>,
+}
+
+impl std::ops::Deref for Entry {
+    type Target = Rc<Item>;
+    fn deref(&self) -> &Self::Target {
+        &self.base
+    }
+}
+
+impl Entry {
+    fn new(t: Table, store: &Store) -> Result<Self> {
+        let lazy = t.get::<Option<Function>>("resolve")?.map(|load| {
+            Rc::new(Deferred {
+                load,
+                content: Default::default(),
+            })
+        });
+        let base = if lazy.is_some() {
+            Rc::new(Item {
+                id: id(&t)?.into(),
+                parent: t.get("parent")?,
+                ..Default::default()
+            })
+        } else {
+            parse(t, store)?
+        };
+        Ok(Self { base, lazy })
+    }
+    pub fn resolve(&self) -> Result<&Rc<Item>> {
+        let Some(lazy) = &self.lazy else {
+            return Ok(&self.base);
+        };
+        if let Some(content) = lazy.content.get() {
+            return Ok(content);
+        }
+        let t = lazy.load.call::<Table>(())?;
+        let item = parse(t, &Store::default())?;
+        if item.id != self.id || item.parent != self.parent {
+            return Err(Error::runtime("resolved item changed identity or parent"));
+        }
+        Ok(lazy.content.get_or_init(|| item))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Store {
     pub revision: u64,
-    pub items: Vec<Rc<Item>>,
+    pub items: Vec<Entry>,
     pub ids: Rc<HashMap<Arc<str>, usize>>,
     pub parents: HashSet<Arc<str>>,
 }
 impl Store {
-    fn commit(&mut self, mut items: Vec<Rc<Item>>) -> Result<u64> {
+    fn commit(&mut self, mut items: Vec<Entry>) -> Result<u64> {
         let mut ids = HashMap::with_capacity(items.len());
         let mut parents = HashSet::new();
         for (i, item) in items.iter_mut().enumerate() {
@@ -371,9 +427,11 @@ impl Store {
             }
             if let Some(&j) = self.ids.get(&item.id)
                 && !Rc::ptr_eq(&self.items[j], item)
-                && self.items[j] == *item
+                && self.items[j].lazy.is_none()
+                && item.lazy.is_none()
+                && self.items[j].base == item.base
             {
-                *item = Rc::clone(&self.items[j])
+                *item = self.items[j].clone()
             }
         }
         self.items = items;
@@ -410,7 +468,7 @@ impl Store {
             .raw_get::<Option<Vec<Table>>>("updated")?
             .unwrap_or_default()
         {
-            let item = parse(t, self)?;
+            let item = Entry::new(t, self)?;
             let i = *self
                 .ids
                 .get(&item.id)
@@ -419,7 +477,10 @@ impl Store {
                 return Err(Error::runtime("duplicate update"));
             }
             structural |= self.items[i].parent != item.parent;
-            if self.items[i] != item {
+            if self.items[i].lazy.is_some()
+                || item.lazy.is_some()
+                || self.items[i].base != item.base
+            {
                 updates.push((i, item))
             }
         }
@@ -458,7 +519,7 @@ impl Store {
                         .ok_or_else(|| Error::runtime("unknown move"))?;
                     items.remove(i)
                 } else {
-                    parse(t.get("item")?, self)?
+                    Entry::new(t.get("item")?, self)?
                 };
                 let at = match t.get::<Value>("index")? {
                     Value::Nil => items.len() + 1,
@@ -480,7 +541,7 @@ impl UserData for Store {
             s.commit(
                 items
                     .sequence_values::<Table>()
-                    .map(|t| parse(t?, s))
+                    .map(|t| Entry::new(t?, s))
                     .collect::<Result<_>>()?,
             )
         });

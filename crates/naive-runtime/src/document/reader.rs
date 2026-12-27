@@ -428,11 +428,25 @@ impl Reader {
             .and_then(|p| p.destination.as_ref())
             .and_then(|(item, line, byte)| layout.locate(item, line, *byte, 0));
         moved |= destination.is_some();
-        let target = destination.or(jump
+        let mut target = destination.or(jump
             .map(|j| j.get::<Option<String>>("item"))
             .transpose()?
             .flatten()
             .and_then(|id| layout.first(&id)));
+        let top_offset = jump
+            .map(|j| j.get::<Option<usize>>("top_offset"))
+            .transpose()?
+            .flatten();
+        if let (Some(at), Some(offset)) = (&target, top_offset) {
+            let (segment, base, _) = layout.source.segment(at.row);
+            let source = &layout.parts[segment].source;
+            let end = source.lines() - 1;
+            let limit = source
+                .offset(source.first_row(end), source.text(end).len())
+                .unwrap_or_default();
+            let (row, _) = source.position(offset.min(limit));
+            target = Some(layout.start(base + row));
+        }
         let initial = opts.get::<Option<bool>>("follow")?;
         let mut follow = old
             .filter(|r| r.initial == initial)
@@ -480,6 +494,9 @@ impl Reader {
                 start = last;
                 layout.start(count - 1)
             } else if let Some(t) = target {
+                if top_offset.is_some() {
+                    start = t.row.min(last);
+                }
                 mark = None;
                 t
             } else if let Some(c) = current {

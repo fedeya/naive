@@ -14,6 +14,11 @@ pub fn draw(
 ) {
     frame.render_widget(Block::new().bg(palette.bg("panel")), area);
     let Some(nav) = &view.navigation else { return };
+    hits.bindings.push((
+        panel,
+        naive_client::Binding::ToggleFold,
+        Command::ListKey(panel, "za".into(), Some(view.generation)),
+    ));
     crate::list::navigation(
         hits,
         panel,

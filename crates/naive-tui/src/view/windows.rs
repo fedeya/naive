@@ -2525,6 +2525,15 @@ fn links_follow_their_message_when_older_turns_arrive() {
 
 #[test]
 fn native_history_prepend_keeps_the_visible_source_and_selection() {
+    prepend_selection(false)
+}
+
+#[test]
+fn native_history_prepend_keeps_the_turn_export() {
+    prepend_selection(true)
+}
+
+fn prepend_selection(whole: bool) {
     use naive_client::{ConversationRef, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus};
     let mut screen = projected_screen("require('naive.defaults').setup {sidebar=false}");
     let conversation = ConversationRef {
@@ -2564,6 +2573,9 @@ fn native_history_prepend_keeps_the_visible_source_and_selection() {
     screen.keys("gg");
     screen.keys("20j");
     screen.keys("v");
+    if whole {
+        screen.keys("it");
+    }
     let visible = |screen: &mut Screen| {
         screen
             .render(120)
@@ -2574,12 +2586,224 @@ fn native_history_prepend_keeps_the_visible_source_and_selection() {
             .collect::<Vec<_>>()
     };
     let before = visible(&mut screen);
-    assert!(before.len() > 5 && before.iter().any(|(_, s)| s.contains("latest line 20")));
+    assert!(
+        before.len() > 5
+            && before.iter().any(|(_, s)| s.contains(if whole {
+                "latest line 60"
+            } else {
+                "latest line 20"
+            }))
+    );
     assert_ne!(screen.app.load_older(session, 1), Effect::None);
     page(&mut screen, "earlier", None);
     assert_eq!(visible(&mut screen), before);
     assert!(screen.render(120).1.join("").contains("VISUAL"));
     screen.keys("y");
+    if whole {
+        assert!(
+            screen
+                .lua("=naive.registers.get().text")
+                .contains("User: latest")
+        );
+    }
     screen.keys("gg");
     assert!(screen.render(120).1.join("").contains("earlier line 1"));
+}
+
+#[test]
+#[ignore = "measures native conversation frames on an idle machine"]
+fn native_history_latency() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus};
+    let measure = |name: &str, mut f: Box<dyn FnMut(usize) + '_>| {
+        let mut times = Vec::new();
+        for i in 0..21 {
+            let start = std::time::Instant::now();
+            f(i);
+            times.push(start.elapsed());
+        }
+        times.sort();
+        eprintln!("{name} median {:?} p95 {:?}", times[10], times[19]);
+        times[19]
+    };
+    let new = || projected_screen("require('naive.defaults').setup {sidebar=false}");
+    let mut s = new();
+    for _ in 0..99 {
+        let turn = s.start("Inspect");
+        s.confirm(turn);
+        for i in 0..10 {
+            add_call(&mut s, turn, &format!("tool{i}"));
+        }
+        s.change(turn, Change::Finished(Outcome::Completed));
+    }
+    let turn = s.start("Last");
+    s.confirm(turn);
+    for i in 0..10 {
+        add_call(&mut s, turn, &format!("tool{i}"));
+    }
+    s.delta(turn, "answer", "tail");
+    assert!(s.render(120).1.join("").contains("tail"));
+    measure(
+        "resize",
+        Box::new(|i| assert!(s.render(90 + i as u16).1.join("").contains("tail"))),
+    );
+    measure(
+        "delta",
+        Box::new(|i| {
+            s.delta(turn, "answer", "x");
+            assert!(
+                s.render(110)
+                    .1
+                    .join("")
+                    .contains(&format!("tail{}", "x".repeat(i + 1)))
+            );
+        }),
+    );
+    let mut worst = std::time::Duration::ZERO;
+    for bytes in [500_000, 2_000_000] {
+        let mut s = new();
+        let run = s.start("Inspect");
+        s.confirm(run);
+        s.change(
+            run,
+            Change::Item(ItemSnapshot {
+                id: "log".into(),
+                info: ItemInfo {
+                    kind: "command".into(),
+                    status: ItemStatus::Running,
+                    title: "Build".into(),
+                    data: Default::default(),
+                },
+                text: Some("123456789\n".repeat(bytes / 10)),
+            }),
+        );
+        assert!(s.render(120).1.join("").contains("Build"));
+        let time = measure(
+            &format!("folded {bytes}"),
+            Box::new(|_| {
+                s.delta(run, "log", "more\n");
+                assert!(s.render(120).1.join("").contains("Build"));
+            }),
+        );
+        assert!(
+            s.app.current().unwrap().latest().unwrap().items[0]
+                .text
+                .ends_with("more\n")
+        );
+        worst = worst.max(time);
+    }
+    assert!(worst < std::time::Duration::from_millis(2));
+}
+
+#[test]
+fn native_history_saves_reading_position() {
+    reading_position(false)
+}
+
+#[test]
+fn native_history_restores_an_anchor_while_markdown_is_loading() {
+    reading_position(true)
+}
+
+fn reading_position(large: bool) {
+    let mut s = projected_screen("require('naive.defaults').setup {sidebar=false}");
+    let run = s.start("Read");
+    s.confirm(run);
+    say(
+        &mut s,
+        run,
+        (1..=75).map(|i| format!("answer {i}\n")).collect(),
+    );
+    s.app.dispatch(Command::Normal);
+    s.keys("gg");
+    s.keys("20j");
+    let before = s.render(120).1;
+    let saved = s.app.saved_state().sessions.remove(0);
+    assert!(saved.anchor.is_some());
+    assert_eq!(saved.anchor_item_id.as_deref(), Some("answer"));
+    let mut reader = projected_screen("require('naive.defaults').setup {sidebar=false}");
+    let mut state = reader.app.saved_state();
+    state.sessions[0] = saved;
+    let (app, focus) = App::restore(state);
+    let keymap = std::mem::replace(&mut reader.app, app).keymap;
+    reader.app.keymap = keymap;
+    reader.app.dispatch(focus);
+    let session = reader.app.current().unwrap();
+    let event = AgentEvent::History {
+        session: session.id,
+        conversation: session.conversation.clone().unwrap(),
+        older: None,
+        result: Ok(vec![naive_client::HistoricalTurn {
+            prompt: "Read".into(),
+            duration_ms: None,
+            outcome: Outcome::Completed,
+            items: vec![naive_client::ItemSnapshot {
+                id: "answer".into(),
+                info: naive_client::ItemInfo::message(naive_client::ItemStatus::Completed),
+                text: Some(
+                    (1..=if large { 1500 } else { 75 })
+                        .map(|i| format!("answer {i}\n"))
+                        .collect(),
+                ),
+            }],
+        }]),
+    };
+    reader.runtime.update(&mut reader.app, Msg::Agent(event));
+    reader.app.dispatch(Command::Normal);
+    let mut after = reader.render(120).1;
+    if large {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !after.iter().any(|line| line.contains("answer "))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(12));
+            reader.runtime.update(&mut reader.app, Msg::Timer);
+            after = reader.render(120).1;
+        }
+    }
+    assert_eq!(
+        before.iter().find(|s| s.contains("answer ")),
+        after.iter().find(|s| s.contains("answer "))
+    );
+    reader.keys("G");
+    reader.render(120);
+    assert!(reader.app.saved_state().sessions[0].anchor.is_none());
+}
+
+#[test]
+fn native_history_expands_searchable_output_once_across_widths() {
+    let mut screen = projected_screen(
+        r#"
+        require("naive.defaults").setup {sidebar=false}
+        local shell=naive.syntax.shell
+        formatted=0
+        naive.syntax.shell=function(text,width)
+          if not width then formatted=formatted+1 end
+          return shell(text,width)
+        end
+    "#,
+    );
+    let run = screen.start("Inspect");
+    screen.confirm(run);
+    add_call(&mut screen, run, "cache");
+    say(&mut screen, run, "answer\n".repeat(50));
+    screen.app.dispatch(Command::Normal);
+    assert!(!screen.render(120).1.join("").contains("Read cache"));
+    screen.keys("gg");
+    screen.keys("]i");
+    let collapsed = screen.render(120).1.join("");
+    assert!(collapsed.contains("▸ Read cache") && !collapsed.contains("body-cache"));
+    assert_eq!(screen.lua("=formatted").trim(), "0");
+    screen.keys("za");
+    for width in [120, 44, 80, 120] {
+        let text = screen.render(width).1.join("");
+        assert!(
+            text.contains("▾ Read cache") && text.contains("body-cache"),
+            "{text}"
+        );
+    }
+    assert_eq!(screen.lua("=formatted").trim(), "1");
+    screen.keys("za");
+    assert!(!screen.render(120).1.join("").contains("body-cache"));
+    screen.keys("G");
+    assert!(!screen.render(120).1.join("").contains("Read cache"));
 }

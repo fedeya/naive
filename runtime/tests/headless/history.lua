@@ -83,9 +83,6 @@ local wrap = naive.headless.new { width = 50, height = 20, backend = "history" }
 wrap:open("/work/wrap")
 wrap:lua([[
   naive.g.hide_sidebar = true
-  for k,m in pairs {j="row_down",k="row_up",gj="down",gk="up"} do
-    naive.keymap.set({"n","x"},k,naive.motions[m])
-  end
   function cursor()
     return naive.ui.document_state("@window:"..naive.windows.current().id..":naive.history").cursor
   end

@@ -204,6 +204,7 @@ headless!(
     "runtime/tests/headless/document_search_edges.lua"
 );
 headless!(conversation_history, "runtime/tests/headless/history.lua");
+headless!(history_review, "runtime/tests/headless/history_review.lua");
 headless!(links, "runtime/tests/headless/links.lua");
 headless!(mounts, "runtime/tests/headless/mounts.lua");
 headless!(footer, "runtime/tests/headless/footer.lua");

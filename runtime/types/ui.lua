@@ -93,7 +93,7 @@
 ---@field active? integer
 
 ---@class Naive.TextOptions: Naive.Size
----@field context? "turn" Draw with the current conversation turn inside a window.
+---@field context? "turn"|"turn_footer" Use turn_footer to size text below a conversation document to the returned lines.
 ---@field key? string
 ---@field title? string
 ---@field format? Naive.TextFormat|"shell"|"search"|"code" Transcripts only. Plain text by default.
@@ -482,7 +482,16 @@
 ---@class Naive.DocumentRowPosition: Naive.DocumentPosition
 ---@field row_index? integer One-based visual row within a media line.
 
+---@class Naive.ReadingPosition
+---@field turn integer One-based turn number.
+---@field item integer One-based source item or zero for the prompt.
+---@field offset integer Byte offset in the source item.
+
 ---@class Naive.DocumentMount: Naive.Size
+---@field on_present? fun() Called after successful composition.
+---@field on_hidden? fun() Called when the last visible mount of this buffer leaves the layout.
+---@field position? fun(item: string, byte: integer): Naive.ReadingPosition? Translate the top of a conversation document to storage.
+---@field restore? fun(saved: Naive.ReadingPosition): table?, boolean? Navigate on initial mount or defer with nil, true.
 ---@field margin? integer Symmetric horizontal inset in columns.
 ---@field prepare? fun(widths: integer[], draw: function) Called once per shared callback before mounting readers.
 ---@field search_folds? fun(): table<string,boolean>, table<string,string> Fold states to search and parent by item ID.
@@ -490,7 +499,7 @@
 ---@field on_link? fun(destination: string, row: Naive.DocumentRowPosition, column: integer) Handles clicks on inline destinations.
 ---@field follow? boolean
 ---@field filter? fun(item: string): boolean Include this item and consider its children. Replace the function when visibility changes.
----@field navigate? {from?: Naive.Document, follow?: boolean, item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
+---@field navigate? {from?: Naive.Document, follow?: boolean, item?: string, top_offset?: integer, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
 ---@field decorate? fun(pos: Naive.DocumentRowPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
 ---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
@@ -580,6 +589,7 @@ function ui.select(items, opts, choose) end
 ---@field data? table Prompt metadata can include origin, previous_provider and provider at a conversation boundary.
 
 ---@class Naive.TranscriptView
+---@field columns? integer Shared body width inside the document margins.
 ---@field live_preview boolean True for the folded tool at the end of an active turn.
 ---@field expanded boolean
 ---@field width integer

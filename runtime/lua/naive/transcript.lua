@@ -10,7 +10,9 @@ end
 
 local versions = setmetatable({}, { __mode = "k" })
 local serial = 0
+local invalidators = setmetatable({}, { __mode = "k" })
 local function invalidate()
+  for _, cancel in pairs(invalidators) do cancel() end
   versions = setmetatable({}, { __mode = "k" })
 end
 
@@ -59,7 +61,7 @@ local function tool(item, view)
     detail = ("%d×%d"):format(thumbnail.width, thumbnail.height)
   end
   local width = naive.str.width
-  local room = view.width - 2
+  local room = (view.columns or view.width) - 2
   if room < width(label) + width(status) + 6 then label = "" end
   room = room - width(label)
   if room < width(detail) + width(status) + 12 then detail = "" end
@@ -253,7 +255,7 @@ local views = require("naive.defaults.verbosity")
 views.full = render
 
 return {
-  views = views, actions = links.actions, on_click = on_click,
+  _invalidators = invalidators, _tool = tool, views = views, actions = links.actions, on_click = on_click,
   render = render, invalidate = invalidate, _version = version, _finder = finder,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
   items = items, origins = origins, blocks = blocks, gutter = 2,

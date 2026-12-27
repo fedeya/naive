@@ -538,12 +538,11 @@ exec /bin/sh -c "$4"
             parent
         }
 
-        fn follow_up(terminal: &mut Terminal) -> String {
+        fn follow_up(terminal: &mut Terminal, mut grid: ghostty_vt::Terminal) -> String {
             terminal.send("i");
-            terminal.wait("INSERT");
+            wait_visible(terminal, &mut grid, "INSERT");
             terminal.paste("once more");
             terminal.send("\r");
-            let mut grid = screen();
             let prefix = "next-begin-";
             wait_visible(terminal, &mut grid, prefix);
             let bytes = Formatter::new(&grid, FormatterOptions::new().with_trim(true))
@@ -719,8 +718,10 @@ exec /bin/sh -c "$4"
         Agent::ends(&pid);
 
         terminal.send(":restart\r");
-        terminal.wait_reopened("first-reply");
-        let next = Agent::follow_up(&mut terminal);
+        let mut grid = screen();
+        let opened = terminal.wait_after("\x1b[?1049h", "first-reply");
+        grid.vt_write(opened.as_bytes());
+        let next = Agent::follow_up(&mut terminal, grid);
         assert_eq!(Agent::parent(&next), host);
         terminal.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
@@ -1926,12 +1927,13 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
         terminal.send(":restart\r");
-        terminal.wait("first-reply");
+        let mut grid = screen();
+        wait_visible(&terminal, &mut grid, "first-reply");
         assert!(Agent::alive(&pid));
         terminal.send(" ay");
-        wait_visible(&terminal, &mut screen(), &format!("end-{pid}"));
+        wait_visible(&terminal, &mut grid, &format!("end-{pid}"));
         Agent::ends(&host);
-        let next = Agent::follow_up(&mut terminal);
+        let next = Agent::follow_up(&mut terminal, grid);
         assert_ne!(Agent::parent(&next), host);
     }
 
@@ -1955,11 +1957,12 @@ with sqlite3.connect("data/naive.db") as db:
         standalone.child.wait().unwrap();
 
         let mut terminal = agent.open();
-        terminal.wait("first-reply");
+        let mut grid = screen();
+        wait_visible(&terminal, &mut grid, "first-reply");
         terminal.send(" ay");
-        wait_visible(&terminal, &mut screen(), &format!("end-{pid}"));
+        wait_visible(&terminal, &mut grid, &format!("end-{pid}"));
 
-        Agent::follow_up(&mut terminal);
+        Agent::follow_up(&mut terminal, grid);
     }
 
     #[test]

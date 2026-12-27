@@ -1,6 +1,6 @@
 # Tool calls in the transcript
 
-**Available today.** The [transcript](render.md) interleaves messages and commands. The [Lua backend API](backends.md#transcript-items) accepts snapshots and deltas. The native fallback shows a single header for successful commands. Running, failed and interrupted commands can also show up to two wrapped rows from the last 1,024 bytes of output. This bounds preview work. The full body supplied by the backend remains in memory.
+**Available today.** The [transcript](render.md) interleaves messages and commands. The [Lua backend API](backends.md#transcript-items) accepts snapshots and deltas. Conversation history shows a single folded header for successful commands. Opening a fold or searching its contents resolves the full output on demand. Running, failed and interrupted commands can also show up to two wrapped rows from the last 1,024 bytes of output. This bounds preview work. The full body supplied by the backend remains in memory.
 
 Press `Ctrl-k` from the draft to read history. Conversation history uses the [document keymap](ui.md#shared-read-only-documents), including the global mappings for `j`, `k`, `gj` and `gk`. Use `{` and `}` for blocks, `[i` and `]i` for tools and `[t` and `]t` for turns. Search with `/` or `?` and repeat with `n` or `N`. A match inside a closed fold opens its ancestors in this window. Use `za`, Enter or a click to toggle a header.
 
@@ -144,7 +144,7 @@ end
 Return an array in display order. Leaving out a source hides it. An empty array hides the turn. The conversation and backend history stay intact.
 
 - `ui.item(item)` keeps the original formatting, previews and expansion behavior. Use each reference at most once within its turn, including inside folds.
-- `ui.text("Review complete", { key = "note" })` adds wrapped text. `format` accepts `"markdown"`, `"diff"`, `"shell"`, `"search"`, `"code"` (with a `language`) or `"text"`, the default. `guide = "muted"` draws a line of that color on its left, like the one beside the output of a tool.
+- `ui.text("Review complete", { key = "note" })` adds wrapped text. `format` accepts `"markdown"`, `"diff"`, `"shell"`, `"search"`, `"code"` (with a `language`) or `"plain"` (also called `"text"`), the default. `guide = "muted"` draws a line of that color on its left, like the one beside the output of a tool.
 - `ui.text({ { ui.span("Tests ", "muted"), ui.span("passed", "accent") } }, { key = "result" })` adds preformatted lines. Pass a nonempty array of strings or span arrays. Each line occupies one row and clips at the transcript gutters. Use this for colored separators or status summaries. These lines support a background and omit links and click actions. Leave `format` and `guide` unset.
 - `ui.fold { key = "activity", summary = "Activity", children = blocks }` adds a collapsed header. The summary accepts a string or a line of spans. Children can include folds, up to 32 levels deep. Click the header or press `za` to toggle it. Use `[i` and `]i` to jump between visible folds and expandable items.
 

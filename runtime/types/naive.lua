@@ -135,6 +135,7 @@
 ---@field conversation_provider? string Agent that accepted the latest prompt.
 ---@field previous_conversations? {provider: string, native_id: string}[] Conversations it used before switching agents. It still owns them.
 ---@field send_failed boolean The last submission failed before acknowledgement.
+---@field loaded_turns integer Number of loaded turns, including the active one.
 ---@field has_older boolean Earlier history is available.
 ---@field older_failed boolean Reading an earlier page failed.
 ---@field unseen_turns? integer Turns missed by the selected thread, or nil for a fresh thread.
@@ -350,7 +351,8 @@
 
 ---@class Naive.DocumentItem
 ---@field gap? integer Empty display rows above the item.
----@field expanded? Naive.Span[] Alternate summary for a single-line fold parent.
+---@field expanded? Naive.Span[] Open header replacing the closed header and its preview lines.
+---@field resolve? fun(): Naive.DocumentItem Supply the item lazily with the same ID and parent.
 ---@field end_byte? integer Exclusive source byte after a prepared Markdown block.
 ---@field code? boolean Whether a prepared Markdown block is code.
 ---@field id string
@@ -488,8 +490,8 @@
 ---@field close fun(self: Naive.MarkdownStream) Discard pending work.
 
 ---@class Naive.Buffers
----@field markdown fun(opts: {prefix: string, width: integer, gap?: integer, parent?: string, defer_layout?: boolean}): Naive.MarkdownStream
----@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, gap?: integer, parent?: string, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch
+---@field markdown fun(opts: {prefix: string, width: integer, gap?: integer, parent?: string, defer_layout?: boolean, disable_links?: boolean}): Naive.MarkdownStream
+---@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, gap?: integer, parent?: string, disable_links?: boolean, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch
 ---@field get_or_create fun(resource: Naive.WindowResource, key: string): Naive.Document
 
 ---@class Naive.Placement
@@ -922,7 +924,7 @@
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
----@field syntax {highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
+---@field syntax {shell: fun(text: string, width?: integer): Naive.StyledLine[], highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
 ---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript

@@ -208,7 +208,8 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `<leader>wc`, `:q`, `:close` | Close the focused split. The last window stays open. |
 | `[t` / `]t` | Move the turn cursor backward or forward. |
 | `v` / `V` | Select turns. Extend with `j`, `k`, `gg` or `G`, swap ends with `o`, copy with `y` or cancel with `Esc`. |
-| `yy` / `yit`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](ui.md#conversation-objects) and the [clipboard](ui.md#copy-text). |
+| `yy` | Copy the current logical line. |
+| `yit` / `vit` then `y`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](ui.md#conversation-objects) and the [clipboard](ui.md#copy-text). |
 | `p` / `P` | Append or prepend the copy to the draft without sending. Try `"ayia`, switch sessions, then `"ap`. |
 | `G` / `End` | Resume live output in this window. |
 
