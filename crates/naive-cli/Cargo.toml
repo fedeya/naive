@@ -39,5 +39,6 @@ naive-mcp.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+ghostty-vt.workspace = true
 image.workspace = true
 portable-pty.workspace = true

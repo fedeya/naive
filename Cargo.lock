@@ -2194,6 +2194,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "crossterm",
+ "ghostty-vt",
  "image",
  "mlua",
  "naive-backend",

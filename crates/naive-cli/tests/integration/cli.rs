@@ -809,18 +809,63 @@ exec /bin/sh -c "$4"
 
     #[test]
     fn storage_failure_warns_current_and_late_clients() {
+        use ghostty_vt::{
+            TerminalOptions,
+            fmt::{Formatter, FormatterOptions},
+        };
+
+        fn screen() -> ghostty_vt::Terminal {
+            ghostty_vt::Terminal::new(TerminalOptions {
+                cols: 100,
+                rows: 24,
+                ..Default::default()
+            })
+            .unwrap()
+        }
+
+        fn wait_visible(client: &Terminal, screen: &mut ghostty_vt::Terminal, text: &str) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let bytes = Formatter::new(screen, FormatterOptions::new().with_trim(true))
+                    .unwrap()
+                    .format_alloc()
+                    .unwrap();
+                let visible = String::from_utf8_lossy(&bytes);
+                if visible.contains(text) {
+                    return;
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                let Ok(output) = client.output.recv_timeout(left) else {
+                    panic!("{text:?} not visible in {visible}");
+                };
+                screen.vt_write(&output);
+            }
+        }
+
         let agent = Agent::new();
         let mut first = agent.open();
-        first.open_project();
-        assert!(Command::new("python3").current_dir(agent.dir()).args(["-c",r#"
+        let mut grid = screen();
+        wait_visible(&first, &mut grid, "alpha");
+        first.send("\r");
+        wait_visible(&first, &mut grid, "Write a message");
+        let fail_save = r#"
 import sqlite3
 with sqlite3.connect("data/naive.db") as db:
     db.execute("CREATE TRIGGER fail_save BEFORE UPDATE ON sessions BEGIN SELECT RAISE(FAIL,'disk full'); END")
-"#]).status().unwrap().success());
+"#;
+        assert!(
+            Command::new("python3")
+                .current_dir(agent.dir())
+                .args(["-c", fail_save])
+                .status()
+                .unwrap()
+                .success()
+        );
         first.paste("trigger write");
         first.send("\r");
-        first.wait("changes won't be saved");
-        agent.open().wait("SQLite error · changes won't be saved");
+        let warning = "SQLite error · changes won't be saved";
+        wait_visible(&first, &mut grid, warning);
+        wait_visible(&agent.open(), &mut screen(), warning);
     }
 
     #[test]
