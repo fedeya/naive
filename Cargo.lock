@@ -2296,8 +2296,10 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
+ "fast_image_resize",
  "futures-util",
  "ghostty-vt",
+ "image",
  "libc",
  "naive-client",
  "naive-pty",

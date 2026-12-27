@@ -82,7 +82,7 @@ impl Colors {
 /// Everything a pane shows, detached from the emulator.
 pub(super) struct Shot {
     buffer: Buffer,
-    images: Vec<(Arc<naive_ui::Graphic>, crate::graphics::Embedded)>,
+    images: Vec<(Arc<crate::graphics::Frame>, crate::graphics::Embedded)>,
     decorations: Vec<Decorated>,
     cursor: Option<(Position, Option<SetCursorStyle>)>,
     /// Rows that continue the previous one, and the spaces between them.

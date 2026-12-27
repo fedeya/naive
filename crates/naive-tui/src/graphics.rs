@@ -12,6 +12,9 @@ use crossterm::{cursor::MoveTo, queue};
 use naive_ui::{Graphic, PixelRow, Pixels, Section, Thumbnail, Viewport};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
+mod frame;
+pub(crate) use frame::Frame;
+
 #[derive(Debug)]
 pub(crate) struct Strip {
     image: Arc<Graphic>,
@@ -35,6 +38,7 @@ enum Layout {
         deferred: Option<[u8; 3]>,
     },
     Embedded {
+        frame: Arc<Frame>,
         pane: Rect,
         placed: Embedded,
     },
@@ -144,7 +148,9 @@ struct Placement {
     z: i32,
 }
 
-const UPLOAD_BUDGET: usize = 32 << 20;
+pub(crate) const UPLOAD_BUDGET: usize = 32 << 20;
+/// Pixel storage per embedded screen, including PNGs decoded to RGBA.
+pub(crate) const STORAGE: u64 = 64 << 20;
 
 pub(crate) fn draw_samples(
     buffer: &mut Buffer,
@@ -246,7 +252,7 @@ impl Strip {
     }
 
     /// An image of the program in `pane`. None when the pane shows none of it.
-    pub(crate) fn embedded(image: Arc<Graphic>, pane: Rect, placed: Embedded) -> Option<Self> {
+    pub(crate) fn embedded(frame: Arc<Frame>, pane: Rect, placed: Embedded) -> Option<Self> {
         let (cw, ch) = (i64::from(placed.cell.0), i64::from(placed.cell.1));
         if cw == 0 || ch == 0 {
             return None;
@@ -263,9 +269,13 @@ impl Strip {
         let (y, height) = cells(placed.at.1, placed.offset.1, placed.size.1, ch, pane.height);
         let area = Rect::new(pane.x + x, pane.y + y, width, height);
         (!area.is_empty()).then_some(Self {
-            image,
+            image: frame.info.clone(),
             area,
-            layout: Layout::Embedded { pane, placed },
+            layout: Layout::Embedded {
+                frame,
+                pane,
+                placed,
+            },
         })
     }
 
@@ -467,7 +477,7 @@ impl Strip {
                 let size = view.map_or(thumbnail.size, |v| v.size);
                 return self.viewport_placement(self.area, *view, size, screen, (cw, ch));
             }
-            Layout::Embedded { pane, placed } => {
+            Layout::Embedded { pane, placed, .. } => {
                 return self.clipped(*pane, placed, screen, (cw, ch));
             }
             Layout::Inline { first, total, cell } => (*first, *total, *cell),
@@ -569,16 +579,47 @@ impl Strip {
 
 #[derive(Default)]
 struct Plan<'a> {
-    visible: BTreeMap<String, (&'a Strip, usize, Vec<Placement>)>,
+    visible: BTreeMap<String, Planned<'a>>,
     remaining: usize,
 }
 
-fn placements<'a>(strips: &'a [Strip], buffer: &mut Buffer, cell: (u16, u16)) -> Plan<'a> {
-    let mut wanted = BTreeMap::new();
+struct Planned<'a> {
+    layout: &'a Layout,
+    image: Arc<Graphic>,
+    bytes: usize,
+    places: Vec<Placement>,
+}
+
+fn placements<'a>(
+    strips: &'a [Strip],
+    buffer: &mut Buffer,
+    cell: (u16, u16),
+    active: &BTreeMap<String, Upload>,
+) -> Plan<'a> {
+    let mut wanted = BTreeMap::<String, Planned>::new();
     let mut budget = UPLOAD_BUDGET;
+    let mut regions = frame::Regions::default();
     for strip in strips {
-        let Some((key, bytes, place)) = strip.upload(buffer.area, cell) else {
+        let Some((mut key, mut bytes, mut place)) = strip.upload(buffer.area, cell) else {
             continue;
+        };
+        let image = if let Layout::Embedded { frame, .. } = &strip.layout {
+            if let Some(full) = frame.full()
+                && (full.data.len() <= budget || wanted.contains_key(&key))
+            {
+                bytes = full.data.len();
+                full
+            } else {
+                let Some(region) = regions.prepare(frame, place, budget, active) else {
+                    continue;
+                };
+                key = region.key.clone();
+                bytes = region.bytes;
+                place = region.place(place);
+                region.pixels.as_ref().unwrap_or(&strip.image)
+            }
+        } else {
+            &strip.image
         };
         if !wanted.contains_key(&key) {
             if bytes > budget {
@@ -596,8 +637,13 @@ fn placements<'a>(strips: &'a [Strip], buffer: &mut Buffer, cell: (u16, u16)) ->
         }
         wanted
             .entry(key)
-            .or_insert_with(|| (strip, bytes, Vec::new()))
-            .2
+            .or_insert_with(|| Planned {
+                layout: &strip.layout,
+                image: image.clone(),
+                bytes,
+                places: Vec::new(),
+            })
+            .places
             .push(place);
     }
     Plan {
@@ -617,8 +663,10 @@ pub struct NativeImage {
 pub(super) fn layers(strips: &[Strip], buffer: &mut Buffer, cell: (u16, u16)) -> Vec<NativeImage> {
     let mut layers = Vec::new();
     let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
-    for (strip, _, places) in placements(strips, buffer, cell).visible.into_values() {
-        let image = &strip.image;
+    for Planned { image, places, .. } in placements(strips, buffer, cell, &BTreeMap::new())
+        .visible
+        .into_values()
+    {
         if !matches!(image.pixels, Pixels::Png) {
             continue;
         }
@@ -684,7 +732,7 @@ impl Graphics {
             mut remaining,
         } = self
             .cell
-            .map(|cell| placements(strips, buffer, cell))
+            .map(|cell| placements(strips, buffer, cell, &self.active))
             .unwrap_or_default();
         let mut old = std::mem::take(&mut self.active);
         if let Some(cell) = self.cell {
@@ -716,9 +764,17 @@ impl Graphics {
                 write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
             }
         }
-        for (key, (strip, bytes, places)) in wanted {
-            let image = &strip.image;
-            let reusable = matches!(strip.layout, Layout::Inline { .. })
+        for (
+            key,
+            Planned {
+                layout,
+                image,
+                bytes,
+                places,
+            },
+        ) in wanted
+        {
+            let reusable = matches!(layout, Layout::Inline { .. })
                 && u64::from(image.width) * u64::from(image.height) <= MAX_CACHED_PIXELS;
             let id = if let Some(previous) = old.remove(&key) {
                 let id = previous.id;
@@ -741,7 +797,7 @@ impl Graphics {
             } else {
                 self.next = self.next.wrapping_add(1).max(1);
                 if let (Fit::Raster(width, height), Layout::Viewport { thumbnail, .. }) =
-                    (places[0].fit, &strip.layout)
+                    (places[0].fit, layout)
                 {
                     let data = STANDARD.encode(thumbnail.scaled_rgba(width, height));
                     transmit(
@@ -756,7 +812,7 @@ impl Graphics {
                         },
                     )?;
                 } else {
-                    transmit(out, self.next, image)?;
+                    transmit(out, self.next, &image)?;
                 }
                 self.next
             };
@@ -1128,7 +1184,12 @@ mod tests {
         assert_eq!(preview.area, bounds);
         let mut buffer = Buffer::empty(bounds);
         buffer[(13, 1)].set_bg(Color::Red);
-        placements(std::slice::from_ref(&preview), &mut buffer, (10, 24));
+        placements(
+            std::slice::from_ref(&preview),
+            &mut buffer,
+            (10, 24),
+            &BTreeMap::new(),
+        );
         assert_eq!(buffer[(13, 1)].bg, Color::Red);
         assert_eq!(buffer[(21, 1)].bg, Color::Blue);
         for (cell, screen, expected) in [

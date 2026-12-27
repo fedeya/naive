@@ -288,12 +288,24 @@ async fn write(
         let picture = pictures.borrow_and_update().clone();
         let (size, cell) = *terminal.borrow_and_update();
         painter.set_cell(cell);
-        let bytes = painter.paint(&picture, size)?;
+        let terminal_keys = picture.terminal_keys;
+        let bytes = if cell.is_some() {
+            let (next, result) = tokio::task::spawn_blocking(move || {
+                let result = painter.paint(&picture, size);
+                (painter, result)
+            })
+            .await
+            .map_err(io::Error::other)?;
+            painter = next;
+            result?
+        } else {
+            painter.paint(&picture, size)?
+        };
         if !bytes.is_empty() {
             protocol::paint(out, &bytes).await?;
         }
-        if keys != picture.terminal_keys {
-            keys = picture.terminal_keys;
+        if keys != terminal_keys {
+            keys = terminal_keys;
             protocol::control(out, &Control::TerminalKeys(keys)).await?;
         }
     }
