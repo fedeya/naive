@@ -48,8 +48,13 @@ local function color(name)
   return app:lua(("=naive.ui.highlight.get(%q).bg"):format(name)):match("#%x+")
 end
 local function moved(expected)
-  app:wait(20)
-  local got = app:lua("local seen = table.concat(moves, ' '); moves = {}; print(seen)"):gsub("\n", "")
+  local got
+  for _ = 1, 50 do
+    app:wait(20)
+    got = app:lua("print(table.concat(moves, ' '))"):gsub("\n", "")
+    if #got >= #expected then break end
+  end
+  app:lua("moves = {}")
   assert(got == expected, ("expected %q, found %q"):format(expected, got))
 end
 app:lua("naive.colorscheme('naive', { overrides = { ['sidebar.selected'] = { bg = '#123456' } } })")
@@ -145,6 +150,16 @@ app:lua([[
 ]])
 app:feed("<C-l><C-h>G")
 moved("d")
+app:lua([[naive.defer(0, function()
+  local start = os.clock()
+  repeat until os.clock() - start > 0.05
+  naive.ui.redraw()
+end)]])
+app:feed("k")
+app:wait(20)
+assert(app:lua("=moves[1]") == '"c"', "a frame does not postpone the callback")
+app:feed("j")
+moved("c d")
 app:lua("assert(jobs:patch(jobs.revision, { removed = { 'd' } }))")
 moved("c")
 app:lua("shown = false; naive.ui.redraw()")

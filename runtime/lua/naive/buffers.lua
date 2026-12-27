@@ -252,12 +252,21 @@ return function(lent, entry_for)
     return true
   end
 
-  local resting, reported
-  local function report()
+  local resting, reported, scheduled
+  local report
+  ---Keep the first due time so that later frames cannot postpone the callback.
+  local function schedule()
+    if scheduled then return end
+    scheduled = true
+    naive.defer(0, report)
+  end
+
+  function report()
+    scheduled = false
     local from, to = reported, resting
     if from and not (to and to.key == from.key and to.buffer == from.buffer) then
       reported = nil
-      if to then naive.defer(0, report) end
+      if to then schedule() end
       from.run(nil)
     elseif to and not (from and from.item == to.item) then
       reported = to
@@ -275,7 +284,7 @@ return function(lent, entry_for)
     end
     local now, last = resting, reported
     if (now and now.key) ~= (last and last.key) or now and (now.buffer ~= last.buffer or now.item ~= last.item) then
-      naive.defer(0, report)
+      schedule()
     end
   end
 
@@ -678,7 +687,7 @@ return function(lent, entry_for)
       end
       if resting and not presented[resting.key] then
         resting = nil
-        naive.defer(0, report)
+        schedule()
       end
     end
     local pins = {}
