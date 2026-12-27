@@ -504,7 +504,7 @@ async fn event_loop(
                     )
                 });
             }
-            Effect::Connect(name) => {
+            Effect::Connect(name, _) => {
                 agents.connect(&name);
             }
             #[cfg_attr(

@@ -75,7 +75,7 @@ return function(ctx, scope)
 
   local branch_width = budget - 2 * #padding - (icons and 3 or 2)
   if s.ready and branch_width >= 3 and naive.g.statusline_git ~= false then
-    local repo = git(s.cwd)
+    local repo = git(s.cwd, s.host)
     if repo.branch then
       local branch = naive.str.truncate(repo.branch, math.min(24, branch_width), "start")
       local spans = { link((icons and " " or "⎇ ") .. branch, "statusline.git", windows.diff_right) }

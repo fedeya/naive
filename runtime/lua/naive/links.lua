@@ -97,8 +97,11 @@ end
 
 function M.external(link)
   link = resolve(link)
-  if naive.host.remote and link:sub(1, 1) == "/" then
-    return naive.notify("This file is on another computer · " .. link)
+  if link:sub(1, 1) == "/" and naive.role == "client" then
+    local session = naive.sessions.list({ active = true })[1]
+    if naive.host.remote or (session and session.host) then
+      return naive.notify("This file is on another computer · " .. link)
+    end
   end
   if not program then
     local platform = naive.system({ "uname", "-s" }, { cwd = "/" })
@@ -141,7 +144,7 @@ function M.pick()
   end
   if #links == 0 then return naive.notify("No links in agent replies") end
   naive.ui.select(links, {
-    prompt = "Agent links", action = "open", placeholder = "Filter files and URLs…",
+    preset = "dropdown", prompt = "Agent links", action = "open", placeholder = "Filter files and URLs…",
     format_item = label, preview = label,
   }, M.open)
 end

@@ -8,7 +8,13 @@ local function frame(width, text)
   if not text then
     ctx.cell = cell
   end
-  return render(ctx).view
+  local view = render(ctx).view
+  for _, name in ipairs({ "status", "footer" }) do
+    local label = ""
+    for _, span in ipairs(view[name]) do label = label .. span.text end
+    view[name] = label
+  end
+  return view
 end
 
 local float = ui.float

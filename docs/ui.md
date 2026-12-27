@@ -145,7 +145,7 @@ Use `naive.json.null` to send an explicit JSON null in an event, call argument o
 
 In a single process the callback of `call` can run before `call` returns. Across a connection it runs later. What a client sends before its first connection waits for it. After that, a call fails with a reason if there is no connection or it ends first, and Naive never sends it again.
 
-On the daemon, event listeners and request handlers receive an opaque peer string as their second argument. A call can target that connection. Without a target, the first reply from the clients connected at send time wins. If all eligible connections close, the call fails. A client receives the local `bridge.disconnect` event when its connection ends. Use it to dismiss persistent UI owned by the daemon.
+On the daemon, event listeners and request handlers receive an opaque peer string as their second argument. A call can target that connection. Without a target, the first handler to reply among clients connected at send time wins. A client without a handler declines the request. When the last eligible client declines or disconnects, the call fails. A targeted decline fails immediately. A client receives the local `bridge.disconnect` event when its connection ends. Use it to dismiss persistent UI owned by the daemon.
 
 ```lua
 naive.on_daemon(function()
@@ -159,11 +159,35 @@ end)
 
 A renderer can read shared state with `get(key)`. The other functions need an action, a lifecycle callback or a [loader](#loading-data-for-renderers).
 
+### Mounting other daemons
+
+In a local client, a plugin can mount paired computers alongside the primary workspace. Resolve the transport and look up the paired public key in Lua. Pass the transport's argument list, optional environment and pinned hexadecimal key to the client.
+
+```lua
+naive.hosts.connect({ name = "studio", command = argv, env = env, key = key }, function(ok, reason)
+  if not ok then return naive.notify(reason) end
+  local opts = { host = "studio" }
+  naive.bridge.on("builds.finished", function(build, host)
+    naive.notify(host .. " finished " .. build.target)
+  end, opts)
+  naive.projects.scan(function(paths)
+    if paths[1] then naive.sessions.create { cwd = paths[1], host = opts.host } end
+  end, opts)
+end)
+```
+
+- `naive.hosts.list()` returns the primary first (nil name), followed by mounted hosts in name order with `name`, `label`, `remote` and `connected`. Use the name for routing. `naive.hosts.disconnect(name)` also cancels a pending connection. Listen for `hosts.changed` with `name`, `connected` and an optional `error`. Disconnecting leaves the daemon running. A new connection to the same name gets fresh handles. The client keeps unsent drafts and unacknowledged prompts in memory by host name and session UUID until remount. It never resends them automatically.
+- Session and terminal snapshots expose `host`. Nil selects the primary, including in a single-host `naive connect` client. Such a client has `naive.host.remote == true` and cannot mount additional daemons. A child inherits its parent's host. Terminal opens inherit the active session's host unless given a name or `host = false` for the primary. While a mounted terminal attaches, keys and pastes wait for that terminal's snapshot. Navigation stays available. A failed attach, detach or disconnect discards that input.
+- Services, project scans, `naive.projects.open(path, opts)`, independent session creation and bridge calls default to the primary regardless of focus. Pass `{ host = session.host }` explicitly for session work. One action can scan several hosts with separate callbacks. A disconnected scan completes with an empty list. After directory resolution, `naive.projects.resume(host, path)` selects the most recently visited matching session or creates one. Override this Lua function to change that behavior. Directory resolution for a mounted host uses that daemon's working directory for relative paths.
+- Client bridge methods accept a final options table on `emit(topic, payload, opts)`, `call(method, payload, done, opts)`, `on(topic, fn, opts)` and `handle(method, fn, opts)`. Pass nil for `done` to wait. Registrations match only that host. The second callback argument on events and requests is the originating host name. Returning from the handler replies on the same connection. Outstanding calls fail on disconnect. Clients without a matching handler decline mounted requests so other clients can answer. Shared mirrors stay on the primary.
+- `naive.backends.list(host)` returns the registered backend names on the mount. Omit the name for the primary catalog. `naive.sessions.connect(name, opts)` defaults to the active session’s host. Use `{ host = "studio" }` for a named mount or `{ host = false }` for the primary without changing focus.
+- For example, use `naive.host.system({ "git", "status" }, { cwd = session.cwd, host = session.host })` in an action. Use `naive.host.read(path, opts)` for files, `naive.host.list_files(path, { host = session.host, query = "main", limit = 20 })` for a search and `naive.host.index(path, opts)` for repeated searches.
+
 #### Connecting a runtime
 
-Call `Runtime::attach_bridge` once on the daemon and on each new client connection. The daemon assigns a fresh `u64` per connection and calls `connect_peer` before delivering client messages. Client attach requests all shared snapshots automatically. Preserve FIFO order in each direction.
+Call `Runtime::attach_bridge` once on the daemon and once for the primary client connection. The daemon assigns a fresh `u64` per connection and calls `connect_peer` before delivering client messages. Client attach requests all shared snapshots automatically. Preserve FIFO order in each direction.
 
-- Pass each `PluginMessage` to `receive_plugin` with the authenticated peer ID on the daemon and `None` on the client. Dispatch due timers with `Runtime::update` and `Msg::Timer` as for other Lua actions.
+- Pass each `PluginMessage` to `receive_plugin` with the authenticated peer ID on the daemon and `None` on a single-host client. For additional mounts use `host_changed`, `receive_host_plugin` and the outbound message’s `host`. Dispatch due timers with `Runtime::update` and `Msg::Timer` as for other Lua actions.
 - Take `drain_plugins()` after actions and before changing membership. Wrap messages in `ClientFrame::Plugin` or `DaemonEvent::Plugin`. A daemon sends `Some(peer_id)` to that client only and broadcasts `None` to current clients.
 - Apply `ClientRequest::SetFocus` with `set_peer_focus`, including `None` when focus clears. On loss call `disconnect_peer` on the daemon and `detach_bridge` on the client. Continue dispatching timers for cleanup.
 - For changes applied outside `Runtime::update`, resolve the session UUID to its local slot and call `emit_session` with the corresponding `SessionEvent` after updating the local session. Use the viewed daemon summary's `mark_read()` to acknowledge its exact completion timestamp.
@@ -177,7 +201,7 @@ Call `Runtime::attach_bridge` once on the daemon and on each new client connecti
 | `naive.host.system(command, opts, done)` | Run a program. Takes `cwd`, `env`, `stdin`, `timeout` and `binary`. |
 | `naive.host.read(path)` | Read a file, or return nil and a reason. |
 | `naive.host.index(path)` | Search files like `naive.fs.index`. |
-| `naive.host.remote` | Whether the sessions run on another computer. |
+| `naive.host.remote` | Whether the primary daemon runs on another computer. |
 
 In a daemon and in a single process these are the local functions.
 
@@ -470,9 +494,44 @@ end
 
 A key maps to a name in `picker.actions` or to a function that receives the picker. Use `opts.keys` with the same shape for a single picker. The layout receives the screen size, the `total` rows before filtering, and whether the picker is `loading` or can show a `preview`. Replace `picker.row` to draw rows your own way.
 
-Standard pickers fit within 64 columns and 16 rows. Short lists shrink to fit their items. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. The expanded session picker uses up to 112 columns and 24 rows. All layouts shrink on smaller screens and keep their size while filtering.
+Pass `preset` to choose where and how large a picker opens.
 
-For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the preview border.
+| Preset | Layout | Bundled examples |
+|---|---|---|
+| `select` | Centered, 44 to 54 columns and as tall as its choices. Long details move below their labels. | `:agent`, delete a session |
+| `dropdown` | 70 columns near the top, with up to 14 results. A preview takes five rows below them when eight results still fit, or all of a shorter list. | Projects, new session, links |
+| `wide` | About 90% of the width and 80% of the height, up to 180×48. The preview takes 60% beside the list, or the space below it on narrow screens. | Sessions, skills, worktrees |
+| `ivy` | A full-width drawer above the statusline, 40% of the height. | None |
+| `corner` | 34 to 40 columns at the top right. The workspace keeps its colors. | `:colorscheme` |
+
+```lua
+naive.ui.select(files, { prompt = "Files", preset = "ivy" }, open)
+```
+
+Presets are functions in `picker.presets` that receive the same context as `picker.layout` and return a layout. Pass a function to adjust one, or add your own by name. An unknown name is an error.
+
+```lua
+local picker = require("naive.ui.picker")
+
+picker.presets.right = function(ctx)
+  local layout = picker.presets.corner(ctx)
+  layout.width, layout.height, layout.dim = 50, ctx.height - 2, true
+  return layout
+end
+
+-- Open every picker as a drawer.
+local layout = picker.layout
+picker.layout = function(ctx)
+  ctx.preset = "ivy"
+  return layout(ctx)
+end
+```
+
+Without a preset, a picker fits within 64 columns and 12 results. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. `expanded = true` uses `wide`. Screens with at least 20 rows add a blank row at each end and above the hints, unless a height limit would then hide results. All layouts shrink on smaller screens and keep their size while filtering.
+
+A layout can also set `anchor` with `x` and `y` offsets from that corner, `dim = false` to leave the workspace undimmed, `background` to choose the [surface](#passive-floats), `stacked` to put details below labels, and `details` to keep them beside the labels in lists narrower than 46 columns. The context adds `content_width`, the columns that show every row in full, and `details`, whether any row has one.
+
+For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the margins around the preview. Set `pad = 1` for a blank row at the top and bottom of the picker and above its hints, taken from its height.
 
 ```lua
 local picker = require("naive.ui.picker")
@@ -504,8 +563,9 @@ end)
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
 - `opts.format_item(item)` returns a label and optionally a detail string and a marker. The marker is a boolean, or a span one cell wide to show instead of the dot. It defaults to `tostring`. The fuzzy matcher searches the label, and also the detail with `opts.search_detail = true`. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
-- Use `opts.max_width` and `opts.max_height` to limit the standard layout in terminal cells, including borders. The subagent picker uses 64 columns and 12 rows for up to eight visible results.
-- Set `opts.expanded = true` to reserve space for a preview and show each detail below its label. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
+- Set `opts.preset` to a name in `picker.presets` or to a layout function. See the [preset table](#move-and-edit-in-the-picker).
+- Use `opts.max_width` and `opts.max_height` to limit the bundled layouts in terminal cells, including margins.
+- Set `opts.expanded = true` to show each detail below its label. It uses the `wide` preset unless you pass another one. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
 - `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
 - `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs. `opts.on_empty()` runs when filtering removes the last match.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
@@ -587,12 +647,17 @@ Use `ui.float` for both dialogs and passive views. With `focusable = false`, a f
 local ui = naive.ui
 local remove = ui.float {
   focusable = false, anchor = "top-right", x = 1, y = 1,
-  width = 18, height = 1, view = ui.text("  Press ? for help"),
+  width = 18, height = 1, background = "popover", view = ui.text("  Press ? for help"),
 }
 naive.defer(2000, remove)
 ```
 
-For a dynamic view, pass `render(ctx)` in place of the position, size and view. Return `{ width, height, view, anchor, x, y }` or nil to hide the float for this frame. An optional second result requests a redraw after that many milliseconds. The earliest request wins. The context includes the screen size, monotonic `elapsed_ms` since workspace startup, a `dialog` flag and the [pending key context](#key-preview) in `keys` after the configured delay. Renderers can read session snapshots and history.
+For a dynamic view, pass `render(ctx)` in place of the position, size and view. Return `{ width, height, view, anchor, x, y, background }` or nil to hide the float for this frame. An optional second result requests a redraw after that many milliseconds. The earliest request wins. The context includes the screen size, monotonic `elapsed_ms` since workspace startup, a `dialog` flag and the [pending key context](#key-preview) in `keys` after the configured delay. Renderers can read session snapshots and history.
+
+Two independent settings control how a float stands out.
+
+- `background` names the highlight group that paints its surface. It defaults to `float`, which is tuned for a dimmed workspace. The bundled key preview, notifications, `:colorscheme` and `:resize` use `popover`, which stays distinct from an undimmed conversation in light themes. Any group with a background works, including your own.
+- `dim` darkens the workspace behind a dialog and defaults to true. Passive floats never dim it.
 
 Both kinds of floats accept `anchor` values `"top-left"`, `"top-right"`, `"bottom-left"` and `"bottom-right"`. Offsets count inward from that corner and default to zero. Without an anchor, coordinates start at the top left and each omitted coordinate centers that axis.
 
@@ -921,18 +986,25 @@ return function()
         lines[#lines + 1] = { ui.span(" " .. key .. "  ", "accent", true), ui.span(path) }
       end
       table.sort(lines, function(a, b) return a[1].text < b[1].text end)
-      return {
-        width = math.min(40, ctx.width), height = #lines + 2,
-        view = ui.frame { ui.text(lines), title = " Jump to ", style = "accent" },
-      }
+      return ui.card.float(ctx, {
+        ui.text(lines), rows = #lines, width = math.min(40, ctx.width), title = "Jump to", hints = { { "q", "close" } },
+      })
     end,
   })
 end
 ```
 
-`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. On terminals that draw images, `cell` has the `width` and `height` of a cell in pixels. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. Build the view from `ui.row`, `ui.column` and these nodes.
+`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. On terminals that draw images, `cell` has the `width` and `height` of a cell in pixels. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. A dialog without a `ui.frame` or card can be a single row tall. One with a frame keeps at least three. Set `dim = false` to keep the workspace colors visible behind it, and `background = "popover"` for a surface that suits them. Build the view from `ui.row`, `ui.column` and these nodes.
 
-- `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
+- [`ui.card { child, width = ..., title = ..., status = ..., hints = { { "Enter", "open" }, { "q", "close" } } }`](../runtime/lua/naive/ui/card.lua) gives a dialog the same borderless surface as the bundled ones. It reserves the first row for the title and the last for the hints, plus one cell on each side. The last hint stays at the right edge. Hints that do not fit are dropped from the middle. Set `margin` to move the labels inward, `inset = true` to align the contents with them, and `pad = 1` to add a blank row at both ends, or `pad = { 1, 0 }` for each one. `gap = 1` separates the contents from the title and the hints, and `footer` replaces the hints with your own line. A card has no color of its own. The float around it sets the [background](#passive-floats).
+  - `ui.card.border` is the border of every card, `"none"` by default. This line in `init.lua` boxes the bundled dialogs, pickers and key preview. Set `border` on a card to override it. The line uses cells that a card already leaves blank, so sizes stay the same.
+
+    ```lua
+    naive.ui.card.border = "rounded"
+    ```
+
+  - `ui.card.float(ctx, { child, rows = #lines, width = 64, title = ..., hints = ... })` returns a complete float view around a card. It adds blank rows where the screen allows them, so contents need no spacing of their own. It accepts the labels of a card, `max_height` and the position, `dim` and `background` of a float. Contents that overflow use every row unless you set `scroll = true`, which keeps the blank rows for contents with an `offset`. Read `view.rows` for the rows left for the contents, which is the page size when scrolling.
+- `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` reserves one cell around a child for its labels and border. Set `border` to `"none"`, `"single"`, `"rounded"` or `"double"`. It defaults to `"none"`, which leaves those cells blank. Labels and contents stay in place with every border. `style` colors the line. An unknown name is an error.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step, at)` receive the mouse. `at` has the pointer position `x`, `y` and the view's `width`, `height`, all in cells.
 - `ui.markdown(text, width, opts)` wraps Markdown for `ui.text`. Set `bold = true` or map highlight groups with `styles = { ["markdown.code"] = "info" }`. For custom presentation, `naive.markdown.layout(text, width)` returns the same underlying layout used by messages and previews. Every row of a heading has its level in `line.heading`, so a plugin can restyle sections, list them or jump between them. GitHub alerts such as `> [!WARNING]` use the groups `markdown.note`, `markdown.tip`, `markdown.important`, `markdown.warning` and `markdown.caution`.
 - `naive.syntax.highlight(text, language, width?)` returns styled lines without padding or backgrounds. Omit the width for an inline command, or pass a width to wrap code by grapheme after highlighting. Unknown languages produce plain text.
@@ -1331,7 +1403,7 @@ require("naive.defaults").setup {
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn until the user moves, even while the whole conversation fits, and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
 - Lua controls the outer placement of each group. The client controls its internal splits. Each leaf needs at least 12 columns and four rows. A split reserves one additional column or row between its children. When a resize leaves too little room, the group shows its selected leaf until it fits again.
-- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives all visible workspace and window dividers as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` when no area is focused. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (default `accent`) to show focus. With two windows the left window lights the top half of a vertical divider, and the right window lights the bottom half. With stacked windows the upper window lights the left half and the lower window lights the right half. With more windows the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A window group with a single visible window has no internal separator.
+- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives all visible workspace and window dividers as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` when no area is focused. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (a blend of `accent` and `border`) to show focus. A single divider stays neutral, since it touches both sides and the background already dims on the one without focus. With more dividers the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A window group with a single visible window has no internal separator.
 - `title` names the window in the status line. The host leaves headings to the Lua renderer. The default layout only shows a position label when reading earlier output, selecting turns or zooming. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
 ### Resizable workspace regions
@@ -1490,7 +1562,7 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - `naive.windows.open(buffer, opts)` queues a new window. Its provider receives `win.primary`. Change the primary document with `naive.windows.set_resource(id, buffer)`. Switching between projections of the same resource keeps the window and restores each reader on return.
 - Use `naive.windows.place(id, opts)` to move a live window. Choose one of `float = true`, `maximized = true`, `split = "right"` or `split = "down"`. Maximizing fills the group. Docking uses the parent divider and needs a sibling. A float needs an existing window in the group and cannot open with `tab` or `replace`.
 - One float overlays its group and keeps a place in its split tree. Changing focus leaves it floating. Its border and contents shield the background from clicks and scrolling. Ordinary dialogs still take input priority. Closing a float restores the previous zoom. If the last sibling goes away the float fills the group. Placing another window or splitting the float itself docks it.
-- Click a row to focus it or use panel navigation. Plain `j` and `k` step by logical line. `za` folds an item to its first line in one reader. Wrapped rows carry item, line and zero-based source byte offsets. Reflow resolves cursor, anchor and viewport separately. A missing endpoint cancels selection. The wheel moves the viewport, keeping both visual endpoints even offscreen. In normal mode it brings the cursor into the visible range.
+- Click a row to focus it or use panel navigation. `j` and `k` step by display row and `gj` and `gk` by logical line. `za` folds an item to its first line in one reader. Wrapped rows carry item, line and zero-based source byte offsets. Reflow resolves cursor, anchor and viewport separately. A missing endpoint cancels selection. The wheel moves the viewport, keeping both visual endpoints even offscreen. In normal mode it brings the cursor into the visible range.
 - Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>` or `<Tab>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
 
@@ -1540,7 +1612,7 @@ results:replace {
 ```
 
 - Mount with `ui.document { key = "results", buffer = results }`. Each reader lays out the same item at its own width. Rust uses the Markdown formatter's cell intervals for drawing, motions and mouse hits. Replacing an unchanged table or updating a sibling reuses its layout.
-- Each table row is a logical line. Its ID is a decimal string starting at `"1"` for the header. The alignment rule has no line. `j` and `k` move between logical rows. `h` and `l` skip the separators between cells.
+- Each table row is a logical line. Its ID is a decimal string starting at `"1"` for the header. The alignment rule has no line. `gj` and `gk` move between table rows. `j` and `k` also stop at each wrapped row of a cell and skip borders. `h` and `l` skip the separators between cells.
 - `byte` indexes the clean UTF-8 line used by slices and yanks. Tabs separate cells, including empty ones. A newline separates rows. On a cell character, `source_byte` gives the zero-based byte of that character in the original Markdown block. It stays stable through reflow. The list layout reserves a blank row for the hidden header and retains a header cursor there without painting it over a repeated label.
 - Dragging and characterwise visual selection use the same logical endpoints. Borders, padding, repeated labels and appended link addresses have no source intervals. Dragging entirely on those decorations leaves the clipboard unchanged.
 
@@ -1577,7 +1649,7 @@ return ui.document { key = "body", buffer = inbox, navigate = win.state.jump }
 - Use `decorate(position, width, cell)` on the document for visible-row decoration. It can return a table with `background`, `pixels`, `graphics` or a `suffix` span. The suffix appears after the last wrap if space permits and stays outside the source. Use it for a running clock or live job status.
 - Use `export_lines(lines)` on the document to format a linewise yank, for example a patch or tab-separated table. Each entry gives the logical `item`, `line` and `text`. Return a string or nil to cancel. Character and block copies use source bytes. Set a buffer line's `version` when export metadata can change independently of those bytes. A changed version within a selection invalidates it on refresh. An object can supply [its own export](#structured-exports), which takes priority.
 
-**Media lines.** Use one line for each chart, image or thumbnail. A media line has a single position at byte zero. `j` and `k` cross it in one step each way. `gj`, `gk` and the wheel traverse its visual rows. Logical jumps reveal the whole image up to the viewport height. Clicking any strip targets the same line. The optional single-line UTF-8 `alt` defaults to an empty string. Yanks, selection copies and `export_lines` receive it once. Byte operations such as `slice` see an empty source line.
+**Media lines.** Use one line for each chart, image or thumbnail. A media line has a single position at byte zero. `j` and `k` cross a block that fits in the viewport in one step each way and reveal all of it. In a taller block, each step reveals the next viewport of rows before leaving it, so a 22-row image in a 10-row pane takes three stops. `gj`, `gk` and operators such as `dgj` always treat the block as a single line. The wheel scrolls through its rows. Logical jumps reveal the image up to the viewport height. Clicking any strip targets the same line. The optional single-line UTF-8 `alt` defaults to an empty string. Yanks, selection copies and `export_lines` receive it once. Byte operations such as `slice` see an empty source line.
 
 ```lua
 local media = { width_px = photo.width, height_px = photo.height, max_columns = 48, max_rows = 10, alt = "Valley at sunset" }
@@ -1611,7 +1683,7 @@ naive.keymap.set("x", "Q", function(ctx)
 end, { buffer = tests })
 ```
 
-- Use `h l`, `w b e`, `W B E`, `0 ^ $`, `f F t T`, `; ,` and `gg G`. Counts address logical lines with `G` or `gg`. Use `j k` for logical lines and `gj gk` for wrapped rows. Vertical movement remembers a display column across short lines. In a draft, row motions use the displayed labels and map their destinations back to source bytes. A failed find still sets the target for `;` and `,`.
+- Use `h l`, `w b e`, `W B E`, `0 ^ $`, `f F t T`, `; ,` and `gg G`. Counts address logical lines with `G` or `gg`. Use `j k` for display rows and `gj gk` for logical lines, also while selecting. After an operator the keys keep their Vim meaning, so `dj`, `yj` and `cj` take whole logical lines and `dgj` and `ygj` work by display row. A count such as `5j` takes that many stops. Vertical movement remembers a display column across short lines. In a draft, row motions use the displayed labels and map their destinations back to source bytes. A failed find still sets the target for `;` and `,`.
 - Use `v`, `V` or Ctrl-V to select characters, logical lines or a rectangle. Swap ends with `o`. Escape cancels pending keys or exits selection. Try `viw`, `va(`, `yi"`, `y$`, `yy` or `"a2y3w`. Counts multiply up to 9,999. Logical vertical yanks include whole lines. Display row yanks exclude the destination. Folded children are outside the current projection.
 - A refresh invalidates a pending operator. A valid continuation such as `iw` after `y` is discarded as a unit. Press Escape first to start an independent motion that could also complete the old operator.
 - `y` copies the selection to the unnamed register. A character selection on a blank line includes its newline if one exists. A named yank also updates that register and skips the clipboard. Focus the draft and use `p` or `"ap` to preserve the shape. In a reader, `p` and `P` do nothing unless a plugin [handles them](#registers). Edits and dot replay belong to the draft.
@@ -1648,7 +1720,7 @@ Lua owns projections, default keys, actions and clipboard policy. Inbox and Revi
 
 - Search ignores case unless the text has an uppercase letter. It wraps around the ends and says so. Enter with an empty field repeats the last search. Without a match the cursor stays in place.
 - It covers what the reader shows. That includes wrapped lines, table cells and image labels, and leaves out borders, gutters, link addresses that Naive adds and the contents of closed folds. A match has to fit in one logical line and one table cell.
-- Every reader keeps its own last search and highlighted matches, even when two readers share a buffer. Any other cursor movement clears the highlights and `n` brings them back. The highlight groups are `search` and `search.current`.
+- Every reader keeps its own last search and highlighted matches, even when two readers share a buffer. Any other cursor movement clears the highlights and `n` brings them back. The highlight groups are `search` and `search.current`. `search.bar` colors the row where you type.
 - In a document `n` never answers a request. Use `<leader>an` there. Outside documents `n` still declines.
 
 [`naive.search`](../runtime/lua/naive/search.lua) is a plugin over the following calls. Replace a key globally with `naive.keymap.set`, or bind `require("naive.search").forward`, `backward`, `next` or `previous` elsewhere.
@@ -1676,10 +1748,11 @@ Drafts and `ui.document` resolve the current mode in this order. Buffer-local bi
 
 ```lua
 local map = naive.keymap.set
-map({"n", "x"}, "j", "gj") -- dj still deletes logical lines
+map({"n", "x"}, "j", "gj") -- logical lines, as in Vim
 map({"n", "x"}, "k", function(ctx)
-  return ctx.count_given and "k" or "gk"
+  return ctx.count_given and "gk" or "k" -- 5k counts logical lines
 end, {expr = true})
+map("o", "j", naive.motions.row_down) -- dj now stops at the next display row
 map("n", "<leader>h", "<Cmd>panels.left<CR>")
 map("n", "Z", "ciwNEW<Esc>w")
 ```
@@ -1932,7 +2005,16 @@ Run `:colorscheme` to preview a scheme as you move with the arrow keys or filter
 
 The short names `rose-pine`, `catppuccin` and `tokyonight` select Main, Mocha and Night respectively. `dawn` selects `rose-pine-dawn`. The picker and `naive.colorscheme()` use the full names.
 
-The three ports use the resolved highlights from Neovim 0.12.6 with default plugin settings. The base, panel, surface and selection use the backgrounds of `Normal`, `StatusLine`, `CursorLine` and `Visual`. Diffs use `DiffAdd` and `DiffDelete`. Syntax uses Tree-sitter groups such as `@keyword` and `@string`. Naive maps its own controls and accents to the palettes. The colors ship with Naive and require no Neovim installation.
+The three ports use the resolved highlights from Neovim 0.12.6 with default plugin settings. The base, panel, surface and selection use the backgrounds of `Normal`, `StatusLine`, `CursorLine` and `Visual`, except that Rosé Pine takes its panel from the palette's darker `_nc` background so the sidebar stays distinct after dimming. Dialogs use the `float` highlight, lifted from the base toward the text in dark schemes and toward white in light ones. Diffs use `DiffAdd` and `DiffDelete`. Syntax uses Tree-sitter groups such as `@keyword` and `@string`. Naive maps its own controls and accents to the palettes. The colors ship with Naive and require no Neovim installation.
+
+**Breaking change for custom schemes.** `float` used to link to `panel`. It is now derived from `base` and `text`, so a scheme that only sets `panel` no longer colors its dialogs. Link the group again to keep the previous look. Link `popover` too if the scheme is light.
+
+```lua
+return {
+  colors = { panel = "#1b1a24" },
+  highlights = { float = { link = "panel" } },
+}
+```
 
 A live choice lasts for the workspace. To set your startup scheme, put this in `init.lua`:
 
@@ -2158,7 +2240,7 @@ Type `@` after a space or newline, or at the start of the draft, to complete an 
 | `Enter` in insert mode | Submit through the input callback. |
 | `Ctrl-n` in insert mode | Insert a newline when the completion menu is closed. Alt-Enter and Shift-Enter work when the terminal reports the modifier. Pasted newlines never submit. |
 | `o` / `O` | Open a line below or above and start typing. |
-| `h j k l`, `w b e` | Move by character, logical line or word. Try `2w`. Use `W B E` to treat punctuation as part of the word. |
+| `h j k l`, `w b e` | Move by character, display row or word. Use `gj` and `gk` for logical lines. Try `2w`. Use `W B E` to treat punctuation as part of the word. |
 | `0 ^ $`, `gg` / `G` | Move to line start, first nonblank or line end, or jump to the first or last line. |
 | `f F t T`, `;` / `,` | Find a character on the current line, land just before it, or repeat the search forward or backward relative to the previous search. Try `dt,`. |
 | `d c y` | Delete, change or yank. Try `dw`, `ciw`, `d$`, `yy` or `2dd`. Counts multiply in `2d3w`. |
@@ -2166,7 +2248,7 @@ Type `@` after a space or newline, or at the start of the draft, to complete an 
 | `X`, `~`, `J` | Delete backwards, toggle case or join the next line. |
 | `x s D C` | Delete or change one character or the rest of the line. |
 | `v` / `V` | Select characters or whole lines. Swap ends with `o`, use `x`, `d`, `c`, `y`, `r` or `p`, or cancel with `Esc`. |
-| `Ctrl-v` | Select a rectangle by display column across logical lines. Try `Ctrl-v`, `jj`, `I`, type a prefix and press `Esc`. `A` appends on the right edge and `c` replaces the block. A motion leaves multi-line typing. |
+| `Ctrl-v` | Select a rectangle by display column across logical lines. Try `Ctrl-v`, `2gj`, `I`, type a prefix and press `Esc`. `A` appends on the right edge and `c` replaces the block. A motion leaves multi-line typing. |
 | `.` | Repeat the last local draft edit. Replay stays in the editor and cannot submit a prompt or dispatch a workspace operator. |
 | `iw` / `aw`, `i(` / `a(`, `i"` / `a"` | Select inside or around a word, balanced pair or quote. Try `viw`, `da[`, `ci{` or `yi"`. |
 | `p` / `P`, `u` / `Ctrl-r` | Put after or before the cursor, undo or redo. |

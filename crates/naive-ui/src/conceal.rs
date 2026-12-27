@@ -21,6 +21,7 @@ pub enum DraftCursor {
 pub struct DraftLayout {
     projected: Option<String>,
     replacements: Vec<(Range<usize>, Range<usize>)>,
+    width: u16,
     pub rows: Vec<Range<usize>>,
     pub at: usize,
 }
@@ -28,6 +29,30 @@ pub struct DraftLayout {
 impl DraftLayout {
     pub fn text<'a>(&'a self, source: &'a str) -> &'a str {
         self.projected.as_deref().unwrap_or(source)
+    }
+
+    /// The layout a selection shows, or None if no label is concealed here.
+    pub fn revealed(&self, source: &str, at: usize) -> Option<Self> {
+        (!self.replacements.is_empty())
+            .then(|| DraftCursor::Selecting(at).layout(source, &[], self.width))
+    }
+
+    /// Where a source byte appears, also after the cursor left `at`.
+    pub(crate) fn shown_byte(&self, source: &str, byte: usize) -> usize {
+        let index = self
+            .replacements
+            .partition_point(|(_, original)| original.start <= byte);
+        let Some((shown, original)) = self.replacements[..index].last() else {
+            return byte;
+        };
+        if byte >= original.end {
+            return shown.end + (byte - original.end);
+        }
+        shown.start
+            + matching_byte(
+                &source[original.start..byte],
+                &self.text(source)[shown.clone()],
+            )
     }
 
     pub(crate) fn source_byte(&self, source: &str, byte: usize) -> usize {
@@ -86,6 +111,7 @@ impl DraftCursor {
         DraftLayout {
             projected,
             replacements,
+            width,
             rows,
             at,
         }
@@ -143,6 +169,22 @@ mod tests {
         assert_eq!(text, "aé🍊!");
         assert_eq!(&text[..at], "aé");
         assert_eq!(DraftCursor::Selecting(6).display(source, &spans).0, source);
+    }
+
+    #[test]
+    fn a_moved_cursor_maps_through_the_labels_of_an_earlier_layout() {
+        let source = "a [one] b [two] c";
+        let spans = [(2..7, "一"), (10..15, "二")].map(|(range, text)| Conceal {
+            range,
+            keep: true,
+            text: text.into(),
+        });
+        let layout = DraftCursor::At(0).layout(source, &spans, 80);
+        assert_eq!(layout.text(source), "a 一 b 二 c");
+        for at in 0..=source.len() {
+            let moved = DraftCursor::At(at).layout(source, &spans, 80);
+            assert_eq!(layout.shown_byte(source, at), moved.at, "{at}");
+        }
     }
 
     #[test]

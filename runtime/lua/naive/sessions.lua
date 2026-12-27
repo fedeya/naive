@@ -442,7 +442,7 @@ function M.delete()
     kept = (kept and kept .. " · " or "") .. "the worktree stays on disk"
   end
   naive.ui.select({ "Delete session", "Keep session" }, {
-    header = "Delete session", prompt = title, action = "choose",
+    preset = "select", header = "Delete session", prompt = title, action = "choose",
     format_item = function(choice)
       return choice, choice == "Delete session" and (kept or "Its draft is lost") or nil
     end,

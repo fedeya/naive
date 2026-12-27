@@ -331,7 +331,8 @@ function M.show(images, index)
       end
       return {
         width = ctx.width, height = ctx.height,
-        view = ui.frame {
+        view = ui.card {
+          width = ctx.width, height = ctx.height,
           ui.image {
             thumbnail = original_index == index and original or image,
             zoom = cell and zoom, x = cell and x, y = cell and y,
@@ -345,10 +346,9 @@ function M.show(images, index)
             end,
             on_drag = function(by_columns, by_rows) pan(-by_columns, -by_rows) end,
           },
-          title = #images > 1 and (" Image %d/%d "):format(index, #images) or " Image ",
-          status = " " .. size .. " ",
-          footer = footer(),
-          style = "accent",
+          title = #images > 1 and ("Image %d/%d"):format(index, #images) or "Image",
+          status = size,
+          footer = { ui.span(footer(), "muted") },
         },
       }
     end,

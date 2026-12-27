@@ -910,6 +910,195 @@ exec /bin/sh -c "$4"
         assert!(cleanup.contains("\x1b[?1049l") && cleanup.contains("\x1b[?1000l"));
     }
 
+    #[tokio::main(flavor = "current_thread")]
+    async fn studio_session_saved(agent: &Agent, uuid: &str) -> bool {
+        naive_store::read_sessions(&agent.dir().join("data"))
+            .await
+            .unwrap()
+            .iter()
+            .any(|row| row.uuid.to_string() == uuid)
+    }
+
+    #[test]
+    fn multi_daemon_client_keeps_local_turns_and_shells_on_revocation() {
+        let host = Agent::new();
+        let laptop = Agent::new();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let transport = r#"
+            naive.remote.register("pipe", {
+              share=function() return "desk" end,
+              connect=function(_,port) return {command={"nc","127.0.0.1",tostring(port)}} end
+            })
+            naive.remote.setup{transport="pipe",name="Office",port=PORT}
+            naive.on_client(function()
+              naive.commands.add("removepeer",function()
+                local devices=assert(naive.bridge.call("naive.remote.share",{action="devices"}))
+                assert(naive.bridge.call("naive.remote.share",{action="revoke",key=devices[1].key}))
+              end,"Remove laptop")
+            end)
+        "#
+        .replace("PORT", &port.to_string());
+        host.configure(&transport);
+        for (agent, name) in [(&host, "studio"), (&laptop, "laptop")] {
+            fs::write(agent.dir().join("projects/alpha/location"), name).unwrap();
+            fs::write(
+                agent.dir().join("lua/shell.lua"),
+                r#"return {
+              capabilities={interrupt=true},connect=function()
+                local live={}
+                return {
+                  submit=function(run,text)
+                    live[run.session]=naive.spawn({"/bin/sh","-c","echo $0 > \"$1\"; echo ready; read line",text,"$MARK"},{
+                      on_line=function() run:started(text) run:final("turn", "running-"..text) end,
+                      on_exit=function() run:finish("completed") end
+                    })
+                  end,
+                  interrupt=function(run) live[run.session]:kill() end
+                }
+              end
+            }"#
+                .replace("$MARK", agent.dir().join("turn").to_str().unwrap()),
+            )
+            .unwrap();
+        }
+        let mut control = host.open();
+        let mut grid = screen();
+        wait_visible(&control, &mut grid, "alpha");
+        control.send("\r");
+        wait_visible(&control, &mut grid, "Write a message");
+        control.send("\x03");
+        wait_visible(&control, &mut grid, "NORMAL");
+        control.send(":share\r");
+        wait_visible(&control, &mut grid, "copy code");
+        let bytes = Formatter::new(&grid, FormatterOptions::new().with_trim(true))
+            .unwrap()
+            .format_alloc()
+            .unwrap();
+        let visible = String::from_utf8_lossy(&bytes);
+        let code = visible
+            .split_whitespace()
+            .find(|part| part.len() == 19 && part.matches('-').count() == 3)
+            .unwrap();
+        control.send("q");
+        laptop.configure(&transport);
+        laptop.configure(&r#"
+          naive.on_client(function()
+            local function add(name,fn) naive.commands.add(name,fn,name) end
+            add("mounttest",function()
+              local target=naive.json.decode(naive.remote.resolve(naive.json.encode{host="pipe:desk:PORT",code="CODE"}))
+              assert(not target.error,target.error)
+              target.name="studio"
+              naive.hosts.connect(target,function(ok,err)
+                assert(ok,err)
+                assert(#naive.hosts.list()==2)
+                local sessions=naive.sessions.list()
+                assert(#sessions==2 and not sessions[1].host and sessions[2].host=="studio")
+                naive.notify("mounted-both")
+              end)
+            end)
+            add("services",function()
+              local paths=naive.projects.scan(nil,{host="studio"})
+              local cwd=assert(paths[1])
+              assert(naive.host.read(cwd.."/location",{host="studio"})=="studio")
+              assert(naive.host.list_files(cwd,{host="studio",query="location"})[1]=="location")
+              local result=naive.host.system({"sh","-c","cd \"$NAIVE_PROJECTS\" && pwd -P"},{host="studio",cwd="/"})
+              assert(cwd==result.stdout:match("([^\n]+)").."/alpha",result.stdout)
+              naive.notify("services-ok")
+            end)
+            add("localturn",function()
+              naive.sessions.create{cwd=naive.projects.current(),background=true,prompt="local-turn",title="local-turn"}
+            end)
+            add("farturn",function()
+              naive.sessions.create({host="studio",cwd=naive.sessions.list()[2].cwd,title="OnlyStudio",prompt="studio-turn"},function(session)
+                assert(session.host=="studio")
+                assert(naive.fs.write("UUID_PATH",session.uuid))
+                naive.notify("remote-created")
+              end)
+            end)
+            add("shelltest",function()
+              naive.terminals.open{window=true,command={"sh","-c","echo pty-$(cat location)-$(cat $NAIVE_PROJECTS/alpha/location); exec sh"}}
+            end)
+            add("bothshells",function()
+              local t=naive.terminals.list()
+              local working={}
+              for _,s in ipairs(naive.sessions.list()) do
+                if s.status=="working" then working[s.host or "local"]=true end
+              end
+              assert(working.studio and working["local"])
+              assert(#t==2 and t[1].id~=t[2].id and t[1].host=="studio" and not t[2].host)
+              naive.notify("two-shells")
+            end)
+            naive.on("hosts.changed",function(e)
+              if not e.connected then
+                assert(#naive.hosts.list()==1)
+                local t=naive.terminals.list()
+                assert(#t==1 and not t[1].host)
+                local sessions=naive.sessions.list()
+                assert(#sessions==2 and not sessions[1].host and not sessions[2].host)
+                assert(naive.sessions.list({active=true})[1])
+                naive.notify("only-local")
+              end
+            end)
+            add("backtoshell",function()
+              naive.terminals.open{resource=naive.terminals.list()[1].resource}
+            end)
+          end)
+        "#.replace("PORT",&port.to_string()).replace("CODE",code).replace("UUID_PATH",laptop.dir().join("uuid").to_str().unwrap()));
+        let mut client = laptop.open();
+        let mut screen = screen();
+        wait_visible(&client, &mut screen, "alpha");
+        for (input, expected) in [
+            ("\r", "Write a message"),
+            ("\x03", "NORMAL"),
+            (":mounttest\r", "mounted-both"),
+            (":services\r", "services-ok"),
+            (":shelltest\r", "pty-laptop-laptop"),
+            ("\x1b[24~", "NORMAL"),
+            (":localturn\r", "local-turn"),
+            (":farturn\r", "remote-created"),
+        ] {
+            client.send(input);
+            wait_visible(&client, &mut screen, expected);
+        }
+        for (agent, name) in [(&host, "studio-turn"), (&laptop, "local-turn")] {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while fs::read_to_string(agent.dir().join("turn"))
+                .unwrap_or_default()
+                .trim()
+                != name
+            {
+                assert!(Instant::now() < deadline, "missing {name}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        let uuid = fs::read_to_string(laptop.dir().join("uuid")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !studio_session_saved(&host, &uuid) {
+            assert!(
+                Instant::now() < deadline,
+                "remote UUID {uuid} missing in SQLite"
+            );
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(!studio_session_saved(&laptop, &uuid));
+        client.send("\x03:shelltest\r");
+        wait_visible(&client, &mut screen, "pty-studio-studio");
+        client.send("\x1b[24~");
+        wait_visible(&client, &mut screen, "NORMAL");
+        client.send(":bothshells\r");
+        wait_visible(&client, &mut screen, "two-shells");
+        control.send(":removepeer\r");
+        wait_visible(&client, &mut screen, "only-local");
+        client.send(":backtoshell\r");
+        wait_visible(&client, &mut screen, "TERMINAL");
+        client.send("echo $((91000+373))\r");
+        wait_visible(&client, &mut screen, "91373");
+    }
+
     #[test]
     fn encrypted_workspace_keeps_views_independent_and_revokes_live_clients() {
         let host = Agent::new();
@@ -1131,6 +1320,7 @@ exec /bin/sh -c "$4"
             ClientFrame::Plugin(PluginMessage::PluginReply {
                 id: u64::MAX,
                 result: naive_protocol::PluginResult::Ok(serde_json::Value::Null),
+                unhandled: false,
             }),
         ] {
             bad.write_all(&frame::encode(&message).unwrap()).unwrap();

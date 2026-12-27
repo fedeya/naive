@@ -61,15 +61,27 @@ end
 
 local directory = environment("XDG_RUNTIME_DIR") or environment("TMPDIR") or "/tmp"
 if #directory > 60 then directory = "/tmp" end
-local prefix = ("%s/naive-nvim-%x-%x-"):format(directory:gsub("/+$", ""), os.time(), math.random(0, 0xffffff))
+local prefix = ("/naive-nvim-%x-%x-"):format(os.time(), math.random(0, 0xffffff))
 local count = 0
----@type table<string, string>
 local sockets = {}
 
+local function active_host()
+  if naive.role ~= "client" then return end
+  local session = naive.sessions.list({ active = true })[1]
+  return session and session.host
+end
+
+local function cache(host)
+  local key = host or false
+  sockets[key] = sockets[key] or {}
+  return sockets[key]
+end
+
 ---@param cwd string
+---@param host? string
 ---@return string
-local function normalize(cwd)
-  local home = environment("HOME")
+local function normalize(cwd, host)
+  local home = not host and environment("HOME")
   if home and (cwd == "~" or cwd:sub(1, 2) == "~/") then cwd = home .. cwd:sub(2) end
   return #cwd > 1 and cwd:gsub("/+$", "") or cwd
 end
@@ -85,12 +97,13 @@ local function listens(term, socket)
 end
 
 ---@param cwd string
+---@param host? string
 ---@return Naive.Terminal?
-local function running(cwd)
-  local socket = sockets[normalize(cwd)]
+local function running(cwd, host)
+  local socket = cache(host)[normalize(cwd, host)]
   if not socket then return end
   for _, term in ipairs(naive.terminals.list()) do
-    if listens(term, socket) then return term end
+    if term.host == host and listens(term, socket) then return term end
   end
 end
 
@@ -98,12 +111,13 @@ end
 ---@param cwd string
 ---@param args string[]
 ---@param split? Naive.Split
-local function start(command, cwd, args, split)
+---@param host? string
+local function start(command, cwd, args, split, host)
   count = count + 1
-  local socket = prefix .. count
-  naive.after_action(function() sockets[normalize(cwd)] = socket end)
+  local socket = (host and "/tmp" or directory:gsub("/+$", "")) .. prefix .. count
+  naive.after_action(function() cache(host)[normalize(cwd, host)] = socket end)
   naive.terminals.open({
-    cwd = cwd, split = split, command = launch(command, { "--listen", socket, table.unpack(args) }),
+    host = host or false, cwd = cwd, split = split, command = launch(command, { "--listen", socket, table.unpack(args) }),
   })
 end
 
@@ -111,16 +125,17 @@ end
 ---@param split? Naive.Split Without one, reveal its window or open a tab.
 function M.project(cwd, split)
   cwd = cwd or naive.projects.current()
-  local term = cwd and running(cwd)
+  local host = active_host()
+  local term = cwd and running(cwd, host)
   if term then return naive.terminals.open({ resource = term.resource, split = split }) end
   if not cwd then return naive.terminals.open({ command = { "nvim", "." }, split = split }) end
-  start("nvim", cwd, { "." }, split)
+  start("nvim", cwd, { "." }, split, host)
 end
 
 ---@param term Naive.Terminal
 ---@return boolean Whether links and M.project share this Neovim.
 function M.shared(term)
-  for _, socket in pairs(sockets) do
+  for _, socket in pairs(cache(term.host)) do
     if listens(term, socket) then return true end
   end
   return false
@@ -135,34 +150,38 @@ end
 ---@param command string
 ---@param path string
 ---@param position Naive.FilePosition
-local function neovim(command, path, position)
+---@param host? string
+local function neovim(command, path, position, host)
   local cwd = naive.projects.current() or path:match("^(.*)/") or "/"
-  local term = running(cwd)
+  local term = running(cwd, host)
   if not term then
     local args = { path }
     if position.line then table.insert(args, 1, "+" .. jump(position)) end
-    return start(command, cwd, args, "right")
+    return start(command, cwd, args, "right", host)
   end
   naive.terminals.open({ resource = term.resource, split = "right" })
   local steps = { "'stopinsert'", ("'drop ' . fnameescape('%s')"):format((path:gsub("'", "''"))) }
   if position.line then steps[3] = "'" .. jump(position) .. "'" end
-  local result = naive.system({
-    command:match("%S+"), "--server", sockets[normalize(cwd)],
+  local result = naive.host.system({
+    command:match("%S+"), "--server", cache(host)[normalize(cwd, host)],
     "--remote-expr", "execute([" .. table.concat(steps, ", ") .. "])",
-  }, { cwd = "/", timeout = 3000 })
+  }, { host = host, cwd = "/", timeout = 3000 })
   if result.error or result.code ~= 0 then
     naive.notify("Neovim did not open " .. path:match("[^/]*$") .. " · "
       .. (result.error or result.stderr:match("E%d+:[^\r\n]*") or "no answer"))
   end
 end
 
-local installed
-local function editor()
+local installed = {}
+local function editor(host)
   if M.command then return M.command end
-  if installed == nil then
-    installed = naive.system({ "sh", "-c", "command -v nvim" }, { cwd = "/" }).code == 0
+  local key = host or false
+  if installed[key] == nil then
+    local result = naive.host.system({ "sh", "-c", "command -v nvim" }, { cwd = "/", host = host })
+    if result.error then return end
+    installed[key] = result.code == 0
   end
-  return installed and "nvim" or nil
+  return installed[key] and "nvim" or nil
 end
 
 ---@param path string
@@ -170,11 +189,13 @@ end
 ---@return boolean
 function M.open(path, position)
   position = position or {}
-  local command = editor()
+  local host = active_host()
+  local command = editor(host)
+  if active_host() ~= host then return true end
   if not command then return false end
   local name = program(command)
   if name == "nvim" then
-    neovim(command, path, position)
+    neovim(command, path, position, host)
     return true
   end
   local arguments = position.line and M.arguments[name]
@@ -203,7 +224,9 @@ function M.open_link(link, position)
   elseif link:sub(1, 1) ~= "/" then
     return
   end
-  local file = naive.host.system({ "sh", "-c", inspect, "sh", path }, { cwd = "/", binary = true, timeout = 3000 })
+  local host = active_host()
+  local file = naive.host.system({ "sh", "-c", inspect, "sh", path }, { host = host, cwd = "/", binary = true, timeout = 3000 })
+  if host ~= active_host() then return true end
   if file.code == 3 then
     naive.notify("File not found · " .. link:gsub("^%./", ""))
     return true

@@ -268,6 +268,8 @@ pub enum PluginMessage {
     PluginReply {
         id: u64,
         result: PluginResult,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unhandled: bool,
     },
 }
 
@@ -436,6 +438,10 @@ pub enum DaemonReply {
         #[serde(default)]
         storage_failed: bool,
         host_label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_backend: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        backends: Vec<String>,
         capabilities: Vec<String>,
         providers: Vec<Provider>,
         sessions: Vec<SessionSummary>,

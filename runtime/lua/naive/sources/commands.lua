@@ -8,6 +8,7 @@ return {
     local items, side_index = {}, nil
     for i, command in ipairs(commands) do
       local text, detail = command.text, command.detail
+      if command.shortcut then detail = detail .. "  " .. command.shortcut end
       if text == "side" then
         side_index = i
         text = "side "

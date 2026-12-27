@@ -296,4 +296,67 @@ case("a streamed message keeps its search while it grows", function(app, press, 
   app:lua("stream:close()")
 end)
 
+local function line(app, y)
+  local rows = {}
+  for row in (app:screen() .. "\n"):gmatch("(.-)\n") do
+    rows[#rows + 1] = row
+  end
+  return rows[y + 1]
+end
+
+case("the search bar is one bright row with no labels", function(app, press, _, find, cell)
+  local x, y = find("row 12")
+  local fg, bg = cell(x, y)
+  local _, above = cell(40, 21)
+  press("/row")
+  assert(line(app, 22):find("^ / row *$"), app:screen())
+  for _, label in ipairs { "Search", "Enter", "Esc", "No matches", "╭" } do
+    assert(not app:screen():find(label, 1, true), label .. "\n" .. app:screen())
+  end
+  local _, bar = cell(59, 22)
+  assert(bar ~= bg and bar == select(2, cell(0, 22)), "the bar does not fill its row")
+  local open_fg, open_bg = cell(x + 5, y)
+  assert(fg == open_fg and bg == open_bg, "the document is dimmed")
+  assert(select(2, cell(40, 21)) == above and select(2, cell(40, 23)) == bg, "the bar is taller than one row")
+  press("zzz")
+  assert(line(app, 22):find("^ / rowzzz +No matches ?$"), app:screen())
+  press("<Esc>?Needle")
+  assert(line(app, 22):find("^ %? Needle *$"), app:screen())
+end)
+
+case("the search bar steps above a match on its row", function(app, press)
+  assert(line(app, 22):find("^row 23"), app:screen())
+  press("/row 23")
+  assert(line(app, 21):find("^ / row 23"), app:screen())
+  assert(line(app, 22):find("^row 23"), app:screen())
+end)
+
+case("the search bar stands out from a bright document in every scheme", function(app, press, _, find, cell)
+  app:lua([[
+    names = {}
+    for name in pairs(require("naive.ui.schemes")) do names[#names + 1] = name end
+    table.sort(names)
+  ]])
+  assert(app:lua("=#names") == "13", app:lua("=#names"))
+  local function rgb(hex)
+    return tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16)
+  end
+  for i = 1, 13 do
+    app:lua(("naive.colorscheme(names[%d])"):format(i))
+    app:wait(20)
+    local x, y = find("row 12")
+    local _, before = cell(x, y)
+    press("/zzz")
+    local _, page = cell(x, y)
+    local _, bar = cell(30, 22)
+    local r, g, b = rgb(page)
+    local u, v, w = rgb(bar)
+    local distance = math.abs(r - u) + math.abs(g - v) + math.abs(b - w)
+    local name = app:lua(("=names[%d]"):format(i))
+    assert(page == before, name .. " dims the document")
+    assert(distance >= 48, name .. ": the bar and the document differ by " .. distance)
+    press("<Esc>")
+  end
+end)
+
 assert(#failures == 0, "\n" .. table.concat(failures, "\n"))

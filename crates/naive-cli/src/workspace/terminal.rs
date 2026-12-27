@@ -183,6 +183,7 @@ impl Hub {
         app.register_terminal(
             id,
             naive_client::TerminalSpec {
+                host: None,
                 cwd: spec.cwd.clone(),
                 argv: spec.argv.clone(),
             },

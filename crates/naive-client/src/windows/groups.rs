@@ -224,7 +224,7 @@ impl App {
         self.view.mode = Mode::Terminal;
         if self.view.active != previous {
             self.view.previous = previous;
-            if let Some(session) = self.current() {
+            if let Some(session) = self.current().filter(|s| s.host.is_none()) {
                 self.view
                     .last_focused
                     .insert(session.project().to_owned(), session.id);
@@ -832,5 +832,35 @@ mod tests {
         app.close_window(right.get()).unwrap();
         assert!(app.set_window_resource(right.get(), first).is_err());
         assert_eq!(mount(&mut app).windows[0].0, left);
+    }
+
+    #[test]
+    fn resuming_a_mounted_terminal_does_not_redirect_a_local_project() {
+        use crate::{Command, TerminalPlacement, TerminalSpec};
+
+        let mut app = App::default();
+        app.open("/work".into());
+        let local = app.current().unwrap().id;
+        let remote = app.workspace_mut().restore_on_host(
+            Some("studio".into()),
+            "/work".into(),
+            naive_core::Record::new(),
+        );
+        app.dispatch(Command::Focus(remote));
+        app.show_new_terminal(
+            1,
+            TerminalSpec {
+                host: Some("studio".into()),
+                cwd: "/work".into(),
+                argv: vec![],
+            },
+            TerminalPlacement::Window,
+        )
+        .unwrap();
+        app.dispatch(Command::Focus(local));
+        assert!(app.resume_window(ResourceId::Terminal(1)));
+        assert_eq!(app.current().unwrap().id, remote);
+        app.open("/work".into());
+        assert_eq!(app.current().unwrap().id, local);
     }
 }

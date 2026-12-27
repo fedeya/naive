@@ -15,6 +15,7 @@ end
 ---@field text string Full command line after completion, without the colon.
 ---@field label string
 ---@field detail string
+---@field shortcut? string Key that runs the same action.
 ---@field current? boolean
 ---@field run? fun() Absent when another argument is needed.
 
@@ -126,7 +127,7 @@ function M.complete(text, options, prompt, draft, ctx)
       offer(text, {
         text = command.name .. (extend and " " or ""), label = command.name,
         run = command.args ~= true and command.run or nil,
-        detail = command.desc .. (hint and "  " .. hint or ""),
+        detail = command.desc, shortcut = hint,
       })
       ::continue::
     end

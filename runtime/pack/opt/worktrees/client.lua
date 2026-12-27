@@ -72,6 +72,7 @@ local function command(arg)
     choices[2] = "Run cleanup"
   end
   local choice = naive.ui.select(choices, {
+    preset = "select",
     header = row.size or "Size unavailable",
     prompt = row.path,
     action = "choose",

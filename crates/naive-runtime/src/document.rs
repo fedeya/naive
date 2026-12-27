@@ -54,6 +54,7 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
         display_row: reader.state.cursor.as_ref().map(|p| p.row),
         goal: reader.state.goal,
         find: reader.state.find,
+        page: (cmd.action == Op::Move).then_some(reader.height),
     };
     let out = lua.create_table()?;
     out.set("register", cmd.register.map(|ch| ch.to_string()))?;
@@ -121,9 +122,14 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
                 c.goal = None;
             }
             let target = cmd.target.primitive();
-            if cmd.action == Op::Move && matches!(target, "first" | "last" | "up" | "down") {
-                c.display_row = None;
-                out.set("reveal_line", true)?;
+            if cmd.action == Op::Move {
+                let logical = matches!(target, "first" | "last" | "up" | "down");
+                if logical {
+                    c.display_row = None;
+                }
+                if logical || matches!(target, "row_up" | "row_down") {
+                    out.set("reveal_line", true)?;
+                }
             }
             out.set("target", target)?;
         }

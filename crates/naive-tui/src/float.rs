@@ -4,11 +4,11 @@ use crossterm::event::{MouseEvent, MouseEventKind};
 use naive_client::{
     Bounds, Command, Float, FloatAction, FloatId, KeyMatch, Mode, Pointer, key_name,
 };
-use naive_ui::{FloatNode, FloatView, Line, Span};
+use naive_ui::{Border, FloatNode, FloatView, Line, Span};
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Position, Rect},
+    layout::{Margin, Position, Rect},
     style::{Style, Stylize},
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
@@ -78,7 +78,8 @@ pub fn draw(
             None
         }
     };
-    frame.render_widget(Block::new().bg(palette.bg("float")), area);
+    let surface = palette.bg(&view.background);
+    frame.render_widget(Block::new().bg(surface), area);
     for (index, (bounds, node)) in view.views.iter().enumerate() {
         let area = place(bounds);
         if area.is_empty() {
@@ -90,7 +91,28 @@ pub fn draw(
                 status,
                 footer,
                 style,
-            } => frame.render_widget(border(area, title, status, footer, style, palette), area),
+                border,
+            } => {
+                let labels = [title.as_slice(), status, footer];
+                let line = match border {
+                    Border::None => None,
+                    Border::Single => Some(BorderType::Plain),
+                    Border::Rounded => Some(BorderType::Rounded),
+                    Border::Double => Some(BorderType::Double),
+                };
+                let (block, area) = match line {
+                    Some(line) => (
+                        Block::bordered()
+                            .border_type(line)
+                            .border_style(palette.fg(style)),
+                        area,
+                    ),
+                    None => (Block::new(), area.inner(Margin::new(1, 0))),
+                };
+                let edges = if line.is_some() { 2 } else { 0 };
+                let room = area.width.saturating_sub(edges);
+                frame.render_widget(labelled(block, room, labels, palette), area);
+            }
             FloatNode::Rule => rule(frame, area, palette),
             FloatNode::Image {
                 thumbnail,
@@ -134,7 +156,7 @@ pub fn draw(
                         area,
                         *viewport,
                         thumbnail.clone(),
-                        palette.bg("float"),
+                        surface,
                     );
                     if *clickable {
                         hit = strip.hit_area(thumbnail.cell);
@@ -269,23 +291,15 @@ pub fn draw(
     dialog
 }
 
-fn border<'a>(
-    area: Rect,
-    title: &'a [Span],
-    status: &'a [Span],
-    footer: &'a [Span],
-    style: &str,
+/// Every border places the labels in the same cells.
+fn labelled<'a>(
+    mut block: Block<'a>,
+    room: u16,
+    labels: [&'a [Span]; 3],
     palette: &Palette,
 ) -> Block<'a> {
-    let mut block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(palette.fg(style));
-    let (title, status, footer) = (
-        palette.line(title),
-        palette.line(status),
-        palette.line(footer),
-    );
-    let room = usize::from(area.width.saturating_sub(2));
+    let [title, status, footer] = labels.map(|spans| palette.line(spans));
+    let room = usize::from(room);
     if title.width() + status.width() < room {
         block = block.title(status.right_aligned());
     }
@@ -297,12 +311,15 @@ fn border<'a>(
 
 fn rule(frame: &mut Frame, area: Rect, palette: &Palette) {
     let buffer = frame.buffer_mut();
-    let left = area.x.checked_sub(1).map(|x| (x, "├"));
+    let left = area.x.checked_sub(1).map(|x| (x, ["├", "╟"]));
     let mut color = palette.fg("line");
-    for (x, joint) in left.into_iter().chain([(area.right(), "┤")]) {
-        if let Some(cell) = buffer.cell_mut(Position::new(x, area.y))
-            && cell.symbol() == "│"
-        {
+    for (x, [single, double]) in left.into_iter().chain([(area.right(), ["┤", "╢"])]) {
+        if let Some(cell) = buffer.cell_mut(Position::new(x, area.y)) {
+            let joint = match cell.symbol() {
+                "│" => single,
+                "║" => double,
+                _ => continue,
+            };
             cell.set_symbol(joint);
             color = cell.fg;
         }
@@ -587,6 +604,97 @@ mod tests {
         assert_eq!(send(MouseEventKind::ScrollUp, 1, 3), None);
     }
 
+    #[test]
+    fn every_border_keeps_the_labels_in_the_same_cells() {
+        let rows = |border| framed(border, 12);
+        assert_eq!(
+            rows(Border::Single),
+            ["┌Name───1/2┐", "├──────────┤", "└───────Esc┘"]
+        );
+        assert_eq!(
+            rows(Border::Rounded),
+            ["╭Name───1/2╮", "├──────────┤", "╰───────Esc╯"]
+        );
+        assert_eq!(
+            rows(Border::Double),
+            ["╔Name═══1/2╗", "╟──────────╢", "╚═══════Esc╝"]
+        );
+        assert_eq!(
+            rows(Border::None),
+            [" Name   1/2 ", " ────────── ", "        Esc "]
+        );
+    }
+
+    #[test]
+    fn frames_narrower_than_their_border_still_draw() {
+        for border in [
+            Border::None,
+            Border::Single,
+            Border::Rounded,
+            Border::Double,
+        ] {
+            for width in 1..=3 {
+                let rows = framed(border, width);
+                assert_eq!(rows.len(), 3);
+                assert!(
+                    rows.iter()
+                        .all(|row| row.chars().count() == usize::from(width))
+                );
+            }
+        }
+    }
+
+    /// Paint a labelled frame of 3 rows around a rule.
+    fn framed(border: Border, width: u16) -> Vec<String> {
+        let bounds = Bounds {
+            x: 0,
+            y: 0,
+            width,
+            height: 3,
+        };
+        let label = |text: &str| {
+            vec![Span {
+                text: text.into(),
+                ..Default::default()
+            }]
+        };
+        let frame = FloatNode::Frame {
+            title: label("Name"),
+            status: label("1/2"),
+            footer: label("Esc"),
+            style: "accent".into(),
+            border,
+        };
+        let rule = Bounds {
+            x: 1,
+            y: 1,
+            width: width.saturating_sub(2),
+            height: 1,
+        };
+        let view = FloatView {
+            bounds,
+            dim: true,
+            background: "float".into(),
+            views: vec![(bounds, frame), (rule, FloatNode::Rule)],
+        };
+        let float = Float::new(Mode::Normal, String::new(), vec![]);
+        let mut terminal = Terminal::new(TestBackend::new(width, 3)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(
+                    frame,
+                    Layer::Active(&float),
+                    &view,
+                    &mut Editors::default(),
+                    &Palette(Default::default()),
+                );
+            })
+            .unwrap();
+        let cells = terminal.backend().buffer().content();
+        let text = |row: &[ratatui::buffer::Cell]| row.iter().map(|c| c.symbol()).collect();
+        cells.chunks(width.into()).map(text).collect()
+    }
+
     /// Paint wrapped text in a view of 6 columns and 2 rows.
     fn painted(offset: u16, from_end: bool) -> String {
         let bounds = Bounds {
@@ -614,6 +722,8 @@ mod tests {
         };
         let view = FloatView {
             bounds,
+            dim: true,
+            background: "float".into(),
             views: vec![(bounds, node)],
         };
         let float = Float::new(Mode::Normal, String::new(), vec![]);

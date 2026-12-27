@@ -1,5 +1,9 @@
 local t = require("test")
 
+local function reply(text)
+  naive.sessions.turns = function() return { { items = { { kind = "message", text = text } } } } end
+end
+
 t.it("lists distinct web links from the latest replies first and opens the selected URL", function(app)
   app:open("/work/project")
   local url = "https://example.org/wiki/A_(B)?a=1&b=$test#topic"
@@ -37,9 +41,7 @@ end)
 
 t.it("filters :links and reports browser errors on click", function(app)
   app:open("/work/project")
-  naive.sessions.turns = function()
-    return { { items = { { kind = "message", text = "https://a.test and **https://b.test**." } } } }
-  end
+  reply("https://a.test and **https://b.test**.")
   naive.system = function(argv)
     if argv[1] == "uname" then return { code = 0, stdout = "Linux\n" } end
     t.eq({ "xdg-open", "https://b.test" }, argv)
@@ -52,6 +54,21 @@ t.it("filters :links and reports browser errors on click", function(app)
   t.eq(1, #app:dialog().rows)
   app:click(1)
   t.eq("Cannot open link · No browser", app:notice())
+end)
+
+t.it("previews the whole link to tell similar ones apart", function(app)
+  app:open("/work/project")
+  local prefix = "https://example.org/" .. ("long/"):rep(20)
+  reply(prefix .. "one and " .. prefix .. "two")
+  app:feed(" u")
+  for _, size in ipairs({ { 120, 36 }, { 80, 24 } }) do
+    local dialog = assert(app:dialog(table.unpack(size)))
+    t.eq(2, #dialog.rows)
+    assert(not table.concat(dialog.rows):find("one", 1, true))
+    t.eq(prefix .. "one", table.concat(dialog.preview))
+  end
+  app:feed("<Down>")
+  t.eq(prefix .. "two", table.concat(assert(app:dialog(120, 36)).preview))
 end)
 
 t.it("leaves the picker closed without a session or supported links", function(app)
@@ -135,4 +152,57 @@ t.it("lets a plugin claim a link ahead of the defaults and unregister", function
   remove()
   links.open("test://case/17")
   t.eq({ "test", "external https://example.org", "external test://case/17" }, seen)
+end)
+
+t.it("keeps Neovim sockets and RPC on the session host for identical directories", function()
+  local editor = require("naive.editor")
+  naive.role = "client"
+  local host, opened, rpc
+  local terminals = {}
+  naive.sessions.list = function() return { { host = host } } end
+  naive.projects.current = function() return "/work" end
+  naive.terminals.list = function() return terminals end
+  naive.terminals.open = function(opts)
+    opened = opts
+    if opts.command then
+      terminals[#terminals + 1] = { host = host, command = opts.command, resource = #terminals + 1 }
+    end
+  end
+  naive.host.system = function(argv, opts)
+    rpc = { host = opts.host, socket = argv[3] }
+    return { code = 0 }
+  end
+  editor.command = "nvim"
+  editor.project()
+  host = "studio"
+  editor.project()
+  t.eq(2, #terminals)
+  assert(terminals[1].command[3] ~= terminals[2].command[3])
+  table.insert(terminals, 1, { command = terminals[2].command, resource = 3 })
+  editor.open("/work/main.lua")
+  t.eq(2, opened.resource)
+  table.remove(terminals, 1)
+  t.eq("studio", rpc.host)
+  t.eq(terminals[2].command[3], rpc.socket)
+  host = nil
+  editor.open("/work/local.lua")
+  t.eq(1, opened.resource)
+  t.eq(nil, rpc.host)
+  t.eq(terminals[1].command[3], rpc.socket)
+end)
+
+t.it("stops a remote link from falling through to a local opener when focus changes", function()
+  naive.role = "client"
+  local host = "studio"
+  naive.sessions.list = function() return { { host = host } } end
+  local editor = require("naive.editor")
+  editor.command = nil
+  naive.host.system = function(argv, opts)
+    t.eq("studio", opts.host)
+    if argv[3] == "command -v nvim" then host = nil end
+    return { code = 0, stdout = "text" }
+  end
+  naive.terminals.open = function() error("unexpected local editor") end
+  t.eq(true, editor.open_link("/work/main.lua", {}))
+  t.eq(nil, host)
 end)

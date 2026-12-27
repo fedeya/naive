@@ -120,7 +120,7 @@ fn titles(runtime: &mut Runtime, app: &mut App) -> Vec<String> {
     let rows = shown(runtime, app).rows;
     rows.iter()
         .step_by(2)
-        .map(|row| row.chars().skip(4).collect())
+        .map(|row| row.chars().skip(3).collect())
         .collect()
 }
 
@@ -962,6 +962,7 @@ fn worktree() -> (Runtime, App) {
 }
 
 fn tick(runtime: &mut Runtime, app: &mut App) {
+    runtime.expire_next_timer();
     runtime.update(app, Msg::Timer);
     while runtime
         .next_timer()
@@ -1377,6 +1378,7 @@ fn clearing_the_merge_listener_preserves_github_tracking() {
 fn github_settings_and_failed_lookups_leave_sessions_active() {
     let (_, mut app) = worktree();
     let mut disabled = parse("naive.g.github = false").unwrap().runtime;
+    disabled.expire_next_timer();
     disabled.update(&mut app, Msg::Timer);
     assert!(disabled.process_requests().is_empty());
     assert!(disabled.next_timer().is_none());
@@ -1548,7 +1550,7 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
         };
         assert_eq!(
             run(&mut rt, &mut app, switch),
-            Effect::Connect("claude".into())
+            Effect::Connect("claude".into(), None)
         );
         assert!(!app.current().unwrap().loading_older);
         let effect = composer(&mut rt, &mut app, "continue");

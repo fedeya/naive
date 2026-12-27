@@ -1004,6 +1004,7 @@ mod tests {
             crate::palette::Palette(theme.into())
         };
         let spec = TerminalSpec {
+            host: None,
             cwd: std::env::temp_dir(),
             argv: vec!["/bin/cat".into()],
         };
@@ -1029,6 +1030,7 @@ mod tests {
     #[test]
     fn bells_are_limited_and_notifications_keep_their_text() {
         let spec = TerminalSpec {
+            host: None,
             cwd: std::env::temp_dir(),
             argv: vec!["/bin/cat".into()],
         };
@@ -1077,6 +1079,7 @@ mod tests {
     #[test]
     fn a_running_program_gains_images_when_an_outer_terminal_draws_them() {
         let spec = TerminalSpec {
+            host: None,
             cwd: std::env::temp_dir(),
             argv: vec!["/bin/cat".into()],
         };
@@ -1109,6 +1112,7 @@ mod tests {
     #[tokio::test]
     async fn a_live_shell_sees_split_and_zoom_dimensions_without_restarting() {
         let spec = TerminalSpec {
+            host: None,
             cwd: std::env::temp_dir(),
             argv: vec![
                 "/bin/sh".into(),
@@ -1149,6 +1153,7 @@ mod tests {
             let (done, closed) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let spec = TerminalSpec {
+                    host: None,
                     cwd: std::env::temp_dir(),
                     argv: ["/bin/sh", "-c", script].map(Into::into).into(),
                 };
@@ -1170,6 +1175,7 @@ mod tests {
     async fn real_pty_runs_in_the_requested_directory_and_handles_input() {
         let cwd = std::env::temp_dir().canonicalize().unwrap();
         let spec = TerminalSpec {
+            host: None,
             cwd: cwd.clone(),
             argv: vec![
                 "/bin/sh".into(),
