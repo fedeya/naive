@@ -198,6 +198,14 @@ impl Scene {
         }
     }
 
+    pub fn document(&self, panel: PanelId) -> Option<&Mount> {
+        self.sources
+            .iter()
+            .find(|s| s.id == panel)?
+            .document
+            .as_ref()
+    }
+
     pub fn list_key(
         &self,
         app: &App,

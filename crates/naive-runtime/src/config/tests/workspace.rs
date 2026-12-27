@@ -2892,3 +2892,66 @@ fn document_patch_rejects_invalid_arrays_without_publishing() {
         assert(b:patch(1, { updated = {}, removed = { "item" } }) == 2)
     "#).unwrap();
 }
+
+#[test]
+fn document_drags_require_current_source_bytes_even_before_repaint() {
+    use naive_client::{DocumentPoint, DocumentSelection};
+    let mut runtime = parse(
+        r#"
+        local ui = naive.ui
+        local resource = naive.resources.create { render = function() end }
+        local b = naive.buffers.get_or_create(resource, "report")
+        function replace(text)
+          b:replace { {id="item", lines={{id="title", text=text}}} }
+        end
+        replace("a界🍊é")
+        ui.root(function() return ui.document {key="report", buffer=b} end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let pane = &runtime.compose(&mut app, 40, 12)[0];
+    let panel = pane.id;
+    let row = &pane.document.as_ref().unwrap().rows[0].geometry;
+    let point = |byte| DocumentPoint {
+        item: "item".into(),
+        line: "title".into(),
+        byte,
+        row_index: None,
+    };
+    let drag = |row: &naive_ui::SourceRow, byte| {
+        Command::SelectDocument(
+            panel,
+            Box::new(DocumentSelection {
+                generation: row.generation,
+                revision: row.revision,
+                anchor: point(1),
+                cursor: point(byte),
+            }),
+        )
+    };
+    let current = drag(row, 4);
+    let invalid = drag(row, 2);
+    let mut stale = current.clone();
+    if let Command::SelectDocument(_, range) = &mut stale {
+        range.revision += 1;
+    }
+    run(&mut runtime, &mut app, stale);
+    run(&mut runtime, &mut app, invalid);
+    assert_eq!(notification(&runtime), None);
+    runtime.lua.load("replace('changed')").exec().unwrap();
+    run(&mut runtime, &mut app, current);
+    assert_eq!(notification(&runtime), None);
+    let pane = &runtime.compose(&mut app, 40, 12)[0];
+    assert!(!app.visual_selection());
+    let fresh = drag(&pane.document.as_ref().unwrap().rows[0].geometry, 4);
+    run(&mut runtime, &mut app, fresh);
+    runtime.compose(&mut app, 40, 12);
+    assert!(!app.visual_selection());
+    runtime
+        .lua
+        .load(r#"assert(naive.registers.get().text == "hang")"#)
+        .exec()
+        .unwrap();
+}

@@ -43,7 +43,7 @@ impl Screen {
                 &mut self.app,
                 &mut Editors::default(),
                 &mut self.transcripts,
-                Appearance::default(),
+                Options::default(),
                 &mut self.runtime,
                 &mut Default::default(),
             );
@@ -318,7 +318,7 @@ fn lua_can_restyle_the_same_terminal_without_replacing_the_editor() {
                 &mut screen.app,
                 &mut Editors::default(),
                 &mut screen.transcripts,
-                Appearance::default(),
+                Options::default(),
                 &mut screen.runtime,
                 &mut Default::default(),
             );

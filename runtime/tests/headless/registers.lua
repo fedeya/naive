@@ -176,3 +176,23 @@ chat:lua([[
   assert(yanks[1].value.text == "Answer")
 ]])
 assert(chat:screen():find("Yanked 6 bytes into e", 1, true), chat:screen())
+
+local drag = naive.headless.new { width = 60, height = 12 }
+drag:open("/work/drag")
+drag:feed("<Esc>")
+drag:lua([[
+  naive.ui.root(function() return naive.ui.document { key = "report", buffer = log } end)
+]])
+press(drag, "ggvit")
+drag:lua([[assert(naive.ui.selection().anchor and exports == 0)]])
+drag:drag(0, 0, 2, 0)
+drag:wait(20)
+assert(drag:inspect().clipboard == "ask", tostring(drag:inspect().clipboard))
+drag:lua([[
+  local event = yanks[1].event
+  assert(#yanks == 1 and event.buffer == log and event.kind == "character")
+  assert(event.text == "ask" and yanks[1].value.text == "ask" and exports == 0)
+  assert(not naive.ui.selection().anchor)
+]])
+press(drag, '0v2l"ay')
+drag:lua([[assert(#yanks == 2 and naive.registers.get("a").text == "ask" and exports == 0)]])

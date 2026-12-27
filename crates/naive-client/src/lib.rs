@@ -191,7 +191,24 @@ pub enum InputAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentPoint {
+    pub item: String,
+    pub line: String,
+    pub byte: usize,
+    pub row_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentSelection {
+    pub generation: i64,
+    pub revision: u64,
+    pub anchor: DocumentPoint,
+    pub cursor: DocumentPoint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    SelectDocument(PanelId, Box<DocumentSelection>),
     ModalError(String),
     ToggleTerminal,
     EnterTerminal(WindowId),
@@ -273,6 +290,7 @@ pub enum Command {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    SelectDocument(PanelId, Box<DocumentSelection>),
     Selected(String),
     TranscriptAction(std::sync::Arc<str>),
     Activate(PanelId, Option<ItemId>, Option<u16>),
@@ -2143,6 +2161,21 @@ impl App {
             }
             Command::SelectText(text) if text.trim().is_empty() => {}
             Command::SelectText(text) => return Effect::Ui(UiEvent::Selected(text)),
+            Command::SelectDocument(panel, range) => {
+                if self.panel_available(panel)
+                    && self.view.float.is_none()
+                    && self
+                        .panels
+                        .get(panel)
+                        .and_then(|p| p.list.as_ref())
+                        .is_some_and(|list| {
+                            list.document == Some(range.generation)
+                                && list.wheel.unwrap_or_default() == 0
+                        })
+                {
+                    return Effect::Ui(UiEvent::SelectDocument(panel, range));
+                }
+            }
             Command::ReaderAction(panel, generation, ticket) => {
                 if self.panel() == panel
                     && self.focused_list().is_some_and(|list| {

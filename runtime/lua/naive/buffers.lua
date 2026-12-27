@@ -350,6 +350,15 @@ return function(lent, entry_for)
 
     frame.activate = spec.on_activate
 
+    local apply
+    function frame.drag(motion)
+      if not valid() then return end
+      policies[view] = nil
+      motion.kind, motion.find = motion.shape, reader.find
+      motion.anchor, motion.shape = nil, nil
+      apply(motion)
+    end
+
     function spec.input(sequence, row, operator, resume, range)
       if not valid() or row and row.id ~= reader.selected then return end
       local result = lent.source_input(view, sequence)
@@ -363,7 +372,10 @@ return function(lent, entry_for)
         if resume then resume() end
         return
       end
-      if not result then return end
+      if result then apply(result, operator, resume, range) end
+    end
+
+    function apply(result, operator, resume, range)
       if result.put then
         local event = naive.dispatch("put", {
           value = naive.registers.get(result.register), register = result.register,

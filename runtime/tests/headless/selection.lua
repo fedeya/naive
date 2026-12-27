@@ -225,3 +225,209 @@ eq(
     .. "A paragraph that wraps in a narrow window. After.",
   select("Name: alpha", "After.")
 )
+
+app = naive.headless.new({ width = 32, height = 18 })
+app:open("/work/source")
+app:feed("<Esc>")
+app:lua([[
+  local ui = naive.ui
+  local res = naive.resources.create { render = function() end }
+  doc = naive.buffers.get_or_create(res, "report")
+  local guide = ui.span("│ ", "muted")
+  local photo = { width = 2, height = 1, columns = 2, rows = 1, rgba = "/wAA/wAA//8=" }
+  local marker = { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted") }
+  doc:replace {
+    { id = "section", gutter = marker, lines = {
+      { id = "intro", text = "Café 界🍊 é wrapped across the next row", prefix = guide, continuation = guide },
+      { id = "rule", text = "", fill = ui.span("─", "muted") },
+      { id = "before", text = "Before" },
+      { id = "picture", media = {width_px=2, height_px=1, max_rows=4, alt="ALT"} },
+    } },
+    { id = "end", gutter = marker, folded = true, lines = {
+      { id = "last", text = "After" }, { id = "hidden", text = "hidden" },
+    } },
+  }
+  local function decorate(pos, width, cell)
+    if pos.row_index then return ui.image_rows(photo, width, 4, cell)[pos.row_index] end
+    return {suffix = ui.span("!", "muted")}
+  end
+  naive.keymap.set("n", "<CR>", function(ctx) clicked = ctx.target.line end, { buffer = doc, target = "item" })
+  naive.keymap.set({ "n", "x" }, "X", function(ctx)
+    position = { mode = ctx.mode, line = ctx.cursor.line, anchor = ctx.anchor, shape = ctx.shape }
+  end, { buffer = doc })
+  ui.root(function() return ui.document {key="report", buffer=doc, decorate=decorate, activate_on_click=true} end)
+]])
+local _, bottom = find("After")
+local source = "Café 界🍊 é wrapped across the next row\n\nBefore\nALT\nAfter"
+app:click(4, bottom)
+app:lua('assert(clicked == "last"); clicked = nil')
+app:feed("gg0vG$y")
+eq(source, copied())
+local function normal(line)
+  app:lua("position = nil")
+  app:feed("X")
+  app:lua(([[
+    assert(position.mode == "n" and not position.anchor and not position.shape)
+    assert(position.line == %q and not naive.ui.cursor().anchor)
+  ]]):format(line))
+end
+local function copied_drag(text, line)
+  eq(text, copied())
+  app:lua(([[
+    assert(not clicked)
+    local value = naive.registers.get()
+    assert(value.kind == "character" and value.text == %q)
+  ]]):format(text))
+  normal(line)
+end
+app:drag(0, 0, 25, bottom)
+copied_drag(source, "last")
+app:feed("k")
+normal("picture")
+app:feed("j")
+normal("last")
+local _, before = find("Before")
+app:click(4, before)
+app:lua('assert(clicked == "before"); clicked = nil')
+app:feed("gg0yiw")
+eq("Café", copied())
+app:drag(25, bottom, 0, 0)
+copied_drag(source, "intro")
+app:feed('0vG$o"ay')
+app:lua(('assert(naive.registers.get("a").text == %q)'):format(source))
+app:drag(0, before, 25, before)
+copied_drag("Before", "before")
+app:feed("0vjy")
+eq("Before\nALT", copied())
+app:drag(12, bottom - 1, 1, before + 1)
+copied_drag("ALT", "picture")
+app:feed("gg05lv3ly")
+local wide = "界🍊 é"
+eq(wide, copied())
+app:drag(10, 0, 14, 0)
+copied_drag(wide, "intro")
+app:drag(14, 0, 10, 0)
+copied_drag(wide, "intro")
+app:feed("05lv3l")
+for _, cancel in ipairs({ "Escape", "FocusLost" }) do
+  mouse("Down", 2, before)
+  mouse("Drag", 6, before)
+  if cancel == "Escape" then app:feed("<Esc>") else app:input("FocusLost") end
+  mouse("Up", 6, before)
+  eq(wide, copied())
+  app:lua(([[
+    local s = naive.ui.selection()
+    assert(s.anchor and s.text(s.items) == %q)
+    assert(naive.registers.get().text == %q)
+  ]]):format(wide, wide))
+end
+app:feed("<Esc>")
+mouse("Down", 4, 0)
+mouse("Drag", 7, before)
+app:lua("assert(not naive.ui.cursor().anchor); naive.ui.redraw()")
+eq(wide, copied())
+mouse("Up", 7, before)
+copied_drag(source:match("^(.-)\nALT"), "before")
+mouse("Down", 4, 0)
+mouse("Drag", 7, 0)
+app:lua([[doc:replace { { id="section", lines={ {id="intro", text="changed"} } } }]])
+mouse("Up", 7, 0)
+eq(source:match("^(.-)\nALT"), copied())
+app:lua("assert(not naive.ui.cursor().anchor)")
+app:lua([[
+  naive.ui.float { focusable = false, x = 2, y = 0, width = 3, height = 1, view = naive.ui.text("XXX") }
+]])
+find("XXX")
+app:drag(0, 0, 6, 0)
+copied_drag("changed", "intro")
+
+app = naive.headless.new({ width = 48, height = 12 })
+app:open("/work/space")
+app:feed("<Esc>")
+app:lua([[
+  local ui = naive.ui
+  local res = naive.resources.create { render = function() end }
+  local doc = naive.buffers.get_or_create(res, "short")
+  doc:replace {
+    { id = "short", lines = {
+      { id = "first", text = "PRECIOUS" },
+      { id = "second", text = "line" },
+      { id = "blank", text = "" },
+      { id = "last", text = "end" },
+    } },
+  }
+  ui.root(function() return ui.document { key = "short", buffer = doc } end)
+]])
+app:feed("gg0v$y")
+eq("PRECIOUS", copied())
+local function empty_drag(x, y, tx, ty)
+  app:drag(x, y, tx, ty)
+  eq("PRECIOUS", copied())
+  app:lua('assert(not naive.ui.cursor().anchor and naive.registers.get().text == "PRECIOUS")')
+end
+empty_drag(0, 5, 1, 5)
+empty_drag(7, 1, 4, 1)
+empty_drag(4, 3, 6, 6)
+empty_drag(0, 2, 3, 2)
+app:drag(3, 1, 0, 3)
+eq("e\n\ne", copied())
+app:lua("assert(not naive.ui.cursor().anchor)")
+
+local function background(x, y)
+  for col, row, _, _, bg in app:cells() do
+    if col == x and row == y then return bg end
+  end
+  error("missing cell")
+end
+app:drag(0, 1, 3, 1)
+eq("line", copied())
+app:lua("assert(not naive.ui.cursor().anchor)")
+eq(background(6, 1), background(0, 1))
+app:feed("0v$")
+local selected, plain = background(0, 1), background(6, 1)
+assert(plain ~= selected)
+mouse("Down", 0, 3)
+eq(selected, background(0, 1))
+mouse("Drag", 2, 3)
+eq(plain, background(0, 1))
+eq(plain, background(3, 1))
+eq(selected, background(0, 3))
+app:feed("<Esc>")
+mouse("Up", 2, 3)
+eq(selected, background(0, 1))
+eq(plain, background(0, 3))
+eq("line", copied())
+app:drag(0, 3, 2, 3)
+eq("end", copied())
+app:lua("assert(not naive.ui.cursor().anchor)")
+eq(plain, background(0, 1))
+eq(plain, background(0, 3))
+
+app = naive.headless.new({ width = 120, height = 24 })
+app:open("/work/focus")
+app:feed("<Esc>")
+app:lua([[
+  local res = naive.resources.create {
+    render = function(win) return naive.ui.document { key = "notes", buffer = win.primary } end,
+  }
+  local notes = naive.buffers.get_or_create(res, "notes")
+  notes:replace { { id = "a", lines = { { id = "title", text = "Drag here" } } } }
+  previous = naive.windows.current().id
+  naive.windows.open(notes, { split = "right" })
+]])
+app:lua([[
+  target = naive.windows.current().id
+  naive.windows.focus(previous)
+  local emit = naive.emit
+  naive.emit = function(name, event)
+    if name == "yank" then emitted = naive.windows.current().id end
+    return emit(name, event)
+  end
+  naive.on("yank", function() delivered = naive.windows.current().id end)
+]])
+app:lua("assert(previous ~= target and naive.windows.current().id == previous)")
+local dx, dy = find("Drag here")
+app:drag(dx + 12, dy, dx + 14, dy)
+app:lua("assert(naive.windows.current().id == previous and not emitted)")
+eq("Drag", select("Drag here", "Drag"))
+app:lua("assert(emitted == target and delivered == target, tostring(emitted)..'/'..tostring(delivered)..' vs '..target)")
