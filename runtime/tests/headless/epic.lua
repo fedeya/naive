@@ -477,13 +477,40 @@ do
   app:feed("<C-n>")
   app:type("Keep the highlights")
   shows("Keep the highlights")
+  app:lua([[
+    stop = naive.on("session.before_submit",function(event)
+      attempts = (attempts or 0) + 1
+      while not reject do naive.sleep(20) end
+      event.cancelled = true
+    end)
+  ]])
+  app:feed("<CR>")
+  app:wait(50)
+  shows("Sending…")
+  app:feed("<CR>")
+  app:lua("reject = true")
+  for _ = 1, 40 do
+    if app:screen():find("Reply unconfirmed",1,true) then break end
+    app:wait(25)
+  end
+  app:lua([[
+    local key = require("naive.epic").request_key("Open questions",question)
+    local source = naive.sessions.list({id=1})[1].links[key]
+    assert(attempts==1 and not naive.json.decode(source).answer,source)
+    local turns = naive.sessions.turns(2)
+    assert(#turns==3 and not turns[3].accepted and turns[3].status=="interrupted")
+    stop()
+  ]])
+  shows("Keep the highlights")
+  shows("Reply unconfirmed")
+  assert(not app:screen():find("You  Use the second pass",1,true),app:screen())
   app:feed("<CR>")
   app:wait(180)
   app:lua([[
     local turns = naive.sessions.turns(2)
-    assert(#turns==3 and turns[3].prompt:find(question,1,true) and turns[3].prompt:find("Use the second pass",1,true))
-    assert(turns[3].prompt:find("pass\nKeep the highlights",1,true),turns[3].prompt)
-    assert(turns[3].prompt_item.data.origin.kind=="epic.reply")
+    assert(#turns==4 and turns[4].prompt:find(question,1,true) and turns[4].prompt:find("Use the second pass",1,true))
+    assert(turns[4].prompt:find("pass\nKeep the highlights",1,true),turns[4].prompt)
+    assert(turns[4].prompt_item.data.origin.kind=="epic.reply")
     assert(naive.sessions.draft(1)=="Keep this draft")
     assert(#naive.sessions.turns(1)==1)
   ]])
@@ -493,9 +520,22 @@ do
   shows("You  Use the second pass")
   shows("Blocks  Final water render")
   shows("2 Second pass (recommended)")
+  app:lua([[
+    follow_up = naive.sessions.follow_up
+    naive.sessions.follow_up = function() end
+  ]])
   app:feed("ggjr2<CR>")
+  app:wait(150)
+  shows("Reply unconfirmed")
+  app:lua([[
+    naive.sessions.follow_up = follow_up
+    local key = require("naive.epic").request_key("Open questions",question)
+    local source = naive.sessions.list({id=1})[1].links[key]
+    assert(naive.json.decode(source).answer=="Use the second pass\nKeep the highlights",source)
+  ]])
+  app:feed("<CR>")
   app:wait(200)
-  app:lua('assert(naive.sessions.turns(2)[4].prompt:find("Second pass",1,true))')
+  app:lua('assert(naive.sessions.turns(2)[5].prompt:find("Second pass",1,true))')
   app:notify("reply", {session=2,text="OK"})
   shows("You  Second pass")
   app:feed("ggjr")
@@ -503,7 +543,7 @@ do
   app:lua('update(2,"Open questions",nil,question)')
   app:feed("<CR>")
   app:wait(220)
-  app:lua("assert(#naive.sessions.turns(2)==4)")
+  app:lua("assert(#naive.sessions.turns(2)==5)")
   assert(not app:screen():find("Which pass?", 1, true), app:screen())
   assert(not app:screen():find("Needs your decision", 1, true), app:screen())
   app:feed("ggjgd")

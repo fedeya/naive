@@ -66,6 +66,35 @@ local function accepts(session)
   return true
 end
 
+local function delivery(session, token)
+  local current = naive.sessions.list({ uuid = session.uuid })[1]
+  if not current or current.id ~= session.id then
+    return
+  end
+  local turns = naive.sessions.turns(current.id, session.busy and { last = 1 } or { last = 1, items = 0 })
+  local turn = turns and turns[1]
+  if not turn then
+    return
+  end
+  local function status(item)
+    local origin = item.data and item.data.origin
+    if origin and origin.kind == "epic.reply" and type(origin.data) == "table" and origin.data.token == token then
+      return item.status
+    end
+  end
+  if not session.busy then
+    return status(turn.prompt_item)
+  end
+  for _, item in ipairs(turn.items) do
+    if item.kind == "prompt" then
+      local state = status(item)
+      if state then
+        return state
+      end
+    end
+  end
+end
+
 function M.reply(target, compose)
   local session = resolve(target)
   if not session then
@@ -74,44 +103,52 @@ function M.reply(target, compose)
   if not accepts(session) then
     return
   end
-  local answer, cleanup = compose(session)
-  if not answer or not answer:find("%S") then
-    return
+  if not session.busy and not naive.sessions.turns(session.id, { last = 0 }) then
+    naive.sessions.load(session.id)
   end
-  local function send()
-    local current, coordinator = resolve(target)
+  compose(session, function(answer)
+    local current = resolve(target)
     if not current or current.id ~= session.id then
-      cleanup()
-      return changed()
+      changed()
+      return "changed"
     end
     if not accepts(current) then
-      cleanup()
       return
     end
     if not current.busy and not naive.sessions.turns(current.id, { last = 0 }) then
-      cleanup()
-      return naive.notify("History unavailable · reply not sent")
+      naive.notify("History unavailable · reply not sent")
+      return
     end
     local submit = current.busy and naive.sessions.steer or naive.sessions.follow_up
     local prompt = "Reply to this epic item:\n> " .. target.text:gsub("\n", "\n> ") .. "\n\n" .. answer
-    submit(current.id, prompt, { origin = { kind = "epic.reply", data = target.epic } })
-    naive.sessions.set_link(
-      coordinator.id,
-      target.key,
-      naive.json.encode {
-        uuid = current.uuid,
-        anchor = target.anchor,
-        blocks = target.blocks,
-        recommendation = target.recommendation,
-        options = target.options,
-        answer = answer,
-      }
-    )
-  end
-  if session.busy or naive.sessions.turns(session.id, { last = 0 }) then
-    return send()
-  end
-  naive.sessions.load(session.id, send)
+    local token = ("%x-%x"):format(os.time(), math.random(0, 0x7fffffff))
+    submit(current.id, prompt, { origin = { kind = "epic.reply", data = { epic = target.epic, token = token } } })
+    naive.sleep(0)
+    local state = delivery(current, token)
+    while state == "running" do
+      naive.sleep(100)
+      state = delivery(current, token)
+    end
+    if state ~= "completed" then
+      return
+    end
+    local _, coordinator = resolve(target)
+    if coordinator then
+      naive.sessions.set_link(
+        coordinator.id,
+        target.key,
+        naive.json.encode {
+          uuid = current.uuid,
+          anchor = target.anchor,
+          blocks = target.blocks,
+          recommendation = target.recommendation,
+          options = target.options,
+          answer = answer,
+        }
+      )
+    end
+    return "accepted"
+  end)
 end
 
 function M.jump(target)

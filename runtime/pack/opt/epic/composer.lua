@@ -15,7 +15,7 @@ on run argv
 end run
 ]]
 
-return function(session, target, editing)
+return function(session, target, editing, send)
   local title = "Reply to " .. naive.str.truncate(conversation.title(session), 36)
   local suggest = require("naive.defaults.completion"):provider {
     session = session,
@@ -30,6 +30,7 @@ return function(session, target, editing)
       end
     end
     local images = {}
+    local sending, failed
     local function cleanup(keep)
       for file, dir in pairs(images) do
         if not keep or not keep:find(file, 1, true) then
@@ -40,7 +41,7 @@ return function(session, target, editing)
       end
     end
     local function close()
-      cleanup()
+      cleanup(sending)
       done(nil)
     end
     local function cancel()
@@ -48,18 +49,39 @@ return function(session, target, editing)
       close()
     end
     local function submit()
-      if not text:find("%S") then
+      if sending or not text:find("%S") then
         return
       end
+      sending, failed = text, false
+      ui.redraw()
+      local result = send(option() or text)
+      if not ui.is_open(spec) then
+        if result ~= "accepted" then
+          cleanup()
+        end
+        return
+      end
+      local submitted = sending
+      sending = nil
+      if not result then
+        failed = true
+        return ui.redraw()
+      end
+      if result == "changed" then
+        return cancel()
+      end
+      cleanup(submitted)
       ui.close()
-      cleanup(text)
-      done(option() or text, cleanup)
+      done()
     end
     local function change(value)
-      text, index = value, 1
+      text, index, failed = value, 1, false
       matches = {}
     end
     local function image()
+      if sending then
+        return
+      end
       if naive.host.remote then
         return naive.notify("Use a path on the session host")
       end
@@ -69,10 +91,10 @@ return function(session, target, editing)
       end
       local file = naive.fs.join(dir, "paste.png")
       local result = naive.system({ "/usr/bin/osascript", "-e", paste, file }, { cwd = "/", timeout = 3000 })
-      if result.code ~= 0 or not ui.is_open(spec) then
+      if result.code ~= 0 or sending or not ui.is_open(spec) then
         naive.fs.remove(file)
         naive.fs.remove(dir)
-        if ui.is_open(spec) then
+        if not sending and ui.is_open(spec) then
           naive.notify("No PNG on the clipboard · image paste needs macOS")
         end
         return
@@ -83,7 +105,7 @@ return function(session, target, editing)
       ui.float(spec)
     end
     local function complete()
-      if matches[index] then
+      if not sending and matches[index] then
         spec.text = matches[index].text
         change(spec.text)
         ui.float(spec)
@@ -116,7 +138,11 @@ return function(session, target, editing)
         matches = text:find("@", 1, true) and suggest(text) or {}
         index = math.max(1, math.min(index, #matches))
         local hint = "Enter send · Esc cancel · Ctrl-N newline · Ctrl-V image"
-        if option() then
+        if sending then
+          hint = "Sending…"
+        elseif failed then
+          hint = "Reply unconfirmed · Enter retry · Esc cancel"
+        elseif option() then
           hint = "Enter send · " .. option()
         elseif matches[index] then
           hint = "Tab " .. matches[index].label .. " · " .. index .. "/" .. #matches
@@ -136,7 +162,8 @@ return function(session, target, editing)
               { width = 2 }
             ),
             ui.column {
-              ui.field { placeholder = title .. "…", height = 2 },
+              sending and ui.text(sending, { height = 2, wrap = true, from_end = true })
+                or ui.field { placeholder = title .. "…", height = 2 },
               ui.text({ { ui.span(naive.str.truncate(hint, math.max(1, width - 2)), "muted") } }, { height = 1 }),
             },
           },
@@ -145,7 +172,7 @@ return function(session, target, editing)
     }
     ui.float(spec)
     return function()
-      cleanup()
+      cleanup(sending)
       if ui.is_open(spec) then
         ui.close()
       end

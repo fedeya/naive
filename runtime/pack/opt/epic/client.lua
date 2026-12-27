@@ -490,7 +490,7 @@ local resource = {
           end, { buffer = buffer, target = "item", desc = desc })
         end
         action("r", "Reply to the requesting session", function(target, ctx)
-          requests.reply(target, function(session)
+          requests.reply(target, function(session, send)
             local projection = {}
             local source = ctx.target.item:gsub("^reply:", "")
             for _, item in ipairs(items) do
@@ -513,9 +513,8 @@ local resource = {
                 },
               },
             }
-            local answer, cleanup = compose(session, target, editing)
+            compose(session, target, editing, send)
             editing = nil
-            return answer, cleanup
           end)
         end)
         action("gd", "Go to the source of a question or review", requests.jump)

@@ -130,7 +130,7 @@ The session is now the coordinator. It [delegates independent deliverables](agen
 
 To track outcomes, keep each deliverable and its acceptance check in **Plan**. Use `[ ]` for work left to start, `[~]` for active work, `[!]` for a blocker and `[x]` for verified work. For example, replace `[~] Export — match the preview` with `[x] Export — match the preview` when the check passes. Keep completed items in the file. With at least one such marker, the heading counts verified deliverables and treats unmarked plan bullets as remaining work. Without markers it shows task counts. Closing a session never checks off an outcome.
 
-Under **Needs your decision** or **Reviews**, press `r` to expand the item and reply just below it. Type an answer or the number of an offered option. Press `Enter` to send or `Esc` to cancel. Your conversation draft, position and folds are preserved. The latest reply from this view stays below the request until it is removed.
+Under **Needs your decision** or **Reviews**, press `r` to expand the item and reply just below it. Type an answer or the number of an offered option. Press `Enter` to send or `Esc` to cancel. Your conversation draft, position and folds are preserved. The latest reply appears below the request once the provider accepts it. If delivery fails, the editor keeps your text for a retry.
 
 Use `Ctrl-n` for a new line and `@` for mentions. Use the arrow keys to select a suggestion and `Tab` to accept it. In local macOS sessions, `Ctrl-v` saves a clipboard PNG to a private temporary directory and appends its path. Canceling removes the file. Sending leaves the referenced file available to the agent.
 
