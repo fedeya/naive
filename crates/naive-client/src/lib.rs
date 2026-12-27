@@ -231,6 +231,7 @@ pub enum Command {
     ScrollList(PanelId, isize),
     Activate(PanelId, Option<ItemId>),
     ListKey(PanelId, String, Option<i64>),
+    ReaderAction(PanelId, i64, u64),
     Input(PanelId, InputAction),
     Alternate,
     Insert,
@@ -275,6 +276,7 @@ pub enum UiEvent {
     TranscriptAction(std::sync::Arc<str>),
     Activate(PanelId, Option<ItemId>, Option<u16>),
     ListKey(PanelId, String),
+    ReaderAction(u64),
     Input(PanelId, InputAction),
     Projects,
     NewSession,
@@ -1989,6 +1991,15 @@ impl App {
             }
             Command::SelectText(text) if text.trim().is_empty() => {}
             Command::SelectText(text) => return Effect::Ui(UiEvent::Selected(text)),
+            Command::ReaderAction(panel, generation, ticket) => {
+                if self.panel() == panel
+                    && self.focused_list().is_some_and(|list| {
+                        list.document == Some(generation) && list.wheel.unwrap_or_default() == 0
+                    })
+                {
+                    return Effect::Ui(UiEvent::ReaderAction(ticket));
+                }
+            }
             Command::ListKey(panel, keys, document) => {
                 if self.panel() == panel
                     && self.focused_list().is_some_and(|list| {

@@ -1,5 +1,9 @@
 local objects = require("naive.objects")
-local map = naive.keymap.set
+local function map(mode, keys, rhs, opts)
+  opts = opts or {}
+  if mode == "n" then opts.default = true end
+  naive.keymap.set(mode, keys, rhs, opts)
+end
 local windows = naive.windows
 
 local modal = require("naive.modal")

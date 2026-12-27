@@ -133,6 +133,52 @@ end
 local list_spec = naive.modal.list.spec
 naive.ui.selection, list_spec.position, list_spec.select = require("naive.ui.selection").new(lent.list)
 
+local context = {}
+function context:motion(to, shape, rule)
+  return { kind = "motion", last = to, shape = shape, rule = rule }
+end
+function context:range(first, last, shape, rule)
+  return { kind = "range", first = first, last = last, shape = shape, rule = rule }
+end
+function context:operator(run, opts)
+  assert(type(run) == "function")
+  return { kind = "operator", run = run, default = opts and opts.default }
+end
+function context:no_target() return {kind = "none"} end
+function context:handled() return {kind = "handled"} end
+function lent.key_context(ctx)
+  if ctx.anchor then ctx.selection = { anchor = ctx.anchor, head = ctx.cursor, shape = ctx.shape } end
+  return setmetatable(ctx, { __index = context })
+end
+
+function lent.key_action(run, ctx, valid, finish)
+  if valid and not valid() then return end
+  if ctx.host and ctx.host ~= "root" then
+    ctx.window = naive.windows.get(ctx.host)
+    if not ctx.window then return end
+  end
+  local result, last = naive.commands._invoke_key(run, ctx)
+  if not valid or valid() then
+    local apply = finish(ctx.reader and ctx.reader.result or result, last)
+    if apply then apply() end
+    if valid then lent.commit_reader(ctx) end
+  end
+end
+
+function lent.key_operator(run, ctx, value)
+  value.register = ctx.register
+  if not value.count then value.count, value.count_given = ctx.count, ctx.count_given end
+  value.source, value.buffer, value.revision = value.text, ctx.buffer, ctx.revision
+  run(value)
+end
+
+function lent.run_command(text)
+  for _, entry in ipairs(naive.commands.complete(text)) do
+    if entry.text == text and entry.run then entry.run(); return end
+  end
+  error("Unknown command: " .. text)
+end
+
 function naive.quit()
   request("quit", true)
 end
@@ -1040,6 +1086,7 @@ local function invoke(callback, requests, float, tool, ...)
   else
     ok, value = pcall(tasks._invoke, callback, ...)
   end
+  if ok and lent.finish_buffers then ok, value = pcall(lent.finish_buffers, value) end
   local result = pending
   pending, displayed, shown = nil, nil, nil
   if not ok then

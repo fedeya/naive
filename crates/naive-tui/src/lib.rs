@@ -250,7 +250,7 @@ impl Tui {
     fn update_preview(&mut self, previous: usize) -> bool {
         let current = self.pending.prefix().len();
         if current == 0 {
-            self.cancel_prefix();
+            self.preview_at = None;
             return self.hits.prefix_visible;
         }
         if previous == 0 && !self.appearance.key_preview_delay.is_zero() {
@@ -374,6 +374,8 @@ impl Tui {
                 workspace,
                 &mut self.children,
             );
+            self.pending.cancel_unfocused(app.panel());
+            self.editors.cancel_unfocused(app, self.hits.vim);
             if (self.press.is_some() || self.hits.completion.is_some())
                 && let Some(dialog) = &mut self.hits.dialog
                 && let [strip] = dialog.graphics.as_mut_slice()
@@ -386,8 +388,39 @@ impl Tui {
             if let Some(press) = &self.press {
                 press.draw(frame.buffer_mut(), &palette::Palette(workspace.theme()));
             }
-            let prefix = (self.preview_at.is_none() && !self.pending.prefix().is_empty())
-                .then(|| (self.pending.prefix(), self.pending.is_global()));
+            let draft = self.hits.vim == Some(app.panel());
+            let text_hint = if draft {
+                self.editors
+                    .vim(app)
+                    .and_then(|v| v.hint().map(|(p, o)| (p, o, v.visual())))
+            } else {
+                self.pending
+                    .hint()
+                    .map(|(p, o)| (p, o, app.visual_selection()))
+            };
+            let prefix = if self.preview_at.is_some() {
+                None
+            } else if let Some((prefix, o, x)) = &text_hint {
+                (!prefix.is_empty()).then_some(naive_ui::KeyPreview {
+                    prefix,
+                    global: false,
+                    text_mode: Some(if *o {
+                        "o"
+                    } else if *x {
+                        "x"
+                    } else {
+                        "n"
+                    }),
+                })
+            } else if !self.pending.prefix().is_empty() {
+                Some(naive_ui::KeyPreview {
+                    prefix: self.pending.prefix(),
+                    global: self.pending.is_global(),
+                    text_mode: None,
+                })
+            } else {
+                None
+            };
             let mut graphics = std::mem::take(match &mut self.hits.dialog {
                 Some(dialog) => &mut dialog.graphics,
                 None => &mut self.hits.graphics,
@@ -535,7 +568,27 @@ impl Tui {
 
     async fn next_input_command(&mut self, app: &mut App) -> Option<Command> {
         loop {
-            if self.hits.prefix_visible && self.pending.prefix().is_empty() {
+            if app.mode() == Mode::Normal && app.float().is_none() {
+                if let Some(ch) = self.pending.queued() {
+                    return self
+                        .pending
+                        .push_for(app, ch, |b| input::binding_command(app, &self.hits, b));
+                }
+                if self.hits.vim == Some(app.panel())
+                    && let Some(editor) = self.editors.vim(app)
+                    && let Some(ch) = editor.queued()
+                {
+                    let event = Event::Key(crossterm::event::KeyEvent::from(KeyCode::Char(ch)));
+                    return match editor.handle(app, &self.hits, &event) {
+                        Some(Edit::Changed(cmd)) => Some(cmd),
+                        _ => None,
+                    };
+                }
+            }
+            if self.hits.prefix_visible
+                && self.pending.prefix().is_empty()
+                && !self.editors.vim(app).is_some_and(|v| v.hint().is_some())
+            {
                 return None;
             }
             if self.is_attached()
@@ -718,7 +771,7 @@ impl Tui {
                     .iter()
                     .any(|layer| layer.area.contains((mouse.column, mouse.row).into()))
             {
-                if !self.pending.prefix().is_empty() && mouse.kind != MouseEventKind::Moved {
+                if self.pending.busy() && mouse.kind != MouseEventKind::Moved {
                     self.cancel_prefix();
                     return None;
                 }
@@ -823,7 +876,7 @@ impl Tui {
                 && key.modifiers == KeyModifiers::CONTROL
                 && (app.mode() == Mode::Insert
                     || app.visual_selection()
-                    || !self.pending.prefix().is_empty()
+                    || self.pending.busy()
                     || (self.hits.vim == Some(app.panel())
                         && self.editors.vim(app).is_some_and(|editor| editor.busy())))
             {
@@ -835,6 +888,11 @@ impl Tui {
                 && let Some(editor) = self.editors.vim(app)
                 && let Some(edit) = editor.handle(app, &self.hits, &event)
             {
+                if editor.hint().is_some() && !self.appearance.key_preview_delay.is_zero() {
+                    self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
+                } else {
+                    self.preview_at = None;
+                }
                 return match edit {
                     Edit::Changed(cmd) => Some(cmd),
                     Edit::Cursor => None,

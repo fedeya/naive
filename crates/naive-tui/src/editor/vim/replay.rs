@@ -2,11 +2,17 @@
 //! workspace shortcut, plugin operator or terminal through replay.
 use super::{Event, KeyCode, KeyEventKind, Vim};
 use crossterm::event::KeyEvent;
+use naive_ui::vim::Source;
+
+pub(super) enum Recorded {
+    Event(bool, Event),
+    Local(naive_client::ModalAction),
+}
 
 #[derive(Default)]
 pub(super) struct Changes {
-    recording: Vec<(bool, Event)>,
-    last: Vec<(bool, Event)>,
+    pub(super) recording: Vec<Recorded>,
+    last: Vec<Recorded>,
     pub(super) edited: bool,
 }
 
@@ -23,11 +29,16 @@ impl Vim {
         }
         if insert && self.changes.recording.is_empty() {
             self.changes.edited = false;
+            self.changes.recording.push(Recorded::Event(
+                false,
+                Event::Key(KeyEvent::from(KeyCode::Char('i'))),
+            ));
+        }
+        if insert || self.session.is_none() {
             self.changes
                 .recording
-                .push((false, Event::Key(KeyEvent::from(KeyCode::Char('i')))));
+                .push(Recorded::Event(insert, event.clone()));
         }
-        self.changes.recording.push((insert, event.clone()));
         let result = self.apply_key(insert, multiline, event);
         if result != Some(true) && !self.busy() {
             if result == Some(false) && self.changes.edited {
@@ -38,9 +49,9 @@ impl Vim {
         result
     }
 
-    pub(super) fn repeat_change(&mut self, multiline: bool) {
+    pub(super) fn repeat_change(&mut self, multiline: bool) -> Option<()> {
         if self.changes.last.is_empty() {
-            return;
+            return None;
         }
         let mut trial = Vim {
             state: self.state.clone(),
@@ -54,16 +65,41 @@ impl Vim {
             ..Vim::default()
         };
         let mut inserting = false;
-        for (expected, event) in &self.changes.last {
-            if *expected != inserting {
-                return;
+        for step in &self.changes.last {
+            match step {
+                Recorded::Event(expected, event) if *expected == inserting => {
+                    inserting = trial.apply_key(inserting, multiline, event)?;
+                }
+                Recorded::Local(cmd) if !inserting => {
+                    use naive_client::modal::{Op, Target};
+                    if matches!(
+                        cmd.action,
+                        Op::Repeat | Op::Operator | Op::Callback | Op::Yank
+                    ) {
+                        return None;
+                    }
+                    let mut cmd = cmd.clone();
+                    if matches!(cmd.target, Target::Span { .. }) {
+                        cmd = trial.grammar.clone()?.refresh(
+                            &cmd,
+                            &trial.state.text,
+                            trial.state.at,
+                            trial.visual,
+                        )?;
+                    }
+                    trial.copy_register = cmd.register;
+                    inserting = trial.execute(&cmd)?;
+                    if !inserting {
+                        trial.state.at = trial.state.text.normal(trial.state.at);
+                    }
+                }
+                _ => return None,
             }
-            let Some(next) = trial.apply_key(inserting, multiline, event) else {
-                return;
-            };
-            inserting = next;
         }
-        if !inserting && !trial.busy() && self.state.text != trial.state.text {
+        if inserting || trial.busy() {
+            return None;
+        }
+        if self.state.text != trial.state.text {
             self.inserting = false;
             self.replace(0, self.state.text.len(), &trial.state.text, false);
             self.changes.edited = false;
@@ -73,5 +109,6 @@ impl Vim {
             self.register = trial.register;
             self.register_kind = trial.register_kind;
         }
+        Some(())
     }
 }

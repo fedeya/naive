@@ -684,14 +684,28 @@ impl Scene {
     }
 }
 
-fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Result<Table> {
+fn key_context(runtime: &Runtime, app: &App, preview: naive_ui::KeyPreview) -> Result<Table> {
+    let naive_ui::KeyPreview {
+        prefix,
+        global,
+        text_mode,
+    } = preview;
     let lua = &runtime.lua;
     let matches = lua.create_table()?;
-    for (keys, desc) in app.keymap.continuations(prefix, global) {
-        let entry = lua.create_table()?;
-        entry.set("keys", keys)?;
-        entry.set("desc", desc)?;
-        matches.raw_push(entry)?;
+    if let Some(mode) = text_mode {
+        runtime.modal.text_hints(
+            app.focused_list().and_then(|l| l.document),
+            mode,
+            prefix,
+            &matches,
+        )?;
+    } else {
+        for (keys, desc) in app.keymap.continuations(prefix, global) {
+            let entry = lua.create_table()?;
+            entry.set("keys", keys)?;
+            entry.set("desc", desc)?;
+            matches.raw_push(entry)?;
+        }
     }
     let ctx = lua.create_table()?;
     ctx.set("prefix", prefix)?;
@@ -699,7 +713,9 @@ fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Resu
     ctx.set("visual", app.visual_selection())?;
     ctx.set("list", app.focused_list().is_some())?;
     ctx.set("matches", matches)?;
-    runtime.modal.preview(&ctx)?;
+    if text_mode.is_none() {
+        runtime.modal.preview(&ctx)?;
+    }
     Ok(ctx)
 }
 
@@ -948,7 +964,7 @@ impl Workspace for Runtime {
         app: &mut App,
         width: u16,
         height: u16,
-        prefix: Option<(&str, bool)>,
+        prefix: Option<naive_ui::KeyPreview>,
     ) -> (Vec<FloatView>, Option<std::time::Duration>) {
         if self
             .lent
@@ -968,8 +984,8 @@ impl Workspace for Runtime {
             ctx.set("height", height)?;
             ctx.set("elapsed_ms", self.started.elapsed().as_millis() as u64)?;
             ctx.set("dialog", app.float().is_some())?;
-            if let Some((prefix, global)) = prefix {
-                let keys = key_context(self, app, prefix, global)?;
+            if let Some(preview) = prefix {
+                let keys = key_context(self, app, preview)?;
                 keys.set("width", width)?;
                 keys.set("height", height)?;
                 ctx.set("keys", keys)?;

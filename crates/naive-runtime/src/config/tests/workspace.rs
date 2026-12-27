@@ -1490,7 +1490,7 @@ fn passive_views_fit_the_screen_without_opening_an_editor() {
 fn list_keys_are_local_and_can_move_the_cursor_by_id() {
     let config = parse(
         r#"
-        naive.keymap.set("n", "q", "quit")
+        naive.keymap.set("n", "q", "<Cmd>quit<CR>")
         local ui = naive.ui
         ui.root(function(ctx)
           return ui.row { ui.surface(ctx.surfaces.transcript), ui.list {
@@ -2143,7 +2143,7 @@ fn document_actions_require_the_presented_revision_and_reader() {
 
 #[test]
 fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() {
-    let mut runtime = parse(r#"
+    let config = parse(r#"
         local ui = naive.ui
         local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "large")
         local items = {}
@@ -2155,7 +2155,8 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
         ui.root(function() return ui.row {
           ui.document {key="a", buffer=b}, ui.document {key="b", buffer=b}
         } end)
-    "#).unwrap().runtime;
+    "#).unwrap();
+    let mut runtime = config.runtime;
     runtime
         .lua
         .load(
@@ -2169,6 +2170,7 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
         .call::<()>(runtime.lent.clone())
         .unwrap();
     let mut app = App::default();
+    app.keymap = config.keymap;
     let panes = runtime.compose(&mut app, 100, 25);
     let (a, b) = (panes[0].id, panes[1].id);
     run(&mut runtime, &mut app, Command::FocusPanel(a));
@@ -2176,9 +2178,18 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
     let start = runtime.lua.globals().get::<usize>("wraps").unwrap();
     assert!(start >= 40000);
     let key = |app: &App, keys: &str| {
-        Command::ListKey(a, keys.into(), app.focused_list().unwrap().document)
+        let mut pending = naive_client::PendingKeys::default();
+        let mut chars = keys.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let action = pending.push_for(app, ch, |_| panic!("unexpected workspace binding"));
+            if chars.peek().is_none() {
+                return action.expect("complete document command");
+            }
+            assert!(action.is_none());
+        }
+        panic!("empty sequence")
     };
-    let delayed = key(&app, "<CR>");
+    let delayed = key(&app, "\r");
     for _ in 0..20 {
         let next = key(&app, "j");
         run(&mut runtime, &mut app, next);
@@ -2187,13 +2198,13 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
     assert_eq!(runtime.lua.globals().get::<usize>("wraps").unwrap(), start);
     run(&mut runtime, &mut app, delayed);
     assert_eq!(notification(&runtime), None);
-    let other = key(&app, "<CR>");
+    let other = key(&app, "\r");
     run(&mut runtime, &mut app, Command::FocusPanel(b));
     run(&mut runtime, &mut app, other);
     assert_eq!(notification(&runtime), None);
     run(&mut runtime, &mut app, Command::FocusPanel(a));
     runtime.compose(&mut app, 100, 25);
-    let fresh = key(&app, "<CR>");
+    let fresh = key(&app, "\r");
     run(&mut runtime, &mut app, fresh);
     assert_eq!(notification(&runtime).as_deref(), Some("11"));
     let warm = std::time::Instant::now();

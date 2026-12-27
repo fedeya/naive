@@ -106,7 +106,7 @@ keys.tab = "<C-t>"
 To change the navigation bindings, map the bundled Lua actions directly.
 
 ```lua
-naive.keymap.del("n", "<leader>ab")
+naive.keymap.del("n", "<leader>ab", { default = true })
 naive.keymap.set("n", "<leader>ah", require("naive.side").parent)
 naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
 ```
@@ -541,7 +541,7 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 
 `<leader>` defaults to Space. A partial mapping opens a [key preview](ui.md#key-preview) after a short pause. `Esc` or an unmatched key clears it without executing a command or changing focus. In a prompt or filter, printable keys enter text.
 
-Use `<prefix>d` from any mode or run `:quit` or `:qa` in normal mode to [detach this terminal](server.md). To restore the old `q` shortcut, add `naive.keymap.set("n", "q", "quit")` to your `init.lua`.
+Use `<prefix>d` from any mode or run `:quit` or `:qa` in normal mode to [detach this terminal](server.md). To restore the old `q` shortcut, add `naive.keymap.set("n", "q", "<Cmd>quit<CR>")` to your `init.lua`.
 
 ### Panel focus
 
@@ -575,19 +575,19 @@ Most bundled shortcuts are registered in both maps. `<prefix>d` now detaches the
 
 ```lua
 naive.g.mapleader = ","
-naive.keymap.del("n", "<leader>n")
+naive.keymap.del("n", "<leader>n", { default = true })
 naive.keymap.set("n", "<leader>c", require("naive.pickers").new_session)
 ```
 
-The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) load before your config. Lua functions retain their local state across invocations. The previous string names `"projects.pick"` and `"sessions.new"` still work. For a custom action, pass a function directly. See [Lua pickers](ui.md#lua-pickers) for examples.
+The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) load before your config. Lua functions retain their local state across invocations. Migrate old command strings to `"<Cmd>projects.pick<CR>"` and `"<Cmd>sessions.new<CR>"`. In text modes, strings specify [key sequences](ui.md#text-mappings). For a custom action, pass a function directly. See [Lua pickers](ui.md#lua-pickers) for examples.
 
-The example above moves **New session** to `,c` in normal mode. The global shortcuts `<prefix>n` for a new session and `<prefix>c` for a shell tab stay in place. Omit the deletion to keep `,n` as an alias. The last binding for a command appears in shortcut hints. Within each map, when two sequences are identical or one is a prefix of the other, the later mapping replaces the earlier one. Complete commands run immediately.
+The example above moves **New session** to `,c` in normal mode. The global shortcuts `<prefix>n` for a new session and `<prefix>c` for a shell tab stay in place. Omit the deletion to keep `,n` as an alias. The last binding for a command appears in shortcut hints. Setting an identical key in the same layer replaces it. A complete command runs immediately and shadows longer keys in that layer until removed.
 
 To move left with `Ctrl-b` and restore the editor's default behavior for `Ctrl-h`, use these mappings.
 
 ```lua
-naive.keymap.del("n", "<C-h>")
-naive.keymap.set("n", "<C-b>", "panels.left")
+naive.keymap.del("n", "<C-h>", { default = true })
+naive.keymap.set("n", "<C-b>", "<Cmd>panels.left<CR>")
 ```
 
 A shortcut for the next session needing attention (`ga`) is planned.

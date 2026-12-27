@@ -84,6 +84,13 @@ pub enum ToolMode {
     Expanded,
 }
 
+#[derive(Clone, Copy)]
+pub struct KeyPreview<'a> {
+    pub prefix: &'a str,
+    pub global: bool,
+    pub text_mode: Option<&'static str>,
+}
+
 /// The renderer asks for one snapshot at the actual viewport size.
 pub trait Workspace {
     /// A minimal viewport obscures the split tree.
@@ -126,7 +133,7 @@ pub trait Workspace {
         app: &mut App,
         width: u16,
         height: u16,
-        prefix: Option<(&str, bool)>,
+        prefix: Option<KeyPreview>,
     ) -> (Vec<FloatView>, Option<std::time::Duration>);
 
     /// The blocks that a window shows. A new version invalidates cached turns.

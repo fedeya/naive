@@ -2,7 +2,7 @@
 //! or indexed by logical line with virtual newlines between adjacent lines.
 pub mod document;
 
-use naive_client::modal::{ModalAction, Shape};
+use naive_client::modal::{ModalAction, Op, Shape};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -23,6 +23,7 @@ pub struct Selection {
 
 pub trait Source {
     fn destination(&self, c: &mut Cursor, cmd: &ModalAction) -> Option<usize>;
+    fn column(&self, p: usize) -> usize;
     fn normal(&self, p: usize) -> usize {
         if p == self.line_end(p) && p > self.line_start(p) {
             self.before(p)
@@ -45,6 +46,42 @@ pub trait Source {
     /// Resolve a motion once, returning its operator range before clamping
     /// an exclusive end back to a normal-mode cursor.
     fn resolve(&self, c: &mut Cursor, cmd: &ModalAction) -> Option<Selection> {
+        if let naive_client::modal::Target::Span {
+            first,
+            last,
+            shape,
+            inclusive,
+            motion,
+        } = cmd.target
+        {
+            let (mut a, mut b) = (first.min(last), first.max(last));
+            if b > self.size() {
+                return None;
+            }
+            c.goal = None;
+            c.at = self.normal(last);
+            if !inclusive {
+                if a == b {
+                    return None;
+                }
+                b = match shape {
+                    Shape::Line => self.line_start(b).checked_sub(1)?,
+                    Shape::Block if self.column(a) == self.column(b) => return None,
+                    Shape::Block if self.column(a) > self.column(b) => {
+                        a = self.before(a);
+                        b
+                    }
+                    _ => self.before(b),
+                };
+                if b < a {
+                    return None;
+                }
+            }
+            if !motion {
+                c.at = self.normal(b);
+            }
+            return Some(self.visual(a, b, shape));
+        }
         let i = c.at;
         let target = cmd.target.primitive();
         let n = cmd.count.max(1);
@@ -93,7 +130,15 @@ pub trait Source {
                 motion(self, i, target, n)?
             }
         };
-        c.at = self.normal(dest);
+        let at = self.normal(dest);
+        if cmd.action == Op::Move {
+            match target {
+                "left" | "back" | "BACK" if at >= i => return None,
+                "right" | "word" | "WORD" | "end_word" | "END_WORD" if at <= i => return None,
+                _ => {}
+            }
+        }
+        c.at = at;
         let (a, b) = (i.min(dest), i.max(dest));
         Some(if linewise {
             self.visual(a, b, Shape::Line)
@@ -114,6 +159,9 @@ pub trait Source {
 }
 
 impl Source for str {
+    fn column(&self, p: usize) -> usize {
+        self[self.line_start(p)..p].width()
+    }
     fn destination(&self, c: &mut Cursor, cmd: &ModalAction) -> Option<usize> {
         let target = cmd.target.primitive();
         let count = cmd.count.max(1);
@@ -451,4 +499,59 @@ pub fn object(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod mapped_ranges {
+    use super::*;
+    use naive_client::modal::{Op, Target};
+
+    fn span(
+        source: &(impl Source + ?Sized),
+        first: usize,
+        last: usize,
+        shape: Shape,
+        inclusive: bool,
+    ) -> Selection {
+        let mut cmd = ModalAction::new(Op::Yank);
+        cmd.target = Target::Span {
+            first,
+            last,
+            shape,
+            inclusive,
+            motion: true,
+        };
+        source.resolve(&mut Cursor::default(), &cmd).unwrap()
+    }
+
+    #[test]
+    fn reverse_ranges_use_the_high_grapheme_or_line_for_the_end_rule() {
+        let draft = "a界\nsecond";
+        let mut doc = document::Document::default();
+        doc.append("a界".into(), 2);
+        doc.append("second".into(), 2);
+        for (shape, inclusive, expected) in [
+            (Shape::Character, false, "a界\n"),
+            (Shape::Character, true, "a界\ns"),
+            (Shape::Line, false, "a界"),
+            (Shape::Line, true, draft),
+        ] {
+            assert_eq!(&draft[span(draft, 5, 0, shape, inclusive).span], expected);
+            assert_eq!(doc.copy(&span(&doc, 5, 0, shape, inclusive)), expected);
+        }
+        assert_eq!(doc.checked_offset(0, 2), None);
+    }
+
+    #[test]
+    fn exclusive_block_omits_the_rightmost_column_on_either_line() {
+        let mut doc = document::Document::default();
+        doc.append("abcd".into(), 4);
+        doc.append("wxyz".into(), 4);
+        for (first, last) in [(0, 8), (3, 5), (8, 0)] {
+            assert_eq!(
+                doc.copy(&span(&doc, first, last, Shape::Block, false)),
+                "abc\nwxy"
+            );
+        }
+    }
 }

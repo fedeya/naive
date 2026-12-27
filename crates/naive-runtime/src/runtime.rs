@@ -519,6 +519,7 @@ impl Runtime {
                 },
             )?,
         )?;
+        modal.lent.replace(Some(lent.clone()));
         crate::document::install(&lua, &lent, modal.clone())?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
@@ -674,10 +675,18 @@ impl Runtime {
             let edit = edit?;
             let keys = edit.get::<String>(1)?;
             let mode = edit.get::<String>("mode")?;
-            if matches!(mode.as_str(), "x" | "o") {
+            if matches!(mode.as_str(), "x" | "o")
+                || edit.get::<bool>("motion")? && edit.get::<bool>("default")?
+            {
                 continue;
             }
             let action = match edit.get::<Value>(2)? {
+                Value::Function(_)
+                    if mode == "n"
+                        && (edit.get::<bool>("expr")? || edit.get::<bool>("motion")?) =>
+                {
+                    None
+                }
                 Value::Function(callback) if edit.get::<bool>("expr")? => {
                     let id = self.next_callback + added.len();
                     added.insert(id, callback);
@@ -702,19 +711,43 @@ impl Runtime {
                     continue;
                 }
                 Value::String(command) => {
-                    Some(Binding::named(&command.to_str()?).map_err(mlua::Error::runtime)?)
+                    let rhs = command.to_str()?;
+                    if mode == "t" && !rhs.starts_with("<Cmd>") {
+                        Some(Binding::named(&rhs).map_err(mlua::Error::runtime)?)
+                    } else if let Some(name) = rhs
+                        .strip_prefix("<Cmd>")
+                        .and_then(|s| s.strip_suffix("<CR>"))
+                    {
+                        if let Ok(binding) = Binding::named(name) {
+                            Some(binding)
+                        } else {
+                            let id = self.next_callback + added.len();
+                            added.insert(
+                                id,
+                                self.lent
+                                    .get::<Function>("run_command")?
+                                    .bind(name.to_string())?,
+                            );
+                            Some(Binding::Callback(id))
+                        }
+                    } else {
+                        None
+                    }
                 }
                 _ => None,
             };
             match mode.as_str() {
                 "i" => updated.set_insert(&keys, action.map(InsertAction::Run)),
                 "t" => updated.set_terminal(&keys, action),
-                _ => updated.set_binding(&keys, action),
+                _ => updated.set_layer(
+                    &keys,
+                    action,
+                    edit.get("default")?,
+                    edit.get(3)?,
+                    edit.get("repeat_ms")?,
+                ),
             }
             .map_err(mlua::Error::runtime)?;
-            if mode == "n" {
-                updated.configure(&keys, edit.get(3)?, edit.get("repeat_ms")?);
-            }
         }
 
         let mut callbacks = HashMap::new();
@@ -1413,6 +1446,10 @@ impl Runtime {
                 };
                 self.call(app, callback, value.as_ref())
             }
+            UiEvent::ReaderAction(id) => {
+                let run = self.modal.take_action(id)?;
+                self.call(app, run, ())
+            }
             UiEvent::ListKey(panel, keys) => {
                 let Some((callback, item)) = self.scene.list_key(app, panel, &keys) else {
                     return Ok(Effect::None);
@@ -1432,6 +1469,21 @@ impl Runtime {
             UiEvent::Projects => self.call(app, self.picker("projects")?, ()),
             UiEvent::NewSession => self.call(app, self.picker("new_session")?, ()),
             UiEvent::Modal(cmd, selection) => {
+                if let Some(ticket) = cmd.callback {
+                    let run = self.modal.take_action(ticket)?;
+                    let value = selection
+                        .map(|v| crate::modal::snapshot(&self.lua, v))
+                        .transpose()?;
+                    if let (Some(value), Some((start, end))) = (&value, cmd.span) {
+                        let range = self.lua.create_table()?;
+                        range.set("start", start)?;
+                        range.set("end", end)?;
+                        value.set("range", range)?;
+                        value.set("count", cmd.count.max(1))?;
+                        value.set("count_given", cmd.count != 0)?;
+                    }
+                    return self.call(app, run, value);
+                }
                 let args = crate::modal::Invocation {
                     list: app.focused_list().is_some(),
                     cmd,

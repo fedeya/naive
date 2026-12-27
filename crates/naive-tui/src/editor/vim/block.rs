@@ -101,7 +101,7 @@ impl Vim {
         let inserting = matches!(op, 'c' | 's' | 'I' | 'A');
         let put = matches!(op, 'p' | 'P');
         if !put && !matches!(op, 'I' | 'A') {
-            self.copied = true;
+            self.copied = Some((first, ranges.last().unwrap().end));
             self.register = copy(s, &ranges);
             self.register_kind = Kind::Block;
         }

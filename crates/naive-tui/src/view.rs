@@ -1671,7 +1671,11 @@ pub(super) mod tests {
                             &mut app,
                             width,
                             height,
-                            Some((prefix, false)),
+                            Some(naive_ui::KeyPreview {
+                                prefix,
+                                global: false,
+                                text_mode: None,
+                            }),
                         );
                         for view in views {
                             crate::float::draw(

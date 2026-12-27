@@ -40,6 +40,9 @@ pub struct Document {
 }
 
 impl Source for Document {
+    fn column(&self, p: usize) -> usize {
+        self.line(p).col(p)
+    }
     fn destination(&self, c: &mut Cursor, cmd: &ModalAction) -> Option<usize> {
         let i = c.at;
         let target = cmd.target.primitive();
@@ -168,6 +171,11 @@ impl Document {
     pub fn position(&self, p: usize) -> (usize, usize) {
         (self.row(p), p - self.line_start(p))
     }
+    pub fn checked_offset(&self, row: usize, byte: usize) -> Option<usize> {
+        let l = self.line(self.rows.get(row)?.start);
+        let p = l.base.checked_add(byte)?;
+        (p <= l.end() && l.stops[l.index(p)].0 == p).then_some(p)
+    }
     pub fn offset(&self, row: usize, byte: usize) -> Option<usize> {
         let r = self.rows.get(row)?;
         let l = self.line(r.start);
@@ -259,6 +267,33 @@ mod tests {
             target: Target::Primitive(name.into()),
             ..ModalAction::new(Op::Move)
         }
+    }
+
+    #[test]
+    fn cursor_steps_stop_at_grapheme_edges_but_operators_keep_the_exclusive_end() {
+        fn check(source: &(impl Source + ?Sized)) {
+            let mut c = Cursor::default();
+            for key in ["left", "back", "BACK"] {
+                assert!(source.resolve(&mut c, &command(key)).is_none(), "{key}");
+            }
+            let mut till = command("t");
+            till.argument = Some('界');
+            source.resolve(&mut c, &till).unwrap();
+            assert_eq!(c.at, 0);
+            source.resolve(&mut c, &command("right")).unwrap();
+            assert_eq!(c.at, 3);
+            for key in ["right", "word", "WORD", "end_word", "END_WORD"] {
+                assert!(source.resolve(&mut c, &command(key)).is_none(), "{key}");
+                let mut op = command(key);
+                op.action = Op::Yank;
+                assert_eq!(source.resolve(&mut c, &op).unwrap().span, 3..6, "{key}");
+            }
+        }
+        let text = "e\u{301}界";
+        let mut doc = Document::default();
+        doc.append(text.into(), 10);
+        check(text);
+        check(&doc);
     }
 
     #[test]

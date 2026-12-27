@@ -222,14 +222,14 @@ Naive reads `~/.config/naive/init.lua` when the [workspace starts](server.md#att
 
 ```lua
 naive.g.mapleader = ","
-naive.keymap.del("n", "<leader>p")
+naive.keymap.del("n", "<leader>p", { default = true })
 naive.keymap.set("n", "<leader>f", require("naive.pickers").projects)
 ```
 
 The two maps are independent. The example leaves `<prefix>p` bound to the project picker. To move the global shortcut too, add these lines.
 
 ```lua
-naive.keymap.del("n", "<prefix>p")
+naive.keymap.del("n", "<prefix>p", { default = true })
 naive.keymap.set("n", "<prefix>f", require("naive.pickers").projects)
 ```
 
@@ -241,6 +241,8 @@ Use [terminal mode](terminal.md#terminal-keybindings) to remap a Ctrl chord only
 naive.keymap.del("t", "<C-h>")
 naive.keymap.set("t", "<C-b>", "panels.left")
 ```
+
+In a draft or [document](ui.md#text-mappings), move by wrapped row with `naive.keymap.set("n", "j", "gj")`. Strings in normal, visual and operator-pending mappings now mean keys. Wrap old command names in `<Cmd>…<CR>`, for example `"<Cmd>panels.left<CR>"`, or pass a Lua function.
 
 To leave insert mode in the [Vim draft editor](ui.md#draft-inputs) by typing `jk` quickly, add this mapping to your own `init.lua`.
 

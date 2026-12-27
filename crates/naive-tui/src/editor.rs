@@ -70,6 +70,20 @@ impl Editors {
         ))
     }
 
+    pub fn cancel_unfocused(&mut self, app: &App, vim: Option<PanelId>) {
+        let active = app
+            .current()
+            .filter(|_| {
+                vim == Some(app.panel()) && app.float().is_none() && app.mode() == Mode::Normal
+            })
+            .map(|s| s.id);
+        for (session, editor) in &mut self.modal {
+            if Some(*session) != active {
+                editor.reset_keys();
+            }
+        }
+    }
+
     pub fn prune(&mut self, app: &App) {
         self.fields.retain(|id, _| app.panels.get(*id).is_some());
     }

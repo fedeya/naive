@@ -48,6 +48,13 @@ function M.add(name, run, opts)
   }
 end
 
+function M._invoke_key(run, ctx)
+  for _, command in ipairs(commands) do
+    if command.run == run then run(); return end
+  end
+  return run(ctx)
+end
+
 ---Use the first named command as a fallback label for a shortcut.
 ---@param run function
 ---@return string?

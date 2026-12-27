@@ -248,7 +248,7 @@ impl UserData for TestApp {
             |lua, this, (prefix, global, width, height): (String, Option<bool>, Option<u16>, Option<u16>)| {
                 let (views, _) = this.runtime.passive_floats(
                     &mut this.app, width.unwrap_or(90), height.unwrap_or(16),
-                    Some((&prefix, global.unwrap_or(false))),
+                    Some(naive_ui::KeyPreview{prefix:&prefix, global:global.unwrap_or(false),text_mode:None}),
                 );
                 this.check_error()?;
                 let Some(view) = views.last() else { return Ok(None) };
