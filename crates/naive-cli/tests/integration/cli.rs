@@ -629,6 +629,20 @@ exec /bin/sh -c "$4"
             self.wait(&STANDARD.encode(header));
         }
 
+        fn reopened_approval(&self) -> ghostty_vt::Terminal {
+            let marker = "\x1b[?1049h";
+            let output = self.wait(marker);
+            let mut grid = screen();
+            grid.vt_write(output.split_once(marker).unwrap().1.as_bytes());
+            wait_screen(
+                self,
+                &mut grid,
+                "restored first-reply and pending approval",
+                |visible| visible.contains("first-reply") && visible.contains("Continue?"),
+            );
+            grid
+        }
+
         fn restart(&mut self) {
             self.send("\x1b");
             std::thread::sleep(Duration::from_millis(200));
@@ -719,7 +733,7 @@ exec /bin/sh -c "$4"
         for _ in 0..2 {
             terminal.send(":lua naive.system({'sleep', '0.5'}, {cwd = '/'}, function() end)\r");
             terminal.send(":restart\r");
-            terminal.wait_reopened("first-reply");
+            terminal.reopened_approval();
             assert!(Agent::alive(&pid));
         }
         terminal.send(" ay");
@@ -2200,8 +2214,7 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
         terminal.send(":restart\r");
-        let mut grid = screen();
-        wait_visible(&terminal, &mut grid, "first-reply");
+        let mut grid = terminal.reopened_approval();
         assert!(Agent::alive(&pid));
         terminal.send(" ay");
         wait_visible(&terminal, &mut grid, &format!("end-{pid}"));
