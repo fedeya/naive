@@ -2,6 +2,9 @@ local dispatcher = require("naive.rpc")
 local worker = naive --[[@as Naive.Worker]]
 local transcript = require("naive.backends.acp.transcript")
 local empty = worker.json.decode("[]")
+local suggestion_prompt = "Predict what the user would type next in their language and style. "
+  .. "Return only their message in fewer than 20 words, or nothing if there is no clear next step. "
+  .. "Ignore automated messages. Do not use tools."
 
 local ordered = require("naive.backends.servers")
 local private = require("naive.backends.private")
@@ -62,12 +65,46 @@ local function options(config, keys, agent)
   return specs
 end
 
-local function close(state)
-  state.closed = true
-  state.process:close()
+local function lowest_reasoning(config, key)
+  if type(config) ~= "table" or type(key) ~= "string" then return nil end
+  for _, option in ipairs(config) do
+    if option.id == key and option.type == "select" and type(option.options) == "table" then
+      local available = {}
+      for _, entry in ipairs(option.options) do
+        for _, value in ipairs(entry.options or { entry }) do
+          if type(value.value) == "string" then available[value.value] = true end
+        end
+      end
+      local target = available.none and "none" or (available.low and "low" or nil)
+      if target and option.currentValue ~= target then return target end
+      return nil
+    end
+  end
+  return nil
 end
 
-local function suggest_title(state, title)
+local function clean_fork(state, cleanup)
+  local fork_id = state.fork_cleanup
+  if not fork_id then return end
+  state.fork_cleanup = nil
+  if cleanup then cleanup(fork_id) end
+end
+
+local function close(state, cleanup)
+  if not state.closed then
+    state.closed = true
+    state.process:close()
+  end
+  clean_fork(state, cleanup)
+end
+
+local function maybe_close(state, cleanup)
+  if state.closed or not state.finished or state.suggesting then return end
+  local remaining = state.title_deadline and state.title_deadline - os.time()
+  if not remaining or remaining <= 0 then close(state, cleanup) end
+end
+
+local function suggest_title(state, title, cleanup)
   if not state.title_deadline or os.time() > state.title_deadline then return end
   if type(title) ~= "string" or not title:find("%S") then return end
   if not state.started then
@@ -77,19 +114,20 @@ local function suggest_title(state, title)
   state.run:title(title)
   if not state.run.wants_title then
     state.title_deadline = nil
-    if state.finished then close(state) end
+    maybe_close(state, cleanup)
   end
 end
 
-local function accepted(state)
-  if state.delivery then
-    state.delivery()
-    state.delivery = nil
+local function accepted(state, confirm_delivery, cleanup)
+  if state.delivery and confirm_delivery ~= false then
+    local done = state.delivery
+    state.delivery, state.delivery_seq = nil, nil
+    done()
   end
   if state.sent and not state.started then
     state.started = true
     state.run:started(state.id)
-    if state.early_title then suggest_title(state, state.early_title) end
+    if state.early_title then suggest_title(state, state.early_title, cleanup) end
   end
 end
 
@@ -97,11 +135,11 @@ local function cancel_request(rpc, id)
   rpc:reply(id, { outcome = { outcome = "cancelled" } })
 end
 
-local function permission(state, params, id, name)
+local function permission(state, params, id, name, cleanup)
   if not state.sent or state.cancelled or state.id ~= params.sessionId then
     return cancel_request(state.rpc, id)
   end
-  accepted(state)
+  accepted(state, state.inflight == 1, cleanup)
   local request = "permission-" .. id
   local actions, values = {}, {}
   local shortcuts = { allow_once = "approve", reject_once = "decline" }
@@ -125,8 +163,10 @@ local function permission(state, params, id, name)
   })
 end
 
-local function connect(agent)
+local function connect(agent, flags)
+  flags = flags or {}
   local name = agent.name
+  local cleanup = agent.cleanup
   local keys = { mode = "mode", model = "model", [agent.reasoning] = "reasoning" }
   local order = { "mode", "model", agent.reasoning }
   local api, runs = {}, {}
@@ -160,17 +200,32 @@ local function connect(agent)
         if not state.closed then receive(message) end
       end,
       on_exit = function(exit)
+        clean_fork(state, cleanup)
         if not state.closed and not state.finished then fail(exit.error or name .. " closed the connection") end
       end,
     })
 
-    rpc:on("session/request_permission", function(params, id) permission(state, params, id, name) end)
+    rpc:on("session/request_permission", function(params, id) permission(state, params, id, name, cleanup) end)
     rpc:on("session/update", function(params)
+      if state.fork_id and params.sessionId == state.fork_id then
+        local update = params.update
+        local event = update.sessionUpdate
+        if event == "agent_message_chunk" then
+          local block = update.content
+          if type(block) == "table" and block.type == "text" and type(block.text) == "string" then
+            state.suggestion_parts[#state.suggestion_parts + 1] = block.text
+          end
+        elseif event == "tool_call" and not state.fork_aborted then
+          state.fork_aborted = true
+          state.rpc:notify("session/cancel", { sessionId = state.fork_id })
+        end
+        return
+      end
       if params.sessionId ~= state.id then return end
       local update = params.update
       local event = update.sessionUpdate
       if event == "session_info_update" then
-        suggest_title(state, update.title)
+        suggest_title(state, update.title, cleanup)
       elseif event == "usage_update" then
         local used, limit = update.used, update.size
         if state.run and type(used) == "number" and type(limit) == "number" and limit > 0 then
@@ -182,7 +237,7 @@ local function connect(agent)
         configure(state, update.configOptions)
       elseif state.turns or state.sent then
         if event == "agent_message_chunk" or event == "agent_thought_chunk" or event == "tool_call" then
-          accepted(state)
+          accepted(state, state.inflight == 1, cleanup)
         end
         transcript.update(state, update)
       end
@@ -196,6 +251,8 @@ local function connect(agent)
       local meta = result._meta or {}
       state.can_steer = meta.steering and meta.steering.supported
       local capabilities = result.agentCapabilities.sessionCapabilities or {}
+      state.can_fork = capabilities.fork ~= nil
+      state.can_close = capabilities.close ~= nil
       local method = "session/new"
       if native_id then
         if not state.turns then state.run:progress("resuming") end
@@ -224,6 +281,58 @@ local function connect(agent)
     end)
   end
 
+  local function start_suggestion(state)
+    state.suggesting = true
+    state.suggestion_parts = {}
+    local function done(text)
+      if not state.suggesting then return end
+      state.suggesting = false
+      if type(text) == "string" and text:find("%S") then
+        state.run:signal { kind = "prompt_suggestion", text = text }
+      end
+      local fork_id = state.fork_id
+      state.fork_id = nil
+      if fork_id and state.can_close and not state.closed then
+        state.rpc:request("session/close", { sessionId = fork_id }, function()
+          maybe_close(state, cleanup)
+          clean_fork(state, cleanup)
+        end)
+      else
+        maybe_close(state, cleanup)
+        clean_fork(state, cleanup)
+      end
+    end
+    state.rpc:request("session/fork", {
+      cwd = state.directory, sessionId = state.id, mcpServers = empty,
+    }, function(response, err)
+      if err or state.closed or type(response) ~= "table" or type(response.sessionId) ~= "string" then
+        return done()
+      end
+      local fork_id = response.sessionId
+      state.fork_id, state.fork_cleanup = fork_id, fork_id
+      local function ask()
+        state.rpc:request("session/prompt", {
+          sessionId = fork_id, prompt = { { type = "text", text = suggestion_prompt } },
+        }, function(result, failure)
+          if failure or state.fork_aborted or type(result) ~= "table" or result.stopReason ~= "end_turn" then
+            return done()
+          end
+          done(table.concat(state.suggestion_parts))
+        end)
+      end
+      local level = lowest_reasoning(response.configOptions, agent.reasoning)
+      if level then
+        state.rpc:request("session/set_config_option", {
+          sessionId = fork_id, configId = agent.reasoning, value = level,
+        }, function()
+          if not state.closed then ask() end
+        end)
+      else
+        ask()
+      end
+    end)
+  end
+
   function api.respond(run, request, action)
     local state = runs[run]
     local pending = state and state.requests[request]
@@ -236,11 +345,11 @@ local function connect(agent)
   local function replay(id, done, cwd)
     local state = { id = id, turns = {}, is_instructions = agent.is_instructions }
     start(state, cwd, id, nil, function()
-      close(state)
+      close(state, cleanup)
       transcript.flush(state)
       done(state.turns)
     end, function(reason)
-      close(state)
+      close(state, cleanup)
       done(nil, reason)
     end)
   end
@@ -253,8 +362,13 @@ local function connect(agent)
 
   function api.steer(run, text, done)
     local state = runs[run]
-    if not state or not state.started or state.cancelled or state.pending then
+    if not state or not state.started or state.cancelled or state.pending or state.delivery then
       return done(name .. " cannot accept input right now")
+    end
+    if agent.steering == "prompt" then
+      transcript.flush(state)
+      state.prompt(text, done, false)
+      return
     end
     local pending = { text = text, done = done, waiting = state.can_steer }
     state.pending = pending
@@ -304,32 +418,44 @@ local function connect(agent)
     local shared = agent.servers and agent.servers(integration)
     private.learn({ server = integration and integration.server, servers = shared })
     local state = {
-      servers = shared, run = run, requests = {}, tools = {}, serial = 0,
+      servers = shared, run = run, requests = {}, tools = {}, serial = 0, prompt_seq = 0, inflight = 0,
       full = level == "full", allow_once = level == "full" and not agent.full_flag,
     }
     runs[run] = state
 
     local function finish(status, reason)
+      if state.finished then return end
       runs[run] = nil
       for _, pending in pairs(state.requests) do cancel_request(state.rpc, pending.id) end
       state.finished, state.sent = true, false
       transcript.flush(state)
       run:finish(status, reason)
-      local remaining = state.title_deadline and state.title_deadline - os.time()
-      if status == "completed" and remaining and remaining > 0 then
+      if status == "completed" and flags.prompt_suggestions == true and run.from_draft
+          and state.can_fork and state.id and not state.cancelled then
+        start_suggestion(state)
+      end
+      local remaining = state.title_deadline and state.title_deadline - os.time() or 0
+      if state.suggesting then remaining = math.max(remaining, 20) end
+      if status == "completed" and remaining > 0 then
         state.process:close_after(remaining * 1000)
       else
-        close(state)
+        close(state, cleanup)
       end
       if agent.locate then agent.locate(state) end
     end
 
     state.finish = finish
-    local function prompt(message)
+    local function prompt(message, delivery, with_instructions)
       if not state.sent and not native_id and run.wants_title then state.title_deadline = os.time() + 45 end
       state.sent = true
+      state.prompt_seq = state.prompt_seq + 1
+      local seq = state.prompt_seq
+      state.inflight = state.inflight + 1
+      if delivery then
+        state.delivery, state.delivery_seq = delivery, seq
+      end
       local blocks = { { type = "text", text = message } }
-      if integration and integration.instructions then
+      if with_instructions and integration and integration.instructions then
         local instructions = integration.instructions
         if agent.format_instructions then instructions = agent.format_instructions(instructions) end
         table.insert(blocks, {
@@ -337,10 +463,33 @@ local function connect(agent)
         })
       end
       state.rpc:request("session/prompt", { sessionId = state.id, prompt = blocks }, function(result, err)
+        state.inflight = state.inflight - 1
+        if state.finished then return end
         if state.cancelled then return finish("interrupted") end
-        if err then return finish("failed", problem(name, err)) end
+        if seq < state.prompt_seq then
+          if not err and result.stopReason == "end_turn" then
+            transcript.flush(state)
+            if state.delivery and state.delivery_seq == state.prompt_seq and not result.usage then
+              accepted(state, true, cleanup)
+            end
+          end
+          return
+        end
+        if err then
+          if state.delivery and state.delivery_seq == seq then
+            local done = state.delivery
+            state.delivery, state.delivery_seq = nil, nil
+            done(problem(name, err))
+            if state.inflight > 0 then
+              state.prompt_seq = seq - 1
+              return
+            end
+            return finish("completed")
+          end
+          return finish("failed", problem(name, err))
+        end
         if result.stopReason == "cancelled" then return finish("interrupted") end
-        accepted(state)
+        accepted(state, true, cleanup)
         if result.stopReason ~= "end_turn" then return finish("failed", name .. " stopped · " .. result.stopReason) end
         local function advance()
           state.ended = nil
@@ -348,17 +497,17 @@ local function connect(agent)
           local pending = state.pending
           state.pending = nil
           transcript.flush(state)
-          state.delivery = pending.done
-          prompt(pending.text)
+          prompt(pending.text, pending.done, true)
         end
         if state.pending and state.pending.waiting then state.ended = advance else advance() end
       end)
       run:progress("working")
     end
+    state.prompt = prompt
 
     local function apply(index)
       local key = order[index]
-      if not key then return prompt(text) end
+      if not key then return prompt(text, nil, true) end
       local wanted = chosen[keys[key]]
       if key == agent.reasoning and not state.settings[key] then return apply(index + 1) end
       if not wanted or wanted == "current" or state.settings[key] == wanted then
@@ -388,6 +537,6 @@ return function(agent)
   return {
     program = agent.program,
     capabilities = { history = true, interrupt = true, respond = true, steer = true },
-    connect = function() return connect(agent) end,
+    connect = function(_, flags) return connect(agent, flags) end,
   }
 end
