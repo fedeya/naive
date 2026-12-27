@@ -414,6 +414,7 @@
 ---@field focusable? boolean
 
 ---@class Naive.DocumentMount: Naive.Size
+---@field follow? boolean
 ---@field filter? fun(item: string): boolean Include this item and consider its children. Replace the function when visibility changes.
 ---@field navigate? {from?: Naive.Document, item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
 ---@field decorate? fun(pos: Naive.DocumentPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?

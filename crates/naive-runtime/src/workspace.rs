@@ -22,8 +22,10 @@ use text::TextSpec;
 mod input;
 mod list;
 mod transcript;
+use crate::document::Mount;
 use input::{InputActions, InputSpec};
 use list::ListSpec;
+pub(crate) use list::placements;
 pub(crate) use list::{item_key, line, lines};
 
 mod resource;
@@ -132,6 +134,7 @@ struct Source {
     id: PanelId,
     bounds: Bounds,
     list: Option<ListSpec>,
+    document: Option<Mount>,
     actions: Option<InputActions>,
     input: Option<InputView>,
 }
@@ -166,15 +169,7 @@ impl Scene {
             | Msg::Terminal(_)
             | Msg::Wake
             | Msg::StorageFailed => {}
-            Msg::Command(Command::SelectItem(id, ..) | Command::ScrollList(id, ..))
-                if app
-                    .panels
-                    .get(*id)
-                    .and_then(|p| p.list.as_ref())
-                    .is_some_and(|l| l.document.is_some()) =>
-            {
-                self.size = None
-            }
+            Msg::Command(Command::ReaderAction(..)) => self.rows_dirty = true,
             Msg::Command(
                 Command::SelectItem(..) | Command::ScrollList(..) | Command::FocusPanel(_),
             ) => self.rows_dirty = true,
@@ -209,19 +204,14 @@ impl Scene {
         panel: PanelId,
         keys: &str,
     ) -> Option<(Function, Option<Table>)> {
-        let list = self.sources.iter().find(|s| s.id == panel)?.list.as_ref()?;
+        let source = self.sources.iter().find(|s| s.id == panel)?;
         let cursor = app.panels.get(panel)?.list.as_ref()?.cursor.as_ref();
+        if let Some(doc) = &source.document {
+            return doc.action(cursor?, Some(keys));
+        }
+        let list = source.list.as_ref()?;
         let item = cursor.and_then(|id| list.item(id)).cloned();
-        let handler = if let Some(handler) = list.shortcuts.get(keys) {
-            handler.clone()
-        } else {
-            list.document.as_ref()?;
-            list.spec
-                .get::<Function>("input")
-                .ok()?
-                .bind(keys.to_owned())
-                .ok()?
-        };
+        let handler = list.shortcuts.get(keys)?.clone();
         Some((handler, item))
     }
 
@@ -242,6 +232,9 @@ impl Scene {
                 return None;
             };
             return Some((input.footer.get(*index as usize)?.clone()?, None));
+        }
+        if let Some(doc) = &source.document {
+            return doc.action(key?, None);
         }
         let list = source.list.as_ref()?;
         match key {
@@ -317,6 +310,7 @@ impl Scene {
             {
                 return Err(Error::runtime("Workspace pane does not fit the viewport"));
             }
+            let mut document = None;
             let mut styled = None;
             let mut input = None;
             let (id, list, actions) = match leaf {
@@ -426,6 +420,7 @@ impl Scene {
                         id,
                         bounds,
                         list: None,
+                        document: None,
                         actions: None,
                         input: None,
                     });
@@ -443,58 +438,16 @@ impl Scene {
                     (id, None, None)
                 }
                 Leaf::Document(key, title, node) => {
-                    let previous = app
-                        .panels
-                        .list_id(&key)
-                        .and_then(|id| app.panels.get(id)?.list.as_ref())
-                        .filter(|l| l.document.is_some());
-                    let old_id = |key: Option<&ItemId>| match key {
-                        Some(ItemId::Integer(i)) => Some(*i),
-                        _ => None,
-                    };
-                    let pixels = if let Some((width, height)) = cell {
-                        let size = lua.create_table_with_capacity(0, 2)?;
-                        size.set("width", width)?;
-                        size.set("height", height)?;
-                        Some(size)
-                    } else {
-                        None
-                    };
-                    let mount: Function = ui.get("_document")?;
-                    let spec: Table = mount.call((
+                    let id = app.panels.list(&key, title, None, false, vec![]);
+                    document = Some(Mount {
                         node,
-                        owner.map(PanelId::get),
-                        key.as_str(),
-                        bounds.width,
-                        bounds.height,
-                        old_id(previous.and_then(|l| l.cursor.as_ref())),
-                        old_id(previous.and_then(|l| l.anchor.as_ref())),
-                        previous.and_then(|l| l.wheel.map(|step| step as i64)),
-                        pixels,
-                    ))?;
-                    let old = self
-                        .sources
-                        .iter()
-                        .filter_map(|source| source.list.as_ref())
-                        .find(|list| list.key == key);
-                    let mut list = ListSpec::parse(&spec, key, title, old)?;
-                    list.top = spec.get("top")?;
-                    list.document = Some(spec.get("document")?);
-                    let id = app.panels.list(
-                        &list.key,
-                        list.title.clone(),
-                        None,
-                        false,
-                        spec.get("normal_keys")?,
-                    );
-                    app.panels.document(
-                        id,
-                        spec.get("generation")?,
-                        spec.get("visual_keys")?,
-                        list.active.take(),
-                        spec.get::<Option<i64>>("anchor")?.map(ItemId::Integer),
-                    );
-                    (id, Some(list), None)
+                        key,
+                        owner,
+                        cell,
+                        spec: lua.create_table()?,
+                        frame: lua.create_table()?,
+                    });
+                    (id, None, None)
                 }
                 Leaf::List(spec) => {
                     let id = app.panels.list(
@@ -576,6 +529,7 @@ impl Scene {
                 id,
                 bounds,
                 list,
+                document,
                 actions,
                 input,
             });
@@ -599,6 +553,7 @@ impl Scene {
                     view: WindowView::default(),
                     bounds,
                     list: None,
+                    document: None,
                     actions: None,
                     input: None,
                 });
@@ -639,7 +594,7 @@ impl Scene {
         }
         let frames = lua.create_table()?;
         for source in &self.sources {
-            if let Some(frame) = source.list.as_ref().and_then(|list| list.document.as_ref()) {
+            if let Some(frame) = source.document.as_ref().map(|doc| &doc.frame) {
                 frames.raw_push(frame)?;
             }
         }
@@ -680,7 +635,7 @@ impl Scene {
     fn render(&mut self, lua: &Lua, app: &mut App) -> Result<()> {
         app.reconcile_focus(self.sources.iter().map(|s| s.id));
         self.panes.clear();
-        for source in &self.sources {
+        for source in &mut self.sources {
             let id = source.id;
             let bounds = source.bounds;
             let list = source
@@ -688,11 +643,17 @@ impl Scene {
                 .as_ref()
                 .map(|spec| spec.visible(lua, app, id, bounds))
                 .transpose()?;
+            let document = source
+                .document
+                .as_mut()
+                .map(|d| d.render(lua, app, id, bounds))
+                .transpose()?;
             self.panes.push(Pane {
                 text: None,
                 id,
                 bounds,
                 list,
+                document,
                 input: source.input.clone(),
             });
         }
@@ -1095,12 +1056,26 @@ impl Workspace for Runtime {
                     Ok(layout)
                 })?;
                 let token = lua.create_table()?;
-                if let Some(ctx) = layout {
-                    scene.sync_resources(lua, app, ctx.get("session")?)?;
+                if layout.is_some() || scene.sources.iter().any(|s| s.document.is_some()) {
+                    if let Some(ctx) = layout {
+                        scene.sync_resources(lua, app, ctx.get("session")?)?
+                    } else {
+                        for source in &scene.sources {
+                            if let Some(doc) = &source.document {
+                                doc.frame.get::<Function>("publish")?.call::<()>(())?
+                            }
+                        }
+                    }
                     let by_key = scene
                         .sources
                         .iter()
                         .filter_map(|source| {
+                            if let Some(doc) = &source.document {
+                                return Some((
+                                    doc.key.clone(),
+                                    (doc.spec.clone(), source.bounds.width),
+                                ));
+                            }
                             let list = source.list.as_ref()?;
                             Some((list.key.clone(), (list.spec.clone(), source.bounds.width)))
                         })
@@ -1128,6 +1103,7 @@ impl Workspace for Runtime {
                         height,
                     },
                     list: None,
+                    document: None,
                     input: None,
                 };
                 let status = height.saturating_sub(1);
@@ -2327,7 +2303,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                     }
                 }
                 "document" => Leaf::Document(key, title, node.clone()),
-                "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title, None)?)),
+                "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
                 "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title, app)?)),
                 _ => Leaf::Text {
                     key,

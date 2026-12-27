@@ -70,17 +70,11 @@ function M.new(mounted)
     local key = at.list
     local spec, _, token = mounted(key)
     if not spec then return end
-    local cursor, anchor = positions(at, spec.items)
+    local snapshot = spec.items
+    local cursor, anchor = positions(at, snapshot)
     if not cursor then return end
     local first, last = math.min(cursor, anchor or cursor), math.max(cursor, anchor or cursor)
-    local all = table.move(spec.items, 1, #spec.items, 1, {})
-    if spec.document then
-      for i, row in ipairs(all) do
-        local detached = {}
-        for field, value in pairs(row) do detached[field] = value end
-        all[i] = detached
-      end
-    end
+    local all = spec.document and snapshot or table.move(snapshot, 1, #snapshot, 1, {})
     return {
       list = key, cursor = cursor, anchor = anchor,
       all = all,

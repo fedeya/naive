@@ -158,6 +158,7 @@ function lent.key_action(run, ctx, valid, finish)
     if not ctx.window then return end
   end
   local result, last = naive.commands._invoke_key(run, ctx)
+  if valid and result == nil and not ctx.reader.result then naive.ui.redraw() end
   if not valid or valid() then
     local apply = finish(ctx.reader and ctx.reader.result or result, last)
     if apply then apply() end

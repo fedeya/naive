@@ -32,8 +32,51 @@ impl Line {
     }
 }
 
+struct Segment {
+    byte: usize,
+    line: usize,
+    row: usize,
+    index: std::rc::Rc<Document>,
+}
+
+struct Located<'a> {
+    line: &'a Line,
+    base: usize,
+    shift: usize,
+}
+
+impl std::ops::Deref for Located<'_> {
+    type Target = Line;
+    fn deref(&self) -> &Line {
+        self.line
+    }
+}
+
+impl Located<'_> {
+    fn end(&self) -> usize {
+        self.base + self.text.len()
+    }
+    fn index(&self, p: usize) -> usize {
+        self.line.index(p - self.shift)
+    }
+    fn col(&self, p: usize) -> usize {
+        self.line.col(p - self.shift)
+    }
+    fn at(&self, x: usize) -> usize {
+        self.shift + self.line.at(x)
+    }
+    fn block(&self, a: usize, b: usize) -> Range<usize> {
+        let r = self.line.block(a, b);
+        r.start + self.shift..r.end + self.shift
+    }
+}
+
 #[derive(Default)]
 pub struct Document {
+    segments: Vec<Segment>,
+    line_count: usize,
+    row_count: usize,
+    bytes: usize,
     lines: Vec<Line>,
     rows: Vec<Range<usize>>,
     #[cfg(test)]
@@ -49,7 +92,7 @@ impl Source for Document {
         let target = cmd.target.primitive();
         let n = cmd.count.max(1);
         let line = self.number(i);
-        let last = self.lines.len() - 1;
+        let last = self.line_count - 1;
         let goal = c.goal.take();
         Some(match target {
             "first" | "last" | "unit" => {
@@ -58,14 +101,14 @@ impl Source for Document {
                     "last" if cmd.count == 0 => last,
                     _ => (n - 1).min(last),
                 };
-                self.lines[index].base
+                self.logical(index).base
             }
             "down" | "up" | "row_down" | "row_up" => {
                 let display = target.starts_with("row_");
 
                 let (index, max, origin) = if display {
                     let row = self.row(i);
-                    (row, self.rows.len() - 1, self.rows[row].start)
+                    (row, self.row_count - 1, self.range(row).start)
                 } else {
                     (line, last, self.line_start(i))
                 };
@@ -82,12 +125,12 @@ impl Source for Document {
                     .map_or_else(|| self.line(i).col(i) - self.line(i).col(origin), |g| g.1);
                 c.goal = Some((display, col));
                 if display {
-                    let r = &self.rows[next];
+                    let r = self.range(next);
                     let l = self.line(r.start);
                     l.at(l.col(r.start) + col)
                         .min(self.before(r.end).max(r.start))
                 } else {
-                    self.normal(self.lines[next].at(col))
+                    self.normal(self.logical(next).at(col))
                 }
             }
             _ => return None,
@@ -95,27 +138,28 @@ impl Source for Document {
     }
     fn chunks(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = (usize, &str)> {
         let lines = if range.is_empty() {
-            &[][..]
+            0..0
         } else {
-            &self.lines[self.number(range.start)..=self.number(range.end - 1)]
+            self.number(range.start)..self.number(range.end - 1) + 1
         };
-        lines.iter().map(move |line| {
+        lines.map(move |n| {
+            let line = self.logical(n);
             #[cfg(test)]
             self.reads.set(self.reads.get() + 1);
             let start = range.start.max(line.base);
             let end = range.end.min(line.end());
-            (start, &line.text[start - line.base..end - line.base])
+            (start, &line.line.text[start - line.base..end - line.base])
         })
     }
     fn size(&self) -> usize {
-        self.lines.last().map_or(0, Line::end)
+        self.bytes
     }
     fn floor_boundary(&self, i: usize) -> usize {
         if i >= self.size() {
             return self.size();
         }
         let line = self.line(i);
-        line.stops[line.index(i)].0
+        line.shift + line.stops[line.index(i)].0
     }
     fn before(&self, i: usize) -> usize {
         self.floor_boundary(i.saturating_sub(1))
@@ -124,7 +168,7 @@ impl Source for Document {
         let l = self.line(i);
         l.stops
             .get(l.index(i) + 1)
-            .map_or_else(|| (i + 1).min(self.size()), |s| s.0)
+            .map_or_else(|| (i + 1).min(self.size()), |s| l.shift + s.0)
     }
     fn glyph(&self, i: usize) -> &str {
         #[cfg(test)]
@@ -133,7 +177,7 @@ impl Source for Document {
         if i == l.end() {
             return if i == self.size() { "" } else { "\n" };
         }
-        &l.text[i - l.base..l.stops[l.index(i) + 1].0 - l.base]
+        &l.line.text[i - l.base..l.stops[l.index(i) + 1].0 - l.line.base]
     }
     fn line_start(&self, i: usize) -> usize {
         self.line(i).base
@@ -155,6 +199,7 @@ impl Document {
         width: usize,
         words: bool,
     ) -> Vec<(usize, String)> {
+        assert!(self.segments.is_empty());
         let mut boundary = None;
         let base = self.lines.last().map_or(0, |l| l.end() + 1);
         let mut stops = Vec::new();
@@ -200,6 +245,9 @@ impl Document {
             text: Arc::new(text),
             stops,
         });
+        self.line_count = self.lines.len();
+        self.row_count = self.rows.len();
+        self.bytes = self.lines.last().map_or(0, Line::end);
         rows
     }
 
@@ -224,16 +272,104 @@ impl Document {
                 .map(|&(byte, col)| (shift(byte), col))
                 .collect(),
         });
+        self.line_count = self.lines.len();
+        self.row_count = self.rows.len();
+        self.bytes = base + line.text.len();
         Some(())
     }
 
+    pub fn joined(items: impl Iterator<Item = std::rc::Rc<Self>>) -> Self {
+        let mut doc = Self::default();
+        doc.segments.reserve(items.size_hint().0);
+        for index in items {
+            assert!(index.segments.is_empty() && !index.lines.is_empty());
+            let byte = doc.bytes + usize::from(doc.line_count > 0);
+            let line = doc.line_count;
+            let row = doc.row_count;
+            doc.bytes = byte + index.bytes;
+            doc.line_count += index.line_count;
+            doc.row_count += index.row_count;
+            doc.segments.push(Segment {
+                byte,
+                line,
+                row,
+                index,
+            });
+        }
+        doc
+    }
+    pub fn rows(&self) -> usize {
+        self.row_count
+    }
+    pub fn lines(&self) -> usize {
+        self.line_count
+    }
+    pub fn text(&self, n: usize) -> &str {
+        self.logical(n).line.text.as_str()
+    }
+    pub fn first_row(&self, n: usize) -> usize {
+        self.row(self.logical(n).base)
+    }
+    pub fn line_number(&self, row: usize) -> usize {
+        self.number(self.range(row).start)
+    }
+    pub fn segment(&self, row: usize) -> (usize, usize, usize) {
+        let i = self.segments.partition_point(|s| s.row <= row) - 1;
+        let s = &self.segments[i];
+        (i, s.row, s.line)
+    }
+    pub fn segment_start(&self, i: usize) -> (usize, usize) {
+        let s = &self.segments[i];
+        (s.row, s.line)
+    }
+    fn logical(&self, n: usize) -> Located<'_> {
+        let (line, shift) = if self.segments.is_empty() {
+            (&self.lines[n], 0)
+        } else {
+            let s = &self.segments[self.segments.partition_point(|s| s.line <= n) - 1];
+            (&s.index.lines[n - s.line], s.byte)
+        };
+        Located {
+            line,
+            base: line.base + shift,
+            shift,
+        }
+    }
+    fn range(&self, n: usize) -> Range<usize> {
+        if self.segments.is_empty() {
+            return self.rows[n].clone();
+        }
+        let (i, row, _) = self.segment(n);
+        let s = &self.segments[i];
+        let r = &s.index.rows[n - row];
+        s.byte + r.start..s.byte + r.end
+    }
+    pub fn cells(&self, row: usize) -> Vec<(Range<usize>, Range<usize>)> {
+        let r = self.range(row);
+        let l = self.line(r.start);
+        let x = l.col(r.start);
+        let mut cells = Vec::new();
+        for pair in l.stops[l.index(r.start)..=l.index(r.end)].windows(2) {
+            let [(a, left), (b, right)] = [pair[0], pair[1]];
+            cells.push((left - x..right - x, a - l.line.base..b - l.line.base));
+        }
+        cells
+    }
     fn number(&self, p: usize) -> usize {
+        if !self.segments.is_empty() {
+            let s = &self.segments[self.segments.partition_point(|s| s.byte <= p) - 1];
+            return s.line + s.index.number(p - s.byte);
+        }
         self.lines.partition_point(|l| l.base <= p) - 1
     }
-    fn line(&self, p: usize) -> &Line {
-        &self.lines[self.number(p)]
+    fn line(&self, p: usize) -> Located<'_> {
+        self.logical(self.number(p))
     }
     fn row(&self, p: usize) -> usize {
+        if !self.segments.is_empty() {
+            let s = &self.segments[self.segments.partition_point(|s| s.byte <= p) - 1];
+            return s.row + s.index.row(p - s.byte);
+        }
         self.rows.partition_point(|r| r.start <= p) - 1
     }
     pub fn position(&self, p: usize) -> (usize, usize) {
@@ -241,7 +377,10 @@ impl Document {
     }
     /// Map a styled source boundary into a rendered row after tab expansion.
     pub fn row_column(&self, row: usize, byte: usize) -> Option<usize> {
-        let r = self.rows.get(row)?;
+        if row >= self.row_count {
+            return None;
+        }
+        let r = self.range(row);
         let line = self.line(r.start);
         let pos = self.checked_offset(row, byte)?;
         (r.start..=r.end)
@@ -249,14 +388,20 @@ impl Document {
             .then(|| line.col(pos) - line.col(r.start))
     }
     pub fn checked_offset(&self, row: usize, byte: usize) -> Option<usize> {
-        let l = self.line(self.rows.get(row)?.start);
+        if row >= self.row_count {
+            return None;
+        }
+        let l = self.line(self.range(row).start);
         let p = l.base.checked_add(byte)?;
-        (p <= l.end() && l.stops[l.index(p)].0 == p).then_some(p)
+        (p <= l.end() && l.shift + l.stops[l.index(p)].0 == p).then_some(p)
     }
     pub fn offset(&self, row: usize, byte: usize) -> Option<usize> {
-        let r = self.rows.get(row)?;
+        if row >= self.row_count {
+            return None;
+        }
+        let r = self.range(row);
         let l = self.line(r.start);
-        Some(self.normal(l.stops[l.index(l.base + byte.min(l.text.len()))].0))
+        Some(self.normal(l.shift + l.stops[l.index(l.base + byte.min(l.text.len()))].0))
     }
     fn cell(&self, p: usize) -> Range<usize> {
         let l = self.line(p);
@@ -265,7 +410,7 @@ impl Document {
         x..l.stops.get(i + 1).map_or(x + 1, |s| s.1)
     }
 
-    fn slice(&self, l: &Line, sel: &Selection) -> Range<usize> {
+    fn slice(&self, l: &Located<'_>, sel: &Selection) -> Range<usize> {
         let r = &sel.span;
         if sel.shape == Shape::Block {
             let a = self.cell(r.start);
@@ -284,12 +429,13 @@ impl Document {
         let mut out = String::new();
         let a = self.number(sel.span.start);
         let b = self.number(sel.span.end);
-        for (n, l) in self.lines[a..=b].iter().enumerate() {
+        for (n, i) in (a..=b).enumerate() {
+            let l = self.logical(i);
             if n > 0 {
                 out.push('\n')
             }
-            let r = self.slice(l, sel);
-            out.push_str(&l.text[r.start - l.base..r.end - l.base]);
+            let r = self.slice(&l, sel);
+            out.push_str(&l.line.text[r.start - l.base..r.end - l.base]);
         }
         out
     }
@@ -300,7 +446,7 @@ impl Document {
         at: Option<usize>,
         sel: Option<&Selection>,
     ) -> (Option<Range<usize>>, Option<Range<usize>>) {
-        let r = &self.rows[row];
+        let r = self.range(row);
         let l = self.line(r.start);
         let x = l.col(r.start);
         let cursor = at.filter(|&p| self.row(p) == row).map(|p| {
@@ -314,7 +460,7 @@ impl Document {
             {
                 return None;
             }
-            let part = self.slice(l, s);
+            let part = self.slice(&l, s);
             let a = part.start.max(r.start);
             let b = part.end.min(r.end);
             if a < b {
@@ -338,6 +484,40 @@ mod tests {
     use super::*;
     use crate::vim::{motion, object};
     use naive_client::modal::{Op, Target};
+
+    #[test]
+    fn segmented_sources_match_flat_offsets_cells_and_visual_exports() {
+        let mut flat = Document::default();
+        let mut segments = vec![];
+        for lines in [["αa", ""], ["x\t界e\u{301}", "abc"], ["", "end"]] {
+            let mut part = Document::default();
+            for line in lines {
+                flat.append(line.into(), 5);
+                part.append(line.into(), 5);
+            }
+            segments.push(std::rc::Rc::new(part));
+        }
+        let joined = Document::joined(segments.into_iter());
+        assert_eq!(joined.size(), flat.size());
+        for i in 0..=flat.size() {
+            let p = flat.floor_boundary(i);
+            assert_eq!(joined.floor_boundary(i), p);
+            assert_eq!(joined.position(p), flat.position(p));
+            assert_eq!(joined.glyph(p), flat.glyph(p));
+            assert_eq!(joined.after(p), flat.after(p));
+            for shape in [Shape::Character, Shape::Line, Shape::Block] {
+                let sel = flat.visual(2, p, shape);
+                assert_eq!(joined.copy(&sel), flat.copy(&sel));
+                for row in 0..flat.rows() {
+                    assert_eq!(joined.cells(row), flat.cells(row));
+                    assert_eq!(
+                        joined.paint(row, Some(p), Some(&sel)),
+                        flat.paint(row, Some(p), Some(&sel))
+                    );
+                }
+            }
+        }
+    }
 
     fn command(name: &str) -> ModalAction {
         ModalAction {

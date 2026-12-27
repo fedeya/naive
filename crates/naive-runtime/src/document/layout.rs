@@ -1,0 +1,306 @@
+use super::*;
+use store::{Item, Store};
+
+#[cfg(test)]
+thread_local! {pub(crate) static WRAPS: std::cell::RefCell<Vec<(Rc<str>,usize,usize)>>=const{std::cell::RefCell::new(Vec::new())};}
+
+pub(super) struct Row {
+    pub line: usize,
+    pub byte: usize,
+    pub text: String,
+    pub indent: usize,
+    pub spans: Vec<Span>,
+    pub preview: bool,
+}
+pub(super) struct Part {
+    pub item: Rc<Item>,
+    pub rows: Vec<Row>,
+    pub source: Rc<Document>,
+    pub folded: bool,
+    pub foldable: bool,
+    children: bool,
+}
+fn blank(n: usize) -> Span {
+    Span {
+        text: " ".repeat(n),
+        ..Default::default()
+    }
+}
+impl Part {
+    fn build(
+        item: &Rc<Item>,
+        width: usize,
+        folded: bool,
+        children: bool,
+        cell: Option<&Table>,
+    ) -> Result<Self> {
+        let mut source = Document::default();
+        let mut rows = vec![];
+        let mut can_fold = children || item.lines.len() > 1;
+        let gutter = item
+            .open
+            .as_ref()
+            .map_or(0, |s| s.text.width().min(width - 1));
+        let count = if let Some(limit) = &item.limit {
+            let Value::Integer(n) = limit.call((width, cell))? else {
+                return Err(Error::runtime("invalid placeholder height"));
+            };
+            if n < 1 || n as usize > item.lines.len() {
+                return Err(Error::runtime("invalid placeholder height"));
+            }
+            n as usize
+        } else if folded {
+            1
+        } else {
+            item.lines.len()
+        };
+        #[cfg(test)]
+        WRAPS.with_borrow_mut(|w| {
+            w.push((
+                Rc::clone(&item.id),
+                count,
+                item.lines
+                    .iter()
+                    .take(count)
+                    .filter(|l| !l.text.is_empty())
+                    .count(),
+            ))
+        });
+        for (line, l) in item.lines.iter().take(count).enumerate() {
+            let inset = l
+                .prefix
+                .as_ref()
+                .map(|s| s.text.width())
+                .filter(|&n| n < width - gutter)
+                .unwrap_or(0);
+            let indent = gutter + inset;
+            let room = width - indent;
+            let mut text = l.text.as_str();
+            let mut suffix = None;
+            if folded && let Some(end) = &item.preview {
+                can_fold |= text.width() > room
+                    || (text.chars().any(char::is_control)
+                        && Document::default()
+                            .append_wrapped(text.into(), room, item.words)
+                            .len()
+                            > 1);
+                if can_fold {
+                    suffix = Some(end);
+                    let limit = room.saturating_sub(end.text.width()).max(1);
+                    if let Some((cut, _)) = Document::default()
+                        .append_wrapped(text.into(), limit, item.words)
+                        .get(1)
+                    {
+                        text = &text[..*cut]
+                    }
+                }
+            }
+            let wraps = source.append_wrapped(text.into(), room, item.words);
+            can_fold |= item.preview.is_some() && wraps.len() > 1;
+            let (mut part, mut base) = (0, 0);
+            let mut iter = wraps.into_iter().peekable();
+            while let Some((byte, display)) = iter.next() {
+                let stop = iter.peek().map_or(text.len(), |p| p.0);
+                let mut spans = vec![];
+                if gutter > 0 {
+                    let marker = if !can_fold {
+                        item.leaf.as_ref()
+                    } else if folded {
+                        item.closed.as_ref()
+                    } else {
+                        None
+                    };
+                    spans.push(
+                        marker
+                            .or(item.open.as_ref())
+                            .filter(|m| rows.is_empty() && m.text.width() <= gutter)
+                            .cloned()
+                            .unwrap_or_else(|| blank(gutter)),
+                    );
+                }
+                if inset > 0 {
+                    spans.push(
+                        if byte == 0 {
+                            &l.prefix
+                        } else {
+                            &l.continuation
+                        }
+                        .clone()
+                        .unwrap_or_else(|| blank(inset)),
+                    )
+                }
+                if let Some(fill) = &l.fill {
+                    spans.push(Span {
+                        text: fill.text.repeat(room),
+                        ..fill.clone()
+                    })
+                } else {
+                    let mut drawn = 0;
+                    while part < l.spans.len() && base < stop {
+                        let run = &l.spans[part];
+                        let last = base + run.text.len();
+                        let finish = last.min(stop);
+                        let edge = if finish == stop {
+                            Some(display.len())
+                        } else if display == text[byte..stop] {
+                            Some(finish - byte)
+                        } else {
+                            source.row_column(rows.len(), finish).map(|mut x| {
+                                for (i, g) in display.grapheme_indices(true) {
+                                    if x == 0 {
+                                        return i;
+                                    }
+                                    x = x.saturating_sub(g.width())
+                                }
+                                display.len()
+                            })
+                        };
+                        if let Some(edge) = edge
+                            && edge > drawn
+                        {
+                            spans.push(Span {
+                                text: display[drawn..edge].into(),
+                                style: run.style.clone(),
+                                bold: run.bold,
+                                italic: run.italic,
+                            });
+                            drawn = edge;
+                        }
+                        if last > stop {
+                            break;
+                        }
+                        base = last;
+                        part += 1;
+                    }
+                }
+                if let Some(s) = suffix {
+                    spans.push(s.clone())
+                }
+                rows.push(Row {
+                    line,
+                    byte,
+                    text: display,
+                    indent,
+                    spans,
+                    preview: suffix.is_some(),
+                });
+            }
+        }
+        Ok(Self {
+            item: Rc::clone(item),
+            rows,
+            source: Rc::new(source),
+            folded,
+            foldable: item.foldable && can_fold,
+            children,
+        })
+    }
+}
+
+pub(super) struct Layout {
+    pub parts: Vec<Rc<Part>>,
+    pub source: Document,
+    pub ids: Rc<HashMap<Rc<str>, usize>>,
+    pub hidden: HashMap<Rc<str>, Rc<str>>,
+    pub revision: u64,
+    pub width: usize,
+    pub cell: Option<(u16, u16)>,
+    pub filter: Option<Function>,
+    pub token: i64,
+}
+impl Layout {
+    pub fn build(
+        store: &Store,
+        prior: Option<&Self>,
+        folds: &HashMap<String, bool>,
+        opts: &Table,
+        filter: Option<Function>,
+        token: i64,
+    ) -> Result<Self> {
+        let width = opts.get("width")?;
+        let pixels = opts.get::<Option<Table>>("cell")?;
+        let cell = pixels
+            .as_ref()
+            .map(|c| Ok::<_, Error>((c.get("width")?, c.get("height")?)))
+            .transpose()?;
+        let mut parts: Vec<Rc<Part>> = Vec::with_capacity(store.items.len());
+        let mut hidden = HashMap::new();
+        let plain = filter.is_none() && store.parents.is_empty();
+        let mut ids: HashMap<Rc<str>, usize> = HashMap::new();
+        let same_order = prior.is_some_and(|p| Rc::ptr_eq(&p.ids, &store.ids));
+        for (i, item) in store.items.iter().enumerate() {
+            if let Some(parent) = &item.parent {
+                if let Some(root) = hidden.get(parent.as_str()) {
+                    hidden.insert(Rc::clone(&item.id), Rc::clone(root));
+                    continue;
+                }
+                if parts[ids[parent.as_str()]].folded {
+                    hidden.insert(Rc::clone(&item.id), Rc::from(parent.as_str()));
+                    continue;
+                }
+            }
+            if let Some(f) = &filter
+                && !f.call::<bool>(&*item.id)?
+            {
+                hidden.insert(
+                    Rc::clone(&item.id),
+                    item.parent
+                        .as_deref()
+                        .map_or_else(|| Rc::clone(&item.id), Rc::from),
+                );
+                continue;
+            }
+            let folded = item.foldable && folds.get(&*item.id).copied().unwrap_or(item.folded);
+            let children = store.parents.contains(&item.id);
+            let cached = prior.and_then(|p| {
+                if p.width != width || (item.limit.is_some() && p.cell != cell) {
+                    return None;
+                }
+                let old = &p.parts[if same_order { i } else { *p.ids.get(&item.id)? }];
+                (Rc::ptr_eq(item, &old.item) && old.folded == folded && old.children == children)
+                    .then_some(old)
+            });
+            if !plain {
+                ids.insert(Rc::clone(&item.id), parts.len());
+            }
+            parts.push(match cached {
+                Some(old) => Rc::clone(old),
+                None => Rc::new(Part::build(item, width, folded, children, pixels.as_ref())?),
+            });
+        }
+        let source = Document::joined(parts.iter().map(|part| Rc::clone(&part.source)));
+        Ok(Self {
+            ids: if plain {
+                Rc::clone(&store.ids)
+            } else {
+                Rc::new(ids)
+            },
+            hidden,
+            parts,
+            source,
+            revision: store.revision,
+            width,
+            cell,
+            filter,
+            token,
+        })
+    }
+    pub fn row(&self, i: usize) -> (&Part, &Row) {
+        let (n, start, _) = self.source.segment(i);
+        let p = &self.parts[n];
+        (p, &p.rows[i - start])
+    }
+    pub fn logical(&self, n: usize) -> (&Item, usize, &str) {
+        let i = self.source.first_row(n);
+        let (part, row) = self.row(i);
+        (&part.item, row.line, self.source.text(n))
+    }
+    pub fn same(&self, a: usize, old: &Self, b: usize) -> bool {
+        let (x, i, s) = self.logical(a);
+        let (y, j, t) = old.logical(b);
+        x.id == y.id
+            && x.lines[i].id == y.lines[j].id
+            && s == t
+            && x.lines[i].version == y.lines[j].version
+    }
+}

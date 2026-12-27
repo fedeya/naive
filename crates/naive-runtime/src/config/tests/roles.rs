@@ -741,7 +741,11 @@ fn epic_notes_that_arrive_late_show_their_sections() {
                 .iter()
                 .flat_map(|l| &l.rows)
                 .flat_map(|r| &r.lines);
-            for line in heading.chain(rows) {
+            for line in heading.chain(rows).chain(
+                pane.document
+                    .iter()
+                    .flat_map(|d| d.rows.iter().map(|r| &r.line)),
+            ) {
                 for span in &line.spans {
                     text.push_str(&span.text);
                 }

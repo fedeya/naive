@@ -2,6 +2,7 @@
 mod completion;
 mod console;
 mod decoration;
+mod document;
 mod editor;
 mod float;
 mod graphics;
