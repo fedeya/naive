@@ -18,6 +18,8 @@
 ---@field lines string[]
 
 ---@class Naive.ClaudeMessage
+---@field durationMs? integer
+---@field duration_ms? integer
 ---@field suggestion? string
 ---@field type string
 ---@field subtype? string
@@ -74,6 +76,7 @@
 ---@field begun boolean
 ---@field activity? string
 ---@field interrupted boolean
+---@field continued? boolean A queued prompt started after a previous result.
 ---@field spoke boolean
 ---@field tokens? integer
 ---@field message_tokens? integer
@@ -203,7 +206,8 @@ local function connect(_, flags)
   ---@param conversation Naive.ClaudeConversation
   ---@param status Naive.Outcome
   ---@param reason? string
-  local function finish(conversation, status, reason)
+  ---@param duration_ms? integer
+  local function finish(conversation, status, reason, duration_ms)
     local turn = conversation.turn
     if not turn then return end
     conversation.turn = nil
@@ -215,7 +219,7 @@ local function connect(_, flags)
     end
     conversation.suggest = conversation.suggest and status == "completed"
     if turn.tokens then turn.run:signal { kind = "token_usage", tokens = turn.tokens } end
-    turn.run:finish(status, reason)
+    turn.run:finish(status, reason, duration_ms)
     retire()
   end
 
@@ -396,13 +400,14 @@ local function connect(_, flags)
       turn.steering.previous = message
       return
     end
+    local duration_ms = not turn.continued and message.duration_ms or nil
     if turn.interrupted or (str(message.terminal_reason) or ""):sub(1, 7) == "aborted" then
-      finish(conversation, "interrupted")
+      finish(conversation, "interrupted", nil, duration_ms)
     elseif message.is_error then
-      finish(conversation, "failed", reason)
+      finish(conversation, "failed", reason, duration_ms)
     else
       if not turn.spoke and str(message.result) then turn.run:final("result:" .. turn.uuid, message.result) end
-      finish(conversation, "completed")
+      finish(conversation, "completed", nil, duration_ms)
     end
   end
 
@@ -562,7 +567,7 @@ local function connect(_, flags)
         if pending.previous then result(conversation, pending.previous) end
       elseif kind == "user" or message.state == "started" then
         turn.steering = nil
-        if pending.previous then turn.uuid, turn.spoke = pending.uuid, false end
+        if pending.previous then turn.uuid, turn.spoke, turn.continued = pending.uuid, false, true end
         pending.done()
       end
       return

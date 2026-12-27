@@ -97,6 +97,7 @@ impl Outbox {
             AgentEvent::Turn {
                 run,
                 change: Change::Delta { item, text },
+                duration_ms: None,
             },
         ) = event
         {
@@ -190,13 +191,7 @@ async fn drain(
                     | Frame::Reset(_, bytes),
                 ) => bytes,
                 Some(Frame::Delta(uuid, run, item, text)) => encode(
-                    &E::AgentEvent(
-                        uuid,
-                        AgentEvent::Turn {
-                            run,
-                            change: Change::Delta { item, text },
-                        },
-                    ),
+                    &E::AgentEvent(uuid, AgentEvent::turn(run, Change::Delta { item, text })),
                     &[],
                 )?,
                 None => break,

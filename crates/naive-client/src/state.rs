@@ -498,6 +498,7 @@ mod tests {
                 session,
                 conversation,
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt: "test".into(),
                     items,
                     outcome: Outcome::Completed,

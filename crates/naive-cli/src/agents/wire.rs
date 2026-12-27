@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. Version 6 checks the workspace cache before sending live images.
-pub const VERSION: u32 = 6;
+/// carry. Version 7 adds optional turn durations.
+pub const VERSION: u32 = 7;
 
 /// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 6 && matches!(version, 3..=5))
+    version == VERSION || (VERSION == 7 && matches!(version, 3..=6))
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -189,15 +189,21 @@ mod tests {
                 next: 5
             }),
             Reply::Turn(uuid, Box::new(live)),
+            event(AgentEvent::turn(
+                run,
+                Change::Finished(Outcome::Failed("f".into()))
+            )),
             event(AgentEvent::Turn {
                 run,
-                change: Change::Finished(Outcome::Failed("f".into())),
+                change: Change::Finished(Outcome::Completed),
+                duration_ms: Some(0),
             }),
             event(AgentEvent::History {
                 session: id,
                 conversation: conversation(),
                 older: None,
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt: "q".into(),
                     items: vec![item()],
                     outcome: Outcome::Completed,
@@ -210,7 +216,7 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 6);
+        assert_eq!(VERSION, 7);
         assert_eq!(
             sent,
             json!([
@@ -228,7 +234,7 @@ mod tests {
         assert_eq!(
             received,
             json!([
-                { "Welcome": 6 },
+                { "Welcome": 7 },
                 { "CheckImages": ["k"] },
                 { "Image": image() },
                 { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },
@@ -246,6 +252,7 @@ mod tests {
                     },
                 }] },
                 { "Agent": [zero, { "Turn": { "run": at, "change": { "Finished": { "Failed": "f" } } } }] },
+                { "Agent": [zero, { "Turn": { "run": at, "change": { "Finished": "Completed" }, "duration_ms": 0 } }] },
                 { "Agent": [zero, { "History": {
                     "session": 0, "conversation": thread, "older": null,
                     "result": { "Ok": [{

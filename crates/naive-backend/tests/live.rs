@@ -127,7 +127,7 @@ async fn drain(workspace: &mut Workspace, stream: &mut mpsc::Receiver<Event>) {
             .any(|s| s.active_turn().is_some())
         {
             let event = agent(stream).await;
-            let AgentEvent::Turn { run, change } = &event else {
+            let AgentEvent::Turn { run, change, .. } = &event else {
                 panic!("unexpected history")
             };
             match change {

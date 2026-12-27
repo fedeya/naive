@@ -54,12 +54,14 @@ pub(crate) struct Extras {
     pub cursor_shape: Option<SetCursorStyle>,
     pub decorations: Vec<Decorated>,
     pub graphics: Vec<crate::graphics::Strip>,
+    pub covered: Vec<crate::graphics::Strip>,
 }
 
 /// A finished frame. Each client compares it with what its terminal shows.
 #[derive(Default)]
 pub struct Picture {
     graphics: Vec<crate::graphics::Strip>,
+    covered: Vec<crate::graphics::Strip>,
     buffer: Buffer,
     sampled: std::sync::OnceLock<Buffer>,
     cursor: Option<Position>,
@@ -322,6 +324,7 @@ impl Screen {
             cursor_shape: extras.cursor_shape,
             terminal_keys: extras.terminal_keys,
             graphics: extras.graphics,
+            covered: extras.covered,
             sampled: Default::default(),
         }));
     }
@@ -368,42 +371,46 @@ impl Painter {
             self.cursor = None;
             self.decorations.clear();
             queue!(out, Hide)?;
-            if self.graphics.visible_images() == 0 {
+            if !self.graphics.has_active_uploads() {
                 queue!(out, Clear(Erase::All))?;
             } else {
                 queue!(out, MoveTo(0, 0), Clear(Erase::FromCursorDown))?;
             }
         }
         let before = out.len();
-        let moved = if picture.buffer.area == area && picture.graphics.is_empty() {
-            self.graphics
-                .paint(&picture.graphics, &mut self.scratch, resized, &mut out)?;
-            let moved = decoration::paint(
-                &mut out,
-                (&self.shown, &self.decorations),
-                (&picture.buffer, &picture.decorations),
-            )?;
-            if moved || resized {
-                self.shown.area = area;
-                self.shown.content.clone_from(&picture.buffer.content);
-            }
-            moved
-        } else {
+        let direct = picture.buffer.area == area
+            && picture.graphics.is_empty()
+            && picture.covered.is_empty();
+        if !direct {
             crop_into(
                 picture.source(area, self.graphics.cell()),
                 area,
                 &mut self.scratch,
             );
-            self.graphics
-                .paint(&picture.graphics, &mut self.scratch, resized, &mut out)?;
-            let moved = decoration::paint(
-                &mut out,
-                (&self.shown, &self.decorations),
-                (&self.scratch, &picture.decorations),
-            )?;
-            std::mem::swap(&mut self.shown, &mut self.scratch);
-            moved
+        }
+        self.graphics.paint(
+            &picture.graphics,
+            &picture.covered,
+            &mut self.scratch,
+            resized,
+            &mut out,
+        )?;
+        let next = if direct {
+            &picture.buffer
+        } else {
+            &self.scratch
         };
+        let moved = decoration::paint(
+            &mut out,
+            (&self.shown, &self.decorations),
+            (next, &picture.decorations),
+        )?;
+        if !direct {
+            std::mem::swap(&mut self.shown, &mut self.scratch);
+        } else if moved || resized {
+            self.shown.area = area;
+            self.shown.content.clone_from(&picture.buffer.content);
+        }
         let placed = out.len() != before;
         if moved || placed || cursor != self.cursor {
             match cursor {
@@ -494,7 +501,7 @@ mod tests {
         screen.draw(|frame| {
             let dialog = crate::float::draw(
                 frame,
-                Some(&Float::new(Mode::Normal, String::new(), vec![])),
+                crate::float::Layer::Active(&Float::new(Mode::Normal, String::new(), vec![])),
                 &FloatView {
                     bounds,
                     views: vec![(bounds, node)],
@@ -829,6 +836,81 @@ mod tests {
         assert!(term.kitty_graphics().unwrap().image(1).is_none());
         let snapshot = state.update(&term).unwrap();
         assert!(images.update(&snapshot).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn covered_previews_keep_pixels_without_placements_across_resize() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use ghostty_vt::{RenderState, render::ImageIterator};
+        use naive_ui::{Graphic, PixelRow, Pixels};
+
+        let mut term = emulator(24, 8);
+        term.set_kitty_image_storage_limit(4 << 20).unwrap();
+        term.vt_write(b"\x1b[?1049h");
+        let mut state = RenderState::new().unwrap();
+        let mut images = ImageIterator::new().unwrap();
+        let mut painter = Painter::new(Some((8, 16)));
+        let mut picture = Picture::default();
+        for x in 1..=6 {
+            let row = PixelRow {
+                cells: vec![[[0; 4]; 2]].into(),
+                graphic: Some(Arc::new(Graphic {
+                    key: x.to_string(),
+                    width: 1,
+                    height: 1,
+                    pixels: Pixels::Rgba,
+                    data: STANDARD.encode([x as u8, 0, 0, 255]).into(),
+                })),
+                index: 0,
+                count: 1,
+                cell: (8, 16),
+            };
+            crate::graphics::record(&mut picture.graphics, Rect::new(x, 1, 1, 1), &row);
+        }
+        for (step, (width, covered)) in
+            [(24, false), (24, true), (12, true), (12, false), (12, true)]
+                .into_iter()
+                .enumerate()
+        {
+            term.resize(width, 8, 8, 16).unwrap();
+            picture.buffer = Buffer::empty(Rect::new(0, 0, width, 8));
+            if covered {
+                picture.covered.append(&mut picture.graphics);
+                picture.buffer[(1, 1)].set_symbol("P");
+            } else {
+                picture.graphics.append(&mut picture.covered);
+            }
+            let size = picture.buffer.area.as_size();
+            let bytes = painter.paint(&picture, size).unwrap();
+            let commands = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(
+                commands.matches("a=t,").count(),
+                if step == 0 { 6 } else { 0 }
+            );
+            assert_eq!(painter.visible_images(), if covered { 0 } else { 6 });
+            term.vt_write(&bytes);
+            assert_eq!(text(&term).trim(), if covered { "P" } else { "" });
+            let snapshot = state.update(&term).unwrap();
+            let mut visible = images.update(&snapshot).unwrap();
+            let mut ids = Vec::new();
+            while let Some(item) = visible.next() {
+                let placement = item.unwrap();
+                ids.push(placement.image_id);
+                assert_eq!(placement.viewport_col, placement.image_id as i32);
+            }
+            ids.sort_unstable();
+            assert_eq!(ids, if covered { vec![] } else { (1..=6).collect() });
+            for id in 1..=6 {
+                let uploaded = term.kitty_graphics().unwrap().image(id).unwrap();
+                assert_eq!(uploaded.data().unwrap(), &[id as u8, 0, 0, 255]);
+            }
+            assert!(painter.paint(&picture, size).unwrap().is_empty());
+        }
+        picture.covered.clear();
+        term.vt_write(&painter.paint(&picture, Size::new(12, 8)).unwrap());
+        for id in 1..=6 {
+            assert!(term.kitty_graphics().unwrap().image(id).is_none());
+        }
     }
 
     #[test]

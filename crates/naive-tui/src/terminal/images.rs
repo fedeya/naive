@@ -438,7 +438,7 @@ mod tests {
             let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
             let mut bytes = Vec::new();
             self.painter
-                .paint(strips, &mut buffer, false, &mut bytes)
+                .paint(strips, &[], &mut buffer, false, &mut bytes)
                 .unwrap();
             self.term.vt_write(&bytes);
             let snapshot = self.state.update(&self.term).unwrap();
@@ -534,7 +534,7 @@ mod tests {
         let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
         outer
             .painter
-            .paint(&strips, &mut buffer, false, &mut bytes)
+            .paint(&strips, &[], &mut buffer, false, &mut bytes)
             .unwrap();
         assert!(bytes.is_empty());
 

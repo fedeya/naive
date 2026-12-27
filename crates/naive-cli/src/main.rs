@@ -381,6 +381,7 @@ async fn event_loop(
             Msg::Agent(naive_client::AgentEvent::Turn {
                 run,
                 change: naive_client::Change::Finished(_) | naive_client::Change::Joined(..),
+                ..
             }) => Some(*run),
             _ => None,
         };
@@ -506,14 +507,12 @@ async fn event_loop(
                     match agent_config(&runtime, app, submit.run.session) {
                         Ok(config) => submit.integration = Some(config),
                         Err(error) => {
-                            msg = Msg::Agent(naive_client::AgentEvent::Turn {
-                                run: submit.run,
-                                change: naive_client::Change::Finished(
-                                    naive_client::Outcome::Failed(format!(
-                                        "Agent configuration · {error}"
-                                    )),
-                                ),
-                            });
+                            msg = Msg::Agent(naive_client::AgentEvent::turn(
+                                submit.run,
+                                naive_client::Change::Finished(naive_client::Outcome::Failed(
+                                    format!("Agent configuration · {error}"),
+                                )),
+                            ));
                             continue;
                         }
                     }

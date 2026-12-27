@@ -176,13 +176,13 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
     for _ in 0..50 {
         let update = runtime.update(
             &mut app,
-            Msg::Agent(AgentEvent::Turn {
-                run: submission.run,
-                change: Change::Delta {
+            Msg::Agent(AgentEvent::turn(
+                submission.run,
+                Change::Delta {
                     item: "a".into(),
                     text: "x".into(),
                 },
-            }),
+            )),
         );
         assert!(update.redraw);
         runtime.compose(&mut app, 100, 14);
@@ -393,13 +393,13 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
     assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
     runtime.update(
         &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: submission.run,
-            change: Change::Started(naive_client::ConversationRef {
+        Msg::Agent(AgentEvent::turn(
+            submission.run,
+            Change::Started(naive_client::ConversationRef {
                 provider: "test".into(),
                 native_id: "a".into(),
             }),
-        }),
+        )),
     );
     assert_eq!(app.current().unwrap().draft, "second");
     assert_eq!(app.current().unwrap().turns.len(), 1);
@@ -1042,13 +1042,13 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
     rt.lua.load("fail = false").exec().unwrap();
     rt.update(
         &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: submission.run,
-            change: Change::Delta {
+        Msg::Agent(AgentEvent::turn(
+            submission.run,
+            Change::Delta {
                 item: "answer".into(),
                 text: "sí".into(),
             },
-        }),
+        )),
     );
     assert_eq!(footer(&mut rt, &app), "paused answer 3");
     run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));

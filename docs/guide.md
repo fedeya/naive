@@ -55,7 +55,7 @@ To try completions in an existing Zsh session with `compinit` enabled, run `sour
 
 ## Lua backends
 
-[Codex](../runtime/lua/naive/backends/codex/init.lua), [Claude Code](../runtime/lua/naive/backends/claude/init.lua), [OpenCode](../runtime/lua/naive/backends/opencode/init.lua) and [Antigravity](../runtime/lua/naive/backends/antigravity.lua) are Lua adapters. You can [add a backend](backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
+[Codex](../runtime/lua/naive/backends/codex/init.lua), [Claude Code](../runtime/lua/naive/backends/claude/init.lua), [OpenCode](../runtime/lua/naive/backends/opencode/init.lua) and [Antigravity](../runtime/lua/naive/backends/antigravity/init.lua) are Lua adapters. You can [add a backend](backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
 
 ## Shell and Neovim
 
@@ -288,7 +288,7 @@ The [bundled composer](../runtime/lua/naive/components/composer.lua) uses the sa
 
 Run `:colorscheme` to preview 13 [color schemes](ui.md#colors-and-message-layout). Put `naive.colorscheme("paper")` in `init.lua` to start with a light theme. Try the [compact theme](../examples/theme.lua) with `naive --config examples/theme.lua`.
 
-Type `:set verbosity=compact` to group the tool calls between messages, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](transcript.md#choosing-which-blocks-to-show) in Lua.
+Type `:set verbosity=summary` to fold intermediate messages and completed work when the agent finishes. Press `za` on `Worked` to read the steps. Use `:set verbosity=compact` to group the tool calls between messages, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](transcript.md#choosing-which-blocks-to-show) in Lua.
 
 Use [`naive.ui.root`](ui.md#lua-workspace) to replace the entire workspace. Try either example with your usual session database. Open a session and press `Space b` to switch views.
 

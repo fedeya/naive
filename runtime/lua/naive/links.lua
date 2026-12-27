@@ -63,6 +63,11 @@ function M.actions(kind, text)
   return actions
 end
 
+--- Windows can share what it finds, because it only reads its arguments. This
+--- holds for this very function. One that wraps it can depend on the window.
+---@private
+M._shared = M.actions
+
 ---@alias Naive.LinkHandler fun(link: string, position: Naive.FilePosition): boolean?
 ---@type Naive.LinkHandler[]
 local handlers = {}

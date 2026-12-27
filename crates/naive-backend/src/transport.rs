@@ -56,25 +56,16 @@ pub fn failure(action: Action, reason: String) -> Box<AgentEvent> {
             conversation,
             result: Err(reason),
         },
-        Action::Submit(s) => AgentEvent::Turn {
-            run: s.run,
-            change: Change::Finished(Outcome::Failed(reason)),
-        },
-        Action::Respond(response) => AgentEvent::Turn {
-            run: response.run,
-            change: Change::ResponseFailed {
+        Action::Submit(s) => AgentEvent::turn(s.run, Change::Finished(Outcome::Failed(reason))),
+        Action::Respond(response) => AgentEvent::turn(
+            response.run,
+            Change::ResponseFailed {
                 request: response.request,
                 reason,
             },
-        },
-        Action::Steer { run, .. } => AgentEvent::Turn {
-            run,
-            change: Change::Steered(Err(reason)),
-        },
-        Action::Interrupt(run) => AgentEvent::Turn {
-            run,
-            change: Change::Notice(reason),
-        },
+        ),
+        Action::Steer { run, .. } => AgentEvent::turn(run, Change::Steered(Err(reason))),
+        Action::Interrupt(run) => AgentEvent::turn(run, Change::Notice(reason)),
     })
 }
 

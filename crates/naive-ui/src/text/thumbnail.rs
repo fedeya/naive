@@ -204,10 +204,7 @@ impl Thumbnail {
     pub(super) fn lines(&self, text: &str, width: usize) -> Vec<TextRow> {
         let mut lines = Vec::new();
         for row in self.fit(self.columns.min(width.max(1) as u32), self.rows) {
-            let mut line = TextRow {
-                offset: lines.len() + 1,
-                ..Default::default()
-            };
+            let mut line = TextRow::plain(1, String::new()).fill(lines.last());
             if let Some(value) = &self.action {
                 line.actions.push(super::TextAction {
                     range: 0..row.cells.len(),
@@ -219,11 +216,7 @@ impl Thumbnail {
             lines.push(line);
         }
         if !text.is_empty() {
-            let count = lines.len();
-            for mut row in TextFormat::Plain.rows(text, width) {
-                row.offset += count;
-                lines.push(row);
-            }
+            lines.extend(TextFormat::Plain.rows(text, width));
         }
         lines
     }
@@ -298,7 +291,8 @@ mod tests {
             [[255, 0, 0, 255], [0, 0, 255, 255]]
         );
         assert_eq!(rows[1].text, "o");
-        assert_eq!(rows[2].offset, 3);
+        assert_eq!((rows[0].offset, rows[0].filler), (1, Some(0)));
+        assert_eq!((rows[1].offset, rows[2].offset), (1, 2));
         assert_eq!(body.lines("", 5).len(), 5);
         assert!(Thumbnail::new(b"broken", 1, 2, 8, 8).is_none());
         assert!(Thumbnail::new(rgba.as_bytes(), 1, 1, 8, 8).is_none());

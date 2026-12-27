@@ -7,6 +7,14 @@ use naive_client::{Action, AgentEvent, Change, Effect, Msg, PendingKeys, WindowA
 use naive_runtime::{Runtime, config::Source};
 use ratatui::{Terminal, backend::TestBackend};
 
+mod positions;
+
+/// A position in a text.
+fn byte(anchor: naive_client::Anchor) -> usize {
+    assert!(anchor.is_text());
+    anchor.offset.try_into().unwrap()
+}
+
 struct Screen {
     app: App,
     runtime: Runtime,
@@ -98,13 +106,13 @@ impl Screen {
     fn confirm(&mut self, run: naive_client::RunId) {
         self.runtime.update(
             &mut self.app,
-            Msg::Agent(AgentEvent::Turn {
+            Msg::Agent(AgentEvent::turn(
                 run,
-                change: Change::Started(naive_client::ConversationRef {
+                Change::Started(naive_client::ConversationRef {
                     provider: "codex".into(),
                     native_id: "local".into(),
                 }),
-            }),
+            )),
         );
     }
 }
@@ -175,13 +183,13 @@ fn transcript_pages_by_visible_height_and_arrows_move_one_row() {
     let run = screen.start("Inspect");
     screen.runtime.update(
         &mut screen.app,
-        Msg::Agent(AgentEvent::Turn {
+        Msg::Agent(AgentEvent::turn(
             run,
-            change: Change::Delta {
+            Change::Delta {
                 item: "answer".into(),
                 text: (0..90).map(|n| format!("line {n:02}\n")).collect(),
             },
-        }),
+        )),
     );
     let (hits, _) = screen.render(120);
     let panel = screen.app.panel();
@@ -198,7 +206,7 @@ fn transcript_pages_by_visible_height_and_arrows_move_one_row() {
     let mut step = |event| {
         let (hits, _) = screen.render(120);
         screen.event(&hits, event);
-        screen.app.view_anchor(panel, run.session).map(|a| a.offset)
+        screen.app.view_anchor(panel, run.session).map(byte)
     };
     let row = "line 00\n".len();
     let first = step(Event::Key(KeyCode::Up.into())).unwrap();
@@ -229,10 +237,9 @@ fn block_motion_crosses_turns_and_skips_wrapped_bodies() {
         },
         Change::Finished(Outcome::Completed),
     ] {
-        screen.runtime.update(
-            &mut screen.app,
-            Msg::Agent(AgentEvent::Turn { run, change }),
-        );
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
     }
     screen.start("Second");
     let mut motion = |key: &str| {
@@ -266,10 +273,9 @@ fn block_motion_reveals_a_prompt_when_only_its_padding_is_visible() {
         },
         Change::Finished(Outcome::Completed),
     ] {
-        screen.runtime.update(
-            &mut screen.app,
-            Msg::Agent(AgentEvent::Turn { run, change }),
-        );
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
     }
     screen.start("Second");
     screen.keys("gg");
@@ -295,10 +301,9 @@ fn lua_can_restyle_the_same_terminal_without_replacing_the_editor() {
         },
         Change::Finished(Outcome::Completed),
     ] {
-        screen.runtime.update(
-            &mut screen.app,
-            Msg::Agent(AgentEvent::Turn { run, change }),
-        );
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
     }
     screen.app.dispatch(Command::SetDraft {
         session: run.session,
@@ -342,13 +347,13 @@ fn streaming_replies_have_one_gap_after_the_prompt_and_no_speaker_labels() {
     for (delta, reply) in [("He", "He"), ("llo", "Hello")] {
         screen.runtime.update(
             &mut screen.app,
-            Msg::Agent(AgentEvent::Turn {
+            Msg::Agent(AgentEvent::turn(
                 run,
-                change: Change::Delta {
+                Change::Delta {
                     item: "reply".into(),
                     text: delta.into(),
                 },
-            }),
+            )),
         );
         let (_, lines) = screen.render(60);
         let visible: Vec<_> = lines[..6].iter().map(|s| s.trim_end()).collect();
@@ -395,10 +400,9 @@ fn a_single_gap_separates_replies_from_consecutive_tools() {
             text: "Both match.".into(),
         },
     ] {
-        screen.runtime.update(
-            &mut screen.app,
-            Msg::Agent(AgentEvent::Turn { run, change }),
-        );
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
         screen.render(60);
     }
     let (_, lines) = screen.render(60);
@@ -427,10 +431,9 @@ fn a_full_conversation_leaves_a_gap_above_the_quiet_composer() {
         },
         Change::Finished(Outcome::Completed),
     ] {
-        screen.runtime.update(
-            &mut screen.app,
-            Msg::Agent(AgentEvent::Turn { run, change }),
-        );
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
     }
     screen.app.dispatch(Command::Insert);
     let (hits, lines) = screen.render(60);
@@ -454,13 +457,13 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect the output");
     let delta = |text| {
-        Msg::Agent(AgentEvent::Turn {
+        Msg::Agent(AgentEvent::turn(
             run,
-            change: Change::Delta {
+            Change::Delta {
                 item: "answer".into(),
                 text,
             },
-        })
+        ))
     };
     screen.runtime.update(
         &mut screen.app,
@@ -555,10 +558,7 @@ async fn spinner_wakes_a_silent_turn_and_stops_when_it_finishes() {
     assert!(tui.hits.redraw_at.is_some());
     runtime.update(
         &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run,
-            change: Change::Finished(Outcome::Completed),
-        }),
+        Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
     );
     tui.draw(&mut app, &mut runtime);
     assert!(tui.hits.redraw_at.is_none());
@@ -597,7 +597,7 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
     assert!(screen.app.current().unwrap().draft.is_empty());
     assert_eq!(screen.app.saved_state().sessions[0].draft, "Inspect");
 
-    let event = |change| Msg::Agent(AgentEvent::Turn { run, change });
+    let event = |change| Msg::Agent(AgentEvent::turn(run, change));
     screen.confirm(run);
     let (_, lines) = screen.render(60);
     assert!(!lines.join("").contains("Sending…"));
@@ -702,12 +702,7 @@ fn progress_reaches_the_activity_row_and_custom_projection_without_persisting() 
         text.contains("Phase: sending") && !text.contains("Sending…"),
         "{text}"
     );
-    let indexing = || {
-        Msg::Agent(AgentEvent::Turn {
-            run,
-            change: Change::Progress("indexing".into()),
-        })
-    };
+    let indexing = || Msg::Agent(AgentEvent::turn(run, Change::Progress("indexing".into())));
     let update = screen.runtime.update(&mut screen.app, indexing());
     assert!(update.redraw && !update.persist);
     assert_eq!(screen.app.saved_state().sessions[0].draft, "Inspect");
@@ -854,10 +849,10 @@ fn footer_click_targets_the_displayed_turn_even_after_a_new_submission() {
     assert_eq!(update.effect, Effect::Agent(Action::Interrupt(run)));
     screen.runtime.update(
         &mut screen.app,
-        Msg::Agent(AgentEvent::Turn {
+        Msg::Agent(AgentEvent::turn(
             run,
-            change: Change::Finished(Outcome::Interrupted),
-        }),
+            Change::Finished(Outcome::Interrupted),
+        )),
     );
     screen.start("Second");
     let update = screen.runtime.update(&mut screen.app, Msg::Command(click));
@@ -919,7 +914,7 @@ async fn transcript_scroll_moves_a_quarter_page_per_keypress() {
             let cmd = tui.next_command(&mut app).await.unwrap();
             app.dispatch(cmd);
             tui.draw(&mut app, &mut runtime);
-            offsets.push(app.anchor(session).map(|a| a.offset));
+            offsets.push(app.anchor(session).map(byte));
         }
         let first = offsets[0].unwrap();
         assert_eq!(offsets[1], Some(first - rows * "line 100\n".len()));
@@ -948,7 +943,7 @@ async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
         tui.draw(app, &mut runtime);
         command
     };
-    let top = |app: &App| app.anchor(session).unwrap().offset;
+    let top = |app: &App| byte(app.anchor(session).unwrap());
 
     for _ in 0..4 {
         send(wheel.clone());
@@ -988,10 +983,7 @@ fn turn_cursor_and_selection_stay_with_the_window() {
         let run = screen.start(prompt);
         screen.runtime.update(
             &mut screen.app,
-            Msg::Agent(AgentEvent::Turn {
-                run,
-                change: Change::Finished(Outcome::Completed),
-            }),
+            Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
         );
     }
     screen.render(120);
@@ -1047,13 +1039,13 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
     let terminal = screen.app.panel();
     let update = screen.runtime.update(
         &mut screen.app,
-        Msg::Agent(AgentEvent::Turn {
+        Msg::Agent(AgentEvent::turn(
             run,
-            change: Change::Delta {
+            Change::Delta {
                 item: "answer".into(),
                 text: "still streaming".into(),
             },
-        }),
+        )),
     );
     assert!(update.redraw);
     let (hits, lines) = screen.render(120);
@@ -1148,10 +1140,7 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
         };
         screen.runtime.update(
             &mut screen.app,
-            Msg::Agent(AgentEvent::Turn {
-                run,
-                change: Change::Requested(request),
-            }),
+            Msg::Agent(AgentEvent::turn(run, Change::Requested(request))),
         );
         let (hits, lines) = screen.render(120);
         assert!(hits.redraw_at.is_none());
@@ -1195,10 +1184,7 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
         assert!(screen.render(120).1.join("").contains("Responding"));
         screen.runtime.update(
             &mut screen.app,
-            Msg::Agent(AgentEvent::Turn {
-                run,
-                change: Change::Resolved("check".into()),
-            }),
+            Msg::Agent(AgentEvent::turn(run, Change::Resolved("check".into()))),
         );
         let (hits, lines) = screen.render(120);
         assert!(hits.redraw_at.is_some());
@@ -1217,13 +1203,13 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     screen.runtime = super::tests::show_picker(&mut screen.app, 3);
     let update = screen.runtime.update(
         &mut screen.app,
-        Msg::Agent(AgentEvent::Turn {
+        Msg::Agent(AgentEvent::turn(
             run,
-            change: Change::Delta {
+            Change::Delta {
                 item: "answer".into(),
                 text: format!("{}Visible stream", "streaming\n".repeat(8)),
             },
-        }),
+        )),
     );
     assert!(update.redraw);
     let (hits, lines) = screen.render(190);
@@ -1282,10 +1268,9 @@ fn thinking_blocks_can_be_selected_before_the_summary_arrives() {
             },
             text: Some(text.into()),
         });
-        screen.runtime.update(
-            &mut screen.app,
-            Msg::Agent(AgentEvent::Turn { run, change }),
-        );
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
         screen.keys("gg");
         screen.keys("j");
         let (hits, _) = screen.render(120);
@@ -1333,17 +1318,13 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
             },
             text: Some(format!("body-{id}")),
         });
-        screen.runtime.update(
-            &mut screen.app,
-            Msg::Agent(AgentEvent::Turn { run, change }),
-        );
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
     }
     screen.runtime.update(
         &mut screen.app,
-        Msg::Agent(AgentEvent::Turn {
-            run,
-            change: Change::Finished(Outcome::Completed),
-        }),
+        Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
     );
     screen.keys(" wv");
     let right = screen.app.panel();
@@ -1414,10 +1395,9 @@ fn expanded_search_shows_grouped_hits_and_collapses_to_one_header() {
         },
         text: Some("src/lib.rs:4:fn send() {}\nsrc/lib.rs:15:send();\n".into()),
     });
-    screen.runtime.update(
-        &mut screen.app,
-        Msg::Agent(AgentEvent::Turn { run, change }),
-    );
+    screen
+        .runtime
+        .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
     screen.keys("gg");
     screen.keys("j");
     screen.keys("za");
@@ -1456,10 +1436,9 @@ fn add_call(screen: &mut Screen, run: naive_client::RunId, id: &str) {
         },
         text: Some(format!("body-{id}")),
     });
-    screen.runtime.update(
-        &mut screen.app,
-        Msg::Agent(AgentEvent::Turn { run, change }),
-    );
+    screen
+        .runtime
+        .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
 }
 
 #[test]
@@ -1487,16 +1466,15 @@ fn an_item_composed_by_lua_works_in_every_view_until_its_delivery_fails() {
         };
         submission.run
     };
-    for view in ["full", "compact", "minimal"] {
+    for view in ["full", "compact", "summary", "minimal"] {
         let mut screen = projected_screen(&format!(
             "{source}\nnaive.transcript.render = naive.transcript.views.{view}"
         ));
         let finish = |screen: &mut Screen, run, outcome| {
             let change = Change::Finished(outcome);
-            screen.runtime.update(
-                &mut screen.app,
-                Msg::Agent(AgentEvent::Turn { run, change }),
-            );
+            screen
+                .runtime
+                .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
         };
         let text = |screen: &mut Screen| screen.render(120).1.join("\n");
         let first = screen.start("Ordinary prompt");
@@ -1540,10 +1518,9 @@ fn the_previous_tool_can_be_far_above_the_formatted_turns() {
                 add_call(&mut screen, run, "far");
             }
             let change = Change::Finished(naive_client::Outcome::Completed);
-            screen.runtime.update(
-                &mut screen.app,
-                Msg::Agent(AgentEvent::Turn { run, change }),
-            );
+            screen
+                .runtime
+                .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
         }
         screen.keys("G");
         screen.keys("[i");
@@ -1628,11 +1605,40 @@ fn example_cycles_projections_while_streaming_and_keeps_source_folds() {
     assert!(text.contains("▸ 3 tool calls") && !text.contains("body-alpha"));
     screen.keys(" v");
     let text = screen.render(120).1.join("");
+    assert!(
+        text.contains("▸ 3 tool calls") && !text.contains("body-alpha"),
+        "{text}"
+    );
+    screen.keys(" v");
+    let text = screen.render(120).1.join("");
     assert!(text.contains("Inspect") && !text.contains("alpha") && !text.contains("tool calls"));
     screen.keys(" v");
     let text = screen.render(120).1.join("");
     assert!(
         text.contains("body-alpha") && text.contains("Read beta"),
+        "{text}"
+    );
+    screen.confirm(run);
+    screen.keys(" v");
+    screen.keys(" v");
+    for change in [
+        Change::Final {
+            item: "answer".into(),
+            text: "Inspection complete".into(),
+        },
+        Change::Finished(naive_client::Outcome::Completed),
+    ] {
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
+    }
+    let text = screen.render(120).1.join("");
+    assert!(
+        text.contains("▸ Worked for ") && text.contains(" · 3 tool calls"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Inspection complete") && !text.contains("Read alpha"),
         "{text}"
     );
 }
@@ -1643,10 +1649,9 @@ fn compact_shows_a_pending_diff_until_the_request_is_resolved() {
     let mut screen = projected_screen("naive.transcript.render = naive.transcript.views.compact");
     let run = screen.start("Inspect");
     let send = |screen: &mut Screen, change| {
-        screen.runtime.update(
-            &mut screen.app,
-            Msg::Agent(AgentEvent::Turn { run, change }),
-        );
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
         screen.render(120).1.join("\n")
     };
     let text = send(
@@ -1726,13 +1731,13 @@ fn custom_conversations_bind_projection_and_live_actions_to_each_split() {
 
     screen.runtime.update(
         &mut screen.app,
-        Msg::Agent(AgentEvent::Turn {
+        Msg::Agent(AgentEvent::turn(
             run,
-            change: Change::Delta {
+            Change::Delta {
                 item: "reply".into(),
                 text: "sí".into(),
             },
-        }),
+        )),
     );
     let (hits, lines) = screen.render(120);
     let column = lines[0]
@@ -1879,10 +1884,10 @@ fn scrolling_to_a_display_key_survives_expansion_and_updates_to_a_later_turn() {
     add_call(&mut screen, run, "alpha");
     screen.runtime.update(
         &mut screen.app,
-        Msg::Agent(AgentEvent::Turn {
+        Msg::Agent(AgentEvent::turn(
             run,
-            change: Change::Finished(naive_client::Outcome::Completed),
-        }),
+            Change::Finished(naive_client::Outcome::Completed),
+        )),
     );
     screen.render(120);
     let later = screen.start("Second");
@@ -2090,7 +2095,8 @@ async fn passive_views_block_covered_clicks_and_keep_the_keyboard_focus() {
         .unwrap();
     tui.draw(&mut app, &mut runtime);
     assert_eq!(panels, tui.hits.panels);
-    assert_eq!(tui.hits.passive, [Rect::new(0, 1, 24, 1)]);
+    assert_eq!(tui.hits.passive.len(), 1);
+    assert_eq!(tui.hits.passive[0].area, Rect::new(0, 1, 24, 1));
     send(Event::Mouse(MouseEvent {
         column: 5,
         row: 1,
@@ -2107,10 +2113,9 @@ fn say(screen: &mut Screen, run: naive_client::RunId, text: String) {
         item: "answer".into(),
         text,
     };
-    screen.runtime.update(
-        &mut screen.app,
-        Msg::Agent(AgentEvent::Turn { run, change }),
-    );
+    screen
+        .runtime
+        .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
 }
 
 #[test]
@@ -2194,4 +2199,302 @@ fn a_window_opened_at_the_first_turn_stays_there_until_the_user_moves() {
     let text = screen.render(120).1.join("");
     assert!(text.contains("First prompt"), "{text}");
     assert!(!text.contains("Last line"), "{text}");
+}
+
+/// Two windows on one conversation. `finder` makes a function whose targets say
+/// which call found them. `calls` counts the bundled one without replacing it,
+/// by a pattern that it matches once per text.
+fn linked_screen(setup: &str) -> Screen {
+    let source = r#"
+        local ui = naive.ui
+        local custom, gmatch = 0, string.gmatch
+        calls = 0
+        function string.gmatch(text, pattern)
+          if pattern:find("%b()", 1, true) then calls = calls + 1 end
+          return gmatch(text, pattern)
+        end
+        function finder(name)
+          return function(kind, text)
+            if kind ~= "message" then return {} end
+            custom = custom + 1
+            local call, ranges = custom, {}
+            if swap then swap(call) end
+            for first, last in gmatch(text, "()#%d+()") do
+              ranges[#ranges + 1] = {
+                first = first, last = last - 1, underline = true,
+                value = name .. call .. text:sub(first, last - 1),
+              }
+            end
+            return ranges
+          end
+        end
+        function outline(turn)
+          local blocks = { ui.text("Outline", { key = "label" }) }
+          for _, item in ipairs(turn.items) do blocks[#blocks + 1] = ui.item(item) end
+          return blocks
+        end
+        require("naive.links").register(function(link, position)
+          opened = ("%s %d %d"):format(link, position.line, position.column)
+          return true
+        end)
+        right = {}
+        SETUP
+        require("naive.defaults").setup {
+          sidebar = false,
+          transcript = function(ctx)
+            if not ctx.session then return nil end
+            local resource = ctx.session.conversation
+            return ui.row {
+              ui.windows { key = "left", resource = resource, width = 50 },
+              ui.windows { key = "right", resource = resource, projection = right.projection },
+            }
+          end,
+        }
+    "#;
+    projected_screen(&source.replace("SETUP", setup))
+}
+
+impl Screen {
+    fn change(&mut self, run: naive_client::RunId, change: Change) {
+        let event = AgentEvent::turn(run, change);
+        self.runtime.update(&mut self.app, Msg::Agent(event));
+    }
+
+    fn delta(&mut self, run: naive_client::RunId, item: &str, text: &str) {
+        let (item, text) = (item.into(), text.into());
+        self.change(run, Change::Delta { item, text });
+    }
+
+    fn lua(&mut self, code: &str) -> String {
+        let app = &mut self.app;
+        let result = self.runtime.run_action(app, "naive.eval", "run", code);
+        result.unwrap().1
+    }
+
+    /// The targets on screen, in the window on the left and on the right.
+    fn links(&mut self) -> [Vec<String>; 2] {
+        self.places().map(|side| {
+            let values = side.into_iter().map(|(_, value)| value);
+            values.collect()
+        })
+    }
+
+    fn places(&mut self) -> [Vec<(Rect, String)>; 2] {
+        let hits = self.render(120).0;
+        let mut found = [vec![], vec![]];
+        for (rect, command) in hits.targets {
+            if let Command::TranscriptAction(_, value) = command {
+                found[usize::from(rect.x >= 50)].push((rect, value.to_string()));
+            }
+        }
+        found
+    }
+
+    /// What a click on a target gives to the handler of links.
+    fn open_link(&mut self, at: Rect) -> String {
+        self.lua("opened = nil");
+        let (hits, _) = self.render(120);
+        let event = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: at.x,
+            row: at.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        self.event(&hits, event);
+        self.lua("=opened")
+    }
+
+    /// Calls of the bundled function since the last time.
+    fn calls(&mut self) -> String {
+        let calls = self.lua("=calls");
+        self.lua("calls = 0");
+        calls
+    }
+}
+
+#[test]
+fn windows_find_the_links_of_a_message_once_per_change() {
+    let mut screen = linked_screen("");
+    let run = screen.start("Look");
+    let shown = |links: [Vec<String>; 2], expected: &[&str]| {
+        assert_eq!(links, [expected, expected]);
+    };
+    screen.delta(run, "one", "See src/a.rs:1");
+    shown(screen.links(), &["./src/a.rs\n1"]);
+    assert_eq!(screen.calls(), "1");
+    shown(screen.links(), &["./src/a.rs\n1"]);
+    assert_eq!(screen.calls(), "0");
+    screen.delta(run, "one", " and b/c.rs:2:3");
+    shown(screen.links(), &["./src/a.rs\n1", "./b/c.rs\n2:3"]);
+    assert_eq!(screen.calls(), "1");
+
+    let last = |item: &str, text: &str| Change::Final {
+        item: item.into(),
+        text: text.into(),
+    };
+    screen.change(run, last("one", "See src/a.rs:1 and b/c.rs:2:3"));
+    shown(screen.links(), &["./src/a.rs\n1", "./b/c.rs\n2:3"]);
+    screen.delta(run, "two", "See src/a.rs:4");
+    screen.links();
+    screen.calls();
+    screen.change(run, last("two", "src/b.rs:5 See"));
+    shown(
+        screen.links(),
+        &["./src/a.rs\n1", "./b/c.rs\n2:3", "./src/b.rs\n5"],
+    );
+    assert_eq!(screen.calls(), "1");
+}
+
+#[test]
+fn equal_messages_and_other_projections_find_their_own_links() {
+    let mut screen = linked_screen("");
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See src/a.rs:1");
+    screen.delta(run, "two", "See src/a.rs:1");
+    let both = ["./src/a.rs\n1", "./src/a.rs\n1"];
+    assert_eq!(screen.links(), [both, both]);
+    assert_eq!(screen.calls(), "2");
+
+    let mut screen = linked_screen("right.projection = outline");
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See src/a.rs:1");
+    assert_eq!(screen.links(), [["./src/a.rs\n1"], ["./src/a.rs\n1"]]);
+    assert_eq!(screen.calls(), "3");
+}
+
+#[test]
+fn a_function_of_a_plugin_runs_for_each_window() {
+    let mut screen = linked_screen(
+        "local bundled = naive.transcript.actions
+        function wrap(name)
+          return function(kind, text)
+            local found = bundled(kind, text)
+            for _, range in ipairs(found) do range.value = name .. panel end
+            return found
+          end
+        end
+        naive.transcript.actions = wrap('w')
+        naive.transcript.render = function(turn, view)
+          panel = view.width
+          local blocks = { naive.ui.item(turn.prompt) }
+          for _, item in ipairs(turn.items) do blocks[#blocks + 1] = naive.ui.item(item) end
+          return blocks
+        end",
+    );
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See src/a.rs:1");
+    assert_eq!(screen.links(), [["w50"], ["w70"]]);
+    assert_eq!(screen.calls(), "2");
+    screen.lua("naive.transcript.actions = wrap('x')");
+    assert_eq!(screen.links(), [["x50"], ["x70"]]);
+}
+
+#[test]
+fn another_finder_never_leaves_old_targets() {
+    let mut screen = linked_screen("bundled = naive.transcript.actions");
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See src/a.rs:1 #1");
+    let links = [["./src/a.rs\n1"], ["./src/a.rs\n1"]];
+    assert_eq!(screen.links(), links);
+    let mut after = |code: &str| {
+        screen.lua(code);
+        screen.links()
+    };
+    assert_eq!(
+        after("naive.transcript.actions = finder('b')"),
+        [["b1#1"], ["b2#1"]]
+    );
+    assert_eq!(after("naive.transcript.invalidate()"), [["b3#1"], ["b4#1"]]);
+    let none: [Vec<String>; 2] = [vec![], vec![]];
+    assert_eq!(after("naive.transcript.actions = nil"), none);
+    assert_eq!(after("naive.transcript.actions = bundled"), links);
+    assert_eq!(after("naive.transcript.actions = error"), none);
+    assert_eq!(after("naive.transcript.actions = bundled"), links);
+}
+
+#[test]
+fn a_finder_that_changes_during_a_frame_is_not_shared() {
+    let setup = "local bundled = naive.transcript.actions
+        local other = finder('b')
+        naive.transcript.render = function(turn, view)
+          if #turn.items > 0 then
+            naive.transcript.actions = view.width == 50 and FIRST or SECOND
+          end
+          local blocks = { naive.ui.item(turn.prompt) }
+          for _, item in ipairs(turn.items) do blocks[#blocks + 1] = naive.ui.item(item) end
+          return blocks
+        end";
+    for (first, second, found) in [
+        ("bundled", "other", ["./src/a.rs\n1", "b1#1"]),
+        ("other", "bundled", ["b1#1", "./src/a.rs\n1"]),
+    ] {
+        let setup = setup.replace("FIRST", first).replace("SECOND", second);
+        let mut screen = linked_screen(&setup);
+        let run = screen.start("Look");
+        screen.delta(run, "one", "See src/a.rs:1 #1");
+        let [left, right] = screen.links();
+        assert_eq!([&left[0], &right[0]], found);
+    }
+}
+
+#[test]
+fn another_lua_state_finds_the_targets_again() {
+    let mut screen = linked_screen("naive.transcript.actions = finder('a')");
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See #1");
+    assert_eq!(screen.links(), [["a1#1"], ["a2#1"]]);
+    screen.runtime = linked_screen("naive.transcript.actions = finder('n')").runtime;
+    assert_eq!(screen.links(), [["n1#1"], ["n2#1"]]);
+}
+
+#[test]
+fn links_follow_their_message_when_older_turns_arrive() {
+    use naive_client::{ConversationRef, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus};
+    let turn = |id: &str, line: usize| HistoricalTurn {
+        duration_ms: None,
+        prompt: "Look".into(),
+        items: vec![ItemSnapshot {
+            id: id.into(),
+            info: ItemInfo::message(ItemStatus::Completed),
+            text: Some(format!("See src/a.rs:{line}:7")),
+        }],
+        outcome: Outcome::Completed,
+    };
+    let mut screen = linked_screen("");
+    let conversation = ConversationRef {
+        provider: "codex".into(),
+        native_id: "local".into(),
+    };
+    let mut saved = screen.app.saved_state();
+    saved.sessions[0].conversation = Some(conversation.clone());
+    let (app, focus) = App::restore(saved);
+    let keymap = std::mem::replace(&mut screen.app, app).keymap;
+    screen.app.keymap = keymap;
+    screen.app.dispatch(focus);
+    let session = screen.app.current().unwrap().id;
+    let page = |screen: &mut Screen, older: Option<&str>, turns| {
+        let event = AgentEvent::History {
+            session,
+            conversation: conversation.clone(),
+            older: older.map(Into::into),
+            result: Ok(turns),
+        };
+        screen.runtime.update(&mut screen.app, Msg::Agent(event));
+    };
+    page(&mut screen, Some("older"), vec![turn("last", 1)]);
+    assert_eq!(screen.links(), [["./src/a.rs\n1:7"], ["./src/a.rs\n1:7"]]);
+    assert_eq!(screen.calls(), "1");
+
+    assert_ne!(screen.app.load_older(session, 1), Effect::None);
+    page(&mut screen, None, vec![turn("first", 2)]);
+    let links = ["./src/a.rs\n2:7", "./src/a.rs\n1:7"];
+    let places = screen.places();
+    assert_eq!(screen.calls(), "2");
+    for side in places {
+        assert_eq!(side.iter().map(|(_, v)| v).collect::<Vec<_>>(), links);
+        for ((at, _), line) in side.iter().zip([2, 1]) {
+            let expected = format!("\"./src/a.rs {line} 7\"");
+            assert_eq!(screen.open_link(*at), expected);
+        }
+    }
 }

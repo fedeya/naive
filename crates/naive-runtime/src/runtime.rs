@@ -2,6 +2,7 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -96,6 +97,8 @@ struct Timer {
 }
 
 pub struct Runtime {
+    /// Tells this Lua state from any other of the process.
+    pub(crate) id: u64,
     role: Role,
     bridge: Option<bridge::Bridge>,
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
@@ -205,7 +208,7 @@ pub enum SessionEvent<'a> {
 
 fn turn_event(app: &App, msg: &Msg) -> Option<(SessionId, SessionEvent<'static>)> {
     use naive_client::{AgentEvent, Change};
-    let Msg::Agent(AgentEvent::Turn { run, change }) = msg else {
+    let Msg::Agent(AgentEvent::Turn { run, change, .. }) = msg else {
         return None;
     };
     let index = run.session.index();
@@ -247,6 +250,7 @@ impl Runtime {
     /// Load the bundled modules of one side. The rest of the API either ignores
     /// what the other side registers or says where the call belongs.
     pub fn load_as(lua: Lua, role: Role) -> mlua::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         api.set("role", role.name())?;
@@ -513,6 +517,13 @@ impl Runtime {
             "original_image",
             lua.create_function(naive_backend::original_image)?,
         )?;
+        lent.set(
+            "image_resolution",
+            lua.create_function(|_, thumbnail: Table| {
+                let graphic = crate::workspace::thumbnail_graphic(&thumbnail)?;
+                Ok(graphic.map(|g| (g.width, g.height)).unzip())
+            })?,
+        )?;
         Resource::initialize(&lua)?;
         let mut next_resource = 0u64;
         lent.set(
@@ -590,6 +601,7 @@ impl Runtime {
         }
         let expressions = crate::expression::Expressions::new(lua.clone(), lent.clone());
         Ok(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
             role,
             bridge: None,
             modal,
