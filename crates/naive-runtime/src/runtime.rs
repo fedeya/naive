@@ -2,6 +2,7 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -94,6 +95,8 @@ struct Timer {
 }
 
 pub struct Runtime {
+    /// Tells this Lua state from any other of the process.
+    pub(crate) id: u64,
     role: Role,
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
     pub(crate) expressions: std::rc::Rc<crate::expression::Expressions>,
@@ -231,6 +234,7 @@ impl Runtime {
     /// Load the bundled modules of one side. The rest of the API either ignores
     /// what the other side registers or says where the call belongs.
     pub fn load_as(lua: Lua, role: Role) -> mlua::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         api.set("role", role.name())?;
@@ -581,6 +585,7 @@ impl Runtime {
         }
         let expressions = crate::expression::Expressions::new(lua.clone(), lent.clone());
         Ok(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
             role,
             modal,
             expressions: expressions.into(),

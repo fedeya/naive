@@ -11,8 +11,9 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    Cells, DiffLine, Graphic, HtmlRows, PixelRow, Pixels, Section, TAB, TextAction, TextFormat,
-    TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_rows, parse_diff,
+    CellText, Cells, DiffLine, Graphic, HtmlRows, PixelRow, Pixels, Section, TAB, TextAction,
+    TextFormat, TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_rows,
+    parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 
@@ -60,12 +61,18 @@ pub struct TranscriptText {
 /// Which blocks a window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TranscriptView {
+    /// The Lua state that numbers the functions below.
+    pub runtime: u64,
     /// Pixel dimensions used to measure inline images.
     pub cell: Option<(u16, u16)>,
     /// Changes with the function that chooses the blocks.
     pub version: u64,
     /// Whether to ask Lua. Otherwise every item shows in its original order.
     pub custom: bool,
+    /// Changes with the function that finds click targets. Zero without one.
+    pub actions: u64,
+    /// Whether that function only depends on the message, not on the window.
+    pub shared_actions: bool,
 }
 
 /// A folded tool can preview the latest result while its turn is active.
