@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use mlua::{Error, Function, IntoLuaMulti, Lua, MultiValue, Result, Table, Value};
 use naive_client::{App, Bounds, Float, FloatAction, Mode, parse_keys};
-use naive_ui::{FloatNode, FloatView, Line, Node, Span, View, Viewport};
+use naive_ui::{Border, FloatNode, FloatView, Line, Node, Span, View, Viewport};
 
 use crate::workspace::{extent, lend, line, lines, node_extent};
 
@@ -220,7 +220,13 @@ fn layout(
         views.push((area, node));
     }
     let dim = !passive && spec.get::<Option<bool>>("dim")?.unwrap_or(true);
-    Ok(FloatView { bounds, dim, views })
+    let background = spec.get::<Option<String>>("background")?;
+    Ok(FloatView {
+        bounds,
+        dim,
+        background: background.unwrap_or_else(|| "float".into()),
+        views,
+    })
 }
 
 type Leaf = (FloatNode, Target);
@@ -229,6 +235,23 @@ fn label(node: &Table, key: &str) -> Result<Vec<Span>> {
     match node.get::<Value>(key)? {
         Value::Nil => Ok(Vec::new()),
         value => line(value),
+    }
+}
+
+fn border(value: Value) -> Result<Border> {
+    let name = match &value {
+        Value::Nil => return Ok(Border::default()),
+        Value::String(name) => name.to_string_lossy(),
+        other => other.to_string()?,
+    };
+    match name.as_str() {
+        "none" => Ok(Border::None),
+        "single" => Ok(Border::Single),
+        "rounded" => Ok(Border::Rounded),
+        "double" => Ok(Border::Double),
+        _ => Err(Error::runtime(format!(
+            "Unknown frame border: {name}. Use \"none\", \"single\", \"rounded\" or \"double\""
+        ))),
     }
 }
 
@@ -271,7 +294,7 @@ fn parse(
                 status: label(&node, "status")?,
                 footer: label(&node, "footer")?,
                 style: node.get::<Option<String>>("style")?.unwrap_or_default(),
-                border: node.get::<Option<bool>>("border")?.unwrap_or(true),
+                border: border(node.get("border")?)?,
             };
             View::Frame((frame, Target::default()), Box::new(child))
         }

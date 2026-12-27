@@ -139,24 +139,22 @@ local function recover(view, draft, submit)
     mode = "normal",
     keys = { n = { e = run(edit), y = run(copy), s = run(retry), q = ui.close } },
     render = function(ctx)
-      return (
-        ui.dialog(ctx, {
-          width = 76,
-          rows = 8,
-          title = "Recover " .. draft.kind:lower() .. " · #" .. draft.number,
-          hints = { { "Esc", "keep" } },
-          ui.text {
-            " " .. (draft.target or draft.repo) .. " · " .. draft.revision.headRefOid:sub(1, 12),
-            draft.thread and (" Thread " .. draft.thread.id) or " PR conversation",
-            " " .. draft.body:gsub("%c", " "),
-            "",
-            { ui.span(" y", "accent", true), ui.span("  Copy text") },
-            { ui.span(" e", "accent", true), ui.span("  Edit locally or clear") },
-            { ui.span(" s", "accent", true), ui.span("  Review and send to original destination…") },
-            { ui.span(" Check GitHub before retrying a failed request.", "muted") },
-          },
-        })
-      )
+      return ui.card.float(ctx, {
+        width = 76,
+        rows = 8,
+        title = "Recover " .. draft.kind:lower() .. " · #" .. draft.number,
+        hints = { { "Esc", "keep" } },
+        ui.text {
+          " " .. (draft.target or draft.repo) .. " · " .. draft.revision.headRefOid:sub(1, 12),
+          draft.thread and (" Thread " .. draft.thread.id) or " PR conversation",
+          " " .. draft.body:gsub("%c", " "),
+          "",
+          { ui.span(" y", "accent", true), ui.span("  Copy text") },
+          { ui.span(" e", "accent", true), ui.span("  Edit locally or clear") },
+          { ui.span(" s", "accent", true), ui.span("  Review and send to original destination…") },
+          { ui.span(" Check GitHub before retrying a failed request.", "muted") },
+        },
+      })
     end,
   }
 end

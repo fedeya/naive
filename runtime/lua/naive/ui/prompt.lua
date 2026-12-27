@@ -19,11 +19,11 @@ return function(prompt, initial)
       on_change = function(value) text = value end,
       on_close = function() done(nil) end,
       render = function(ctx)
-        return (ui.dialog(ctx, {
+        return ui.card.float(ctx, {
           width = math.min(72, ui.cells(0.64, ctx.width)), rows = 1, title = prompt, inset = true,
           hints = { { "Enter", "accept" }, { "Esc", "cancel" } },
           ui.field {},
-        }))
+        })
       end,
     }
     ui.float(spec)

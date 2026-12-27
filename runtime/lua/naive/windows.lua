@@ -67,7 +67,8 @@ function M.resize()
       local columns = naive.str.width(hint) + 4
       local pad = ctx.height >= 16 and 1 or 0
       return {
-        anchor = "bottom-left", y = 1, width = columns, height = 3 + 2 * pad, dim = false,
+        anchor = "bottom-left", y = 1, width = columns, height = 3 + 2 * pad,
+        dim = false, background = "popover",
         view = ui.card {
           width = columns, pad = pad, title = "Resize", inset = true,
           hints = { { "Esc", "done" } },

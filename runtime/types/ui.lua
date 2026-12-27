@@ -301,6 +301,7 @@
 ---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right" Offsets count inward from this corner.
 ---@field view Naive.Node Built from row, column, frame, rule, field and text.
 ---@field dim? boolean Darken the workspace behind a dialog. Defaults to true. Passive floats never do.
+---@field background? Naive.Background Surface of the float. Defaults to `float`.
 
 ---@class Naive.FloatKeys Key sequences such as `gg`, `<C-n>`, `<CR>` or `<S-Tab>`.
 ---@field n? table<string, fun()>
@@ -315,43 +316,51 @@
 ---@field on_change? fun(text: string)
 ---@field on_close? fun() The user dismissed the float without one of its keys.
 
+---@alias Naive.Border "none"|"single"|"rounded"|"double"
+
 ---@class Naive.Frame: Naive.Size
 ---@field [1] Naive.Node
 ---@field title? Naive.Line
 ---@field status? Naive.Line Right end of the title row.
 ---@field footer? Naive.Line
 ---@field style? Naive.Style Color of the border.
----@field border? boolean Set false to leave the border cells blank and keep the labels. Defaults to true.
+---@field border? Naive.Border Defaults to `none`, which keeps the labels and leaves the border cells blank.
 
 ---@alias Naive.CardHint [string, string] A key and what it does.
 
----@class Naive.Card
+---@class Naive.CardLabels
 ---@field [1] Naive.Node
----@field width integer Cells the card occupies.
----@field height? integer
 ---@field title? Naive.Line
 ---@field status? Naive.Line Right end of the title row.
 ---@field hints? Naive.CardHint[] The last one stays at the right edge, so put the way out there.
+---@field footer? Naive.Line Replaces the hints.
 ---@field margin? integer Cells before the title and hints. Defaults to 2.
 ---@field inset? boolean Align the contents with the title. Otherwise they start at the second cell.
----@field pad? integer Blank rows above the title and below the hints. Defaults to 0.
----@field gap? integer Blank rows below the title and above the hints. Defaults to 0.
----@field footer? Naive.Line Replaces the hints.
+---@field border? Naive.Border Defaults to `ui.card.border`.
 
----@class Naive.Dialog
----@field [1] Naive.Node
+---@class Naive.Card: Naive.CardLabels
+---@field width integer Cells the card occupies.
+---@field height? integer
+---@field pad? integer|[integer, integer] Blank rows above the title and below the hints, or one count for each. Defaults to 0.
+---@field gap? integer Blank rows below the title and above the hints. Defaults to 0.
+
+---@class Naive.CardFloat: Naive.CardLabels
 ---@field rows integer Rows of the contents.
 ---@field width Naive.Extent
 ---@field max_height? Naive.Extent
----@field title? Naive.Line
----@field status? Naive.Line
----@field hints? Naive.CardHint[]
----@field margin? integer
----@field inset? boolean
 ---@field x? integer
 ---@field y? integer
 ---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right"
 ---@field dim? boolean
+---@field background? Naive.Background
+
+---@class Naive.CardFloatView: Naive.FloatView
+---@field rows integer Rows left for the contents.
+
+---@class Naive.CardBuilder
+---@field border Naive.Border Default for every card. Starts as `none`.
+---@field float fun(ctx: {width: integer, height: integer}, spec: Naive.CardFloat): Naive.CardFloatView Fit a card to its rows.
+---@overload fun(spec: Naive.Card): Naive.Node
 
 ---@class Naive.Field: Naive.Size
 ---@field placeholder? string
@@ -413,6 +422,7 @@
 ---@field pad? integer Blank rows at the top and bottom, taken from the height. Adds one above the hints. Defaults to 0.
 ---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right"
 ---@field dim? boolean Darken the workspace. Defaults to true.
+---@field background? Naive.Background Defaults to `float`.
 ---@field stacked? boolean Put details below labels. Defaults to ctx.expanded.
 ---@field details? boolean Show details beside labels in lists narrower than 46 columns.
 
@@ -509,8 +519,7 @@
 ---@field close fun() Close the dialog.
 ---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.
 ---@field frame fun(spec: Naive.Frame): Naive.Node
----@field card fun(spec: Naive.Card): Naive.Node A borderless dialog surface.
----@field dialog fun(ctx: Naive.FloatContext, spec: Naive.Dialog): Naive.FloatView, integer Fit a card to its rows. Also returns the visible rows.
+---@field card Naive.CardBuilder A borderless surface, as a node or a sized float.
 ---@field image fun(spec: Naive.Image): Naive.Node Float only.
 ---@field rule fun(): Naive.Node
 ---@field field fun(spec: Naive.Field): Naive.Node

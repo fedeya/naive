@@ -32,7 +32,7 @@ t.describe("Card", function()
     t.eq("Jump to", dialog.title:match("^%s*(.-)%s*$"))
     t.eq({ "one", "two" }, dialog.rows)
     local node = naive.ui.card(card)
-    t.eq(false, node.border)
+    t.eq("none", node.border)
     t.eq(" Enter open  Ctrl-y copy      q close ", text(node.footer))
     t.eq(38, naive.str.width(text(node.footer)))
   end)
@@ -69,19 +69,43 @@ t.describe("Card", function()
     assert(node[1][2] == body and node.footer == footer)
   end)
 
-  t.it("sizes a dialog to its rows and drops the blank ones when space is short", function()
-    local spec = { rows = 5, width = 40, title = "Name", dim = false, naive.ui.text("body") }
-    local view, visible = naive.ui.dialog({ width = 100, height = 40 }, spec)
-    t.eq({ 40, 11, 5, false }, { view.width, view.height, visible, view.dim })
-    view, visible = naive.ui.dialog({ width = 30, height = 9 }, spec)
-    t.eq({ 30, 7, 5 }, { view.width, view.height, visible })
+  t.it("sizes a float to its rows and drops the blank ones when space is short", function()
+    local spec = { rows = 5, width = 40, title = "Name", dim = false, background = "code", naive.ui.text("body") }
+    local view = naive.ui.card.float({ width = 100, height = 40 }, spec)
+    t.eq({ 40, 11, 5, false, "code" }, { view.width, view.height, view.rows, view.dim, view.background })
+    view = naive.ui.card.float({ width = 30, height = 9 }, spec)
+    t.eq({ 30, 7, 5 }, { view.width, view.height, view.rows })
     spec.rows = 13
-    view, visible = naive.ui.dialog({ width = 60, height = 17 }, spec)
-    t.eq({ 15, 13 }, { view.height, visible })
+    view = naive.ui.card.float({ width = 60, height = 17 }, spec)
+    t.eq({ 15, 13 }, { view.height, view.rows })
     spec.rows = 50
-    view, visible = naive.ui.dialog({ width = 100, height = 20 }, spec)
-    t.eq({ 20, 14 }, { view.height, visible })
-    view, visible = naive.ui.dialog({ width = 100, height = 10 }, spec)
-    t.eq({ 10, 8 }, { view.height, visible })
+    view = naive.ui.card.float({ width = 100, height = 20 }, spec)
+    t.eq({ 20, 14 }, { view.height, view.rows })
+    view = naive.ui.card.float({ width = 100, height = 10 }, spec)
+    t.eq({ 10, 8 }, { view.height, view.rows })
+  end)
+
+  t.it("draws the default border of every card unless one overrides it", function()
+    local ui = naive.ui
+    t.eq("none", ui.card.border)
+    t.eq("none", ui.card({ width = 20, ui.text("") }).border)
+    ui.card.border = "rounded"
+    t.eq("rounded", ui.card({ width = 20, ui.text("") }).border)
+    t.eq("double", ui.card({ width = 20, border = "double", ui.text("") }).border)
+    local spec = { rows = 1, width = 30, ui.text("") }
+    t.eq("rounded", ui.card.float({ width = 80, height = 24 }, spec).view.border)
+    spec.border = "single"
+    t.eq("single", ui.card.float({ width = 80, height = 24 }, spec).view.border)
+    ui.card.border = "none"
+  end)
+
+  t.it("rejects unknown borders and names the valid ones", function(app)
+    for _, border in ipairs { "thick", true } do
+      card = { width = 20, border = border, naive.ui.text("") }
+      app:feed("Z")
+      local ok, err = pcall(app.dialog, app)
+      assert(not ok and tostring(err):find("Unknown frame border: " .. tostring(border), 1, true), err)
+      assert(tostring(err):find('"none", "single", "rounded" or "double"', 1, true), err)
+    end
   end)
 end)

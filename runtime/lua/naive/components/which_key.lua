@@ -125,14 +125,11 @@ return function(ctx)
     cells = math.max(cells, n)
   end
   cells = math.min(cells, available) + 4
-  local height = #lines + 3
+  local top = #lines + 4 < ctx.height and 1 or 0
+  local height = #lines + 3 + top
   local view = ui.card {
-    width = cells, height = height, title = title, inset = true,
+    width = cells, height = height, title = title, inset = true, pad = { top, 0 },
     ui.column { ui.text("", { height = 1 }), ui.text(lines) },
   }
-  if height + 1 < ctx.height then
-    height = height + 1
-    view = ui.column { ui.text("", { height = 1 }), view }
-  end
-  return { anchor = "bottom-right", y = 1, width = cells, height = height, view = view }
+  return { anchor = "bottom-right", y = 1, width = cells, height = height, background = "popover", view = view }
 end

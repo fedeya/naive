@@ -291,6 +291,7 @@ local function choose()
     error(problem, 0)
   end
   local item = ui.select(items, {
+    preset = "dropdown",
     header = "Connect",
     action = "connect",
     empty = "Run :share on the other computer first",
@@ -549,11 +550,12 @@ local function invite()
     keys = { n = { ["<Esc>"] = ui.close, q = ui.close, y = copy(code), c = copy(":connect " .. address) } },
     render = function(ctx)
       local command = "  :connect " .. address
-      local width = math.min(ctx.width, math.max(62, naive.str.width(command) + 4))
-      local lines, height = {}, 2
+      local width = math.min(ctx.width, math.max(64, naive.str.width(command) + 4))
+      local columns = math.max(1, width - 4)
+      local lines, rows = {}, 0
       local function add(text, style, bold)
         lines[#lines + 1] = { ui.span(text, style, bold) }
-        height = height + math.max(1, #ui.markdown(text, width - 2), math.ceil(naive.str.width(text) / (width - 2)))
+        rows = rows + math.max(1, #ui.markdown(text, columns), math.ceil(naive.str.width(text) / columns))
       end
       add("On the other computer, run")
       add("")
@@ -564,16 +566,14 @@ local function invite()
       add("  " .. code, "accent", true)
       add("")
       add("That computer will be able to do everything you can do here.", "muted")
-      return {
+      return ui.card.float(ctx, {
+        ui.text(lines, { wrap = true }),
         width = width,
-        height = math.min(height, ctx.height),
-        view = ui.frame {
-          ui.text(lines, { wrap = true }),
-          title = { ui.span(" Connect a computer ", "accent", true) },
-          style = "line",
-          footer = { ui.span(" y copy code  c copy command  Esc close ", "muted") },
-        },
-      }
+        rows = rows,
+        inset = true,
+        title = "Connect a computer",
+        hints = { { "y", "copy code" }, { "c", "copy command" }, { "Esc", "close" } },
+      })
     end,
   }
   ui.float(dialog)
@@ -582,6 +582,7 @@ end
 local function devices()
   local list = call("devices")
   local device = ui.select(list, {
+    preset = "dropdown",
     header = "Computers that can connect",
     empty = "No paired computers",
     action = "remove",
@@ -594,8 +595,10 @@ local function devices()
     return
   end
   if
-    ui.select({ "Cancel", "Remove access" }, { header = "Remove " .. device.name .. "?", action = "confirm" })
-    ~= "Remove access"
+    ui.select(
+      { "Cancel", "Remove access" },
+      { preset = "select", header = "Remove " .. device.name .. "?", action = "confirm" }
+    ) ~= "Remove access"
   then
     return
   end
@@ -672,6 +675,7 @@ M.share = guarded(function()
     { "Paired computers", "See or remove them", devices },
     { "Stop sharing", "Disconnect everybody", disconnect },
   }, {
+    preset = "select",
     header = "Share",
     action = "choose",
     format_item = function(item)

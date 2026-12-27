@@ -17,11 +17,11 @@ function M.rename()
       end,
     } },
     render = function(ctx)
-      return (ui.dialog(ctx, {
+      return ui.card.float(ctx, {
         width = 0.48, rows = 1, title = "Rename tab", inset = true,
         hints = { { "Enter", "rename" }, { "Esc", "cancel" } },
         ui.field { placeholder = "Leave empty for automatic title" },
-      }))
+      })
     end,
   }
 end

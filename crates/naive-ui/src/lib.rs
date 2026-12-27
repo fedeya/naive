@@ -187,7 +187,20 @@ pub struct FloatView {
     pub bounds: Bounds,
     /// Darken the workspace behind this dialog.
     pub dim: bool,
+    /// Highlight group that paints the surface.
+    pub background: String,
     pub views: Vec<(Bounds, FloatNode)>,
+}
+
+/// The line of a frame. Every kind reserves the same cells for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Border {
+    /// Leaves the cells blank around the labels.
+    #[default]
+    None,
+    Single,
+    Rounded,
+    Double,
 }
 
 pub enum FloatNode {
@@ -205,8 +218,7 @@ pub enum FloatNode {
         status: Vec<Span>,
         footer: Vec<Span>,
         style: String,
-        /// False leaves the reserved cells blank around the same labels.
-        border: bool,
+        border: Border,
     },
     /// A horizontal line that joins the borders around it.
     Rule,

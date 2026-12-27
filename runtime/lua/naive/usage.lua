@@ -243,13 +243,13 @@ return function()
         for _, span in ipairs(line) do length = length + naive.str.width(span.text) end
         rows = rows + math.max(1, math.ceil(length / math.max(1, width - 2)))
       end
-      local view, visible = ui.dialog(ctx, {
+      local view = ui.card.float(ctx, {
         width = width, rows = rows, title = "Agent usage", margin = 3,
         hints = rows + 2 > ctx.height and { { "r", "refresh" }, { "j/k", "scroll" }, { "Esc", "close" } }
           or { { "r", "refresh" }, { "Esc", "close" } },
         ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = move }),
       })
-      last = math.max(0, rows - visible)
+      last = math.max(0, rows - view.rows)
       return view
     end,
   }

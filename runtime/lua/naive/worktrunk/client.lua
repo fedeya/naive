@@ -67,15 +67,13 @@ return function(item, done)
       local width = math.min(ctx.width, 74)
       if width < 32 or ctx.height < 10 then
         page = 0
-        return (
-          ui.dialog(ctx, {
-            width = width,
-            rows = 1,
-            inset = true,
-            hints = { { "Esc", "close" } },
-            ui.text { "Resize to review commands" },
-          })
-        )
+        return ui.card.float(ctx, {
+          width = width,
+          rows = 1,
+          inset = true,
+          hints = { { "Esc", "close" } },
+          ui.text { "Resize to review commands" },
+        })
       end
       local lines = review_lines(root, commands, width)
       local space = ctx.height >= 20 and 1 or 0

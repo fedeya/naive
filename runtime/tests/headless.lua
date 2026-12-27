@@ -2566,3 +2566,112 @@ do
   app:feed("<C-c>")
   assert(backgrounds() == before)
 end
+
+do
+  local app = naive.headless.new({ width = 100, height = 30 })
+  app:open("/work/surfaces")
+  app:feed("<Esc>")
+  app:lua([[
+    naive.colorscheme("paper", { overrides = {
+      float = { bg = "#111111" }, popover = { bg = "#222222" }, custom = { bg = "#333333" },
+    } })
+    function open_float(dim, background)
+      naive.ui.float({ mode = "normal", render = function()
+        return { x = 40, y = 5, width = 20, height = 5, dim = dim, background = background, view = naive.ui.text("") }
+      end })
+    end
+  ]])
+  local function colors(column, row)
+    local surface, backdrop
+    for x, y, _, _, bg in app:cells() do
+      if x == column and y == row then surface = bg end
+      if x == 60 and y == 20 then backdrop = bg end
+    end
+    return surface, backdrop
+  end
+  local _, plain = colors(0, 0)
+  local dimmed
+  for _, case in ipairs({
+    { "nil", "nil", "#111111", true },
+    { "true", '"popover"', "#222222", true },
+    { "true", '"custom"', "#333333", true },
+    { "false", "nil", "#111111", false },
+    { "false", '"popover"', "#222222", false },
+    { "false", '"custom"', "#333333", false },
+  }) do
+    app:lua(("naive.keymap.set('n', 'Z', function() open_float(%s, %s) end)"):format(case[1], case[2]))
+    app:feed("Z")
+    local surface, backdrop = colors(45, 7)
+    assert(surface == case[3], case[1] .. " " .. case[2] .. ": " .. tostring(surface))
+    if case[4] then
+      dimmed = dimmed or backdrop
+      assert(backdrop == dimmed and backdrop ~= plain)
+    else
+      assert(backdrop == plain)
+    end
+    app:feed("<Esc>")
+  end
+  for _, case in ipairs({ { "nil", "#111111" }, { '"popover"', "#222222" } }) do
+    app:lua(([[remove = naive.ui.float { focusable = false, dim = true, background = %s,
+      x = 40, y = 5, width = 20, height = 5, view = naive.ui.text("") }]]):format(case[1]))
+    local surface, backdrop = colors(45, 7)
+    assert(surface == case[2] and backdrop == plain)
+    app:lua("remove()")
+  end
+  app:feed("<leader>wr")
+  assert(colors(1, 28) == "#222222", app:screen())
+  app:feed("<Esc>")
+  app:lua('naive.notify("Saved")')
+  assert(colors(97, 1) == "#222222", app:screen())
+end
+
+do
+  local function screen(border, keys, width, height)
+    local app = naive.headless.new({ width = width or 100, height = height or 30 })
+    app:open("/work/borders")
+    app:submit("hello")
+    app:notify("reply", { session = 1, text = "Compare the borders" })
+    app:lua(([[
+      if %q ~= "default" then naive.ui.card.border = %q end
+      naive.keymap.set("n", "Z", function()
+        naive.ui.float { mode = "normal", render = function()
+          return { width = 12, height = 3, view = naive.ui.frame {
+            title = "Name", border = %q ~= "default" and %q or nil, naive.ui.text("body"),
+          } }
+        end }
+      end)
+    ]]):format(border, border, border, border))
+    app:feed("<Esc>" .. keys)
+    if keys == " " then app:wait(500) end
+    return app:screen()
+  end
+  for border, corners in pairs({
+    single = { "┌Name──────┐", "│body      │", "└──────────┘" },
+    rounded = { "╭Name──────╮", "│body      │", "╰──────────╯" },
+    double = { "╔Name══════╗", "║body      ║", "╚══════════╝" },
+  }) do
+    local text = screen(border, "Z")
+    for _, row in ipairs(corners) do assert(text:find(row, 1, true), text) end
+  end
+  for _, border in ipairs({ "none", "default" }) do
+    local text = screen(border, "Z")
+    assert(text:find(" Name", 1, true) and text:find(" body", 1, true), text)
+    for _, line in ipairs({ "┌", "╭", "╔" }) do assert(not text:find(line, 1, true), text) end
+  end
+  for _, size in ipairs({ { 120, 32 }, { 90, 30 }, { 48, 14 } }) do
+    for _, keys in ipairs({ ":", " s", " n", ":colorscheme<CR>", ":plugins<CR>", " ,", " " }) do
+      local plain = screen("default", keys, size[1], size[2])
+      local boxed = screen("rounded", keys, size[1], size[2])
+      assert(not plain:find("╭", 1, true), plain)
+      local _, opened = boxed:gsub("╭", "")
+      local _, closed = boxed:gsub("╯", "")
+      assert(opened > 0 and opened == closed, keys .. "\n" .. boxed)
+      if size[2] >= 20 and keys ~= " s" then
+        local bare = boxed:gsub("[╭╮╰╯]", "")
+        for _, label in ipairs({ "Commands", "Colorscheme", "Plugins", "Rename tab", "Esc close" }) do
+          assert((plain:find(label, 1, true) ~= nil) == (bare:find(label, 1, true) ~= nil), boxed)
+        end
+      end
+    end
+  end
+end

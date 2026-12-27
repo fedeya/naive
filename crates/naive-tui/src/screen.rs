@@ -505,6 +505,7 @@ mod tests {
                 &FloatView {
                     bounds,
                     dim: true,
+                    background: "float".into(),
                     views: vec![(bounds, node)],
                 },
                 &mut Default::default(),

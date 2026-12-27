@@ -184,7 +184,7 @@ function M.presets.corner(ctx)
   local pad, chrome = spacing(ctx)
   local rows = ctx.loading and 14 or math.max(1, ctx.total)
   return {
-    anchor = "top-right", x = 2, y = 1, dim = false, details = true,
+    anchor = "top-right", x = 2, y = 1, dim = false, background = "popover", details = true,
     width = fit_width(ctx, math.max(34, math.min(40, ctx.content_width))),
     height = fit_height(ctx, rows + chrome, ctx.height - 3),
     pad = pad,
@@ -479,9 +479,11 @@ function Picker:render(ctx)
     title[2] = ui.span(" · " .. naive.str.truncate(subtitle, room, subtitle:find("^[~/]") and "start" or "end"), "muted")
   end
   local hints = self:hints(editing)
+  local boxed = ui.card.border ~= "none"
   local list = ui.card {
-    width = dialog_width - (side and size or 0),
+    width = dialog_width - (side and size or 0), pad = below and { pad, 0 } or pad,
     title = title, status = count, hints = not below and hints or nil,
+    footer = below and { ui.span(("─"):rep(boxed and 0 or dialog_width - 2), "line") } or nil,
     ui.column {
       ui.row {
         ui.text({ { ui.span(" ❯ ", style, true) } }, { width = 3 }),
@@ -529,32 +531,37 @@ function Picker:render(ctx)
       }),
       ui.text("", { height = gap }),
     }
-    if side then
-      local divider = {}
-      for i = 1, height - 2 do divider[i] = { ui.span("│", "line") } end
+    if side and boxed then
       view = ui.row {
         list,
-        ui.column { ui.text("", { height = 1 }), ui.text(divider), ui.text("", { height = 1 }), width = 1 },
+        ui.card { width = size, pad = pad, inset = true, title = { heading }, hints = { scroll }, content },
+      }
+    elseif side then
+      local divider = {}
+      for i = 1, height - 2 do divider[i] = { ui.span("│", "line") } end
+      local blank = ui.text("", { height = 1 + pad })
+      view = ui.row {
+        list,
+        ui.column { blank, ui.text(divider), blank, width = 1 },
         ui.card {
-          width = size - 1, margin = 1, title = { heading }, hints = { scroll },
+          width = size - 1, margin = 1, pad = pad, title = { heading }, hints = { scroll },
           ui.row { content, ui.text("", { width = 1 }) },
         },
       }
     else
       if scroll then table.insert(hints, math.max(1, #hints), scroll) end
-      list.footer = { ui.span(("─"):rep(dialog_width - 2), "line") }
       view = ui.column {
         list,
-        ui.card { width = dialog_width, height = size, title = { heading }, hints = hints, inset = true, content },
+        ui.card {
+          width = dialog_width, height = size + pad, pad = { 0, pad },
+          title = { heading }, hints = hints, inset = true, content,
+        },
       }
     end
   end
-  if pad > 0 then
-    view.height = height
-    view = ui.column { ui.text("", { height = pad }), view, ui.text("", { height = pad }) }
-  end
   return {
-    x = bounds.x, y = bounds.y, anchor = bounds.anchor, dim = bounds.dim, width = dialog_width, height = dialog_height, view = view,
+    x = bounds.x, y = bounds.y, anchor = bounds.anchor, dim = bounds.dim, background = bounds.background,
+    width = dialog_width, height = dialog_height, view = view,
   }
 end
 

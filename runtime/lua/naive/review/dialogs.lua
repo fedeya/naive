@@ -13,9 +13,9 @@ local cancel = { { "Esc", "cancel" } }
 local function warning(title) return { ui.span(title, "warning", true) } end
 
 local function resize(ctx)
-  return (ui.dialog(ctx, {
+  return ui.card.float(ctx, {
     width = 46, rows = 1, inset = true, hints = cancel, ui.text({ "Resize to review before confirming" }),
-  }))
+  })
 end
 
 local function edit(title, initial, done)
@@ -28,11 +28,11 @@ local function edit(title, initial, done)
     text = value, keys = { n = keys, i = keys },
     on_change = function(text) value = text end,
     render = function(ctx)
-      return (ui.dialog(ctx, {
+      return ui.card.float(ctx, {
         width = 0.8, rows = 1, title = title, inset = true,
         hints = { { "Enter", "save" }, { "Esc", "cancel" } },
         ui.field { placeholder = "Leave empty for GitHub's default" },
-      }))
+      })
     end,
   }
 end
@@ -84,7 +84,7 @@ function M.merge(pr, reviewed, submit)
       lines[13] = method and row("↵", "Confirm " .. method .. timing, true) or "  Choose a merge method"
       fits = ctx.height >= #lines + 2 and ctx.width >= 39
       if not fits then return resize(ctx) end
-      return (ui.dialog(ctx, {
+      return ui.card.float(ctx, {
         width = 64, rows = #lines, margin = 3, title = warning("Confirm merge"), hints = cancel,
         ui.text(lines, { on_click = function(i)
           local option = options[i - 3]
@@ -94,7 +94,7 @@ function M.merge(pr, reviewed, submit)
           elseif i == 11 then keys.w()
           elseif i == 13 then send() end
         end }),
-      }))
+      })
     end,
   }
   ui.float(spec)
@@ -108,13 +108,13 @@ function M.approve(pr, reviewed, submit)
   ui.float {
     mode = "normal", keys = { n = { ["<CR>"] = send, q = ui.close } },
     render = function(ctx)
-      return (ui.dialog(ctx, {
+      return ui.card.float(ctx, {
         width = 60, rows = 4, margin = 3, title = "Approve pull request", hints = cancel,
         ui.text({
           "  " .. pr.repo .. " #" .. pr.number .. " · " .. reviewed.headRefOid:sub(1, 12),
           "  " .. reviewed.title, "", row("↵", "Submit approval", true),
         }, { on_click = function(i) if i == 4 then send() end end }),
-      }))
+      })
     end,
   }
 end
@@ -133,10 +133,10 @@ local function confirm(title, lines, label, send)
     render = function(ctx)
       fits = ctx.height >= #lines + 2 and ctx.width >= 34
       if not fits then return resize(ctx) end
-      return (ui.dialog(ctx, {
+      return ui.card.float(ctx, {
         width = 68, rows = #lines, margin = 3, title = warning(title), hints = cancel,
         ui.text(lines, { on_click = function(i) if i == #lines then accept() end end }),
-      }))
+      })
     end,
   }
 end
@@ -207,10 +207,10 @@ function M.help()
   ui.float {
     mode = "normal", keys = { n = { q = ui.close, ["?"] = ui.close } },
     render = function(ctx)
-      return (ui.dialog(ctx, {
+      return ui.card.float(ctx, {
         width = 52, rows = #lines, margin = 3, title = "Review keys", hints = { { "Esc", "close" } },
         ui.text(lines),
-      }))
+      })
     end,
   }
 end

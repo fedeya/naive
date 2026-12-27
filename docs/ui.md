@@ -505,7 +505,7 @@ end
 
 Without a preset, a picker fits within 64 columns and 12 results. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. `expanded = true` uses `wide`. Screens with at least 20 rows add a blank row at each end and above the hints. All layouts shrink on smaller screens and keep their size while filtering.
 
-A layout can also set `anchor` with `x` and `y` offsets from that corner, `dim = false` to leave the workspace undimmed, `stacked` to put details below labels, and `details` to keep them beside the labels in lists narrower than 46 columns. The context adds `content_width`, the columns that show every row in full, and `details`, whether any row has one.
+A layout can also set `anchor` with `x` and `y` offsets from that corner, `dim = false` to leave the workspace undimmed, `background` to choose the [surface](#passive-floats), `stacked` to put details below labels, and `details` to keep them beside the labels in lists narrower than 46 columns. The context adds `content_width`, the columns that show every row in full, and `details`, whether any row has one.
 
 For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the margins around the preview. Set `pad = 1` for a blank row at the top and bottom of the picker and above its hints, taken from its height.
 
@@ -623,12 +623,17 @@ Use `ui.float` for both dialogs and passive views. With `focusable = false`, a f
 local ui = naive.ui
 local remove = ui.float {
   focusable = false, anchor = "top-right", x = 1, y = 1,
-  width = 18, height = 1, view = ui.text("  Press ? for help"),
+  width = 18, height = 1, background = "popover", view = ui.text("  Press ? for help"),
 }
 naive.defer(2000, remove)
 ```
 
-For a dynamic view, pass `render(ctx)` in place of the position, size and view. Return `{ width, height, view, anchor, x, y }` or nil to hide the float for this frame. An optional second result requests a redraw after that many milliseconds. The earliest request wins. The context includes the screen size, monotonic `elapsed_ms` since workspace startup, a `dialog` flag and the [pending key context](#key-preview) in `keys` after the configured delay. Renderers can read session snapshots and history.
+For a dynamic view, pass `render(ctx)` in place of the position, size and view. Return `{ width, height, view, anchor, x, y, background }` or nil to hide the float for this frame. An optional second result requests a redraw after that many milliseconds. The earliest request wins. The context includes the screen size, monotonic `elapsed_ms` since workspace startup, a `dialog` flag and the [pending key context](#key-preview) in `keys` after the configured delay. Renderers can read session snapshots and history.
+
+Two independent settings control how a float stands out.
+
+- `background` names the highlight group that paints its surface. It defaults to `float`, which is tuned for a dimmed workspace. The bundled key preview, notifications, `:colorscheme` and `:resize` use `popover`, which stays distinct from an undimmed conversation in light themes. Any group with a background works, including your own.
+- `dim` darkens the workspace behind a dialog and defaults to true. Passive floats never dim it.
 
 Both kinds of floats accept `anchor` values `"top-left"`, `"top-right"`, `"bottom-left"` and `"bottom-right"`. Offsets count inward from that corner and default to zero. Without an anchor, coordinates start at the top left and each omitted coordinate centers that axis.
 
@@ -951,21 +956,25 @@ return function()
         lines[#lines + 1] = { ui.span(" " .. key .. "  ", "accent", true), ui.span(path) }
       end
       table.sort(lines, function(a, b) return a[1].text < b[1].text end)
-      local width = math.min(40, ctx.width)
-      return {
-        width = width, height = #lines + 2,
-        view = ui.card { ui.text(lines), width = width, title = "Jump to", hints = { { "q", "close" } } },
-      }
+      return ui.card.float(ctx, {
+        ui.text(lines), rows = #lines, width = math.min(40, ctx.width), title = "Jump to", hints = { { "q", "close" } },
+      })
     end,
   })
 end
 ```
 
-`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. On terminals that draw images, `cell` has the `width` and `height` of a cell in pixels. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. Set `dim = false` to keep the workspace colors visible behind it, as `:colorscheme` and `:resize` do. Build the view from `ui.row`, `ui.column` and these nodes.
+`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. On terminals that draw images, `cell` has the `width` and `height` of a cell in pixels. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. Set `dim = false` to keep the workspace colors visible behind it, and `background = "popover"` for a surface that suits them. Build the view from `ui.row`, `ui.column` and these nodes.
 
-- [`ui.card { child, width = ..., title = ..., status = ..., hints = { { "Enter", "open" }, { "q", "close" } } }`](../runtime/lua/naive/ui/card.lua) gives a dialog the same borderless surface as the bundled ones. It reserves the first row for the title and the last for the hints, plus one cell on each side. The last hint stays at the right edge. Hints that do not fit are dropped from the middle. Set `margin` to move the labels inward, `inset = true` to align the contents with them, and `pad = 1` to add a blank row at both ends. `gap = 1` separates the contents from the title and the hints, and `footer` replaces the hints with your own line. Override the `float` highlight to change the surface, or `popover` for floats that leave the workspace undimmed.
-- [`ui.dialog(ctx, { child, rows = #lines, width = 64, title = ..., hints = ... })`](../runtime/lua/naive/ui/dialog.lua) returns a complete float view around a card and the number of rows that fit. It adds blank rows where the screen allows them, so contents need no spacing of their own. Use it when the contents have a known height, and use the second result as the page size when scrolling.
-- `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child. With `border = false` the labels and contents stay in the same cells and the border is left blank.
+- [`ui.card { child, width = ..., title = ..., status = ..., hints = { { "Enter", "open" }, { "q", "close" } } }`](../runtime/lua/naive/ui/card.lua) gives a dialog the same borderless surface as the bundled ones. It reserves the first row for the title and the last for the hints, plus one cell on each side. The last hint stays at the right edge. Hints that do not fit are dropped from the middle. Set `margin` to move the labels inward, `inset = true` to align the contents with them, and `pad = 1` to add a blank row at both ends, or `pad = { 1, 0 }` for each one. `gap = 1` separates the contents from the title and the hints, and `footer` replaces the hints with your own line. A card has no color of its own. The float around it sets the [background](#passive-floats).
+  - `ui.card.border` is the border of every card, `"none"` by default. This line in `init.lua` boxes the bundled dialogs, pickers and key preview. Set `border` on a card to override it. The line uses cells that a card already leaves blank, so sizes stay the same.
+
+    ```lua
+    naive.ui.card.border = "rounded"
+    ```
+
+  - `ui.card.float(ctx, { child, rows = #lines, width = 64, title = ..., hints = ... })` returns a complete float view around a card. It adds blank rows where the screen allows them, so contents need no spacing of their own. It accepts the labels of a card, `max_height` and the position, `dim` and `background` of a float. Read `view.rows` for the rows left for the contents, which is the page size when scrolling.
+- `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` reserves one cell around a child for its labels and border. Set `border` to `"none"`, `"single"`, `"rounded"` or `"double"`. It defaults to `"none"`, which leaves those cells blank. Labels and contents stay in place with every border. `style` colors the line. An unknown name is an error.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step, at)` receive the mouse. `at` has the pointer position `x`, `y` and the view's `width`, `height`, all in cells.
 - `ui.markdown(text, width, opts)` wraps Markdown for `ui.text`. Set `bold = true` or map highlight groups with `styles = { ["markdown.code"] = "info" }`. For custom presentation, `naive.markdown.layout(text, width)` returns the same underlying layout used by messages and previews. Every row of a heading has its level in `line.heading`, so a plugin can restyle sections, list them or jump between them. GitHub alerts such as `> [!WARNING]` use the groups `markdown.note`, `markdown.tip`, `markdown.important`, `markdown.warning` and `markdown.caution`.
 - `naive.syntax.highlight(text, language, width?)` returns styled lines without padding or backgrounds. Omit the width for an inline command, or pass a width to wrap code by grapheme after highlighting. Unknown languages produce plain text.

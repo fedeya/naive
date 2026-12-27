@@ -21,12 +21,12 @@ function M.output(text, failed, back)
         rows = rows + math.max(1, math.ceil(naive.str.width(line) / math.max(1, columns - 4)))
         if rows >= ctx.height then break end
       end
-      return (ui.dialog(ctx, {
+      return ui.card.float(ctx, {
         width = columns, rows = rows, max_height = 0.9, inset = true,
         title = failed and { ui.span("Lua error", "removed", true) } or "Lua output",
         hints = { { "j/k", "scroll" }, { "Esc", back and "back" or "close" } },
         ui.text(text, { wrap = true, offset = offset, on_scroll = move, on_click = close }),
-      }))
+      })
     end,
   }
 end
