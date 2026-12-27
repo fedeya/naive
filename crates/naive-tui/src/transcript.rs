@@ -8,7 +8,9 @@ use std::rc::Rc;
 use naive_client::{
     Anchor, App, Binding, Command, History, Item, ItemStatus, Session, SessionId, Turn, WindowId,
 };
-use naive_ui::{MessageStyle, TextFormat, TextRow, ToolBody, ToolMode, TranscriptView, Workspace};
+use naive_ui::{
+    MessageStyle, TextAction, TextFormat, TextRow, ToolBody, ToolMode, TranscriptView, Workspace,
+};
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
@@ -25,6 +27,40 @@ use crate::{
 #[derive(Default)]
 pub struct Transcripts {
     layouts: HashMap<LayoutKey, Transcript>,
+    actions: SharedActions,
+}
+
+/// The targets that a window found, for the others that show the same message
+/// in the same frame. Text cannot change until then, and nothing stays after.
+#[derive(Default)]
+struct SharedActions(HashMap<(SessionId, usize, usize, TranscriptView), Rc<Vec<TextAction>>>);
+
+/// The window that asks for rows.
+struct Reader<'a> {
+    session: SessionId,
+    view: View<'a>,
+    shared: &'a mut SharedActions,
+}
+
+impl Reader<'_> {
+    /// The targets of a message, by its position in the session. A function that
+    /// can depend on the window runs for each one, and so does any other if Lua
+    /// assigns a new one in the middle of the frame.
+    fn actions(
+        &mut self,
+        (turn, source): (usize, usize),
+        kind: &str,
+        text: &str,
+        ui: &impl Workspace,
+    ) -> Rc<Vec<TextAction>> {
+        let view = self.view;
+        let find = || Rc::new(ui.transcript_actions(kind, text));
+        if !view.version.shared_actions || ui.transcript_view(view.window) != view.version {
+            return find();
+        }
+        let key = (self.session, turn, source, view.version);
+        self.shared.0.entry(key).or_insert_with(find).clone()
+    }
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -157,7 +193,7 @@ impl Layout {
         turn: &Turn,
         index: usize,
         lead: usize,
-        width: u16,
+        reader: &mut Reader,
         ui: &impl Workspace,
     ) {
         self.used = true;
@@ -188,7 +224,7 @@ impl Layout {
             }
             let end = start + old.map_or(0, |old| old.rows);
             self.bodies.remove(&anchor);
-            let rows = measure_block(slot, turn, anchor, mode, gap, width, ui);
+            let rows = measure_block(slot, turn, anchor, mode, gap, reader, ui);
             let measured = Measured {
                 id: slot.id,
                 revision: slot.revision,
@@ -247,7 +283,8 @@ impl Geometry {
 
 enum Message<'a> {
     Prompt(&'a str, ItemStatus),
-    Item(&'a Item),
+    /// With its position in the turn, where the prompt is zero.
+    Item(usize, &'a Item),
 }
 
 fn message(
@@ -255,13 +292,14 @@ fn message(
     anchor: Anchor,
     source: Message,
     gap: usize,
-    width: u16,
+    reader: &mut Reader,
     ui: &impl Workspace,
 ) {
     let theme = ui.theme();
-    let (text, prompt) = match source {
-        Message::Prompt(text, status) => (text, Some(status)),
-        Message::Item(item) => (
+    let (index, text, prompt) = match source {
+        Message::Prompt(text, status) => (0, text, Some(status)),
+        Message::Item(index, item) => (
+            index,
             item.text.as_str(),
             (item.info.kind == "prompt").then_some(item.info.status),
         ),
@@ -271,10 +309,10 @@ fn message(
     } else {
         ("message", &theme.message)
     };
-    let geometry = Geometry::new(style, width);
+    let geometry = Geometry::new(style, reader.view.width);
     let inner = geometry.width.into();
-    let actions = ui.transcript_actions(kind, text);
-    let lines = if let Message::Item(item) = source
+    let actions = reader.actions((anchor.turn, index), kind, text, ui);
+    let lines = if let Message::Item(_, item) = source
         && prompt.is_none()
         && !item.info.data.is_null()
     {
@@ -323,19 +361,14 @@ fn message(
 /// Enough of a pending change to judge it without expanding the item.
 const DIFF_PREVIEW: usize = 16;
 
-fn append_item(
+fn append_tool(
     rows: &mut Vec<Row>,
     anchor: Anchor,
     item: &Item,
     mode: ToolMode,
-    gap: usize,
     width: u16,
     ui: &impl Workspace,
 ) {
-    if !item.info.is_tool() {
-        message(rows, anchor, Message::Item(item), gap, width, ui);
-        return;
-    }
     let width = usize::from(width - 2 * gutter(&ui.theme(), width));
     let format = ui.transcript_format(&item.info.kind);
     let (icon, status) = match item.info.status {
@@ -541,6 +574,7 @@ impl Transcript {
         view: View,
         page: usize,
         position: Option<Anchor>,
+        shared: &mut SharedActions,
         ui: &impl Workspace,
     ) -> Option<(
         Rows<'_>,
@@ -570,7 +604,12 @@ impl Transcript {
             let lead = projection.lead(session, index, view, ui);
             let plan = projection.turn(session, index, view, ui);
             let layout = turns.entry(index).or_default();
-            layout.refresh(plan, turn, index, lead, view.width, ui);
+            let mut reader = Reader {
+                session: session.id,
+                view,
+                shared,
+            };
+            layout.refresh(plan, turn, index, lead, &mut reader, ui);
             let at = |turn| Anchor {
                 turn,
                 item: 0,
@@ -629,6 +668,7 @@ impl Transcript {
 
 impl Transcripts {
     pub fn finish_frame(&mut self, previous: Option<SessionId>) {
+        self.actions = SharedActions::default();
         let mut spare = previous;
         self.layouts.retain(|key, transcript| {
             if spare == Some(key.session) && !transcript.turns.values().any(|turn| turn.used) {
@@ -689,7 +729,7 @@ impl Transcripts {
         let transcript = self.layouts.entry(key).or_default();
         let align_end = transcript.align_end || (position.is_none() && session.has_older());
         let (rows, projection, open, summaries) =
-            transcript.viewport(session, view, page, position, ui)?;
+            transcript.viewport(session, view, page, position, &mut self.actions, ui)?;
         let padding = if align_end {
             page.saturating_sub(rows.len)
         } else {
@@ -1086,7 +1126,13 @@ mod tests {
             let lead = self.projection.lead(session, index, view, ui);
             let plan = self.projection.turn(session, index, view, ui);
             let turn = &session.turns[index];
-            self.layout.refresh(plan, turn, index, lead, width, ui);
+            let mut reader = Reader {
+                session: session.id,
+                view,
+                shared: &mut SharedActions::default(),
+            };
+            self.layout
+                .refresh(plan, turn, index, lead, &mut reader, ui);
         }
 
         fn visible_rows(&self) -> &[Row] {
@@ -1396,6 +1442,24 @@ mod tests {
         app.open("/c".into());
         render(&app, &mut layouts);
         assert!(rows(&layouts).is_none());
+    }
+
+    #[test]
+    fn shared_targets_last_one_frame() {
+        let app = history(3, None);
+        let ui = bundled();
+        let mut layouts = Transcripts::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                let window = app.panels.native_transcript();
+                let area = frame.area();
+                layouts.draw(frame, area, &app, window, &mut Hits::default(), &ui);
+                let found = Rc::downgrade(layouts.actions.0.values().next().unwrap());
+                layouts.finish_frame(app.previous_session());
+                assert!(layouts.actions.0.is_empty() && found.upgrade().is_none());
+            })
+            .unwrap();
     }
 
     #[test]

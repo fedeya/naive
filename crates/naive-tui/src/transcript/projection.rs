@@ -343,18 +343,23 @@ pub(super) fn measure_block(
     anchor: Anchor,
     mode: ToolMode,
     gap: usize,
-    width: u16,
+    reader: &mut Reader,
     ui: &impl Workspace,
 ) -> Vec<Row> {
+    let width = reader.view.width;
     let mut rows = Vec::new();
     match &slot.content {
         Content::Item(0) => {
             let source = Message::Prompt(&turn.prompt, turn.prompt_status);
-            message(&mut rows, anchor, source, gap, width, ui);
+            message(&mut rows, anchor, source, gap, reader, ui);
         }
         Content::Item(i) => {
             let item = &turn.items[i - 1];
-            append_item(&mut rows, anchor, item, mode, gap, width, ui);
+            if item.info.is_tool() {
+                append_tool(&mut rows, anchor, item, mode, width, ui);
+            } else {
+                message(&mut rows, anchor, Message::Item(*i, item), gap, reader, ui);
+            }
         }
         Content::Text(block) => {
             let inner = usize::from(width - 2 * gutter(&ui.theme(), width));
