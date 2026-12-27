@@ -86,10 +86,13 @@ In normal mode, type `:set verbosity=` to see the available views. A dot marks t
 |---|---|
 | `:set verbosity=full` | Show every item. This is the default. |
 | `:set verbosity=compact` | Fold the commands, tools, edits and thinking between two messages into one row. Press `za` to expand it. |
+| `:set verbosity=summary` | After a successful turn, fold completed work and intermediate messages under `Worked`. Keep the last assistant message visible. |
 | `:set verbosity=minimal` | Keep prompts, messages, running items and unsuccessful items. |
 | `:set verbosity=custom` | Restore your own projection. Available when you have supplied one. |
 
 In compact mode, each call joins its group as soon as it starts, including a single call. While the agent works, the last group also shows its latest call. Failed, declined and interrupted calls stay inside and are counted in the header, such as `5 tool calls · 1 edit · 1 failed`. An edit waiting for approval stays below its group so you can review the diff.
+
+Summary mode uses compact mode while the agent is working. When the turn finishes, click `Worked` or press `za` on it to read the steps in order. Follow-up prompts, unsuccessful calls and custom items stay visible and separate groups. Failed and interrupted turns show all items. To start in summary mode, set `naive.transcript.render = naive.transcript.views.summary` in `init.lua`.
 
 The change takes effect immediately across sessions in this client. Windows with their own `render` keep it. The setting lasts until exit and leaves the agent's output and saved history unchanged.
 

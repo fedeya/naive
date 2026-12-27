@@ -88,6 +88,38 @@ local function compact(turn, view)
 end
 
 ---@type Naive.TranscriptProjection
+local function turn_summary(turn, view)
+  if active[turn.status] then return compact(turn, view) end
+  if turn.status ~= "done" then return naive.transcript.views.full(turn, view) end
+
+  local answer
+  for i = #turn.items, 1, -1 do
+    if turn.items[i].kind == "message" then
+      answer = i
+      break
+    end
+  end
+
+  local blocks = { ui.item(turn.prompt) }
+  local children
+  for i, item in ipairs(turn.items) do
+    if i ~= answer and item.status == "completed" and (activity[item.kind] or item.kind == "message") then
+      if not children then
+        children = {}
+        blocks[#blocks + 1] = ui.fold {
+          key = "worked:" .. item.id, summary = { ui.span("Worked", "muted") }, children = children,
+        }
+      end
+      children[#children + 1] = ui.item(item)
+    else
+      children = nil
+      blocks[#blocks + 1] = ui.item(item)
+    end
+  end
+  return blocks
+end
+
+---@type Naive.TranscriptProjection
 local function minimal(turn)
   local blocks = { ui.item(turn.prompt) }
   for _, item in ipairs(turn.items) do
@@ -98,4 +130,4 @@ local function minimal(turn)
   return blocks
 end
 
-return { compact = compact, minimal = minimal }
+return { compact = compact, summary = turn_summary, minimal = minimal }
