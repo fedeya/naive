@@ -85,6 +85,34 @@ pub(super) struct Item {
     pub leaf: Option<Span>,
 }
 
+impl Item {
+    /// Compare everything but the lines.
+    pub fn same_settings(&self, other: &Self) -> bool {
+        let Self {
+            id,
+            parent,
+            lines: _,
+            has_media: _,
+            folded,
+            foldable,
+            words,
+            preview,
+            open,
+            closed,
+            leaf,
+        } = self;
+        *id == other.id
+            && *parent == other.parent
+            && *folded == other.folded
+            && *foldable == other.foldable
+            && *words == other.words
+            && *preview == other.preview
+            && *open == other.open
+            && *closed == other.closed
+            && *leaf == other.leaf
+    }
+}
+
 fn id(t: &Table) -> Result<String> {
     match t.get::<Value>("id")? {
         Value::String(s) if !s.as_bytes().is_empty() => Ok(s.to_str()?.to_string()),

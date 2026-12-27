@@ -34,6 +34,7 @@ local function guard(api, prefix, names)
 end
 guard(naive.fs, "naive.fs", { "stat", "list", "read", "write", "mkdir", "tempdir", "remove",
   "rename", "copy", "symlink", "readlink", "realpath", "chmod", "lock" })
+guard(naive.registers, "naive.registers", { "set" })
 guard(naive.runtimepath, "naive.runtimepath", { "find", "add" })
 guard(io, "io", { "open", "popen", "lines", "input", "output", "tmpfile", "write", "read" })
 guard(os, "os", { "execute", "remove", "rename", "tmpname", "exit" })
@@ -137,8 +138,15 @@ local context = {}
 function context:motion(to, shape, rule)
   return { kind = "motion", last = to, shape = shape, rule = rule }
 end
-function context:range(first, last, shape, rule)
-  return { kind = "range", first = first, last = last, shape = shape, rule = rule }
+function context:range(first, last, shape, rule, opts)
+  local range = { kind = "range", first = first, last = last, shape = shape, rule = rule }
+  if opts then
+    assert(self.document, "a structured range needs a document")
+    assert(type(opts.export) == "function", "expected an export function")
+    assert(opts.validate == nil or type(opts.validate) == "function", "expected a validate function")
+    range.export, range.validate = opts.export, opts.validate
+  end
+  return range
 end
 function context:operator(run, opts)
   assert(type(run) == "function")

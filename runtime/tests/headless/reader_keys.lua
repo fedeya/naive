@@ -367,6 +367,7 @@ safe:open("/work/chat")
 safe:submit("Check build")
 safe:notify("approval", { session = 1, text = "Run tests?" })
 safe:feed("<Esc>iabc<Esc>gg0yiw")
+safe:wait(20)
 local clipboard = safe:inspect().clipboard
 assert(clipboard == "abc")
 safe:lua([[
@@ -391,6 +392,7 @@ local function failed(rhs)
   safe:feed("Z")
   assert(safe:inspect().focused == panel, rhs)
   safe:lua("pending()")
+  safe:wait(20)
   assert(safe:inspect().clipboard == clipboard, rhs)
 end
 local function check_edges(adjacent)
@@ -733,6 +735,7 @@ reader:lua([[
 ]])
 local function yank_before_photo(keys)
   reader:feed("Gyygg" .. keys)
+  reader:wait(20)
   return reader:inspect().clipboard
 end
 local blank = yank_before_photo("vy")
@@ -743,5 +746,6 @@ local inclusive = yank_before_photo("yib")
 assert(blank == "\n" and motion == "abcdef\n" and exclusive == "abcdef\n" and inclusive == "abcdef\n",
   ("vy=%q y]d=%q yir=%q yib=%q"):format(blank, motion, exclusive, inclusive))
 reader:feed("jvy")
+reader:wait(20)
 assert(reader:inspect().clipboard == "ALT")
 assert(yank_before_photo("vjy") == "abcdef\nALT")

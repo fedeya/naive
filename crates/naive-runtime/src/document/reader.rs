@@ -143,6 +143,7 @@ pub(super) struct Reader {
     folds: Rc<HashMap<String, bool>>,
     navigation: Option<Table>,
     pending: Pending,
+    moved: bool,
 }
 impl Reader {
     pub(super) fn cursor(&self) -> Option<usize> {
@@ -383,6 +384,7 @@ impl Reader {
             folds,
             navigation,
             pending: Pending::default(),
+            moved: motion.is_none() && moved,
         })
     }
     pub(super) fn state(&self, lua: &Lua) -> Result<Table> {
@@ -407,6 +409,7 @@ impl Reader {
         t.set("shape", self.state.shape.map(name))?;
         t.set("column", self.state.column)?;
         t.set("find", self.state.find.map(|(d, c)| format!("{d}{c}")))?;
+        t.set("moved", self.moved)?;
         t.set("follow", self.follow)?;
         t.set("token", self.layout.token)?;
         Ok(t)
@@ -428,6 +431,21 @@ impl Layout {
             return Err(Error::runtime("invalid byte"));
         }
         Ok((point.row, n, byte))
+    }
+
+    /// Whether the lines between two positions, and the items they belong to,
+    /// are still the ones `old` showed.
+    fn covers(&self, old: &Self, a: &Table, z: &Table) -> Result<bool> {
+        let lines = |layout: &Self| -> Result<_> {
+            let (_, a, _) = layout.address(a)?;
+            let (_, z, _) = layout.address(z)?;
+            Ok((a.min(z), a.max(z)))
+        };
+        let (Ok((first, last)), Ok((start, end))) = (lines(self), lines(old)) else {
+            return Ok(false);
+        };
+        Ok(last - first == end - start
+            && (0..=last - first).all(|d| self.unchanged(first + d, old, start + d)))
     }
 
     fn position(&self, lua: &Lua, n: usize, byte: usize) -> Result<Table> {
@@ -596,6 +614,12 @@ impl UserData for Reader {
             )?;
             Ok(Some(t))
         });
+        m.add_method(
+            "covers",
+            |_, r, (old, a, z): (AnyUserData, Table, Table)| {
+                r.layout.covers(&old.borrow::<Self>()?.layout, &a, &z)
+            },
+        );
         m.add_method("locate", |_, r, p: Table| Ok(r.layout.address(&p)?.0 + 1));
     }
 }

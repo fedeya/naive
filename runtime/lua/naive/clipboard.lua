@@ -10,16 +10,13 @@ function M.copy(text, message)
   end
 end
 
----@param value {text: string}
----@param name? string
----@param partial? boolean
-function M.yanked(value, name, partial)
-  if name then
-    local suffix = partial and " (visible preview only)" or ""
-    return naive.notify(("Yanked %d bytes into %s%s"):format(#value.text, name, suffix))
+naive.group("clipboard.yank", { clear = true, role = "client" }):on("yank", function(event)
+  if event.register then
+    local suffix = event.partial and " (visible preview only)" or ""
+    return naive.notify(("Yanked %d bytes into %s%s"):format(#event.text, event.register, suffix))
   end
-  M.copy(value.text, partial and "Copied visible preview only" or nil)
-end
+  M.copy(event.text, event.partial and "Copied visible preview only" or nil)
+end, { desc = "Copy unnamed yanks to the clipboard" })
 
 naive.group("clipboard", { clear = true, role = "client" }):on("selection.finish", function(event)
   M.copy(event.text)

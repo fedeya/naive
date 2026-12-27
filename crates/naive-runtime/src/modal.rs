@@ -167,6 +167,59 @@ pub(crate) fn snapshot(lua: &Lua, value: TextSelection) -> Result<Table> {
     Ok(table)
 }
 
+fn copy(lua: &Lua, value: &Table) -> Result<Table> {
+    let table = lua.create_table()?;
+    for pair in value.pairs::<mlua::Value, mlua::Value>() {
+        let (key, value) = pair?;
+        table.raw_set(key, value)?;
+    }
+    Ok(table)
+}
+
+fn register_name(value: mlua::Value) -> Result<Option<char>> {
+    match value {
+        mlua::Value::Nil => Ok(None),
+        mlua::Value::String(name) => match *name.as_bytes() {
+            [ch @ b'a'..=b'z'] => Ok(Some(ch.into())),
+            _ => Err(mlua::Error::runtime("Expected a register from a to z")),
+        },
+        _ => Err(mlua::Error::runtime("Expected a register from a to z")),
+    }
+}
+
+/// The public view of the register bank. Callers never share the stored table.
+fn registers(lua: &Lua, bindings: Rc<Bindings>) -> Result<Table> {
+    let table = lua.create_table()?;
+    let bank = bindings.clone();
+    table.set(
+        "get",
+        lua.create_function(move |lua, name: mlua::Value| {
+            bank.get(register_name(name)?)
+                .map(|value| copy(lua, &value))
+                .transpose()
+        })?,
+    )?;
+    table.set(
+        "set",
+        lua.create_function(move |lua, (value, name): (Table, mlua::Value)| {
+            let name = register_name(name)?;
+            let value = copy(lua, &value)?;
+            let utf8 = |value| matches!(value, mlua::Value::String(s) if s.to_str().is_ok());
+            if !utf8(value.raw_get("text")?) {
+                return Err(mlua::Error::runtime("Expected UTF-8 register text"));
+            }
+            match value.raw_get::<mlua::Value>("kind")? {
+                mlua::Value::Nil => value.raw_set("kind", "character")?,
+                kind if utf8(kind.clone()) => {}
+                _ => return Err(mlua::Error::runtime("Expected a register kind")),
+            }
+            bindings.yank(value, name);
+            Ok(())
+        })?,
+    )?;
+    Ok(table)
+}
+
 fn yieldable(lua: &Lua, resolve: Function) -> Result<Function> {
     lua.load(
         r#"
@@ -187,6 +240,7 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
     let module = lua.create_table()?;
     let text = lua.create_table()?;
     module.set("text", text.clone())?;
+    api.set("registers", registers(lua, bindings.clone())?)?;
     let bank = bindings.clone();
     module.set(
         "get",

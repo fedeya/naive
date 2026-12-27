@@ -265,12 +265,14 @@ fn document_action(
     cmd: ModalAction,
     operator: Option<Function>,
     resume: Option<Function>,
+    range: Value,
 ) -> Result<Function> {
     frame.get::<Function>("input")?.bind((
         crate::document::Resolved(cmd),
         Value::Nil,
         operator,
         resume,
+        range,
     ))
 }
 
@@ -425,7 +427,17 @@ impl Stream {
             .map(Some)
     }
 
-    fn finish(&mut self, frame: Option<&Table>, mut cmd: ModalAction) -> Result<Step> {
+    fn finish(&mut self, frame: Option<&Table>, cmd: ModalAction) -> Result<Step> {
+        self.finish_range(frame, cmd, Value::Nil)
+    }
+
+    /// Hand the document the range returned by an object along with its target.
+    fn finish_range(
+        &mut self,
+        frame: Option<&Table>,
+        mut cmd: ModalAction,
+        range: Value,
+    ) -> Result<Step> {
         let custom = self.reply.borrow_mut().operator.take();
         let run = custom.map(|op| op.run);
         if run.is_some() {
@@ -438,7 +450,7 @@ impl Stream {
         if let Some(frame) = frame {
             let tail = std::mem::take(&mut self.queue);
             let resume = self.continuation(tail)?;
-            return Ok(self.action(document_action(frame, cmd, run, resume)?));
+            return Ok(self.action(document_action(frame, cmd, run, resume, range)?));
         } else if let Some(run) = run {
             cmd.callback = Some(self.grammar.defer(run));
         }
@@ -510,9 +522,10 @@ impl Stream {
                         run,
                         default: t.get("default")?,
                     });
-                } else if let Some(target) = ctx.target(value, last, cmd.clone())? {
+                } else if let Some(target) = ctx.target(value.clone(), last, cmd.clone())? {
                     if let Some(frame) = &ctx.frame {
-                        return document_action(frame, target, None, resume.clone()).map(Some);
+                        return document_action(frame, target, None, resume.clone(), value)
+                            .map(Some);
                     }
                     reply.borrow_mut().tail = tail.clone();
                     reply.borrow_mut().motion = Some(target);
@@ -665,11 +678,11 @@ impl Stream {
                             if frame.is_none() {
                                 cmd.reader_key = Some((lhs, entry.get("version")?));
                             }
-                            let (result, last) = run.call(ctx.ctx.clone())?;
-                            let Some(target) = ctx.target(result, last, cmd)? else {
+                            let (result, last): (Value, _) = run.call(ctx.ctx.clone())?;
+                            let Some(target) = ctx.target(result.clone(), last, cmd)? else {
                                 return Ok(Step::Action(ModalAction::new(Op::Ignore)));
                             };
-                            return self.finish(frame.as_ref(), target);
+                            return self.finish_range(frame.as_ref(), target, result);
                         } else {
                             if name == "x" && frame.is_none() {
                                 cmd.reader_key = Some((lhs.clone(), entry.get("version")?));

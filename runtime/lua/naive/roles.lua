@@ -127,6 +127,7 @@ local function without_client()
   naive.tabs = unavailable("naive.tabs")
   naive.panels = unavailable("naive.panels")
   naive.clipboard = unavailable("naive.clipboard")
+  naive.registers = unavailable("naive.registers")
   naive.resources = unavailable("naive.resources", {
     register = ignored,
     _pack = naive.resources._pack,

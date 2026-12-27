@@ -261,6 +261,12 @@ fn a_call_for_the_other_side_names_the_role_and_the_wrapper() {
             "on_client",
         ),
         (
+            Role::Daemon,
+            "naive.registers.get()",
+            "naive.registers",
+            "on_client",
+        ),
+        (
             Role::Client,
             "naive.tools.call()",
             "naive.tools.call",
