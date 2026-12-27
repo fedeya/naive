@@ -223,7 +223,9 @@ pub struct DocumentView {
     pub following: bool,
     pub drag_id: i64,
     pub generation: i64,
-    pub navigation: Option<Navigation>,
+    /// Matches of a search stay marked until the next motion.
+    pub searching: bool,
+    pub selected: Option<ItemId>,
     pub rows: Vec<DocumentRow>,
 }
 
@@ -265,16 +267,6 @@ pub struct Span {
     pub style: String,
     pub bold: bool,
     pub italic: bool,
-}
-
-/// These are keys in the displayed order, never indices into application data.
-#[derive(Clone)]
-pub struct Navigation {
-    pub selected: ItemId,
-    pub up: ItemId,
-    pub down: ItemId,
-    pub first: ItemId,
-    pub last: ItemId,
 }
 
 /// Byte offsets and visible slices shared by draft measurement and painting.

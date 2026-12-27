@@ -32,6 +32,8 @@ pub struct Hits {
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
     pub enter: Vec<(PanelId, Command)>,
+    /// What Esc dismisses in a panel before it can leave it.
+    pub(crate) escape: Vec<(PanelId, Command)>,
     pub bindings: Vec<(PanelId, Binding, Command)>,
     pub controls: Vec<(PanelId, char)>,
     pub vim: Option<PanelId>,
@@ -45,8 +47,8 @@ impl Hits {
     pub(crate) fn dimming(&self, panels: &naive_client::Panels) -> Vec<(PanelId, Rect)> {
         let headings = self.captions.iter().filter_map(|(key, area)| {
             let shows = |id| panels.get(id).and_then(|p| p.key.as_ref()) == Some(key);
-            let (id, _) = self.panels.iter().find(|(id, _)| shows(*id))?;
-            Some((*id, *area))
+            let view = self.panels.iter().map(|(id, _)| *id).find(|id| shows(*id));
+            Some((view.or_else(|| panels.window_for_key(key))?, *area))
         });
         self.panels.iter().copied().chain(headings).collect()
     }
@@ -368,6 +370,11 @@ fn key_command(
         if app.mode() == Mode::Normal && app.visual_selection() && app.keymap.modal.is_some() {
             return pending.push_for(app, '\x1b', binding);
         }
+        if app.mode() == Mode::Normal
+            && let Some((_, command)) = hits.escape.iter().find(|(id, _)| *id == app.panel())
+        {
+            return Some(command.clone());
+        }
         return Some(Command::Normal);
     }
     match (app.mode(), key.code) {
@@ -385,6 +392,7 @@ fn key_command(
             .or_else(|| app.keymap.enter().and_then(binding)),
         (Mode::Normal, Up) => Some(hits.scroll(app.panel())?.up.clone()),
         (Mode::Normal, Down) => Some(hits.scroll(app.panel())?.down.clone()),
+        (Mode::Normal, Home) => binding(Binding::FirstBlock),
         (Mode::Normal, End) => binding(Binding::Follow),
         _ => None,
     }
@@ -509,5 +517,26 @@ mod tests {
             assert_eq!(editors.draft(&app).unwrap().value(), text);
             assert_eq!(app.mode(), Mode::Insert);
         }
+    }
+
+    #[test]
+    fn escape_dismisses_matches_only_in_the_panel_that_has_them() {
+        let mut app = App::default();
+        app.open("/app".into());
+        let notes = app.panels.add_text("Notes", "Read");
+        let clear = Command::ListKey(notes, "<Esc>".into(), Some(1));
+        let hits = Hits {
+            escape: vec![(notes, clear.clone())],
+            ..Hits::default()
+        };
+        let escape = |app: &App| {
+            let key = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            command(app, &hits, &mut PendingKeys::default(), &key)
+        };
+        assert_eq!(escape(&app), Some(Command::Normal));
+        app.dispatch(Command::FocusPanel(notes));
+        assert_eq!(escape(&app), Some(clear));
+        app.dispatch(Command::Insert);
+        assert_eq!(escape(&app), Some(Command::Normal));
     }
 }

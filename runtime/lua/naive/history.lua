@@ -58,10 +58,16 @@ local function maps(state)
       naive.sessions.focus(state.session)
       return ctx:handled()
     end
-    if require("naive.subagents").enter() then
+    local id = ctx.cursor.item
+    local turn = state.owner[id]
+    local source = turn and turn.sources and turn.sources[id]
+    local target = { window = ctx.window and ctx.window.id, session = state.session }
+    if source then
+      target.turn, target.item, target.key = turn.index, source.item, source.key
+    end
+    if require("naive.subagents").enter(nil, target) then
       return
     end
-    local id = ctx.cursor.item
     if state.parents[id] then
       ctx.reader:fold(id, not ctx.reader:folded(id))
     end

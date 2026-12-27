@@ -102,7 +102,9 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
     app.open("/a".into());
     let panes = runtime.compose(&mut app, 100, 16);
     let (one, two) = (panes[0].id, panes[1].id);
-    let key = panes[0].document.as_ref().unwrap().rows[1].key.clone();
+    let document = panes[0].document.as_ref().unwrap();
+    let generation = document.generation;
+    let key = document.rows[1].key.clone();
     let rows = &panes[1].document.as_ref().unwrap().rows;
     let (first, second) = (rows[0].key.clone(), rows[1].key.clone());
     let ItemId::Integer(n) = second else { panic!() };
@@ -111,7 +113,7 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
     run(
         &mut runtime,
         &mut app,
-        Command::SelectItem(one, key.clone()),
+        Command::ListKey(one, "j".into(), Some(generation)),
     );
     runtime.compose(&mut app, 100, 16);
     assert_eq!(
@@ -2067,11 +2069,7 @@ fn failed_rows_retire_the_last_selection_even_without_rebuilding_layout() {
         .unwrap();
     let builds = rt.lua.globals().get::<usize>("builds").unwrap();
     rt.lua.load("broken = true").exec().unwrap();
-    run(
-        &mut rt,
-        &mut app,
-        Command::SelectItem(id, ItemId::Integer(2)),
-    );
+    run(&mut rt, &mut app, Command::ScrollList(id, 1));
     rt.compose(&mut app, 80, 20);
     assert!(app.notice().unwrap().contains("row failed"));
     assert_eq!(rt.lua.globals().get::<usize>("builds").unwrap(), builds);
@@ -2738,7 +2736,7 @@ fn document_stream_keeps_untouched_items_and_both_readers() {
 
         assert_eq!(&*last.geometry.item, "4000");
         assert_eq!(last.geometry.line, "5");
-        assert_eq!(a.navigation.as_ref().unwrap().selected, last.key);
+        assert_eq!(a.selected.as_ref(), Some(&last.key));
         if ch == 'Z' {
             let n = samples.len();
             assert_eq!(last.geometry.revision, n as u64 + 2);
@@ -2834,8 +2832,8 @@ fn document_patch_is_atomic_and_moves_reuse_layout() {
             &[(2..3, 0..1), (3..6, 1..2), (6..8, 2..5), (8..9, 5..8)]
         );
         assert_eq!(
-            view.navigation.as_ref().unwrap().selected,
-            rows[if ch == 'F' { 2 } else { 0 }].key
+            view.selected.as_ref(),
+            Some(&rows[if ch == 'F' { 2 } else { 0 }].key)
         );
         WRAPS.with_borrow(|w| assert_eq!(w.iter().map(|v| &*v.0).collect::<Vec<_>>(), ["a", "d"]));
     }
@@ -2995,7 +2993,7 @@ fn document_wheel_only_pauses_follow_when_the_viewport_moves() {
             .unwrap();
         let tail = view.rows.last().unwrap();
         assert_eq!(&*tail.geometry.item, last);
-        assert_eq!(view.navigation.as_ref().unwrap().selected, tail.key);
+        assert_eq!(view.selected.as_ref(), Some(&tail.key));
         assert_eq!(
             runtime.lua.globals().get::<bool>("following").unwrap(),
             following

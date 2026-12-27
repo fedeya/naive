@@ -98,7 +98,7 @@ impl Layout {
     fn restore(&self, old: &Self, point: &Point) -> Option<Point> {
         if std::ptr::eq(self, old) {
             let (part, r) = self.row(point.row);
-            if r.row_index.is_some() || part.item.table.is_some() {
+            if r.row_index.is_some() || part.item.table.is_some() && !self.filler(point.row) {
                 return Some(point.clone());
             }
             let offset = self.source.offset(point.row, point.byte)?;
@@ -211,6 +211,13 @@ impl Layout {
             return Some(restored);
         }
         self.restore(old, point)
+    }
+    /// Whether a row only separates or pads items.
+    fn filler(&self, row: usize) -> bool {
+        let (i, start, _) = self.source.segment(row);
+        let part = &self.parts[i];
+        let below = usize::from(part.item.padding_bottom);
+        !(part.source.first_row(0)..part.rows.len() - below).contains(&(row - start))
     }
     fn first(&self, id: &str) -> Option<Point> {
         let i = *self.ids.get(id)?;
@@ -366,6 +373,7 @@ pub(super) struct Saved {
     top: Option<Point>,
     scrolled: bool,
     follow: bool,
+    folds: Rc<HashMap<String, bool>>,
     loose: bool,
     highlight: Option<Highlight>,
 }
@@ -405,6 +413,7 @@ impl Saved {
                 .and_then(|p| layout.restore_top(&self.layout, p)),
             scrolled: self.scrolled,
             follow: self.follow,
+            folds: Rc::clone(&self.folds),
             loose: self.loose,
             highlight: self.highlight.clone(),
         }
@@ -423,6 +432,8 @@ pub(super) struct Pending {
     follow: Option<bool>,
     rest: Option<Point>,
     destination: Option<(String, Option<String>, usize)>,
+    /// The selection reaches the destination.
+    extend: bool,
 }
 
 pub(super) struct Reader {
@@ -454,12 +465,46 @@ impl Reader {
         let p = self.state.anchor.as_ref()?;
         self.layout.source.offset(p.row, p.byte)
     }
+    /// Whether the mount starts at the end and resumes following there.
+    pub(super) fn tails(&self) -> bool {
+        self.initial == Some(true)
+    }
+    /// Whether matches stay marked until the next motion.
+    pub(super) fn searching(&self) -> bool {
+        self.highlight.as_ref().is_some_and(|h| !h.keep)
+    }
     pub(super) fn selection(&self, at: usize) -> Option<Selection> {
         Some(self.layout.source.visual(
             self.anchor()?,
             at,
             self.state.shape.unwrap_or(Shape::Character),
         ))
+    }
+    /// The closest row that holds a cursor, for a row that only separates or
+    /// pads items. With two at the same distance, the one of its own item. A row
+    /// on screen never leads to one outside it.
+    fn settle(&self, row: usize) -> usize {
+        let l = &*self.layout;
+        if !l.filler(row) {
+            return row;
+        }
+        let top = self.top.as_ref().map_or(0, |p| p.row);
+        let shown = top..(top + self.height).min(l.source.rows());
+        let rows = if shown.contains(&row) {
+            shown
+        } else {
+            0..l.source.rows()
+        };
+        let (i, start, _) = l.source.segment(row);
+        let below = row - start < l.parts[i].source.first_row(0);
+        (1..rows.len())
+            .flat_map(|n| {
+                let (up, down) = (row.checked_sub(n), row.checked_add(n));
+                if below { [down, up] } else { [up, down] }
+            })
+            .flatten()
+            .find(|at| rows.contains(at) && l.holds(*at))
+            .unwrap_or(row)
     }
     /// Whether going down to the end follows from there. A cursor that rests
     /// above the end of a followed document keeps following when it arrives.
@@ -484,13 +529,17 @@ impl Reader {
             .map(|j| j.get::<bool>("reset"))
             .transpose()?
             .unwrap_or(false);
+        let pending = old.map(|r| &r.pending);
+        let saved = pending.and_then(|p| p.saved.as_ref());
+        let mut changed = reset || transfer;
         let mut folds = if reset {
             Rc::default()
+        } else if let Some(s) = saved {
+            changed |= old.is_some_and(|r| r.folds != s.folds);
+            Rc::clone(&s.folds)
         } else {
             old.map(|r| Rc::clone(&r.folds)).unwrap_or_default()
         };
-        let pending = old.map(|r| &r.pending);
-        let mut changed = reset || transfer;
         if !reset
             && let Some(p) = pending
             && !p.folds.is_empty()
@@ -539,7 +588,6 @@ impl Reader {
         let wheel = opts.get::<Option<isize>>("wheel")?.unwrap_or_default();
         let height = opts.get::<usize>("height")?;
         let motion = pending.and_then(|p| p.motion.as_ref());
-        let saved = pending.and_then(|p| p.saved.as_ref());
         let mut state = motion
             .or_else(|| saved.map(|s| &s.state))
             .or_else(|| old.map(|r| &r.state))
@@ -554,6 +602,7 @@ impl Reader {
             && let Some(row) = cursor.and_then(|id| l.index(id))
         {
             if state.cursor.as_ref().map(|p| p.row) != Some(row) {
+                let row = old.map_or(row, |r| r.settle(row));
                 down = state.cursor.as_ref().is_some_and(|p| p.row < row);
                 state.cursor = Some(l.start(row));
                 moved = true
@@ -570,6 +619,7 @@ impl Reader {
             },
         );
         moved |= destination.is_some();
+        let extend = destination.is_some() && pending.is_some_and(|p| p.extend);
         let mut target = destination.or(jump
             .map(|j| j.get::<Option<String>>("item"))
             .transpose()?
@@ -679,6 +729,7 @@ impl Reader {
             if let (Some(c), Some(a), Some(before), Some(x), Some(y)) =
                 (&current, &mark, prior, &state.cursor, &state.anchor)
                 && (changed || before.revision != layout.revision || before.filter != layout.filter)
+                && !extend
                 && !layout.keeps(before, [c, a], [x, y])
             {
                 mark = None
@@ -691,7 +742,7 @@ impl Reader {
                 layout.start(count - 1 - padding)
             };
             let targeted = target.is_some();
-            if current.is_none() || targeted {
+            if !extend && (current.is_none() || targeted) {
                 mark = None;
             }
             let mut pos = target.or(current).unwrap_or_else(|| {
@@ -1010,6 +1061,7 @@ impl UserData for Reader {
                     p.get::<Option<usize>>("byte")?.unwrap_or_default(),
                 ));
                 r.pending.center = true;
+                r.pending.extend = t.get("extend")?;
             }
             match t.get::<Value>("highlight")? {
                 Value::Nil => {}
@@ -1027,7 +1079,9 @@ impl UserData for Reader {
                 r.pending.follow = Some(v)
             }
             if let Some(p) = t.get::<Option<Table>>("rest")? {
-                r.pending.rest = Some(Point::read(p)?)
+                let p = Point::read(p)?;
+                let row = r.settle(p.row);
+                r.pending.rest = Some(if row == p.row { p } else { r.layout.start(row) })
             }
             Ok(())
         });
@@ -1038,6 +1092,7 @@ impl UserData for Reader {
                 top: r.top.clone(),
                 scrolled: r.scrolled,
                 follow: r.follow,
+                folds: Rc::clone(&r.folds),
                 loose: r.loose,
                 highlight: r.highlight.clone(),
             })
@@ -1233,6 +1288,7 @@ impl Reader {
         t.set("text", r.text.as_str())?;
         t.set("indent", r.indent)?;
         t.set("preview", r.preview)?;
+        t.set("filler", self.layout.filler(row))?;
         if part.item.table.is_some() {
             t.set("mapped", true)?;
         }

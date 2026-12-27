@@ -163,12 +163,12 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `j` / `k`, `gj` / `gk` | Move by display row or logical line. Use `{` and `}` for conversation blocks. |
 | `Ctrl-u` / `Ctrl-d` | Move up or down half a page. |
 | `Ctrl-b` / `Ctrl-f` | Move up or down a full page in the transcript or session list. |
-| `↑` / `↓` | Scroll the transcript one row at a time. The mouse wheel works over the transcript while editing too. |
+| `↑` / `↓` | Move the cursor by display row, with the same stops as `k` and `j`. The mouse wheel scrolls the transcript while editing too. |
 | Drag with the mouse | [Copy text](ui.md#copy-text) from any pane or dialog to the clipboard. |
 | `ciw` / `dd` / `v` | In the prompt, change a word, delete a line or select text. Use `V` for lines or `Ctrl-v` for blocks. [Draft mappings](ui.md#draft-inputs) also include `r`, `R` and `.`. Use `u` to undo and `Ctrl-r` to redo. |
 | `[i` / `]i` | Select the previous or next tool or thinking block in the focused conversation. |
 | `za` | Toggle the highlighted tool output or thinking block. Clicking its header does the same. Each split keeps its own folds. |
-| `gg` | Jump to the first transcript block or the first list item. |
+| `gg` or `Home` | Jump to the start of the transcript or the first list item. |
 | `G` or `End` | Follow new output in the transcript or jump to the last list item. |
 | `Ctrl-C` | Cancel editing, a selection or a partial shortcut first. In normal mode, interrupt the active turn. An embedded terminal receives the chord directly. |
 | `Ctrl-a x`, `<leader>x`, `:interrupt` | Interrupt the current turn. Use `Ctrl-a x` while typing to keep editing your draft. |
@@ -319,7 +319,7 @@ Open [`:plugins`](ui.md#optional-plugins) to read the bundled plugin guides. Pre
 
 ### Panel focus
 
-Naive darkens the background of panels without focus, including [Lua panels](ui.md#text-panels-available-today). Text keeps its colors, so you can keep reading a panel without focusing it. The prompt and the current transcript keep their background together when either has focus. In the default layout, the cursor shows when the prompt has focus. Between [split windows](ui.md#conversation-windows), the separators around the focused window take a muted accent color.
+Naive darkens every background of the panels without focus, including [Lua panels](ui.md#text-panels-available-today). Text keeps its colors, so you can keep reading a panel without focusing it. The current transcript, its pending requests and the prompt keep their background together when any of them has focus. The open session stays highlighted in the sidebar. In a terminal window, only the default background changes. In the default layout, the cursor shows when the prompt has focus. Between [split windows](ui.md#conversation-windows), the separators around the focused window take a muted accent color.
 
 Set `naive.g.inactive_dim` in `init.lua` to a number from `0` (off) to `1` (strongest). The default is `0.4`. For a subtler effect, try this setting.
 

@@ -170,9 +170,7 @@ impl Scene {
                     (!self.rows_dirty || self.reader_dirty == Some(*panel)).then_some(*panel);
                 self.rows_dirty = true;
             }
-            Msg::Command(
-                Command::SelectItem(..) | Command::ScrollList(..) | Command::FocusPanel(_),
-            ) => {
+            Msg::Command(Command::ScrollList(..) | Command::FocusPanel(_)) => {
                 self.reader_dirty = None;
                 self.rows_dirty = true;
             }

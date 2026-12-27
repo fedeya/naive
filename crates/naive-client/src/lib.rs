@@ -250,7 +250,6 @@ pub enum Command {
         text: String,
     },
     SetField(PanelId, String),
-    SelectItem(PanelId, ItemId),
     ClickItem(PanelId, ItemId, u16),
     ScrollList(PanelId, isize),
     Activate(PanelId, Option<ItemId>),
@@ -2343,7 +2342,16 @@ impl App {
             }
             Command::Normal => {
                 self.view.mode = Mode::Normal;
-                self.focus_panel(self.panels.transcript());
+                let owner = self.panels.owner(self.panel());
+                let independent = self.panels.window(owner).is_some_and(|view| {
+                    matches!(
+                        view.resource,
+                        ResourceId::Plugin(..) | ResourceId::Terminal(_)
+                    )
+                });
+                if !independent {
+                    self.focus_panel(self.panels.transcript());
+                }
             }
             Command::FocusPanel(panel) => self.focus_panel(panel),
             Command::ScrollPanel {
@@ -2361,11 +2369,6 @@ impl App {
             Command::ScrollList(panel, step) => {
                 if let Some(list) = self.panels.list_mut(panel) {
                     list.wheel = Some(list.wheel.unwrap_or_default().saturating_add(step));
-                }
-            }
-            Command::SelectItem(panel, key) => {
-                if let Some(list) = self.panels.list_mut(panel) {
-                    list.cursor = Some(key);
                 }
             }
             Command::SelectText(text) if text.trim().is_empty() => {}

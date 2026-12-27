@@ -130,8 +130,7 @@ pub fn render(
         dim_inactive(
             palette,
             frame.buffer_mut(),
-            &hits.dimming(&app.panels),
-            &hits.overlays,
+            &hits,
             &app.panels,
             appearance.inactive_dim,
         );
@@ -165,15 +164,7 @@ fn draw_dialog(
     if view.dim {
         dim_background(palette, frame.buffer_mut(), area, skip, amount);
     } else {
-        let buffer = frame.buffer_mut();
-        dim_inactive(
-            palette,
-            buffer,
-            &hits.dimming(&app.panels),
-            &hits.overlays,
-            &app.panels,
-            amount,
-        );
+        dim_inactive(palette, frame.buffer_mut(), hits, &app.panels, amount);
     }
     Some(crate::float::draw(
         frame,
@@ -247,38 +238,47 @@ fn dim_background(palette: &Palette, buffer: &mut Buffer, area: Rect, skip: Rect
     }
 }
 
+/// Blend the backgrounds of the panels that lack focus. The conversation that owns
+/// the draft counts as one panel, including what it shows between both.
 fn dim_inactive(
     palette: &Palette,
     buffer: &mut Buffer,
-    panels: &[(PanelId, Rect)],
-    overlays: &[Rect],
+    hits: &Hits,
     registry: &Panels,
     amount: f32,
 ) {
     let focus = registry.focused();
+    let panels = hits.dimming(registry);
     if amount == 0.0 || !panels.iter().any(|(id, _)| *id == focus) {
         return;
     }
     let target = palette.bg("dim");
-    let original_bg = palette.bg("base");
-    let original_panel = palette.bg("panel");
-    let bg = blend(original_bg, target, amount * 0.75);
-    let panel = blend(original_panel, target, amount * 0.75);
-    let conversation = [registry.prompt(), registry.transcript()];
-    for &(id, area) in panels {
-        if id == focus || (conversation.contains(&focus) && conversation.contains(&id)) {
+    let lit = palette.lit();
+    let chrome = ["base", "panel"].map(|name| palette.bg(name));
+    let active = registry.transcript();
+    let conversation = |id| registry.home_window(id) == active;
+    for (i, &(id, area)) in panels.iter().enumerate() {
+        if id == focus || conversation(focus) && conversation(id) {
             continue;
         }
-        for pos in area.positions() {
-            if overlays.iter().any(|overlay| overlay.contains(pos)) {
+        let program = registry
+            .window(registry.owner(id))
+            .is_some_and(|view| matches!(view.resource, naive_client::ResourceId::Terminal(_)));
+        let earlier = panels[..i].iter().map(|(_, area)| area);
+        let skip: Vec<Rect> = (hits.overlays.iter().chain(earlier))
+            .copied()
+            .filter(|rect| rect.intersects(area))
+            .collect();
+        for pos in area.intersection(buffer.area).positions() {
+            let cell = &mut buffer[pos];
+            if cell.symbol() == crate::graphics::PIXELS
+                || lit.contains(&cell.bg)
+                || program && !chrome.contains(&cell.bg)
+                || skip.iter().any(|rect| rect.contains(pos))
+            {
                 continue;
             }
-            let cell = &mut buffer[pos];
-            if cell.bg == original_bg {
-                cell.bg = bg;
-            } else if cell.bg == original_panel {
-                cell.bg = panel;
-            }
+            cell.bg = blend(cell.bg, target, amount * 0.75);
         }
     }
 }
@@ -1200,7 +1200,11 @@ pub(super) mod tests {
             for cell in &mut buffer.content {
                 cell.set_fg(palette.fg("text")).set_bg(palette.bg("base"));
             }
-            dim_inactive(palette, &mut buffer, &panels, &[], &app.panels, 0.4);
+            let hits = Hits {
+                panels: panels.into(),
+                ..Hits::default()
+            };
+            dim_inactive(palette, &mut buffer, &hits, &app.panels, 0.4);
             for (id, area) in panels {
                 let cell = &buffer[(area.x, area.y)];
                 let bright = (id == notes) == (focus == notes);
@@ -1217,17 +1221,78 @@ pub(super) mod tests {
         let notes = app.panels.add_text("Notes", "Read");
         app.dispatch(Command::FocusPanel(notes));
         let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
-        let panels = [
-            (app.panels.prompt(), Rect::new(0, 0, 1, 1)),
-            (notes, Rect::new(1, 0, 1, 1)),
-        ];
+        let hits = Hits {
+            panels: vec![
+                (app.panels.prompt(), Rect::new(0, 0, 1, 1)),
+                (notes, Rect::new(1, 0, 1, 1)),
+            ],
+            ..Hits::default()
+        };
         buffer[(0, 0)]
             .set_symbol("!")
             .set_fg(palette.fg("warning"))
             .set_bg(palette.bg("selected"));
-        dim_inactive(palette, &mut buffer, &panels, &[], &app.panels, 1.0);
+        dim_inactive(palette, &mut buffer, &hits, &app.panels, 1.0);
         assert_eq!(buffer[(0, 0)].fg, palette.fg("warning"));
         assert_eq!(buffer[(0, 0)].bg, palette.bg("selected"));
+    }
+
+    #[test]
+    fn dimming_blends_every_surface_once_and_leaves_images_alone() {
+        let palette = &Palette(bundled().theme());
+        let mut app = App::default();
+        app.open("/work".into());
+        let notes = app.panels.add_text("Notes", "Read");
+        app.dispatch(Command::FocusPanel(notes));
+        let surfaces = [
+            "base",
+            "panel",
+            "prompt",
+            "composer",
+            "code",
+            "question",
+            "question.choice",
+            "diff.added",
+            "diff.removed",
+            "review.heading",
+            "review.code",
+            "review.tab",
+            "sidebar.current",
+        ];
+        let width = surfaces.len() as u16;
+        let row = |y| Rect::new(0, y, width, 1);
+        let hits = Hits {
+            panels: vec![
+                (app.panels.transcript(), row(0)),
+                (app.panels.transcript(), row(0)),
+                (app.panels.prompt(), row(1)),
+                (notes, row(2)),
+            ],
+            ..Hits::default()
+        };
+        let mut buffer = Buffer::empty(Rect::new(0, 0, width, 3));
+        for y in 0..3 {
+            for (x, name) in (0..).zip(surfaces) {
+                buffer[(x, y)].set_bg(palette.bg(name));
+                if y == 1 {
+                    buffer[(x, y)].set_symbol(crate::graphics::PIXELS);
+                }
+            }
+        }
+        let original = buffer.clone();
+        dim_inactive(palette, &mut buffer, &hits, &app.panels, 0.4);
+        for (x, name) in (0..).zip(surfaces) {
+            let color = palette.bg(name);
+            let dimmed = match name {
+                "sidebar.current" => color,
+                _ => blend(color, palette.bg("dim"), 0.3),
+            };
+            assert_eq!(buffer[(x, 0)].bg, dimmed, "{name}");
+            assert_eq!(dimmed == color, name == "sidebar.current", "{name}");
+            for y in 1..3 {
+                assert_eq!(buffer[(x, y)].bg, original[(x, y)].bg, "{name}");
+            }
+        }
     }
 
     #[test]

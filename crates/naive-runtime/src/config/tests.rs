@@ -959,7 +959,7 @@ fn row_of<'a>(view: &'a naive_ui::DocumentView, item: &str) -> Option<&'a naive_
 
 /// The item under the cursor.
 fn cursor_item(view: &naive_ui::DocumentView) -> Option<&str> {
-    let selected = &view.navigation.as_ref()?.selected;
+    let selected = view.selected.as_ref()?;
     let row = view.rows.iter().find(|row| row.key == *selected)?;
     Some(&row.geometry.item)
 }

@@ -58,6 +58,12 @@ local function answers(item, page, room, keys, clipped)
 end
 
 ---@param ctx Naive.Context
+---@return string? key The view that these strips belong to.
+local function history(ctx)
+  return ctx.window and ctx.window:key("naive.history")
+end
+
+---@param ctx Naive.Context
 ---@param item Naive.Request|Naive.CheckoutApproval
 ---@param hint? string
 local function question(ctx, item, hint)
@@ -105,8 +111,11 @@ local function question(ctx, item, hint)
   for _, row in ipairs(rows) do
     row.background = "question"
   end
+  local view = history(ctx)
   return ui.row {
-    ui.text({}, { width = 1 }), ui.text(rows), ui.text({}, { width = 1 }),
+    ui.text({}, { width = 1, dim_with = view }),
+    ui.text(rows, { dim_with = view }),
+    ui.text({}, { width = 1, dim_with = view }),
     height = #rows + (ctx.height >= 16 and 1 or 0),
   }
 end
@@ -129,7 +138,8 @@ return function(ctx)
   local title = item.title
   if item.description ~= "" then title = title .. " · " .. item.description end
   if item.responding then
-    return ui.text(prefix .. "Responding · " .. title, { height = 1 })
+    local status = (prefix .. "Responding · " .. title):gsub("%c", " ")
+    return ui.text({ { ui.span(status) } }, { height = 1, dim_with = history(ctx) })
   end
 
   local height = math.min(1 + #item.actions, 4, math.max(1, ctx.height - 7))
@@ -158,7 +168,11 @@ return function(ctx)
   end
   return ui.column {
     height = height,
-    ui.text({ { ui.span(prefix .. title, "text", true), background = "panel" } }, { height = 1, dim_with = reader }),
+    ui.text(function()
+      local state = ui.document_state(reader)
+      local style = state and state.focused and "normal" or "text"
+      return { { ui.span(prefix .. title, style, true), background = "panel" } }
+    end, { height = 1, dim_with = reader }),
     document,
   }
 end

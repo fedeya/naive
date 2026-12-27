@@ -3,7 +3,7 @@ use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData, Value};
 use naive_client::modal::{Mode, Op, Shape, Target};
 use naive_client::{App, ItemId, PanelId};
 use naive_ui::vim::{Cursor, Selection, Source, document::Document, search::Pattern};
-use naive_ui::{Bounds, DocumentRow, DocumentView, Line, Navigation, SourceRow};
+use naive_ui::{Bounds, DocumentRow, DocumentView, Line, SourceRow};
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -106,6 +106,15 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
         }
         Op::Move if cmd.target.primitive() == "fold" => {
             out.set("fold", true)?;
+            return Ok(Some(out));
+        }
+        Op::Move
+            if cmd.target.primitive() == "last"
+                && cmd.count == 0
+                && anchor.is_none()
+                && reader.tails() =>
+        {
+            out.set("follow", true)?;
             return Ok(Some(out));
         }
         Op::Move | Op::Select | Op::Yank | Op::Operator => {
@@ -320,6 +329,11 @@ impl Mount {
         Ok(Some((self.frame.get("drag")?, motion)))
     }
 
+    /// Whether a click moves the focus to this document.
+    pub fn takes_clicks(&self) -> bool {
+        self.frame.get("focus_on_click").unwrap_or_default()
+    }
+
     pub fn action(&self, key: &ItemId, keys: Option<&str>) -> Option<(Function, Option<Table>)> {
         let ItemId::Integer(id) = key else {
             return None;
@@ -434,7 +448,8 @@ impl Mount {
             following: self.frame.get::<Table>("reader")?.get("follow")?,
             drag_id,
             generation,
-            navigation: None,
+            searching: reader.searching(),
+            selected: None,
             rows: vec![],
         };
         let Some(at) = reader.cursor() else {
@@ -470,13 +485,7 @@ impl Mount {
         let key = |i: usize| ItemId::Integer(layout.key(i.min(doc.rows() - 1)));
         app.panels
             .place_cursor(id, key(current), current, current.saturating_sub(top));
-        view.navigation = Some(Navigation {
-            selected: key(current),
-            first: key(0),
-            last: key(doc.rows() - 1),
-            up: key(current.saturating_sub(1)),
-            down: key(current + 1),
-        });
+        view.selected = Some(key(current));
         let sel = reader.selection(at);
         let decorate = self.node.get::<Option<Function>>("decorate")?;
         for i in top..(top + height).min(doc.rows()) {

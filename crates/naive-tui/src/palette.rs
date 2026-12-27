@@ -53,6 +53,15 @@ impl Palette {
             .map_or(Color::Reset, rgb)
     }
 
+    /// Backgrounds that panels without focus keep.
+    pub fn lit(&self) -> Vec<Color> {
+        let styles = self.0.styles.values();
+        styles
+            .filter(|paint| paint.lit)
+            .filter_map(|paint| paint.bg.map(rgb))
+            .collect()
+    }
+
     /// Shade selected text. Themes without a color for it reverse the cell.
     pub fn select(&self, cell: &mut Cell) {
         let color = self.bg("text.selected");
