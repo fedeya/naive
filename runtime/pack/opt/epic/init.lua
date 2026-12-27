@@ -27,6 +27,8 @@ local link = M.links.notes
 ---@return boolean
 function M.delegated(session) return session.links["naive:subagent"] == "spawn" end
 
+local decision_guide = [[Use Open questions only for a concrete choice that requires the user's judgment. If you can investigate or safely choose a reasonable default within scope, do that and record the outcome in Decisions. Keep comments in chat, progress in Plan and evidence for inspection in Reviews. For each necessary choice, ask one question, name the work waiting on it in blocks and give a recommendation. When offering options, copy one label exactly as the recommendation. Continue independent work.]]
+
 M.coordinator = [[
 This session coordinates an epic, which is work that can take days. Its notes outlive this conversation.
 - Delegate one independent deliverable per owner with delegate_task. Give it acceptance criteria and the authorized scope. Keep implementation, tests, fixes, publication and CI together. Use isolation="worktree" for overlapping edits.
@@ -37,11 +39,9 @@ This session coordinates an epic, which is work that can take days. Its notes ou
 Keep the notes current with update_epic. The user reads them at a glance, so write one sentence per item.
 - Plan: one deliverable per item. Include its acceptance check, e.g. "[ ] Export — frames match the preview". Replace the same item with [~] while working, [!] with the blocker, and [x] only after verification. Keep completed items for the total.
 - Decisions: what was settled and why. Replace a decision that changed.
-- Open questions: only what the user has to decide. Ask one question per item and include your recommendation. Supply options for short, distinct answers. Remove it once answered.
+- ]] .. decision_guide .. "\n" .. [[
 - Reviews: only results the user needs to inspect. Include Markdown links to the comparison, video or PR. Remove a review after it is resolved.
-- Keep one request per choice or review. Leave it with the session that raised it. When the user answers in chat or from the epic, record settled choices in Decisions and remove the matching request. Keep unresolved questions open.
-
-An open question does not replace work. If you can find the answer or choose a sensible default, do it and note the decision. Work that is left goes in the plan. Ask the user in the conversation too, and continue with everything that does not depend on the answer.]]
+- Keep one request per choice or review. Leave it with the session that raised it. When the user answers in chat or from the epic, record settled choices in Decisions and remove the matching request. Keep unresolved questions open.]]
 
 ---How to staff tasks. Without this, agents give every task to their own model.
 ---Models choose badly between models that they know only by name, so point them
@@ -62,7 +62,7 @@ M.offer = [[
 Call start_epic only when the user asks for an epic or accepts your suggestion. Suggest one when the work has grown into several tasks that will take days.]]
 
 M.task = [[
-Own this epic deliverable through verification and any authorized publication and CI fixes. Stay within the prompt. Reuse valid checks and rerun those affected by changes. Use update_epic for cross-task decisions, Open questions needing the user, and Reviews with Markdown links to evidence. Remove resolved requests after replies and record settled decisions. Do not repeat existing requests. Escalate blockers promptly. Give one concise result with evidence, PR and remaining risks. Naive sends note changes automatically.]]
+Own this epic deliverable through verification and any authorized publication and CI fixes. Stay within the prompt. Reuse valid checks and rerun those affected by changes. Use update_epic for cross-task decisions and Reviews with Markdown links to evidence. ]] .. decision_guide .. [[ Remove resolved requests after replies and record settled decisions. Do not repeat existing requests. Escalate blockers promptly. Give one concise result with evidence, PR and remaining risks. Naive sends note changes automatically.]]
 
 M.watch = {
   coordinator = "A task that opens a pull request watches it and fixes its checks. You hear when they pass or when the task is stuck.",

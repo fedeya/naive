@@ -124,19 +124,33 @@ Ask the agent to "turn this into an epic" at any point of a conversation. It wri
 The session is now the coordinator. It [delegates independent deliverables](agent-tools.md#delegate-tasks) with acceptance criteria. Each owner handles implementation, tests, fixes and authorized publication through CI. The coordinator checks the evidence and sends follow-ups to the same session with `send_message`. It can look up a PR URL with `search_sessions` to find existing work across epics. These are instructions for agents. Each task uses your provider's quota.
 
 - **Sidebar.** The coordinator has a `◆` and a count of finished tasks such as `1/3`. The count includes tasks that [left the list](#subagents-in-the-sidebar).
-- **`:epics`.** Shows the tasks with their pull requests, models and agents, and the notes, from the coordinator or any of its tasks. Open questions and reviews come first, followed by tracked deliverables, pull requests and tasks. The model appears once the agent connects. Finished tasks share one row, decisions start folded and each note takes one line. Click or press `Enter` on a task to open it or on a heading to toggle its fold. Use `za` to fold long notes. Each window keeps its own folds and selection. Use `j` and `k` for logical lines, `gj` and `gk` for wrapped rows and `viwy` to copy a word. Copying a folded note only includes its visible preview. Unfold it first for the full text. Press `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
+- **`:epics`.** Shows the tasks with their pull requests, models and agents, and the notes, from the coordinator or any of its tasks. Pending decisions and reviews come first, followed by tracked deliverables, pull requests and tasks. The model appears once the agent connects. Finished tasks share one row, decisions start folded and each note takes one line. Click or press `Enter` on a task to open it or on a heading to toggle its fold. Use `za` to fold long notes. Each window keeps its own folds and selection. Use `j` and `k` for logical lines, `gj` and `gk` for wrapped rows and `viwy` to copy a word. Copying a folded note only includes its visible preview. Unfold it first for the full text. Press `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
 - **Pull requests.** The header counts PRs by state. Press `gp` to jump to the shared list for the coordinator and all delegated sessions. Each GitHub URL appears once, with its repository, session and latest known state. Conflicts come first, followed by open PRs, links awaiting a status, merged PRs and closed PRs. These states come from the existing GitHub tracker. They do not include CI checks. Click or press `Enter` to open a PR.
 - **Finished.** A task whose turn ended with an open pull request counts as in review. It is done once the pull request merges or closes, or when you settle the session.
 
 To track outcomes, keep each deliverable and its acceptance check in **Plan**. Use `[ ]` for work left to start, `[~]` for active work, `[!]` for a blocker and `[x]` for verified work. For example, replace `[~] Export — match the preview` with `[x] Export — match the preview` when the check passes. Keep completed items in the file. With at least one such marker, the heading counts verified deliverables and treats unmarked plan bullets as remaining work. Without markers it shows task counts. Closing a session never checks off an outcome.
 
-Under **Open questions** or **Reviews**, press `r` to expand the item and reply just below it. Type an answer or the number of an offered option. Press `Enter` to send or `Esc` to cancel. Your conversation draft, position and folds are preserved. The latest reply from this view stays below the request until it is removed.
+Under **Needs your decision** or **Reviews**, press `r` to expand the item and reply just below it. Type an answer or the number of an offered option. Press `Enter` to send or `Esc` to cancel. Your conversation draft, position and folds are preserved. The latest reply from this view stays below the request until it is removed.
 
 Use `Ctrl-n` for a new line and `@` for mentions. Use the arrow keys to select a suggestion and `Tab` to accept it. In local macOS sessions, `Ctrl-v` saves a clipboard PNG to a private temporary directory and appends its path. Canceling removes the file. Sending leaves the referenced file available to the agent.
 
 Press `gd` to focus its conversation or open it alongside the epic. Naive looks for the original prompt in up to eight history pages. Older notes without a recorded source route to the coordinator. Press `Enter` on a review to open its evidence or choose among links. Relative paths use the requester's checkout. Without links, `Enter` opens the source.
 
-Use `update_epic` to add a question with a recommendation or a review with Markdown links. For a question, `options` can supply two to five distinct short answers, such as `["Keep linear", "Convert to sRGB"]`. Repeating the same text in the same section keeps the original requester. Opening or replying leaves the request visible until the agent removes it with `update_epic` or you edit the file. This also lets the owner resolve a request answered directly in chat. The session inbox and chat history are independent. Naive does not scan them for questions.
+**Needs your decision** is for choices that require your judgment. Each new request shows what work is waiting and the agent’s recommendation. Agents should choose a reasonable default within scope when possible, keep comments in chat, track progress in Plan and put evidence for inspection in Reviews.
+
+The Markdown heading and tool section stay `Open questions` so existing requests still work. New or replacement questions in `start_epic` and `update_epic` require `blocks` and `recommendation`. Optional `options` must contain two to five distinct labels. When present, one label must match the recommendation exactly. For example, an agent can call `update_epic` with the following arguments.
+
+```json
+{
+  "section": "Open questions",
+  "add": "Which color space should we export?",
+  "blocks": "Final export and playback comparison",
+  "recommendation": "Keep linear",
+  "options": ["Keep linear", "Convert to sRGB"]
+}
+```
+
+Repeating the same text in the same section keeps the original requester. Opening or replying leaves the request visible until the agent removes it with `update_epic` or you edit the file. This also lets the owner resolve a request answered directly in chat. The session inbox and chat history are independent. Naive does not scan them for questions.
 
 The heading counts distinct linked PRs across the coordinator and its tasks. For new epics, **first link** measures minutes from epic creation to the first explicit PR link, even for an existing PR. **Tokens** includes uncached input and output reported by Codex and Claude at the end of turns, with the coordinator’s share shown separately. These are partial counts when a provider omits usage or tracking started mid-epic. There is no historical backfill. Cache reads and pricing are excluded.
 
@@ -150,7 +164,7 @@ A task that opens a pull request is told to [watch it](agent-tools.md#watch-a-pu
 
 With the plugin enabled at startup, an epic survives a restart, with its notes, its tasks and an open `:epics` view. Nothing runs while Naive is stopped.
 
-To keep the notes readable, `update_epic` refuses items longer than 240 characters and open questions without a question mark. The error tells the agent where the text belongs. Open questions are for what you have to decide, each with a recommendation. Results stay in the task or its pull request, and work that is left goes in the plan. You can write anything in the file yourself.
+To keep the notes readable, `update_epic` refuses items longer than 240 characters and open questions without a question mark. The error tells the agent where the text belongs. You can write anything in the file yourself.
 
 The coordinator is told that tasks can run on any agent and model, and to request independent review when required or for a specific risk such as data loss or breaking an API. Without your preferences it uses the default model of each agent, because agents know little about recent models. To set preferences, replace the call above with one that describes how you want work delegated.
 

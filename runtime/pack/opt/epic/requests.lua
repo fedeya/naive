@@ -19,6 +19,8 @@ function M.target(coordinator, section, text)
     coordinator = coordinator.uuid,
     uuid = not raw and coordinator.uuid or source.uuid,
     anchor = source.anchor,
+    blocks = type(source.blocks) == "string" and source.blocks or nil,
+    recommendation = type(source.recommendation) == "string" and source.recommendation or nil,
     answer = type(source.answer) == "string" and source.answer or nil,
     options = type(source.options) == "table" and source.options or nil,
   }
@@ -99,6 +101,8 @@ function M.reply(target, compose)
       naive.json.encode {
         uuid = current.uuid,
         anchor = target.anchor,
+        blocks = target.blocks,
+        recommendation = target.recommendation,
         options = target.options,
         answer = answer,
       }

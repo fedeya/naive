@@ -77,7 +77,7 @@ local function progress(tasks, asked)
   local parts = counts(tasks, { "waiting", "failed", "review", "working" })
   table.insert(parts, 1, #tasks == 0 and "No tasks yet" or ("%d of %d done"):format(epic.done(tasks), #tasks))
   if asked and asked > 0 then
-    parts[#parts + 1] = asked .. (asked == 1 and " question" or " questions")
+    parts[#parts + 1] = asked .. (asked == 1 and " decision" or " decisions")
   end
   return table.concat(parts, " · ")
 end
@@ -108,6 +108,29 @@ local function markdown(block, text)
   end
   block.lines = lines
   return lines
+end
+
+local function decision(lines, target)
+  if target.blocks then
+    lines[#lines + 1] = { id = "blocks", spans = { ui.span("Blocks  ", "muted"), ui.span(epic.squash(target.blocks)) } }
+  end
+  if target.options then
+    local choices = {}
+    for i, option in ipairs(target.options) do
+      local recommended = option == target.recommendation
+      choices[#choices + 1] =
+        ui.span((i > 1 and "   " or "") .. i .. " " .. option, recommended and "accent" or "info", true)
+      if recommended then
+        choices[#choices + 1] = ui.span(" (recommended)", "accent")
+      end
+    end
+    lines[#lines + 1] = { id = "options", spans = choices }
+  elseif target.recommendation then
+    lines[#lines + 1] = {
+      id = "recommendation",
+      spans = { ui.span("Recommended  ", "accent"), ui.span(epic.squash(target.recommendation)) },
+    }
+  end
 end
 
 local function blank(id, parent)
@@ -169,7 +192,7 @@ local function contents(parts, tasks, coordinator, pulls)
       parent = unique("section:" .. part.name)
       section(
         parent,
-        part.name,
+        part.name == epic.questions and "Needs your decision" or part.name,
         part.items,
         part.name == epic.questions and "warning" or part.name == epic.reviews and "info" or nil,
         epic.folded[part.name]
@@ -186,17 +209,19 @@ local function contents(parts, tasks, coordinator, pulls)
         local mark = ui.span("    " .. icon.text .. " ", icon.style)
         gutter = { open = mark, closed = mark, leaf = mark }
       end
+      local target
       if coordinator and block.item and epic.request(part.name) then
-        local target = requests.target(coordinator, part.name, block.text)
+        target = requests.target(coordinator, part.name, block.text)
         actions[id] = target
+        lines = { table.unpack(lines) }
         local owner = owners[target.uuid]
         if owner then
-          lines = { table.unpack(lines) }
           local first = lines[1]
           local spans =
             { ui.span(naive.str.truncate(epic.squash(owner), 24) .. " · ", "info"), table.unpack(first.spans or {}) }
           lines[1] = { id = first.id, spans = spans, prefix = first.prefix, continuation = first.continuation }
         end
+        decision(lines, target)
       end
       folds[id] = block.item
       items[#items + 1] = {
@@ -204,12 +229,11 @@ local function contents(parts, tasks, coordinator, pulls)
         parent = parent,
         lines = lines,
         wrap_words = true,
-        folded = block.item,
+        folded = block.item and part.name ~= epic.questions,
         foldable = block.item,
         gutter = gutter,
         preview = block.item and ui.span("…", "muted") or nil,
       }
-      local target = actions[id]
       if target and target.answer then
         local reply = "reply:" .. id
         actions[reply] = target
@@ -468,23 +492,11 @@ local resource = {
         action("r", "Reply to the requesting session", function(target, ctx)
           requests.reply(target, function(session)
             local projection = {}
+            local source = ctx.target.item:gsub("^reply:", "")
             for _, item in ipairs(items) do
               projection[#projection + 1] = item
               if item.id == ctx.target.item then
                 projection[#projection + 1] = blank("reply-space", item.parent)
-                if target.options then
-                  local choices = {}
-                  for i, option in ipairs(target.options) do
-                    choices[i] = i .. " " .. option
-                  end
-                  projection[#projection + 1] = {
-                    id = "choices",
-                    parent = item.parent,
-                    wrap_words = true,
-                    gutter = { open = ui.span("      ") },
-                    lines = { { id = "options", spans = { ui.span(table.concat(choices, "   "), "info", true) } } },
-                  }
-                end
                 for i = 1, 3 do
                   projection[#projection + 1] = blank("gap:" .. i, item.parent)
                 end
@@ -497,7 +509,7 @@ local resource = {
                 from = buffer,
                 item = "gap:3",
                 folds = {
-                  [ctx.target.item] = false,
+                  [source] = false,
                 },
               },
             }

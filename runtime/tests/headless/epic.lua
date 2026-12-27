@@ -31,9 +31,14 @@ app:lua([[
   assert(#naive.sessions.list() == 1 and naive.sessions.turns(1)[2].prompt == "Turn this work into an epic.")
   naive.tools.call(session, nil, "start_epic",
     { title = "Move login", items = {
-      { section = "Decisions", text = "Opaque tokens" }, { section = "Open questions", text = "Drop /v1? I recommend keeping it" },
+      { section = "Decisions", text = "Opaque tokens" },
       { section = "Plan", text = ("Replace the cookie middleware in every service "):rep(3) .. "last" },
     } })
+]])
+app:lua([[
+  local epic = require("naive.epic")
+  local path = epic.path(naive.sessions.list()[1].links[epic.links.notes])
+  assert(naive.fs.write(path,naive.fs.read(path) .. "\n- Drop /v1? I recommend keeping it\n"))
   naive.on("session.before_submit", function(event) context = event.context end)
 ]])
 shows("◆")
@@ -56,14 +61,14 @@ app:lua([[
   end
 ]])
 app:feed("<Esc>:epics<CR>")
-shows("1 of 2 done · 1 working · 1 question")
+shows("1 of 2 done · 1 working · 1 decision")
 local function hides(text) assert(not app:screen():find(text, 1, true), app:screen()) end
 
-assert(app:screen():find("Open questions  1.*Drop /v1.*Tasks  1.*Test expiry.*▸ 1 done.*Plan  1.*▸ Replace.*▸ Decisions  1"),
+assert(app:screen():find("Needs your decision  1.*Drop /v1.*Tasks  1.*Test expiry.*▸ 1 done.*Plan  1.*▸ Replace.*▸ Decisions  1"),
   app:screen())
 assert(app:screen():find("Drop /v1[^\n]*\n[^\n]*│ *\n[^\n]*▾ Tasks"), app:screen())
 app:feed("ggza")
-assert(app:screen():find("▸ Open questions[^\n]*\n[^\n]*▾ Tasks"), app:screen())
+assert(app:screen():find("▸ Needs your decision[^\n]*\n[^\n]*▾ Tasks"), app:screen())
 app:feed("zajVjjy")
 assert(app:inspect().clipboard:find("keeping it\n\nTasks", 1, true), app:inspect().clipboard)
 hides("last")
@@ -367,17 +372,18 @@ do
       {section="Plan",text="[!] Export — waiting for color approval"},
       {section="Plan",text="[ ] Sound — no clicks at cuts"},
     }})
-    function update(id, section, add, remove, options)
+    function update(id, section, add, remove, options, blocks, recommendation)
       local owner = naive.sessions.list({id=id})[1]
-      return naive.tools.call(owner,nil,"update_epic",{section=section,add=add,remove=remove,options=options})
+      return naive.tools.call(owner,nil,"update_epic",{section=section,add=add,remove=remove,options=options,
+        blocks=blocks,recommendation=recommendation})
     end
     naive.sessions.create { parent=1, background=true, title="Water", prompt="Render water",
       links={["naive:subagent"]="spawn"} }
   ]])
   app:lua([[
-    question="Which pass? I recommend the second."
+    question="Which pass?"
     review="Check the [video](out/water.mp4) and [PR](https://github.com/example/demo/pull/7)"
-    update(2,"Open questions",question,nil,{"First pass","Second pass"})
+    update(2,"Open questions",question,nil,{"First pass","Second pass"},"Final water render","Second pass")
     pr="https://github.com/example/demo/pull/9"
     naive.sessions.set_link(1,pr,"open")
     naive.sessions.set_link(2,"https://github.com/example/demo/pull/7","merged")
@@ -386,7 +392,7 @@ do
     update(2,"Reviews",review)
     require("naive.links").register(function(path) opened=path;return true end)
   ]])
-  app:lua([[assert(not update(1,"Open questions",question).updated)]])
+  app:lua([[assert(not update(1,"Open questions",question,nil,nil,"Export","First pass").updated)]])
   app:notify("reply", { session = 2, text = "Two passes" })
   app:lua('naive.sessions.follow_up(2,"Unrelated follow-up")')
   app:notify("reply", { session = 2, text = "Done" })
@@ -396,7 +402,9 @@ do
   shows("3 left")
   shows("1 active")
   shows("1 blocked")
-  shows("Open questions  1")
+  shows("Needs your decision  1")
+  shows("Blocks  Final water render")
+  shows("2 Second pass (recommended)")
   shows("Reviews  1")
   shows("Pull requests  2")
   shows("#9 open")
@@ -410,11 +418,11 @@ do
   app:wait(200)
   shows("#9 closed")
   shows("2 PRs · 1 merged · 1 closed")
-  app:feed("gg4j<CR>")
+  app:feed("gg6j<CR>")
   shows("Review evidence")
   app:feed("<CR>")
   app:lua('assert(opened and opened:find("/work/corte/out/water.mp4",1,true),opened)')
-  app:feed("gg4j<CR><Down><CR>")
+  app:feed("gg6j<CR><Down><CR>")
   app:lua('assert(opened=="https://github.com/example/demo/pull/7")')
   app:feed("ggjr")
   shows("Reply to Water")
@@ -477,6 +485,8 @@ do
   app:wait(150)
   shows("Which pass?")
   shows("You  Use the second pass")
+  shows("Blocks  Final water render")
+  shows("2 Second pass (recommended)")
   app:feed("ggjr2<CR>")
   app:wait(200)
   app:lua('assert(naive.sessions.turns(2)[4].prompt:find("Second pass",1,true))')
@@ -489,6 +499,7 @@ do
   app:wait(220)
   app:lua("assert(#naive.sessions.turns(2)==4)")
   assert(not app:screen():find("Which pass?", 1, true), app:screen())
+  assert(not app:screen():find("Needs your decision", 1, true), app:screen())
   app:feed("ggjgd")
   app:wait(120)
   assert(app:inspect().session == 2, app:screen())
@@ -504,4 +515,35 @@ do
   app:wait(200)
   shows("2/4 deliverables")
   shows("2 left")
+end
+
+do
+  local client = naive.headless.new { width = 82, height = 23 }
+  client:open("/work/api")
+  client:submit("Plan the release")
+  client:notify("reply", {session=1, text="Ready"})
+  client:lua([[
+    local lead = naive.sessions.list({id=1})[1]
+    naive.tools.call(lead,nil,"start_epic",{title="Release",items={
+      {section="Open questions",text="When should we ship?",blocks="Release schedule",recommendation="After the audit"},
+    }})
+  ]])
+  client:lua([[
+    local epic = require("naive.epic")
+    local path = epic.path(naive.sessions.list({id=1})[1].links[epic.links.notes])
+    assert(naive.fs.write(path,naive.fs.read(path) .. "\n- Keep the old endpoint?\n"))
+  ]])
+  client:feed("<Esc>:epics<CR>")
+  local screen = client:screen()
+  assert(screen:find("Needs your decision  2",1,true),screen)
+  assert(screen:find("Recommended  After the audit",1,true),screen)
+  assert(screen:find("Keep the old endpoint?",1,true),screen)
+  client:feed("Gr")
+  client:type("Keep it")
+  client:feed("<CR>")
+  wait_turn(client,2)
+  client:lua([[
+    local reply = naive.sessions.turns(1)[2].prompt
+    assert(reply:find("Keep the old endpoint?",1,true) and reply:find("Keep it",1,true),reply)
+  ]])
 end
