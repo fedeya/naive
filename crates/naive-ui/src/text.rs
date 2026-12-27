@@ -10,12 +10,14 @@ use std::{
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::UnicodeWidthStr;
 
+mod blocks;
 mod diff;
 mod html;
 mod markdown;
 mod syntax;
 mod thumbnail;
 mod tool;
+pub use blocks::{BlockDelta, BlockKind, MarkdownBlock, MarkdownBlocks};
 pub use diff::{DiffLine, parse_diff};
 pub use html::{HtmlRows, html_lines, html_rows};
 pub use syntax::highlight_rows;

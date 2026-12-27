@@ -3,12 +3,13 @@
 use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use pulldown_cmark::{
-    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+    Alignment, BlockQuoteKind, BrokenLinkCallback, CodeBlockKind, DefaultBrokenLinkCallback, Event,
+    HeadingLevel, Options, Parser, Tag, TagEnd,
 };
 
 use super::{
-    Cells, Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, cell_runs, cell_source,
-    cell_text, glyphs, joined, tabs, wrap,
+    Cells, Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, blocks::Above, cell_runs,
+    cell_source, cell_text, glyphs, joined, tabs, wrap,
 };
 
 const MARKER: TextStyle = TextStyle::tone("accent");
@@ -112,16 +113,31 @@ fn markdown_options() -> Options {
         | Options::ENABLE_GFM
 }
 
-fn parse_events<'a>(text: &'a str) -> impl Iterator<Item = (Event<'a>, Range<usize>)> + 'a {
-    Parser::new_ext(text, markdown_options())
-        .into_offset_iter()
-        .map(move |(event, range)| {
-            let range = match &event {
-                Event::Code(code) => code_source(text, code, range),
-                _ => range,
-            };
-            (event, range)
-        })
+pub(super) fn parse_events<'a>(
+    text: &'a str,
+) -> impl Iterator<Item = (Event<'a>, Range<usize>)> + 'a {
+    events(text, parser(text, None::<DefaultBrokenLinkCallback>))
+}
+
+/// The callback finds the links that the text itself does not define.
+pub(super) fn parser<'a, F: BrokenLinkCallback<'a>>(
+    text: &'a str,
+    links: Option<F>,
+) -> Parser<'a, F> {
+    Parser::new_with_broken_link_callback(text, markdown_options(), links)
+}
+
+pub(super) fn events<'a, F: BrokenLinkCallback<'a>>(
+    text: &'a str,
+    parser: Parser<'a, F>,
+) -> impl Iterator<Item = (Event<'a>, Range<usize>)> {
+    parser.into_offset_iter().map(move |(event, range)| {
+        let range = match &event {
+            Event::Code(code) => code_source(text, code, range),
+            _ => range,
+        };
+        (event, range)
+    })
 }
 
 /// The source of inline code without its delimiters. It has a backslash before
@@ -183,17 +199,47 @@ pub(super) fn logical_layout<'a>(
     actions: &'a [TextAction],
     source: Option<&'a str>,
 ) -> Vec<TextRow> {
-    let mut renderer = Renderer {
+    let renderer = Renderer {
         actions,
         source,
         logical: true,
         width: usize::MAX,
         ..Default::default()
     };
-    for (event, range) in events {
-        renderer.event(event, range);
-    }
-    renderer.writer.rows
+    renderer.draw(events)
+}
+
+/// The rows of one top-level block of a message. Without a width they are logical
+/// lines. The last row above matters if its position reaches into this block.
+pub(super) fn block_layout<'a>(
+    events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
+    width: Option<usize>,
+    place: Above,
+    above: Option<&TextRow>,
+    actions: &'a [TextAction],
+    source: &'a str,
+) -> Vec<TextRow> {
+    let above = above.map(|row| {
+        Rc::new(TextRow {
+            offset: row.offset,
+            filler: row.filler,
+            ..Default::default()
+        })
+    });
+    let renderer = Renderer {
+        writer: Writer {
+            rows: Vec::new(),
+            above,
+        },
+        actions,
+        source: Some(source),
+        logical: width.is_none(),
+        width: width.unwrap_or(usize::MAX),
+        gap: place == Above::Gap,
+        has_prior_rows: place != Above::Nothing,
+        ..Default::default()
+    };
+    renderer.draw(events)
 }
 
 pub(super) fn rows_tail(text: &str, width: usize, tail: Option<usize>) -> Vec<Rc<TextRow>> {
@@ -347,16 +393,13 @@ pub(super) fn layout<'a>(
     actions: &'a [TextAction],
     source: Option<&'a str>,
 ) -> Vec<TextRow> {
-    let mut renderer = Renderer {
+    let renderer = Renderer {
         actions,
         source,
         width,
         ..Default::default()
     };
-    for (event, range) in events {
-        renderer.event(event, range);
-    }
-    renderer.writer.rows
+    renderer.draw(events)
 }
 
 /// The label and color of a GitHub alert.
@@ -371,6 +414,13 @@ fn alert(kind: BlockQuoteKind) -> (&'static str, &'static str) {
 }
 
 impl<'a> Renderer<'a> {
+    fn draw(mut self, events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>) -> Vec<TextRow> {
+        for (event, range) in events {
+            self.event(event, range);
+        }
+        self.writer.rows
+    }
+
     fn event(&mut self, event: Event<'a>, range: Range<usize>) {
         self.at = range.start;
         match event {
