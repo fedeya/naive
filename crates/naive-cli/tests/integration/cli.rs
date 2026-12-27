@@ -816,13 +816,15 @@ exec /bin/sh -c "$4"
             submit=function(run,text) run:started("turn") run:final("answer","answered-"..text) run:finish("completed") end
         } end}"#).unwrap();
         let mut local = host.open();
-        local.open_project();
-        local.paste("localdraft");
-        local.wait("localdraft");
-        local.send("\x03");
-        local.wait("NORMAL");
-        local.send(":share\r");
         let mut grid = screen();
+        wait_visible(&local, &mut grid, "alpha");
+        local.send("\r");
+        wait_visible(&local, &mut grid, "Write a message");
+        local.paste("localdraft");
+        wait_visible(&local, &mut grid, "localdraft");
+        local.send("\x03");
+        wait_visible(&local, &mut grid, "NORMAL");
+        local.send(":share\r");
         wait_visible(&local, &mut grid, "copy code");
         let bytes = Formatter::new(&grid, FormatterOptions::new().with_trim(true))
             .unwrap()
@@ -843,49 +845,60 @@ exec /bin/sh -c "$4"
             )
         };
         let mut remote = connect();
-        remote.wait("Pairing code");
+        let mut remote_grid = screen();
+        wait_visible(&remote, &mut remote_grid, "Pairing code");
         remote.send(&format!("{code}\r"));
-        remote.wait("NORMAL");
+        wait_visible(&remote, &mut remote_grid, "NORMAL");
         remote_control_is_denied(&laptop.dir().join("data"), port);
         remote.send(":scope\r");
-        remote.wait("scope-true-1-");
+        wait_visible(&remote, &mut remote_grid, "scope-true-1-");
         remote.send(":probe\r");
-        remote.wait("Management refused");
+        wait_visible(&remote, &mut remote_grid, "Management refused");
         remote.send(":share\r");
-        remote.wait("Sharing is only available");
+        wait_visible(&remote, &mut remote_grid, "Sharing is only available");
         remote.send(":restart\r");
-        remote.wait("is only available on the local computer");
+        wait_visible(
+            &remote,
+            &mut remote_grid,
+            "Restart is only available on the local computer",
+        );
         remote.send(":second\r");
-        remote.wait("INSERT");
+        wait_visible(&remote, &mut remote_grid, "INSERT");
         remote.paste("privatedraft");
-        remote.wait("privatedraft");
+        wait_visible(&remote, &mut remote_grid, "privatedraft");
         wait_visible(&local, &mut grid, "Session Bravo");
         local.send(":scope\r");
         wait_visible(&local, &mut grid, "scope-false-1-localdraft");
         remote.send("\r");
-        remote.wait("answered-privatedraft");
+        wait_visible(&remote, &mut remote_grid, "answered-privatedraft");
         remote.send("\x03");
-        remote.wait("NORMAL");
+        wait_visible(&remote, &mut remote_grid, "NORMAL");
         remote.send(":quit\r");
         assert!(remote.child.wait().unwrap().success());
         let mut again = connect();
-        again.wait("NORMAL");
+        let mut again_grid = screen();
+        wait_visible(&again, &mut again_grid, "NORMAL");
         again.send(" t");
-        again.wait("TERMINAL");
+        wait_visible(&again, &mut again_grid, "TERMINAL");
         again.send("echo $((500000+323))\r");
-        again.wait("500323");
+        wait_visible(&again, &mut again_grid, "500323");
         let mut nested = laptop.open();
-        nested.open_project();
+        let mut nested_grid = screen();
+        wait_visible(&nested, &mut nested_grid, "alpha");
+        nested.send("\r");
+        wait_visible(&nested, &mut nested_grid, "Write a message");
         nested.send("\x03");
-        nested.wait("NORMAL");
+        wait_visible(&nested, &mut nested_grid, "NORMAL");
         nested.send(":connect Office\r");
-        nested.wait("NORMAL");
+        nested_grid = screen();
+        wait_visible(&nested, &mut nested_grid, "NORMAL");
         nested.send(":scope\r");
-        nested.wait("scope-true-");
+        wait_visible(&nested, &mut nested_grid, "scope-true-");
         nested.send(":quit\r");
-        nested.wait("NORMAL");
+        nested_grid = screen();
+        wait_visible(&nested, &mut nested_grid, "NORMAL");
         nested.send(":scope\r");
-        nested.wait("scope-false-");
+        wait_visible(&nested, &mut nested_grid, "scope-false-");
         local.send(":revoke\r");
         wait_visible(&local, &mut grid, "Removed laptop");
         again.wait("Disconnected from Office");
