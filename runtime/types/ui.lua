@@ -94,7 +94,7 @@
 ---@field active? integer
 
 ---@class Naive.TextOptions: Naive.Size
----@field dim_with? string Key of a view in the workspace. This text dims with it while another view has the focus. Styled lines only.
+---@field dim_with? string Key of a view in the workspace. This text dims with it while another view has the focus. Styled lines and turn text only.
 ---@field context? "turn"|"turn_footer" Use turn_footer to size text below a conversation document to the returned lines.
 ---@field key? string
 ---@field title? string
@@ -662,7 +662,7 @@ function ui.select(items, opts, choose) end
 
 ---@class Naive.TranscriptFooterContext
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
----@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history.
+---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history or ctx.activity.
 ---@field window integer
 ---@field session Naive.SessionId
 ---@field width integer

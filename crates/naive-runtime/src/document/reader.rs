@@ -81,6 +81,16 @@ impl Layout {
             byte,
         })
     }
+    /// Whether a cursor placed on this row stays on it. One on padding, a gap
+    /// or a border moves to the text it belongs to.
+    fn holds(&self, row: usize) -> bool {
+        let r = self.row(row).1;
+        r.row_index.is_some()
+            || self
+                .source
+                .offset(row, r.byte)
+                .is_some_and(|at| self.source.position(at).0 == row)
+    }
     fn restore(&self, old: &Self, point: &Point) -> Option<Point> {
         if std::ptr::eq(self, old) {
             let (part, r) = self.row(point.row);
@@ -133,9 +143,10 @@ impl Layout {
         if let Some(&i) = self.ids.get(&item.id) {
             let row = point.row - start;
             let base = self.source.segment_start(i).0;
-            if row < old.parts[part].source.first_row(0) && row < self.parts[i].source.first_row(0)
-            {
-                return Some(self.start(base + row));
+            let above = old.parts[part].source.first_row(0).saturating_sub(row);
+            if above > 0 {
+                let first = self.parts[i].source.first_row(0);
+                return Some(self.start(base + first.saturating_sub(above)));
             }
             let remaining = old.parts[part].rows.len() - row;
             if remaining <= usize::from(item.padding_bottom.min(self.parts[i].item.padding_bottom))
@@ -148,6 +159,56 @@ impl Layout {
     fn first(&self, id: &str) -> Option<Point> {
         let i = *self.ids.get(id)?;
         Some(self.start(self.source.segment_start(i).0 + self.parts[i].source.first_row(0)))
+    }
+    /// The top row to use when the line of the old one is gone. A closed fold
+    /// leaves its header there, and a removed line leaves the one below it.
+    fn below(&self, old: &Self, point: &Point) -> Option<Point> {
+        if let Some(id) = self.hidden.get(&old.row(point.row).0.item.id) {
+            return self.first(id);
+        }
+        self.origin(old, point)
+            .filter(|(_, gap)| *gap != Some("after"))
+            .map(|(p, _)| p)
+    }
+    /// Move the top row, stopping next to a deferred range so that its pages can
+    /// load before the reader crosses them.
+    fn scroll(&self, from: usize, delta: isize) -> usize {
+        let to = from
+            .saturating_add_signed(delta)
+            .min(self.source.rows() - 1);
+        let (first, last) = (from.min(to), from.max(to));
+        let (first, last) = (self.source.segment(first).0, self.source.segment(last).0);
+        let near = self.source.segment(from).0;
+        let mut parts = (first..=last).filter(|&i| i != near && self.parts[i].item.deferred > 0);
+        if to < from {
+            parts
+                .next_back()
+                .map_or(to, |i| self.source.segment_start(i + 1).0)
+        } else {
+            parts
+                .next()
+                .map_or(to, |i| self.source.segment_start(i).0 - 1)
+        }
+    }
+    fn folded(&self, id: &str) -> Option<bool> {
+        Some(self.parts[*self.ids.get(id)?].folded)
+    }
+    /// The row after an item and its descendants, or a row at least `limit`
+    /// rows past its header.
+    fn end(&self, id: &str, limit: usize) -> Option<usize> {
+        let i = *self.ids.get(id)?;
+        let header = self.first(id)?.row;
+        let mut end = self.source.segment_start(i).0 + self.parts[i].rows.len();
+        let mut family = HashSet::from([id]);
+        for part in &self.parts[i + 1..] {
+            let parent = part.item.parent.as_deref();
+            if end >= header + limit || !parent.is_some_and(|id| family.contains(id)) {
+                break;
+            }
+            family.insert(&part.item.id);
+            end += part.rows.len();
+        }
+        Some(end)
     }
 }
 
@@ -249,6 +310,7 @@ pub(super) struct Saved {
     top: Option<Point>,
     scrolled: bool,
     follow: bool,
+    loose: bool,
     highlight: Option<Highlight>,
 }
 impl UserData for Saved {}
@@ -287,6 +349,7 @@ impl Saved {
                 .and_then(|p| layout.restore_top(&self.layout, p)),
             scrolled: self.scrolled,
             follow: self.follow,
+            loose: self.loose,
             highlight: self.highlight.clone(),
         }
     }
@@ -302,6 +365,7 @@ pub(super) struct Pending {
     reveal_line: bool,
     folds: HashMap<String, bool>,
     follow: Option<bool>,
+    rest: Option<Point>,
     destination: Option<(String, Option<String>, usize)>,
 }
 
@@ -313,6 +377,11 @@ pub(super) struct Reader {
     pub(super) height: usize,
     scrolled: bool,
     follow: bool,
+    /// Scrolling or an opened fold paused follow, and the cursor has not moved
+    /// since. Reaching the end in any way resumes it.
+    loose: bool,
+    /// The cursor stays on its line while the end scrolls by.
+    rest: bool,
     initial: Option<bool>,
     folds: Rc<HashMap<String, bool>>,
     navigation: Option<Table>,
@@ -335,6 +404,11 @@ impl Reader {
             at,
             self.state.shape.unwrap_or(Shape::Character),
         ))
+    }
+    /// Whether going down to the end follows from there. A cursor that rests
+    /// above the end of a followed document keeps following when it arrives.
+    pub(super) fn resumes(&self) -> bool {
+        self.initial == Some(true) && (!self.follow || self.rest) && self.state.anchor.is_none()
     }
     pub(super) fn mount(
         store: &Store,
@@ -416,6 +490,7 @@ impl Reader {
             .cloned()
             .unwrap_or_default();
         let mut moved = motion.is_some();
+        let mut down = false;
         let explicit = pending.and_then(|p| p.highlight.as_ref());
         if motion.is_none()
             && saved.is_none()
@@ -423,6 +498,7 @@ impl Reader {
             && let Some(row) = cursor.and_then(|id| l.index(id))
         {
             if state.cursor.as_ref().map(|p| p.row) != Some(row) {
+                down = state.cursor.as_ref().is_some_and(|p| p.row < row);
                 state.cursor = Some(l.start(row));
                 moved = true
             }
@@ -463,6 +539,14 @@ impl Reader {
             target = Some(layout.start(base + row));
         }
         let initial = opts.get::<Option<bool>>("follow")?;
+        let resting = pending
+            .and_then(|p| p.rest.as_ref())
+            .filter(|p| motion.is_none_or(|m| m.cursor.as_ref() == Some(p)))
+            .filter(|_| jump.is_none() && old.is_some_and(|r| r.follow));
+        if let Some(p) = resting {
+            state.cursor = Some(p.clone());
+            moved = false;
+        }
         let mut follow = old
             .filter(|r| r.initial == initial)
             .map_or(initial.unwrap_or(false), |r| {
@@ -472,17 +556,39 @@ impl Reader {
             .map(|s| s.scrolled)
             .or_else(|| old.map(|o| o.scrolled))
             .unwrap_or(false);
+        let mut loose = saved.map_or_else(|| old.is_some_and(|r| r.loose), |s| s.loose);
+        let mut rest = resting.is_some() || old.is_some_and(|r| r.rest);
         if moved || target.is_some() || pending.is_some_and(|p| p.reveal.is_some()) {
-            follow = false
+            follow = false;
+            loose = false;
         }
-        if let Some(j) = jump
-            && let Some(v) = j.get::<Option<bool>>("follow")?
+        let asked = jump
+            .map(|j| j.get::<Option<bool>>("follow"))
+            .transpose()?
+            .flatten();
+        if let Some(v) = pending.and_then(|p| p.follow).or(asked) {
+            follow = v;
+            loose = false;
+            rest = false;
+        }
+        let snap = asked == Some(true)
+            || motion.is_none() && pending.is_some_and(|p| p.follow == Some(true));
+        let mut toggled: Vec<String> =
+            pending.map_or_else(Vec::new, |p| p.folds.keys().cloned().collect());
+        if let Some(j) = jump.filter(|_| !transfer && top_offset.is_none())
+            && let Some(map) = j.get::<Option<HashMap<String, bool>>>("folds")?
         {
-            follow = v
+            toggled.extend(map.into_keys());
         }
-        if let Some(v) = pending.and_then(|p| p.follow) {
-            follow = v
-        }
+        let turned = |closed: bool, at: &Point| {
+            let mut ids = toggled.iter().filter(|id| {
+                prior.and_then(|l| l.folded(id)) == Some(!closed)
+                    && layout.folded(id) == Some(closed)
+            });
+            let at = &*layout.row(at.row).0.item.id;
+            let id = ids.clone().find(|id| *id == at);
+            id.or_else(|| ids.next().filter(|_| ids.next().is_none()))
+        };
         let count = layout.source.rows();
         let last = count.saturating_sub(height);
         let mut scrolling = wheel != 0;
@@ -492,7 +598,10 @@ impl Reader {
             let restore = |p: &Point| layout.restore(prior?, p);
             let previous = saved
                 .map_or_else(|| old.and_then(|r| r.top.as_ref()), |s| s.top.as_ref())
-                .and_then(|p| layout.restore_top(prior?, p));
+                .and_then(|p| {
+                    let top = layout.restore_top(prior?, p);
+                    top.or_else(|| layout.below(prior?, p).filter(|_| !transfer))
+                });
             let mut start = previous.as_ref().map_or(0, |p| p.row.min(last));
             let current = state.cursor.as_ref().and_then(restore);
             let held = current.clone();
@@ -511,20 +620,11 @@ impl Reader {
                     .map_or(0, |p| usize::from(p.item.padding_bottom));
                 layout.start(count - 1 - padding)
             };
-            let mut pos = if follow {
+            let targeted = target.is_some();
+            if current.is_none() || targeted {
                 mark = None;
-                start = last;
-                tail()
-            } else if let Some(t) = target {
-                if top_offset.is_some() {
-                    start = t.row.min(last);
-                }
-                mark = None;
-                t
-            } else if let Some(c) = current {
-                c
-            } else {
-                mark = None;
+            }
+            let mut pos = target.or(current).unwrap_or_else(|| {
                 state
                     .cursor
                     .as_ref()
@@ -535,7 +635,45 @@ impl Reader {
                     .unwrap_or_else(|| {
                         layout.start(state.cursor.as_ref().map_or(0, |p| p.row.min(count - 1)))
                     })
-            };
+            });
+            let ended = layout.source.last_stop(pos.row, height);
+            if initial == Some(true) && !follow && mark.is_none() && wheel == 0 && start == last {
+                let shut = turned(true, &pos).is_some();
+                if loose || (down || shut) && ended {
+                    follow = true;
+                    rest = shut;
+                }
+            }
+            let opened = turned(false, &pos).and_then(|id| Some((id, layout.first(id)?)));
+            if let Some((_, header)) = &opened
+                && follow
+                && !snap
+            {
+                if header.row < last {
+                    follow = false;
+                    loose = true;
+                    if layout.row(pos.row).0.item.id != layout.row(header.row).0.item.id {
+                        pos = header.clone();
+                    }
+                } else {
+                    rest = true;
+                }
+            }
+            if follow {
+                mark = None;
+                start = last;
+                if snap || pos.row < last || !rest && !ended {
+                    pos = tail();
+                    rest = false;
+                }
+            } else if top_offset.is_some() {
+                start = pos.row.min(last);
+            } else if let Some((id, header)) = &opened
+                && (header.row == pos.row || (start..start + height).contains(&header.row))
+            {
+                let end = layout.end(id, height).unwrap_or(0).min(header.row + height);
+                start = start.max(end.saturating_sub(height)).min(header.row);
+            }
             let reveal = pending.and_then(|p| p.reveal.as_ref()).and_then(restore);
             let show = |start: usize, row: usize| {
                 start
@@ -547,19 +685,26 @@ impl Reader {
                 start = show(start, p.row)
             }
             let before_wheel = start;
-            start = start.saturating_add_signed(wheel).min(last);
+            start = layout.scroll(start, wheel).min(last);
             if wheel > 0 && start == last && initial == Some(true) && mark.is_none() {
                 follow = true;
+                rest = false;
                 pos = tail();
             } else if start != before_wheel {
                 follow = false;
+                loose = true;
             }
             if reveal.is_some() || mark.is_some() && (scrolling || !moved && scrolled) {
                 scrolling = true
             } else if scrolling {
-                let visible = pos.row.clamp(start, start + height - 1);
-                if visible != pos.row {
-                    pos = layout.start(visible)
+                let rows = start..(start + height).min(count);
+                if !rows.contains(&pos.row) {
+                    let nearest = if pos.row < start {
+                        rows.clone().find(|&row| layout.holds(row))
+                    } else {
+                        rows.clone().rfind(|&row| layout.holds(row))
+                    };
+                    pos = layout.start(nearest.unwrap_or(pos.row.clamp(start, rows.end - 1)));
                 }
             } else {
                 if pending.is_some_and(|p| p.center) && !(start..start + height).contains(&pos.row)
@@ -567,6 +712,10 @@ impl Reader {
                     start = pos.row.saturating_sub(height / 2).min(last);
                 }
                 start = show(start, pos.row);
+                if (moved || targeted) && pos.row < height && pos.row == layout.source.first_row(0)
+                {
+                    start = 0;
+                }
                 if pending.is_some_and(|p| p.reveal_line)
                     && layout.row(pos.row).1.row_index.is_some()
                 {
@@ -614,6 +763,8 @@ impl Reader {
             top,
             height,
             follow,
+            loose: loose && !follow,
+            rest: rest && follow,
             initial,
             explicit: !follow && (moved || wheel == 0 && old.is_some_and(|r| r.explicit)),
             scrolled: scrolling,
@@ -796,6 +947,9 @@ impl UserData for Reader {
             if let Some(v) = t.get("follow")? {
                 r.pending.follow = Some(v)
             }
+            if let Some(p) = t.get::<Option<Table>>("rest")? {
+                r.pending.rest = Some(Point::read(p)?)
+            }
             Ok(())
         });
         m.add_method("save", |_, r, ()| {
@@ -805,6 +959,7 @@ impl UserData for Reader {
                 top: r.top.clone(),
                 scrolled: r.scrolled,
                 follow: r.follow,
+                loose: r.loose,
                 highlight: r.highlight.clone(),
             })
         });
@@ -1117,6 +1272,185 @@ mod tests {
             assert_eq!(right.top.as_ref().unwrap().row, 4);
         }
         layout::WRAPS.with_borrow(|w| assert_eq!(w.iter().map(|v| v.2).sum::<usize>(), 6));
+        Ok(())
+    }
+
+    fn log(lua: &Lua, body: usize) -> Result<AnyUserData> {
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store, body = ...
+            local function item(id, parent, folded)
+                return {id=id,parent=parent,foldable=folded,folded=folded,lines={{id="1",text=id.." text"}}}
+            end
+            local items = {}
+            for i=1,30 do items[i]=item("row"..i) end
+            items[31]=item("tool",nil,true)
+            for i=1,body do items[31+i]=item("body"..i,"tool") end
+            store:replace(items)
+        "#,
+        )
+        .call::<()>((data.clone(), body))?;
+        Ok(data)
+    }
+
+    fn remount(
+        lua: &Lua,
+        data: &AnyUserData,
+        old: Option<&Reader>,
+        follow: bool,
+        set: impl FnOnce(&Table) -> Result<()>,
+    ) -> Result<Reader> {
+        let opts = lua.create_table()?;
+        opts.set("width", 20)?;
+        opts.set("height", 10)?;
+        opts.set("follow", follow)?;
+        set(&opts)?;
+        Reader::mount(&*data.borrow::<Store>()?, old, opts, 1)
+    }
+
+    fn fold(r: &mut Reader, closed: bool) {
+        r.pending.folds.insert("tool".into(), closed);
+    }
+
+    fn top(r: &Reader) -> usize {
+        r.top.as_ref().unwrap().row
+    }
+
+    fn cursor(r: &Reader) -> usize {
+        r.state.cursor.as_ref().unwrap().row
+    }
+
+    #[test]
+    fn opening_a_fold_reveals_its_body_and_keeps_the_header() -> Result<()> {
+        let lua = Lua::new();
+        for follow in [true, false] {
+            for (body, shown, chases) in [
+                (5, 26, true),
+                (9, 30, true),
+                (10, 30, false),
+                (40, 30, false),
+            ] {
+                let data = log(&lua, body)?;
+                let mount = |old: Option<&Reader>| remount(&lua, &data, old, follow, |_| Ok(()));
+                let mut r = mount(None)?;
+                r.state.cursor = Some(r.layout.start(30));
+                r.top = Some(r.layout.start(21));
+                fold(&mut r, false);
+                let mut r = mount(Some(&r))?;
+                assert_eq!((top(&r), cursor(&r)), (shown, 30), "{body} {follow}");
+                assert_eq!(r.follow, follow && chases, "{body}");
+                fold(&mut r, true);
+                let r = mount(Some(&r))?;
+                assert_eq!((top(&r), cursor(&r), r.follow), (21, 30, follow), "{body}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn navigating_to_a_fold_reveals_its_body() -> Result<()> {
+        let lua = Lua::new();
+        for (body, shown) in [(5, 26), (40, 30)] {
+            let data = log(&lua, body)?;
+            let mut r = remount(&lua, &data, None, false, |_| Ok(()))?;
+            r.state.cursor = Some(r.layout.start(30));
+            r.top = Some(r.layout.start(21));
+            let jump: Table = lua.load("return {item='tool',folds={tool=false}}").eval()?;
+            let r = remount(&lua, &data, Some(&r), false, |o| o.set("navigate", jump))?;
+            assert_eq!((top(&r), cursor(&r)), (shown, 30), "{body}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_fold_leaves_an_explicit_cursor_and_distant_headers_alone() -> Result<()> {
+        let lua = Lua::new();
+        let data = log(&lua, 40)?;
+        let mount = |old: Option<&Reader>| remount(&lua, &data, old, false, |_| Ok(()));
+        let mut r = mount(None)?;
+        fold(&mut r, false);
+        let r = mount(Some(&r))?;
+        assert_eq!((top(&r), cursor(&r)), (0, 0));
+        let mut r = mount(None)?;
+        r.state.cursor = Some(r.layout.start(24));
+        r.top = Some(r.layout.start(21));
+        fold(&mut r, false);
+        let r = mount(Some(&r))?;
+        assert_eq!((top(&r), cursor(&r)), (24, 24));
+        Ok(())
+    }
+
+    #[test]
+    fn closing_a_fold_from_inside_shows_its_header() -> Result<()> {
+        let lua = Lua::new();
+        let data = log(&lua, 40)?;
+        let mount = |old: Option<&Reader>| remount(&lua, &data, old, false, |_| Ok(()));
+        let mut r = mount(None)?;
+        fold(&mut r, false);
+        let mut r = mount(Some(&r))?;
+        r.state.cursor = Some(r.layout.start(55));
+        r.top = Some(r.layout.start(50));
+        fold(&mut r, true);
+        let r = mount(Some(&r))?;
+        assert_eq!((top(&r), cursor(&r)), (21, 30));
+        Ok(())
+    }
+
+    #[test]
+    fn geometry_resumes_follow_after_the_wheel_but_not_after_a_motion_or_a_request() -> Result<()> {
+        let lua = Lua::new();
+        let data = log(&lua, 0)?;
+        let mount = |old: Option<&Reader>, height: usize, wheel: i32| {
+            remount(&lua, &data, old, true, |o| {
+                o.set("height", height)?;
+                o.set("wheel", wheel)
+            })
+        };
+        let r = mount(None, 10, 0)?;
+        let r = mount(Some(&r), 10, -3)?;
+        assert_eq!((top(&r), r.follow), (18, false));
+        let r = mount(Some(&r), 12, 0)?;
+        assert_eq!((top(&r), r.follow), (18, false));
+        let mut r = mount(Some(&r), 13, 0)?;
+        assert_eq!((top(&r), cursor(&r), r.follow), (18, 30, true));
+
+        r.pending.motion = Some(Motion {
+            cursor: Some(r.layout.start(29)),
+            ..Motion::default()
+        });
+        let r = mount(Some(&r), 13, 0)?;
+        assert!(!mount(Some(&r), 40, 0)?.follow);
+        let mut r = mount(None, 10, 0)?;
+        r.pending.follow = Some(false);
+        let r = mount(Some(&r), 10, 0)?;
+        assert!(!mount(Some(&r), 40, 0)?.follow);
+        Ok(())
+    }
+
+    #[test]
+    fn a_resting_cursor_stays_until_the_end_scrolls_past_it() -> Result<()> {
+        let lua = Lua::new();
+        let data = log(&lua, 0)?;
+        let mount = |old: Option<&Reader>| remount(&lua, &data, old, true, |_| Ok(()));
+        let mut r = mount(None)?;
+        r.pending.rest = Some(r.layout.start(24));
+        let mut r = mount(Some(&r))?;
+        for (extra, at) in [(0, 24), (3, 24), (1, 34)] {
+            let revision = data.borrow::<Store>()?.revision;
+            lua.load(
+                r#"
+                local store, n, extra, revision = ...
+                local items = {}
+                for i=1,extra do items[i]={item={id="new"..n.."/"..i,lines={{id="1",text="new"}}}} end
+                if extra > 0 then store:patch(revision, {inserted=items}) end
+            "#,
+            )
+            .call::<()>((data.clone(), at, extra, revision))?;
+            r = mount(Some(&r))?;
+            assert!(r.follow);
+            assert_eq!(cursor(&r), at);
+        }
         Ok(())
     }
 }

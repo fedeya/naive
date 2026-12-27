@@ -108,7 +108,8 @@ pub(crate) struct Scene {
     pub(super) requests: Option<Table>,
     sources: Vec<Source>,
     span_actions: HashMap<PanelId, Vec<Option<Function>>>,
-    visible_run: Option<(RunId, std::time::Instant)>,
+    /// When the latest turn of each conversation on screen first appeared.
+    visible_runs: HashMap<RunId, std::time::Instant>,
     panes: Vec<Pane>,
     footers: HashMap<PanelId, naive_ui::StyledText>,
     rows_dirty: bool,
@@ -129,12 +130,13 @@ pub(crate) struct Lists {
 }
 
 enum TextSource {
-    Content(TextSpec, Option<String>),
+    Content(TextSpec),
     Turn(PanelId, Function, bool),
 }
 
 struct Source {
     text: Option<TextSource>,
+    dim_with: Option<String>,
     view: WindowView,
     id: PanelId,
     bounds: Bounds,
@@ -338,6 +340,7 @@ impl Scene {
             }
             let mut document = None;
             let mut styled = None;
+            let mut dims = None;
             let mut input = None;
             let (id, list, actions) = match leaf {
                 Leaf::Split {
@@ -444,6 +447,7 @@ impl Scene {
                     app.panels.window_document(id, None);
                     sources.push(Source {
                         text: None,
+                        dim_with: None,
                         view,
                         id,
                         bounds,
@@ -524,7 +528,7 @@ impl Scene {
                             ));
                         }
                         (Value::Table(_) | Value::Function(_), None) if !scroll => {
-                            styled = Some(TextSource::Content(TextSpec::new(text), dim_with));
+                            styled = Some(TextSource::Content(TextSpec::new(text)));
                             None
                         }
                         _ => {
@@ -533,6 +537,7 @@ impl Scene {
                             ));
                         }
                     };
+                    dims = dim_with;
                     (
                         app.panels.text(&key, title, plain.as_deref(), scroll),
                         None,
@@ -566,6 +571,7 @@ impl Scene {
             }
             sources.push(Source {
                 text: styled,
+                dim_with: dims,
                 view: WindowView::default(),
                 id,
                 bounds,
@@ -588,10 +594,10 @@ impl Scene {
             for (i, (id, bounds)) in separators.into_iter().enumerate() {
                 sources.push(Source {
                     id,
-                    text: Some(TextSource::Content(
-                        TextSpec::new(Value::Table(lines.raw_get(i + 1)?)),
-                        None,
-                    )),
+                    text: Some(TextSource::Content(TextSpec::new(Value::Table(
+                        lines.raw_get(i + 1)?,
+                    )))),
+                    dim_with: None,
                     view: WindowView::default(),
                     bounds,
                     list: None,
@@ -699,7 +705,7 @@ impl Scene {
                 app,
                 window: *window,
                 vim,
-                visible_run: &mut self.visible_run,
+                visible_runs: &mut self.visible_runs,
             }
             .draw(
                 render,
@@ -1334,19 +1340,16 @@ impl Workspace for Runtime {
             } else if let Some(spec) = &source.text {
                 let mut actions = Vec::new();
                 let result = rendering(&self.lua, || match spec {
-                    TextSource::Content(spec, dim_with) => spec
-                        .draw(&self.lua, &self.lent, source.bounds, title, &mut actions)
-                        .map(|text| naive_ui::StyledText {
-                            dim_with: dim_with.clone(),
-                            ..text
-                        }),
+                    TextSource::Content(spec) => {
+                        spec.draw(&self.lua, &self.lent, source.bounds, title, &mut actions)
+                    }
                     TextSource::Turn(window, render, auto) => transcript::TurnView {
                         lua: &self.lua,
                         lent: &self.lent,
                         app,
                         window: *window,
                         vim,
-                        visible_run: &mut scene.visible_run,
+                        visible_runs: &mut scene.visible_runs,
                     }
                     .draw(
                         render,
@@ -1376,7 +1379,15 @@ impl Workspace for Runtime {
                     Default::default()
                 }));
             }
+            if let Some(text) = &mut pane.text {
+                text.dim_with.clone_from(&source.dim_with);
+            }
         }
+        let shown: HashSet<RunId> = scene
+            .visible_panels()
+            .filter_map(|id| Some(app.window_session(id)?.latest()?.id))
+            .collect();
+        scene.visible_runs.retain(|run, _| shown.contains(run));
         &scene.panes
     }
 }
