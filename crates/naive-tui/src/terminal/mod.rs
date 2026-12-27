@@ -15,6 +15,8 @@ use std::{
 use crossterm::{cursor::SetCursorStyle, event::Event};
 use ghostty_vt::{
     Event as VtEvent, Terminal as Emulator, TerminalOptions, focus,
+    screen::Screen,
+    snapshot,
     style::RgbColor,
     terminal::{ClipboardWritePolicy, ColorScheme, CursorStyle, Mode, ScrollViewport},
 };
@@ -61,8 +63,144 @@ pub(super) struct Drawn {
     pub redraw: Option<Duration>,
 }
 
+pub enum TerminalCommand {
+    Write(u64, Vec<u8>),
+    Resize(u64, PtySize),
+}
+enum Endpoint {
+    Local(PtyHost),
+    Shared(
+        u64,
+        mpsc::UnboundedSender<TerminalCommand>,
+        RefCell<Option<String>>,
+    ),
+}
+impl Endpoint {
+    fn foreground_process(&self) -> Option<String> {
+        match self {
+            Self::Local(p) => p.foreground_process(),
+            Self::Shared(_, _, name) => name.borrow().clone(),
+        }
+    }
+    fn write(&self, bytes: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
+        match self {
+            Self::Local(p) => p.write(bytes),
+            Self::Shared(id, tx, _) => tx
+                .send(TerminalCommand::Write(*id, bytes))
+                .map_err(|_| TrySendError::Disconnected(vec![])),
+        }
+    }
+    #[cfg(test)]
+    fn snapshot(&self) -> naive_pty::PtySnapshot {
+        let Self::Local(p) = self else { unreachable!() };
+        p.snapshot()
+    }
+}
+fn color_scheme(bg: Option<RgbColor>) -> Option<ColorScheme> {
+    bg.map(|RgbColor { r, g, b }| {
+        let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
+        if light > 127_500 {
+            ColorScheme::Light
+        } else {
+            ColorScheme::Dark
+        }
+    })
+}
+
+pub struct Responder(Emulator, Option<ColorScheme>, Option<Instant>);
+impl Responder {
+    pub fn new(size: PtySize) -> io::Result<Self> {
+        let mut term = emulator(size).map_err(io::Error::other)?;
+        term.set_continuation_max_bytes(64 << 20)
+            .map_err(io::Error::other)?;
+        Ok(Self(term, None, None))
+    }
+    pub fn colors(&mut self, fg: Option<[u8; 3]>, bg: Option<[u8; 3]>) -> io::Result<Vec<u8>> {
+        let rgb = |[r, g, b]: [u8; 3]| RgbColor { r, g, b };
+        let bg = bg.map(rgb);
+        self.0
+            .set_default_fg_color(fg.map(rgb))
+            .map_err(io::Error::other)?
+            .set_default_bg_color(bg)
+            .map_err(io::Error::other)?;
+        let scheme = color_scheme(bg);
+        let mut bytes = [0; 16];
+        if self.1 != scheme {
+            self.1 = scheme;
+            self.0.set_color_scheme(scheme);
+            if let Some(scheme) = scheme
+                && self.0.mode(Mode::COLOR_SCHEME_REPORT).unwrap_or(false)
+                && let Ok(n) = scheme.encode_report(&mut bytes)
+            {
+                return Ok(bytes[..n].to_vec());
+            }
+        }
+        Ok(vec![])
+    }
+    pub fn process(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<TerminalAlert>) {
+        self.0.vt_write(bytes);
+        let (reply, mut alerts) = drain(&mut self.0);
+        limit_alerts(&mut alerts, &mut self.2);
+        (reply, alerts)
+    }
+    pub fn resize(&mut self, size: PtySize) {
+        let (w, h) = cell(size);
+        let _ = self.0.resize(size.cols, size.rows, w, h);
+        if w > 0 && h > 0 {
+            let _ = images::enable(&mut self.0);
+        }
+    }
+    pub fn snapshot(&self, limit: usize) -> io::Result<Vec<u8>> {
+        self.checkpoint(limit).map_err(io::Error::other)
+    }
+
+    fn checkpoint(&self, limit: usize) -> ghostty_vt::error::Result<Vec<u8>> {
+        use ghostty_vt::error::Error;
+        let mut output = Checkpoint {
+            bytes: Vec::new(),
+            limit,
+        };
+        match snapshot::encode_to(&self.0, &mut output) {
+            Ok(()) => return Ok(output.bytes),
+            Err(Error::IoError) => {}
+            Err(Error::LimitExceeded | Error::InvalidValue) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        }
+        let mut decoder = snapshot::Decoder::from_slice(&output.bytes);
+        decoder.set_retain_continuation(true)?;
+        let Ok(term) = decoder.ready() else {
+            return Ok(Vec::new());
+        };
+        term.set_kitty_image_storage_limit(0)?;
+        let compact = snapshot::encode(term)?;
+        if compact.len() <= limit {
+            Ok(compact.to_vec())
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
+struct Checkpoint {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl io::Write for Checkpoint {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = bytes.len().min(self.limit - self.bytes.len());
+        self.bytes.extend_from_slice(&bytes[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 pub(super) struct Terminal {
-    pty: Rc<PtyHost>,
+    pty: Rc<Endpoint>,
+    proposed: Option<PtySize>,
     emulator: Emulator,
     hold: Rc<RefCell<Hold>>,
     input: input::Input,
@@ -85,7 +223,7 @@ fn size(area: Size) -> PtySize {
 }
 
 /// Programs size their images from the pixels, so those follow the cells.
-fn content_size(area: Size, bar: bool, cell: Option<(u16, u16)>) -> PtySize {
+pub(super) fn content_size(area: Size, bar: bool, cell: Option<(u16, u16)>) -> PtySize {
     let rows = area.height.saturating_sub(u16::from(bar)).max(1);
     let cols = area.width.max(1);
     let (width, height) = cell.unwrap_or_default();
@@ -111,9 +249,26 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
         rows: size.rows,
         ..Default::default()
     })?;
+    let (width, height) = cell(size);
+    if width > 0 && height > 0 {
+        term.resize(size.cols, size.rows, width, height)?;
+    }
+    configure(&mut term, size)?;
+    Ok(term)
+}
+
+fn restore(size: PtySize, bytes: &[u8]) -> ghostty_vt::error::Result<Emulator> {
+    if bytes.is_empty() {
+        return emulator(size);
+    }
+    let mut term = snapshot::Decoder::from_slice(bytes).decode()?;
+    configure(&mut term, size)?;
+    Ok(term)
+}
+
+fn configure(term: &mut Emulator, size: PtySize) -> ghostty_vt::error::Result<()> {
     term.set_scrollback_max_lines(Some(2000))?;
-    term.set_kitty_image_storage_limit(0)?
-        .set_kitty_image_from_file_allowed(false)?
+    term.set_kitty_image_from_file_allowed(false)?
         .set_kitty_image_temp_file_dir(None)?
         .set_kitty_image_from_shared_mem_allowed(false)?;
     term.set_clipboard_write_policy(ClipboardWritePolicy::Deny);
@@ -121,13 +276,71 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
     term.set_default_cursor_style(Some(CursorStyle::BlockHollow))?;
     let (width, height) = cell(size);
     if width > 0 && height > 0 {
-        term.resize(size.cols, size.rows, width, height)?;
-        images::enable(&mut term)?;
+        images::configure(term)?;
+    } else {
+        term.set_kitty_image_storage_limit(0)?;
     }
-    Ok(term)
+    Ok(())
 }
 
 impl Terminal {
+    pub(super) fn shared(
+        id: u64,
+        size: PtySize,
+        tx: mpsc::UnboundedSender<TerminalCommand>,
+        bytes: &[u8],
+    ) -> io::Result<Self> {
+        let mut emulator = restore(size, bytes).map_err(io::Error::other)?;
+        drain(&mut emulator);
+        let hold = hold(&mut emulator).map_err(io::Error::other)?;
+        Ok(Self {
+            pty: Rc::new(Endpoint::Shared(id, tx, RefCell::default())),
+            proposed: None,
+            emulator,
+            hold,
+            input: input::Input::new().map_err(io::Error::other)?,
+            size,
+            cell: None,
+            warning: None,
+            focused: false,
+            default_colors: None,
+            scheme: None,
+            alerts: vec![],
+            last_bell: None,
+            started: Instant::now(),
+        })
+    }
+    pub(super) fn set_process(&self, name: Option<String>) {
+        if let Endpoint::Shared(_, _, process) = &*self.pty {
+            process.replace(name);
+        }
+    }
+    pub(super) fn viewport_offset(&self) -> Option<u64> {
+        if self.emulator.is_viewport_active().unwrap_or(true) {
+            return None;
+        }
+        self.emulator.scrollbar().ok().map(|bar| bar.offset)
+    }
+    pub(super) fn restore_viewport(&mut self, offset: u64) {
+        if self.emulator.active_screen().ok() != Some(Screen::Primary) {
+            return;
+        }
+        let Ok(bar) = self.emulator.scrollbar() else {
+            return;
+        };
+        let delta = offset.min(bar.offset) as isize - bar.offset as isize;
+        if delta < 0 {
+            self.emulator.scroll_viewport(ScrollViewport::Delta(delta));
+            self.hold.borrow_mut().dirty = true;
+        }
+    }
+    pub(super) fn resume_view(&mut self, old: &Self) {
+        self.proposed = old.proposed;
+        self.focused = old.focused;
+        if let Some(offset) = old.viewport_offset() {
+            self.restore_viewport(offset);
+        }
+    }
     pub fn spawn(
         spec: &TerminalSpec,
         area: Size,
@@ -154,7 +367,8 @@ impl Terminal {
             let _ = output.blocking_send(TerminalOutput { id, bytes });
         })?;
         Ok(Self {
-            pty: Rc::new(pty),
+            pty: Rc::new(Endpoint::Local(pty)),
+            proposed: None,
             emulator,
             hold,
             input,
@@ -213,6 +427,9 @@ impl Terminal {
             return;
         }
         self.focused = focused;
+        if focused && let Some(size) = self.proposed.take() {
+            let _ = self.resize(size);
+        }
         let event = if focused {
             focus::Event::Gained
         } else {
@@ -260,18 +477,13 @@ impl Terminal {
         self.emulator
             .set_default_fg_color(fg)?
             .set_default_bg_color(bg)?;
-        let scheme = bg.map(|RgbColor { r, g, b }| {
-            let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
-            if light > 127_500 {
-                ColorScheme::Light
-            } else {
-                ColorScheme::Dark
-            }
-        });
+        let scheme = color_scheme(bg);
         if self.scheme != scheme {
             self.scheme = scheme;
             self.emulator.set_color_scheme(scheme);
-            if let Some(scheme) = scheme {
+            if let Some(scheme) = scheme
+                && matches!(&*self.pty, Endpoint::Local(_))
+            {
                 self.report(Mode::COLOR_SCHEME_REPORT, |bytes| {
                     scheme.encode_report(bytes)
                 });
@@ -281,19 +493,12 @@ impl Terminal {
     }
 
     fn flush_replies(&mut self) {
-        let (bytes, alerts) = drain(&mut self.emulator);
-        for alert in alerts {
-            if alert == TerminalAlert::Bell {
-                if self.last_bell.is_some_and(|at| at.elapsed() < BELL) {
-                    continue;
-                }
-                self.last_bell = Some(Instant::now());
-            }
-            if self.alerts.len() < ALERTS {
-                self.alerts.push(alert);
-            }
-        }
-        if !bytes.is_empty()
+        let (bytes, mut alerts) = drain(&mut self.emulator);
+        limit_alerts(&mut alerts, &mut self.last_bell);
+        self.alerts
+            .extend(alerts.into_iter().take(ALERTS - self.alerts.len()));
+        if matches!(&*self.pty, Endpoint::Local(_))
+            && !bytes.is_empty()
             && let Err(TrySendError::Full(_)) = self.pty.write(bytes)
         {
             self.warning = Some("Terminal busy · reply not sent".into());
@@ -301,13 +506,27 @@ impl Terminal {
     }
 
     fn resize(&mut self, size: PtySize) -> io::Result<()> {
+        if let Endpoint::Shared(id, tx, _) = &*self.pty {
+            if self.proposed != Some(size) {
+                tx.send(TerminalCommand::Resize(*id, size))
+                    .map_err(io::Error::other)?;
+                self.proposed = Some(size);
+            }
+            return Ok(());
+        }
         if self.size == size {
             return Ok(());
         }
-        match self.pty.resize(size) {
+        let Endpoint::Local(pty) = &*self.pty else {
+            unreachable!()
+        };
+        match pty.resize(size) {
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             result => result?,
         }
+        self.resize_grid(size)
+    }
+    pub(super) fn resize_grid(&mut self, size: PtySize) -> io::Result<()> {
         let (width, height) = cell(size);
         self.emulator
             .resize(size.cols, size.rows, width, height)
@@ -415,6 +634,12 @@ impl Terminal {
             }
         };
         if let Action::Write(bytes) = action {
+            if let Some(size) = self.proposed
+                && size != self.size
+            {
+                self.proposed = None;
+                let _ = self.resize(size);
+            }
             if let Err(TrySendError::Full(_)) = self.pty.write(bytes) {
                 self.warning = Some("Terminal busy · input not sent".into());
                 return Action::Redraw;
@@ -460,6 +685,20 @@ fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
     Ok(hold)
 }
 
+fn limit_alerts(alerts: &mut Vec<TerminalAlert>, last_bell: &mut Option<Instant>) {
+    alerts.retain(|alert| {
+        if *alert != TerminalAlert::Bell {
+            return true;
+        }
+        if last_bell.is_some_and(|at| at.elapsed() < BELL) {
+            return false;
+        }
+        *last_bell = Some(Instant::now());
+        true
+    });
+    alerts.truncate(ALERTS);
+}
+
 fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
     const CLIPBOARD: &[u8] = b"\x1bP1+r4D73=";
     let mut bytes = Vec::new();
@@ -488,6 +727,204 @@ mod tests {
 
     fn replies(term: &mut Emulator) -> Vec<u8> {
         drain(term).0
+    }
+
+    #[test]
+    fn responder_answers_osc_colors_and_scheme_from_controller() {
+        let mut responder = Responder::new(size(Size::new(80, 25))).unwrap();
+        responder.colors(Some([255; 3]), Some([16; 3])).unwrap();
+        assert_eq!(
+            responder
+                .process(b"\x1b]10;?\x07\x1b]11;?\x07\x1b[?996n\x1b[?2031h")
+                .0,
+            b"\x1b]10;rgb:ffff/ffff/ffff\x07\x1b]11;rgb:1010/1010/1010\x07\x1b[?997;1n"
+        );
+        assert_eq!(
+            responder.colors(Some([0; 3]), Some([255; 3])).unwrap(),
+            b"\x1b[?997;2n"
+        );
+    }
+
+    fn reattach(responder: &Responder, grid: PtySize, limit: usize) -> Terminal {
+        let (tx, _) = mpsc::unbounded_channel();
+        Terminal::shared(1, grid, tx, &responder.snapshot(limit).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn checkpoint_restores_shell_and_history_after_leaving_alternate_screen() {
+        let grid = size(Size::new(40, 5));
+        let mut responder = Responder::new(grid).unwrap();
+        for i in 0..100 {
+            responder.process(format!("record-{i:02}\r\n").as_bytes());
+        }
+        let shell = text(&responder.0);
+        assert!(shell.contains("record-00") && shell.contains("record-99"));
+        responder.process(b"\x1b[?1049h\x1b[Heditor");
+        let mut viewer = reattach(&responder, grid, 64 << 20);
+        assert_eq!(text(&viewer.emulator), "editor");
+        viewer.process(b"\x1b[?1049l", true);
+        assert_eq!(viewer.emulator.scrollback_rows().unwrap(), 96);
+        assert_eq!(text(&viewer.emulator), shell);
+    }
+
+    #[test]
+    fn checkpoint_restores_origin_inside_scrolling_region() {
+        let grid = size(Size::new(40, 10));
+        let mut responder = Responder::new(grid).unwrap();
+        responder.process(b"\x1b[4;8r\x1b[?6h");
+        let mut viewer = reattach(&responder, grid, 64 << 20);
+        viewer.process(b"\x1b[2;1Hrelative", true);
+        assert_eq!(viewer.emulator.cursor_y().unwrap(), 4);
+        assert_eq!(text(&viewer.emulator).lines().nth(4), Some("relative"));
+    }
+
+    #[test]
+    fn checkpoint_resumes_incomplete_cursor_position() {
+        let grid = size(Size::new(40, 10));
+        let mut responder = Responder::new(grid).unwrap();
+        responder.process(b"\x1b[6;");
+        let mut viewer = reattach(&responder, grid, 64 << 20);
+        viewer.process(b"3H!", true);
+        assert_eq!(viewer.emulator.cursor_y().unwrap(), 5);
+        assert_eq!(viewer.emulator.cursor_x().unwrap(), 3);
+    }
+
+    #[test]
+    fn checkpoint_restores_inline_image_pixels_and_placement() {
+        let grid = content_size(Size::new(40, 10), false, Some((8, 16)));
+        let mut responder = Responder::new(grid).unwrap();
+        responder.process(b"\x1b_Ga=T,f=24,s=1,v=1,i=7;AQID\x1b\\");
+        responder.process(b"\x1b[?1049h");
+        let mut viewer = reattach(&responder, grid, 64 << 20);
+        viewer.process(b"\x1b[?1049l", true);
+        assert_eq!(
+            viewer.emulator.kitty_image_storage_limit().unwrap(),
+            images::STORAGE
+        );
+        assert!(!viewer.emulator.is_kitty_image_from_file_allowed().unwrap());
+        assert!(
+            viewer
+                .emulator
+                .is_kitty_image_from_shared_mem_allowed()
+                .unwrap()
+        );
+        let graphics = viewer.emulator.kitty_graphics().unwrap();
+        assert_eq!(graphics.image(7).unwrap().data().unwrap(), &[1, 2, 3]);
+        let shot = viewer
+            .hold
+            .borrow_mut()
+            .renderer
+            .capture(&viewer.emulator)
+            .unwrap();
+        assert_eq!(shot.images(Rect::new(0, 0, 40, 10)).len(), 1);
+    }
+
+    #[test]
+    fn oversized_checkpoint_keeps_both_screens_without_image_pixels() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let grid = content_size(Size::new(40, 10), false, Some((8, 16)));
+        let mut responder = Responder::new(grid).unwrap();
+        let data = STANDARD.encode([42; 32 * 32 * 3]);
+        responder.process(
+            format!(
+                "shell\x1b[?1049h\x1b[Heditor\x1b_Ga=T,f=24,s=32,v=32,i=7;{data}\x1b\\\x1b[?1049"
+            )
+            .as_bytes(),
+        );
+        assert!(responder.snapshot(64 << 20).unwrap().len() > 2048);
+        let mut viewer = reattach(&responder, grid, 2048);
+        assert!(viewer.emulator.kitty_graphics().unwrap().image(7).is_none());
+        assert_eq!(text(&viewer.emulator), "editor");
+        viewer.process(b"l", true);
+        assert_eq!(text(&viewer.emulator), "shell");
+        let mut blank = reattach(&responder, grid, 1);
+        blank.process(b"live", true);
+        assert_eq!(text(&blank.emulator), "live");
+    }
+
+    #[test]
+    fn keyboard_cursor_and_margins_survive_truncated_replay() {
+        let grid = size(Size::new(80, 25));
+        let mut responder = Responder::new(grid).unwrap();
+        responder.process(b"\x1b[>31u\x1b=\x1b[?2031h\x1b[6 q\x1b[3;20r");
+        responder.process(&vec![b'x'; (1 << 20) + 100]);
+        let mut viewer = reattach(&responder, grid, 64 << 20).emulator;
+        assert_eq!(viewer.kitty_keyboard_flags().unwrap().bits(), 31);
+        assert!(viewer.mode(Mode::KEYPAD_KEYS).unwrap());
+        assert!(viewer.mode(Mode::COLOR_SCHEME_REPORT).unwrap());
+        assert_eq!(
+            render::cursor_shape(
+                &ghostty_vt::RenderState::new()
+                    .unwrap()
+                    .update(&viewer)
+                    .unwrap()
+            )
+            .unwrap(),
+            Some(SetCursorStyle::SteadyBar)
+        );
+        viewer.vt_write(b"\x1b[20;1H\n");
+        assert_eq!(viewer.cursor_y().unwrap(), 19);
+    }
+
+    #[test]
+    fn reattach_preserves_static_rows_and_cursor_after_a_megabyte_of_updates() {
+        let grid = size(Size::new(80, 25));
+        let mut responder = Responder::new(grid).unwrap();
+        responder.process(b"\x1b[?1049h\x1b[HHEADER\x1b[25;1HFOOTER");
+        responder.process(&b"\x1b[12;1Hupdating".repeat(90000));
+        let (tx, _) = mpsc::unbounded_channel();
+        let viewer = Terminal::shared(1, grid, tx, &responder.snapshot(4096).unwrap()).unwrap();
+        let screen = text(&viewer.emulator);
+        assert_eq!(screen.lines().next(), Some("HEADER"));
+        assert_eq!(screen.lines().nth(24), Some("FOOTER"));
+        assert_eq!(viewer.emulator.cursor_y().unwrap(), 11);
+        assert_eq!(viewer.emulator.cursor_x().unwrap(), 8);
+    }
+
+    #[test]
+    fn checkpoint_drops_whole_history_rows_before_visible_content() {
+        let grid = size(Size::new(40, 5));
+        let mut responder = Responder::new(grid).unwrap();
+        for i in 0..1900 {
+            responder.process(format!("record-{i:02}\r\n").as_bytes());
+        }
+        let viewer = reattach(&responder, grid, 64 << 20).emulator;
+        assert_eq!(text(&viewer), text(&responder.0));
+        let limited = responder.snapshot(16 << 10).unwrap();
+        assert!(limited.len() <= 16 << 10);
+        let (tx, _) = mpsc::unbounded_channel();
+        let viewer = Terminal::shared(1, grid, tx, &limited).unwrap().emulator;
+        assert!(viewer.scrollback_rows().unwrap() < responder.0.scrollback_rows().unwrap());
+        assert!(viewer.scrollback_rows().unwrap() > 0);
+        assert!(text(&responder.0).ends_with(&text(&viewer)));
+        assert_eq!(viewer.cursor_y().unwrap(), 4);
+    }
+
+    #[test]
+    fn late_viewers_recover_modes_without_repeating_replies_or_alerts() {
+        let grid = size(Size::new(80, 25));
+        let mut responder = Responder::new(grid).unwrap();
+        responder.process(b"\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?25l\x1b[?2004h");
+        responder.process(&vec![b'x'; (1 << 20) + 80]);
+        let (reply, alerts) = responder.process(b"\x07\x1b[c\x1b[6n");
+        assert!(!reply.is_empty());
+        assert_eq!(alerts, [TerminalAlert::Bell]);
+        let replay = responder.snapshot(64 << 20).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut viewer = Terminal::shared(1, grid, tx, &replay).unwrap();
+        for mode in [
+            Mode::ALT_SCREEN_SAVE,
+            Mode::BUTTON_MOUSE,
+            Mode::SGR_MOUSE,
+            Mode::BRACKETED_PASTE,
+        ] {
+            assert!(viewer.emulator.mode(mode).unwrap(), "{mode:?}");
+        }
+        assert!(!viewer.emulator.mode(Mode::CURSOR_VISIBLE).unwrap());
+        assert!(viewer.take_alerts().is_empty());
+        viewer.process(b"\x1b[c\x1b[6n\x1b[?2026h", true);
+        assert!(viewer.hold.borrow().shot.is_some());
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -764,5 +1201,43 @@ mod tests {
         let mut attached = emulator(snapshot.size).unwrap();
         attached.vt_write(&snapshot.bytes);
         assert_eq!(text(&attached), text(&terminal.emulator));
+    }
+
+    #[test]
+    fn detach_and_reattach_preserves_client_terminal_scroll_position() {
+        let grid = size(Size::new(40, 5));
+        let mut responder = Responder::new(grid).unwrap();
+        for i in 0..40 {
+            responder.process(format!("line-{i:02}\r\n").as_bytes());
+        }
+        let mut tui = crate::Tui::new(mpsc::channel(1).1);
+        let (tx, _) = mpsc::unbounded_channel();
+        let bytes = responder.snapshot(64 << 20).unwrap();
+        tui.attach_terminal(7, grid, tx.clone(), &bytes).unwrap();
+        let resource = naive_client::ResourceId::Terminal(7);
+        let child = tui.children.get_mut(&resource).unwrap();
+        child.scroll(TerminalScroll::Rows(-20));
+        let offset = child.viewport_offset().unwrap();
+        let visible_before = child.emulator.scrollbar().unwrap();
+        assert_eq!(visible_before.offset, offset);
+
+        tui.detach_terminal(7);
+        assert!(!tui.children.contains_key(&resource));
+        for i in 40..45 {
+            responder.process(format!("line-{i:02}\r\n").as_bytes());
+        }
+        let updated = responder.snapshot(64 << 20).unwrap();
+        tui.attach_terminal(7, grid, tx.clone(), &updated).unwrap();
+        let restored = tui.children.get_mut(&resource).unwrap();
+        assert_eq!(restored.viewport_offset(), Some(offset));
+        assert!(!restored.emulator.is_viewport_active().unwrap());
+
+        restored.scroll(TerminalScroll::Bottom);
+        assert_eq!(restored.viewport_offset(), None);
+        tui.detach_terminal(7);
+        tui.attach_terminal(7, grid, tx, &updated).unwrap();
+        let live = tui.children.get(&resource).unwrap();
+        assert_eq!(live.viewport_offset(), None);
+        assert!(live.emulator.is_viewport_active().unwrap());
     }
 }

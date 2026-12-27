@@ -66,7 +66,7 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    #[command(hide = true)]
+    #[command(hide = true, alias = "daemon")]
     Server,
     /// Host the agents of a workspace.
     #[cfg(unix)]

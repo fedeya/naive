@@ -18,7 +18,50 @@ use tokio::{
     time::{Duration, Instant, sleep, timeout},
 };
 
-use crate::protocol::{self, Control, Reply, Request};
+use crate::workspace::wire;
+use naive_protocol::{ClientFrame, ClientRequest, DaemonEvent, DaemonReply};
+use tokio::io::AsyncWriteExt;
+
+pub fn incompatible() -> io::Error {
+    io::Error::other(
+        "A different version of Naive may be running. Run `naive stop` with the previous executable and try again",
+    )
+}
+pub async fn handshake(
+    stream: &mut UnixStream,
+    frame: &ClientFrame,
+) -> io::Result<Result<DaemonReply, String>> {
+    stream
+        .write_all(&wire::encode(frame, &[])?)
+        .await
+        .map_err(|_| incompatible())?;
+    let path = stream.peer_addr()?.as_pathname().map(Path::to_owned);
+    let legacy = async {
+        sleep(Duration::from_millis(250)).await;
+        if let Some(path) = path
+            && let Ok(mut probe) = UnixStream::connect(path).await
+            && crate::protocol::send(&mut probe, &crate::protocol::Request::Cell(None))
+                .await
+                .is_ok()
+            && matches!(
+                crate::protocol::reply(&mut probe).await,
+                Ok(Some(crate::protocol::Reply::Control(
+                    crate::protocol::Control::Refused(_)
+                )))
+            )
+        {
+            return;
+        }
+        std::future::pending().await
+    };
+    tokio::select! {
+        _=legacy=>Err(incompatible()),
+        result=timeout(START,wire::read(stream))=>match result? {
+            Ok(DaemonEvent::Reply{id:0,result})=>Ok(result),
+            _=>Err(incompatible()),
+        }
+    }
+}
 
 const START: Duration = Duration::from_secs(15);
 const RETRY: Duration = Duration::from_millis(20);
@@ -176,7 +219,8 @@ pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_
     let mut server: Option<(Child, u64)> = None;
     loop {
         if let Ok(stream) = UnixStream::connect(&paths.socket).await
-            && let Some(farewell) = crate::attach::attach(stream).await?
+            && let Some(farewell) =
+                crate::workspace::client::attach(stream, source, restart).await?
         {
             return Ok(farewell);
         }
@@ -225,12 +269,15 @@ pub async fn stop(source: &Source, force: bool) -> io::Result<&'static str> {
     }
     let paths = Paths::new(&data, source)?;
     let running = if let Ok(mut stream) = UnixStream::connect(&paths.socket).await {
-        protocol::send(&mut stream, &Request::Stop { force }).await?;
-        if let Some(Reply::Control(Control::Refused(reason))) =
-            timeout(Duration::from_secs(5), protocol::reply(&mut stream)).await??
-        {
-            return Err(io::Error::other(reason));
-        }
+        handshake(
+            &mut stream,
+            &ClientFrame::Request {
+                id: 0,
+                request: ClientRequest::Stop { force },
+            },
+        )
+        .await?
+        .map_err(io::Error::other)?;
         if !force {
             return Ok("Naive stopped");
         }
@@ -254,6 +301,67 @@ pub async fn stop(source: &Source, force: bool) -> io::Result<&'static str> {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[tokio::test]
+    async fn legacy_reader_waiting_for_a_fifth_header_byte_is_identified_promptly() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("old.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mut client = UnixStream::connect(socket).await.unwrap();
+        let (_old, _) = listener.accept().await.unwrap();
+        let task = tokio::spawn(async move {
+            let (mut probe, _) = listener.accept().await.unwrap();
+            assert!(matches!(
+                crate::protocol::request(&mut probe).await.unwrap(),
+                Some(crate::protocol::Request::Cell(None))
+            ));
+            crate::protocol::control(&mut probe, &crate::protocol::Control::Refused("old".into()))
+                .await
+                .unwrap();
+        });
+        let hello = ClientFrame::Request {
+            id: 0,
+            request: ClientRequest::Hello(naive_protocol::VERSION),
+        };
+        let error = timeout(Duration::from_secs(2), handshake(&mut client, &hello))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("naive stop"));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_refusal_and_disconnect_explain_how_to_upgrade() {
+        for request in [
+            ClientRequest::Hello(naive_protocol::VERSION),
+            ClientRequest::Stop { force: false },
+        ] {
+            let (mut client, mut server) = UnixStream::pair().unwrap();
+            let task = tokio::spawn(async move {
+                let frame = wire::read::<ClientFrame>(&mut server).await.unwrap();
+                if matches!(
+                    frame,
+                    ClientFrame::Request {
+                        request: ClientRequest::Hello(_),
+                        ..
+                    }
+                ) {
+                    crate::protocol::control(
+                        &mut server,
+                        &crate::protocol::Control::Refused("old".into()),
+                    )
+                    .await
+                    .unwrap();
+                }
+            });
+            let error = handshake(&mut client, &ClientFrame::Request { id: 0, request })
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("naive stop"));
+            task.await.unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn one_server_owns_each_configuration_and_replaces_a_stale_socket() {

@@ -16,7 +16,7 @@ mod transcript;
 pub use console::{Console, Events, copy};
 pub use graphics::NativeImage;
 pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
-pub use terminal::TerminalOutput;
+pub use terminal::{Responder, TerminalCommand, TerminalOutput};
 mod view;
 
 use std::{
@@ -60,6 +60,7 @@ pub struct Tui {
     next_input: Option<Input>,
     hits: Hits,
     children: HashMap<ResourceId, terminal::Terminal>,
+    terminal_scroll: HashMap<ResourceId, u64>,
     /// The terminal where a mouse button went down.
     dragging: Option<naive_client::PanelId>,
     divider: Option<naive_client::Divider>,
@@ -88,6 +89,7 @@ impl Tui {
             next_input: None,
             hits: Hits::default(),
             children: HashMap::new(),
+            terminal_scroll: HashMap::new(),
             dragging: None,
             divider: None,
             press: None,
@@ -185,11 +187,73 @@ impl Tui {
         self.cancel_prefix();
     }
 
+    pub fn terminal_colors(workspace: &impl naive_ui::Workspace) -> [Option<[u8; 3]>; 2] {
+        let theme = workspace.theme();
+        [
+            theme.styles.get("text").and_then(|p| p.fg),
+            theme.styles.get("base").and_then(|p| p.bg),
+        ]
+    }
+    pub fn terminal_process(&mut self, app: &mut App, id: u64, title: String) {
+        let resource = ResourceId::Terminal(id);
+        let name = (!title.is_empty()).then_some(title);
+        if let Some(child) = self.children.get(&resource) {
+            child.set_process(name.clone());
+        }
+        app.set_foreground(
+            resource,
+            naive_client::Foreground::new(move || name.clone()),
+        );
+    }
+    pub fn awaiting_terminal(&self, app: &App) -> bool {
+        Self::captured(app).is_some_and(|id| !self.children.contains_key(&id))
+    }
+    pub fn detach_terminal(&mut self, id: u64) {
+        let resource = ResourceId::Terminal(id);
+        if let Some(child) = self.children.remove(&resource) {
+            if let Some(offset) = child.viewport_offset() {
+                self.terminal_scroll.insert(resource, offset);
+            } else {
+                self.terminal_scroll.remove(&resource);
+            }
+        }
+    }
+    pub fn terminal_size(&self) -> naive_pty::PtySize {
+        terminal::content_size(self.screen.size(), true, self.screen.cell())
+    }
+    pub fn attach_terminal(
+        &mut self,
+        id: u64,
+        size: naive_pty::PtySize,
+        tx: mpsc::UnboundedSender<TerminalCommand>,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        let resource = ResourceId::Terminal(id);
+        let mut child = terminal::Terminal::shared(id, size, tx, bytes)?;
+        let saved = self.terminal_scroll.remove(&resource);
+        if let Some(old) = self.children.get(&resource) {
+            child.resume_view(old);
+        } else if let Some(offset) = saved {
+            child.restore_viewport(offset);
+        }
+        self.children.insert(resource, child);
+        Ok(())
+    }
+    pub fn resize_terminal(&mut self, id: u64, size: naive_pty::PtySize) -> std::io::Result<()> {
+        if let Some(child) = self.children.get_mut(&ResourceId::Terminal(id)) {
+            child.resize_grid(size)?;
+        }
+        Ok(())
+    }
+    pub fn feed_terminal(&mut self, app: &mut App, id: u64, bytes: Vec<u8>) -> bool {
+        self.terminal_output(app, TerminalOutput { id, bytes })
+    }
     pub fn terminal_output(&mut self, app: &mut App, output: TerminalOutput) -> bool {
         let resource = ResourceId::Terminal(output.id);
         let active = app.terminal_visible(resource);
         if output.bytes.is_empty() {
             self.children.remove(&resource);
+            self.terminal_scroll.remove(&resource);
             app.terminal_exited(resource);
             if active {
                 app.notify("Terminal closed".into());

@@ -30,7 +30,7 @@ pub const fn compatible(version: u32) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostPath(#[serde(with = "naive_core::path")] pub PathBuf);
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Provider {
     pub name: String,
     pub offline: Option<String>,
@@ -38,7 +38,7 @@ pub struct Provider {
     pub options: Vec<OptionSpec>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SessionStatus {
     Idle,
     Pending,
@@ -51,7 +51,7 @@ pub enum SessionStatus {
     Failed,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub uuid: Uuid,
     pub host: Option<String>,
@@ -169,6 +169,8 @@ pub struct TerminalSize {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Terminal {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub argv: Vec<String>,
     pub id: u64,
     pub cwd: HostPath,
     pub title: String,
@@ -183,11 +185,13 @@ pub enum TerminalExit {
 }
 
 /// Queue PTY events before taking this snapshot. Output, resize and exit
-/// share one increasing sequence per terminal. Replay the raw suffix once,
-/// then skip queued events below next_seq. A suffix may start mid-escape.
+/// share one increasing sequence per terminal. Apply the Ghostty snapshot once,
+/// then skip queued events below next_seq.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TerminalSnapshot {
     pub terminal: Terminal,
+    /// Raw ghostty-vt snapshot bytes following TerminalOpened or TerminalReset.
+    /// Zero starts a blank grid when the renderable state cannot be sent.
     #[serde(deserialize_with = "TerminalSnapshot::checked")]
     pub len: u32,
     pub next_seq: u64,
@@ -197,12 +201,12 @@ pub struct TerminalSnapshot {
 }
 
 impl TerminalSnapshot {
-    pub const MAX_REPLAY: u32 = 1 << 20;
+    pub const MAX_REPLAY: u32 = frame::LIMIT;
 
     fn checked<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
         let len = u32::deserialize(input)?;
         if len > Self::MAX_REPLAY {
-            return Err(serde::de::Error::custom("invalid terminal replay length"));
+            return Err(serde::de::Error::custom("invalid terminal snapshot length"));
         }
         Ok(len)
     }
@@ -276,11 +280,28 @@ pub enum ClientFrame {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ClientRequest {
     Hello(u32),
+    Connect(String),
+    WindowResult {
+        token: u64,
+        accepted: bool,
+    },
+    Stop {
+        force: bool,
+    },
+    Restart {
+        force: bool,
+        data: Option<String>,
+    },
+    Detach,
+
     /// Replace this connection's focus, independently of its subscriptions.
     SetFocus {
         session: Option<Uuid>,
     },
-    SubscribeSession(Uuid),
+    SubscribeSession {
+        session: Uuid,
+        follow: bool,
+    },
     UnsubscribeSession(Uuid),
     /// One reply to each CheckImages, in order, listing cache hits.
     CachedImages(Vec<String>),
@@ -292,9 +313,15 @@ pub enum ClientRequest {
         through: i64,
     },
     CreateSession {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uuid: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<ConversationRef>,
         cwd: HostPath,
         project: Option<HostPath>,
         parent_uuid: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stage: Option<String>,
         backend: Option<String>,
         options: Settings,
         title: Option<String>,
@@ -331,12 +358,16 @@ pub enum ClientRequest {
     },
     SetBackend {
         session: Uuid,
+        remember: bool,
         backend: String,
         options: Settings,
     },
     SetTitle {
         session: Uuid,
         title: Option<String>,
+    },
+    PromoteSession {
+        session: Uuid,
     },
     SetStage {
         session: Uuid,
@@ -376,6 +407,7 @@ pub enum ClientRequest {
         conversation: ConversationRef,
     },
 
+    TerminalColors([Option<[u8; 3]>; 2]),
     OpenTerminal {
         cwd: HostPath,
         argv: Vec<String>,
@@ -401,6 +433,8 @@ pub enum DaemonReply {
     Welcome {
         version: u32,
         daemon_id: Uuid,
+        #[serde(default)]
+        storage_failed: bool,
         host_label: String,
         capabilities: Vec<String>,
         providers: Vec<Provider>,
@@ -431,6 +465,17 @@ pub enum DaemonReply {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum DaemonEvent {
+    Window {
+        token: u64,
+        message: Value,
+    },
+    ReadOnly(Uuid, bool),
+    Bye(String),
+    Restart(HostPath, Option<String>),
+    Notice(String),
+    StorageFailed,
+    SessionReset(Box<SessionSnapshot>),
+    TerminalAlert(u64, naive_core::TerminalAlert),
     Reply {
         id: u64,
         result: Result<DaemonReply, String>,
@@ -453,6 +498,7 @@ pub enum DaemonEvent {
     CheckImages(Vec<String>),
     Image(ImageHeader),
     TerminalOpened(Terminal),
+    TerminalReset(TerminalSnapshot),
     TerminalOutput {
         id: u64,
         seq: u64,

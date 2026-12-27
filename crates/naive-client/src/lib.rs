@@ -26,11 +26,11 @@ use windows::Windows;
 pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
-    History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn, OptionChoice,
-    OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment,
-    Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status, Submission, Summary,
-    Turn, Uuid, valid_title,
+    Action, AdvertisedTurn, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef,
+    HistoricalTurn, History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn,
+    OptionChoice, OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId,
+    Segment, Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status, Submission,
+    Summary, Turn, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -57,6 +57,7 @@ pub struct ChildOptions {
 pub struct NewSession {
     /// One that an agent already has, to continue here.
     pub conversation: Option<ConversationRef>,
+    pub stage: Option<String>,
     pub title: Option<String>,
     pub links: std::collections::BTreeMap<String, String>,
     pub parent: Option<SessionId>,
@@ -376,6 +377,7 @@ impl DraftEdits {
 struct WorkspaceProjection {
     workspace: Workspace,
     offline: HashMap<String, String>,
+    read_only: std::collections::HashSet<SessionId>,
     capabilities: HashMap<String, Capabilities>,
     options: HashMap<String, Vec<OptionSpec>>,
     /// Advances when a session changes stage or is deleted, even without focus.
@@ -595,6 +597,9 @@ impl App {
         self.storage_failed
     }
 
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.view.notice.take()
+    }
     pub fn notice(&self) -> Option<&str> {
         if self.storage_failed {
             return Some("SQLite error · changes won't be saved");
@@ -998,10 +1003,35 @@ impl App {
         std::mem::take(&mut self.launched)
     }
 
+    pub fn clear_focus(&mut self) {
+        self.view.active = None;
+    }
+    pub fn workspace(&self) -> &Workspace {
+        &self.projection.workspace
+    }
+    pub fn workspace_mut(&mut self) -> &mut Workspace {
+        &mut self.projection.workspace
+    }
+    pub fn visible_sessions(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.view
+            .windows
+            .visible
+            .iter()
+            .filter_map(|&id| self.window_session(id).map(|s| s.id))
+            .chain(self.current().map(|s| s.id))
+    }
     fn create_at(
         &mut self,
         directory: PathBuf,
         new: NewSession,
+    ) -> Result<(SessionId, Effect), String> {
+        self.create_shared(directory, new, None)
+    }
+    pub fn create_shared(
+        &mut self,
+        directory: PathBuf,
+        new: NewSession,
+        uuid: Option<Uuid>,
     ) -> Result<(SessionId, Effect), String> {
         if let Some(reference) = &new.conversation {
             self.unowned(reference)?;
@@ -1020,7 +1050,9 @@ impl App {
         let id = self.projection.workspace.restore(
             directory.clone(),
             Record {
+                uuid,
                 conversation: new.conversation,
+                stage: new.stage,
                 title: new.title,
                 links: new.links,
                 parent: new.parent,
@@ -1207,6 +1239,24 @@ impl App {
         true
     }
 
+    pub fn set_read_only(&mut self, id: SessionId, locked: bool) {
+        if locked {
+            self.projection.read_only.insert(id);
+            if self.current().is_some_and(|s| s.id == id) {
+                self.notify(state::IN_USE.into());
+            }
+        } else {
+            self.projection.read_only.remove(&id);
+        }
+    }
+    pub fn clear_title(&mut self, id: SessionId) -> bool {
+        if self.claim(id) {
+            self.projection.workspace.clear_title(id);
+            self.projection.organized += 1;
+            return true;
+        }
+        false
+    }
     pub fn read_only(&self, id: SessionId) -> bool {
         self.reserved(id)
             || self
@@ -1250,7 +1300,7 @@ impl App {
         let Some(session) = self.projection.workspace.get(id) else {
             return false;
         };
-        if session.busy() {
+        if session.busy() || session.advertised.is_some() {
             self.notify("Session in progress · interrupt it before deleting".into());
             return false;
         }
@@ -1267,7 +1317,7 @@ impl App {
         self.projection.organized
     }
 
-    fn forget(&mut self, id: SessionId) {
+    pub fn forget(&mut self, id: SessionId) {
         self.projection.workspace.delete(id);
         self.close_windows(id);
         self.view.history_cache.retain(|&key| key != id);
@@ -1293,6 +1343,18 @@ impl App {
         self.recent().map_or(Effect::None, |id| self.focus(id))
     }
 
+    pub fn providers(&self) -> impl Iterator<Item = (&str, Capabilities, &[OptionSpec])> {
+        self.projection.capabilities.iter().map(|(name, &caps)| {
+            (
+                name.as_str(),
+                caps,
+                self.projection
+                    .options
+                    .get(name)
+                    .map_or(&[][..], Vec::as_slice),
+            )
+        })
+    }
     pub fn capabilities(&self, id: SessionId) -> Option<&Capabilities> {
         self.projection.capabilities.get(self.backend(id))
     }
@@ -1338,6 +1400,48 @@ impl App {
         naive_core::resolve(specs, &layers)
     }
 
+    pub fn change_backend(
+        &mut self,
+        session: SessionId,
+        backend: String,
+        remember: bool,
+        options: Settings,
+    ) -> Option<Effect> {
+        let switching = self.backend(session) != backend;
+        if !switching && options.is_empty() {
+            return Some(Effect::None);
+        }
+        if !self.claim(session) {
+            return None;
+        }
+        let source = (remember || !switching).then_some(session);
+        if !self.valid_options(&backend, source, &options) {
+            self.view.notice = Some("These options are no longer available".into());
+            return None;
+        }
+        if switching
+            && !self
+                .projection
+                .workspace
+                .set_backend(session, backend, remember)
+        {
+            self.view.notice =
+                Some("Wait for the current turn to finish before switching agents".into());
+            return None;
+        }
+        for (key, value) in options {
+            self.projection.workspace.set_option(session, key, value);
+        }
+        if !switching {
+            return Some(Effect::None);
+        }
+        if let Some(error) = self.projection.offline.get(self.backend(session)) {
+            self.view.notice = Some(error.clone());
+        } else if self.capabilities(session).is_none() {
+            return Some(Effect::Connect(self.backend(session).to_owned()));
+        }
+        Some(Effect::None)
+    }
     fn valid_options(&self, backend: &str, id: Option<SessionId>, options: &Settings) -> bool {
         if options.is_empty() {
             return true;
@@ -1633,6 +1737,29 @@ impl App {
             .map_or(Effect::None, Effect::Agent)
     }
 
+    pub fn submit_shared(&mut self, id: SessionId, text: String, origin: Option<Origin>) -> Effect {
+        if !self.claim(id) {
+            return Effect::None;
+        }
+        if self.sessions()[id.index()].setup.is_some() {
+            if self.sessions()[id.index()].queued() {
+                return Effect::None;
+            }
+            self.projection.workspace.set_draft(id, text);
+            if self.projection.workspace.queue(id) {
+                self.setup_events.push(SetupEvent::Submitted(id));
+            }
+            return Effect::None;
+        }
+        let Some(mut submission) = self.projection.workspace.follow_up(id, text, origin) else {
+            return Effect::None;
+        };
+        if self.needs_title(id) {
+            submission.title_seed = naive_core::title_from_prompt(&submission.text);
+        }
+        submission.options = self.settings(id);
+        Effect::Agent(Action::Submit(submission))
+    }
     fn send(&mut self, id: SessionId) -> Effect {
         if self.capabilities(id).is_some_and(|c| c.steer)
             && let Some(action) = self.projection.workspace.steer(id, None, None)
@@ -1678,9 +1805,20 @@ impl App {
         self.view.picker_target = session;
     }
 
-    pub fn prefetch_target(&self) -> Option<SessionId> {
-        let id = if self.view.float.is_some() {
-            self.view.picker_target?
+    pub fn prefetching(&self) -> Option<SessionId> {
+        self.view.prefetching
+    }
+
+    pub fn cancel_prefetch(&mut self, id: SessionId) {
+        if self.view.prefetching == Some(id) {
+            self.view.prefetching = None;
+        }
+        self.projection.workspace.cancel_history(id);
+    }
+
+    pub fn prefetch_candidate(&self) -> Option<SessionId> {
+        if self.view.float.is_some() {
+            self.view.picker_target
         } else {
             let panel = self.panels.get(self.panel())?;
             if panel.local_key() != Some("sessions") {
@@ -1689,10 +1827,16 @@ impl App {
             let ItemId::Integer(n) = panel.list.as_ref()?.cursor.as_ref()? else {
                 return None;
             };
-            self.sessions()
-                .get(usize::try_from(*n).ok()?.checked_sub(1)?)?
-                .id
-        };
+            Some(
+                self.sessions()
+                    .get(usize::try_from(*n).ok()?.checked_sub(1)?)?
+                    .id,
+            )
+        }
+    }
+
+    pub fn prefetch_target(&self) -> Option<SessionId> {
+        let id = self.prefetch_candidate()?;
         let s = self.projection.workspace.get(id)?;
         (self.view.active != Some(id)
             && s.outdated()
@@ -1866,7 +2010,10 @@ impl App {
             .is_some_and(|(owner, _)| *owner == id)
     }
 
-    fn start_terminal(&mut self, id: SessionId) -> Effect {
+    pub fn start_terminal(&mut self, id: SessionId) -> Effect {
+        if !self.awaiting_terminal(id) {
+            return Effect::None;
+        }
         let session = self.projection.workspace.get(id).unwrap();
         if session.setup.is_some() {
             return Effect::None;
@@ -2146,36 +2293,9 @@ impl App {
                 remember,
                 options,
             } => {
-                let switching = self.backend(session) != backend;
-                if (!switching && options.is_empty()) || !self.claim(session) {
-                    return Effect::None;
-                }
-                let source = (remember || !switching).then_some(session);
-                if !self.valid_options(&backend, source, &options) {
-                    self.view.notice = Some("These options are no longer available".into());
-                    return Effect::None;
-                }
-                if switching
-                    && !self
-                        .projection
-                        .workspace
-                        .set_backend(session, backend, remember)
-                {
-                    self.view.notice =
-                        Some("Wait for the current turn to finish before switching agents".into());
-                    return Effect::None;
-                }
-                for (key, value) in options {
-                    self.projection.workspace.set_option(session, key, value);
-                }
-                if !switching {
-                    return Effect::None;
-                }
-                if let Some(error) = self.projection.offline.get(self.backend(session)) {
-                    self.view.notice = Some(error.clone());
-                } else if self.capabilities(session).is_none() {
-                    return Effect::Connect(self.backend(session).to_owned());
-                }
+                return self
+                    .change_backend(session, backend, remember, options)
+                    .unwrap_or(Effect::None);
             }
             Command::Submit if self.field_focused() => {
                 return self.dispatch(Command::Input(self.panel(), InputAction::Submit));

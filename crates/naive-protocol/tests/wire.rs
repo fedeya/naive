@@ -40,7 +40,7 @@ fn version_one_handshake_and_summary_exclude_private_state() {
     assert_eq!(serde_json::to_value(summary).unwrap(), expected);
     golden::<DaemonEvent>(json!({"SessionUpdated":expected}));
     golden::<DaemonEvent>(json!({"Reply":{"id":1,"result":{"Ok":{"Welcome":{
-        "version":1,"daemon_id":ID,"host_label":"lab","capabilities":["pty"],
+        "version":1,"daemon_id":ID,"storage_failed":false,"host_label":"lab","capabilities":["pty"],
         "providers":[{"name":"p","offline":"missing executable","capabilities":{"history":true,"interrupt":true,
             "respond":true,"steer":true},"options":[]}],
         "sessions":[expected],"terminals":[]
@@ -113,20 +113,23 @@ fn commands_and_host_services() {
     for request in [
         json!({"SetFocus":{"session":ID}}),
         json!({"SetFocus":{"session":null}}),
-        json!({"SubscribeSession":ID}),
+        json!({"SubscribeSession":{"session":ID,"follow":true}}),
         json!({"UnsubscribeSession":ID}),
         json!({"LoadOlder":ID}),
         json!({"MarkRead":{"session":ID,"through":42}}),
         json!({"CachedImages":["a"]}),
         json!({"CreateSession":{"cwd":"/w","project":null,"parent_uuid":ID,
             "backend":"p","options":{},"title":null,"links":{},"prepare":true}}),
+        json!({"CreateSession":{"cwd":"/w","project":null,"parent_uuid":null,
+            "backend":"p","options":{},"title":null,"stage":"settled","links":{},"prepare":false}}),
+        json!({"PromoteSession":{"session":ID}}),
         json!({"Submit":{"session":ID,"text":"hi","origin":null}}),
         json!({"Steer":{"session":ID,"run":2,"text":"go","origin":null}}),
         json!({"Interrupt":{"session":ID,"run":2}}),
         json!({"RespondRequest":{"session":ID,"run":2,
             "request":"r","action":"yes","text":null}}),
         json!({"SetOption":{"session":ID,"option":"model","value":"m"}}),
-        json!({"SetBackend":{"session":ID,"backend":"p","options":{}}}),
+        json!({"SetBackend":{"session":ID,"remember":false,"backend":"p","options":{}}}),
         json!({"SetTitle":{"session":ID,"title":"work"}}),
         json!({"SetStage":{"session":ID,"stage":null}}),
         json!({"SetLink":{"session":ID,"key":"k","value":null}}),
@@ -230,7 +233,13 @@ fn terminal_attachment_orders_output_resize_and_exit() {
         panic!()
     };
     let mut header = serde_json::to_value(&snapshot).unwrap();
+    for len in [0, frame::LIMIT] {
+        header["len"] = json!(len);
+        golden::<DaemonReply>(json!({"TerminalOpened":header}));
+        golden::<DaemonEvent>(json!({"TerminalReset":header}));
+    }
     header["len"] = json!(TerminalSnapshot::MAX_REPLAY + 1);
+    assert!(serde_json::from_value::<DaemonEvent>(json!({"TerminalReset":header})).is_err());
     assert!(serde_json::from_value::<DaemonReply>(json!({"TerminalOpened":header})).is_err());
     for (event, included) in [
         (json!({"TerminalOutput":{"id":1,"seq":40,"len":2}}), true),
@@ -264,7 +273,7 @@ fn terminal_attachment_orders_output_resize_and_exit() {
 
 #[test]
 fn raw_payloads_are_bounded_and_leave_the_next_frame_intact() {
-    let len = TerminalSnapshot::MAX_REPLAY;
+    let len = 1 << 20;
     let event = DaemonEvent::TerminalOutput { id: 1, seq: 1, len };
     let mut bytes = frame::encode(&event).unwrap();
     assert!(bytes.len() < 100);

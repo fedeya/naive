@@ -34,7 +34,7 @@ pub enum History {
     Failed(String),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoricalTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
@@ -104,7 +104,7 @@ impl Origin {
     }
 
     /// Recover the original prompt. Anything malformed is part of the prompt.
-    pub(crate) fn detach(text: String) -> (Option<Self>, String) {
+    pub fn detach(text: String) -> (Option<Self>, String) {
         let Some((origin, prompt)) = unframe(&text, "origin") else {
             return (None, text);
         };
@@ -151,7 +151,7 @@ pub struct ContextWindow {
     pub limit: u64,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentEvent {
     /// Native title generation can finish after the turn that requested it.
     Title {
@@ -183,7 +183,7 @@ pub enum AgentEvent {
     },
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     /// Attach to an already accepted prompt without consuming a local draft.
     Joined(ConversationRef, String),
@@ -210,7 +210,7 @@ pub enum Change {
     Finished(Outcome),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub data: serde_json::Value,
     pub id: String,
@@ -221,7 +221,7 @@ pub struct Request {
     pub responding: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestAction {
     pub id: String,
     pub label: String,
@@ -270,14 +270,14 @@ impl Summary {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Completed,
     Interrupted,
     Failed(String),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     /// Visible in the transcript, with no provider run to interrupt yet.
     Queued,
@@ -286,7 +286,7 @@ pub enum Status {
     Finished(Outcome),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Turn {
     pub id: RunId,
     pub prompt: String,
@@ -483,17 +483,25 @@ impl Turn {
         origin: Option<&Origin>,
         draft_revision: Option<u64>,
     ) {
-        let index = self.items.len();
-        self.items.push(Item {
-            id: format!("naive:steer:{index}"),
-            info: ItemInfo {
-                kind: "prompt".into(),
-                data: origin.map(Origin::item_data).unwrap_or_default().into(),
-                ..ItemInfo::message(ItemStatus::Running)
+        self.push_steer(
+            Item {
+                id: String::new(),
+                info: ItemInfo {
+                    kind: "prompt".into(),
+                    data: origin.map(Origin::item_data).unwrap_or_default().into(),
+                    ..ItemInfo::message(ItemStatus::Running)
+                },
+                text,
+                revision: 1,
             },
-            text,
-            revision: 1,
-        });
+            draft_revision,
+        );
+    }
+
+    pub(crate) fn push_steer(&mut self, mut item: Item, draft_revision: Option<u64>) {
+        let index = self.items.len();
+        item.id = format!("naive:steer:{index}");
+        self.items.push(item);
         self.steering = Some((draft_revision, index));
         self.progress = Some("sending".into());
         self.notice = None;
@@ -607,14 +615,18 @@ impl Session {
         self.background.0.filter(|_| self.background() > 0)
     }
 
+    pub(crate) fn prepend_prompt(&self, prompt: &str) -> String {
+        if self.draft.is_empty() {
+            prompt.to_owned()
+        } else {
+            format!("{prompt}\n\n{}", self.draft)
+        }
+    }
+
     /// Keep unacknowledged input recoverable across restarts until the user edits again.
     pub fn draft_for_save(&self) -> String {
         if let Some(turn) = self.latest().filter(|t| t.status == Status::Queued) {
-            return if self.draft.is_empty() {
-                turn.prompt.clone()
-            } else {
-                format!("{}\n\n{}", turn.prompt, self.draft)
-            };
+            return self.prepend_prompt(&turn.prompt);
         }
         if let Some(turn) = self.active_turn() {
             if turn.status == Status::Sending

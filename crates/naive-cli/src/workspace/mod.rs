@@ -1,0 +1,977 @@
+#[cfg(unix)]
+pub mod client;
+mod services;
+mod terminal;
+pub mod wire;
+use crate::Agents;
+use naive_client::{
+    Action, AgentEvent, App, Command, Effect, History, Msg, NewSession, Response, RunId, Uuid,
+};
+use naive_protocol::{
+    ClientFrame, ClientRequest as C, DaemonEvent as E, DaemonReply as R, HostPath, Provider,
+    SessionSnapshot, SessionSummary,
+};
+use naive_runtime::Runtime;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    io,
+    path::PathBuf,
+};
+use tokio::sync::mpsc;
+use wire::Outbox;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+type Answer = Result<(R, Vec<u8>), String>;
+fn ok() -> Answer {
+    Ok((R::Ok, vec![]))
+}
+pub enum Input {
+    Join(u64, u64, Outbox),
+    Left(u64),
+    Title(u64, String),
+    Frame(u64, ClientFrame, Vec<u8>),
+    Stop(u64, bool, Outbox),
+    Done(u64, u64, Answer),
+}
+impl Input {
+    pub fn mutates(&self) -> bool {
+        matches!(
+            self,
+            Self::Frame(
+                _,
+                ClientFrame::Request {
+                    request: C::CreateSession { .. }
+                        | C::Submit { .. }
+                        | C::ImportSession { .. }
+                        | C::SetTitle { .. }
+                        | C::PromoteSession { .. }
+                        | C::SetStage { .. }
+                        | C::SetLink { .. }
+                        | C::SetBackend { .. }
+                        | C::SetOption { .. }
+                        | C::MarkRead { .. }
+                        | C::DeleteSession(_),
+                    ..
+                },
+                _
+            )
+        )
+    }
+}
+struct Peer {
+    out: Outbox,
+    failed: bool,
+    sessions: HashMap<Uuid, usize>,
+    terminals: HashMap<u64, terminal::Viewer>,
+    colors: [Option<[u8; 3]>; 2],
+    checks: VecDeque<Vec<String>>,
+}
+impl Peer {
+    fn session(&mut self, uuid: Uuid, event: &E) -> bool {
+        match self.out.session(uuid, event) {
+            Ok(reset) => reset,
+            Err(_) => {
+                self.failed = true;
+                false
+            }
+        }
+    }
+    fn send(&mut self, event: &E, data: &[u8]) {
+        if self.failed {
+            return;
+        }
+        self.failed = self.out.send(event, data).is_err();
+    }
+    fn reply(&mut self, id: u64, answer: Answer) {
+        let (result, data) = match answer {
+            Ok((reply, data)) => (Ok(reply), data),
+            Err(reason) => (Err(reason), vec![]),
+        };
+        self.send(&E::Reply { id, result }, &data)
+    }
+    fn images(&mut self, keys: Vec<String>) {
+        if !keys.is_empty() {
+            self.send(&E::CheckImages(keys.clone()), &[]);
+            self.checks.push_back(keys);
+        }
+    }
+}
+fn session_snapshot(s: &naive_core::Session, default: &str) -> SessionSnapshot {
+    SessionSnapshot {
+        session: s.uuid,
+        turns: s.completed().collect(),
+        has_older: s.has_older(),
+        queued_prompt: s.latest().filter(|_| s.queued()).map(|t| t.prompt.clone()),
+        live: s.shared_turn(default).map(Box::new),
+    }
+}
+pub struct Hub {
+    id: Uuid,
+    peers: HashMap<u64, Peer>,
+    pub tx: mpsc::Sender<Input>,
+    pub rx: mpsc::Receiver<Input>,
+    pty: mpsc::UnboundedSender<(u64, naive_pty::PtyEvent)>,
+    pub output: mpsc::UnboundedReceiver<(u64, naive_pty::PtyEvent)>,
+    next_window: u64,
+    windows: HashMap<(u64, u64), crate::ipc::Request>,
+    next_shell: u64,
+    shells: HashMap<u64, terminal::Shell>,
+    known: HashMap<Uuid, SessionSummary>,
+    locked: HashSet<Uuid>,
+    providers: HashMap<String, Provider>,
+    pending: HashMap<(u64, Uuid), (u64, bool)>,
+    runs: HashSet<RunId>,
+    resets: HashSet<(u64, Uuid)>,
+    pub restart: Option<(bool, Option<String>)>,
+}
+impl Hub {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel(128);
+        let (pty, output) = mpsc::unbounded_channel();
+        Self {
+            id: Uuid::now_v7(),
+            peers: Default::default(),
+            tx,
+            rx,
+            pty,
+            output,
+            next_window: 0,
+            windows: HashMap::new(),
+            next_shell: 0,
+            shells: Default::default(),
+            known: Default::default(),
+            locked: Default::default(),
+            providers: Default::default(),
+            pending: Default::default(),
+            runs: Default::default(),
+            resets: Default::default(),
+            restart: None,
+        }
+    }
+    pub fn refresh_ownership(&mut self, app: &App) {
+        for s in app.live_sessions() {
+            let locked = app.read_only(s.id);
+            let changed = if locked {
+                self.locked.insert(s.uuid)
+            } else {
+                self.locked.remove(&s.uuid)
+            };
+            if changed {
+                self.broadcast(&E::ReadOnly(s.uuid, locked));
+            }
+        }
+    }
+    pub fn attached(&self) -> bool {
+        !self.peers.is_empty()
+    }
+    pub fn broadcast(&mut self, event: &E) {
+        for p in self.peers.values_mut() {
+            p.send(event, &[])
+        }
+    }
+    pub fn close(&mut self) {
+        self.broadcast(&E::Bye("Naive stopped".into()));
+        self.peers.clear();
+    }
+    fn plugins(&mut self, runtime: &mut Runtime) {
+        for msg in runtime.drain_plugins() {
+            let event = E::Plugin(msg.message);
+            if let Some(id) = msg.peer_id {
+                if let Some(p) = self.peers.get_mut(&id) {
+                    p.send(&event, &[])
+                }
+            } else {
+                self.broadcast(&event)
+            }
+        }
+    }
+    fn disconnect(&mut self, id: u64, runtime: &mut Runtime) {
+        self.plugins(runtime);
+        if let Some(peer) = self.peers.remove(&id) {
+            for shell in peer.terminals.into_keys() {
+                self.reclaim(shell, id);
+            }
+            self.windows.retain(|(peer, _), _| *peer != id);
+            self.pending.retain(|(peer, _), _| *peer != id);
+            let _ = runtime.disconnect_peer(id);
+        }
+    }
+    pub fn before(&mut self, app: &App, msg: &Msg) {
+        let (name, caps, options) = match msg {
+            Msg::StorageFailed => return self.broadcast(&E::StorageFailed),
+            Msg::BackendCapabilities(n, c) => (n, Some(*c), None),
+            Msg::BackendOptions(n, o) => (n, None, Some(o.clone())),
+            Msg::Agent(event) => {
+                let Some(s) = app.workspace().get(event.session()) else {
+                    return;
+                };
+                if matches!(event, AgentEvent::History { .. }) {
+                    return;
+                }
+                let event = E::AgentEvent(s.uuid, event.clone());
+                let keys = services::images(&event);
+                for (&peer, p) in &mut self.peers {
+                    let Some(count) = p.sessions.get_mut(&s.uuid) else {
+                        continue;
+                    };
+                    if self
+                        .pending
+                        .get(&(peer, s.uuid))
+                        .is_some_and(|&(_, older)| !older)
+                    {
+                        continue;
+                    }
+                    if matches!(
+                        event,
+                        E::AgentEvent(
+                            _,
+                            AgentEvent::Turn {
+                                change: naive_client::Change::Finished(_),
+                                ..
+                            }
+                        )
+                    ) {
+                        *count += 1;
+                    }
+                    if p.session(s.uuid, &event) {
+                        self.resets.insert((peer, s.uuid));
+                    } else {
+                        p.images(keys.clone());
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        let p = self
+            .providers
+            .entry(name.clone())
+            .or_insert_with(|| Provider {
+                name: name.clone(),
+                offline: None,
+                capabilities: naive_client::Capabilities {
+                    history: false,
+                    interrupt: false,
+                    steer: false,
+                    respond: false,
+                },
+                options: vec![],
+            });
+        if let Some(c) = caps {
+            p.capabilities = c;
+        }
+        if let Some(o) = options {
+            p.options = o;
+        }
+        let event = E::ProviderUpdated(p.clone());
+        self.broadcast(&event);
+    }
+    pub fn publish(&mut self, app: &mut App, runtime: &mut Runtime) -> bool {
+        if self.attached()
+            && let Some(text) = app.take_notice()
+        {
+            self.broadcast(&E::Notice(text));
+        }
+        self.plugins(runtime);
+        for s in app.sessions() {
+            let uuid = s.uuid;
+            if s.deleted {
+                if self.known.remove(&uuid).is_some() {
+                    self.locked.remove(&uuid);
+                    self.broadcast(&E::SessionDeleted(uuid));
+                }
+                continue;
+            }
+            let summary = SessionSummary::from_session(app.workspace(), s);
+            if self.known.get(&uuid) != Some(&summary) {
+                self.known.insert(uuid, summary.clone());
+                self.broadcast(&E::SessionUpdated(Box::new(summary)));
+            }
+            if let Some(turn) = s.active_turn()
+                && self.runs.insert(turn.id)
+            {
+                let event =
+                    E::TurnStarted(uuid, Box::new(s.shared_turn(&app.default_backend).unwrap()));
+                for (&peer, p) in &mut self.peers {
+                    if p.sessions.contains_key(&uuid)
+                        && !self.pending.contains_key(&(peer, uuid))
+                        && p.session(uuid, &event)
+                    {
+                        self.resets.insert((peer, uuid));
+                    }
+                }
+            }
+        }
+        self.runs.retain(|run| {
+            app.workspace()
+                .get(run.session)
+                .and_then(|s| s.active_turn())
+                .is_some_and(|t| t.id == *run)
+        });
+        for (peer, uuid) in self.resets.drain() {
+            let Some(p) = self.peers.get_mut(&peer) else {
+                continue;
+            };
+            let Some(count) = p.sessions.get_mut(&uuid) else {
+                continue;
+            };
+            let Some(s) = app
+                .session_by_uuid(uuid)
+                .and_then(|id| app.workspace().get(id))
+            else {
+                continue;
+            };
+            let snapshot = session_snapshot(s, &app.default_backend);
+            *count = snapshot.turns.len();
+            let event = E::SessionReset(Box::new(snapshot));
+            p.images(services::images(&event));
+            p.session(uuid, &event);
+        }
+        self.pending.retain(|&(peer, uuid), &mut (id, older)| {
+            let Some(p) = self.peers.get_mut(&peer) else {
+                return false;
+            };
+            let Some(s) = app
+                .session_by_uuid(uuid)
+                .and_then(|id| app.workspace().get(id))
+            else {
+                p.reply(id, Err("Unknown session".into()));
+                return false;
+            };
+            if s.history == History::Loading || s.loading_older {
+                return true;
+            }
+            if let History::Failed(reason) = &s.history {
+                p.reply(id, Err(reason.clone()));
+                return false;
+            }
+            let Some(count) = p.sessions.get_mut(&uuid) else {
+                p.reply(id, Err("Subscription ended".into()));
+                return false;
+            };
+            if older && s.older_failed && s.completed().count() <= *count {
+                p.reply(id, Err("Failed to load earlier history".into()));
+                return false;
+            }
+            let reply = if older {
+                let mut turns: Vec<_> = s.completed().collect();
+                turns.truncate(turns.len().saturating_sub(*count));
+                *count += turns.len();
+                R::Older {
+                    session: uuid,
+                    turns,
+                    has_older: s.has_older(),
+                }
+            } else {
+                let snapshot = session_snapshot(s, &app.default_backend);
+                *count = snapshot.turns.len();
+                R::SessionSnapshot(snapshot)
+            };
+            let event = E::Reply {
+                id,
+                result: Ok(reply),
+            };
+            p.images(services::images(&event));
+            p.send(&event, &[]);
+            false
+        });
+        self.drop_failed(runtime)
+    }
+    pub fn drop_failed(&mut self, runtime: &mut Runtime) -> bool {
+        let failed: Vec<_> = self
+            .peers
+            .iter()
+            .filter_map(|(&id, p)| p.failed.then_some(id))
+            .collect();
+        for &id in &failed {
+            self.disconnect(id, runtime);
+        }
+        !failed.is_empty()
+    }
+    pub async fn input(
+        &mut self,
+        input: Input,
+        app: &mut App,
+        runtime: &mut Runtime,
+        agents: &mut Agents,
+        control: Option<PathBuf>,
+        work: Option<String>,
+    ) -> bool {
+        self.plugins(runtime);
+        match input {
+            Input::Stop(id, force, out) => {
+                let result = if force {
+                    Ok(R::Ok)
+                } else if agents.unavailable() {
+                    Err(
+                        "An agent process did not respond · try :restart or `naive stop --force`"
+                            .into(),
+                    )
+                } else if let Some(work) = work {
+                    Err(format!(
+                        "{work} still running · `naive stop --force` ends that work"
+                    ))
+                } else {
+                    Ok(R::Ok)
+                };
+                let stop = result.is_ok();
+                let _ = out.send(&E::Reply { id, result }, &[]);
+                return stop;
+            }
+            Input::Join(peer, id, out) => {
+                let mut p = Peer {
+                    out,
+                    failed: false,
+                    sessions: Default::default(),
+                    terminals: Default::default(),
+                    colors: Default::default(),
+                    checks: Default::default(),
+                };
+                p.reply(
+                    id,
+                    Ok((
+                        R::Welcome {
+                            version: naive_protocol::VERSION,
+                            daemon_id: self.id,
+                            storage_failed: app.storage_failed(),
+                            host_label: "local".into(),
+                            capabilities: control
+                                .map(|p| format!("control:{}", p.display()))
+                                .into_iter()
+                                .collect(),
+                            providers: app
+                                .providers()
+                                .map(|(name, capabilities, options)| Provider {
+                                    name: name.to_owned(),
+                                    capabilities,
+                                    options: options.to_vec(),
+                                    offline: None,
+                                })
+                                .collect(),
+                            sessions: app
+                                .live_sessions()
+                                .map(|s| SessionSummary::from_session(app.workspace(), s))
+                                .collect(),
+                            terminals: self.shells.values().map(|s| s.info()).collect(),
+                        },
+                        vec![],
+                    )),
+                );
+                self.refresh_ownership(app);
+                for &uuid in &self.locked {
+                    p.send(&E::ReadOnly(uuid, true), &[]);
+                }
+                self.peers.insert(peer, p);
+                if runtime.connect_peer(peer).is_err() {
+                    self.disconnect(peer, runtime);
+                }
+            }
+            Input::Title(id, title) => {
+                if let Some(shell) = self.shells.get_mut(&id) {
+                    shell.title.clone_from(&title);
+                    self.broadcast(&E::TerminalTitle { id, title });
+                }
+            }
+            Input::Left(peer) => self.disconnect(peer, runtime),
+            Input::Done(peer, id, result) => {
+                if let Some(p) = self.peers.get_mut(&peer) {
+                    p.reply(id, result)
+                }
+            }
+            Input::Frame(peer, frame, data) => {
+                if !self.peers.contains_key(&peer) {
+                    return false;
+                }
+                let ClientFrame::Request { id, request } = frame else {
+                    let ClientFrame::Plugin(message) = frame else {
+                        unreachable!()
+                    };
+                    if runtime.receive_plugin(Some(peer), &message).is_err() {
+                        self.disconnect(peer, runtime);
+                    }
+                    return false;
+                };
+                match request {
+                    C::Detach => {
+                        let message = work
+                            .map_or_else(String::new, |w| format!("Detached · {w} still running"));
+                        self.peers
+                            .get_mut(&peer)
+                            .unwrap()
+                            .send(&E::Bye(message), &[]);
+                        self.disconnect(peer, runtime);
+                    }
+                    C::ListImportable { cwd, provider } => {
+                        let tx = self.tx.clone();
+                        let result = runtime.list_importable(app, cwd.0, provider, move |items| {
+                            let tx = tx.clone();
+                            tokio::spawn(async move {
+                                let _ = tx
+                                    .send(Input::Done(
+                                        peer,
+                                        id,
+                                        items.map(|items| (R::Importable(items), vec![])),
+                                    ))
+                                    .await;
+                            });
+                        });
+                        if let Err(error) = result
+                            && let Some(p) = self.peers.get_mut(&peer)
+                        {
+                            p.reply(id, Err(err(error)));
+                        }
+                    }
+                    C::ListProjects
+                    | C::ResolvePath(_)
+                    | C::ListFiles { .. }
+                    | C::ReadFile { .. }
+                    | C::GitStatus(_) => {
+                        let tx = self.tx.clone();
+                        tokio::spawn(async move {
+                            let result = services::handle(request).await;
+                            let _ = tx.send(Input::Done(peer, id, result)).await;
+                        });
+                    }
+                    C::SubscribeSession { session: uuid, .. } | C::LoadOlder(uuid)
+                        if app.session_by_uuid(uuid).is_some() =>
+                    {
+                        let older = matches!(request, C::LoadOlder(_));
+                        let sid = app.session_by_uuid(uuid).unwrap();
+                        let p = self.peers.get_mut(&peer).unwrap();
+                        if let Some((prev, _)) = self.pending.insert((peer, uuid), (id, older)) {
+                            p.reply(prev, Err("Subscription replaced".into()));
+                        }
+                        let count = p.sessions.entry(uuid).or_default();
+                        let effect = if matches!(request, C::SubscribeSession { follow: true, .. })
+                        {
+                            app.follow_history(sid)
+                        } else if !older {
+                            app.load_history(sid)
+                        } else if app.sessions()[sid.index()].turns.len()
+                            <= *count
+                                + usize::from(app.sessions()[sid.index()].active_turn().is_some())
+                        {
+                            app.load_older(sid, 10)
+                        } else {
+                            Effect::None
+                        };
+                        runtime.enqueue(effect);
+                    }
+                    C::CloseTerminal(shell) => self.close_shell(peer, id, shell),
+                    C::TerminalColors(_)
+                    | C::OpenTerminal { .. }
+                    | C::AttachTerminal(_)
+                    | C::DetachTerminal(_)
+                    | C::TerminalInput { .. }
+                    | C::TerminalResize { .. } => {
+                        let result = self.terminal(peer, request, data, control, app).await;
+                        self.peers.get_mut(&peer).unwrap().reply(id, result);
+                    }
+                    _ => {
+                        let edited = match &request {
+                            C::SetBackend { session, .. }
+                            | C::SetTitle { session, .. }
+                            | C::PromoteSession { session }
+                            | C::SetStage { session, .. }
+                            | C::SetLink { session, .. } => Some(*session),
+                            _ => None,
+                        };
+                        let result = self.request(peer, request, app, runtime, agents);
+                        if let Some(p) = self.peers.get_mut(&peer) {
+                            if result.is_err()
+                                && let Some(s) = edited
+                                    .and_then(|uuid| app.session_by_uuid(uuid))
+                                    .and_then(|id| app.workspace().get(id))
+                            {
+                                p.send(
+                                    &E::SessionUpdated(Box::new(SessionSummary::from_session(
+                                        app.workspace(),
+                                        s,
+                                    ))),
+                                    &[],
+                                );
+                            }
+                            p.reply(id, result);
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+    fn request(
+        &mut self,
+        peer: u64,
+        request: C,
+        app: &mut App,
+        runtime: &mut Runtime,
+        agents: &mut Agents,
+    ) -> Answer {
+        let session = |uuid| {
+            app.session_by_uuid(uuid)
+                .ok_or_else(|| "Unknown session".to_owned())
+        };
+        let active = |uuid, index| {
+            let id = session(uuid)?;
+            app.sessions()[id.index()]
+                .active_turn()
+                .filter(|t| t.id.index == index)
+                .map(|t| t.id)
+                .ok_or_else(|| "Turn ended".to_owned())
+        };
+        let effect = match request {
+            C::Restart { force, data } => {
+                self.restart = Some((force, data));
+                return ok();
+            }
+            C::SetFocus { session } => {
+                if runtime.set_peer_focus(peer, session).is_err() {
+                    self.disconnect(peer, runtime);
+                }
+                return ok();
+            }
+            C::UnsubscribeSession(uuid) => {
+                self.peers.get_mut(&peer).unwrap().sessions.remove(&uuid);
+                return ok();
+            }
+            C::CachedImages(keys) => {
+                services::cached(self.peers.get_mut(&peer).unwrap(), keys)?;
+                return ok();
+            }
+            C::Connect(name) => {
+                agents.connect(&name);
+                return ok();
+            }
+            C::CreateSession {
+                uuid,
+                cwd,
+                project,
+                parent_uuid,
+                stage,
+                backend,
+                options,
+                title,
+                links,
+                prepare,
+                conversation,
+            } => {
+                if uuid.is_some_and(|u| app.sessions().iter().any(|s| s.uuid == u)) {
+                    return Err("Duplicate session".into());
+                }
+                let new = NewSession {
+                    conversation,
+                    project: project.map(|p| p.0),
+                    parent: parent_uuid.map(session).transpose()?,
+                    stage,
+                    backend,
+                    options,
+                    title,
+                    links,
+                    prepare,
+                    background: true,
+                    prompt: None,
+                };
+                let (id, effect) = app.create_shared(cwd.0, new, uuid)?;
+                runtime.enqueue(effect);
+                runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);
+                return Ok((R::SessionCreated(app.sessions()[id.index()].uuid), vec![]));
+            }
+            C::ImportSession { cwd, conversation } => {
+                let backend = Some(conversation.provider.clone());
+                let (id, _) = app.create_shared(
+                    cwd.0,
+                    NewSession {
+                        conversation: Some(conversation),
+                        backend,
+                        background: true,
+                        ..Default::default()
+                    },
+                    None,
+                )?;
+                runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);
+                return Ok((R::SessionCreated(app.sessions()[id.index()].uuid), vec![]));
+            }
+            C::WindowResult { token, accepted } => {
+                if let Some(request) = self.windows.remove(&(peer, token)) {
+                    request.finish(accepted)
+                }
+                return ok();
+            }
+            C::MarkRead {
+                session: uuid,
+                through,
+            } => {
+                let id = session(uuid)?;
+                let through = through.min(app.sessions()[id.index()].summary.completed_at);
+                app.workspace_mut().mark_read(id, through);
+                Effect::None
+            }
+            C::Submit {
+                session: uuid,
+                text,
+                origin,
+            } => {
+                let id = session(uuid)?;
+                if app.sessions()[id.index()].queued() {
+                    return Err("A prompt is already queued".into());
+                }
+                let e = app.submit_shared(id, text, origin);
+                if e == Effect::None && !app.sessions()[id.index()].queued() {
+                    return Err("Session is not ready".into());
+                }
+                e
+            }
+            C::Steer {
+                session: uuid,
+                run,
+                text,
+                origin,
+            } => {
+                let id = active(uuid, run)?.session;
+                let e = app.steer(id, text.clone(), origin.clone());
+                if e == Effect::None {
+                    return Err("Cannot steer this turn".into());
+                }
+                let event = E::TurnSteered {
+                    session: uuid,
+                    run,
+                    text,
+                    origin,
+                };
+                for (&other, p) in &mut self.peers {
+                    if other != peer && p.sessions.contains_key(&uuid) && p.session(uuid, &event) {
+                        self.resets.insert((other, uuid));
+                    }
+                }
+                e
+            }
+            C::Interrupt { session: uuid, run } => {
+                Effect::Agent(Action::Interrupt(active(uuid, run)?))
+            }
+            C::RespondRequest {
+                session: uuid,
+                run,
+                request,
+                action,
+                text,
+            } => {
+                let response = Response {
+                    run: active(uuid, run)?,
+                    request,
+                    action,
+                    text,
+                };
+                Effect::Agent(
+                    app.workspace_mut()
+                        .respond(response)
+                        .ok_or("Request or action is no longer available")?,
+                )
+            }
+            C::SetOption {
+                session: uuid,
+                option,
+                value,
+            } => app.dispatch(Command::SetOption {
+                session: session(uuid)?,
+                option,
+                value,
+            }),
+            C::SetBackend {
+                session: uuid,
+                backend,
+                remember,
+                options,
+            } => app
+                .change_backend(session(uuid)?, backend, remember, options)
+                .ok_or("Cannot change backend")?,
+            C::SetTitle {
+                session: uuid,
+                title,
+            } => {
+                let id = session(uuid)?;
+                let changed = match title {
+                    Some(title) => app.set_title(id, title),
+                    None => app.clear_title(id),
+                };
+                if !changed {
+                    return Err("Cannot change title".into());
+                }
+                Effect::None
+            }
+            C::PromoteSession { session: uuid } => {
+                if !app.promote(session(uuid)?) {
+                    return Err("Cannot promote session".into());
+                }
+                Effect::None
+            }
+            C::SetStage {
+                session: uuid,
+                stage,
+            } => {
+                if !app.set_stage(session(uuid)?, stage) {
+                    return Err("Cannot change stage".into());
+                }
+                Effect::None
+            }
+            C::SetLink {
+                session: uuid,
+                key,
+                value,
+            } => {
+                if !app.set_link(session(uuid)?, key, value) {
+                    return Err("Cannot change link".into());
+                }
+                Effect::None
+            }
+            C::DeleteSession(uuid) => {
+                if !app.delete(session(uuid)?) {
+                    return Err("Cannot delete session".into());
+                }
+                Effect::None
+            }
+            C::MoveSession { session: uuid, cwd } => app.relocate(session(uuid)?, cwd.0, false)?.1,
+            C::PrepareCheckout(uuid) => {
+                let id = session(uuid)?;
+                if !app.begin_setup(id) {
+                    return Err("Checkout is not pending".into());
+                }
+                runtime.prepare(app, id).map_err(err)?
+            }
+            _ => return Err("Invalid workspace request".into()),
+        };
+        runtime.enqueue(effect);
+        ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submit_queues_a_save_even_while_checkout_is_pending() {
+        let request = C::Submit {
+            session: Uuid::now_v7(),
+            text: "after checkout".into(),
+            origin: None,
+        };
+        assert!(Input::Frame(1, ClientFrame::Request { id: 1, request }, vec![]).mutates());
+    }
+
+    #[tokio::test]
+    async fn refused_metadata_edits_return_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let (mut agents, _, _) = Agents::local(config.backends, dir.path()).unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        let id = app.workspace_mut().create(dir.path().into());
+        app.set_read_only(id, true);
+        let session = app.sessions()[id.index()].uuid;
+        for request in [
+            C::SetBackend {
+                session,
+                backend: "other".into(),
+                remember: true,
+                options: Default::default(),
+            },
+            C::PromoteSession { session },
+            C::SetStage {
+                session,
+                stage: Some("new".into()),
+            },
+            C::SetTitle {
+                session,
+                title: Some("new".into()),
+            },
+            C::SetTitle {
+                session,
+                title: None,
+            },
+            C::SetLink {
+                session,
+                key: "key".into(),
+                value: Some("value".into()),
+            },
+        ] {
+            assert!(
+                hub.request(1, request, &mut app, &mut config.runtime, &mut agents)
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn older_history_failure_returns_an_error_instead_of_empty_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        let conversation = naive_client::ConversationRef {
+            provider: "demo".into(),
+            native_id: "thread-1".into(),
+        };
+        let id = app.workspace_mut().restore(
+            dir.path().into(),
+            naive_core::Record {
+                conversation: Some(conversation.clone()),
+                ..Default::default()
+            },
+        );
+        let uuid = app.sessions()[id.index()].uuid;
+        let _ = app.workspace_mut().load_history(id);
+        app.workspace_mut()
+            .apply(naive_client::AgentEvent::History {
+                session: id,
+                conversation: conversation.clone(),
+                older: Some("cursor-1".into()),
+                result: Ok(vec![naive_client::HistoricalTurn {
+                    prompt: "first".into(),
+                    items: Vec::new(),
+                    outcome: naive_client::Outcome::Completed,
+                    duration_ms: None,
+                }]),
+            });
+        assert!(app.workspace_mut().load_older(id).is_some());
+        app.workspace_mut()
+            .apply(naive_client::AgentEvent::History {
+                session: id,
+                conversation,
+                older: None,
+                result: Err("offline".into()),
+            });
+        let s = app.workspace().get(id).unwrap();
+        assert_eq!(s.history, History::Ready);
+        assert!(s.older_failed);
+
+        let (out, _wake) = Outbox::new();
+        let peer = Peer {
+            out,
+            failed: false,
+            sessions: HashMap::from([(uuid, 1)]),
+            terminals: HashMap::new(),
+            colors: [None, None],
+            checks: VecDeque::new(),
+        };
+        hub.peers.insert(1, peer);
+        hub.pending.insert((1, uuid), (7, true));
+
+        hub.publish(&mut app, &mut config.runtime);
+
+        assert!(hub.peers[&1].out.events().into_iter().any(|event| {
+            matches!(
+                event,
+                E::Reply {
+                    id: 7,
+                    result: Err(reason),
+                } if !reason.is_empty()
+            )
+        }));
+    }
+}

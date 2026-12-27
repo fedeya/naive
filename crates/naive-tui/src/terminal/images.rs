@@ -39,12 +39,17 @@ impl DecodePng for Decoder {
 /// Reading any other file on their behalf stays off.
 pub(super) fn enable(term: &mut Terminal) -> Result<()> {
     if term.kitty_image_storage_limit()? != STORAGE {
-        set_png_decoder(Some(Box::new(Decoder(RustPngDecoder::new()))))?;
-        term.set_kitty_image_storage_limit(STORAGE)?
-            .set_kitty_image_temp_file_dir(std::env::temp_dir().to_str())?
-            .set_kitty_image_from_shared_mem_allowed(true)?;
-        term.set_size_reports(true);
+        configure(term)?;
     }
+    Ok(())
+}
+
+pub(super) fn configure(term: &mut Terminal) -> Result<()> {
+    set_png_decoder(Some(Box::new(Decoder(RustPngDecoder::new()))))?;
+    term.set_kitty_image_storage_limit(STORAGE)?
+        .set_kitty_image_temp_file_dir(std::env::temp_dir().to_str())?
+        .set_kitty_image_from_shared_mem_allowed(true)?;
+    term.set_size_reports(true);
     Ok(())
 }
 

@@ -1,0 +1,495 @@
+use super::*;
+use naive_client::{Bounds, Change, ItemStatus, Outcome, SessionLocks, TerminalSplit};
+
+struct Viewer {
+    app: App,
+    client: Client,
+    requests: mpsc::Receiver<Vec<u8>>,
+    tui: Tui,
+    runtime: Runtime,
+}
+
+impl Viewer {
+    fn new() -> Self {
+        let (tx, requests) = mpsc::channel(32);
+        Self {
+            app: App::default(),
+            client: Client::new(tx, mpsc::unbounded_channel().0),
+            requests,
+            tui: Tui::new(mpsc::channel(1).1),
+            runtime: config::Source::Bundled
+                .load_as(Role::Client)
+                .unwrap()
+                .runtime,
+        }
+    }
+    fn receive(&mut self, event: E) {
+        let msg = self
+            .client
+            .event(
+                &mut self.app,
+                &mut self.runtime,
+                &mut self.tui,
+                event,
+                vec![],
+            )
+            .unwrap();
+        self.app.update(msg);
+    }
+    fn request(&mut self) -> C {
+        let bytes = self.requests.try_recv().unwrap();
+        let Some(ClientFrame::Request { request, .. }) =
+            naive_protocol::frame::decode(&mut bytes.as_slice()).unwrap()
+        else {
+            panic!()
+        };
+        request
+    }
+    fn sync(&mut self) {
+        self.client.sync(&mut self.app, &Effect::None).unwrap();
+    }
+    fn summary(&mut self, daemon: &App) -> SessionId {
+        self.client.summary(
+            &mut self.app,
+            SessionSummary::from_session(daemon.workspace(), daemon.current().unwrap()),
+        )
+    }
+}
+
+fn running() -> (App, RunId) {
+    let mut app = App::default();
+    app.open("/a".into());
+    let id = app.current().unwrap().id;
+    let provider = app.backend(id).to_owned();
+    enable_steer(&mut app, provider.clone());
+    let Effect::Agent(Action::Submit(submit)) = app.submit_shared(id, "start".into(), None) else {
+        panic!()
+    };
+    let run = submit.run;
+    app.update(Msg::Agent(AgentEvent::turn(
+        run,
+        Change::Started(naive_client::ConversationRef {
+            provider,
+            native_id: "thread".into(),
+        }),
+    )));
+    (app, run)
+}
+
+fn enable_steer(app: &mut App, provider: String) {
+    app.update(Msg::BackendCapabilities(
+        provider,
+        naive_client::Capabilities {
+            history: true,
+            interrupt: true,
+            respond: true,
+            steer: true,
+        },
+    ));
+}
+
+#[test]
+fn busy_summary_prevents_deletion_without_a_subscription() {
+    let (daemon, _) = running();
+    let mut viewer = Viewer::new();
+    let id = viewer.summary(&daemon);
+    assert!(viewer.app.sessions()[id.index()].active_turn().is_none());
+    assert!(!viewer.app.delete(id));
+    viewer.sync();
+    assert_eq!(viewer.app.live_sessions().next().unwrap().id, id);
+    assert!(viewer.requests.try_recv().is_err());
+}
+
+#[test]
+fn completion_after_switching_sessions_clears_cached_work() {
+    let (mut daemon, run) = running();
+    let mut viewer = Viewer::new();
+    let id = viewer.summary(&daemon);
+    viewer.app.dispatch(Command::Focus(id));
+    viewer.sync();
+    viewer.client.snapshot(
+        &mut viewer.app,
+        session_snapshot(daemon.current().unwrap(), &daemon.default_backend),
+    );
+    assert!(viewer.app.sessions()[id.index()].busy());
+    viewer.app.open("/b".into());
+    viewer.sync();
+    assert!(
+        !viewer
+            .client
+            .subscriptions
+            .contains(&daemon.current().unwrap().uuid)
+    );
+    daemon.update(Msg::Agent(AgentEvent::turn(
+        run,
+        Change::Finished(Outcome::Completed),
+    )));
+    viewer.summary(&daemon);
+    let old = &viewer.app.sessions()[id.index()];
+    assert!(old.advertised.is_none() && !old.busy());
+    assert_eq!(old.summary.result, Some(LastResult::Completed));
+    assert!(viewer.app.delete(id));
+}
+
+#[test]
+fn reopening_before_a_snapshot_arrives_starts_a_new_subscription() {
+    let (daemon, _) = running();
+    let mut viewer = Viewer::new();
+    let id = viewer.summary(&daemon);
+    viewer.app.dispatch(Command::Focus(id));
+    viewer.sync();
+    let first = viewer.client.next;
+    viewer.app.open("/b".into());
+    viewer.sync();
+    viewer.app.dispatch(Command::Focus(id));
+    viewer.sync();
+    let uuid = daemon.current().unwrap().uuid;
+    let mut subscriptions = 0;
+    while !viewer.requests.is_empty() {
+        if matches!(viewer.request(), C::SubscribeSession { session, .. } if session == uuid) {
+            subscriptions += 1;
+        }
+    }
+    assert_eq!(subscriptions, 2);
+    viewer.receive(E::Reply {
+        id: first,
+        result: Ok(R::SessionSnapshot(session_snapshot(
+            daemon.current().unwrap(),
+            &daemon.default_backend,
+        ))),
+    });
+    assert!(viewer.app.current().unwrap().active_turn().is_none());
+}
+
+#[test]
+fn split_checks_room_before_open_and_closes_a_late_reply() {
+    let mut v = Viewer::new();
+    v.app.open("/work".into());
+    let root = ResourceId::Conversation(v.app.current().unwrap().id);
+    let mount = |app: &mut App, width| {
+        let layout = app
+            .mount_group(
+                root,
+                "root".into(),
+                String::new(),
+                None,
+                Bounds {
+                    width,
+                    height: 20,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        app.reconcile_focus(layout.windows.iter().map(|&(id, _)| id));
+        layout.windows[0].0
+    };
+    let target = mount(&mut v.app, 20);
+    let placement = TerminalPlacement::NewSplit(TerminalSplit {
+        target,
+        side_by_side: true,
+    });
+    let open = |v: &mut Viewer| {
+        v.client
+            .effect(
+                &mut v.app,
+                &mut v.tui,
+                Effect::Terminal(
+                    TerminalSpec {
+                        cwd: "/work".into(),
+                        argv: vec![],
+                    },
+                    placement,
+                ),
+            )
+            .unwrap()
+    };
+    open(&mut v);
+    assert!(v.requests.try_recv().is_err());
+    assert_eq!(
+        v.app.take_notice().as_deref(),
+        Some("Not enough space to split this window")
+    );
+    mount(&mut v.app, 100);
+    open(&mut v);
+    let C::OpenTerminal { cwd, argv, size } = v.request() else {
+        panic!()
+    };
+    mount(&mut v.app, 20);
+    v.receive(E::Reply {
+        id: v.client.next,
+        result: Ok(R::TerminalOpened(naive_protocol::TerminalSnapshot {
+            terminal: Terminal {
+                id: 77,
+                cwd,
+                argv,
+                size,
+                title: String::new(),
+            },
+            len: 0,
+            next_seq: 0,
+            exited: false,
+            status: None,
+        })),
+    });
+    assert!(matches!(v.request(), C::CloseTerminal(77)));
+    assert!(v.app.terminals().is_empty() && v.client.viewing.is_empty());
+}
+
+struct Host {
+    hub: Hub,
+    runtime: Runtime,
+    agents: Agents,
+    dir: tempfile::TempDir,
+}
+
+impl Host {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config::Source::Bundled.load_as(Role::Daemon).unwrap();
+        config.runtime.attach_bridge().unwrap();
+        let (agents, _, _) = Agents::local(config.backends, dir.path()).unwrap();
+        Self {
+            hub: Hub::new(),
+            runtime: config.runtime,
+            agents,
+            dir,
+        }
+    }
+    async fn input(&mut self, app: &mut App, input: Input) {
+        self.hub
+            .input(input, app, &mut self.runtime, &mut self.agents, None, None)
+            .await;
+    }
+    async fn join(&mut self, app: &mut App, peer: u64) -> mpsc::Receiver<()> {
+        let (out, rx) = Outbox::new();
+        self.input(app, Input::Join(peer, 0, out)).await;
+        self.hub.peers[&peer].out.events();
+        rx
+    }
+    fn deliver(&self, peer: u64, viewer: &mut Viewer) {
+        for event in self.hub.peers[&peer].out.events() {
+            viewer.receive(event);
+        }
+    }
+}
+
+#[tokio::test]
+async fn external_row_lock_acquisition_and_release_reach_an_attached_viewer() {
+    let mut host = Host::new();
+    let mut daemon = App::default();
+    daemon.open("/a".into());
+    let store = naive_store::Store::open(host.dir.path()).await.unwrap();
+    let locks = store.locks();
+    locks.bind(0, 42);
+    daemon.locks = Some(Box::new(locks));
+    let mut viewer = Viewer::new();
+    let id = viewer.summary(&daemon);
+    let _rx = host.join(&mut daemon, 1).await;
+    let other = naive_store::Store::open(host.dir.path()).await.unwrap();
+    let external = other.locks();
+    external.bind(0, 42);
+    assert!(external.acquire(0));
+    host.hub.refresh_ownership(&daemon);
+    host.deliver(1, &mut viewer);
+    assert!(viewer.app.read_only(id));
+    assert!(!viewer.app.set_title(id, "blocked".into()));
+    drop(external);
+    drop(other);
+    host.hub.refresh_ownership(&daemon);
+    host.deliver(1, &mut viewer);
+    assert!(!viewer.app.read_only(id));
+    assert!(viewer.app.set_title(id, "editable".into()));
+}
+
+#[tokio::test]
+async fn switching_unsaved_backends_obeys_the_client_retention_decision() {
+    let mut host = Host::new();
+    for remember in [false, true] {
+        let mut daemon = App::default();
+        daemon.open("/work".into());
+        let id = daemon.current().unwrap().id;
+        daemon
+            .change_backend(id, "one".into(), true, Default::default())
+            .unwrap();
+        daemon
+            .workspace_mut()
+            .set_option(id, "model".into(), "fast".into());
+        let mut viewer = Viewer::new();
+        let local = viewer.summary(&daemon);
+        viewer
+            .app
+            .change_backend(local, "two".into(), remember, Default::default())
+            .unwrap();
+        viewer.sync();
+        host.hub
+            .request(
+                1,
+                viewer.request(),
+                &mut daemon,
+                &mut host.runtime,
+                &mut host.agents,
+            )
+            .unwrap();
+        daemon
+            .change_backend(id, "one".into(), true, Default::default())
+            .unwrap();
+        assert_eq!(
+            daemon
+                .current()
+                .unwrap()
+                .options
+                .get("model")
+                .map(String::as_str),
+            remember.then_some("fast")
+        );
+    }
+}
+
+#[tokio::test]
+async fn competing_steers_restore_the_losing_draft_before_new_typing() {
+    let (mut daemon, run) = running();
+    let mut host = Host::new();
+    let uuid = daemon.current().unwrap().uuid;
+    let mut a = Viewer::new();
+    let mut b = Viewer::new();
+    let mut connections = vec![];
+    for (peer, v, prompt) in [(1, &mut a, "winner"), (2, &mut b, "loser")] {
+        connections.push(host.join(&mut daemon, peer).await);
+        host.hub
+            .peers
+            .get_mut(&peer)
+            .unwrap()
+            .sessions
+            .insert(uuid, 0);
+        let id = v.summary(&daemon);
+        v.app.dispatch(Command::Focus(id));
+        v.client.snapshot(
+            &mut v.app,
+            session_snapshot(daemon.current().unwrap(), &daemon.default_backend),
+        );
+        enable_steer(&mut v.app, daemon.backend(run.session).to_owned());
+        v.app.edit_draft(id, prompt.into());
+        let effect = v.app.dispatch(Command::SubmitDraft(id));
+        v.client.effect(&mut v.app, &mut v.tui, effect).unwrap();
+        assert!(v.app.sessions()[id.index()].draft.is_empty());
+        v.app.edit_draft(id, "new".into());
+    }
+    for (peer, v) in [(1, &mut a), (2, &mut b)] {
+        let request = v.request();
+        assert!(matches!(request, C::Steer { .. }));
+        host.input(
+            &mut daemon,
+            Input::Frame(
+                peer,
+                ClientFrame::Request {
+                    id: v.client.next,
+                    request,
+                },
+                vec![],
+            ),
+        )
+        .await;
+    }
+    host.hub.before(
+        &daemon,
+        &Msg::Agent(AgentEvent::turn(run, Change::Steered(Ok(())))),
+    );
+    for (peer, v, draft) in [(1, &mut a, "new"), (2, &mut b, "loser\n\nnew")] {
+        host.deliver(peer, v);
+        let s = &v.app.sessions()[0];
+        assert_eq!(s.draft, draft);
+        let items = &s.active_turn().unwrap().items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "winner");
+        assert_eq!(items[0].info.status, ItemStatus::Completed);
+    }
+}
+
+#[test]
+fn prefetch_tracks_and_releases_non_visible_subscriptions() {
+    let finished = || {
+        let (mut daemon, run) = running();
+        daemon.update(Msg::Agent(AgentEvent::turn(
+            run,
+            Change::Finished(Outcome::Completed),
+        )));
+        daemon
+    };
+    let daemon_a = finished();
+    let daemon_b = finished();
+    let daemon_c = finished();
+    let mut viewer = Viewer::new();
+    let a = viewer.summary(&daemon_a);
+    let b = viewer.summary(&daemon_b);
+    let c = viewer.summary(&daemon_c);
+    let uuid_a = daemon_a.current().unwrap().uuid;
+    let uuid_b = daemon_b.current().unwrap().uuid;
+    viewer.app.open("/active".into());
+    viewer.sync();
+    while viewer.requests.try_recv().is_ok() {}
+
+    viewer.app.open_float(naive_client::Float::new(
+        naive_client::Mode::Normal,
+        String::new(),
+        vec![],
+    ));
+    viewer.app.set_picker_target(Some(a));
+    let effect = viewer.app.dispatch(Command::Prefetch(a));
+    viewer.client.sync(&mut viewer.app, &effect).unwrap();
+    viewer
+        .client
+        .effect(&mut viewer.app, &mut viewer.tui, effect)
+        .unwrap();
+    let reply_a = viewer.client.next;
+    assert!(matches!(
+        viewer.request(),
+        C::SubscribeSession { session, follow: false } if session == uuid_a
+    ));
+    assert!(viewer.client.subscriptions.contains(&uuid_a));
+
+    viewer.receive(E::Reply {
+        id: reply_a,
+        result: Ok(R::SessionSnapshot(session_snapshot(
+            daemon_a.current().unwrap(),
+            &daemon_a.default_backend,
+        ))),
+    });
+    assert!(matches!(
+        viewer.request(),
+        C::UnsubscribeSession(session) if session == uuid_a
+    ));
+    assert!(!viewer.client.subscriptions.contains(&uuid_a));
+
+    viewer.app.set_picker_target(Some(b));
+    let effect = viewer.app.dispatch(Command::Prefetch(b));
+    viewer.client.sync(&mut viewer.app, &effect).unwrap();
+    viewer
+        .client
+        .effect(&mut viewer.app, &mut viewer.tui, effect)
+        .unwrap();
+    let reply_b = viewer.client.next;
+    assert!(matches!(
+        viewer.request(),
+        C::SubscribeSession { session, follow: false } if session == uuid_b
+    ));
+    assert!(viewer.client.subscriptions.contains(&uuid_b));
+
+    viewer.app.set_picker_target(Some(c));
+    viewer.sync();
+    assert!(matches!(
+        viewer.request(),
+        C::UnsubscribeSession(session) if session == uuid_b
+    ));
+    assert!(!viewer.client.subscriptions.contains(&uuid_b));
+    assert_eq!(viewer.app.prefetch_target(), Some(c));
+
+    viewer.receive(E::Reply {
+        id: reply_b,
+        result: Ok(R::SessionSnapshot(session_snapshot(
+            daemon_b.current().unwrap(),
+            &daemon_b.default_backend,
+        ))),
+    });
+    assert!(viewer.requests.try_recv().is_err());
+    assert!(viewer.app.sessions()[b.index()].turns.is_empty());
+}
