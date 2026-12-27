@@ -292,7 +292,7 @@ impl UserData for TestApp {
                 Change::Finished(Outcome::Completed),
             ] {
                 this.runtime
-                    .update(&mut this.app, Msg::Agent(AgentEvent::Turn { run, change }));
+                    .update(&mut this.app, Msg::Agent(AgentEvent::turn(run, change)));
             }
             this.runtime.compose(&mut this.app, 100, 24);
             this.dispatch(Command::Normal)

@@ -127,7 +127,7 @@ For one [conversation window](ui.md#build-a-conversation-from-scratch), use `ctx
 
 The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, optional `turn.error`, `turn.requests` while the turn is active (the [pending requests](backends.md#interactive-requests)), the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
 
-The optional `turn.duration_ms` gives elapsed milliseconds from acceptance to completion. It is also available through `naive.sessions.turns`. Naive omits it when the start was missed or the provider has no duration in saved history.
+The optional `turn.duration_ms` gives elapsed milliseconds for the whole turn in transcript projections and `naive.sessions.turns`. The provider’s duration takes priority, even when it arrives after reconnection. Otherwise Naive measures live turns from acceptance to completion with a monotonic clock. It omits the field if it missed the start and has no provider duration. Saved history uses only recorded turn durations.
 
 While a prompt or follow-up awaits confirmation, `turn.progress` holds the [delivery key](backends.md#turn-events). The same field is available through `naive.sessions.turns`. For example, to show a separate block during reconnection, hide that key in the activity row and wrap the current projection.
 

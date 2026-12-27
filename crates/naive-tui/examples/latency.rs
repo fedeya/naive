@@ -225,7 +225,7 @@ impl Bench {
     }
 
     fn turn(&mut self, run: RunId, change: Change) {
-        let event = AgentEvent::Turn { run, change };
+        let event = AgentEvent::turn(run, change);
         self.runtime.update(&mut self.app, Msg::Agent(event));
         self.frame();
     }

@@ -143,6 +143,7 @@ fn replay_interleaved_projects_interrupt_and_followup() {
                     if let AgentEvent::Turn {
                         run,
                         change: Change::Delta { text, .. },
+                        ..
                     } = &ev
                         && run.session == a
                         && run.index == 0
@@ -261,7 +262,7 @@ fn early_events_wait_for_the_matching_turn_and_final_text_replaces_deltas() {
     }
     let output = p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
     assert!(
-        matches!(&output[..],[Output::Event(AgentEvent::Turn{change:Change::Started(_),..}),Output::Event(AgentEvent::Turn{run:id,change:Change::Delta{..}})] if *id==run)
+        matches!(&output[..],[Output::Event(AgentEvent::Turn{change:Change::Started(_),..}),Output::Event(AgentEvent::Turn{run:id,change:Change::Delta{..}, ..})] if *id==run)
     );
     let out = p.receive(json!({"method":"item/completed","params":{
         "threadId":"a","turnId":"current","item":{"type":"agentMessage","id":"i","text":"final"}
@@ -623,17 +624,14 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
             ws.set_option(session, (*id).into(), (*value).into());
         }
         let (run, request) = submit(&mut ws, session, p);
-        ws.apply(AgentEvent::Turn {
+        ws.apply(AgentEvent::turn(
             run,
-            change: Change::Started(ConversationRef {
+            Change::Started(ConversationRef {
                 provider: "codex".into(),
                 native_id: "a".into(),
             }),
-        });
-        ws.apply(AgentEvent::Turn {
-            run,
-            change: Change::Finished(Outcome::Completed),
-        });
+        ));
+        ws.apply(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
         ws.relocate(session, "/trees/one".into());
         request
     };
@@ -1324,10 +1322,10 @@ fn commands_keep_their_order_and_identity_across_streaming_and_history() {
     apply(
         &mut ws,
         p.receive(json!({"method":"turn/completed","params":{
-        "threadId":"a","turn":{"id":"current","status":"completed","items":[reply]}}})),
+        "threadId":"a","turn":{"id":"current","status":"completed","durationMs":154000,"items":[reply]}}})),
     );
     let turn = ws.get(session).unwrap().latest().unwrap();
-    assert!(turn.duration_ms.is_some());
+    assert_eq!(turn.duration_ms, Some(154000));
     let live = &turn.items;
     assert_eq!(live.len(), 4);
     assert_eq!(live[0].info.title, "Read    sample.txt");
@@ -1410,16 +1408,14 @@ fn steer_requires_confirmation_for_the_same_turn() {
         json!({"id":4,"result":{"turnId":"other"}}),
     ] {
         assert!(
-            matches!(&p.receive(msg)[..], [Output::Event(AgentEvent::Turn {
-            run: id, change: Change::Steered(Err(_))
-        })] if *id == run)
+            matches!(&p.receive(msg)[..], [Output::Event(AgentEvent::Turn {run: id, change: Change::Steered(Err(_)), ..})] if *id == run)
         );
         assert!(matches!(&p.command(steer())[..], [Output::Send(_)]));
     }
     let output = p.receive(json!({"id":5,"result":{"turnId":"current"}}));
-    assert!(matches!(&output[..], [Output::Event(AgentEvent::Turn {
-        run: id, change: Change::Steered(Ok(()))
-    })] if *id == run));
+    assert!(
+        matches!(&output[..], [Output::Event(AgentEvent::Turn {run: id, change: Change::Steered(Ok(())), ..})] if *id == run)
+    );
 }
 
 #[test]
@@ -1497,7 +1493,7 @@ fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
             Change::Started(reference),
             Change::Finished(Outcome::Completed),
         ] {
-            assert!(ws.apply(AgentEvent::Turn { run, change }));
+            assert!(ws.apply(AgentEvent::turn(run, change)));
         }
     };
     accept(&mut ws, run, "codex");
@@ -1844,6 +1840,7 @@ fn follow_an_existing_agent_without_sending_or_overwriting_a_draft() {
         }})),
     );
     assert!(ws.get(parent).unwrap().busy());
+    assert_eq!(ws.get(child).unwrap().latest().unwrap().duration_ms, None);
     let (_, next) = submit(&mut ws, child, &mut p);
     assert_eq!(next["method"], "turn/start");
     assert_eq!(next["params"]["threadId"], "child");

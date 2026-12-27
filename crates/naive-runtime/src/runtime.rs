@@ -186,7 +186,7 @@ fn optional_index(lua: &Lua) -> mlua::Result<Table> {
 
 fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
     use naive_client::{AgentEvent, Change, Outcome};
-    let Msg::Agent(AgentEvent::Turn { run, change }) = msg else {
+    let Msg::Agent(AgentEvent::Turn { run, change, .. }) = msg else {
         return None;
     };
     let index = run.session.index();

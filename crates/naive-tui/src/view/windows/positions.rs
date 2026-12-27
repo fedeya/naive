@@ -33,7 +33,7 @@ impl Pair {
 
     fn change(&mut self, change: Change) {
         let run = self.run;
-        let message = Msg::Agent(AgentEvent::Turn { run, change });
+        let message = Msg::Agent(AgentEvent::turn(run, change));
         self.screen.runtime.update(&mut self.screen.app, message);
     }
 

@@ -398,7 +398,7 @@ local function connect(rpc, flags)
       release(thread)
       if a.tokens then run:signal { kind = "token_usage", tokens = a.tokens } end
       if turn.status == "completed" or turn.status == "interrupted" then
-        run:finish(turn.status)
+        run:finish(turn.status, nil, turn.durationMs)
         if not retiring and flags.prompt_suggestions and run.from_draft and turn.status == "completed" then
           rpc:request("thread/sample", {
             threadId = thread, expectedTurnId = a.turn, turnTrigger = "automation", effort = "low",
@@ -412,7 +412,7 @@ local function connect(rpc, flags)
           end)
         end
       else
-        run:finish("failed", error_message(turn.error, "Turn failed"))
+        run:finish("failed", error_message(turn.error, "Turn failed"), turn.durationMs)
       end
     end
   end

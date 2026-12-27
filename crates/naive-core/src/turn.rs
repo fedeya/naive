@@ -163,27 +163,18 @@ pub enum AgentEvent {
     Turn {
         run: RunId,
         change: Change,
+        /// Whole-turn elapsed time supplied with Change::Finished.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     /// Work that outlives the turn that started it, such as a shell command.
-    Background {
-        run: RunId,
-        count: usize,
-    },
+    Background { run: RunId, count: usize },
     /// Ephemeral backend data for plugins. Never part of the transcript.
-    Signal {
-        run: RunId,
-        data: serde_json::Value,
-    },
+    Signal { run: RunId, data: serde_json::Value },
     /// Where the agent of this run works now, as the backend reports it.
-    Directory {
-        run: RunId,
-        path: String,
-    },
+    Directory { run: RunId, path: String },
     /// How much of the model's window the conversation fills, even after its turn.
-    Context {
-        run: RunId,
-        context: ContextWindow,
-    },
+    Context { run: RunId, context: ContextWindow },
     History {
         session: SessionId,
         conversation: ConversationRef,
@@ -352,8 +343,7 @@ impl Turn {
             }
             turn.snapshot(snapshot);
         }
-        turn.duration_ms = source.duration_ms;
-        turn.finish(source.outcome);
+        turn.finish(source.outcome, source.duration_ms);
         turn
     }
 
@@ -529,14 +519,15 @@ impl Turn {
         Some(steering)
     }
 
-    pub(crate) fn stop_timer(&mut self) {
-        if let Some(started) = self.started.take() {
-            self.duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
-        }
+    pub(crate) fn stop_timer(&mut self, duration_ms: Option<u64>) {
+        let started = self.started.take();
+        self.duration_ms = duration_ms
+            .or(self.duration_ms)
+            .or_else(|| u64::try_from(started?.elapsed().as_millis()).ok());
     }
 
-    fn finish(&mut self, outcome: Outcome) {
-        self.stop_timer();
+    fn finish(&mut self, outcome: Outcome, duration_ms: Option<u64>) {
+        self.stop_timer(duration_ms);
         for item in &mut self.items {
             if item.info.status == ItemStatus::Running {
                 item.info.status = if item.info.kind == "message" && outcome == Outcome::Completed {
@@ -712,7 +703,7 @@ impl Session {
         Some(Action::Steer { run: turn.id, text })
     }
 
-    pub(crate) fn apply(&mut self, run: RunId, change: Change) -> bool {
+    pub(crate) fn apply(&mut self, run: RunId, change: Change, duration_ms: Option<u64>) -> bool {
         if let Change::Joined(reference, prompt) = change {
             if self.history != History::Ready
                 || self.conversation.as_ref() != Some(&reference)
@@ -804,7 +795,7 @@ impl Session {
                 self.updated_at = crate::now_micros();
                 self.summary.result = Some((&outcome).into());
                 self.summary.completed_at = self.updated_at;
-                turn.finish(outcome);
+                turn.finish(outcome, duration_ms);
             }
             _ => return false,
         }

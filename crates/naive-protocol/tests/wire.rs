@@ -89,16 +89,10 @@ fn late_subscribers_see_setup_and_activity_without_acknowledging_new_results() {
         native_id: "n".into(),
     };
     let context = naive_core::ContextWindow { used: 3, limit: 10 };
-    ws.apply(AgentEvent::Turn {
-        run,
-        change: Change::Started(conversation.clone()),
-    });
+    ws.apply(AgentEvent::turn(run, Change::Started(conversation.clone())));
     ws.apply(AgentEvent::Context { run, context });
     ws.apply(AgentEvent::Background { run, count: 2 });
-    ws.apply(AgentEvent::Turn {
-        run,
-        change: Change::Finished(Outcome::Completed),
-    });
+    ws.apply(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
     let summary = SessionSummary::from_session(&ws, ws.get(id).unwrap());
     assert_eq!(summary.conversation, Some(conversation));
     assert_eq!(summary.background, 2);
@@ -172,14 +166,18 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
         json!({"AgentEvent":[ID,{"Turn":{"run":at,"change":{"Finished":"Completed"}}}]}),
     );
 
+    golden::<DaemonEvent>(
+        json!({"AgentEvent":[ID,{"Turn":{"run":at,"change":{"Finished":"Completed"},"duration_ms":154000}}]}),
+    );
+
     let mut viewer = Workspace::default();
     let other = viewer.create("/w".into());
     viewer.set_draft(other, "private".into());
     let run = shared.adopt(&mut viewer, other).unwrap();
-    viewer.apply(AgentEvent::Turn {
+    viewer.apply(AgentEvent::turn(
         run,
-        change: Change::Finished(Outcome::Failed("no".into())),
-    });
+        Change::Finished(Outcome::Failed("no".into())),
+    ));
     assert_eq!(viewer.get(other).unwrap().draft, "private");
 
     live.apply(Change::Started(ConversationRef {
@@ -203,10 +201,7 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
     let run = shared.adopt(&mut viewer, other).unwrap();
     assert_eq!(run.index, 1);
     assert_eq!(viewer.get(other).unwrap().draft, "steer");
-    viewer.apply(AgentEvent::Turn {
-        run,
-        change: Change::Steered(Err("no".into())),
-    });
+    viewer.apply(AgentEvent::turn(run, Change::Steered(Err("no".into()))));
     assert_eq!(viewer.get(other).unwrap().draft, "steer");
 }
 

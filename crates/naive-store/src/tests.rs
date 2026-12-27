@@ -468,8 +468,7 @@ impl Client {
     }
 
     fn agent(&mut self, run: RunId, change: Change) {
-        self.app
-            .update(Msg::Agent(AgentEvent::Turn { run, change }));
+        self.app.update(Msg::Agent(AgentEvent::turn(run, change)));
     }
 }
 
@@ -564,10 +563,10 @@ fn steering_only_probes_the_lock_for_a_running_turn() {
     let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
         panic!("expected a turn");
     };
-    app.update(Msg::Agent(AgentEvent::Turn {
-        run: submission.run,
-        change: Change::Started(reference(&provider, "thread")),
-    }));
+    app.update(Msg::Agent(AgentEvent::turn(
+        submission.run,
+        Change::Started(reference(&provider, "thread")),
+    )));
     assert!(app.steerable(session));
 
     let observer = Locks::new(dir.path()).unwrap();

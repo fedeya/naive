@@ -255,13 +255,7 @@ impl Run {
     }
 
     fn emit(&self, lua: &Lua, change: Change) -> Result<()> {
-        push(
-            lua,
-            Output::Event(AgentEvent::Turn {
-                run: self.id,
-                change,
-            }),
-        );
+        push(lua, Output::Event(AgentEvent::turn(self.id, change)));
         Ok(())
     }
 }
@@ -435,8 +429,20 @@ impl UserData for Run {
             push(lua, Output::Event(AgentEvent::Context { run, context }));
             Ok(())
         });
-        methods.add_method("finish", |lua, run, (status, error)| {
-            run.emit(lua, Change::Finished(outcome(status, error)?))
+        methods.add_method("finish", |lua, run, (status, error, duration)| {
+            let duration_ms = match duration {
+                mlua::Value::Integer(ms) => u64::try_from(ms).ok(),
+                _ => None,
+            };
+            push(
+                lua,
+                Output::Event(AgentEvent::Turn {
+                    run: run.id,
+                    change: Change::Finished(outcome(status, error)?),
+                    duration_ms,
+                }),
+            );
+            Ok(())
         });
     }
 }
@@ -704,6 +710,7 @@ impl Protocol {
             if let Output::Event(AgentEvent::Turn {
                 run,
                 change: Change::Finished(_),
+                ..
             }) = item
             {
                 self.runs.remove(run);
@@ -753,12 +760,10 @@ impl Protocol {
                     legacy_decline: self.legacy_decline,
                 })?;
                 let Some(cwd) = s.directory.to_str() else {
-                    return Ok(vec![Output::Event(AgentEvent::Turn {
-                        run: s.run,
-                        change: Change::Finished(Outcome::Failed(
-                            "Backend requires a UTF-8 path".into(),
-                        )),
-                    })]);
+                    return Ok(vec![Output::Event(AgentEvent::turn(
+                        s.run,
+                        Change::Finished(Outcome::Failed("Backend requires a UTF-8 path".into())),
+                    ))]);
                 };
                 self.runs.insert(s.run, handle.clone());
                 let integration = s
@@ -829,13 +834,13 @@ impl Protocol {
                                 .push((id, handle.clone()));
                             push(
                                 lua,
-                                Output::Event(AgentEvent::Turn {
-                                    run: id,
-                                    change: Change::Joined(
+                                Output::Event(AgentEvent::turn(
+                                    id,
+                                    Change::Joined(
                                         conversation.clone(),
                                         prompt.unwrap_or_default(),
                                     ),
-                                }),
+                                )),
                             );
                             live.call::<()>(handle)?;
                         }
@@ -887,7 +892,7 @@ impl Protocol {
                             return Ok(());
                         };
                         let change = Change::Steered(error.map_or(Ok(()), Err));
-                        push(lua, Output::Event(AgentEvent::Turn { run, change }));
+                        push(lua, Output::Event(AgentEvent::turn(run, change)));
                         Ok(())
                     })?;
                 if let Some(f) = self.api.get::<Option<Function>>("steer")? {

@@ -911,10 +911,14 @@ impl Workspace {
                 seed,
                 title,
             } => self.replace_title(session, &conversation, &seed, title),
-            AgentEvent::Turn { run, change } => self
+            AgentEvent::Turn {
+                run,
+                change,
+                duration_ms,
+            } => self
                 .sessions
                 .get_mut(run.session.0)
-                .is_some_and(|s| s.apply(run, change)),
+                .is_some_and(|s| s.apply(run, change, duration_ms)),
             AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => false,
             AgentEvent::Background { run, count } => self
                 .sessions
@@ -1008,7 +1012,7 @@ impl Workspace {
             if session.provider_or(default) == provider
                 && let Some(run) = session.active_turn().map(|t| t.id)
             {
-                session.apply(run, Change::Finished(Outcome::Failed(reason.into())));
+                session.apply(run, Change::Finished(Outcome::Failed(reason.into())), None);
             }
         }
     }
@@ -1248,10 +1252,7 @@ mod tests {
             .unwrap();
         assert_eq!(submission.origin, Some(origin("report")));
         let started = Change::Started(conversation.clone());
-        ws.apply(AgentEvent::Turn {
-            run: submission.run,
-            change: started,
-        });
+        ws.apply(AgentEvent::turn(submission.run, started));
         let Some(Action::Steer { text, .. }) =
             ws.steer(session, Some("Also this".into()), Some(origin("message")))
         else {

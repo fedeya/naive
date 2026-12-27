@@ -264,7 +264,7 @@ fn sessions_are_ordered_by_activity_and_found_by_project() {
     focus(&mut runtime, &mut app, 2);
     let turn = RunId { session, index: 1 };
     let mut change = |app: &mut App, change| {
-        let event = AgentEvent::Turn { run: turn, change };
+        let event = AgentEvent::turn(turn, change);
         runtime.update(app, Msg::Agent(event)).redraw
     };
     change(&mut app, Change::Started(conversation(4)));
@@ -286,10 +286,7 @@ fn sessions_are_ordered_by_activity_and_found_by_project() {
     run(&mut runtime, &mut app, key);
     assert_eq!(titles(&mut runtime, &mut app)[0], "task 4");
 
-    let event = AgentEvent::Turn {
-        run: turn,
-        change: delta("two"),
-    };
+    let event = AgentEvent::turn(turn, delta("two"));
     assert!(runtime.update(&mut app, Msg::Agent(event)).redraw);
     let text = preview(&mut runtime, &mut app);
     assert!(
@@ -333,7 +330,7 @@ fn the_revision_advances_only_with_the_conversation() {
         },
         Change::Finished(Outcome::Completed),
     ] {
-        app.update(Msg::Agent(AgentEvent::Turn { run, change }));
+        app.update(Msg::Agent(AgentEvent::turn(run, change)));
         assert!(app.sessions()[0].revision > last);
         last = app.sessions()[0].revision;
     }
@@ -518,13 +515,7 @@ fn deleting_asks_first_and_keeps_the_other_ids() {
     assert!(!app.delete(submission.run.session));
     let change = Change::Finished(Outcome::Interrupted);
     let run_id = submission.run;
-    runtime.update(
-        &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: run_id,
-            change,
-        }),
-    );
+    runtime.update(&mut app, Msg::Agent(AgentEvent::turn(run_id, change)));
 
     for left in (0..3).rev() {
         run(&mut runtime, &mut app, delete.clone());
@@ -649,12 +640,7 @@ fn prepending_keeps_the_reading_position_and_the_live_run() {
     let Effect::Agent(Action::Submit(task)) = run(&mut runtime, &mut app, Command::Submit) else {
         panic!()
     };
-    let event = |change| {
-        Msg::Agent(AgentEvent::Turn {
-            run: task.run,
-            change,
-        })
-    };
+    let event = |change| Msg::Agent(AgentEvent::turn(task.run, change));
     runtime.update(&mut app, event(Change::Started(conversation(1))));
     let anchor = Anchor {
         turn: 0,
@@ -754,10 +740,7 @@ fn side_question_uses_a_fresh_conversation_without_steering_the_parent() {
     };
     rt.update(
         &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: task.run,
-            change: Change::Started(conversation(1)),
-        }),
+        Msg::Agent(AgentEvent::turn(task.run, Change::Started(conversation(1)))),
     );
     let effect = composer(&mut rt, &mut app, "/side why?\nexplain");
     let Effect::Agent(Action::Submit(child)) = effect else {
@@ -842,13 +825,7 @@ fn switching_agents_preserves_the_session_and_quotes_chat_once() {
     assert!(first.text.ends_with("\n\ncontinue"));
     assert_eq!(app.saved_state().sessions[0].draft, "continue");
     let failed = Change::Finished(Outcome::Failed("offline".into()));
-    rt.update(
-        &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: first.run,
-            change: failed,
-        }),
-    );
+    rt.update(&mut app, Msg::Agent(AgentEvent::turn(first.run, failed)));
     assert_eq!(app.current().unwrap().conversation, Some(conversation(1)));
     let Effect::Agent(Action::Submit(retry)) = composer(&mut rt, &mut app, "continue") else {
         panic!()
@@ -862,13 +839,7 @@ fn switching_agents_preserves_the_session_and_quotes_chat_once() {
         Change::Started(next.clone()),
         Change::Finished(Outcome::Completed),
     ] {
-        rt.update(
-            &mut app,
-            Msg::Agent(AgentEvent::Turn {
-                run: retry.run,
-                change,
-            }),
-        );
+        rt.update(&mut app, Msg::Agent(AgentEvent::turn(retry.run, change)));
     }
     let s = app.current().unwrap();
     assert_eq!(s.uuid, original);
@@ -1246,10 +1217,7 @@ fn detached_turn_completion_checks_its_worktree_and_protects_drafts() {
     ] {
         runtime.update(
             &mut app,
-            Msg::Agent(AgentEvent::Turn {
-                run: submission.run,
-                change,
-            }),
+            Msg::Agent(AgentEvent::turn(submission.run, change)),
         );
     }
     assert!(runtime.keep_alive());
@@ -1453,12 +1421,7 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
         panic!()
     };
-    let turn = |change| {
-        Msg::Agent(AgentEvent::Turn {
-            run: submission.run,
-            change,
-        })
-    };
+    let turn = |change| Msg::Agent(AgentEvent::turn(submission.run, change));
     runtime.update(&mut app, turn(Change::Started(conversation(1))));
     let args = serde_json::json!({"url":PR});
     let open = format!("feature\t{PR}\tOPEN\n");
@@ -1549,10 +1512,10 @@ fn update_follows_up_only_on_interrupted_threads_without_touching_drafts_or_focu
     assert_eq!(app.sessions()[0].draft_for_save(), "unsent");
     runtime.update(
         &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: submission.run,
-            change: Change::Finished(Outcome::Failed("offline".into())),
-        }),
+        Msg::Agent(AgentEvent::turn(
+            submission.run,
+            Change::Finished(Outcome::Failed("offline".into())),
+        )),
     );
     assert_eq!(app.sessions()[0].draft, "unsent");
 }
@@ -1637,13 +1600,7 @@ fn a_failed_resume_keeps_the_draft_and_the_next_send_can_start_fresh() {
             }),
             Change::Finished(Outcome::Completed),
         ] {
-            rt.update(
-                &mut app,
-                Msg::Agent(AgentEvent::Turn {
-                    run: submit.run,
-                    change,
-                }),
-            );
+            rt.update(&mut app, Msg::Agent(AgentEvent::turn(submit.run, change)));
         }
     }
     run(&mut rt, &mut app, choose("codex"));
@@ -1655,10 +1612,10 @@ fn a_failed_resume_keeps_the_draft_and_the_next_send_can_start_fresh() {
     assert!(resume.text.contains("User: second"));
     let update = rt.update(
         &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: resume.run,
-            change: Change::Finished(Outcome::Failed("thread not found".into())),
-        }),
+        Msg::Agent(AgentEvent::turn(
+            resume.run,
+            Change::Finished(Outcome::Failed("thread not found".into())),
+        )),
     );
     assert_eq!(update.effect, Effect::None);
     assert_eq!(app.current().unwrap().draft, "next");
@@ -1804,10 +1761,10 @@ fn pending_history_tools_expire_with_their_callers_turn() {
     assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
     rt.update(
         &mut app,
-        Msg::Agent(AgentEvent::Turn {
-            run: submit.run,
-            change: Change::Finished(Outcome::Interrupted),
-        }),
+        Msg::Agent(AgentEvent::turn(
+            submit.run,
+            Change::Finished(Outcome::Interrupted),
+        )),
     );
     assert!(rx.try_recv().unwrap().is_err());
     history(&mut rt, &mut app, 1, "old prompt", "late response");
@@ -1863,7 +1820,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
     let Effect::Agent(Action::Submit(work)) = composer(&mut rt, &mut app, "delegate this") else {
         panic!()
     };
-    let turn = |run, change| Msg::Agent(AgentEvent::Turn { run, change });
+    let turn = |run, change| Msg::Agent(AgentEvent::turn(run, change));
     let thread = |provider: &str, id: &str| ConversationRef {
         provider: provider.into(),
         native_id: id.into(),

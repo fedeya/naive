@@ -62,7 +62,7 @@ impl SharedLiveTurn {
         let outcome = self.0.outcome.take();
         let run = session.adopt(self.0, false)?;
         if let Some(outcome) = outcome {
-            session.apply(run, Change::Finished(outcome));
+            session.apply(run, Change::Finished(outcome), None);
         }
         Some(run)
     }
@@ -132,6 +132,10 @@ impl LiveTurn {
     }
 
     pub fn apply(&mut self, change: Change) {
+        self.apply_timed(change, None);
+    }
+
+    pub fn apply_timed(&mut self, change: Change, duration_ms: Option<u64>) {
         let Err(change) = self.turn.update(change) else {
             return;
         };
@@ -144,7 +148,7 @@ impl LiveTurn {
                 self.turn.settle_steer(result);
             }
             Change::Finished(outcome) => {
-                self.turn.stop_timer();
+                self.turn.stop_timer(duration_ms);
                 self.outcome = Some(outcome);
             }
             _ => {}
@@ -175,6 +179,14 @@ impl Action {
 }
 
 impl AgentEvent {
+    pub fn turn(run: RunId, change: Change) -> Self {
+        Self::Turn {
+            run,
+            change,
+            duration_ms: None,
+        }
+    }
+
     pub fn session(&self) -> SessionId {
         match self {
             Self::Title { session, .. } | Self::History { session, .. } => *session,
@@ -275,7 +287,7 @@ impl Session {
             let known = self.conversation.as_ref() == Some(&reference);
             let updated_at = self.updated_at;
             let started = self.turns[run.index].started;
-            self.apply(run, Change::Started(reference));
+            self.apply(run, Change::Started(reference), None);
             self.turns[run.index].started = started;
             if known {
                 self.updated_at = updated_at;
@@ -390,6 +402,22 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_duration_survives_reconnecting_before_completion() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("", Some(reference()));
+        let run = ws.adopt(id, live).unwrap();
+        assert!(ws.apply(AgentEvent::Turn {
+            run,
+            change: Change::Finished(Outcome::Completed),
+            duration_ms: Some(154_000),
+        }));
+        assert_eq!(
+            ws.get(id).unwrap().latest().unwrap().duration_ms,
+            Some(154_000)
+        );
+    }
+
+    #[test]
     fn an_adopted_turn_keeps_streaming_and_accepts_the_pending_answer() {
         let (_, live) = running();
         let (mut ws, id) = restored("Next idea", Some(reference()));
@@ -425,7 +453,7 @@ mod tests {
             },
             Change::Finished(Outcome::Completed),
         ] {
-            assert!(ws.apply(AgentEvent::Turn { run, change }));
+            assert!(ws.apply(AgentEvent::turn(run, change)));
         }
         let session = ws.get(id).unwrap();
         assert_eq!(session.turns[1].items[0].text, "Looking again");
@@ -484,10 +512,7 @@ mod tests {
         let (mut ws, id) = restored("", Some(reference()));
         let run = ws.adopt(id, live).unwrap();
         ws.load_history(id).unwrap();
-        ws.apply(AgentEvent::Turn {
-            run,
-            change: Change::Finished(Outcome::Completed),
-        });
+        ws.apply(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
         ws.apply(AgentEvent::History {
             session: id,
             conversation: reference(),
@@ -509,10 +534,10 @@ mod tests {
         let (mut ws, id) = restored(&saved, None);
         let run = ws.adopt(id, live).unwrap();
         assert_eq!(ws.get(id).unwrap().draft, "");
-        ws.apply(AgentEvent::Turn {
+        ws.apply(AgentEvent::turn(
             run,
-            change: Change::Finished(Outcome::Failed("Offline".into())),
-        });
+            Change::Finished(Outcome::Failed("Offline".into())),
+        ));
         assert_eq!(ws.get(id).unwrap().draft, "Hello");
 
         let (_, mut live) = running();
@@ -523,10 +548,7 @@ mod tests {
         let (mut ws, id) = restored("Faster", Some(reference()));
         let run = ws.adopt(id, live).unwrap();
         assert_eq!(ws.get(id).unwrap().draft, "");
-        ws.apply(AgentEvent::Turn {
-            run,
-            change: Change::Steered(Err("Busy".into())),
-        });
+        ws.apply(AgentEvent::turn(run, Change::Steered(Err("Busy".into()))));
         assert_eq!(ws.get(id).unwrap().draft, "Faster");
     }
 
@@ -560,13 +582,13 @@ mod tests {
         let turn = ws.get(id).unwrap().active_turn().unwrap();
         assert!(turn.requests[0].responding);
         assert_eq!(turn.items[1].info.status, ItemStatus::Completed);
-        ws.apply(AgentEvent::Turn {
+        ws.apply(AgentEvent::turn(
             run,
-            change: Change::Delta {
+            Change::Delta {
                 item: "a".into(),
                 text: "!".into(),
             },
-        });
+        ));
         assert_eq!(ws.get(id).unwrap().turns[0].items[0].text, "Looking!");
     }
 

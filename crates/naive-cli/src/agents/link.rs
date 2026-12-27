@@ -323,10 +323,7 @@ impl Links {
         names
             .latest
             .insert(run.session, (self.links.len(), there, run));
-        outcome.map(|outcome| AgentEvent::Turn {
-            run,
-            change: Change::Finished(outcome),
-        })
+        outcome.map(|outcome| AgentEvent::turn(run, Change::Finished(outcome)))
     }
 
     fn reader(
@@ -657,7 +654,7 @@ impl Reader {
     fn translate(&self, uuid: Uuid, mut event: AgentEvent) -> Option<AgentEvent> {
         let mut names = lock(&self.names);
         let session = names.sessions.get(&uuid).copied();
-        if let AgentEvent::Turn { run, change } = &event {
+        if let AgentEvent::Turn { run, change, .. } = &event {
             let there = run.index;
             let known = names
                 .runs
@@ -759,10 +756,10 @@ impl Reader {
             let names = lock(&self.names);
             for (run, (index, _)) in &names.runs {
                 if *index == self.index {
-                    events.push(Event::Agent(AgentEvent::Turn {
-                        run: *run,
-                        change: Change::Finished(Outcome::Failed(reason.into())),
-                    }));
+                    events.push(Event::Agent(AgentEvent::turn(
+                        *run,
+                        Change::Finished(Outcome::Failed(reason.into())),
+                    )));
                 }
             }
         }
@@ -867,7 +864,7 @@ mod tests {
         async fn change(&mut self, change: Change) {
             let mut run = self.run;
             run.index = 2;
-            let event = AgentEvent::Turn { run, change };
+            let event = AgentEvent::turn(run, change);
             let reply = Reply::Agent(self.uuid(), event);
             protocol::send(&mut self.old, &reply).await.unwrap();
         }
@@ -962,8 +959,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hosts_without_cache_checks_can_finish_their_turns_during_the_upgrade() {
-        for version in [3, 4, 5] {
+    async fn older_hosts_can_finish_their_turns_during_the_upgrade() {
+        for version in [3, 4, 5, 6] {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("a-1.agents");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -1044,7 +1041,7 @@ mod tests {
         let event = f.event().await;
         assert!(matches!(
             event,
-            AgentEvent::Turn { run, change: Change::Finished(Outcome::Failed(_)) } if run == f.run
+            AgentEvent::Turn { run, change: Change::Finished(Outcome::Failed(_)), .. } if run == f.run
         ));
         let lost = f.links.send(&f.app, "p".into(), Action::Interrupt(f.run));
         assert!(matches!(*lost.unwrap_err(), AgentEvent::Turn { run, .. } if run == f.run));
