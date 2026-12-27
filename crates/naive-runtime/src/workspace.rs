@@ -50,6 +50,7 @@ fn window_snapshot(
     snapshot.set("resource", Resource::get(lua, app, view.resource)?)?;
     if matches!(view.resource, ResourceId::Conversation(_)) {
         snapshot.set("following", view.anchor.is_none())?;
+        snapshot.set("saved_turn", view.anchor.map(|a| a.turn + 1))?;
     }
     snapshot.set("zoomed", view.zoomed)?;
     snapshot.set("floating", view.floating)?;
@@ -738,13 +739,6 @@ impl Scene {
                 let view = lua.create_table()?;
                 view.set("key", doc.key.as_str())?;
                 view.set("height", source.bounds.height)?;
-                if let Some(session) = app.window_session(source.id) {
-                    view.set("revision", session.revision)?;
-                    view.set("history_revision", session.history_revision)?;
-                    if let Some(saved) = app.view_anchor(source.id, session.id) {
-                        view.set("saved", saved.turn + 1)?;
-                    }
-                }
                 if let Some((_, widths, views)) = jobs.iter_mut().find(|(job, _, _)| job == &f) {
                     widths.push(width);
                     views.push(view);
@@ -1192,7 +1186,6 @@ impl Workspace for Runtime {
         if scene.size != size
             || ((scene.data_dirty || scene.rows_dirty) && !scene.sources.is_empty())
         {
-            let mut position_changed = false;
             let before = app.current().map(|s| s.id);
             let lua = &self.lua;
             let previous = lua.remove_app_data::<Lists>();
@@ -1210,15 +1203,31 @@ impl Workspace for Runtime {
                 scene.prepare(lua, &self.lent, app)?;
                 rendering(lua, || scene.render(lua, app))?;
                 let focused = app.panels.owner(app.panel());
-                if before != app.current().map(|s| s.id)
+                let mut staged = None;
+                for doc in scene.sources.iter().filter_map(|s| s.document.as_ref()) {
+                    if doc.frame.get::<bool>("reflow")? {
+                        let views = match &staged {
+                            Some(views) => views,
+                            None => staged.insert(lua.create_table()?),
+                        };
+                        views.set(doc.key.as_str(), &doc.frame)?;
+                    }
+                }
+                if staged.is_some()
+                    || before != app.current().map(|s| s.id)
                     || scene.split_focus.is_some_and(|seen| seen != focused)
                 {
                     scene.reader_dirty = None;
-                    layout = Some(rendering(lua, || {
-                        scene.rebuild(lua, app, width, height, self.cell)
-                    })?);
-                    scene.prepare(lua, &self.lent, app)?;
-                    rendering(lua, || scene.render(lua, app))?;
+                    self.lent.set("staged_readers", staged)?;
+                    let next = (|| -> Result<Table> {
+                        let ctx =
+                            rendering(lua, || scene.rebuild(lua, app, width, height, self.cell))?;
+                        scene.prepare(lua, &self.lent, app)?;
+                        rendering(lua, || scene.render(lua, app))?;
+                        Ok(ctx)
+                    })();
+                    self.lent.set("staged_readers", Value::Nil)?;
+                    layout = Some(next?);
                 }
                 let token = lua.create_table()?;
                 if layout.is_some() || scene.sources.iter().any(|s| s.document.is_some()) {
@@ -1250,8 +1259,6 @@ impl Workspace for Runtime {
                         if let Some((session, anchor)) =
                             source.document.as_mut().and_then(|d| d.reading.take())
                         {
-                            position_changed |=
-                                app.view_anchor(source.id, session).is_some() != anchor.is_some();
                             app.read_window(source.id, session, anchor);
                         }
                     }
@@ -1278,7 +1285,7 @@ impl Workspace for Runtime {
                 })
                 .collect();
             scene.data_dirty = false;
-            scene.size = if position_changed { None } else { size };
+            scene.size = size;
             if let Err(error) = result {
                 app.notify(format!("Lua · {error}"));
                 app.panels.retain_views(None, |_| false);
@@ -1978,7 +1985,10 @@ pub(super) fn lend<R>(
         )?;
         lent.set(
             "revision",
-            scope.create_function(|_, id: usize| Ok(session(id)?.revision))?,
+            scope.create_function(|_, id: usize| {
+                let s = session(id)?;
+                Ok((s.revision, s.history_revision))
+            })?,
         )?;
         let result = call();
         lent.set("sessions", Value::Nil)?;

@@ -221,8 +221,9 @@ impl Part {
                 .map(|s| s.text.width())
                 .filter(|&n| n < width - gutter)
                 .unwrap_or(0);
-            let indent = gutter + inset;
-            let room = width - indent;
+            let padding = usize::from(item.code && width - gutter - inset > 2);
+            let indent = gutter + inset + padding;
+            let room = width - indent - padding;
             let mut text = l.text.as_str();
             if line > 0
                 && item.expanded.is_some()
@@ -288,6 +289,9 @@ impl Part {
                         .clone()
                         .unwrap_or_else(|| blank(inset)),
                     )
+                }
+                if padding > 0 {
+                    spans.push(blank(padding));
                 }
                 if let Some(fill) = &l.fill {
                     spans.push(Span {

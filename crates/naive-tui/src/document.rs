@@ -12,7 +12,8 @@ pub fn draw(
     hits: &mut Hits,
     palette: &Palette,
 ) {
-    frame.render_widget(Block::new().bg(palette.bg("panel")), area);
+    let background = view.background.as_deref().unwrap_or("panel");
+    frame.render_widget(Block::new().bg(palette.bg(background)), area);
     let Some(nav) = &view.navigation else { return };
     hits.bindings.push((
         panel,
@@ -40,7 +41,7 @@ pub fn draw(
                 palette.bg("selected")
             }
         } else {
-            palette.bg(row.line.background.as_deref().unwrap_or("panel"))
+            palette.bg(row.line.background.as_deref().unwrap_or(background))
         };
         let band = Rect::new(rect.x - row.extend, rect.y, rect.width + row.extend * 2, 1);
         frame.render_widget(Block::new().bg(bg), band);

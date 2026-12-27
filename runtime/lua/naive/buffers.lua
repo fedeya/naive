@@ -208,8 +208,16 @@ return function(lent, entry_for)
     end
   end
 
+  function lent.resume_motion(ctx, result)
+    if not result or result.kind ~= "motion" then return end
+    local frame = find(ctx.reader.id)
+    if frame and frame.valid() and frame.revision == ctx.revision and same(frame.reader.cursor, ctx.cursor) then
+      return frame
+    end
+  end
+
   function ui.document_state(key)
-    local frame = find(key)
+    local frame = lent.staged_readers and lent.staged_readers[key] or find(key)
     if frame then
       local reader = frame.reader
       return { buffer = frame.buffer, explicit = reader.explicit, top_index = reader.top and reader.top.index, follow = reader.follow, top = position(reader.top),
@@ -260,7 +268,7 @@ return function(lent, entry_for)
     slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
   end
 
-  local function search_pages(next_page, view, opts, query, from, frame, cell)
+  local function search_pages(next_page, view, opts, query, from, frame, cell, doc)
     local left = opts.count or 1
     local search = { backward = opts.backward, case = opts.case, wrap = false }
     local seen = {}
@@ -285,17 +293,17 @@ return function(lent, entry_for)
           if wrapped and seen[1] and same(match, seen[1].match) then
             local result = seen[(left - 1) % #seen + 1]
             result.match.wrapped = true
-            result.select()
+            result.select(doc)
             return result.match
           end
           match.wrapped = wrapped
-          if not view:first(match.item) then
+          if parents[match.item] and not view:first(match.item) then
             match.open = {}
             local id = parents[match.item]
             while id do match.open[id], id = false, parents[id] end
           end
           if left == 1 then
-            select_page()
+            select_page(doc)
             return match
           end
           seen[#seen + 1] = { match = match, select = select_page }
@@ -307,7 +315,7 @@ return function(lent, entry_for)
     if #seen > 0 and opts.wrap ~= false then
       local result = seen[(left - 1) % #seen + 1]
       result.match.wrapped = true
-      result.select()
+      result.select(doc)
       return result.match
     end
   end
@@ -316,7 +324,8 @@ return function(lent, entry_for)
     local buffer = node.buffer
     local data = model(buffer)
     local slot = slots[key]
-    local prior = slot and slot.readers[buffer]
+    local staged = lent.staged_readers and lent.staged_readers[key]
+    local prior = staged and staged.buffer == buffer and staged.native or slot and slot.readers[buffer]
     local jump = node.navigate
     local restoring
     if opts.saved and node.restore and not jump and (not prior or slot.restoring == buffer) then
@@ -331,7 +340,7 @@ return function(lent, entry_for)
     local policy = prior and policies[prior]
     if policy and reader.anchor and not reader.moved then policies[view] = policy end
     local at, start = reader.cursor and reader.cursor.index, reader.anchor and reader.anchor.index
-    local active = presented[key]
+    local active = staged or presented[key]
     serial = serial + 1
     local generation = active and active.buffer == buffer and active.valid()
       and active.reader.selected == reader.selected and active.reader.marked == reader.marked
@@ -347,6 +356,10 @@ return function(lent, entry_for)
       on_present = node.on_present, on_hidden = node.on_hidden, restoring = restoring,
       x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
+    if node.layout_key then
+      frame.layout_key = node.layout_key(reader.cursor, reader.anchor, reader.follow or reader.rows <= frame.height, reader.explicit)
+      frame.reflow = active and active.buffer == buffer and active.layout_key ~= frame.layout_key
+    end
     function frame.publish()
       retain(slots[key], frame)
       presented[key] = frame
@@ -400,6 +413,22 @@ return function(lent, entry_for)
       return copy(view, selected)
     end
     frame.valid, frame.maps = valid, data.maps
+    local function load(item, backward, count, offset)
+      assert(node.load and valid() and lent.pending(), "cannot load a document page")
+      node.load(item, backward, count, offset)
+      assert(frame.revision ~= data.revision, "page loader did not replace the deferred range")
+      local prior = view
+      view = lent.mount_reader(data.store, prior, {
+        width = frame.width, height = frame.height, cell = opts.cell,
+        filter = node.filter, follow = node.follow,
+      })
+      assert(not view:first(item), "page loader retained the unresolved range")
+      reader = view:state()
+      at, start = reader.cursor and reader.cursor.index, reader.anchor and reader.anchor.index
+      if reader.anchor then policies[view] = policies[prior] end
+      frame.native, frame.reader, frame.revision = view, reader, data.revision
+      retain(slots[key], frame)
+    end
     function frame.context(live)
       local valid = live or valid
       local target = position(reader.cursor)
@@ -407,6 +436,10 @@ return function(lent, entry_for)
       local win = host and lent.windows and naive.windows.get(host)
       local doc, opts_cell = {}, opts.cell
       local ctx
+      function doc:load(item, offset, count)
+        load(item, false, count or 1, offset or 0)
+        if updates[ctx] then updates[ctx].reader = view end
+      end
       function doc:next_item(p, count)
         assert(valid(), "stale document")
         return view:next_item(p, count)
@@ -426,10 +459,10 @@ return function(lent, entry_for)
       end
       function doc:find(query, opts)
         assert(valid(), "stale document")
-        if node.search_pages and ctx.mode ~= "o" then
+        if node.search_pages then
           local from = opts and opts.from or reader.cursor
-          local pages = node.search_pages(from, opts and opts.backward)
-          if pages then return search_pages(pages, view, opts or {}, query, from, frame, opts_cell) end
+          local pages = node.search_pages(from, opts and opts.backward, ctx.anchor ~= nil or ctx.mode == "o")
+          if pages then return search_pages(pages, view, opts or {}, query, from, frame, opts_cell, doc) end
         end
         if node.search_folds and ctx.mode ~= "o" then
           local folds, parents = node.search_folds()
@@ -577,6 +610,10 @@ return function(lent, entry_for)
     function spec.input(sequence, row, operator, resume, range)
       if not valid() or row and row.id ~= reader.selected then return end
       local result = lent.source_input(view, sequence)
+      while result and result.load do
+        load(result.load, result.backward, result.pages)
+        result = lent.source_input(view, sequence)
+      end
       if not valid() then return end
       if sequence == "za" or result and result.fold then
         row = view:row(at)

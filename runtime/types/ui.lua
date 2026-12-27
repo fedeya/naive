@@ -494,8 +494,11 @@
 ---@field position? fun(item: string, byte: integer): Naive.ReadingPosition? Translate the top of a conversation document to storage.
 ---@field restore? fun(saved: Naive.ReadingPosition): table?, boolean? Navigate on initial mount or defer with nil, true.
 ---@field margin? integer Symmetric horizontal inset in columns.
----@field prepare? fun(widths: integer[], draw: function, views: {key: string, height: integer, saved?: integer, revision?: integer, history_revision?: integer}[]) Called once per shared callback before mounting readers.
----@field search_pages? fun(from: Naive.DocumentPosition, backward?: boolean): (fun(): Naive.DocumentItem[]?, boolean, function)? Pages in search order, wrap flag and callback to include a matching page.
+---@field prepare? fun(widths: integer[], draw: function, views: {key: string, height: integer}[]) Called once per shared callback before mounting readers.
+---@field background? string Highlight for the document and its margins. Defaults to panel.
+---@field layout_key? fun(cursor: Naive.DocumentPosition?, anchor: Naive.DocumentPosition?, following: boolean, explicit: boolean): string? Recompose surrounding widgets when this key changes.
+---@field load? fun(item: string, backward: boolean, count: integer, offset?: integer) Replace requested pages in a deferred range.
+---@field search_pages? fun(from: Naive.DocumentPosition, backward?: boolean, selection?: boolean): (fun(): Naive.DocumentItem[]?, boolean, function)? Pages in search order, wrap flag and callback to include a matching page.
 ---@field search_folds? fun(): table<string,boolean>, table<string,string> Fold states to search and parent by item ID.
 ---@field cursorline? boolean Highlight the current display row in addition to the cursor cell. Defaults to false.
 ---@field on_link? fun(destination: string, row: Naive.DocumentRowPosition, column: integer) Handles clicks on inline destinations.

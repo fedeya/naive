@@ -332,6 +332,7 @@ pub struct Row {
 
 #[derive(Clone)]
 pub struct DocumentView {
+    pub background: Option<String>,
     pub margin: u16,
     pub top: usize,
     pub following: bool,

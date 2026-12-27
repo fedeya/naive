@@ -2,23 +2,28 @@ local ui = require("naive.ui")
 local projections = setmetatable({}, { __mode = "k" })
 local models = setmetatable({}, { __mode = "k" })
 local materialize
+local function ensure(state, doc, a, b)
+  local first, last = math.min(a, b), math.max(a, b)
+  for _, page in ipairs(state.pages) do
+    local start = math.max(page.first, first)
+    local finish = math.min(page.last, last)
+    if start <= finish then
+      doc:load(page.id, start - page.first, finish - start + 1)
+    end
+  end
+end
+
 local function seek(state, ctx, index)
   if index < 1 or index > state.total then
     return ctx:no_target()
   end
+  ensure(state, ctx.document, index, index)
   local t = state.at[index]
   if t and t.rows[1] then
     local first = ctx.document:item_bounds(t.rows[1].id)
     if first then
       state.targets[ctx.key] = index
-      return ctx:motion(first, "line", "inclusive")
-    end
-  elseif ctx.mode == "n" then
-    local snapshot = setmetatable({ jobs = {}, searching = true }, { __index = state })
-    t = materialize(snapshot, index, false, false)
-    if t.rows[1] then
-      state.targets[ctx.key] = index
-      ctx.reader:jump(t.rows[1].id)
+      ctx.reader:move(first)
       return ctx:handled()
     end
   end
@@ -105,14 +110,21 @@ local function maps(state)
         return seek(state, ctx, turn.index + step * left)
       end
       while state.rows[i + step] do
-        i = i + step
-        local id = state.rows[i].id
-        local p = ctx.document:item_bounds(id)
-        if p and (#key == 1 or turn ~= state.owner[id]) then
-          turn = state.owner[id]
-          left = left - 1
-          if left == 0 then
-            return ctx:motion(p, "line", "inclusive")
+        local page = state.rows[i + step]
+        if page.deferred then
+          local previous = state.rows[i].id
+          ctx.document:load(page.id, step > 0 and 0 or page.deferred - 1)
+          i = state.index[previous]
+        else
+          i = i + step
+          local id = state.rows[i].id
+          local p = ctx.document:item_bounds(id)
+          if p and (#key == 1 or turn ~= state.owner[id]) then
+            turn = state.owner[id]
+            left = left - 1
+            if left == 0 then
+              return ctx:motion(p, "line", "inclusive")
+            end
           end
         end
       end
@@ -128,6 +140,7 @@ local function maps(state)
     local first, last, covered = nil, nil, {}
     local start = all and 1 or turn.index
     local finish = all and state.total or math.min(state.total, turn.index + ctx.count - 1)
+    ensure(state, ctx.document, start, finish)
     for _, t in ipairs(state.order) do
       if t.index >= start and t.index <= finish then
         if t.pending then
@@ -144,21 +157,6 @@ local function maps(state)
     end
     if not first then
       return ctx:no_target()
-    end
-    if #covered < finish - start + 1 then
-      local revision, history = state.revision, state.history_revision
-      return ctx:range(first, last, "line", "inclusive", {
-        validate = function()
-          return state.revision == revision and state.history_revision == history
-        end,
-        export = function()
-          local turns =
-            naive.sessions.turns(state.session, { through = finish, last = finish - start + 1, output = spec.output })
-          if turns and #turns == finish - start + 1 then
-            return spec.read(turns, state.snapshot)
-          end
-        end,
-      })
     end
     local turns = {}
     for n, t in ipairs(covered) do
@@ -797,7 +795,7 @@ local function project(state, t, original)
 end
 
 local function publish(state, order, changes)
-  if changes and state.order and #order == #state.order then
+  if changes and state.page_total == state.total and state.order and #order == #state.order then
     local updated, stable = {}, true
     for _, t in ipairs(changes) do
       local old = state.at[t.index]
@@ -831,7 +829,26 @@ local function publish(state, order, changes)
   end
   local rows, index, owner, parents = {}, {}, {}, {}
   local updated, removed, inserted, moved = {}, {}, {}, {}
+  local pages, next_index = {}, 1
+  local function defer(last)
+    if next_index > last then
+      return
+    end
+    local id = ("pages/%d/%d"):format(next_index, last)
+    local page = state.rows[state.index[id]]
+      or { id = id, first = next_index, last = last, deferred = last - next_index + 1 }
+    pages[#pages + 1] = page
+    rows[#rows + 1] = page
+    index[id] = #rows
+    if not state.index[id] then
+      inserted[#inserted + 1] = { index = #rows, item = page }
+    end
+  end
   for _, t in ipairs(order) do
+    if t.index then
+      defer(t.index - 1)
+      next_index = t.index + 1
+    end
     for _, row in ipairs(t.rows) do
       local id = row.id
       rows[#rows + 1] = row
@@ -847,6 +864,8 @@ local function publish(state, order, changes)
       end
     end
   end
+  defer(state.total)
+  state.pages, state.page_total = pages, state.total
   local retained = {}
   for _, row in ipairs(state.rows) do
     if not index[row.id] then
@@ -959,7 +978,26 @@ function materialize(state, index, changed, resized)
   return t
 end
 
-local function pages(state, key, from, backward)
+local function load(state, id, backward, count, offset)
+  local page = state.rows[state.index[id]]
+  assert(page and page.deferred, "stale page")
+  local first = backward and page.last - count + 1 or page.first + (offset or 0)
+  assert(first >= page.first and count > 0 and first + count - 1 <= page.last, "invalid page range")
+  local snapshot = setmetatable({ searching = true }, { __index = state })
+  local order = { table.unpack(state.order) }
+  for index = first, first + count - 1 do
+    local t = materialize(snapshot, index, false, false)
+    state.at[index], state.turns[t.run], state.offsets[t.run] = t, t, t.offsets
+    order[#order + 1] = t
+  end
+  table.sort(order, function(a, b)
+    return a.index < b.index
+  end)
+  publish(state, order)
+  state.expanded = true
+end
+
+local function pages(state, key, from, backward, selection)
   if #state.order == state.total then
     return
   end
@@ -978,9 +1016,12 @@ local function pages(state, key, from, backward)
     offset = offset + 1
     local index = (n - 1) % state.total + 1
     local t = state.at[index] or materialize(snapshot, index, false, false)
-    return t.rows, n < 1 or n > state.total, function()
-      state.targets[key] = index
-    end
+    return t.rows,
+      n < 1 or n > state.total,
+      function(doc)
+        ensure(state, doc, selection and start or index, index)
+        state.targets[key] = index
+      end
   end
 end
 
@@ -1065,7 +1106,7 @@ local function sync(state, widths, views, sizes, version)
       return t and t.index
     end
     local height = view.height + 6
-    local top = read and owner(read.top) or view.saved
+    local top = read and owner(read.top) or state.saved[view.key]
     view.top = top or total
     local cursor = read and owner(read.cursor)
     local anchor = read and owner(read.anchor)
@@ -1087,10 +1128,19 @@ local function sync(state, widths, views, sizes, version)
     end
     local target = state.targets[view.key]
     if target and target <= total then
+      view.top = target
       include(target)
       fill(target - 1, -1, height)
       fill(target + 1, 1, height)
     end
+  end
+  if state.expanded then
+    for _, t in ipairs(state.order) do
+      if t.index <= total then
+        include(t.index)
+      end
+    end
+    state.expanded = nil
   end
   state.targets = {}
   table.sort(order, function(a, b)
@@ -1130,16 +1180,16 @@ local function prepare(state, widths, views)
   local sizes = table.concat(widths, ",")
   local api = naive.transcript
   local version = api._version(state.render)
-  local first = views[1]
-  local dirty = state.pending
+  local revision, history = naive.sessions.revisions(state.session)
+  local dirty = state.expanded
+    or state.pending
     or state.suspended
     or state.sizes ~= sizes
     or state.actions ~= api.actions
     or state.version ~= version
     or next(state.targets)
-    or not first.revision
-    or state.revision ~= first.revision
-    or state.history_revision ~= first.history_revision
+    or state.revision ~= revision
+    or state.history_revision ~= history
     or #state.views ~= #views
   if not dirty then
     for i, view in ipairs(views) do
@@ -1166,7 +1216,7 @@ local function prepare(state, widths, views)
     return
   end
   sync(state, widths, views, sizes, version)
-  state.revision, state.history_revision = first.revision, first.history_revision
+  state.revision, state.history_revision = revision, history
   state.views = views
 end
 
@@ -1192,6 +1242,7 @@ return function(area, opts)
       session = area.session.id,
       turns = {},
       targets = {},
+      saved = {},
       index = {},
       rows = {},
       jobs = {},
@@ -1227,42 +1278,61 @@ return function(area, opts)
     end
   end
   local key = win:key("naive.history")
+  state.saved[key] = win.saved_turn
   local function set_turn(index, selection)
-    local t = state.at and state.at[index]
-    if not t and not selection and index <= state.total then
-      return ui.document_action(key, function(ctx)
-        seek(state, ctx, index)
-      end)
-    end
-    if not t or not t.rows[1] then
+    if index > state.total or selection and selection > state.total then
       return false
     end
     return ui.document_action(key, function(ctx)
-      state.targets[key] = index
+      ensure(state, ctx.document, index, selection or index)
+      local t = state.at[index]
+      if not t or not t.rows[1] then
+        return
+      end
       local at = ctx.document:item_bounds(t.rows[1].id)
       if not at then
         return
       end
-      local from = selection and state.at[selection]
-      if from then
-        local start = ctx.document:item_bounds(from.rows[1].id)
-        ctx.reader:move(at, { anchor = start, shape = "line" })
+      if selection then
+        local from = state.at[selection]
+        local function last(turn)
+          for i = #turn.rows, 1, -1 do
+            local _, point = ctx.document:item_bounds(turn.rows[i].id)
+            if point then
+              return point
+            end
+          end
+        end
+        local start
+        if index >= selection then
+          start, at = ctx.document:item_bounds(from.rows[1].id), last(t)
+        else
+          start = last(from)
+        end
+        if start and at then
+          ctx.reader:move(at, { anchor = start, shape = "line" })
+        end
       else
+        state.targets[key] = index
         ctx.reader:move(at, { center = true })
       end
     end)
+  end
+  local function indicator(snapshot, cursor, anchor, following, explicit)
+    local turn = cursor and state.owner[cursor.item]
+    local mark = anchor and state.owner[anchor.item]
+    snapshot.following = following
+    snapshot.cursor = not following and (explicit or mark) and turn and turn.index or nil
+    snapshot.selection_start = mark and mark.index
+    return turn
   end
   local function reading(snapshot)
     local read = ui.document_state("@window:" .. snapshot.id .. ":naive.history")
     if not read or read.buffer ~= buffer then
       return
     end
-    snapshot.following = read.follow or read.rows <= read.height
-    local turn = read.cursor and state.owner[read.cursor.item]
-    local mark = read.anchor and state.owner[read.anchor.item]
+    local turn = indicator(snapshot, read.cursor, read.anchor, read.follow or read.rows <= read.height, read.explicit)
     local source = turn and turn.sources and turn.sources[read.cursor.item]
-    snapshot.cursor = not snapshot.following and (read.explicit or mark) and turn and turn.index or nil
-    snapshot.selection_start = mark and mark.index
     snapshot.anchor_turn = turn and turn.index
     snapshot.anchor_item = source and source.item
     snapshot.anchor_key = source and source.key
@@ -1339,8 +1409,17 @@ return function(area, opts)
     position = position,
     restore = restore,
     search_folds = search_folds,
-    search_pages = function(from, backward)
-      return pages(state, key, from, backward)
+    layout_key = function(...)
+      local snapshot = {}
+      indicator(snapshot, ...)
+      return require("naive.windows").position(snapshot)
+    end,
+    background = "base",
+    load = function(...)
+      load(state, ...)
+    end,
+    search_pages = function(from, backward, selection)
+      return pages(state, key, from, backward, selection)
     end,
     buffer = buffer,
     prepare = state.prepare,

@@ -38,13 +38,19 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
     let mut anchor = reader.anchor();
     let mut shape = reader.selection(at).map(|s| s.shape);
     let mode = shape.map_or(Mode::Normal, Mode::Visual);
-    let cmd = match keys {
-        mlua::Value::UserData(data) => data.take::<Resolved>()?.0,
+    let resolved;
+    let parsed;
+    let cmd = match &keys {
+        mlua::Value::UserData(data) => {
+            resolved = data.borrow::<Resolved>()?;
+            &resolved.0
+        }
         mlua::Value::String(keys) => {
             let Some(cmd) = grammar.reader_command(&keys.to_str()?, mode)? else {
                 return Ok(None);
             };
-            cmd
+            parsed = cmd;
+            &parsed
         }
         _ => return Ok(None),
     };
@@ -85,7 +91,7 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
             let range = if cmd.action == Op::Yank && shape.is_some() {
                 reader.selection(at)
             } else {
-                doc.resolve(&mut c, &cmd)
+                doc.resolve(&mut c, cmd)
             };
             let Some(range) = range else {
                 if cmd.argument.is_some()
@@ -96,6 +102,33 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
                 }
                 return Ok(None);
             };
+            let first = doc.segment(doc.position(at.min(range.span.start)).0).0;
+            let last = doc
+                .segment(doc.position(at.max(range.span.end).max(c.at)).0)
+                .0;
+            let backwards = c.at < at || range.span.start < at;
+            let parts = &reader.layout.parts[first..=last];
+            let page = if backwards {
+                parts.iter().rev().find(|p| p.item.deferred > 0)
+            } else {
+                parts.iter().find(|p| p.item.deferred > 0)
+            };
+            if let Some(page) = page {
+                if matches!(cmd.target, naive_client::modal::Target::Span { .. }) {
+                    return Ok(None);
+                }
+                out.set("load", &*page.item.id)?;
+                out.set("backward", backwards)?;
+                out.set(
+                    "pages",
+                    if matches!(cmd.target.primitive(), "first" | "last") && cmd.count == 0 {
+                        page.item.deferred
+                    } else {
+                        1
+                    },
+                )?;
+                return Ok(Some(out));
+            }
             if cmd.action == Op::Select {
                 anchor = Some(doc.normal(range.span.start));
                 shape = Some(range.shape);
@@ -363,6 +396,7 @@ impl Mount {
         );
         let drag_id = self.frame.get("drag_id")?;
         let mut view = DocumentView {
+            background: self.node.get("background")?,
             margin,
             top: reader.top.as_ref().map_or(0, |p| p.row),
             following: self.frame.get::<Table>("reader")?.get("follow")?,

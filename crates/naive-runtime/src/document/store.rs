@@ -83,6 +83,7 @@ pub(super) struct Item {
     pub has_media: bool,
     pub folded: bool,
     pub foldable: bool,
+    pub deferred: usize,
     pub gap: u8,
     pub padding_top: u8,
     pub padding_bottom: u8,
@@ -109,6 +110,7 @@ impl Item {
             has_media: _,
             folded,
             foldable,
+            deferred,
             gap: _,
             padding_top: _,
             padding_bottom: _,
@@ -121,6 +123,7 @@ impl Item {
             leaf,
         } = self;
         *id == other.id
+            && *deferred == other.deferred
             && *parent == other.parent
             && *table == other.table
             && *folded == other.folded
@@ -194,6 +197,20 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         }
         return Ok(Rc::clone(&block.0));
     }
+    if let Some(count) = t.get::<Option<usize>>("deferred")? {
+        if count == 0 || t.contains_key("lines")? || t.contains_key("parent")? {
+            return Err(Error::runtime("expected a nonempty deferred page range"));
+        }
+        return Ok(Rc::new(Item {
+            id: id(&t)?.into(),
+            deferred: count,
+            lines: vec![SourceLine {
+                id: "1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+    }
     let gap = t.get::<Option<u8>>("gap")?.unwrap_or_default();
     let padding_top = t.get::<Option<u8>>("padding_top")?.unwrap_or_default();
     let padding_bottom = t.get::<Option<u8>>("padding_bottom")?.unwrap_or_default();
@@ -226,6 +243,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         let (block, lines) = super::table::TableBlock::parse(&text)?;
         return Ok(Rc::new(Item {
             ready: None,
+            deferred: 0,
             gap,
             padding_top,
             padding_bottom,
@@ -367,6 +385,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
     Ok(Rc::new(Item {
         ready: None,
         code: false,
+        deferred: 0,
         end_byte: 0,
         expanded,
         gap,
@@ -590,6 +609,21 @@ impl UserData for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_ranges_keep_one_marker_until_loaded() -> Result<()> {
+        let lua = Lua::new();
+        let input: Table = lua.load(r#"return {id="logs", deferred=100000}"#).eval()?;
+        let page = parse(input.clone(), None)?;
+        assert_eq!(page.deferred, 100000);
+        assert_eq!(page.lines.len(), 1);
+        input.set("deferred", 0)?;
+        assert!(parse(input.clone(), None).is_err());
+        input.set("deferred", 1)?;
+        input.set("lines", lua.create_table()?)?;
+        assert!(parse(input, None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn prepared_items_validate_once_and_keep_their_identity() -> Result<()> {

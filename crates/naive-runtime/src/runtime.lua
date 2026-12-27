@@ -167,8 +167,9 @@ function lent.key_action(run, ctx, valid, finish)
   end
   local result, last = naive.commands._invoke_key(run, ctx)
   if valid then naive.ui.redraw() end
-  if not valid or valid() then
-    local apply = finish(ctx.reader and ctx.reader.result or result, last)
+  local current = ctx.reader and ctx.mode == "o" and lent.resume_motion(ctx, result) or nil
+  if not valid or valid() or current then
+    local apply = finish(ctx.reader and ctx.reader.result or result, last, current)
     if apply then apply() end
     if valid then lent.commit_reader(ctx) end
   end
@@ -843,6 +844,11 @@ end
 ---@param id Naive.SessionId
 ---@return integer
 function naive.sessions.revision(id)
+  local revision = assert(lent.revision, "sessions are only available while a callback runs")
+  return (revision(session_id(id)))
+end
+
+function naive.sessions.revisions(id)
   local revision = assert(lent.revision, "sessions are only available while a callback runs")
   return revision(session_id(id))
 end
