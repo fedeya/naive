@@ -212,6 +212,9 @@ headless!(preview, "runtime/tests/headless/preview.lua");
 headless!(review, "runtime/tests/headless/review.lua");
 headless!(plugins, "runtime/tests/headless/plugins.lua");
 headless!(sidebar, "runtime/tests/headless/sidebar.lua");
+headless!(session_lists, "runtime/tests/headless/session_lists.lua");
+headless!(request_list, "runtime/tests/headless/request_list.lua");
+headless!(document_lists, "runtime/tests/headless/document_lists.lua");
 headless!(worktrunk, "runtime/tests/headless/worktrunk.lua");
 headless!(example, "examples/headless.lua");
 

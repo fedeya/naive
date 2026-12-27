@@ -1,62 +1,28 @@
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 local organize = require("naive.sessions")
+local lists = require("naive.ui.rows")
 
 local M = {}
 
----@param state Naive.RowState
-function M.background(state)
-  return state.selected and "sidebar.selected" or state.active and "sidebar.current" or nil
-end
-
----@param spans Naive.Span[]
-local function cells(spans)
-  local total = 0
-  for _, span in ipairs(spans) do total = total + naive.str.width(span.text) end
-  return total
-end
-
----Put `right` against the edge and give the text what is left. A short row
----drops the last spans on the right first.
----@param left Naive.Span[]
----@param text Naive.Span
----@param right Naive.Span[]
----@param width integer
----@return Naive.Line
-function M.line(left, text, right, width)
-  local room = width - cells(left) - 1
-  local right_width = #right > 0 and cells(right) or 0
-  while #right > 0 and room - right_width - 1 < 8 do
-    right_width = right_width - naive.str.width(right[#right].text)
-    right[#right] = nil
-  end
-  if #right > 0 then room = room - right_width - 1 end
-  text.text = naive.str.truncate(text.text, math.max(1, room))
-  local spans = left
-  spans[#spans + 1] = text
-  if #right > 0 then
-    spans[#spans + 1] = ui.span(string.rep(" ", room - naive.str.width(text.text) + 1))
-    for _, span in ipairs(right) do spans[#spans + 1] = span end
-  end
-  return spans
-end
-
 ---A heading that folds the rows below it.
----@param target Naive.SessionSection|Naive.ProjectGroup
+---@param id string
+---@param target Naive.SessionSection|Naive.ProjectGroup|Naive.HostGroup
 ---@param label Naive.Span
 ---@param count integer
----@param state Naive.RowState
----@param opts? {indent?: string, right?: Naive.Span[]}
----@return Naive.ListRows
-function M.heading(target, label, count, state, opts)
+---@param opts? {indent?: string, right?: Naive.Span[], copy?: string} `right` shows while it is folded.
+---@return Naive.RowsRow
+function M.heading(id, target, label, count, opts)
   opts = opts or {}
-  local style = state.selected and "accent" or "muted"
   local folded = organize.folded(target)
-  local right = folded and opts.right or {}
-  local left = { ui.span((opts.indent or "") .. (folded and "▸ " or "▾ "), style), label }
   return {
-    background = M.background(state),
-    M.line(left, ui.span("  " .. count, style), right, state.width),
+    id = id,
+    prefix = { ui.span((opts.indent or "") .. (folded and "▸ " or "▾ "), "muted") },
+    text = { label },
+    trail = { ui.span("  " .. count, "muted") },
+    right = folded and opts.right or nil,
+    copy = opts.copy,
+    on_activate = function() organize.fold(target) end,
   }
 end
 
@@ -82,27 +48,84 @@ local function decorate(session, sessions, left, right)
   return table.move(right, 1, #right, #details + 1, details)
 end
 
+---@class Naive.SessionRow: Naive.RowsRow
+---@field project? string Key of the project that it belongs to.
+
+---The row of a session. Its ID is the session's as a string.
 ---@param session Naive.Session
----@param state Naive.RowState
 ---@param opts? {indent?: string, right?: Naive.Span[], sessions?: Naive.Session[]} Pass every session to add what plugins show.
----@return Naive.ListRows
-function M.session(session, state, opts)
+---@return Naive.SessionRow
+function M.session(session, opts)
   opts = opts or {}
   local settled = session.stage == "settled"
   local icon = conversation.icon(session)
   local nesting = session.parent and string.rep("  ", math.min(3, session.depth or 0)) .. "↳ " or ""
-  local left = {
-    ui.span(state.selected and "▸ " or session.active and "› " or "  ", "accent"),
+  local prefix = {
+    ui.span(session.active and "› " or "  ", "accent"),
     ui.span((opts.indent or "") .. nesting, "muted"),
     settled and ui.span(icon.text, "muted") or icon, ui.span(" "),
   }
   local right = opts.right or {}
-  if opts.sessions then right = decorate(session, opts.sessions, left, right) end
+  if opts.sessions then right = decorate(session, opts.sessions, prefix, right) end
+  local title = conversation.title(session)
   return {
-    background = M.background(state),
-    M.line(left, ui.span(conversation.title(session),
-      session.active and "sidebar.active" or settled and "muted" or "text"), right, state.width),
+    id = tostring(session.id), copy = title,
+    prefix = prefix, right = right,
+    text = { ui.span(title, session.active and "sidebar.active" or settled and "muted" or "text") },
+    background = session.active and "sidebar.current" or nil,
+    on_activate = function() naive.sessions.focus(session.id) end,
   }
+end
+
+local shared = naive.on_client(function()
+  return naive.resources.create {
+    title = "Sessions",
+    render = function(win) return ui.document { key = "body", buffer = win.primary } end,
+  }
+end)
+
+---Go back to every project, on the one that was alone.
+---@param ctx table
+---@param view Naive.RowsView
+function M.leave_root(ctx, view)
+  local rows = view.rows
+  if not rows.rooted then return end
+  organize.root()
+  if rows.root then view:jump(ctx, "project:" .. rows.root) end
+end
+
+local keys = {
+  sessions = {
+    ["."] = { function(row, _, view)
+      if not view.rows.rooted and row and row.project then organize.root(row.project) end
+    end, desc = "Show this project alone" },
+    ["-"] = { function(_, ctx, view) M.leave_root(ctx, view) end, desc = "Show every project" },
+  },
+  settled = {},
+}
+
+---Create the lists of a resource. Call it outside of rendering.
+---@param resource Naive.WindowResource
+function M.attach(resource)
+  for key, maps in pairs(keys) do lists.view(resource, key, maps):map() end
+end
+
+if shared then M.attach(shared) end
+
+---Mount a list of sessions in the workspace, or in the window of the context.
+---@param ctx Naive.Context|{window?: Naive.ResourceView}
+---@param key "sessions"|"settled"
+---@param rows Naive.SessionRow[]
+---@param opts Naive.DocumentMount
+---@return Naive.Node document
+---@return string reader Its key for `ui.document_state`.
+function M.mount(ctx, key, rows, opts)
+  local win = ctx.window
+  local view = lists.view(win and win.resource or shared, key)
+  opts.key, opts.reader = key, win and win:key(key) or key
+  opts.home, opts.cursorline = ctx.active and tostring(ctx.active), "sidebar.selected"
+  local reader = opts.reader
+  return view:document(rows, opts), reader
 end
 
 return M

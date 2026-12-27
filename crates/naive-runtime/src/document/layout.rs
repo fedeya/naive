@@ -206,10 +206,7 @@ impl Part {
                 can_fold = old.foldable;
                 continue;
             }
-            let inset = l
-                .prefix
-                .as_ref()
-                .map(|s| s.text.width())
+            let inset = Some(store::width(&l.prefix))
                 .filter(|&n| n < width - gutter)
                 .unwrap_or(0);
             let indent = gutter + inset;
@@ -270,15 +267,11 @@ impl Part {
                     );
                 }
                 if inset > 0 {
-                    spans.push(
-                        if byte == 0 {
-                            &l.prefix
-                        } else {
-                            &l.continuation
-                        }
-                        .clone()
-                        .unwrap_or_else(|| blank(inset)),
-                    )
+                    if byte == 0 {
+                        spans.extend_from_slice(&l.prefix)
+                    } else {
+                        spans.push(l.continuation.clone().unwrap_or_else(|| blank(inset)))
+                    }
                 }
                 if let Some(fill) = &l.fill {
                     spans.push(Span {

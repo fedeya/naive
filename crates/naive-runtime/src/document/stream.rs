@@ -67,7 +67,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
     SourceLine {
         id: (index + 1).to_string(),
         text,
-        prefix,
+        prefix: prefix.into_iter().collect(),
         continuation,
         actions,
         spans,

@@ -433,6 +433,11 @@ impl Reader {
             .transpose()?
             .flatten()
             .and_then(|id| layout.first(&id)));
+        if target.is_none()
+            && let Some(id) = opts.get::<Option<String>>("home")?
+        {
+            target = layout.first(&id)
+        }
         let top_offset = jump
             .map(|j| j.get::<Option<usize>>("top_offset"))
             .transpose()?

@@ -420,8 +420,10 @@ local function target()
   local session
   if not browsing then
     session = naive.sessions.list({ active = true })[1]
-  elseif math.type(cursor.id) == "integer" then
-    session = naive.sessions.list({ id = cursor.id })[1]
+  else
+    local at = naive.ui.document_state(cursor.list)
+    local id = at and at.cursor and math.tointeger(tonumber(at.cursor.item))
+    session = id and naive.sessions.list({ id = id })[1]
   end
   if session then return session end
   naive.notify(browsing and "Move to a session first" or "Open a session first")

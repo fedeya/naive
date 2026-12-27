@@ -36,19 +36,24 @@ end
 ---@param active integer
 local function sidebar(sessions, active)
   local ctx = { sessions = sessions, active = active, width = 40 }
-  local list = require("naive.components.sidebar")(ctx)
-  local lines = {}
-  for _, item in ipairs(list.items) do
-    local text = ""
-    local row = list.render(item, { width = 40, selected = false, active = false, focused = false })
-    for _, line in ipairs(row) do
-      for _, span in ipairs(line) do
-        text = text .. span.text
-      end
-    end
-    lines[#lines + 1] = { item.id, (text:gsub("%s+", " ")) }
+  local module = require("naive.session_rows")
+  local mount, items = module.mount, nil
+  module.mount = function(where, key, rows, opts)
+    items = rows
+    return mount(where, key, rows, opts)
   end
-  return lines, list
+  local view = require("naive.components.sidebar")(ctx)
+  module.mount = mount
+  assert(items and view[2].kind == "document")
+  local lines = {}
+  for _, item in ipairs(items) do
+    local text = ""
+    for _, part in ipairs { "prefix", "text", "trail", "right" } do
+      for _, span in ipairs(item[part] or {}) do text = text .. span.text end
+    end
+    lines[#lines + 1] = { tonumber(item.id) or item.id, (text:gsub("%s+", " ")) }
+  end
+  return lines, { items = items, heading = view[1][1].text()[1][1].text }
 end
 
 local function ids(lines)
@@ -112,7 +117,7 @@ t.describe("Sidebar", function()
     assert(lines[5][2]:find("2"), lines[5][2])
     t.eq("  Sessions  3", list.heading)
 
-    list.on_activate(list.items[5])
+    list.items[5].on_activate()
     t.eq({ "host:", "project:/work", "section:/work:Idle", 1, "host:studio" }, ids((sidebar(sessions, 1))))
   end)
 

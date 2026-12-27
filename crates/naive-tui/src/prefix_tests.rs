@@ -362,7 +362,7 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
         .hits
         .targets
         .iter()
-        .find(|(_, command)| matches!(command, Command::Activate(id, Some(naive_client::ItemId::Integer(0))) if app.panels.get(*id).is_some_and(|panel| panel.passive)))
+        .find(|(_, command)| matches!(command, Command::Activate(id, Some(naive_client::ItemId::Integer(0))) if app.panels.get(*id).is_some_and(|panel| panel.key.as_deref() == Some("tabs"))))
         .unwrap()
         .0;
     tx.try_send(Input::Event(

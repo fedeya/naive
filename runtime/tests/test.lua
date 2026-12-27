@@ -18,6 +18,7 @@ local prefix = ""
 ---@field preview_y? integer
 
 ---@class TestPane
+---@field key? string
 ---@field spans? {text: string, style: string, clickable: boolean}[]
 ---@field bounds TestBounds
 ---@field focused boolean

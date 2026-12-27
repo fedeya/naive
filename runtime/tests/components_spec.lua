@@ -10,9 +10,13 @@ naive.keymap.del("n", "<prefix>n", { default = true })
 
 t.it("keeps the sidebar at 30 cells across terminal sizes", function(app)
   app:open("/work")
-  t.eq(30, app:panes(80, 24)[1].bounds.width)
-  t.eq(30, app:panes(100, 24)[1].bounds.width)
-  t.eq(30, app:panes(200, 24)[1].bounds.width)
+  for _, width in ipairs { 80, 100, 200 } do
+    local heading, button, list = table.unpack(app:panes(width, 24), 1, 3)
+    t.eq({ x = 0, y = 0, width = 27, height = 1 }, heading.bounds)
+    t.eq({ x = 27, y = 0, width = 3, height = 1 }, button.bounds)
+    t.eq({ x = 0, y = 1, width = 30, height = 22 }, list.bounds)
+    t.eq("sessions", list.key)
+  end
 end)
 
 t.it("allows hiding and replacing default components", function(app)

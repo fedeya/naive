@@ -68,7 +68,7 @@ pub(super) struct SourceLine {
     pub text: String,
     pub spans: Vec<Span>,
     pub version: Option<Version>,
-    pub prefix: Option<Span>,
+    pub prefix: Vec<Span>,
     pub continuation: Option<Span>,
     pub fill: Option<Span>,
 }
@@ -160,6 +160,18 @@ pub(super) fn span(t: Table) -> Result<Span> {
 }
 fn part(t: &Table, k: &str) -> Result<Option<Span>> {
     t.get::<Option<Table>>(k)?.map(span).transpose()
+}
+
+/// Decoration outside the source, from one span or an array of them.
+pub(super) fn decoration(value: Option<Table>) -> Result<Vec<Span>> {
+    match value {
+        None => Ok(vec![]),
+        Some(t) if t.contains_key("text")? => Ok(vec![span(t)?]),
+        Some(t) => t.sequence_values().map(|s| span(s?)).collect(),
+    }
+}
+pub(super) fn width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| s.text.width()).sum()
 }
 
 struct Block(Rc<Item>);
@@ -289,12 +301,12 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             Value::String(s) => Some(Version::Text(s.to_str()?.to_string())),
             _ => return Err(Error::runtime("expected a string or integer version")),
         };
-        let prefix = part(&row, "prefix")?;
+        let prefix = decoration(row.get("prefix")?)?;
         let continuation = part(&row, "continuation")?;
         let fill = part(&row, "fill")?;
         if continuation
             .as_ref()
-            .is_some_and(|c| Some(c.text.width()) != prefix.as_ref().map(|p| p.text.width()))
+            .is_some_and(|c| prefix.is_empty() || c.text.width() != width(&prefix))
         {
             return Err(Error::runtime("expected equal prefix widths"));
         }

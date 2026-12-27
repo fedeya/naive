@@ -208,6 +208,10 @@ Press `Enter` on a heading or click it to fold or unfold it. Folds last until yo
 | `[p` / `]p` | Unfold the previous or next project and fold the rest. You stay in the same session. |
 | `.` in Sessions | Show only the project under the cursor. Its name moves to the top, and the other projects share the row **‹ Projects** with their counts. |
 | `-` in Sessions | Go back to every project. `Enter` on **‹ Projects** does the same. |
+| `/` or `?` in Sessions | Search the titles and headings of the list, except what is folded. `n` and `N` repeat the search. |
+| `yy`, or `V` and `y`, in Sessions | Copy the titles of sessions, projects and computers, one per line, without marks or counts. |
+
+Sessions and Settled are documents, so the other [Vim motions and selections](ui.md#shared-read-only-documents) work too. Drag with the mouse to copy part of a title. When you leave the list, its cursor returns to the current session.
 
 The view follows you when you open a session of another project, and stays where it is while you move within one. `[s` and `]s` go through the session rows on screen, so folding a section or a project takes its sessions out of the rotation.
 
@@ -590,7 +594,7 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `x` | `turn.interrupt` | Interrupt the active turn. |
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
 | `<leader>ay` | `naive.requests.approve` | Approve the first request if it offers that action. |
-| `n` or `<leader>an` | `naive.requests.decline` | Decline the first request if it offers that action. In a document, `n` repeats the [last search](ui.md#shared-read-only-documents) instead. |
+| `n` or `<leader>an` | `naive.requests.decline` | Decline the first request if it offers that action. In a document, including Sessions, `n` repeats the [last search](ui.md#shared-read-only-documents) instead. |
 | `/` / `?` | `naive.search.forward` / `naive.search.backward` | Search the focused document. `n` and `N` move between matches. |
 | `<leader>ag` | `pickers.agent` | Choose the agent for a session without a conversation. |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | `pickers.options(id)` | Choose the model, reasoning or permissions for the current session. |

@@ -59,12 +59,14 @@ async fn a_lua_backend_and_the_default_picker_exchange_an_arbitrary_action() {
                 }
                 assert_eq!(turn.requests[0].kind, "choice");
                 let panes = rt.compose(&mut app, 110, 20);
-                assert!(panes.iter().filter_map(|p| p.list.as_ref()).any(|list| {
-                    list.heading
-                        .as_deref()
-                        .is_some_and(|s| s.contains("Format the prompt"))
-                        && list.rows.len() == 2
-                }));
+                let request = panes
+                    .iter()
+                    .position(|p| app.panels.get(p.id).is_some_and(|p| p.title == "Requests"));
+                let request = request.unwrap();
+                let heading = panes[request - 1].text.as_ref().unwrap();
+                let title = &heading.lines[0].spans[0].text;
+                assert!(title.contains("Format the prompt"), "{title}");
+                assert_eq!(panes[request].document.as_ref().unwrap().rows.len(), 2);
                 assert_eq!(
                     run(&mut rt, &mut app, window_key(&config.keymap, "n")),
                     Effect::None

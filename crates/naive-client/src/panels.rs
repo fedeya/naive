@@ -63,6 +63,8 @@ pub struct ListState {
     pub cursor: Option<ItemId>,
     /// The other end of a visual selection.
     pub anchor: Option<ItemId>,
+    /// The session to preload while the cursor rests on its item.
+    pub prefetch: Option<SessionId>,
     /// Where the cursor was last drawn, in case its item goes away.
     pub position: usize,
     /// Actual row of the cursor in the last frame.
@@ -339,8 +341,10 @@ impl Panels {
         visual_keys: Vec<String>,
         cursor: Option<ItemId>,
         anchor: Option<ItemId>,
+        prefetch: Option<SessionId>,
     ) {
         if let Some(list) = self.list_mut(id) {
+            list.prefetch = prefetch;
             list.document = Some(generation);
             list.visual_keys = visual_keys;
             list.cursor = cursor;

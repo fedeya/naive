@@ -40,6 +40,7 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         active: count.checked_sub(1),
         previous: None,
     });
+    app.keymap = config.keymap;
     let mut runtime = config.runtime;
     let load = run(&mut runtime, &mut app, first);
     if count > 0 {
@@ -188,23 +189,20 @@ fn a_failed_load_shows_the_reason_and_does_not_retry_by_itself() {
 
 #[test]
 fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
-    use naive_client::ItemId::Integer;
-
     let order = |runtime: &mut Runtime, app: &mut App| {
         let panes = runtime.compose(app, 100, 20);
-        let sidebar = panes[0].list.as_ref().unwrap();
+        let (_, sidebar) = document_pane(panes, app, "sessions").unwrap();
         sidebar
             .rows
             .iter()
-            .map(|row| row.key.clone())
-            .filter(|key| matches!(key, Integer(_)))
+            .filter_map(|row| row.geometry.item.parse::<i64>().ok())
             .collect::<Vec<_>>()
     };
     let (mut runtime, mut app, _) = restored(3);
     let first = app.sessions()[0].id;
     let second = app.sessions()[1].id;
     run(&mut runtime, &mut app, Command::Focus(first));
-    assert_eq!(order(&mut runtime, &mut app), [3, 2, 1].map(Integer));
+    assert_eq!(order(&mut runtime, &mut app), [3, 2, 1]);
 
     run(
         &mut runtime,
@@ -215,11 +213,11 @@ fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
         },
     );
     run(&mut runtime, &mut app, Command::Focus(second));
-    assert_eq!(order(&mut runtime, &mut app), [1, 3, 2].map(Integer));
+    assert_eq!(order(&mut runtime, &mut app), [1, 3, 2]);
     let (mut reopened, _) = App::restore(app.saved_state());
     assert_eq!(
         order(&mut parse(ONE_PROJECT).unwrap().runtime, &mut reopened),
-        [1, 3, 2].map(Integer)
+        [1, 3, 2]
     );
 }
 
@@ -364,19 +362,12 @@ fn turns_leave_out_tool_output_unless_requested() {
 /// The list of settled sessions at the bottom of the sidebar, when there is one.
 fn settled_list(runtime: &mut Runtime, app: &mut App) -> Option<naive_client::PanelId> {
     let panes = runtime.compose(app, 100, 24);
-    panes
-        .iter()
-        .find(|pane| {
-            pane.list.is_some()
-                && app.panels.get(pane.id).and_then(|p| p.local_key()) == Some("settled")
-        })
-        .map(|pane| pane.id)
+    document_pane(panes, app, "settled").map(|(id, _)| id)
 }
 
 /// The session rows from the top, without the headings of projects and
 /// sections. The heading of the settled list has the ID 0.
 fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
-    let bottom = settled_list(runtime, app);
     let panes = runtime.compose(app, 100, 24);
     let text = |line: &naive_ui::Line| {
         line.spans
@@ -384,16 +375,19 @@ fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
             .map(|s| s.text.as_str())
             .collect::<String>()
     };
-    let lists = [Some(panes[0].id), bottom];
     let mut rows = vec![];
-    for pane in panes.iter().filter(|pane| lists.contains(&Some(pane.id))) {
-        for row in &pane.list.as_ref().unwrap().rows {
-            let id = match &row.key {
-                naive_client::ItemId::Integer(id) => *id,
-                naive_client::ItemId::Text(key) if key == "section" => 0,
-                _ => continue,
+    for key in ["sessions", "settled"] {
+        let view = document_pane(panes, app, key);
+        assert!(view.is_some() || key == "settled");
+        for row in view.iter().flat_map(|(_, view)| &view.rows) {
+            let id = match &*row.geometry.item {
+                "section" => 0,
+                item => match item.parse() {
+                    Ok(id) => id,
+                    Err(_) => continue,
+                },
             };
-            rows.push((id, row.lines.iter().map(text).collect::<String>()));
+            rows.push((id, text(&row.line)));
         }
     }
     rows
@@ -440,10 +434,16 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     assert_eq!(active(&app), 3);
     history(&mut runtime, &mut app, 3, "hello", "hi");
     let list = settled_list(&mut runtime, &mut app).unwrap();
-    let heading = Command::Activate(list, Some(naive_client::ItemId::Text("section".into())));
-    run(&mut runtime, &mut app, heading.clone());
+    let heading = |runtime: &mut Runtime, app: &mut App| {
+        let panes = runtime.compose(app, 100, 24);
+        let (_, view) = document_pane(panes, app, "settled").unwrap();
+        Command::ClickItem(list, row_of(view, "section").unwrap().key.clone(), 2)
+    };
+    let fold = heading(&mut runtime, &mut app);
+    run(&mut runtime, &mut app, fold);
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0, 2]);
-    run(&mut runtime, &mut app, heading);
+    let fold = heading(&mut runtime, &mut app);
+    run(&mut runtime, &mut app, fold);
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0]);
 
     let second = app.sessions()[1].id;
@@ -533,7 +533,7 @@ fn deleting_asks_first_and_keeps_the_other_ids() {
 
 #[test]
 fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
-    use naive_client::{ItemId, LastResult, Summary};
+    use naive_client::{LastResult, Summary};
     let (mut runtime, app, _) = restored(3);
     let mut state = app.saved_state();
     for (s, result) in state
@@ -547,7 +547,9 @@ fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
             result: Some(result),
         };
     }
+    let keymap = app.keymap;
     let (mut app, first) = App::restore(state);
+    app.keymap = keymap;
     run(&mut runtime, &mut app, first);
     let row = |runtime: &mut Runtime, app: &mut App, id: i64| {
         let rows = sidebar(runtime, app);
@@ -556,19 +558,12 @@ fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
     assert_eq!(ids(&mut runtime, &mut app), [2, 1, 3]);
     assert!(row(&mut runtime, &mut app, 2).contains('!'));
     assert!(row(&mut runtime, &mut app, 1).contains('✓'));
-    let list = runtime.compose(&mut app, 100, 24)[0].id;
+    let panes = runtime.compose(&mut app, 100, 24);
+    let (list, _) = document_pane(panes, &app, "sessions").unwrap();
     run(&mut runtime, &mut app, Command::FocusPanel(list));
-    run(
-        &mut runtime,
-        &mut app,
-        Command::SelectItem(list, ItemId::Integer(1)),
-    );
+    move_to(&mut runtime, &mut app, "sessions", "1");
     let skipped = app.prefetch_target().unwrap();
-    run(
-        &mut runtime,
-        &mut app,
-        Command::SelectItem(list, ItemId::Integer(2)),
-    );
+    move_to(&mut runtime, &mut app, "sessions", "2");
     assert_eq!(
         run(&mut runtime, &mut app, Command::Prefetch(skipped)),
         Effect::None
@@ -1327,14 +1322,9 @@ fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
         tick(&mut runtime, &mut app);
         let others = [(OTHER, Some(other))];
         finish_lookup_with(&mut runtime, &mut app, output, &others, "feature");
-        let rows = &runtime.compose(&mut app, 100, 24)[0]
-            .list
-            .as_ref()
-            .unwrap()
-            .rows;
-        let naive_client::ItemId::Text(section) = rows[1].key.clone() else {
-            panic!("{:?}", rows[1].key)
-        };
+        let panes = runtime.compose(&mut app, 100, 24);
+        let (_, view) = document_pane(panes, &app, "sessions").unwrap();
+        let section = view.rows[1].geometry.item.clone();
         let section = section.rsplit(':').next().unwrap().to_owned();
         (section, sidebar(&mut runtime, &mut app)[0].1.clone())
     };

@@ -316,6 +316,8 @@ impl Mount {
         opts.set("y", bounds.y)?;
         opts.set("width", bounds.width)?;
         opts.set("height", bounds.height)?;
+        let show = app.panel() == id;
+        opts.set("focused", show)?;
         if let Some(state) = app.panels.get(id).and_then(|p| p.list.as_ref()) {
             if let Some(ItemId::Integer(i)) = state.cursor {
                 opts.set("cursor", i)?
@@ -346,6 +348,14 @@ impl Mount {
         let layout = &reader.layout;
         let doc = &layout.source;
         let generation = self.frame.get("generation")?;
+        let prefetch = match self.node.get::<Option<Function>>("prefetch")? {
+            Some(f) if show => match &reader.state.cursor {
+                Some(at) => f.call::<Option<usize>>(&*layout.row(at.row).0.item.id)?,
+                None => None,
+            },
+            _ => None,
+        };
+        let prefetch = prefetch.and_then(|n| crate::runtime::session_id(app, n).ok());
         app.panels.document(
             id,
             generation,
@@ -360,13 +370,24 @@ impl Mount {
                 .anchor
                 .as_ref()
                 .map(|p| ItemId::Integer(layout.key(p.row))),
+            prefetch,
         );
+        let (cursorline, cursor_style) = match self.node.get::<Value>("cursorline")? {
+            Value::Nil => (false, None),
+            Value::Boolean(on) => (on, None),
+            Value::String(style) => (false, show.then(|| style.to_string_lossy())),
+            _ => {
+                return Err(Error::runtime(
+                    "expected a boolean or highlight name for cursorline",
+                ));
+            }
+        };
         let drag_id = self.frame.get("drag_id")?;
         let mut view = DocumentView {
             margin,
             top: reader.top.as_ref().map_or(0, |p| p.row),
             following: self.frame.get::<Table>("reader")?.get("follow")?,
-            cursorline: self.node.get("cursorline")?,
+            cursorline,
             drag_id,
             generation,
             navigation: None,
@@ -418,7 +439,6 @@ impl Mount {
             page_down: key(current + height),
         });
         let sel = reader.selection(at);
-        let show = app.panel() == id;
         let decorate = self.node.get::<Option<Function>>("decorate")?;
         for i in top..(top + height).min(doc.rows()) {
             let (segment, base, first_line) = doc.segment(i);
@@ -436,12 +456,13 @@ impl Mount {
                     cell.as_ref(),
                 ))?
             {
-                if (i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i))
-                    && let Some(s) = style.get::<Option<Table>>("suffix")?
-                {
-                    line.spans.push(store::span(s)?)
+                if i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i) {
+                    line.spans.extend(store::decoration(style.get("suffix")?)?)
                 }
                 crate::workspace::placements(&style, &mut line)?;
+            }
+            if i == current && cursor_style.is_some() {
+                line.background.clone_from(&cursor_style)
             }
             let matches = reader
                 .highlight

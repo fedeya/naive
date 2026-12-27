@@ -1007,7 +1007,7 @@ end
 
   - `ui.card.float(ctx, { child, rows = #lines, width = 64, title = ..., hints = ... })` returns a complete float view around a card. It adds blank rows where the screen allows them, so contents need no spacing of their own. It accepts the labels of a card, `max_height` and the position, `dim` and `background` of a float. Contents that overflow use every row unless you set `scroll = true`, which keeps the blank rows for contents with an `offset`. Read `view.rows` for the rows left for the contents, which is the page size when scrolling.
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` reserves one cell around a child for its labels and border. Set `border` to `"none"`, `"single"`, `"rounded"` or `"double"`. It defaults to `"none"`, which leaves those cells blank. Labels and contents stay in place with every border. `style` colors the line. An unknown name is an error.
-- `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step, at)` receive the mouse. `at` has the pointer position `x`, `y` and the view's `width`, `height`, all in cells.
+- `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. In the workspace, `dim_with = "jobs"` dims styled lines together with the view of that key, so a heading stays the same color as the list below it. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step, at)` receive the mouse. `at` has the pointer position `x`, `y` and the view's `width`, `height`, all in cells.
 - `ui.markdown(text, width, opts)` wraps Markdown for `ui.text`. Set `bold = true` or map highlight groups with `styles = { ["markdown.code"] = "info" }`. For custom presentation, `naive.markdown.layout(text, width)` returns the same underlying layout used by messages and previews. Every row of a heading has its level in `line.heading`, so a plugin can restyle sections, list them or jump between them. GitHub alerts such as `> [!WARNING]` use the groups `markdown.note`, `markdown.tip`, `markdown.important`, `markdown.warning` and `markdown.caution`.
 - `naive.syntax.highlight(text, language, width?)` returns styled lines without padding or backgrounds. Omit the width for an inline command, or pass a width to wrap code by grapheme after highlighting. Unknown languages produce plain text.
 - `naive.diff.parse(patch)` returns one record per source line, including its original `text` with the sign, `kind`, and the file `path` when known. Additions carry `new_line`, deletions carry `old_line`, and context lines carry both when a hunk supplies coordinates. A staging view or a review plugin can match a location before drawing anything. The transcript shares the parser.
@@ -1568,7 +1568,7 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>` or `<Tab>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
 
-**Preparing shared documents.** A live report and a conversation can both need the final viewport widths before they can queue layout. Lua cannot infer these from the outer window when a document shares a split with other widgets. Pass the same `prepare(widths, draw)` function on each `ui.document` mount to receive all its inner column counts once before the readers mount. Update the buffer there and use `draw(callback, ...)` to run projection hooks with the usual rendering restrictions. A `margin` reserves columns on either side. Use `win:view(document)` to place a document of the same resource in a native conversation slot, for example a transcript or a custom conversation outline. It retains the window's focus identity. Read `ui.document_state(win:key("body"))` for the presented buffer, cursor, anchor, top, follow state, display row count and viewport size, or nil when absent.
+**Preparing shared documents.** A live report and a conversation can both need the final viewport widths before they can queue layout. Lua cannot infer these from the outer window when a document shares a split with other widgets. Pass the same `prepare(widths, draw)` function on each `ui.document` mount to receive all its inner column counts once before the readers mount. Update the buffer there and use `draw(callback, ...)` to run projection hooks with the usual rendering restrictions. A `margin` reserves columns on either side. Use `win:view(document)` to place a document of the same resource in a native conversation slot, for example a transcript or a custom conversation outline. It retains the window's focus identity. Read `ui.document_state(win:key("body"))` for the presented buffer, whether the reader is `focused`, its cursor, anchor, top, follow state, display row count and viewport size, or nil when absent.
 
 Use `naive.buffers.prepare_item(item)` inside `pcall` to validate and snapshot an individual item before publishing a batch. Pass the result directly to `replace`, `patch` or a resolver. Lua cannot check the native source, style and media rules itself. A conversation can recover one invalid turn and a test report can recover one invalid result without parsing the good rows twice. The snapshot retains the original content, ID and parent. The buffer still checks ordering and duplicate IDs when applying the batch. For a lazy item, prepare the resolved contents inside the callback.
 
@@ -1641,9 +1641,9 @@ tests:replace {
 - A line supplies `text`, `spans` or `media`. The concatenated span text is its source. A span carries a style, bold and italic. Use equal-width `gutter.open`, optional `closed` and optional `leaf` spans. Continuations align under the text. Gutters and preview suffixes stay outside the source.
 - Give a child the ID of an earlier item as `parent`. Closing a parent hides descendants and preserves each child's fold. `folded` supplies a default until that reader sets a value. With `preview`, closing an item shows only its first display row and adds the supplied suffix if content is hidden. Commands see only the visible prefix. Open the item before copying its entire text. A linewise yank that includes a preview reports that limitation. Use `foldable = false` for multiline text without a fold action.
 - `wrap_words` lets the shared grapheme index prefer spaces without losing their bytes. For prose in Epic, Review comments or Inbox details, `ui.markdown(text, nil, { logical = true })` returns styled source lines without wrapping or code margins. This mode ignores width. The Markdown parser supplies the strings `prefix` and `continuation` for quotes and lists, and marks horizontal rules with `rule = true`. Tables use labeled records at every width to keep cell order stable.
-- A document line can supply a `prefix` span, an equal-width `continuation` span (spaces by default) and, for an empty line, a one-cell `fill` span repeated to the reader's width. Epic turns the Markdown strings into muted spans and uses `ui.span("─", "muted")` for rule fills. Only source text goes into the register.
+- A document line can supply a `prefix` span or an array of them, an equal-width `continuation` span (spaces by default) and, for an empty line, a one-cell `fill` span repeated to the reader's width. Epic turns the Markdown strings into muted spans and uses `ui.span("─", "muted")` for rule fills. Only source text goes into the register.
 - Use `ui.document_row(win:key("body"), target)` to anchor a float to a document item or [position](#text-mappings), for example a reply or a review comment. It returns the zero-based screen coordinates `x` and `y` of the first row of an item or the row of a position and the document’s `width` in cells. It returns nil when that row is offscreen, folded away or absent from the presented layout. Capture the qualified key in the window renderer and look up the row in the float renderer so wrapping and resizing move the float with its item.
-- Set `activate_on_click = true` on `ui.document` to invoke a normal `<CR>` function mapped with `target = "item"` when clicking a row in normal mode. The callback receives the clicked item and the byte at the start of that row. A click also supplies the panel column as `ctx.column`. Use `ctx.reader:fold(id, not ctx.reader:folded(id))` to toggle a group.
+- Set `activate_on_click = true` on `ui.document` to invoke a normal `<CR>` function mapped with `target = "item"` when clicking a row in normal mode. Add `focus_on_click = false` to leave the focus and the cursor where they are, for example in a list beside the work it opens. The callback receives the clicked item and the byte at the start of that row. A click also supplies the panel column as `ctx.column`. Use `ctx.reader:fold(id, not ctx.reader:folded(id))` to toggle a group.
 
 A plugin can move to a hidden item in a different document. For example, an Inbox can open a folded group and select a decision when the user follows a link. Store the request on the destination window and pass the same table on subsequent frames. Each new table applies once when that reader is published. The optional `folds` map uses true for closed. Add `reset = true` to clear previous fold overrides. Omitting `item` applies the folds without requesting a cursor move. A missing item or one still hidden after applying the folds consumes the request silently. Open its ancestors and issue a fresh request to retry.
 
@@ -1656,8 +1656,33 @@ return ui.document { key = "body", buffer = inbox, navigate = win.state.jump }
 ```
 
 - Use `filter(item_id)` on a document mount to include different parts of the same snapshot in each reader. Returning false hides the item and its descendants. Keep the predicate pure and replace the function when the choice changes. The reader checks selection endpoints and covered lines again when the filter changes.
-- Use `decorate(position, width, cell)` on the document for visible-row decoration. It can return a table with `background`, `pixels`, `graphics` or a `suffix` span. The suffix appears after the last wrap if space permits and stays outside the source. Use it for a running clock or live job status.
+- Use `decorate(position, width, cell)` on the document for visible-row decoration. It can return a table with `background`, `pixels`, `graphics` or a `suffix`, which is a span or an array of them. The suffix appears after the last wrap if space permits and stays outside the source. Use it for a running clock or live job status.
 - Use `export_lines(lines)` on the document to format a linewise yank, for example a patch or tab-separated table. Each entry gives the logical `item`, `line` and `text`. Return a string or nil to cancel. Character and block copies use source bytes. Set a buffer line's `version` when export metadata can change independently of those bytes. A changed version within a selection invalidates it on refresh. An object can supply [its own export](#structured-exports), which takes priority.
+
+**Lists that point at something current.** A list of sessions or running jobs usually has one row that matters while you work elsewhere. Pass its item ID as `home`. The cursor starts there, follows it when it changes and returns to it when the reader loses the focus. Until then you can browse freely. An ID that the reader does not show leaves the cursor alone. If the rows lead to sessions, `prefetch = function(item) return session_id end` preloads that conversation while the cursor rests on the row. Return nil for other rows.
+
+For rows of one line, [`naive.ui.rows`](../runtime/lua/naive/ui/rows.lua) handles the mapping, truncation, right-aligned details and clean copies that a list needs. The sidebar and the pending requests use it. Create the view in an action and describe the rows while rendering.
+
+```lua
+local lists = require("naive.ui.rows")
+local jobs = naive.resources.create { title = "Jobs", render = function() end }
+local view = lists.view(jobs, "list", {
+  x = { function(row) if row then cancel(row.id) end end, desc = "Cancel job" },
+})
+view:map()
+
+local function panel()
+  local rows = {}
+  for _, job in ipairs(running) do
+    rows[#rows + 1] = {
+      id = job.id, copy = job.name,
+      prefix = { ui.span("● ", "accent") }, text = { ui.span(job.name) }, right = { ui.span(job.elapsed, "muted") },
+      on_activate = function() open(job) end,
+    }
+  end
+  return view:document(rows, { key = "jobs", cursorline = "selected" })
+end
+```
 
 **Media lines.** Use one line for each chart, image or thumbnail. A media line has a single position at byte zero. `j` and `k` cross a block that fits in the viewport in one step each way and reveal all of it. In a taller block, each step reveals the next viewport of rows before leaving it, so a 22-row image in a 10-row pane takes three stops. `gj`, `gk` and operators such as `dgj` always treat the block as a single line. The wheel scrolls through its rows. Logical jumps reveal the image up to the viewport height. Clicking any strip targets the same line. The optional single-line UTF-8 `alt` defaults to an empty string. Yanks, selection copies and `export_lines` receive it once. Byte operations such as `slice` see an empty source line.
 
@@ -1683,7 +1708,7 @@ Supply positive integer pixel dimensions and a `max_rows` from 1 to 1000. The op
 
 Decoration receives the one-based `pos.row_index` within the media line, even when the top is clipped. Cache strips by available columns and both pixel dimensions of `cell`, including `nil` for text. Load and decode outside rendering. See [Review](../runtime/lua/naive/review/images.lua) for a bounded cache.
 
-**Text commands.** A document inherits the draft’s text commands without a key handler. A focused reader shows its character cursor from the first frame. Set `cursorline = true` on a mount to highlight its current display row as well. Epic and Review enable this. The default is false. The reader checks buffer actions for the current mode, then explicit global actions, then its own defaults. For example, a local `gq`, a global `gx` and native `gg` can share a prefix. With `naive.g.mapleader = ","`, a normal mapping for `<leader>g` takes precedence over reverse find. Here is a local visual action.
+**Text commands.** A document inherits the draft’s text commands without a key handler. A focused reader shows its character cursor from the first frame. Set `cursorline = true` on a mount to highlight its current display row as well. Epic and Review enable this. Pass the name of a highlight group instead to use its background and only while the reader has the focus. The default is false. The reader checks buffer actions for the current mode, then explicit global actions, then its own defaults. For example, a local `gq`, a global `gx` and native `gg` can share a prefix. With `naive.g.mapleader = ","`, a normal mapping for `<leader>g` takes precedence over reverse find. Here is a local visual action.
 
 ```lua
 naive.keymap.set("x", "Q", function(ctx)
@@ -1731,7 +1756,7 @@ Lua owns projections, default keys, actions and clipboard policy. Inbox and Revi
 - Search ignores case unless the text has an uppercase letter. It wraps around the ends and says so. Enter with an empty field repeats the last search. Without a match the cursor stays in place.
 - It covers what the reader shows. That includes wrapped lines, table cells and image labels, and leaves out borders, gutters, link addresses that Naive adds and the contents of closed folds. A match has to fit in one logical line and one table cell.
 - Every reader keeps its own last search and highlighted matches, even when two readers share a buffer. Any other cursor movement clears the highlights and `n` brings them back. The highlight groups are `search` and `search.current`. `search.bar` colors the row where you type.
-- In a document `n` never answers a request. Use `<leader>an` there. Outside documents `n` still declines.
+- In a document `n` never answers a request. Use `<leader>an` there. The list of a pending request maps `n` to declining it, as its row says. Outside documents `n` still declines.
 
 [`naive.search`](../runtime/lua/naive/search.lua) is a plugin over the following calls. Replace a key globally with `naive.keymap.set`, or bind `require("naive.search").forward`, `backward`, `next` or `previous` elsewhere.
 
@@ -2140,7 +2165,7 @@ With `v` or `V`, the window selects whole turns. Use `j` and `k` to extend, `gg`
 
 ### Select rows in a list
 
-Modal keys act on the pane that has focus. In the [PR review](projects.md#review-a-pull-request), the sidebar or any plugin list, press `v`, extend with `j`, `k`, `gg`, `G` or a page jump, and copy with `y`. `yy` copies one row and `3yy` copies three. `o` exchanges ends and `Esc` leaves the selection without moving focus. A local shortcut acts on a single item, so shortcuts wait until the selection ends. Clicking a row, changing tabs or losing the first selected row also ends it.
+Modal keys act on the pane that has focus. In the [PR review](projects.md#review-a-pull-request) or any plugin list, press `v`, extend with `j`, `k`, `gg`, `G` or a page jump, and copy with `y`. `yy` copies one row and `3yy` copies three. `o` exchanges ends and `Esc` leaves the selection without moving focus. A local shortcut acts on a single item, so shortcuts wait until the selection ends. Clicking a row, changing tabs or losing the first selected row also ends it.
 
 A list copies its rows as displayed, without the padding they share. Give it a `copy(items)` function to return something else. The review copies the original patch lines without line numbers or wrapping. Use [`naive.ui.selection()`](#list-contract) in a mapping to work with the selected items.
 
@@ -2512,7 +2537,7 @@ local sessions = naive.resources.get_or_create { uri = "sessions://all", scope =
 naive.windows.open(sessions, { split = "right" })
 ```
 
-The default sidebar uses the root keys `sessions` and `settled`. Only explicitly opened windows qualify these keys. Use `win.state.sessions` and `win.state.settled` to identify their lists in a cursor snapshot.
+The default sidebar uses the root keys `sessions` and `settled`. Only explicitly opened windows qualify these keys. Use `win.state.sessions` and `win.state.settled` to identify them in a cursor snapshot. Both are [documents](#shared-read-only-documents), so `ui.document_state(key).cursor.item` holds the row under the cursor. A session's row has its ID as a string.
 
 This example keeps its rows and actions, makes it wider and shows the newest sessions first.
 
@@ -2539,9 +2564,19 @@ end
 
 Entries run in name order while the sidebar draws, so keep them quick and free of side effects. Set one to nil to remove it.
 
-`view.items` holds sessions and the [headings above them](projects.md#the-sidebar). A heading has a text `id` and a `kind` of `project`, `section` or `up`, so skip those if you replace `view.render`. The same page covers sections and groups of your own.
+The component returns a column with its heading and the document. To change what the rows are, set the [sections and groups](projects.md#the-sidebar) or write a component of your own on `naive.sessions.outline`. To change how a session looks, wrap `session` in [`naive.session_rows`](../runtime/lua/naive/session_rows.lua). This one marks the sessions that run on another computer.
 
-The settled sessions are a second list, the `settled` component, which the layout places below the sidebar. It returns `nil` while nothing is settled. Pass `settled = false` to leave it out. Both lists draw their rows with [`naive.session_rows`](../runtime/lua/naive/session_rows.lua), which a list of your own can use too.
+```lua
+local rows = require("naive.session_rows")
+local session_row = rows.session
+rows.session = function(session, opts)
+  local row = session_row(session, opts)
+  if session.host then table.insert(row.text, 1, naive.ui.span("@ ", "special")) end
+  return row
+end
+```
+
+The settled sessions are a second list, the `settled` component, which the layout places below the sidebar. It returns `nil` while nothing is settled. Pass `settled = false` to leave it out. Both lists build their rows with `naive.session_rows`, which a list of your own can use too.
 
 Use `naive.keymap.hint(fn)` or a built-in name such as `naive.keymap.hint("transcript.follow")` during rendering to show the configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The command line uses this to show the shortcut for each suggestion.
 
@@ -2621,7 +2656,7 @@ end
 - Set `title` for the status line, `heading` for an optional first line, and `button` with `on_button` for a clickable action. The button shares the heading row, aligned to the right. Only its text and any spaces you include are clickable.
 - Set `active` to highlight an item by ID. With `follow_active = true`, the cursor returns to the active item on blur or when the active ID changes.
 - The renderer receives `state.width`, `state.focused`, `state.selected`, `state.active` and `state.marked`, which is true for rows in a visual selection. The frontend shades those rows with `text.selected`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. Use any [highlight group](#colors-and-message-layout). Set `background` on the returned array of lines to override the entire row background. A line’s `background` shades that line when no row background, cursor or active highlight takes precedence. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
-- Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, and the arrow keys move one item at a time. The mouse wheel scrolls three single-line items per step, or at least one whole item for taller rows. `gg` and `G` jump to the first and last items. `Ctrl-u` and `Ctrl-d` move half a page, and `Ctrl-b` and `Ctrl-f` move a full page. A page counts complete items below the header row. Enter and a left click invoke the same callback. A click passes the zero-based column within the list as the second argument to `on_activate(item, column)`. Enter leaves it nil. Return an item ID synchronously from `on_activate` to focus the list and select that row. Global `[s` and `]s` cycle through the session rows of the bundled sidebar.
+- Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, and the arrow keys move one item at a time. The mouse wheel scrolls three single-line items per step, or at least one whole item for taller rows. `gg` and `G` jump to the first and last items. `Ctrl-u` and `Ctrl-d` move half a page, and `Ctrl-b` and `Ctrl-f` move a full page. A page counts complete items below the header row. Enter and a left click invoke the same callback. A click passes the zero-based column within the list as the second argument to `on_activate(item, column)`. Enter leaves it nil. Return an item ID synchronously from `on_activate` to focus the list and select that row. The bundled sidebar, Settled and pending requests are documents instead, with the [text commands](#shared-read-only-documents) of any reader. Global `[s` and `]s` cycle through the session rows of the bundled sidebar.
 - Optional `keys` map printable normal-mode sequences and `<Tab>` to callbacks while this list has focus. A local match takes precedence over a workspace binding. The callback receives the selected item, or nil for an empty list. Return an item ID synchronously to move the cursor on the next draw, including to a row you just expanded. Return nil to keep the cursor. For example, `keys = { ["]g"] = function(item) return item and item.next_group_id end }` can jump between groups in a session list. The [PR review](../runtime/lua/naive/review/init.lua) uses the same mechanism to jump between hunks.
 - Every list supports [visual selection](#select-rows-in-a-list). Optional `copy(items)` returns the text for a yank. By default, Naive joins the rendered rows. `naive.ui.selection(list?)` returns the selected `items`, or the one under the cursor, with the positions `cursor` and `anchor` in `all` and a `text(items)` function that applies `copy`. This function returns `nil` once the list is redrawn or unmounted, including when layout or row rendering fails. Ask for a fresh selection in each action.
 - Layout and render functions run synchronously. Keep them free of side effects and use action callbacks for changes. A layout or render error restores a fallback with a status notice, transcript, and prompt when a session is open. Start with `--clean` to bypass a broken user configuration.

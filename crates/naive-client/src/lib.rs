@@ -2056,18 +2056,7 @@ impl App {
         if self.view.float.is_some() {
             self.view.picker_target
         } else {
-            let panel = self.panels.get(self.panel())?;
-            if panel.local_key() != Some("sessions") {
-                return None;
-            }
-            let ItemId::Integer(n) = panel.list.as_ref()?.cursor.as_ref()? else {
-                return None;
-            };
-            Some(
-                self.sessions()
-                    .get(usize::try_from(*n).ok()?.checked_sub(1)?)?
-                    .id,
-            )
+            self.focused_list()?.prefetch
         }
     }
 

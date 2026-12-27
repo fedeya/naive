@@ -212,7 +212,7 @@ return function(lent, entry_for)
     local frame = find(key)
     if frame then
       local reader = frame.reader
-      return { buffer = frame.buffer, follow = reader.follow, top = position(reader.top),
+      return { buffer = frame.buffer, focused = frame.focused, follow = reader.follow, top = position(reader.top),
         cursor = position(reader.cursor), anchor = position(reader.anchor), rows = reader.rows, width = frame.width, height = frame.height }
     end
   end
@@ -258,6 +258,7 @@ return function(lent, entry_for)
     slot.restoring = frame.restoring and buffer or nil
     slot.ids[buffer] = slot.ids[buffer] or {}
     slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
+    slot.homes[buffer], slot.focused = frame.home or false, frame.focused
   end
 
   function mount(node, host, key, opts)
@@ -274,6 +275,9 @@ return function(lent, entry_for)
       prior, opts.transfer = slot.readers[jump.from], true
     end
     opts.follow, opts.navigate, opts.filter = node.follow, jump, node.filter
+    if node.home and not (prior and slot.homes[buffer] == node.home and (opts.focused or not slot.focused)) then
+      opts.home = node.home
+    end
     local view = lent.mount_reader(data.store, prior, opts)
     local reader = view:state()
     local policy = prior and policies[prior]
@@ -292,6 +296,7 @@ return function(lent, entry_for)
       drag_id = drag_id, replaced = data.replaced, filter = node.filter,
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
+      home = node.home, focused = opts.focused,
       on_present = node.on_present, on_hidden = node.on_hidden, restoring = restoring,
       x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
@@ -487,7 +492,7 @@ return function(lent, entry_for)
           node.on_link(link, row, column)
           return
         end
-        ui.set_cursor(key, row.id)
+        if node.focus_on_click ~= false then ui.set_cursor(key, row.id) end
         local mapping = data.maps.n["<CR>"]
         if node.activate_on_click and not reader.marked and mapping and mapping.target then
           frame.enter(mapping, row, column)
@@ -625,7 +630,7 @@ return function(lent, entry_for)
       local key, host = frame.key, frame.host
       local slot = slots[key]
       if not slot or slot.resource ~= live[host] then
-        slot = { host = host, resource = live[host], readers = {}, ids = {} }
+        slot = { host = host, resource = live[host], readers = {}, ids = {}, homes = {} }
       end
       retain(slot, frame)
       slots[key], presented[key] = slot, frame

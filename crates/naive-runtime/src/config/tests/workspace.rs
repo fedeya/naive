@@ -52,18 +52,18 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 1);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 7);
+    assert_eq!(panes.len(), 9);
     assert!(panes.iter().any(|p| p.document.is_some()));
-    assert_eq!(panes[5].bounds.y, 23);
-    assert_eq!(
-        panes[0].bounds,
-        Bounds {
-            x: 0,
-            y: 0,
-            width: 30,
-            height: 23
-        }
-    );
+    assert_eq!(panes[7].bounds.y, 23);
+    let bounds = |x, y, width, height| Bounds {
+        x,
+        y,
+        width,
+        height,
+    };
+    assert_eq!(panes[0].bounds, bounds(0, 0, 27, 1));
+    assert_eq!(panes[1].bounds, bounds(27, 0, 3, 1));
+    assert_eq!(panes[2].bounds, bounds(0, 1, 30, 22));
     assert!(app.panels.get(old).is_none());
     run(
         runtime,
@@ -143,10 +143,10 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         require("naive.defaults").setup { sidebar = function(ctx)
           builds = builds + 1
           local view = sidebar(ctx)
-          local render = view.render
-          view.render = function(...)
+          local decorate = view[2].decorate
+          view[2].decorate = function(...)
             renders = renders + 1
-            return render(...)
+            return decorate(...)
           end
           return view
         end }
@@ -174,7 +174,15 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
     runtime.compose(&mut app, 100, 14);
     let builds = runtime.lua.globals().get::<usize>("builds").unwrap();
     assert!((1..=2).contains(&builds));
+    let count = |runtime: &Runtime| runtime.lua.globals().get::<usize>("renders").unwrap();
+    let revision = |runtime: &Runtime| {
+        let revision = "return naive.ui.document_state('sessions').buffer.revision";
+        runtime.lua.load(revision).eval::<u64>().unwrap()
+    };
+    assert_eq!(count(&runtime) % 12, 0);
+    let published = revision(&runtime);
     for _ in 0..50 {
+        let before = count(&runtime);
         let update = runtime.update(
             &mut app,
             Msg::Agent(AgentEvent::turn(
@@ -187,20 +195,16 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         );
         assert!(update.redraw);
         runtime.compose(&mut app, 100, 14);
+        assert_eq!(count(&runtime) - before, 12);
     }
     assert_eq!(
         runtime.lua.globals().get::<usize>("builds").unwrap(),
         builds
     );
-    assert_eq!(
-        runtime.lua.globals().get::<usize>("renders").unwrap(),
-        builds * 12
-    );
+    assert_eq!(revision(&runtime), published);
+    let before = count(&runtime);
     runtime.compose(&mut app, 100, 16);
-    assert_eq!(
-        runtime.lua.globals().get::<usize>("renders").unwrap(),
-        builds * 12 + 14
-    );
+    assert_eq!(count(&runtime) - before, 14);
 }
 
 #[test]
@@ -214,8 +218,8 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         "return naive.ui.input { key = 'bad', initial = 'x', buffer = ctx.draft, on_submit = print }",
         "return naive.ui.input { key = 'bad', insert_keys = { ['<C-c>'] = print }, on_submit = print }",
         "return naive.ui.column { naive.ui.text('a', { key = 'same' }), naive.ui.text('b', { key = 'same' }) }",
-        "local view = sidebar(ctx); view.items[2] = view.items[1]; return view",
-        "local view = sidebar(ctx); view.render = function() error('bad row') end; return view",
+        "local view = sidebar(ctx); view[3] = view[2]; return view",
+        "local view = sidebar(ctx); view[2].decorate = function() error('bad row') end; return view",
         "local view = naive.ui.column {}; view[1] = view; return view",
     ] {
         let mut config = parse(&format!(
@@ -238,7 +242,7 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         run(runtime, &mut app, Command::FocusPanel(prompt));
         assert_eq!(runtime.compose(&mut app, 100, 12).len(), 3);
         run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
-        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 5);
+        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 7);
     }
 }
 
@@ -2621,7 +2625,7 @@ fn render_rejects_effects_even_through_saved_functions_and_recovers() {
             app.notice()
         );
         run(rt, &mut app, leader_callback(&config.keymap, 'b'));
-        assert_eq!(rt.compose(&mut app, 100, 12).len(), 5);
+        assert_eq!(rt.compose(&mut app, 100, 12).len(), 7);
     }
 }
 

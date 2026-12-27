@@ -1021,7 +1021,7 @@ mod prefix_tests;
 #[cfg(test)]
 mod prefetch_tests {
     use super::*;
-    use naive_client::{ConversationRef, ItemId, SavedState};
+    use naive_client::{ConversationRef, SavedState};
     use std::time::Duration;
 
     #[tokio::test]
@@ -1038,9 +1038,7 @@ mod prefetch_tests {
             });
         }
         let (mut app, _) = App::restore(state);
-        let panel = app
-            .panels
-            .list("sessions", "Sessions".into(), None, false, vec![]);
+        let panel = app.panels.list("rows", "Rows".into(), None, false, vec![]);
         app.dispatch(Command::FocusPanel(panel));
         let (tx, rx) = mpsc::channel(1);
         let mut tui = Tui::new(rx);
@@ -1059,8 +1057,9 @@ mod prefetch_tests {
         .ok()
         .unwrap();
         assert_eq!(tui.next_command(&mut app).await, None);
-        for i in [1, 2] {
-            app.dispatch(Command::SelectItem(panel, ItemId::Integer(i)));
+        for i in [0, 1] {
+            let id = app.sessions()[i].id;
+            app.panels.document(panel, 1, vec![], None, None, Some(id));
             assert!(
                 tokio::time::timeout(Duration::from_millis(15), tui.next_command(&mut app))
                     .await
