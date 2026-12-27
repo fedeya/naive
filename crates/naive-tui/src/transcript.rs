@@ -123,25 +123,34 @@ enum Part {
 }
 
 impl Row {
-    fn plain(anchor: Anchor, text: String) -> Self {
-        Self {
-            anchor,
-            line: TextRow::plain(anchor.offset, text),
-            part: Part::Tool,
-        }
+    /// The heading of a block.
+    fn heading(anchor: Anchor, text: String) -> Self {
+        placed(anchor, TextRow::plain(0, text), Part::Tool)
+    }
+}
+
+/// The position of a formatted row inside its item.
+fn place(line: &TextRow) -> u64 {
+    match line.filler {
+        Some(row) => Anchor::before(line.offset, row),
+        None => line.offset as u64,
+    }
+}
+
+fn placed(at: Anchor, line: TextRow, part: Part) -> Row {
+    let offset = place(&line);
+    Row {
+        anchor: Anchor { offset, ..at },
+        line,
+        part,
     }
 }
 
 /// Place formatted text inside an item.
-fn body(at: Anchor, lines: Vec<TextRow>) -> impl Iterator<Item = Row> {
-    lines.into_iter().map(move |line| Row {
-        anchor: Anchor {
-            offset: line.offset,
-            ..at
-        },
-        line,
-        part: Part::Tool,
-    })
+fn body(at: Anchor, lines: impl IntoIterator<Item = TextRow>) -> impl Iterator<Item = Row> {
+    lines
+        .into_iter()
+        .map(move |line| placed(at, line, Part::Tool))
 }
 
 /// Columns of the guide beside the output of a tool.
@@ -287,6 +296,8 @@ enum Message<'a> {
     Item(usize, &'a Item),
 }
 
+/// Offset zero starts the block. Count gaps even when the previous block
+/// supplies them so prepending history preserves every later position.
 fn message(
     rows: &mut Vec<Row>,
     anchor: Anchor,
@@ -322,40 +333,52 @@ fn message(
         ui.transcript_format(kind)
             .message_rows_with_actions(text, inner, &actions)
     };
-    let blank = |offset, part| Row {
-        anchor: Anchor { offset, ..anchor },
-        line: TextRow::plain(offset, String::new()),
-        part,
-    };
-    let before = usize::from(style.before).saturating_sub(gap);
-    let start = before + usize::from(style.top);
-    rows.extend((0..before).map(|n| blank(n, Part::Gap)));
-    rows.extend((before..start).map(|n| blank(n, Part::Padding)));
+    let empty = |byte| TextRow::plain(byte, String::new());
+    let before = usize::from(style.before);
+    let top = before + usize::from(style.top);
+    for n in gap.min(before)..top {
+        let mut line = empty(0);
+        if !rows.is_empty() {
+            line.offset = 1;
+            line.filler = Some(n);
+        }
+        let part = if n < before { Part::Gap } else { Part::Padding };
+        rows.push(placed(anchor, line, part));
+    }
+    let lines = lines.into_iter().map(|mut line| {
+        if line.offset == 1 {
+            line.filler = line.filler.map(|n| top + n);
+        }
+        line
+    });
     for (i, mut row) in body(anchor, lines).enumerate() {
-        row.anchor.offset = if start == 0 && i == 0 {
-            0
-        } else {
-            row.anchor.offset + start.saturating_sub(1)
-        };
+        if rows.is_empty() {
+            row.anchor.offset = 0;
+        }
         row.part = if i == 0 { Part::First } else { Part::Continued };
         rows.push(row);
     }
-    let end = rows.last().unwrap().anchor.offset + 1;
+    let blank = |rows: &mut Vec<Row>, line: TextRow, part| {
+        let line = line.fill(rows.last().map(|above| &above.line));
+        rows.push(placed(anchor, line, part));
+    };
+    let end = text.len() + 1;
     let delivery = match prompt {
         Some(ItemStatus::Failed | ItemStatus::Declined) => Some("Send failed"),
         Some(ItemStatus::Interrupted) => Some("Not confirmed"),
         _ => None,
     };
-    let mut padding = end;
+    let mut bottom = usize::from(style.bottom);
     if let Some(label) = delivery {
-        let mut row = blank(end, Part::Padding);
-        row.line = TextRow::muted(end, label.into());
-        rows.push(row);
-        padding += 1;
+        blank(rows, TextRow::muted(end, label.into()), Part::Padding);
+        bottom = bottom.saturating_sub(1);
     }
-    let after = (end + usize::from(style.bottom)).max(padding);
-    rows.extend((padding..after).map(|n| blank(n, Part::Padding)));
-    rows.extend((after..after + usize::from(style.after)).map(|n| blank(n, Part::Gap)));
+    for _ in 0..bottom {
+        blank(rows, empty(end), Part::Padding);
+    }
+    for _ in 0..style.after {
+        blank(rows, empty(end), Part::Gap);
+    }
 }
 
 /// Enough of a pending change to judge it without expanding the item.
@@ -387,7 +410,10 @@ fn append_tool(
         .map(|code| format!(" · exit {code}"))
         .unwrap_or_default();
     let title = single_line(&item.info.title, width);
-    rows.push(Row::plain(anchor, format!("{icon} {title}{status}{exit}")));
+    rows.push(Row::heading(
+        anchor,
+        format!("{icon} {title}{status}{exit}"),
+    ));
     if item.info.status == ItemStatus::Completed {
         let formatter = ui.transcript_body(item, mode, width);
         if matches!(formatter, ToolBody::Image(_)) {
@@ -400,13 +426,10 @@ fn append_tool(
         let mut diff: Vec<_> = body(anchor, format.rows(&item.text, width)).collect();
         let hidden = diff.len().saturating_sub(DIFF_PREVIEW);
         if hidden > 1 {
+            let offset = diff[DIFF_PREVIEW].line.offset;
             diff.truncate(DIFF_PREVIEW);
-            let offset = diff.last().map_or(1, |row| row.anchor.offset + 1);
-            diff.push(Row {
-                anchor: Anchor { offset, ..anchor },
-                line: TextRow::muted(offset, format!("… {hidden} more lines")),
-                part: Part::Tool,
-            });
+            let label = TextRow::muted(offset, format!("… {hidden} more lines"));
+            diff.push(placed(anchor, label, Part::Tool));
         }
         rows.extend(diff);
     } else if matches!(
@@ -423,19 +446,16 @@ fn append_tool(
             let preview = TextFormat::Plain.rows(tail, width.saturating_sub(2));
             let skip = preview.len().saturating_sub(2);
             for row in preview.into_iter().skip(skip) {
-                let offset = start + row.offset;
-                rows.push(Row {
-                    anchor: Anchor { offset, ..anchor },
-                    line: TextRow::muted(offset, format!("  {}", row.text)),
-                    part: Part::Tool,
-                });
+                let line = TextRow::muted(start + row.offset, format!("  {}", row.text));
+                rows.push(placed(anchor, line, Part::Tool));
             }
             return;
         }
         let formatter = ui.transcript_body(item, mode, width);
         if !matches!(formatter, ToolBody::Text(TextFormat::Plain)) {
             for mut row in output(anchor, formatter, tail, width, true) {
-                row.anchor.offset += start;
+                row.line.offset += start;
+                row.anchor.offset = place(&row.line);
                 rows.push(row);
             }
             return;
@@ -444,10 +464,8 @@ fn append_tool(
         let mut offset = 1 + start + from;
         for line in tail[from..].split('\n') {
             if !line.is_empty() {
-                rows.push(Row::plain(
-                    Anchor { offset, ..anchor },
-                    format!("  {}", single_line(line, width)),
-                ));
+                let line = TextRow::plain(offset, format!("  {}", single_line(line, width)));
+                rows.push(placed(anchor, line, Part::Tool));
             }
             offset += line.len() + 1;
         }
@@ -506,6 +524,8 @@ impl<'a> Rows<'a> {
         index
     }
 
+    /// The row that shows a position. A row without text only shows its own,
+    /// so any text around it is in the row of text above.
     fn position(&self, at: Anchor) -> usize {
         if self.chunks.is_empty() {
             return 0;
@@ -514,7 +534,11 @@ impl<'a> Rows<'a> {
             .chunks
             .partition_point(|(_, rows)| rows[0].anchor <= at);
         let (start, chunk) = self.chunks[index.saturating_sub(1)];
-        start + chunk.partition_point(|r| r.anchor <= at).saturating_sub(1)
+        let mut index = start + chunk.partition_point(|r| r.anchor <= at).saturating_sub(1);
+        while index > 0 && at.is_text() && self.get(index).anchor.is_filler() {
+            index -= 1;
+        }
+        index
     }
 }
 
@@ -615,7 +639,6 @@ impl Transcript {
                 item: 0,
                 offset: 0,
             };
-            let before_open = open.len();
             open.extend(
                 view.expanded
                     .range(at(index)..at(index + 1))
@@ -623,17 +646,6 @@ impl Transcript {
                     .filter_map(|a| projection.slot(*a))
                     .filter(|a| projection.is_tool(*a)),
             );
-            if open.len() == before_open {
-                let len = layout.rows.len();
-                let at = position.filter(|_| index == pivot).map_or(len, |p| {
-                    let target = projection.position(p);
-                    layout
-                        .rows
-                        .partition_point(|r| r.anchor <= target)
-                        .saturating_sub(1)
-                });
-                return (len, at);
-            }
             let mut rows = Rows::default();
             layout.project(&mut rows, turn, inner, &open, ui, projection);
             let at = position
@@ -856,7 +868,7 @@ impl Transcripts {
             .push((window, Binding::PageDown, read(top + page)));
 
         let end = rows.position(Anchor {
-            offset: usize::MAX,
+            offset: Anchor::END,
             ..selected
         });
         let highlight = rows.first_content(start);
@@ -960,7 +972,7 @@ impl Transcripts {
             } else if source.is_display()
                 && let Content::Lines(lines) = &projection.content(row.anchor).content
             {
-                let styled = &lines[row.anchor.offset];
+                let styled = &lines[row.line.offset];
                 let line = palette.line(&styled.spans);
                 match &styled.background {
                     Some(name) => line.bg(palette.bg(name)),
@@ -1400,6 +1412,72 @@ mod tests {
         assert_eq!(app.dispatch(scroll.wheel_up[0].clone()), Effect::None);
     }
 
+    /// The first turn has no gap above it until an older one arrives.
+    #[test]
+    fn an_older_page_keeps_the_position_inside_a_wrapped_prompt() {
+        use naive_client::{HistoricalTurn, ItemInfo, ItemSnapshot, Outcome};
+        let mut app = history(1, Some("older".into()));
+        let window = app.panels.transcript();
+        let (ui, mut layouts) = (bundled(), Transcripts::default());
+        let older = |app: &mut App, prompt: String| {
+            let session = app.current().unwrap();
+            let (session, conversation) = (session.id, session.conversation.clone().unwrap());
+            app.load_older(session, 1);
+            let command = ItemSnapshot {
+                id: "command".into(),
+                text: None,
+                info: ItemInfo {
+                    kind: "command".into(),
+                    ..ItemInfo::message(ItemStatus::Completed)
+                },
+            };
+            app.update(Msg::Agent(AgentEvent::History {
+                session,
+                conversation,
+                older: Some("older".into()),
+                result: Ok(vec![HistoricalTurn {
+                    prompt,
+                    items: vec![command],
+                    outcome: Outcome::Completed,
+                }]),
+            }));
+        };
+        let mut top = |app: &App| {
+            let mut term = Terminal::new(TestBackend::new(24, 4)).unwrap();
+            term.draw(|frame| {
+                let hits = &mut Hits::default();
+                layouts.draw(frame, frame.area(), app, window, hits, &ui);
+                layouts.finish_frame(None);
+            })
+            .unwrap();
+            let row = |y| -> String {
+                let cells = (0..24).map(|x| term.backend().buffer()[(x, y)].symbol());
+                cells.collect()
+            };
+            row(0).trim().to_owned()
+        };
+        let prompt: String = (0..60).map(|n| format!("w{n:03} ")).collect();
+        older(&mut app, prompt.clone());
+        let session = app.current().unwrap().id;
+        let anchor = Anchor {
+            turn: 0,
+            item: 0,
+            offset: prompt.find("w018").unwrap() as u64 + 1,
+        };
+        app.dispatch(Command::Read {
+            window,
+            session,
+            anchor: Some(anchor),
+        });
+        assert_eq!(top(&app).get(..4), Some("w018"));
+        older(&mut app, "Earlier".into());
+        assert_eq!(
+            app.view_anchor(window, session),
+            Some(Anchor { turn: 1, ..anchor })
+        );
+        assert_eq!(top(&app).get(..4), Some("w018"));
+    }
+
     #[test]
     fn alternating_reuses_the_previous_viewport_and_releases_older_ones() {
         let mut app = history(100, None);
@@ -1586,6 +1664,161 @@ mod tests {
         assert_eq!(layout.rows[5].line.text, "error");
         assert_eq!(layout.rows[7].line.text, "response");
         assert_eq!(layout.rows[7].line.text.as_ptr(), reply);
+    }
+
+    /// The rows of turns that all have this prompt and item.
+    fn turns(
+        config: &str,
+        count: usize,
+        prompt: &str,
+        item: impl Fn() -> naive_client::ItemSnapshot,
+    ) -> impl Fn(usize, u16) -> Vec<Row> {
+        use naive_client::{HistoricalTurn, Outcome};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("init.lua");
+        let defaults = r#"require("naive.defaults").setup()"#;
+        std::fs::write(&file, format!("{defaults}\n{config}")).unwrap();
+        let source = naive_runtime::config::Source::Explicit(file);
+        let ui = source.load().unwrap().runtime;
+        let mut app = history(1, Some("older".into()));
+        let session = app.current().unwrap();
+        let (id, conversation) = (session.id, session.conversation.clone().unwrap());
+        app.load_older(id, 1);
+        app.update(Msg::Agent(AgentEvent::History {
+            session: id,
+            conversation,
+            older: None,
+            result: Ok((0..count)
+                .map(|_| HistoricalTurn {
+                    prompt: prompt.into(),
+                    items: vec![item()],
+                    outcome: Outcome::Completed,
+                })
+                .collect()),
+        }));
+        move |index, width| {
+            let mut layout = Single::default();
+            layout.refresh(&app, index, width, &ui);
+            layout.layout.rows
+        }
+    }
+
+    fn assert_ordered(rows: &[Row]) {
+        for pair in rows.windows(2) {
+            let place = |row: &Row| (row.anchor, row.line.text.clone());
+            let (above, below) = (place(&pair[0]), place(&pair[1]));
+            assert!(above.0 < below.0, "{above:?} {below:?}");
+        }
+    }
+
+    #[test]
+    fn rows_without_text_share_one_count_inside_a_message() {
+        use naive_client::{ItemInfo, ItemSnapshot};
+        let image = |offset: usize| {
+            serde_json::json!({ "offset": offset, "thumbnail": {
+                "columns": 1, "rows": 1, "rgba": "/wAA/w==", "width": 60, "height": 60,
+            } })
+        };
+        let table = "| A | B |\n|---|---|\n| c | d |";
+        let texts = [
+            ("words".to_owned(), vec![]),
+            (table.to_owned(), vec![]),
+            (format!("{table}\n\nwords\n\n{table}\n"), vec![]),
+            (format!("\n\n{table}"), vec![]),
+            (format!("---\n\n> {}", table.replace('\n', "\n> ")), vec![]),
+            ("![](a.png)".to_owned(), vec![image(10)]),
+            (format!("![](a.png)\n\n{table}\n\n![](b.png)"), {
+                vec![image(10), image(24 + table.len())]
+            }),
+        ];
+        for (before, top, bottom, after) in [
+            (0, 0, 0, 0),
+            (1, 0, 0, 1),
+            (0, 1, 1, 0),
+            (0, 2, 3, 0),
+            (2, 3, 0, 2),
+            (255, 255, 255, 0),
+        ] {
+            let config = format!(
+                r#"require("naive.transcript").formats.prompt = "markdown"
+                for _, style in pairs(naive.transcript.blocks) do
+                    style.before, style.top = {before}, {top}
+                    style.bottom, style.after = {bottom}, {after}
+                end"#
+            );
+            for (text, images) in &texts {
+                let item = || {
+                    let mut info = ItemInfo::message(ItemStatus::Completed);
+                    if !images.is_empty() {
+                        info.data = serde_json::json!({ "images": images }).into();
+                    }
+                    ItemSnapshot {
+                        id: "reply".into(),
+                        text: Some(text.clone()),
+                        info,
+                    }
+                };
+                let rows = turns(&config, 2, text, item);
+                for width in [8, 20, 60] {
+                    let (first, second) = (rows(0, width), rows(1, width));
+                    assert_ordered(&first);
+                    assert_ordered(&second);
+                    let hidden = second.len() - first.len();
+                    assert_eq!(hidden, before.max(after) - after);
+                    for (a, b) in first.iter().zip(&second[hidden..]).skip(1) {
+                        assert_eq!(
+                            a.anchor,
+                            Anchor {
+                                turn: 0,
+                                ..b.anchor
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rows_without_text_stay_in_order_in_a_long_reply() {
+        use naive_client::{ItemInfo, ItemSnapshot};
+        let text = "A paragraph that wraps.\n\n| A | B |\n|---|---|\n| c | d |\n\n".repeat(20_000);
+        assert!(text.len() > 1 << 20);
+        let item = || ItemSnapshot {
+            id: "reply".into(),
+            text: Some(text.clone()),
+            info: ItemInfo::message(ItemStatus::Completed),
+        };
+        let rows = turns("", 1, "Inspect", item)(0, 20);
+        assert_ordered(&rows);
+        let chunk = Rows {
+            chunks: vec![(0, &rows)],
+            len: rows.len(),
+        };
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(chunk.position(row.anchor), index);
+        }
+    }
+
+    #[test]
+    fn the_last_rows_of_a_long_output_stay_in_order() {
+        use naive_client::{ItemInfo, ItemSnapshot};
+        let table = "\n\n| A | B |\n|---|---|\n| c | d |\n";
+        let item = || ItemSnapshot {
+            id: "call".into(),
+            text: Some("word ".repeat(400) + table),
+            info: ItemInfo {
+                kind: "build".into(),
+                title: "Build".into(),
+                ..ItemInfo::message(ItemStatus::Failed)
+            },
+        };
+        let config = r#"require("naive.transcript").formats.build = "markdown""#;
+        let rows = turns(config, 1, "Build it", item)(0, 40);
+        assert_ordered(&rows);
+        let tool: Vec<_> = rows.iter().filter(|row| row.anchor.item == 1).collect();
+        assert_eq!(tool.len(), 3);
+        assert!(tool[2].anchor.is_filler());
     }
 
     #[test]

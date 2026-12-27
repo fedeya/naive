@@ -1,6 +1,6 @@
 //! Turn text into styled rows. Each row remembers its byte in the source, so a
 //! reading position survives another width or another format.
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -56,8 +56,12 @@ pub struct TextAction {
 #[derive(Clone, Debug, Default)]
 pub struct TextRow {
     pub actions: Vec<TextAction>,
-    /// One-based byte in the source. It grows with every row.
+    /// One-based byte in the source. It grows with every row of text.
     pub offset: usize,
+    /// Set on a row without text of the source, such as a gap, a border or part
+    /// of an image. Its offset is where the text after it can start, and this
+    /// counts the rows that share it.
+    pub filler: Option<usize>,
     pub text: String,
     /// End of each styled part. The rest is ordinary text.
     marks: Vec<(usize, TextStyle)>,
@@ -97,6 +101,17 @@ impl TextRow {
         }
     }
 
+    /// Turn this into a row without text of its own, below another one.
+    pub fn fill(mut self, above: Option<&Self>) -> Self {
+        let above = above.map(|row| (row.offset, row.filler));
+        (self.offset, self.filler) = match above {
+            Some((offset, Some(row))) if offset >= self.offset => (offset, Some(row + 1)),
+            Some((offset, None)) => (self.offset.max(offset + 1), Some(0)),
+            _ => (self.offset, Some(0)),
+        };
+        self
+    }
+
     pub fn muted(offset: usize, text: String) -> Self {
         let marks = vec![(text.len(), MUTED)];
         Self {
@@ -105,6 +120,11 @@ impl TextRow {
             marks,
             ..Default::default()
         }
+    }
+
+    /// The first offset that text below this row can have.
+    fn next_offset(&self) -> usize {
+        self.offset + usize::from(self.filler.is_none())
     }
 
     fn map_actions(&mut self, actions: &[TextAction], glyphs: &[Glyph], mut column: usize) {
@@ -380,12 +400,12 @@ fn tabs(line: &[Glyph], mut column: usize) -> Vec<usize> {
 #[derive(Default)]
 struct Writer {
     rows: Vec<TextRow>,
-    last_offset: usize,
+    /// The row above the first one, when another writer made it.
+    above: Option<Rc<TextRow>>,
 }
 
 impl Writer {
-    /// Add a row that starts at a byte of the source. Decorations have none of
-    /// their own, so they take the next free position.
+    /// Add a row that starts at a byte of the source.
     fn push<'a>(
         &mut self,
         source: usize,
@@ -395,7 +415,8 @@ impl Writer {
         let next = self
             .rows
             .last()
-            .map_or(self.last_offset + 1, |row| row.offset + 1);
+            .or(self.above.as_deref())
+            .map_or(1, TextRow::next_offset);
         let mut row = TextRow {
             offset: next.max(source + 1),
             background,
@@ -410,6 +431,14 @@ impl Writer {
         }
         self.rows.push(row);
     }
+
+    /// The last row is a decoration, without text of the source.
+    fn fill(&mut self) {
+        if let Some(row) = self.rows.pop() {
+            let row = row.fill(self.rows.last().or(self.above.as_deref()));
+            self.rows.push(row);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -422,7 +451,8 @@ mod tests {
 
     /// Scrolling needs every row to have a later position than the previous one.
     pub(super) fn ordered(rows: &[TextRow]) {
-        assert!(rows.windows(2).all(|w| w[0].offset < w[1].offset));
+        let place = |row: &TextRow| (row.offset, row.filler.is_none(), row.filler);
+        assert!(rows.windows(2).all(|w| place(&w[0]) < place(&w[1])));
     }
 
     #[test]

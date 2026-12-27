@@ -43,6 +43,8 @@ struct Renderer<'a> {
     /// Show where a link leads when its label does not.
     urls: bool,
     writer: Writer,
+    /// Where the current event starts in the source.
+    at: usize,
     width: usize,
     containers: Vec<Container>,
     /// The next number of each open list.
@@ -218,7 +220,7 @@ fn rows_shared(
                 has_prior_rows: !prefix_rows.is_empty(),
                 writer: Writer {
                     rows: Vec::new(),
-                    last_offset: prefix_rows.last().map_or(0, |r| r.offset),
+                    above: prefix_rows.last().cloned(),
                 },
                 source: text,
                 ..Default::default()
@@ -334,6 +336,7 @@ fn alert(kind: BlockQuoteKind) -> (&'static str, &'static str) {
 
 impl<'a> Renderer<'a> {
     fn event(&mut self, event: Event<'a>, range: Range<usize>) {
+        self.at = range.start;
         match event {
             Event::Start(tag) => {
                 self.depth += 1;
@@ -672,7 +675,8 @@ impl<'a> Renderer<'a> {
             if let Some((bar, _)) = bars.last_mut() {
                 *bar = BAR.trim_end();
             }
-            self.writer.push(0, bars, None);
+            self.writer.push(self.at, bars, None);
+            self.writer.fill();
             self.writer.rows.last_mut().unwrap().inset = inset;
         }
     }
@@ -833,6 +837,7 @@ impl<'a> Renderer<'a> {
             .collect();
         let border = |renderer: &mut Self, prefix: &[Part], line: String, row: usize| {
             renderer.push(source, prefix, [(line.as_str(), MUTED)], None);
+            renderer.writer.fill();
             renderer.writer.rows.last_mut().unwrap().cells = Some(Cells {
                 row,
                 columns: Vec::new(),
@@ -909,6 +914,7 @@ impl<'a> Renderer<'a> {
                 let (_, rest) = self.prefixes();
                 let line = "─".repeat(self.width.saturating_sub(cells(&rest)));
                 self.push(at, &rest, [(line.as_str(), MUTED)], None);
+                self.writer.fill();
             }
             for (column, cell) in row.iter().enumerate() {
                 at = cell.first().map_or(at, |run| run.source.start);
@@ -1463,6 +1469,38 @@ mod tests {
     }
 
     #[test]
+    fn rows_without_text_never_take_a_byte_from_the_text() {
+        let text = "one two three\n\nfour five six\n\n> quoted words here\n>\n> and more\n\n\
+            | A | B |\n|---|---|\n| some long cell | x |\n| next | another cell |\n\n\
+            - item\n\n- other item\n\n---\n\n```\ncode here\n```\n\nlast words";
+        for width in 6..60 {
+            let rows = render(text, width);
+            ordered(&rows);
+            for (i, row) in rows.iter().enumerate() {
+                let drawn = row.text.trim_matches([' ', '▎']);
+                let border = row
+                    .cells
+                    .as_ref()
+                    .is_some_and(|cells| cells.columns.is_empty());
+                let line = drawn.starts_with('─') && row.offset < text.find("---\n\n```").unwrap();
+                assert_eq!(
+                    row.filler.is_some(),
+                    drawn.is_empty() || border || line,
+                    "{drawn}"
+                );
+                if drawn.is_empty() {
+                    let next = &rows[i + 1];
+                    assert!(row.offset <= next.offset && row.offset > rows[i - 1].offset);
+                    assert_eq!(
+                        &text[row.offset - 2..row.offset - 1],
+                        if row.text.is_empty() { "\n" } else { " " }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn streaming_prefix_cache_matches_uncached_layout() {
         let block = "## Heading\n\nSome **bold** prose with `code` and [link](https://example.com/a).\n\n\
             > Quoted paragraph\n>\n> Second quote line\n\n\
@@ -1476,7 +1514,7 @@ mod tests {
             let fresh = layout(parse_events(&growing), 60, &[], true);
             assert_eq!(cached.len(), fresh.len());
             for (a, b) in cached.iter().zip(&fresh) {
-                assert_eq!(a.offset, b.offset);
+                assert_eq!((a.offset, a.filler), (b.offset, b.filler));
                 assert_eq!(a.text, b.text);
                 assert_eq!(a.background, b.background);
                 assert_eq!(a.heading, b.heading);
