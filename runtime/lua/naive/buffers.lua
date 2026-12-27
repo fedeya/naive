@@ -355,6 +355,7 @@ return function(lent, entry_for)
       if not valid() then return end
       policies[view] = nil
       motion.kind, motion.find = motion.shape, reader.find
+      motion.anchor, motion.shape = nil, nil
       apply(motion)
     end
 

@@ -192,8 +192,7 @@ drag:lua([[
   local event = yanks[1].event
   assert(#yanks == 1 and event.buffer == log and event.kind == "character")
   assert(event.text == "ask" and yanks[1].value.text == "ask" and exports == 0)
-  local s = naive.ui.selection()
-  assert(s.anchor and s.text(s.items) == "ask")
+  assert(not naive.ui.selection().anchor)
 ]])
-press(drag, '"ay')
+press(drag, '0v2l"ay')
 drag:lua([[assert(#yanks == 2 and naive.registers.get("a").text == "ask" and exports == 0)]])
