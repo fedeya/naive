@@ -251,10 +251,14 @@ impl Runtime {
     /// Load the bundled modules of one side. The rest of the API either ignores
     /// what the other side registers or says where the call belongs.
     pub fn load_as(lua: Lua, role: Role) -> mlua::Result<Self> {
+        Self::load_scoped(lua, role, false)
+    }
+    pub(crate) fn load_scoped(lua: Lua, role: Role, remote: bool) -> mlua::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         api.set("role", role.name())?;
+        api.set("remote_host", remote)?;
         let modal = crate::modal::install(&lua, &api)?;
         api.set(
             "executable",
@@ -656,6 +660,11 @@ impl Runtime {
             .get(name)
     }
 
+    pub fn workspace_start(&self, socket: &std::path::Path) -> mlua::Result<()> {
+        let api: Table = self.lua.globals().get("naive")?;
+        api.set("socket", socket.to_str())?;
+        api.get::<Function>("emit")?.call("workspace.start")
+    }
     /// Agents run in another process, so `naive.restart` leaves them working.
     pub fn keep_agents(&self) -> mlua::Result<()> {
         let api: Table = self.lua.globals().get("naive")?;
@@ -894,6 +903,24 @@ impl Runtime {
         method: &str,
         argument: &str,
     ) -> mlua::Result<(Update, String)> {
+        let (update, output) = self.start_action(app, module, method, argument)?;
+        let value = output.get::<Option<String>>("value")?.ok_or_else(|| {
+            mlua::Error::runtime(
+                app.notice()
+                    .unwrap_or("Expected a string from UI action")
+                    .to_owned(),
+            )
+        })?;
+        Ok((update, value))
+    }
+
+    pub fn start_action(
+        &mut self,
+        app: &mut App,
+        module: &str,
+        method: &str,
+        argument: &str,
+    ) -> mlua::Result<(Update, Table)> {
         let output = self.lua.create_table()?;
         let action = self
             .lua
@@ -909,14 +936,7 @@ impl Runtime {
         self.callbacks.insert(id, action);
         let update = self.update(app, Msg::Command(Command::Callback(id)));
         self.callbacks.remove(&id);
-        let value = output.get::<Option<String>>("value")?.ok_or_else(|| {
-            mlua::Error::runtime(
-                app.notice()
-                    .unwrap_or("Expected a string from UI action")
-                    .to_owned(),
-            )
-        })?;
-        Ok((update, value))
+        Ok((update, output))
     }
 
     /// Emit once after resolving a daemon UUID to a local session. Updates
@@ -2481,6 +2501,8 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         stream_stdout: callbacks.stdout.is_some(),
         stream_stderr: callbacks.stderr.is_some(),
         binary: callbacks.binary,
+        foreground: spec.get("foreground")?,
+        service: spec.get("service")?,
     };
     Ok((ProcessRequest::Start(id, process), callbacks))
 }

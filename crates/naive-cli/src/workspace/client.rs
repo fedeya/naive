@@ -2,10 +2,10 @@ use super::*;
 use crate::{Frames, server};
 use naive_client::{LastResult, ResourceId, SessionId, Summary, TerminalPlacement, TerminalSpec};
 use naive_protocol::{SessionStatus as S, Terminal};
-use naive_runtime::{Role, config};
+use naive_runtime::config;
 use naive_tui::{Farewell, TerminalCommand, Tui};
 use tokio::{
-    net::UnixStream,
+    io::{AsyncRead, AsyncWrite},
     time::{Instant, sleep_until},
 };
 
@@ -35,16 +35,18 @@ enum Pending {
 fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
-pub async fn attach(
-    mut stream: UnixStream,
-    source: &config::Source,
+pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    mut stream: S,
+    load: impl FnOnce() -> io::Result<config::Config>,
     restart: Option<&str>,
+    local_socket: Option<PathBuf>,
 ) -> io::Result<Option<Farewell>> {
     let hello = ClientFrame::Request {
         id: 0,
         request: C::Hello(naive_protocol::VERSION),
     };
-    let welcome = match crate::daemon::handshake(&mut stream, &hello).await {
+    let remote = local_socket.is_none();
+    let welcome = match crate::daemon::exchange(&mut stream, &hello, local_socket).await {
         Ok(result) => result.map_err(other)?,
         Err(_) if restart.is_some() => return Ok(None),
         Err(e) => return Err(e),
@@ -64,12 +66,16 @@ pub async fn attach(
     if !naive_protocol::compatible(version) {
         return Err(crate::daemon::incompatible());
     }
-    if let Ok(inside) = std::env::var("NAIVE_SOCKET")
+    if remote != capabilities.iter().any(|s| s == "remote") {
+        return Err(other("Wrong workspace connection scope"));
+    }
+    if !remote
+        && let Ok(inside) = std::env::var("NAIVE_SOCKET")
         && capabilities.contains(&format!("control:{inside}"))
     {
         return Err(other("This terminal is already inside Naive"));
     }
-    let config = source.load_as(Role::Client)?;
+    let config = load()?;
     let mut runtime = config.runtime;
     runtime.keep_agents().map_err(other)?;
     if let Some(data) = restart {
@@ -99,7 +105,7 @@ pub async fn attach(
         .live_sessions()
         .max_by_key(|s| s.updated_at)
         .map_or(Command::NewSession, |s| Command::Focus(s.id));
-    let (mut reader, writer) = stream.into_split();
+    let (mut reader, writer) = tokio::io::split(stream);
     let (incoming, mut events) = mpsc::channel(64);
     let connection = async move {
         let receive = async {
@@ -144,9 +150,10 @@ pub async fn attach(
     for t in terminals {
         register(&mut app, &mut tui, t);
     }
+    let (mut processes, jobs) = crate::process::Processes::interactive();
     let ui = async {
         let mut frames = Frames::default();
-        let mut processes = crate::process::Processes::new();
+
         let mut sockets = crate::net::Net::new();
         let mut restart = None;
         let mut msg = Msg::Command(first);
@@ -177,6 +184,10 @@ pub async fn attach(
             }
             client.sync(&mut app, &update.effect)?;
             match update.effect {
+                Effect::Restart { .. } if remote => {
+                    app.notify("Restart is only available on the local computer".into());
+                    frames.request(Instant::now(), true);
+                }
                 Effect::Restart { force: false, data } if processes.len() > 0 => {
                     restart = Some((Instant::now() + crate::PATIENCE, data))
                 }
@@ -219,6 +230,8 @@ pub async fn attach(
                     },
                     Some((event, bytes)) = events.recv() => match event {
                         E::Bye(text) => return Ok(Some(Farewell::Bye(text))),
+                        E::Window { .. } if remote => continue,
+                        E::Restart(..) if remote => return Err(other("Remote workspace restarted")),
                         E::Restart(path, data) => return Ok(Some(Farewell::Restart(path.0, data))),
                         event => break client.event(&mut app, &mut runtime, &mut tui, event, bytes)?
                     },
@@ -233,7 +246,7 @@ pub async fn attach(
     tokio::select! {
         biased;
         result = ui => result,
-        result = crate::attach::attach(console) => result,
+        result = crate::attach::attach(console, jobs) => result,
         result = connection => { result?; Err(other("Naive stopped unexpectedly")) }
     }
 }

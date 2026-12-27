@@ -10,6 +10,8 @@ mod net;
 mod process;
 mod projects;
 mod protocol;
+#[cfg(unix)]
+mod remote;
 mod server;
 mod storage;
 mod workspace;
@@ -75,14 +77,16 @@ async fn standalone(source: config::Source, restart: Option<String>) -> io::Resu
     let executable = std::env::current_exe()?;
     let shutdown = signals()?;
     let (server, client) = tokio::io::duplex(1 << 16);
+    let (processes, jobs) = process::Processes::interactive();
     let (ended, farewell) = tokio::join!(
         run(
             &source,
             restart,
             shutdown,
-            server::Listener::Once(Some(server))
+            server::Listener::Once(Some(server)),
+            processes
         ),
-        attach::attach(client),
+        attach::attach(client, jobs),
     );
     ended?;
     match farewell? {
@@ -134,7 +138,14 @@ async fn serve(source: config::Source, restart: Option<String>) -> io::Result<()
     let Some(lock) = daemon::lock(&naive_store::data_dir()?, &source).await? else {
         return Ok(());
     };
-    run(&source, restart, shutdown, server::Listener::Shared(lock)).await
+    run(
+        &source,
+        restart,
+        shutdown,
+        server::Listener::Shared(lock),
+        process::Processes::new(),
+    )
+    .await
 }
 
 #[cfg(unix)]
@@ -160,6 +171,7 @@ async fn run(
     restart: Option<String>,
     shutdown: impl Future<Output = io::Result<()>>,
     listener: server::Listener,
+    processes: process::Processes,
 ) -> io::Result<()> {
     let shared_mode = !matches!(listener, server::Listener::Once(_));
     let mut config = source.load_as(if shared_mode {
@@ -201,7 +213,13 @@ async fn run(
     let control = ipc::Server::start()?;
     #[cfg(unix)]
     let shared = match &listener {
-        server::Listener::Shared(lock) => Some(lock.agents()),
+        server::Listener::Shared(lock) => {
+            config
+                .runtime
+                .workspace_start(lock.path())
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            Some(lock.agents())
+        }
         server::Listener::Once(_) => None,
     };
     let (mut connections, mut tui) = server::Connections::open(listener, control.path.clone())?;
@@ -222,7 +240,7 @@ async fn run(
     }
     let result = tokio::select! {
         result = shutdown => result.map(|()| Ending::Stop),
-        result = event_loop(&mut tui, &mut app, (config.runtime, first), (saves, synced), &mut agents, (events, calls), control, &mut connections) => result,
+        result = event_loop(&mut tui, &mut app, (config.runtime, first,processes), (saves, synced), &mut agents, (events, calls), control, &mut connections) => result,
     };
     drop(tui);
     connections.close().await;
@@ -349,7 +367,7 @@ fn agent_config(
 async fn event_loop(
     tui: &mut Tui,
     app: &mut App,
-    (mut runtime, first): (Runtime, Command),
+    (mut runtime, first, mut processes): (Runtime, Command, process::Processes),
     (saves, mut synced): (storage::Saves, storage::Synced),
     agents: &mut Agents,
     (mut events, mut calls): (mpsc::Receiver<BackendEvent>, mpsc::Receiver<Call>),
@@ -358,7 +376,7 @@ async fn event_loop(
 ) -> io::Result<Ending> {
     let mut jobs = JoinSet::new();
     let executable = std::env::current_exe()?;
-    let mut processes = process::Processes::new();
+
     let mut sockets = net::Net::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
@@ -570,7 +588,8 @@ async fn event_loop(
                 }
             }
 
-            let idle = !is_running(app, processes.len())
+            let idle = !is_running(app, 0)
+                && !processes.active()
                 && jobs.is_empty()
                 && !runtime.keep_alive()
                 && !sockets.keep_alive();

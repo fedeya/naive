@@ -344,11 +344,14 @@ local function start(command, opts, on_exit)
     "expected a program followed by its arguments")
   opts = opts or {}
   assert(opts.stdin == nil or opts.stdin_path == nil, "choose either stdin or stdin_path")
+  if opts.foreground then
+    assert(naive.role ~= "daemon" and not (opts.stdin or opts.stdin_path or opts.on_stdout or opts.on_stderr or opts.binary or opts.service), "foreground requires a local terminal and inherited streams")
+  end
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
     env = opts.env, stdin = opts.stdin, stdin_path = opts.stdin_path, timeout = opts.timeout,
-    binary = opts.binary, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
+    foreground = opts.foreground, service = opts.service, binary = opts.binary, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
     on_exit = on_exit,
   })
   return setmetatable({ id = processes, writable = opts.stdin == true }, Process)
@@ -1114,6 +1117,7 @@ naive.group = events.group
 naive.on = events.on
 naive.emit = events.emit
 naive.dispatch = events.dispatch
+naive.remote = require("naive.remote")
 
 function hooks.before_submit(event, state)
   state.task = tasks.spawn(function() naive.dispatch("session.before_submit", event) end)

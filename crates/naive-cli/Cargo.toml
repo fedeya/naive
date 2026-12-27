@@ -35,6 +35,7 @@ unicode-width.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+naive-remote.workspace = true
 naive-mcp.workspace = true
 
 [dev-dependencies]

@@ -1006,6 +1006,10 @@ local branch, status = naive.task.all({
 
 ## Run programs
 
+Use `naive.system(argv, { foreground = true })` in a client action to give a local command the terminal until it exits. The command inherits the terminal streams. The client restores its display afterward. This works for nested clients and interactive editors. Use `service = true` for a daemon process such as a gateway or transport listener that should keep the workspace alive while detached and allow normal stop and restart. Start persistent services on the daemon’s `workspace.start` event. The daemon exposes its workspace path as `naive.socket`.
+
+`naive.config_args` contains the arguments selecting this configuration for a child Naive process. [Remote connections](remote.md) set `naive.host.remote` before client setup. In a daemon bridge handler use `naive.bridge.remote(peer)` to check whether a caller is remote. Disconnected peer IDs are treated as remote.
+
 `naive.system(command, opts)` waits for a program and returns its result. To start a program and get a handle immediately, pass `naive.system(command, opts, on_exit)`. Plugins that previously called `naive.system` without a callback for background work should now pass a callback or use `naive.task.spawn`.
 
 - `command` is a program followed by its arguments. No shell interprets them. Use `{ "sh", "-c", text }` when you need one.

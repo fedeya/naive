@@ -30,12 +30,18 @@ const GRACE: Duration = Duration::from_secs(2);
 type Events = mpsc::Sender<(u64, ProcessEvent)>;
 
 struct Handle {
+    service: bool,
     /// Dropping the sender stops the process. Send a reason on failure.
     stop: Option<oneshot::Sender<String>>,
     input: Option<mpsc::Sender<Vec<u8>>>,
 }
 
+pub struct Job {
+    pub command: Command,
+    pub done: oneshot::Sender<io::Result<ExitStatus>>,
+}
 pub struct Processes {
+    console: Option<mpsc::Sender<Job>>,
     live: HashMap<u64, Handle>,
     events: Events,
     received: mpsc::Receiver<(u64, ProcessEvent)>,
@@ -46,13 +52,27 @@ impl Processes {
         let (events, received) = mpsc::channel(64);
         Self {
             live: HashMap::new(),
+            console: None,
             events,
             received,
         }
     }
 
     pub fn len(&self) -> usize {
-        self.live.len()
+        self.live.values().filter(|h| !h.service).count()
+    }
+    pub fn active(&self) -> bool {
+        !self.live.is_empty()
+    }
+    pub fn interactive() -> (Self, mpsc::Receiver<Job>) {
+        let (tx, rx) = mpsc::channel(1);
+        (
+            Self {
+                console: Some(tx),
+                ..Self::new()
+            },
+            rx,
+        )
     }
 
     pub fn apply(&mut self, request: ProcessRequest, base: &Path) {
@@ -68,13 +88,19 @@ impl Processes {
                 self.live.insert(
                     id,
                     Handle {
+                        service: spec.service,
                         stop: Some(stop),
                         input,
                     },
                 );
                 let (events, base) = (self.events.clone(), base.to_owned());
+                let console = self.console.clone();
                 tokio::spawn(async move {
-                    let result = execute(id, spec, base, &events, stopped, writes).await;
+                    let result = if spec.foreground {
+                        foreground(spec, base, console, stopped).await
+                    } else {
+                        execute(id, spec, base, &events, stopped, writes).await
+                    };
                     let result = result.unwrap_or_else(|error| ProcessResult {
                         error: Some(error.to_string()),
                         ..Default::default()
@@ -170,6 +196,36 @@ pub async fn tool(
             result.code, result.stderr
         )),
     });
+}
+
+async fn foreground(
+    spec: ProcessSpec,
+    base: PathBuf,
+    console: Option<mpsc::Sender<Job>>,
+    mut stop: oneshot::Receiver<String>,
+) -> io::Result<ProcessResult> {
+    let (done, result) = oneshot::channel();
+    let mut command = Command::new(&spec.argv[0]);
+    command
+        .args(&spec.argv[1..])
+        .envs(spec.env)
+        .current_dir(base.join(spec.cwd.unwrap_or_default()))
+        .kill_on_drop(true);
+    let unavailable = || io::Error::other("No terminal available");
+    console
+        .ok_or_else(unavailable)?
+        .try_send(Job { command, done })
+        .map_err(|_| unavailable())?;
+    let status = tokio::select! {
+        status = result => status.map_err(|_| unavailable())??,
+        reason = &mut stop => return Err(io::Error::other(reason.unwrap_or_default())),
+        _ = sleep(spec.timeout.unwrap_or_default()), if spec.timeout.is_some() => return Err(io::Error::from(io::ErrorKind::TimedOut)),
+    };
+    Ok(ProcessResult {
+        code: status.code(),
+        signal: signal(status),
+        ..Default::default()
+    })
 }
 
 async fn execute(
@@ -395,6 +451,8 @@ printf '%s\n' "$@"
             stream_stdout: false,
             stream_stderr: false,
             binary: false,
+            foreground: false,
+            service: false,
         }
     }
 

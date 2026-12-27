@@ -333,11 +333,15 @@ local function abandon(peer)
   end
 end
 
-function M._peer(peer, connected)
+function M.remote(peer)
+  return peer ~= nil and (not peers[peer] or peers[peer].remote) or false
+end
+
+function M._peer(peer, connected, remote)
   assert(daemon and send, "expected an attached daemon")
   if connected then
     assert(not peers[peer], "already connected")
-    peers[peer] = {}
+    peers[peer] = {remote=remote==true}
   else
     peers[peer] = nil
     abandon(peer)

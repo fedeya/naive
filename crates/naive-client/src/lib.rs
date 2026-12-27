@@ -1259,10 +1259,11 @@ impl App {
     }
     pub fn read_only(&self, id: SessionId) -> bool {
         self.reserved(id)
-            || self
-                .locks
-                .as_ref()
-                .is_some_and(|locks| locks.busy(id.index()))
+            || self.locks.as_ref().is_some_and(|locks| {
+                self.workspace()
+                    .get(id)
+                    .is_some_and(|s| s.host.is_none() && locks.busy(s.uuid))
+            })
     }
 
     pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) -> bool {
@@ -1955,7 +1956,11 @@ impl App {
         } else {
             self.locks
                 .as_ref()
-                .is_some_and(|locks| locks.busy(id.index()))
+                .is_some_and(|locks| {
+                    self.workspace()
+                        .get(id)
+                        .is_some_and(|s| s.host.is_none() && locks.busy(s.uuid))
+                })
                 .then(|| state::IN_USE.into())
         };
         let start = self

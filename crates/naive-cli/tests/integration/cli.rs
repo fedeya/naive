@@ -266,8 +266,8 @@ exec /bin/sh -c "$4"
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
         fs::hard_link(&binary, dir.join("host's naive")).unwrap();
         for (flags, expected) in [
-            (&[][..], "remote:0:"),
-            (&["--clean"], "remote:1:--clean"),
+            (&["--remote-bin", "naive"][..], "remote:0:"),
+            (&["--remote-bin", "naive", "--clean"], "remote:1:--clean"),
             (
                 &[
                     "--remote-bin",
@@ -704,6 +704,195 @@ exec /bin/sh -c "$4"
         std::thread::sleep(Duration::from_millis(200));
         terminal.send(" ay");
         terminal.wait(&format!("end-{next}"));
+    }
+
+    #[tokio::main(flavor = "current_thread")]
+    async fn remote_control_is_denied(data: &Path, port: u16) {
+        use naive_protocol::{
+            ClientFrame, ClientRequest as C, DaemonEvent as E, DaemonReply as R, VERSION, frame,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(data.join("remote.json")).unwrap()).unwrap();
+        let target=serde_json::from_value(serde_json::json!({
+            "name":"Office","key":saved["computers"][0]["key"],"command":["nc","127.0.0.1",port.to_string()]
+        })).unwrap();
+        let probe = async {
+            for first in [true, false] {
+                let mut stream = naive_remote::connect(data, &target).await.unwrap();
+                let requests = if first {
+                    vec![C::Stop { force: true }]
+                } else {
+                    vec![
+                        C::Hello(VERSION),
+                        C::Stop { force: true },
+                        C::Restart {
+                            force: true,
+                            data: None,
+                        },
+                        C::WindowResult {
+                            token: 1,
+                            accepted: true,
+                        },
+                    ]
+                };
+                for (id, request) in (0..).zip(requests) {
+                    let hello = matches!(request, C::Hello(_));
+                    stream
+                        .write_all(&frame::encode(&ClientFrame::Request { id, request }).unwrap())
+                        .await
+                        .unwrap();
+                    loop {
+                        let len = stream.read_u32().await.unwrap();
+                        let mut bytes = vec![0; len as usize];
+                        stream.read_exact(&mut bytes).await.unwrap();
+                        if let E::Reply { id: reply, result } =
+                            serde_json::from_slice(&bytes).unwrap()
+                        {
+                            assert_eq!(reply, id);
+                            if hello {
+                                let R::Welcome { capabilities, .. } = result.unwrap() else {
+                                    panic!()
+                                };
+                                assert_eq!(capabilities, ["remote"]);
+                            } else {
+                                assert!(result.unwrap_err().contains("Local workspace control"));
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), probe)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn encrypted_workspace_keeps_views_independent_and_revokes_live_clients() {
+        let host = Agent::new();
+        let laptop = Agent::new();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let transport = r#"
+            naive.remote.register("pipe",{
+              share=function() assert(naive.role=="daemon") return "desk" end,
+              connect=function(address,port)
+                assert(naive.role=="client" and address=="desk")
+                return {command={"nc","127.0.0.1",tostring(port)}}
+              end
+            })
+            naive.remote.setup{transport="pipe",name="Office",port=PORT}
+            naive.on_client(function()
+              local remote=naive.host.remote
+              naive.commands.add("scope",function()
+                local s=naive.sessions.list({active=true})[1]
+                naive.notify("scope-"..tostring(remote).."-"..s.id.."-"..naive.sessions.draft(s.id))
+              end,"Check the client")
+              naive.commands.add("second",function()
+                naive.sessions.create{cwd=naive.projects.current(),title="Session Bravo"}
+              end,"Create another session")
+              naive.commands.add("probe",function()
+                local value,reason=naive.bridge.call("naive.remote.share",{action="status"})
+                assert(value==nil and reason:find("Only local clients"))
+                naive.notify("Management refused")
+              end,"Probe the remote bridge")
+              naive.commands.add("revoke",function()
+                local devices=assert(naive.bridge.call("naive.remote.share",{action="devices"}))
+                assert(devices[1].connected)
+                assert(naive.bridge.call("naive.remote.share",{action="revoke",key=devices[1].key}))
+                naive.notify("Removed laptop")
+              end,"Remove the connected client")
+            end)
+        "#
+        .replace("PORT", &port.to_string());
+        host.configure(&transport);
+        laptop.configure(&transport);
+        fs::write(host.dir().join("lua/shell.lua"),r#"return {capabilities={},connect=function() return {
+            submit=function(run,text) run:started("turn") run:final("answer","answered-"..text) run:finish("completed") end
+        } end}"#).unwrap();
+        let mut local = host.open();
+        local.open_project();
+        local.paste("localdraft");
+        local.wait("localdraft");
+        local.send("\x03");
+        local.wait("NORMAL");
+        local.send(":share\r");
+        let mut grid = screen();
+        wait_visible(&local, &mut grid, "copy code");
+        let bytes = Formatter::new(&grid, FormatterOptions::new().with_trim(true))
+            .unwrap()
+            .format_alloc()
+            .unwrap();
+        let visible = String::from_utf8_lossy(&bytes);
+        assert!(visible.contains(":connect pipe:desk"));
+        let code = visible
+            .split_whitespace()
+            .find(|part| part.len() == 19 && part.matches('-').count() == 3)
+            .unwrap();
+        let address = format!("pipe:desk:{port}");
+        let connect = || {
+            Terminal::with_args(
+                laptop.dir(),
+                100,
+                &["--config", "config.lua", "connect", &address],
+            )
+        };
+        let mut remote = connect();
+        remote.wait("Pairing code");
+        remote.send(&format!("{code}\r"));
+        remote.wait("NORMAL");
+        remote_control_is_denied(&laptop.dir().join("data"), port);
+        remote.send(":scope\r");
+        remote.wait("scope-true-1-");
+        remote.send(":probe\r");
+        remote.wait("Management refused");
+        remote.send(":share\r");
+        remote.wait("Sharing is only available");
+        remote.send(":restart\r");
+        remote.wait("is only available on the local computer");
+        remote.send(":second\r");
+        remote.wait("INSERT");
+        remote.paste("privatedraft");
+        remote.wait("privatedraft");
+        wait_visible(&local, &mut grid, "Session Bravo");
+        local.send(":scope\r");
+        wait_visible(&local, &mut grid, "scope-false-1-localdraft");
+        remote.send("\r");
+        remote.wait("answered-privatedraft");
+        remote.send("\x03");
+        remote.wait("NORMAL");
+        remote.send(":quit\r");
+        assert!(remote.child.wait().unwrap().success());
+        let mut again = connect();
+        again.wait("NORMAL");
+        again.send(" t");
+        again.wait("TERMINAL");
+        again.send("echo $((500000+323))\r");
+        again.wait("500323");
+        let mut nested = laptop.open();
+        nested.open_project();
+        nested.send("\x03");
+        nested.wait("NORMAL");
+        nested.send(":connect Office\r");
+        nested.wait("NORMAL");
+        nested.send(":scope\r");
+        nested.wait("scope-true-");
+        nested.send(":quit\r");
+        nested.wait("NORMAL");
+        nested.send(":scope\r");
+        nested.wait("scope-false-");
+        local.send(":revoke\r");
+        wait_visible(&local, &mut grid, "Removed laptop");
+        again.wait("Disconnected from Office");
+        assert!(!again.child.wait().unwrap().success());
+        let mut refused = connect();
+        refused.wait("no longer paired");
+        assert!(!refused.child.wait().unwrap().success());
     }
 
     #[test]
