@@ -261,7 +261,7 @@ During an update or `naive.restart`, Naive passes the PR reference and selected 
 
 - **Overview** shows the title, author, branches, head commit, change totals, review decision and description. For an open PR it also says whether the head has conflicts with the base, and the header reads **CONFLICTS** on every tab while it does. GitHub works that out in the background after each push, so it can read **Checking conflicts** for a moment. A **GitHub stack** or **PR chain** section follows when other open PRs sit below or above this one. The first row merges first, a dot marks the PR on screen, and each row shows conflicts or a draft. Press Enter or click a row to open that PR in the panel. See [stacked pull requests](#stacked-pull-requests).
 - **Diff** shows per-file additions and deletions. Expand a file to read its numbered diff with syntax highlighting for recognized extensions. Current threads appear beneath the last wrapped row of the matching addition, deletion or context line, even when the panel hides line numbers.
-- **Comments** shows open review threads first, with file locations, authors and replies. Resolved and outdated threads start folded. General PR comments and reviews appear below in chronological order.
+- **Comments** lists comments, reviews and code threads together, newest activity first. A reply moves its thread up. Within a thread, replies follow the original comment in reading order. Relative times show the age of each message. Resolved and outdated threads start folded. Click a header with an arrow to hide or show the entire body.
 - **Commits** lists each SHA, author and subject. Press Enter or click a commit to fetch and expand its own patch. The **Diff** tab keeps the full PR diff and discussions.
 - **Checks** groups GitHub Actions jobs by workflow run. Press Enter or click a workflow to expand it, then activate a job with a GitHub Actions link to open its logs in the browser. Other checks appear individually. Durations span the first job start to the last job completion, so parallel jobs count once. Running clocks advance every second between status refreshes. A job without a start time has no duration yet. On wider panels, the tab bar shows the CI status and the number of open threads.
 
@@ -275,7 +275,7 @@ The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s re
 
 The [image loader](../runtime/lua/naive/review/images.lua) uses [`naive.net.request`](ui.md#send-http-requests) to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
 
-In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Narrow panels stack the fields when the table would wrap. Click a marked author row or press `Tab` anywhere in the report to see the full comment, including deployment URLs and timestamps. Codex priority badges appear as text in findings and inline discussions.
+In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Narrow panels stack the fields when the table would wrap. Click **Show full comment** below a summary or press Enter on that row to see the original, including deployment URLs and timestamps. **Show summary** returns to the compact view. Codex priority badges appear as text in findings and inline discussions.
 
 Click the repository name to open GitHub for missing patches. The panel refreshes about every 20 seconds while visible and retries failed lookups after a minute. **Refresh** checks immediately. The file list stays cached until the head or base commit changes. Click **×** or select **Close** from the action menu to dismiss the panel.
 
@@ -289,7 +289,7 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 | `go` | Open the current PR in the browser from any review tab. |
 | `gh` | Switch to Commits. Enter expands or closes the selected patch. |
 | `gs` / `gb` | Switch to Checks or Overview. |
-| `Tab` | Toggle the file list, file, hunk, thread or bot report. Inside a hunk or thread, fold it and return to its header. |
+| `Tab` | Toggle the file list, file, hunk, thread, comment or review. From inside a fold, close it and return to its header. |
 | `1` / `2` / `3` / `4` | In Diff, fold all files under the summary or show files, hunk headers or full patches. |
 | `gk` | In Diff, [ask an agent for a reading order](#read-a-diff-in-order), or cancel while it works. Afterwards, switch between it and the patch order. |
 | `[k` / `]k` | In a reading order, jump to the previous or next step, wrapping at the ends. |

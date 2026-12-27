@@ -676,6 +676,7 @@ function M.view(pr, width, height)
         if item.open_image then item.open_image(column) return item.id end
         if item.url then require("naive.links").open(item.url) return item.id end
         if item.reply then write(pr, "reply", item) end
+        if item.report then toggle(pr, buffer, item.id) return item.parent end
         if item.fold then toggle(pr, buffer, item.fold) end
         return item.id
       end,

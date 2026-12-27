@@ -2,6 +2,7 @@ local diff = require("naive.review.diff")
 local order = require("naive.review.order")
 local ui = require("naive.ui")
 local checks = require("naive.review.checks")
+local timestamp = require("naive.timestamp")
 local compact = require("naive.review.bots")
 local span, width, truncate = ui.span, naive.str.width, naive.str.truncate
 
@@ -66,23 +67,73 @@ local function body_rows(item, cells)
   return decorate(ui.markdown(body, cells), cells)
 end
 
-local function message(item, cells, emit, guide, label, report)
-  local date = text(item.createdAt, text(item.submittedAt)):sub(1, 10)
-  local marker = report and (report.open and "  ▾ " or "  ▸ ")
-  local left = { span(guide or marker or "    ", "muted"), span(author(item.author), "special", true) }
-  if label then left[#left + 1] = span("  " .. label, label == "approved" and "accent" or "muted") end
-  emit(aligned(cells, left, { span(date, "muted") }), "author")
-  local prefix = guide and "    │  " or "    "
-  local available = math.max(1, cells - width(prefix))
-  local lines = report and not report.open and ui.markdown(report.preview, available) or body_rows(item, available)
-  if report and report.open and report.links then
-    for _, line in ipairs(ui.markdown(report.links, available)) do table.insert(lines, line) end
+local function posted(item)
+  return timestamp(item.createdAt) or timestamp(item.submittedAt)
+end
+
+local function ago(at)
+  if not at then return "" end
+  local seconds = math.floor(os.time() - at)
+  if seconds < 60 then return "just now" end
+  if seconds < 3600 then return seconds // 60 .. "m ago" end
+  if seconds < 86400 then return seconds // 3600 .. "h ago" end
+  if seconds < 604800 then return seconds // 86400 .. "d ago" end
+  if seconds < 2592000 then return seconds // 604800 .. "w ago" end
+  if seconds < 31536000 then return seconds // 2592000 .. "mo ago" end
+  return seconds // 31536000 .. "y ago"
+end
+
+local function heading(cells, marker, title, label, age, detail, side)
+  local room = cells - width(marker .. age) - 1
+  if label and room - width(label.text) < 6 then label = nil end
+  if label then room = room - width(label.text) - 2 end
+  local left = { span(marker, "muted"), span(truncate(title.text, math.max(1, room), side), title.style, true) }
+  if label then
+    left[#left + 1] = span("  ")
+    left[#left + 1] = label
   end
+  if detail and width(title.text .. detail) <= room then left[#left + 1] = span(detail, "muted") end
+  return aligned(cells, left, { span(age, "muted") })
+end
+
+local function body(lines, prefix, emit)
   for i, line in ipairs(lines) do
     if line.images or line.cells then line.indent = prefix end
     table.insert(line, 1, span(prefix, "muted"))
     emit(line, i)
   end
+end
+
+local function comment(item, key, at, buffer, cells)
+  local prefix = " │  "
+  local available = math.max(1, cells - width(prefix))
+  local preview, links = compact(list(item.author).login or "", text(item.body), available)
+  local report = "report:" .. key
+  local full = preview and buffer:open(report)
+  local label = span("Comment", "muted")
+  if item.state == "APPROVED" then label = span("✓ Approved", "accent")
+  elseif item.state == "CHANGES_REQUESTED" then label = span(cells < 42 and "Changes" or "Changes requested", "removed")
+  elseif item.state then label = span(item.state:lower():gsub("_", " "), "info")
+  elseif preview then label = span(full and "Full comment" or "Summary", "info") end
+  local open = buffer:open(key)
+  local lines = open and (preview and not full and ui.markdown(preview, available) or body_rows(item, available))
+  local empty = open and #lines == 0 and not preview
+  local marker = empty and " •  " or open and " ▾  " or " ▸  "
+  local header = heading(cells, marker, span(author(item.author), "special"), label, ago(at))
+  header.background = "surface"
+  if empty then return buffer:line(header, { id = key }) end
+  buffer:fold(key, header, function()
+    local function switch_report()
+      local action = full and "Show summary" or "Show full comment"
+      buffer:line({ span(full and prefix or " ╰─ ", "muted"), span(action, "info", true) }, { id = report, report = true })
+    end
+    if full then switch_report() end
+    if full and links then
+      for _, line in ipairs(ui.markdown(links, available)) do table.insert(lines, line) end
+    end
+    body(lines, prefix, function(line, i) buffer:line(line, { id = key .. ":" .. i }) end)
+    if preview and not full then switch_report() end
+  end)
 end
 
 local function location(thread)
@@ -100,14 +151,19 @@ local function discussion(thread, add, cells, buffer, hunk)
   local key = diff.thread_key(thread, hunk)
   local open = buffer:open(key)
   local count = #comments - 1
-  local right = {}
-  if count > 0 then right[1] = span(count .. (count == 1 and " reply  " or " replies  "), "muted") end
-  if thread.isOutdated then right[#right + 1] = span("Outdated", "muted")
-  elseif thread.isResolved then right[#right + 1] = span("✓ Resolved", "accent")
-  else right[#right + 1] = span("● Open", "warning") end
-  local title = hunk and author(list(comments[1]).author) or location(thread)
-  local room = cells - 7
-  for _, part in ipairs(right) do room = room - width(part.text) end
+  local short = not hunk and not open and cells < 42
+  local label = span(short and "●" or "● Open", "warning")
+  if thread.isOutdated then label = span(short and "Old" or "Outdated", "muted")
+  elseif thread.isResolved then label = span(short and "✓" or "✓ Resolved", "accent") end
+  local name = author(list(comments[1]).author)
+  local title = span(hunk and name or location(thread), inactive and "muted" or "info")
+  local replies = count > 0 and ("  ·  " .. count .. (count == 1 and " reply" or " replies")) or ""
+  local detail = (not open and not hunk and "  " .. name or "") .. replies
+  local age = ago(posted(comments[#comments] or {}))
+  if open and not hunk then
+    if count == 0 or cells < 46 then age = ""
+    elseif age ~= "" then age = "Last reply " .. age end
+  end
   local function emit(line, suffix)
     local id = suffix and key .. ":" .. suffix or key
     local item = add(line, nil, id == key and key or nil, id)
@@ -115,16 +171,20 @@ local function discussion(thread, add, cells, buffer, hunk)
     if hunk then item.file, item.hunk = hunk.position, hunk.key end
     return item
   end
-  emit(aligned(cells, {
-    span(open and "   ▾ " or "   ▸ ", "muted"),
-    span(truncate(title, math.max(1, room), "start"), inactive and "muted" or "info", true),
-  }, right))
+  local side = not hunk and "start" or nil
+  local header = heading(cells, open and " ▾  " or " ▸  ", title, label, age, detail, side)
+  header.background = "surface"
+  emit(header)
   if not open then return end
+  local prefix = " │  "
   for i, comment in ipairs(comments) do
-    message(comment, cells, function(line, part) emit(line, comment.id .. ":" .. part) end,
-      i == 1 and "    ╭  " or "    ├  ")
+    local by = span(author(comment.author), "special")
+    emit(heading(cells, i == 1 and " ╭─ " or " ├─ ", by, nil, ago(posted(comment))), comment.id .. ":author")
+    body(body_rows(comment, math.max(1, cells - width(prefix))), prefix, function(line, part)
+      emit(line, comment.id .. ":" .. part)
+    end)
   end
-  local last = { span("    ╰─", "muted") }
+  local last = { span(" ╰─", "muted") }
   if thread.viewerCanReply then
     last[2], last[3] = span(" r ", "accent", true), span("reply", "muted")
   end
@@ -177,40 +237,34 @@ local function stack(pr, add, cells)
 end
 
 local function comments(pr, add, cells, buffer)
-  local pending, closed = {}, {}
+  local entries, pending = {}, 0
+  local function push(item, at, thread)
+    entries[#entries + 1] = { item = item, at = at, thread = thread, index = #entries + 1 }
+  end
   for _, thread in ipairs(pr.threads or {}) do
-    table.insert((thread.isResolved or thread.isOutdated) and closed or pending, thread)
+    if not thread.isResolved and not thread.isOutdated then pending = pending + 1 end
+    local nodes = thread.comments.nodes
+    push(thread, posted(nodes[#nodes] or {}), true)
   end
-  local label = pr.threads and (#pending .. (#pending == 1 and " open thread" or " open threads")) or "Threads"
-  add(aligned(cells, { span("  " .. label, "info", true) }, { review_status(pr) }), nil, nil, "Comments")
-  for _, group in ipairs({ pending, closed }) do
-    for _, thread in ipairs(group) do discussion(thread, add, cells, buffer) end
-  end
-  if not pr.threads then add("    " .. (pr.errors.threads or "Loading threads…"), "muted") end
-  local conversation = {}
-  for _, item in ipairs(list(pr.data.comments)) do table.insert(conversation, item) end
+  for _, item in ipairs(list(pr.data.comments)) do push(item, posted(item)) end
   for _, item in ipairs(list(pr.data.reviews)) do
-    if text(item.body) ~= "" or item.state ~= "COMMENTED" then table.insert(conversation, item) end
+    if text(item.body) ~= "" or item.state ~= "COMMENTED" then push(item, posted(item)) end
   end
-  if #conversation > 0 then
-    local function time(item) return text(item.createdAt, text(item.submittedAt)) end
-    table.sort(conversation, function(a, b) return time(a) < time(b) end)
-    if pr.threads and #pr.threads > 0 then add("") end
-    add("   Conversation", "info")
-    for index, item in ipairs(conversation) do
-      if index > 1 then add("") end
-      local label = item.state and item.state:lower():gsub("_", " ")
-      local preview, links = compact(list(item.author).login or "", text(item.body), cells - 4)
-      local key = preview and "report:" .. (item.id or item.url or index)
-      local report = key and { open = buffer:open(key), preview = preview, links = links }
-      message(item, cells, function(line, part)
-        if not key then add(line) return end
-        local header = part == "author"
-        local row = add(line, nil, header and key or nil, header and key or key .. ":" .. part)
-        row.parent = key
-      end, nil, label, report)
-    end
-  elseif pr.threads and #pr.threads == 0 then add("    No comments", "muted") end
+  table.sort(entries, function(a, b)
+    if a.at == b.at then return a.index < b.index end
+    return (a.at or -math.huge) > (b.at or -math.huge)
+  end)
+  local label = pending .. (pending == 1 and " open thread" or " open threads")
+  local left = { span(" Newest first", "info", true) }
+  if pr.threads and cells >= 18 + #label then left[#left + 1] = span("  ·  " .. label, "muted") end
+  add(aligned(cells, left, { review_status(pr) }), nil, nil, "Comments")
+  if not pr.threads then add("    " .. (pr.errors.threads or "Loading threads…"), "muted")
+  elseif #entries == 0 then add("    No comments", "muted") end
+  for i, entry in ipairs(entries) do
+    if i > 1 and not buffer[#buffer].fold then add("") end
+    if entry.thread then discussion(entry.item, add, cells, buffer)
+    else comment(entry.item, "comment:" .. (entry.item.id or entry.index), entry.at, buffer, cells) end
+  end
 end
 
 local function attach(buffer, row, threads)
