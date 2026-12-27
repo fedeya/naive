@@ -1,6 +1,7 @@
 ---@class Naive.Tools
 local M = {}
 local registry = {}
+local names = naive.bridge.shared("naive.tools")
 
 ---@param name string
 ---@param spec Naive.Tool
@@ -21,13 +22,24 @@ function M.register(name, spec)
     end)
   end
   registry[name] = spec
+  names.set(name, spec.cwd or true)
 end
 
 function M.remove(name)
   if registry[name] then
     naive.instructions.remove("tool." .. name)
     registry[name] = nil
+    names.set(name, nil)
   end
+end
+
+---Whether agents have a tool, asked from either side of the workspace.
+---@param name string
+---@param cwd? string Also count the ones of this directory.
+---@return boolean
+function M.has(name, cwd)
+  local where = names.get(name)
+  return naive.g.mcp ~= false and where ~= nil and (where == true or where == cwd)
 end
 
 function M.program(name)
@@ -69,14 +81,13 @@ end
 ---The context of the session on screen, for the inspectors.
 ---@return Naive.AgentContext?
 function M.active()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then
-      local model
-      for _, option in ipairs(session.options or {}) do
-        if option.id == "model" then model = option.value end
-      end
-      return M.context(session, model)
+  local session = naive.sessions.list({ active = true })[1]
+  if session then
+    local model
+    for _, option in ipairs(session.options or {}) do
+      if option.id == "model" then model = option.value end
     end
+    return M.context(session, model)
   end
 end
 
@@ -89,8 +100,22 @@ function M.call(session, model, name, args)
   return result
 end
 
+naive.on_daemon(function()
+  naive.bridge.handle("naive.tools.list", function(cwd)
+    local tools = {}
+    for i, tool in ipairs(M.list(cwd)) do tools[i] = { name = tool.name, description = tool.description } end
+    return tools
+  end)
+  naive.bridge.handle("naive.instructions.resolve", function(args)
+    local session = naive.sessions.list({ uuid = args.session })[1]
+    return session and naive.instructions.resolve(M.context(session, args.model)) or ""
+  end)
+end)
+
 function M.show()
-  naive.ui.select(M.list(naive.projects.current()), {
+  local tools, reason = naive.bridge.call("naive.tools.list", naive.projects.current())
+  if not tools then return naive.notify(reason or "No tools") end
+  naive.ui.select(tools, {
     header = "Naive MCP tools", empty = "No tools enabled", action = "close",
     format_item = function(tool) return tool.name, tool.description end,
     preview = function(tool) return tool.description end,
@@ -100,8 +125,11 @@ end
 function M.show_instructions()
   local ctx = M.active()
   if not ctx then return naive.notify("Open a session first") end
+  local session = naive.sessions.list({ id = ctx.session })[1]
+  local text, reason = naive.bridge.call("naive.instructions.resolve", { session = session.uuid, model = ctx.model })
+  if not text then return naive.notify(reason or "No instructions") end
   local lines = {}
-  for line in (naive.instructions.resolve(ctx) or ""):gmatch("[^\n]+") do lines[#lines + 1] = line end
+  for line in text:gmatch("[^\n]+") do lines[#lines + 1] = line end
   naive.ui.select(lines, {
     header = "Naive instructions", empty = "No instructions", action = "close",
     preview = function(line, size) return naive.ui.markdown(line, size.width) end,

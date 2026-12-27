@@ -1,4 +1,3 @@
--- A local backend that waits for a decision before formatting the prompt.
 ---@type Naive.Backend
 local backend = {
   capabilities = { respond = true, interrupt = true },

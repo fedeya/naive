@@ -32,7 +32,6 @@ return function(ctx, scope)
     return ui.row { native, ui.text({ line }, { width = naive.str.width(position) + 2 }), height = 1 }
   end
 
-  -- Leave room for the mode, path, notices, pending requests and scroll position.
   local running, pending = 0, 0
   for _, other in ipairs(ctx.sessions) do
     if not other.active then
@@ -102,7 +101,6 @@ return function(ctx, scope)
   end
   if not next(sections) then return native end
 
-  -- Location starts on the left, next to the mode. Activity stays on the right.
   local row = { height = 1 }
   local function append(name, line, background)
     line.background = background
@@ -111,7 +109,6 @@ return function(ctx, scope)
     row[#row + 1] = ui.text({ line }, { key = "status-" .. name, width = width })
   end
   if sections.git then
-    -- Fit the longest mode label so the sections stay in place.
     row[1] = ui.surface(ctx.surfaces.mode, { width = 10 })
     table.insert(sections.git, ui.span(padding))
     append("git", sections.git, "statusline.git")

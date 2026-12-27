@@ -1,4 +1,3 @@
--- Run in a clean, headless Neovim with the smart-splits.nvim checkout as arg[1].
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
 vim.opt.runtimepath:prepend(assert(arg[1], "Pass the path to smart-splits.nvim"))
 vim.opt.runtimepath:prepend(root)

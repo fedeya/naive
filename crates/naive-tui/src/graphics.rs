@@ -7,13 +7,15 @@ use std::{
     sync::Arc,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use crossterm::{cursor::MoveTo, queue};
-use naive_ui::{Graphic, PixelRow, Pixels, Section, Viewport};
-use ratatui::{buffer::Buffer, layout::Rect};
+use naive_ui::{Graphic, PixelRow, Pixels, Section, Thumbnail, Viewport};
+use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
 #[derive(Debug)]
 pub(crate) struct Strip {
     image: Arc<Graphic>,
+    /// Bounds a native placement can occupy across attached terminals.
     pub(crate) area: Rect,
     layout: Layout,
 }
@@ -25,12 +27,12 @@ enum Layout {
         total: u16,
         cell: (u16, u16),
     },
-    Centered {
-        bounds: Rect,
-    },
     Viewport {
-        bounds: Rect,
-        view: Viewport,
+        fallback: Rect,
+        view: Option<Viewport>,
+        thumbnail: Arc<Thumbnail>,
+        background: Color,
+        deferred: Option<[u8; 3]>,
     },
     Embedded {
         pane: Rect,
@@ -61,6 +63,8 @@ enum Fit {
     Cells,
     /// Skip scaling, so image pixels land on terminal pixels.
     Actual,
+    /// Transmit a small raster and place it at its own pixel size.
+    Raster(u32, u32),
     /// Fill the columns and keep the proportions.
     Columns,
     /// Fill the rows and keep the proportions.
@@ -71,9 +75,12 @@ pub(crate) fn line(
     row: &PixelRow,
     palette: &crate::palette::Palette,
 ) -> ratatui::text::Line<'static> {
+    pixel_line(row, palette.base_rgb())
+}
+
+fn pixel_line(row: &PixelRow, base: [u8; 3]) -> ratatui::text::Line<'static> {
     use crate::palette::Palette;
     use ratatui::style::Stylize;
-    let base = palette.base_rgb();
     ratatui::text::Line::from_iter(row.cells.iter().map(|&[top, bottom]| {
         "▀"
             .fg(Palette::pixel_on(base, top))
@@ -101,7 +108,6 @@ pub(crate) fn draw_line(
 
 pub(crate) fn record(strips: &mut Vec<Strip>, area: Rect, row: &PixelRow) {
     let Some(image) = &row.graphic else { return };
-    // Neighbouring images interleave their strips as we draw successive rows.
     if row.index > 0
         && let Some(last) = strips.iter_mut().rev().find(|strip| {
             strip.area.x == area.x
@@ -138,20 +144,104 @@ struct Placement {
     z: i32,
 }
 
+const UPLOAD_BUDGET: usize = 32 << 20;
+
+pub(crate) fn draw_samples(
+    buffer: &mut Buffer,
+    thumbnail: &Thumbnail,
+    view: Option<Viewport>,
+    area: Rect,
+    image: Rect,
+    base: [u8; 3],
+) {
+    use ratatui::widgets::Widget;
+    let rows = match view {
+        Some(v) => thumbnail.view(&v, v.sections((area.width, area.height), v.cell)),
+        None => thumbnail.fit(area.width.into(), area.height.into()),
+    };
+    for (rect, row) in image.rows().zip(&rows) {
+        pixel_line(row, base).render(rect, buffer);
+    }
+}
+
 impl Strip {
-    pub(crate) fn centered(image: Arc<Graphic>, area: Rect, bounds: Rect) -> Self {
-        Self {
-            image,
-            area,
-            layout: Layout::Centered { bounds },
+    pub(crate) fn defer_samples(&mut self, base: [u8; 3]) -> bool {
+        if let Layout::Viewport { deferred, .. } = &mut self.layout
+            && self.image.pixels == Pixels::Png
+            && !self.image.data.is_empty()
+            && self.image.data.len() <= UPLOAD_BUDGET
+        {
+            *deferred = Some(base);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn deferred(&self) -> bool {
+        matches!(
+            self.layout,
+            Layout::Viewport {
+                deferred: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn can_place(&self, screen: Rect, cell: Option<(u16, u16)>) -> bool {
+        self.area.intersection(screen) == self.area
+            && cell.is_some_and(|(w, h)| w > 0 && h > 0 && self.place(screen, (w, h)).is_some())
+    }
+
+    pub(crate) fn draw_deferred(&self, buffer: &mut Buffer) {
+        if let Layout::Viewport {
+            fallback,
+            view,
+            ref thumbnail,
+            deferred: Some(base),
+            ..
+        } = self.layout
+        {
+            draw_samples(buffer, thumbnail, view, self.area, fallback, base);
         }
     }
 
-    pub(crate) fn viewport(image: Arc<Graphic>, area: Rect, bounds: Rect, view: Viewport) -> Self {
+    pub(crate) fn flush_samples(&mut self, buffer: &mut Buffer) {
+        self.draw_deferred(buffer);
+        if let Layout::Viewport { deferred, .. } = &mut self.layout {
+            *deferred = None;
+        }
+    }
+
+    fn fallback(&self) -> Rect {
+        match self.layout {
+            Layout::Viewport { fallback, .. } => fallback,
+            _ => self.area,
+        }
+    }
+
+    pub(crate) fn hit_area(&self, cell: (u16, u16)) -> Rect {
+        self.place(self.area, cell)
+            .map_or_else(|| self.fallback(), |p| p.cells)
+    }
+
+    pub(crate) fn viewport(
+        image: Arc<Graphic>,
+        fallback: Rect,
+        area: Rect,
+        view: Option<Viewport>,
+        thumbnail: Arc<Thumbnail>,
+        background: Color,
+    ) -> Self {
         Self {
             image,
             area,
-            layout: Layout::Viewport { bounds, view },
+            layout: Layout::Viewport {
+                fallback,
+                view,
+                thumbnail,
+                background,
+                deferred: None,
+            },
         }
     }
 
@@ -193,8 +283,6 @@ impl Strip {
         if visible.is_empty() || sw == 0 || sh == 0 {
             return None;
         }
-        // One axis in the pixels of the program, counted from the corner of the
-        // pane: what the image skips, what remains and where that starts.
         let axis = |at: i32, offset: u32, size: u32, cell: u16, from: u16, to: u16| {
             let cell = i64::from(cell);
             let start = i64::from(at) * cell + i64::from(offset);
@@ -250,8 +338,6 @@ impl Strip {
         };
         let (x, source_width) = crop(skip_x, width, placed.size.0, sw);
         let (y, source_height) = crop(skip_y, height, placed.size.1, sh);
-        // The protocol only scales to whole cells. An image that ends inside a
-        // cell fills the side closer to its edge and keeps its proportions.
         let whole = |start: i64, length: i64, cell: i64| start % cell == 0 && length % cell == 0;
         let fit = if whole(left, width, cw) && whole(top, height, ch) {
             Fit::Cells
@@ -272,21 +358,87 @@ impl Strip {
         })
     }
 
-    /// Keep the scale on clients with other fonts. They show more or less of the image.
-    fn zoomed(
+    fn viewport_placement(
         &self,
         bounds: Rect,
-        view: &Viewport,
+        view: Option<Viewport>,
+        size: (u32, u32),
         screen: Rect,
         cell: (u16, u16),
     ) -> Option<Placement> {
+        let measured = cell != (1, 2);
+        let view = view.filter(|_| measured);
+        let bounds = if view.is_some() {
+            bounds
+        } else {
+            bounds.intersection(screen)
+        };
+        if bounds.is_empty() {
+            return None;
+        }
+        let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
+        let (room_w, room_h) = (u32::from(bounds.width) * cw, u32::from(bounds.height) * ch);
+        let zoom = view.map_or_else(
+            || (f64::from(room_w) / f64::from(size.0)).min(f64::from(room_h) / f64::from(size.1)),
+            |v| v.zoom,
+        );
+        let scaled = |n| ((f64::from(n) * zoom).round() as u32).max(1);
+        let (w, h) = (scaled(size.0), scaled(size.1));
+        let small = u64::from(w) * u64::from(h) <= 128 * 80;
+        let actual = (view.is_some() || small)
+            && zoom == 1.0
+            && size == (self.image.width, self.image.height);
+        if measured
+            && w <= room_w
+            && h <= room_h
+            && bounds.intersection(screen) == bounds
+            && (actual || (small && (!w.is_multiple_of(cw) || !h.is_multiple_of(ch))))
+        {
+            let (left, top) = ((room_w - w) / 2, (room_h - h) / 2);
+            return Some(Placement {
+                cells: Rect::new(
+                    bounds.x + (left / cw) as u16,
+                    bounds.y + (top / ch) as u16,
+                    ((left % cw + w).div_ceil(cw)) as u16,
+                    ((top % ch + h).div_ceil(ch)) as u16,
+                ),
+                x: 0,
+                y: 0,
+                width: self.image.width,
+                height: self.image.height,
+                fit: if actual {
+                    Fit::Actual
+                } else {
+                    Fit::Raster(w, h)
+                },
+                offset: ((left % cw) as u16, (top % ch) as u16),
+                z: 0,
+            });
+        }
+        let Some(view) = view else {
+            let (columns, rows) = Thumbnail::fit_cells(size, (bounds.width, bounds.height), cell);
+            return Some(Placement {
+                cells: Rect::new(
+                    bounds.x + (bounds.width - columns) / 2,
+                    bounds.y + (bounds.height - rows) / 2,
+                    columns,
+                    rows,
+                ),
+                x: 0,
+                y: 0,
+                width: self.image.width,
+                height: self.image.height,
+                fit: Fit::Cells,
+                offset: (0, 0),
+                z: 0,
+            });
+        };
         let (x, y) = view.sections((bounds.width, bounds.height), cell);
         let area = Rect::new(bounds.x + x.offset, bounds.y + y.offset, x.cells, y.cells);
         let cells = area.intersection(screen);
         if cells.is_empty() {
             return None;
         }
-        // A preview stands in for the original at the same scale until it loads.
         let crop = |section: Section, shown: u16, size: u32, pixels: u32| {
             let scale = f64::from(pixels) / f64::from(size);
             let start = ((section.start * scale).round() as u32).min(pixels - 1);
@@ -301,32 +453,24 @@ impl Strip {
             width,
             y,
             height,
-            fit: if view.zoom == 1.0 && view.size == (self.image.width, self.image.height) {
-                Fit::Actual
-            } else {
-                Fit::Cells
-            },
+            fit: if actual { Fit::Actual } else { Fit::Cells },
             offset: (0, 0),
             z: 0,
         })
     }
 
     fn place(&self, screen: Rect, (cw, ch): (u16, u16)) -> Option<Placement> {
-        match &self.layout {
-            Layout::Viewport { bounds, view } => {
-                return self.zoomed(*bounds, view, screen, (cw, ch));
+        let (first, total, (w, h)) = match &self.layout {
+            Layout::Viewport {
+                view, thumbnail, ..
+            } => {
+                let size = view.map_or(thumbnail.size, |v| v.size);
+                return self.viewport_placement(self.area, *view, size, screen, (cw, ch));
             }
             Layout::Embedded { pane, placed } => {
                 return self.clipped(*pane, placed, screen, (cw, ch));
             }
-            _ => {}
-        }
-        // The layout client already rounded the image to whole cells. Fitting
-        // again can lose rows when a tall image rounded down in width.
-        let (first, total, (w, h)) = match self.layout {
-            Layout::Inline { first, total, cell } => (first, total, cell),
-            // Centered previews use the default half-block aspect.
-            _ => (0, self.area.height, (1, 2)),
+            Layout::Inline { first, total, cell } => (*first, *total, *cell),
         };
         let same_aspect = u32::from(w) * u32::from(ch) == u32::from(h) * u32::from(cw);
         let bounds = (self.area.width, total);
@@ -335,18 +479,7 @@ impl Strip {
         } else {
             naive_ui::Thumbnail::fit_cells((self.image.width, self.image.height), bounds, (cw, ch))
         };
-        // Center once against the original bounds to avoid accumulating rounding
-        // errors. Keep the placement inside the shared click and fallback area.
-        let mut cells = match self.layout {
-            Layout::Inline { .. } | Layout::Viewport { .. } | Layout::Embedded { .. } => self.area,
-            Layout::Centered { bounds } => Rect::new(
-                bounds.x + (bounds.width - columns) / 2,
-                bounds.y + (bounds.height - rows) / 2,
-                columns,
-                rows,
-            ),
-        }
-        .intersection(screen);
+        let mut cells = self.area.intersection(screen);
         cells.width = cells.width.min(columns);
         cells.height = cells.height.min(rows.saturating_sub(first));
         if cells.is_empty() {
@@ -372,7 +505,6 @@ fn ceil(length: i64, by: i64) -> i64 {
     (length + by - 1) / by
 }
 
-// At most 24 MiB of RGBA pixels offscreen in each attached terminal.
 const RECENT_IMAGES: usize = 4;
 const MAX_CACHED_PIXELS: u64 = (6 << 20) / 4;
 
@@ -380,51 +512,98 @@ const MAX_CACHED_PIXELS: u64 = (6 << 20) / 4;
 pub(crate) struct Graphics {
     cell: Option<(u16, u16)>,
     next: u32,
-    visible: BTreeMap<String, Upload>,
-    // Only IDs, never another copy of the PNG. The terminal keeps the pixels.
+    active: BTreeMap<String, Upload>,
     recent: VecDeque<(String, u32)>,
 }
 
 struct Upload {
     id: u32,
+    bytes: usize,
     places: Vec<Placement>,
     reusable: bool,
 }
 
-// The preview exporter and the terminal must agree on cropping, the byte
-// budget and which fallback cells disappear under a native image.
-fn placements<'a>(
-    strips: &'a [Strip],
-    buffer: &mut Buffer,
-    cell: (u16, u16),
-) -> BTreeMap<String, (&'a Strip, Vec<Placement>)> {
+pub(crate) fn resolve(
+    strips: &mut Vec<Strip>,
+    enabled: bool,
+    resolve: impl FnOnce(&mut BTreeMap<String, Option<Arc<Graphic>>>),
+) {
+    let mut visible = BTreeMap::new();
+    if enabled {
+        for strip in strips.iter() {
+            if strip.image.pixels == Pixels::Pending && !strip.area.is_empty() {
+                visible.entry(strip.image.key.clone()).or_default();
+            }
+        }
+    }
+    resolve(&mut visible);
+    strips.retain_mut(|strip| {
+        if strip.image.pixels != Pixels::Pending {
+            return true;
+        }
+        let Some(Some(image)) = visible.get(&strip.image.key) else {
+            return false;
+        };
+        strip.image = Arc::clone(image);
+        true
+    });
+}
+
+impl Strip {
+    pub(crate) fn keep_when_covered(&self) -> bool {
+        !matches!(self.layout, Layout::Embedded { .. })
+    }
+
+    fn upload(&self, screen: Rect, cell: (u16, u16)) -> Option<(String, usize, Placement)> {
+        let place = self.place(screen, cell)?;
+        let (key, bytes) = match place.fit {
+            Fit::Raster(w, h) => (
+                format!("raster:{w}x{h}:{}", self.image.key),
+                (w * h * 4).div_ceil(3) as usize * 4,
+            ),
+            _ => (self.image.key.clone(), self.image.data.len()),
+        };
+        Some((key, bytes, place))
+    }
+}
+
+#[derive(Default)]
+struct Plan<'a> {
+    visible: BTreeMap<String, (&'a Strip, usize, Vec<Placement>)>,
+    remaining: usize,
+}
+
+fn placements<'a>(strips: &'a [Strip], buffer: &mut Buffer, cell: (u16, u16)) -> Plan<'a> {
     let mut wanted = BTreeMap::new();
-    let mut budget = 32 << 20;
+    let mut budget = UPLOAD_BUDGET;
     for strip in strips {
-        let Some(place) = strip.place(buffer.area, cell) else {
+        let Some((key, bytes, place)) = strip.upload(buffer.area, cell) else {
             continue;
         };
-        let key = &strip.image.key;
-        if !wanted.contains_key(key) {
-            if strip.image.data.len() > budget {
+        if !wanted.contains_key(&key) {
+            if bytes > budget {
                 continue;
             }
-            budget -= strip.image.data.len();
+            budget -= bytes;
         }
-        // Replace the Unicode fallback for this client only. The cells of a
-        // program stay, since it can write over or under its images.
         if !matches!(strip.layout, Layout::Embedded { .. }) {
-            for pos in strip.area.intersection(buffer.area).positions() {
+            for pos in strip.fallback().intersection(buffer.area).positions() {
                 buffer[pos].reset();
+                if let Layout::Viewport { background, .. } = strip.layout {
+                    buffer[pos].set_bg(background);
+                }
             }
         }
         wanted
-            .entry(key.clone())
-            .or_insert_with(|| (strip, Vec::new()))
-            .1
+            .entry(key)
+            .or_insert_with(|| (strip, bytes, Vec::new()))
+            .2
             .push(place);
     }
-    wanted
+    Plan {
+        visible: wanted,
+        remaining: budget,
+    }
 }
 
 pub struct NativeImage {
@@ -438,26 +617,25 @@ pub struct NativeImage {
 pub(super) fn layers(strips: &[Strip], buffer: &mut Buffer, cell: (u16, u16)) -> Vec<NativeImage> {
     let mut layers = Vec::new();
     let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
-    for (strip, places) in placements(strips, buffer, cell).into_values() {
-        // Headless previews never run embedded programs.
+    for (strip, _, places) in placements(strips, buffer, cell).visible.into_values() {
         let image = &strip.image;
         if !matches!(image.pixels, Pixels::Png) {
             continue;
         }
         for place in places {
             let cells = place.cells;
-            let (width, height) = if place.fit == Fit::Actual {
-                (place.width, place.height)
-            } else {
-                (u32::from(cells.width) * cw, u32::from(cells.height) * ch)
+            let (width, height) = match place.fit {
+                Fit::Actual => (place.width, place.height),
+                Fit::Raster(w, h) => (w, h),
+                _ => (u32::from(cells.width) * cw, u32::from(cells.height) * ch),
             };
             layers.push(NativeImage {
                 png: image.data.clone(),
                 size: (image.width, image.height),
                 source: [place.x, place.y, place.width, place.height],
                 destination: [
-                    u32::from(cells.x) * cw,
-                    u32::from(cells.y) * ch,
+                    u32::from(cells.x) * cw + u32::from(place.offset.0),
+                    u32::from(cells.y) * ch + u32::from(place.offset.1),
                     width,
                     height,
                 ],
@@ -474,8 +652,19 @@ impl Graphics {
         graphics
     }
 
+    pub fn cell(&self) -> Option<(u16, u16)> {
+        self.cell
+    }
+
     pub fn visible_images(&self) -> usize {
-        self.visible.len()
+        self.active
+            .values()
+            .filter(|upload| !upload.places.is_empty())
+            .count()
+    }
+
+    pub fn has_active_uploads(&self) -> bool {
+        !self.active.is_empty()
     }
 
     pub fn set_cell(&mut self, cell: Option<(u16, u16)>) {
@@ -485,29 +674,56 @@ impl Graphics {
     pub fn paint(
         &mut self,
         strips: &[Strip],
+        covered: &[Strip],
         buffer: &mut Buffer,
         resized: bool,
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
-        let Some(cell) = self.cell else { return Ok(()) };
-        let wanted = placements(strips, buffer, cell);
-        let mut old = std::mem::take(&mut self.visible);
-        if resized {
-            let visible = old.values().map(|upload| upload.id);
+        let Plan {
+            visible: wanted,
+            mut remaining,
+        } = self
+            .cell
+            .map(|cell| placements(strips, buffer, cell))
+            .unwrap_or_default();
+        let mut old = std::mem::take(&mut self.active);
+        if let Some(cell) = self.cell {
+            for strip in covered {
+                if let Some((key, _, _)) = strip.upload(buffer.area, cell)
+                    && !wanted.contains_key(&key)
+                    && let Some(mut upload) = old.remove(&key)
+                {
+                    if upload.bytes > remaining {
+                        write!(out, "\x1b_Ga=d,d=I,i={},q=2\x1b\\", upload.id)?;
+                        continue;
+                    }
+                    remaining -= upload.bytes;
+                    if !upload.places.is_empty() {
+                        write!(out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", upload.id)?;
+                        upload.places.clear();
+                    }
+                    upload.reusable = false;
+                    self.active.insert(key, upload);
+                }
+            }
+        }
+        if resized || self.cell.is_none() {
+            let gone = old
+                .extract_if(.., |key, _| !wanted.contains_key(key))
+                .map(|(_, upload)| upload.id);
             let hidden = self.recent.drain(..).map(|(_, id)| id);
-            for id in visible.chain(hidden) {
+            for id in gone.chain(hidden) {
                 write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
             }
-            old.clear();
         }
-        for (key, (strip, places)) in wanted {
+        for (key, (strip, bytes, places)) in wanted {
             let image = &strip.image;
             let reusable = matches!(strip.layout, Layout::Inline { .. })
                 && u64::from(image.width) * u64::from(image.height) <= MAX_CACHED_PIXELS;
             let id = if let Some(previous) = old.remove(&key) {
                 let id = previous.id;
-                if places == previous.places {
-                    self.visible.insert(
+                if !resized && places == previous.places {
+                    self.active.insert(
                         key,
                         Upload {
                             reusable,
@@ -516,29 +732,50 @@ impl Graphics {
                     );
                     continue;
                 }
-                // Lowercase i removes placements but keeps the transmitted PNG.
-                write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
+                if !previous.places.is_empty() {
+                    write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
+                }
                 id
             } else if let Some(index) = self.recent.iter().position(|(k, _)| k == &key) {
                 self.recent.remove(index).unwrap().1
             } else {
                 self.next = self.next.wrapping_add(1).max(1);
-                transmit(out, self.next, image)?;
+                if let (Fit::Raster(width, height), Layout::Viewport { thumbnail, .. }) =
+                    (places[0].fit, &strip.layout)
+                {
+                    let data = STANDARD.encode(thumbnail.scaled_rgba(width, height));
+                    transmit(
+                        out,
+                        self.next,
+                        &Graphic {
+                            width,
+                            height,
+                            pixels: Pixels::Rgba,
+                            data: data.into(),
+                            ..Default::default()
+                        },
+                    )?;
+                } else {
+                    transmit(out, self.next, image)?;
+                }
                 self.next
             };
             for place in &places {
                 let rect = place.cells;
                 queue!(out, MoveTo(rect.x, rect.y))?;
-                write!(
-                    out,
-                    "\x1b_Ga=p,i={id},q=2,C=1,x={},y={},w={},h={}",
-                    place.x, place.y, place.width, place.height
-                )?;
+                write!(out, "\x1b_Ga=p,i={id},q=2,C=1")?;
+                if !matches!(place.fit, Fit::Raster(..)) {
+                    write!(
+                        out,
+                        ",x={},y={},w={},h={}",
+                        place.x, place.y, place.width, place.height
+                    )?;
+                }
                 match place.fit {
                     Fit::Cells => write!(out, ",c={},r={}", rect.width, rect.height)?,
                     Fit::Columns => write!(out, ",c={}", rect.width)?,
                     Fit::Rows => write!(out, ",r={}", rect.height)?,
-                    Fit::Actual => {}
+                    Fit::Actual | Fit::Raster(..) => {}
                 }
                 if place.offset != (0, 0) {
                     write!(out, ",X={},Y={}", place.offset.0, place.offset.1)?;
@@ -548,16 +785,16 @@ impl Graphics {
                 }
                 write!(out, "\x1b\\")?;
             }
-            self.visible.insert(
+            self.active.insert(
                 key,
                 Upload {
                     id,
+                    bytes,
                     places,
                     reusable,
                 },
             );
         }
-        // Remove the rest last, so a sharper copy replaces a preview without a gap.
         for (key, upload) in old {
             let id = upload.id;
             if upload.reusable {
@@ -583,6 +820,7 @@ fn transmit(out: &mut Vec<u8>, id: u32, image: &Graphic) -> io::Result<()> {
         if first {
             let (width, height) = (image.width, image.height);
             match image.pixels {
+                Pixels::Pending => return Err(io::Error::other("Unresolved preview")),
                 Pixels::Png => write!(out, "a=t,t=d,f=100,")?,
                 Pixels::Rgb => write!(out, "a=t,t=d,f=24,s={width},v={height},")?,
                 Pixels::Rgba => write!(out, "a=t,t=d,f=32,s={width},v={height},")?,
@@ -601,6 +839,52 @@ fn transmit(out: &mut Vec<u8>, id: u32, image: &Graphic) -> io::Result<()> {
 mod tests {
     use super::*;
     use ghostty_vt::{RenderState, Terminal, TerminalOptions, render::ImageIterator};
+
+    #[test]
+    fn only_visible_missing_graphics_need_resolution_and_occurrences_keep_their_positions() {
+        let row = PixelRow {
+            cells: vec![[[0; 4]; 2]; 4].into(),
+            graphic: Some(Arc::new(Graphic {
+                key: "missing".into(),
+                pixels: Pixels::Pending,
+                ..Default::default()
+            })),
+            index: 0,
+            count: 1,
+            cell: (8, 16),
+        };
+        let draw = || {
+            let mut strips = Vec::new();
+            for y in [0, 2] {
+                record(&mut strips, Rect::new(0, y, 4, 1), &row);
+            }
+            strips
+        };
+        let mut hidden = draw();
+        resolve(&mut hidden, false, |pending| assert!(pending.is_empty()));
+        assert!(hidden.is_empty());
+
+        let mut first = draw();
+        resolve(&mut first, true, |pending| {
+            assert_eq!(pending.len(), 1);
+            assert!(pending["missing"].is_none());
+        });
+        assert!(first.is_empty());
+
+        let mut next = draw();
+        resolve(&mut next, true, |pending| {
+            *pending.get_mut("missing").unwrap() = Some(Arc::new(Graphic {
+                key: "missing".into(),
+                width: 32,
+                height: 16,
+                ..Default::default()
+            }));
+        });
+        assert_eq!(next.len(), 2);
+        assert!(Arc::ptr_eq(&next[0].image, &next[1].image));
+        assert_eq!((next[0].area.y, next[1].area.y), (0, 2));
+        assert_eq!(row.graphic.unwrap().pixels, Pixels::Pending);
+    }
 
     #[test]
     fn adjacent_previews_keep_independent_native_placements_after_scrolling() {
@@ -642,8 +926,6 @@ mod tests {
 
     #[test]
     fn scrolled_portrait_keeps_the_last_row_for_the_layout_client() {
-        // At 8x16, ten rows of this portrait round to two columns.
-        // Fitting again into two columns would leave only eight rows.
         let strip = Strip {
             image: Arc::new(Graphic {
                 width: 12,
@@ -661,8 +943,52 @@ mod tests {
         let last = strip.place(screen, (8, 16)).unwrap();
         assert_eq!(last.cells, strip.area);
         assert_eq!((last.y, last.height), (90, 10));
-        // Another client's taller font still fits within the shared layout.
         assert!(strip.place(screen, (8, 20)).is_none());
+    }
+
+    #[test]
+    fn covered_handles_cost_the_bytes_already_uploaded() {
+        let area = Rect::new(0, 0, 4, 1);
+        let row = |key: &str, data: &str| Strip {
+            image: Arc::new(Graphic {
+                key: key.into(),
+                width: 1,
+                height: 1,
+                pixels: Pixels::Rgb,
+                data: data.into(),
+            }),
+            area,
+            layout: Layout::Inline {
+                first: 0,
+                total: 1,
+                cell: (8, 16),
+            },
+        };
+        let mut graphics = Graphics::new(Some((8, 16)));
+        let mut buffer = Buffer::empty(area);
+        let mut out = Vec::new();
+        graphics
+            .paint(&[row("image", "AAAA")], &[], &mut buffer, false, &mut out)
+            .unwrap();
+        graphics
+            .paint(&[], &[row("image", "")], &mut buffer, false, &mut out)
+            .unwrap();
+        assert_eq!(graphics.active["image"].bytes, 4);
+        assert_eq!(graphics.visible_images(), 0);
+        graphics.active.get_mut("image").unwrap().bytes = UPLOAD_BUDGET;
+        out.clear();
+        graphics
+            .paint(
+                &[row("panel", "AQID")],
+                &[row("image", "")],
+                &mut buffer,
+                false,
+                &mut out,
+            )
+            .unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("d=I,i=1,"));
+        assert_eq!(graphics.visible_images(), 1);
+        assert!(!graphics.active.contains_key("image"));
     }
 
     #[test]
@@ -684,7 +1010,7 @@ mod tests {
         let mut paint = |strips: &[Strip]| {
             let mut out = vec![];
             graphics
-                .paint(strips, &mut buffer, false, &mut out)
+                .paint(strips, &[], &mut buffer, false, &mut out)
                 .unwrap();
             out
         };
@@ -732,7 +1058,9 @@ mod tests {
         assert!(term.kitty_graphics().unwrap().image(1).is_none());
         assert!(term.kitty_graphics().unwrap().image(2).is_some());
         let mut reset = vec![];
-        graphics.paint(&[], &mut buffer, true, &mut reset).unwrap();
+        graphics
+            .paint(&[], &[], &mut buffer, true, &mut reset)
+            .unwrap();
         term.vt_write(&reset);
         assert!(term.kitty_graphics().unwrap().image(2).is_none());
     }
@@ -747,17 +1075,178 @@ mod tests {
             data: "".into(),
         });
         let bounds = Rect::new(3, 4, 101, 40);
-        let strip = Strip::centered(image, Rect::new(13, 4, 80, 40), bounds);
+        let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap();
+        thumbnail.size = (400, 400);
+        let strip = Strip::viewport(
+            image,
+            Rect::new(13, 4, 80, 40),
+            bounds,
+            None,
+            thumbnail.into(),
+            Color::Blue,
+        );
         for (cell, expected) in [
             ((8, 16), Rect::new(13, 4, 80, 40)),
             ((10, 16), Rect::new(21, 4, 64, 40)),
-            ((8, 20), Rect::new(13, 8, 80, 32)),
+            ((8, 20), Rect::new(3, 4, 100, 40)),
+            ((10, 24), Rect::new(5, 4, 96, 40)),
+            ((20, 40), Rect::new(13, 4, 80, 40)),
+            ((1, 2), Rect::new(13, 4, 80, 40)),
         ] {
             let placement = strip.place(bounds, cell).unwrap();
             assert_eq!(placement.cells, expected);
             assert_eq!(
                 (placement.y, placement.width, placement.height),
                 (0, 400, 400)
+            );
+        }
+    }
+
+    #[test]
+    fn fitted_preview_and_original_share_destinations_and_hit_rows() {
+        let bounds = Rect::new(1, 1, 120, 40);
+        let fallback = Rect::new(21, 1, 80, 40);
+        let make = |width, height| {
+            let graphic = Arc::new(Graphic {
+                width,
+                height,
+                ..Default::default()
+            });
+            let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap();
+            thumbnail.size = (1600, 1601);
+            Strip::viewport(
+                graphic,
+                fallback,
+                bounds,
+                None,
+                thumbnail.into(),
+                Color::Blue,
+            )
+        };
+        let preview = make(80, 81);
+        let original = make(1600, 1601);
+        assert_eq!(preview.area, bounds);
+        let mut buffer = Buffer::empty(bounds);
+        buffer[(13, 1)].set_bg(Color::Red);
+        placements(std::slice::from_ref(&preview), &mut buffer, (10, 24));
+        assert_eq!(buffer[(13, 1)].bg, Color::Red);
+        assert_eq!(buffer[(21, 1)].bg, Color::Blue);
+        for (cell, screen, expected) in [
+            ((1, 2), bounds, fallback),
+            ((20, 40), bounds, fallback),
+            ((10, 24), bounds, Rect::new(13, 1, 96, 40)),
+            ((10, 24), Rect::new(0, 0, 61, 41), Rect::new(1, 8, 60, 25)),
+        ] {
+            for strip in [&preview, &original] {
+                let p = strip.place(screen, cell).unwrap();
+                assert_eq!(p.cells, expected);
+                assert_eq!(
+                    (p.x, p.y, p.width, p.height),
+                    (0, 0, strip.image.width, strip.image.height)
+                );
+                if screen == bounds {
+                    assert_eq!(strip.hit_area(cell), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_viewport_draws_subcell_zoom_at_the_requested_pixel_size() {
+        for (side, cell) in [(16, (20, 40)), (32, (10, 24))] {
+            let mut term = Terminal::new(TerminalOptions::default()).unwrap();
+            term.resize(80, 24, cell.0, cell.1).unwrap();
+            term.set_kitty_image_storage_limit(4 << 20).unwrap();
+            let cell = (cell.0 as u16, cell.1 as u16);
+            let mut state = RenderState::new().unwrap();
+            let mut images = ImageIterator::new().unwrap();
+            let mut graphics = Graphics::new(Some(cell));
+            let bounds = Rect::new(0, 0, 80, 24);
+            let mut buffer = Buffer::empty(bounds);
+            let rgba = STANDARD.encode(vec![255; (side * side * 4) as usize]);
+            let samples = Arc::new(Thumbnail::new(rgba.as_bytes(), side, side, 1, 1).unwrap());
+            let image = Arc::new(Graphic {
+                key: "icon".into(),
+                width: side,
+                height: side,
+                pixels: Pixels::Rgba,
+                data: rgba.into(),
+            });
+            for zoom in [1.0, 0.75, 0.5, 0.25, 0.75, 1.0, 1.1, 1.5, 2.0] {
+                let view = Viewport {
+                    size: (side, side),
+                    zoom,
+                    center: (0.5, 0.5),
+                    cell,
+                };
+                let strips = [Strip::viewport(
+                    image.clone(),
+                    bounds,
+                    bounds,
+                    Some(view),
+                    samples.clone(),
+                    Color::Blue,
+                )];
+                let pixels = (f64::from(side) * zoom).round() as u32;
+                let mut bytes = vec![];
+                graphics
+                    .paint(&strips, &[], &mut buffer, false, &mut bytes)
+                    .unwrap();
+                assert_eq!(buffer[(39, 11)].bg, Color::Blue);
+                term.vt_write(&bytes);
+                let snapshot = state.update(&term).unwrap();
+                let mut iter = images.update(&snapshot).unwrap();
+                let p = iter.next().unwrap().unwrap();
+                assert!(iter.next().is_none());
+                assert_eq!((p.pixel_width, p.pixel_height), (pixels, pixels));
+                let left = p.viewport_col as u32 * u32::from(cell.0) + p.cell_offset_x;
+                let top = p.viewport_row as u32 * u32::from(cell.1) + p.cell_offset_y;
+                assert_eq!(left, (80 * u32::from(cell.0) - pixels) / 2);
+                assert_eq!(top, (24 * u32::from(cell.1) - pixels) / 2);
+                bytes.clear();
+                graphics
+                    .paint(&strips, &[], &mut buffer, false, &mut bytes)
+                    .unwrap();
+                assert!(bytes.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn zooming_a_large_image_reuses_the_terminal_upload() {
+        let bounds = Rect::new(0, 0, 80, 24);
+        let mut buffer = Buffer::empty(bounds);
+        let mut graphics = Graphics::new(Some((10, 24)));
+        let image = Arc::new(Graphic {
+            width: 1600,
+            height: 960,
+            key: "screen".into(),
+            data: "A".repeat(8192).into(),
+            ..Default::default()
+        });
+        let samples = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap());
+        for zoom in [0.5, 0.75, 1.0, 2.0, 0.25] {
+            let view = Viewport {
+                size: (1600, 960),
+                zoom,
+                center: (0.5, 0.5),
+                cell: (10, 24),
+            };
+            let strips = [Strip::viewport(
+                image.clone(),
+                bounds,
+                bounds,
+                Some(view),
+                samples.clone(),
+                Color::Reset,
+            )];
+            let mut bytes = vec![];
+            graphics
+                .paint(&strips, &[], &mut buffer, false, &mut bytes)
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&bytes).contains("a=t,"),
+                zoom == 0.5
             );
         }
     }
@@ -781,7 +1270,15 @@ mod tests {
         };
         let bounds = Rect::new(1, 1, 100, 40);
         let place = |image, zoom, screen, cell| {
-            let strip = Strip::viewport(image, bounds, bounds, view(zoom));
+            let thumbnail = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap());
+            let strip = Strip::viewport(
+                image,
+                bounds,
+                bounds,
+                Some(view(zoom)),
+                thumbnail,
+                Color::Reset,
+            );
             strip.place(screen, cell).unwrap()
         };
         let all = Rect::new(0, 0, 102, 42);
@@ -796,12 +1293,10 @@ mod tests {
             z: 0,
         };
         assert_eq!(place(graphic(2000, 1000), 1.0, all, (10, 20)), expected);
-        // A preview with half the pixels shows the same region.
         let preview = place(graphic(1000, 500), 1.0, all, (10, 20));
         assert_eq!((preview.x, preview.width), (250, 500));
         assert_eq!((preview.y, preview.height), (50, 400));
         assert_eq!(preview.fit, Fit::Cells);
-        // Smaller cells show less of the image. A smaller window cuts the rest.
         let other = place(graphic(2000, 1000), 1.0, all, (5, 10));
         assert_eq!((other.x, other.width, other.height), (750, 500, 400));
         let cut = place(graphic(2000, 1000), 2.0, Rect::new(0, 0, 51, 21), (10, 20));
@@ -831,11 +1326,11 @@ mod tests {
         let mut out = Vec::new();
         let strips = [strip];
         Graphics::default()
-            .paint(&strips, &mut buffer, false, &mut out)
+            .paint(&strips, &[], &mut buffer, false, &mut out)
             .unwrap();
         assert!(out.is_empty());
         Graphics::new(Some((8, 16)))
-            .paint(&strips, &mut buffer, false, &mut out)
+            .paint(&strips, &[], &mut buffer, false, &mut out)
             .unwrap();
         let data = String::from_utf8(out).unwrap();
         assert!(data.contains(&format!(

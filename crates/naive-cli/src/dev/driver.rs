@@ -35,6 +35,7 @@ pub(super) struct Preview {
     painter: Painter,
     started: std::time::Instant,
     cell: Option<(u16, u16)>,
+    size: Size,
     scratch: Option<tempfile::TempDir>,
     backend_time: Duration,
 }
@@ -69,7 +70,6 @@ impl Preview {
                 .iter()
                 .position(|s| s.uuid == recording.uuid && !s.deleted)
                 .ok_or_else(|| Error::runtime("Unknown local session UUID"))?;
-            // Keep the sidebar and task graph, but only import the chosen draft.
             for session in &mut sessions {
                 if session.uuid != recording.uuid {
                     session.draft.clear();
@@ -119,6 +119,7 @@ impl Preview {
             backend,
             clipboard,
             copied: None,
+            size,
             cell,
             scratch,
             backend_time: Duration::ZERO,
@@ -169,8 +170,6 @@ impl Preview {
         self.draw()
     }
 
-    // Only state transitions run here. Never forward a simulated prompt, path
-    // or process to the host's workers, storage, shell or terminal manager.
     fn update(&mut self, msg: Msg) -> Result<()> {
         let effect = self.runtime.update(&mut self.app, msg).effect;
         self.drive(effect)
@@ -179,7 +178,6 @@ impl Preview {
     fn drive(&mut self, mut effect: Effect) -> Result<()> {
         let mut queue = VecDeque::new();
         for _ in 0..256 {
-            // Report the text instead of touching the clipboard of the host.
             if let Some(text) = self.runtime.take_clipboard() {
                 self.tui.copy(text).map_err(Error::runtime)?;
                 self.copied = self.clipboard.try_recv().ok();
@@ -220,7 +218,6 @@ impl Preview {
                     Ok(self.tui.directory().unwrap().join(path)),
                 )),
                 Effect::Terminal(spec, placement) => {
-                    // Nothing runs, so report the program that would have.
                     let program = spec.argv.first().map_or("sh", String::as_str);
                     let name = Path::new(program).file_name().unwrap_or_default();
                     let name = name.to_string_lossy().into_owned();
@@ -285,8 +282,6 @@ impl Preview {
                 .runtime
                 .next_timer()
                 .map(tokio::time::Instant::from_std);
-            // A slow draw can make both deadlines ready. Deliver timers due
-            // within this wait before returning control to the script.
             tokio::select! {
                 biased;
                 _ = tokio::time::sleep_until(timer.unwrap_or(end)), if timer.is_some_and(|t| t <= end) => self.update(Msg::Timer)?,
@@ -299,7 +294,7 @@ impl Preview {
     }
 
     async fn pointer(&mut self, x: u16, y: u16, kind: MouseEventKind) -> Result<()> {
-        if !self.picture().buffer().area.contains((x, y).into()) {
+        if x >= self.size.width || y >= self.size.height {
             return Err(Error::runtime("Outside the preview"));
         }
         self.event(Event::Mouse(MouseEvent {
@@ -313,7 +308,7 @@ impl Preview {
 
     async fn event(&mut self, event: Event) -> Result<()> {
         if let Event::Resize(w, h) = event {
-            size(w, h)?;
+            self.size = size(w, h)?;
         }
         self.input
             .try_send(Input::Event(1, event))
@@ -322,8 +317,6 @@ impl Preview {
     }
 
     async fn drain_ready(&mut self) -> Result<()> {
-        // Unbound keys are consumed without yielding a command. Stop exactly
-        // when the TUI would wait for more input, without a sleep per key.
         for _ in 0..64 {
             tokio::select! {
                 biased;
@@ -332,8 +325,6 @@ impl Preview {
                     self.draw()?;
                 }
                 _ = std::future::ready(()) => {
-                    // Include immediate restores and deferred image decodes without
-                    // waiting for future timers or sleeping during a measurement.
                     if self.scratch.is_none() || self.runtime.next_timer().is_none_or(|t| t > std::time::Instant::now()) {
                         return Ok(());
                     }
@@ -351,7 +342,6 @@ impl Preview {
 
     pub fn inspect(&self) -> Value {
         let pic = self.picture();
-        let area = pic.buffer().area;
         let app = &self.app;
         let windows: Vec<_> = self
             .tui
@@ -378,7 +368,7 @@ impl Preview {
             })
             .collect();
         json!({"turns":app.current().map(|s|s.turns.len()),"older":app.current().is_some_and(|s|s.has_older()),
-            "size":[area.width,area.height], "cursor":pic.cursor().map(|p|[p.x,p.y]),
+            "size":[self.size.width,self.size.height], "cursor":pic.cursor().map(|p|[p.x,p.y]),
             "session":app.current().map(|s|s.id.index()+1), "sessions":app.live_sessions().count(),
             "focused":app.panel().get(), "mode":format!("{:?}",app.float().map_or(app.mode(), |f|f.mode)),
             "clipboard":self.copied, "dialog":app.float().map(|f|&f.text), "windows":windows,"notice":app.notice()})
@@ -512,7 +502,7 @@ impl UserData for Preview {
         m.add_method_mut("end_frame", |_, p, ()| {
             let picture = p.picture();
             let before = p.started.elapsed();
-            let bytes = p.painter.paint(&picture, picture.buffer().area.as_size())?;
+            let bytes = p.painter.paint(&picture, p.size)?;
             let elapsed = p.started.elapsed();
             Ok((
                 elapsed.as_secs_f64() * 1000.,

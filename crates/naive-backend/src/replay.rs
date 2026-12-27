@@ -7,6 +7,9 @@ use naive_core::{
 };
 use serde_json::{Value, json};
 
+pub(super) const TALL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==";
+pub(super) const WIDE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGNgYPgPRAAFAgH/wSuWnwAAAABJRU5ErkJggg==";
+
 struct Protocol(Connection);
 
 impl Default for Protocol {
@@ -164,7 +167,6 @@ fn replay_interleaved_projects_interrupt_and_followup() {
                 stop,
                 &json!({"id":5,"method":"turn/interrupt","params":{"threadId":"thread0","turnId":"turn2"}})
             );
-            // The recording omits empty acknowledgment bodies.
             p.receive(json!({"id":5,"result":{}}));
             interrupt_sent = true;
         }
@@ -351,7 +353,6 @@ fn approvals_answer_the_original_wire_id_with_exactly_what_was_chosen() {
     .into_iter()
     .enumerate()
     {
-        // JSON-RPC treats these as different IDs.
         let id = if index % 2 == 0 {
             json!(index)
         } else {
@@ -537,7 +538,6 @@ fn an_edit_shows_its_diff_before_asking_and_after_restarting() {
         if r.description == "Edit app/src/main.rs +2 -1 · Outside the sandbox"
             && r.data == json!({"item":"patch"}))
     );
-    // The model can revise a patch while streaming it.
     let changes = json!([{"path":"/a","kind":{"type":"add"},"diff":"one\ntwo\n"},
         {"path":"/b","kind":{"type":"delete"},"diff":"gone\n"}]);
     let (title, text) = item(&p.receive(json!({"method":"item/fileChange/patchUpdated",
@@ -553,7 +553,6 @@ fn an_edit_shows_its_diff_before_asking_and_after_restarting() {
         panic!()
     };
     assert!(ws.apply(event));
-    // An unfinished patch cannot still be running after a restart.
     let item = &ws.get(session).unwrap().turns[0].items[0];
     assert_eq!(item.info.kind, "edit");
     assert_ne!(item.info.status, naive_core::ItemStatus::Running);
@@ -602,7 +601,6 @@ fn options_combine_the_catalog_with_the_users_codex_config() {
     let options = describe(&mut Protocol::default(), config, models);
     expect(&options, "private", "high");
 
-    // Without a catalog Codex picks the model, but permissions still apply.
     let error = json!({"id":2,"error":{"code":1,"message":"offline"}});
     let options = describe(&mut Protocol::default(), Value::Null, error);
     assert_eq!(values(&options).len(), 1);
@@ -636,7 +634,6 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
             run,
             change: Change::Finished(Outcome::Completed),
         });
-        // Later turns work somewhere else, in the same open thread.
         ws.relocate(session, "/trees/one".into());
         request
     };
@@ -660,7 +657,6 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
     assert_eq!(turn["params"]["summary"], "none");
     assert_eq!(turn["params"]["sandboxPolicy"], json!({"type":"readOnly"}));
 
-    // The thread is already open, so only the turn can carry the change.
     let turn = send(&mut p, &[("permissions", "workspace"), ("model", "large")]);
     assert_eq!(turn["method"], "turn/start");
     assert_eq!(turn["params"]["model"], "large");
@@ -1567,7 +1563,6 @@ fn a_thread_can_continue_in_another_session_after_its_turn_ends() {
     );
     apply(&mut ws, out);
 
-    // The first session is deleted and its conversation imported again.
     let second = ws.restore(
         "/app".into(),
         Record {
@@ -1596,7 +1591,9 @@ fn restored_files_reserve_the_same_space_as_live_images() {
     let encoded = STANDARD.encode(std::fs::read(&path).unwrap());
     let view = json!({"type":"imageView","id":"view","path":path});
     let mcp = json!({"type":"mcpToolCall","id":"shot","server":"browser","tool":"capture",
-        "status":"completed","result":{"content":[{"type":"image","data":encoded},{"type":"text","text":"caption"}]}});
+        "status":"completed","result":{"content":[
+            {"type":"image","data":"!"},{"type":"image","data":encoded},{"type":"text","text":"caption"},
+            {"type":"image","data":TALL_PNG},{"type":"image","data":encoded}]}});
     let missing = json!({"type":"imageView","id":"missing","path":dir.path().join("missing.png")});
     let mut ws = Workspace::default();
     let mut p = Protocol::default();
@@ -1625,7 +1622,13 @@ fn restored_files_reserve_the_same_space_as_live_images() {
     assert_eq!(thumb["width"], 320);
     assert_eq!(thumb["rows"], 80);
     assert_eq!(live[1].info.data["thumbnail"], *thumb);
-    assert_eq!(live[1].text, "[Image]\ncaption");
+    let data = &live[1].info.data;
+    assert_eq!(data["thumbnail_index"], 2);
+    assert_eq!(data["images"][0]["index"], 4);
+    assert_eq!(data["images"][0]["thumbnail"]["height"], 2);
+    assert_eq!(data["images"][1]["index"], 5);
+    assert_eq!(data["images"][1]["thumbnail"], *thumb);
+    assert_eq!(live[1].text, "[Image]\n[Image]\ncaption\n[Image]\n[Image]");
     assert!(live[2].info.data["thumbnail"].is_null());
     assert!(live[2].text.ends_with("missing.png"));
     assert_eq!(live[3].info.data["images"][0]["thumbnail"], *thumb);
@@ -1657,7 +1660,6 @@ fn restored_files_reserve_the_same_space_as_live_images() {
 fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo clip.MP4");
-    // Stand in for the converter with a pre-rendered frame on stdin.
     image::RgbImage::new(64, 36)
         .save_with_format(&path, image::ImageFormat::Png)
         .unwrap();
@@ -1700,7 +1702,6 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
         data
     );
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 1);
-    // A timestamp change alone should invalidate a cached frame.
     std::fs::File::options()
         .write(true)
         .open(&path)

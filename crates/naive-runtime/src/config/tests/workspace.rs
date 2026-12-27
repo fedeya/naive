@@ -171,7 +171,6 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         panic!("expected submission")
     };
     runtime.compose(&mut app, 100, 14);
-    // Initial focus reconciliation can redraw the active split border.
     let builds = runtime.lua.globals().get::<usize>("builds").unwrap();
     assert!((1..=2).contains(&builds));
     for _ in 0..50 {
@@ -192,7 +191,6 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         runtime.lua.globals().get::<usize>("builds").unwrap(),
         builds
     );
-    // The heading and button share a row, leaving twelve rows.
     assert_eq!(
         runtime.lua.globals().get::<usize>("renders").unwrap(),
         builds * 12
@@ -751,10 +749,7 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
     run(&mut rt, &mut app, Command::Normal);
     run(&mut rt, &mut app, Command::FocusPanel(transcript));
     assert_eq!(
-        app.show_terminal(
-            editor.clone(),
-            naive_client::TerminalPlacement::Split(split)
-        ),
+        app.show_terminal(editor, naive_client::TerminalPlacement::Split(split)),
         Ok(None)
     );
     assert_eq!(app.panel(), reopened);
@@ -798,7 +793,7 @@ fn terminal_split_rejects_stale_placement_and_retires_hidden_windows_on_exit() {
     assert!(app.terminals().is_empty());
     run(&mut rt, &mut app, Command::Focus(a));
     rt.compose(&mut app, 120, 26);
-    app.show_terminal(shell.clone(), naive_client::TerminalPlacement::Split(split))
+    app.show_terminal(shell, naive_client::TerminalPlacement::Split(split))
         .unwrap();
     let id = app.panel();
     rt.compose(&mut app, 120, 26);
@@ -943,7 +938,6 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
         panes.iter().find(|p| p.id == app.panel()).unwrap().bounds
     };
     let mut full = bounds(&mut rt, &mut app);
-    // A zoomed terminal also occupies the rows used by the conversation's draft.
     full.height += rt
         .compose(&mut app, 202, 45)
         .iter()
@@ -975,7 +969,6 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     assert_eq!(resized.y + 3, before.y);
     rt.try_window_action(&mut app, Zoom).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), full);
-    // The outer layout divider is still visible while the inner tree is zoomed.
     rt.try_window_action(&mut app, ResizeCells(Left, 2))
         .unwrap();
     let wider = bounds(&mut rt, &mut app);
@@ -1139,7 +1132,6 @@ fn lua_chooses_formats_and_can_use_them_in_dialogs() {
         panic!()
     };
     assert!(lines[0].spans[1].bold && lines[0].spans[1].text == "b");
-    // The background reaches the edge even if the text later wraps.
     let code = lines.last().unwrap();
     assert_eq!(code.background.as_deref(), Some("code"));
     let text: String = code.spans.iter().map(|s| s.text.as_str()).collect();
@@ -1367,7 +1359,7 @@ fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, first);
     assert_eq!(app.mode(), Mode::Terminal);
-    app.show_terminal(spec.clone(), Window).unwrap();
+    app.show_terminal(spec, Window).unwrap();
     let last = app.terminals()[0].resource;
     rt.compose(&mut app, 100, 24);
     app.terminal_exited(first);
@@ -2204,4 +2196,84 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
     let fresh = key(&app, "<CR>");
     run(&mut runtime, &mut app, fresh);
     assert_eq!(notification(&runtime).as_deref(), Some("11"));
+}
+
+#[test]
+fn render_rejects_effects_even_through_saved_functions_and_recovers() {
+    for effect in [
+        "timer(0, print)",
+        "redraw()",
+        "subscribe('session.enter', print)",
+        "naive.group('broken'):on('session.enter', print)",
+        "stat('/tmp')",
+        "io.open('/tmp')",
+        "naive.sessions.on_enter(print)",
+        "naive.ui.loader(print)",
+        "naive.cancel_timer(print)",
+        "naive.system({'echo'})",
+        "naive.host.system({'echo'})",
+        "naive.host.read('/tmp')",
+        "naive.bridge.emit('broken')",
+        "naive.bridge.on('broken', print)",
+        "naive.bridge.call('broken')",
+        "naive.net.connect({host = 'localhost', port = 4}, {})",
+    ] {
+        let mut config = parse(&format!(r#"
+            local timer, redraw, subscribe, stat = naive.defer, naive.ui.redraw, naive.on, naive.fs.stat
+            local function effect() {effect} end
+            require("naive.defaults").setup {{ sidebar = function() effect() end }}
+            naive.keymap.set("n", "<leader>b", function()
+                redraw()
+                timer(0, print)
+                require("naive.defaults").setup()
+            end)
+        "#)).unwrap();
+        let mut app = App::default();
+        app.open("/project".into());
+        let rt = &mut config.runtime;
+        rt.compose(&mut app, 100, 12);
+        assert!(
+            app.notice().unwrap_or_default().contains("during render"),
+            "{effect}: {:?}",
+            app.notice()
+        );
+        run(rt, &mut app, leader_callback(&config.keymap, 'b'));
+        assert_eq!(rt.compose(&mut app, 100, 12).len(), 5);
+    }
+}
+
+#[test]
+fn loaders_publish_only_successful_render_requests_and_coalesce_before_dispatch() {
+    let mut config = parse(
+        r#"
+        local seen = {}
+        local request = naive.ui.loader(function(key, value)
+            table.insert(seen, key .. value)
+        end, 1)
+        local function cancelled() table.insert(seen, "cancelled") end
+        naive.defer(0, cancelled)
+        naive.cancel_timer(cancelled)
+        local root = naive.ui.root()
+        naive.ui.root(function(ctx)
+            request("item", ctx.width)
+            request("overflow", ctx.width)
+            if ctx.width == 102 then error("failed frame") end
+            return root(ctx)
+        end)
+        naive.keymap.set("n", "<leader>b", function()
+            naive.notify(table.concat(seen, ","))
+        end)
+    "#,
+    )
+    .unwrap();
+    let mut app = App::default();
+    app.open("/project".into());
+    let rt = &mut config.runtime;
+    for width in 100..103 {
+        rt.compose(&mut app, width, 12);
+    }
+    assert!(app.notice().unwrap_or_default().contains("failed frame"));
+    rt.update(&mut app, Msg::Timer);
+    run(rt, &mut app, leader_callback(&config.keymap, 'b'));
+    assert_eq!(notification(rt).as_deref(), Some("item101"));
 }

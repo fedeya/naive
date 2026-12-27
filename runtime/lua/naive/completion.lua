@@ -1,4 +1,3 @@
--- Byte offsets count bytes before the cursor, so an empty draft starts at 0.
 ---@class Naive.CompletionRange
 ---@field start integer
 ---@field finish integer
@@ -58,8 +57,6 @@ function M.apply(text, range, item)
   return text:sub(1, range.start) .. item.insert .. text:sub(range.finish + 1), range.start + #item.insert
 end
 
--- Pick the nearest trigger first, then the longest literal at that position.
--- Only sources sharing the winning range and trigger run.
 local function match(sources, ctx, before)
   local word = (before:match("^.*%s()") or 1) - 1
   local start, length, matches = -1, 0, {}
@@ -85,7 +82,6 @@ function Engine:complete(ctx, on_update)
   local before = ctx.text:sub(1, cursor)
   local matches, start, length = match(self.sources, ctx, before)
   local result = { items = {}, pending = false, range = { start = cursor, finish = cursor } }
-  -- A newer query supersedes a pending callback on this engine.
   self.refresh = nil
   if #matches == 0 then return result end
   result.range.start = start

@@ -1,5 +1,3 @@
--- A buffer is a sequence of list items. Rebuild it from plugin state on
--- resize or refresh. Marks refer to item IDs so inserted rows don't shift them.
 local plain = require("naive.ui.selection").plain
 local Buffer = {}
 Buffer.__index = Buffer
@@ -51,8 +49,6 @@ function Buffer:map(keys, action)
   self.keys[keys] = action
 end
 
--- Several rows can show one source line. Copy that line once, without the
--- gutter or the breaks that wrapping added.
 local function copy(items)
   local rows, last = {}, nil
   for _, item in ipairs(items) do

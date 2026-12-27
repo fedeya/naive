@@ -20,11 +20,22 @@ end
 function Toast:close()
   if self.closed then return end
   self.closed = true
+  if self.expire then naive.cancel_timer(self.expire) end
   self.expire = nil
   remove(self)
   ui.redraw()
   if #slots > #active then table.remove(slots)() end
 end
+
+local arm = ui.loader(function(_, item)
+  local toast = item.toast
+  if toast.closed or toast.expire or toast.version ~= item.version then return end
+  local function expire()
+    if toast.expire == expire then toast:close() end
+  end
+  toast.expire = expire
+  naive.defer(toast.duration, expire)
+end)
 
 local function render(ctx, index)
   if ctx.dialog or ctx.keys or ctx.width < 24 or ctx.height < 7 then return end
@@ -48,13 +59,8 @@ local function render(ctx, index)
     mark = ui.span(" " .. frame .. " ", "info")
     delay = 90 - ctx.elapsed_ms % 90
   end
-  -- Start the lifetime on first display, even if a dialog covered the notification.
   if toast.duration > 0 and not toast.expire then
-    local function expire()
-      if toast.expire == expire then toast:close() end
-    end
-    toast.expire = expire
-    naive.defer(toast.duration, expire)
+    arm(index, { toast = toast, version = toast.version })
   end
   return {
     anchor = "top-right", x = 1, y = y, width = width + 4, height = height,
@@ -78,7 +84,6 @@ function Toast:update(content, opts)
     height = kind == "error" and cells > width and 3 or 1
   else
     width, height = content.width or 32, content.height or 1
-    -- The row already reserves the requested size. Avoid applying fractions twice.
     local body = {}
     for key, value in pairs(content) do
       if key ~= "width" and key ~= "height" then body[key] = value end
@@ -93,6 +98,8 @@ function Toast:update(content, opts)
     if self.closed then return end
     self.kind, self.content = kind, content
     self.width, self.height = width, height
+    if self.expire then naive.cancel_timer(self.expire) end
+    self.version = (self.version or 0) + 1
     self.duration, self.expire = duration, nil
     remove(self)
     table.insert(active, 1, self)
@@ -117,7 +124,7 @@ local function label(session)
   return session.title or session.project or ("Session " .. session.id)
 end
 
-naive.group("notifications", { clear = true }):on("session.idle", function(event)
+naive.group("notifications", { clear = true, role = "client" }):on("session.idle", function(event)
   if not event.announce then return end
   local session = event.session
   local message = "Agent finished"
@@ -127,8 +134,7 @@ naive.group("notifications", { clear = true }):on("session.idle", function(event
   naive.notify(message, { kind = "success" })
 end, { desc = "Show agents that finished" })
 
-naive.group("notifications"):on("terminal.notification", function(event)
-  -- Whoever is typing in that program already sees it.
+naive.group("notifications", { role = "client" }):on("terminal.notification", function(event)
   if event.terminal.focused then return end
   local parts = {}
   for _, text in ipairs({ event.title, event.body }) do
@@ -136,6 +142,24 @@ naive.group("notifications"):on("terminal.notification", function(event)
   end
   if #parts > 0 then naive.notify(table.concat(parts, " · ")) end
 end, { desc = "Show notifications from terminal programs" })
+
+if naive.role == "client" then
+  local shown = {}
+  naive.bridge.on("naive.notify", function(notice)
+    for id, toast in pairs(shown) do
+      if toast.closed then shown[id] = nil end
+    end
+    if not notice.close and not notice.update then
+      shown[notice.id] = naive.notify(notice.content, notice.opts)
+      return
+    end
+    local toast = shown[notice.id]
+    if not toast then return end
+    if notice.update then return toast:update(notice.content, notice.opts) end
+    shown[notice.id] = nil
+    toast:close()
+  end)
+end
 
 return {
   render = render,

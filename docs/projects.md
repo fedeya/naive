@@ -259,9 +259,9 @@ Opening the same PR link again focuses its existing view in this session, preser
 
 During an update or `naive.restart`, Naive passes the PR reference and selected tab for each view to the next client. Each restored view fetches fresh data when its session becomes visible. Cursor positions, folds and split sizes reset on restart.
 
-- **Overview** shows the title, author, branches, head commit, change totals, review decision and description. For an open PR it also says whether the head has conflicts with the base, and the header reads **CONFLICTS** on every tab while it does. GitHub works that out in the background after each push, so it can read **Checking conflicts** for a moment. A **GitHub stack** or **PR chain** section follows when other open PRs sit below or above this one. The first row merges first, a dot marks the PR on screen, and each row shows conflicts or a draft. Press Enter or click a row to open that PR in the panel. See [stacked pull requests](#stacked-pull-requests).
+- **Overview** shows the title, author, branches, head commit, change totals, review decision and description. The author line shows how long ago the PR opened and when it was last updated, merged or closed. For an open PR it also says whether the head has conflicts with the base, and the header reads **CONFLICTS** on every tab while it does. GitHub works that out in the background after each push, so it can read **Checking conflicts** for a moment. A **GitHub stack** or **PR chain** section follows when other open PRs sit below or above this one. The first row merges first, a dot marks the PR on screen, and each row shows conflicts or a draft. Press Enter or click a row to open that PR in the panel. See [stacked pull requests](#stacked-pull-requests).
 - **Diff** shows per-file additions and deletions. Expand a file to read its numbered diff with syntax highlighting for recognized extensions. Current threads appear beneath the last wrapped row of the matching addition, deletion or context line, even when the panel hides line numbers.
-- **Comments** shows open review threads first, with file locations, authors and replies. Resolved and outdated threads start folded. General PR comments and reviews appear below in chronological order.
+- **Comments** lists comments, reviews and code threads together, newest activity first. A reply moves its thread up. Within a thread, replies follow the original comment in reading order. Relative times show the age of each message. Resolved and outdated threads start folded. Click a header with an arrow to hide or show the entire body.
 - **Commits** lists each SHA, author and subject. Press Enter or click a commit to fetch and expand its own patch. The **Diff** tab keeps the full PR diff and discussions.
 - **Checks** groups GitHub Actions jobs by workflow run. Press Enter or click a workflow to expand it, then activate a job with a GitHub Actions link to open its logs in the browser. Other checks appear individually. Durations span the first job start to the last job completion, so parallel jobs count once. Running clocks advance every second between status refreshes. A job without a start time has no duration yet. On wider panels, the tab bar shows the CI status and the number of open threads.
 
@@ -275,7 +275,7 @@ The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s re
 
 The [image loader](../runtime/lua/naive/review/images.lua) uses [`naive.net.request`](ui.md#send-http-requests) to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
 
-In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Narrow panels stack the fields when the table would wrap. Click a marked author row or press `Tab` anywhere in the report to see the full comment, including deployment URLs and timestamps. Codex priority badges appear as text in findings and inline discussions.
+In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Narrow panels stack the fields when the table would wrap. Click **Show full comment** below a summary or press Enter on that row to see the original, including deployment URLs and timestamps. **Show summary** returns to the compact view. Codex priority badges appear as text in findings and inline discussions.
 
 Click the repository name to open GitHub for missing patches. The panel refreshes about every 20 seconds while visible and retries failed lookups after a minute. **Refresh** checks immediately. The file list stays cached until the head or base commit changes. Click **×** or select **Close** from the action menu to dismiss the panel.
 
@@ -289,7 +289,7 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 | `go` | Open the current PR in the browser from any review tab. |
 | `gh` | Switch to Commits. Enter expands or closes the selected patch. |
 | `gs` / `gb` | Switch to Checks or Overview. |
-| `Tab` | Toggle the file list, file, hunk, thread or bot report. Inside a hunk or thread, fold it and return to its header. |
+| `Tab` | Toggle the file list, file, hunk, thread, comment or review. From inside a fold, close it and return to its header. |
 | `1` / `2` / `3` / `4` | In Diff, fold all files under the summary or show files, hunk headers or full patches. |
 | `gk` | In Diff, [ask an agent for a reading order](#read-a-diff-in-order), or cancel while it works. Afterwards, switch between it and the patch order. |
 | `[k` / `]k` | In a reading order, jump to the previous or next step, wrapping at the ends. |
@@ -305,7 +305,13 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 
 For a single PR squash merge, press `m` then `s`. The other methods are merge commit (`m`) and rebase (`r`). For merge commits and squash, press `t` to edit the title or `b` to edit the single-line commit message. Enter saves the field and returns to the menu. Leave either field blank for GitHub's default.
 
-**Enter in the merge menu requests an immediate merge** using your signed-in `gh` account and the displayed head SHA. Esc cancels. GitHub can reject a changed head, a disallowed method or unmet requirements. For a single PR, use GitHub for merge queues.
+By default, **Enter requests an immediate merge**. To wait for CI, toggle **Wait for checks to pass** with `w` before confirming. For example, press `m`, `s`, `w`, Enter to squash after checks. Esc dismisses the dialog.
+
+Keep the review open. You can switch sessions while Naive polls GitHub. Press `m` again or click **Cancel merge** to stop waiting. Closing the last view or exiting Naive also cancels the wait. This works without GitHub auto-merge enabled.
+
+Naive checks again on confirmation and submits once GitHub reports success, at least one check passed and none are pending or failing. Skipped and neutral checks are allowed. A failed check, failed refresh, changed head or base, draft, conflict, closure or move into a native stack cancels the wait.
+
+Both options use your signed-in `gh` account and the displayed head SHA. GitHub can reject a changed head, a disallowed method or unmet requirements. For a single PR, use GitHub for merge queues.
 
 ### Read a diff in order
 
@@ -374,11 +380,11 @@ Naive then fetches the remote's default branch, or the one in `opts.base`, and s
 
 Uncommitted changes stay in the project. Set `opts.base` to start from another revision, `opts.env` to add variables and `opts.timeout` to wait longer than ten minutes. A directory that Git does not track, or a repository without commits, is used as it is.
 
-A session with a title such as **Fix sidebar scroll** starts on `naive/fix-sidebar-scroll`. This also applies to delegated tasks and sessions moved to a worktree. A matching local or remote-tracking branch adds a short random suffix.
+Naive asks the selected agent for a short English branch name. With a queued first prompt, the agent suggests the [session title](persistence.md#session-titles) in your language and the branch in one request. If the session already has a title, Naive sends just that title for a branch suggestion and leaves the title alone. This also applies to delegated tasks and sessions moved to a worktree.
 
-For an untitled session with a queued prompt, Naive asks the selected agent for a [title](persistence.md#session-titles) and a short English branch name together. The request starts alongside the fetch, before the worktree exists. When the base is ready, Naive waits up to ten more seconds for a name. It passes the final branch to Git or Worktrunk at creation. For example, `naive/fix-sidebar-scroll` gives a directory named `naive-fix-sidebar-scroll` with the Git source. Worktrunk uses your path template.
+For example, **Reparar sesión** can start on `naive/fix-session` in a directory named `naive-fix-session` with the Git source. Worktrunk uses your path template. A matching local or remote-tracking branch adds a short random suffix.
 
-Naive uses an ID like `naive/4167aabe` if setup starts before the first prompt, titles are disabled, or no usable name arrives in time. A late answer can still update the sidebar. The branch and directory stay as created.
+The request starts alongside the fetch. Once the base is ready, Naive waits up to ten more seconds for a name. It uses an ID like `naive/4167aabe` if there is no title or queued prompt, titles are disabled, or no usable name arrives in time. A late answer can still update an untitled session in the sidebar. The branch and directory stay as created.
 
 Set the maximum extra wait in milliseconds in `init.lua`.
 
@@ -429,7 +435,7 @@ Both ways to continue retry the original checkout and send the queued prompt whe
 
 Use the optional [Worktrees plugin](#worktrees) to inspect disk usage or run a project’s cache cleaner. Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
 
-A custom checkout source can pause for a choice with `checkouts.approval(session, title, actions, review)`. Pass the session supplied to the source, the full text to review and a list of `{ id, label }` actions. Naive returns the chosen ID. When the user opens the details, `review(answer)` can show a dialog and call `answer(index)` with a one-based action index. Closing it without answering leaves the request available. A custom requests component can read `checkouts.pending(ctx.session)` and call its `open()` for details or `open(index)` to choose a visible action.
+A custom checkout source can pause for a choice with `checkouts.approval(session, title, actions, review)`. Pass the session supplied to the source, the full text to review and a list of `{ id, label }` actions. Naive returns the chosen ID. Set `review` to `{ view = "my-tool", data = … }` with plain data. When the user opens the details, the client calls `checkouts.views["my-tool"](item, answer)`, which can show a dialog from `item.data` and call `answer(index)` with a one-based action index. A `review(answer)` function also works while Naive runs as a single process. Closing it without answering leaves the request available. A custom requests component can read `checkouts.pending(ctx.session)` and call its `open()` for details or `open(index)` to choose a visible action.
 
 `checkouts.worktree(command, opts)` supports any other program that creates a Git worktree for a branch. Naive then asks Git for the path.
 

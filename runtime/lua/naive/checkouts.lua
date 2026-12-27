@@ -1,5 +1,3 @@
--- Where new sessions run. Replace `create` from init.lua.
-
 ---@class Naive.Checkout
 ---@field cwd string Where the agent runs.
 ---@field project? string Absolute path that groups the session. Defaults to the chosen project.
@@ -18,17 +16,6 @@ local M = {}
 
 local function random_id() return ("%08x"):format(math.random(0, 0xffffffff)) end
 
-local accents = {
-  ["á"] = "a", ["é"] = "e", ["í"] = "i", ["ó"] = "o", ["ú"] = "u", ["ü"] = "u", ["ñ"] = "n",
-  ["Á"] = "a", ["É"] = "e", ["Í"] = "i", ["Ó"] = "o", ["Ú"] = "u", ["Ü"] = "u", ["Ñ"] = "n",
-}
-
-local function slug(title)
-  local text = title:gsub(utf8.charpattern, accents):lower():gsub("[^a-z0-9]+", "-"):gsub("^-", ""):sub(1, 48):gsub("-$", "")
-  if text ~= "" then return text end
-end
-
--- Check local and known remote branches without contacting a remote.
 local function available(cwd, name)
   local refs = naive.system({
     "git", "for-each-ref", "--count=1", "--format=%(refname)",
@@ -43,11 +30,12 @@ end
 ---@param suggestion? string
 ---@return string branch
 local function default_branch(session, root, suggestion)
-  local name = session and session.title and slug(session.title)
-  if type(suggestion) == "string" and #suggestion <= 48 and slug(suggestion) == suggestion then
-    name = suggestion
+  if type(suggestion) == "string" and #suggestion <= 48
+    and suggestion:match("^[a-z0-9][a-z0-9-]*$") and not suggestion:find("--", 1, true)
+    and suggestion:sub(-1) ~= "-" then
+    local branch = available(root or session.cwd, "naive/" .. suggestion)
+    if branch then return branch end
   end
-  if name then return available(root or session.cwd, "naive/" .. name) or "naive/" .. random_id() end
   return "naive/" .. random_id()
 end
 
@@ -106,7 +94,6 @@ end
 local function resolve_base(root, opts, report)
   local remote = opts.remote
   if not remote then return opts.base end
-  -- Nobody can answer a password prompt here.
   local env = { GIT_TERMINAL_PROMPT = "0" }
   for name, value in pairs(opts.env or {}) do env[name] = value end
   local function git(args)
@@ -121,14 +108,12 @@ local function resolve_base(root, opts, report)
   local name = opts.base
   if not name then
     report("Looking for the default branch of " .. remote)
-    -- Ask the remote, because the local copy of its HEAD can be old or missing.
     local refs, err = git({ "ls-remote", "--symref", "--", remote, "HEAD" })
     if not refs then return nil, err end
     name = refs:match("^ref: refs/heads/([^\t\n]+)\tHEAD")
     if not name then return nil, remote .. " has no default branch · set base" end
   end
   report("Fetching " .. remote .. "/" .. name)
-  -- Leave FETCH_HEAD alone, because a pull in the project may be using it.
   local _, err = git({
     "fetch", "--no-tags", "--no-write-fetch-head", "--", remote,
     ("+refs/heads/%s:refs/remotes/%s/%s"):format(name, remote, name),
@@ -140,8 +125,6 @@ end
 local function source(command, opts, recover)
   opts = opts or {}
   return function(path, done, report, session)
-    -- HEAD:./ exists only if Git tracks this directory. An untracked one can
-    -- sit inside an unrelated repository.
     report("Checking repository")
     local repository = naive.system({
       "git", "rev-parse", "--path-format=absolute",
@@ -150,13 +133,11 @@ local function source(command, opts, recover)
     if repository.error then return done(nil, repository.error) end
     if repository.code ~= 0 then return M.directory(path, done) end
     local prefix, root, common = repository.stdout:match("^([^\n]*)\n([^\n]*)\n([^\n]*)\n")
-    -- From another worktree, the project is still the main one.
     root = common:match("^(.+)/%.git$") or root
     local inside = prefix ~= "" and "/" .. prefix:gsub("/$", "") or ""
 
-    -- A custom naming rule needs no model request before checkout.
     local naming
-    if M.branch == default_branch and session and session.queued and not session.title then
+    if M.branch == default_branch and session and (session.title or session.queued) then
       naming = require("naive.titles").prepare(session)
     end
     local base, reason = resolve_base(root, opts, report)
@@ -174,7 +155,6 @@ local function source(command, opts, recover)
           if step then report(step) end
         end,
       })
-      -- Ask Git for the path, so the program can choose it and print anything.
       local list = naive.system({ "git", "worktree", "list", "--porcelain" }, {
         cwd = root, timeout = 10000,
       })
@@ -248,48 +228,107 @@ M.on_create = nil
 ---@type fun(id: Naive.SessionId)?
 M.on_submit = naive.sessions.prepare
 
--- Setup can need input before a backend turn exists. Keep the continuation
--- with its session and ignore callbacks from an earlier attempt.
-local approvals = {}
+local bridge = naive.bridge
+local questions = bridge.shared("checkouts.approvals", function() naive.ui.redraw() end)
+---@type table<string, {id: integer, answer: fun(index: integer), review?: fun(answer: fun(index: integer))}>
+local waiting = {}
+local last = 0
 
 ---@class Naive.CheckoutApproval: Naive.RequestSpec
 ---@field session Naive.SessionId
 ---@field description string
+---@field data? unknown What the source passed to its view.
 ---@field open fun(index?: integer)
+
+---Dialogs with the details of an approval, by the name that its source gives.
+---@type table<string, fun(item: Naive.CheckoutApproval, answer: fun(index: integer))>
+M.views = {
+  worktrunk = function(item, answer) require("naive.worktrunk.client")(item, answer) end,
+}
+
+---@param uuid string
+local function forget(uuid)
+  waiting[uuid] = nil
+  if questions.get(uuid) then questions.set(uuid, nil) end
+end
+
+---@param method string
+---@param payload unknown
+local function ask(method, payload)
+  local _, reason = bridge.call(method, payload)
+  if reason then error(reason, 0) end
+end
+
+local items = setmetatable({}, { __mode = "k" })
 
 ---@param session? Naive.Session
 ---@return Naive.CheckoutApproval?
 function M.pending(session)
-  return session and session.status == "preparing" and approvals[session.id] or nil
+  local uuid = session and session.status == "preparing" and session.uuid
+  local question = uuid and questions.get(uuid)
+  if not question then return end
+  if items[question] then return items[question] end
+  local item = {
+    id = "checkout", kind = "approval", session = session.id, title = question.title, description = "",
+    actions = question.actions, data = question.data,
+  }
+  local function answer(index)
+    if questions.get(uuid) ~= question or not item.actions[index] then return end
+    ask("checkouts.answer", { session = uuid, approval = question.id, index = index })
+  end
+  function item.open(index)
+    if questions.get(uuid) ~= question then return end
+    if index then return answer(index) end
+    if not question.view then return waiting[uuid].review(answer) end
+    local view = assert(M.views[question.view], "Unknown approval view: " .. question.view)
+    view(item, answer)
+  end
+  items[question] = item
+  return item
 end
 
 ---Pause a checkout for an inline choice. The detail view can be closed and reopened.
 ---@param session Naive.Session
 ---@param title string
 ---@param actions Naive.RequestAction[]
----@param review fun(answer: fun(index: integer))
+---@param review {view: string, data?: unknown}|fun(answer: fun(index: integer)) A dialog in `views` and its plain data. A function only works in a single process.
 ---@return string
 function M.approval(session, title, actions, review)
-  local id = session.id
+  local uuid = session.uuid
+  local named = type(review) == "table"
+  assert(named or naive.role == "combined", "A daemon cannot open a dialog. Name one of naive.checkouts.views")
   return naive.task.wait(function(done)
-    local item = { id = "checkout", kind = "approval", session = id, title = title, description = "", actions = actions }
+    last = last + 1
+    local entry = { id = last, review = not named and review or nil }
     local function clear()
-      if approvals[id] == item then approvals[id] = nil end
+      if waiting[uuid] == entry then forget(uuid) end
     end
-    local function answer(index)
-      if approvals[id] ~= item or not actions[index] then return end
+    function entry.answer(index)
+      if waiting[uuid] ~= entry or not actions[index] then return end
       clear()
       done(actions[index].id)
     end
-    function item.open(index)
-      if approvals[id] ~= item then return end
-      if index then return answer(index) end
-      review(answer)
-    end
-    approvals[id] = item
+    waiting[uuid] = entry
+    questions.set(uuid, {
+      id = entry.id, title = title, actions = actions,
+      view = named and review.view or nil, data = named and review.data or nil,
+    })
     return clear
   end)
 end
+
+naive.on_daemon(function()
+  bridge.handle("checkouts.answer", function(reply)
+    local entry = waiting[reply.session]
+    if entry and entry.id == reply.approval then entry.answer(reply.index) end
+  end)
+  bridge.handle("checkouts.here", function(uuid)
+    local session = naive.sessions.list({ uuid = uuid })[1]
+    if not session or session.ready then return end
+    forget(uuid)
+    naive.sessions.place(session.id, { cwd = session.root })
+  end)
+end)
 
 ---A program needs its working directory before the first prompt.
 ---@param id Naive.SessionId
@@ -304,11 +343,8 @@ end
 ---@param id Naive.SessionId
 ---@param path string
 function M.prepare(id, path)
-  approvals[id] = nil
-  local session
-  for _, item in ipairs(naive.sessions.list()) do
-    if item.id == id then session = item end
-  end
+  local session = naive.sessions.list({ id = id })[1]
+  if session then forget(session.uuid) end
   local event = naive.dispatch("session.before_prepare", { session = session, source = M.create })
   event.source(path, function(checkout, reason)
     if checkout then return naive.sessions.place(id, checkout) end
@@ -316,14 +352,12 @@ function M.prepare(id, path)
   end, function(step) naive.sessions.report(id, step) end, session)
 end
 
+if naive.role == "client" then M.on_submit, M.created, M.prepare = nil, nil, nil end
+
 ---Stop waiting and use the project itself for the active session.
 function M.here()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active and not session.ready then
-      approvals[session.id] = nil
-      return naive.sessions.place(session.id, { cwd = session.root })
-    end
-  end
+  local session = naive.sessions.list({ active = true })[1]
+  if session and not session.ready then return ask("checkouts.here", session.uuid) end
   naive.notify("This session already has a directory")
 end
 

@@ -4,6 +4,8 @@ local by_name = {}
 
 ---@class Naive.EventGroup
 ---@field name string
+---@field role? "daemon"|"client" The side that its listeners run on. Both without it.
+---@field muted boolean Whether its listeners belong to the other role.
 local Group = {}
 Group.__index = Group
 
@@ -25,34 +27,43 @@ local function remove(list, index, index_map)
       if #bucket == 0 then index_map[entry.name] = nil end
     end
   end
-  -- Queued actions hold the entry until their timer runs.
   entry.callback = nil
 end
 
+---Remove the listeners of the group. With a role, leave those that the group
+---registered for the other side or for both.
 function Group:clear()
+  M.outside_render("clearing listeners")
   for i = #listeners, 1, -1 do
-    if listeners[i].group == self.name then remove(listeners, i, by_name) end
+    local entry = listeners[i]
+    if entry.group == self.name and (not self.role or entry.role == self.role) then remove(listeners, i, by_name) end
   end
 end
 
 ---@param name string
----@param opts? {clear?: boolean}
+---@param opts? {clear?: boolean, role?: "daemon"|"client"} With a role, its listeners only run on that side of the workspace.
 ---@return Naive.EventGroup
 function M.group(name, opts)
   assert(type(name) == "string" and name ~= "", "expected a group name")
-  local group = setmetatable({ name = name }, Group)
+  local role = opts and opts.role
+  assert(role == nil or role == "daemon" or role == "client", "expected daemon or client as the role of a group")
+  local muted = role ~= nil and naive.role ~= "combined" and role ~= naive.role
+  local group = setmetatable({ name = name, role = role, muted = muted }, Group)
   if opts and opts.clear then group:clear() end
   return group
 end
 
+---@param group? Naive.EventGroup
 local function subscribe(list, index_map, group, name, callback, opts)
   assert(type(name) == "string" and name ~= "", "expected an event name")
+  M.outside_render("listener registration")
   assert(type(callback) == "function", "expected an event callback")
   opts = opts or {}
   assert(opts.once == nil or type(opts.once) == "boolean", "expected a boolean for once")
   assert(opts.desc == nil or type(opts.desc) == "string", "expected a listener description")
   local entry = {
-    group = group, name = name, callback = callback, once = opts.once, desc = opts.desc,
+    group = group and group.name, role = group and group.role,
+    name = name, callback = callback, once = opts.once, desc = opts.desc,
   }
   table.insert(list, entry)
   if index_map then
@@ -64,6 +75,7 @@ local function subscribe(list, index_map, group, name, callback, opts)
     bucket[#bucket + 1] = entry
   end
   function entry.stop()
+    M.outside_render("removing a listener")
     for i, item in ipairs(list) do
       if item == entry then return remove(list, i, index_map) end
     end
@@ -71,6 +83,7 @@ local function subscribe(list, index_map, group, name, callback, opts)
   return entry.stop
 end
 
+---Listen on both sides of the workspace. Use a group with a role for one of them.
 ---@param name string
 ---@param callback function
 ---@param opts? Naive.ListenerOptions
@@ -104,7 +117,8 @@ end
 ---@overload fun(self: Naive.EventGroup, name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun()
 function Group:on(name, callback, opts)
-  return subscribe(listeners, by_name, self.name, name, callback, opts)
+  if self.muted then return function() end end
+  return subscribe(listeners, by_name, self, name, callback, opts)
 end
 
 ---Each listener runs as a separate action so it can yield or fail independently.
@@ -114,10 +128,10 @@ local function emit(list, name, event)
   assert(type(name) == "string" and name ~= "", "expected an event name")
   assert(event == nil or type(event) == "table", "expected an event table")
   if not list then return end
+  M.outside_render("event delivery")
   event = event or {}
   for _, entry in ipairs(list) do
     if entry.name == name and not entry.queued then
-      -- Reserve the first emission even if more arrive before the callback runs.
       if entry.once then entry.queued = true end
       naive.defer(0, function()
         local callback = entry.callback
@@ -133,7 +147,6 @@ function M.emit(name, event)
   emit(by_name[name], name, event)
 end
 
--- A resource owns its listeners. The workspace event list must not pin it.
 function M.local_events()
   local list, indexed = {}, {}
   return {

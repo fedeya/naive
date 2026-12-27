@@ -1,30 +1,26 @@
--- Wake a session when the pull request that it watches needs it: checks failed
--- or passed, somebody commented, or it conflicts with its base. A watch is a
--- schedule that waits for the next change and then waits again.
 local schedules = require("naive.schedules")
 local prompts = require("naive.scheduled_prompts")
 local github = require("naive.github")
 local api = require("naive.review.api")
 
 local M = {
-  poll_seconds = 60, -- Between lookups of the pull requests that sessions watch.
-  max_fixes = 3, -- Commits in a row with failed checks that wake the agent.
-  trusted = { OWNER = true, MEMBER = true, COLLABORATOR = true }, -- Whose comments wake it, by their role in the repository.
+  poll_seconds = 60,
+  max_fixes = 3,
+  trusted = { OWNER = true, MEMBER = true, COLLABORATOR = true },
   bots = {}, ---@type string[] Accounts that also wake it, such as a review bot.
-  max_bot_wakes = 5, -- In a row, without a person in between.
-  comment_bytes = 2000, -- Longest quote of one comment.
+  max_bot_wakes = 5,
+  comment_bytes = 2000,
 }
 local kind = "activity"
 local report = "naive:report"
 local pattern = require("naive.github.api").pull_url
 
--- What a watch remembers, as JSON.
 ---@class Naive.WatchState
 ---@field since string When the last known comment was written, in ISO 8601.
 ---@field head? string Commit that the fields below belong to.
 ---@field failed? string Names of its failed checks, one per line.
----@field green? boolean Its checks passed once. A second look confirms that no other check started late.
----@field passed? boolean The agent knows that they passed.
+---@field green? string|boolean Check signature that passed once (boolean in older state). A second look confirms that no other check started late.
+---@field passed? string|boolean Check signature the agent knows passed (boolean in older state).
 ---@field counted? string Commit that `fixes` counted last.
 ---@field fixes? integer Commits in a row that failed.
 ---@field bots? integer Wakes in a row that only bots caused.
@@ -32,12 +28,25 @@ local pattern = require("naive.github.api").pull_url
 
 local broken = { FAILURE = true, ERROR = true, TIMED_OUT = true, STARTUP_FAILURE = true }
 
--- GitHub's empty values are not strings.
 local function text(value) return type(value) == "string" and value or "" end
 local function nodes(connection)
   return type(connection) == "table" and type(connection.nodes) == "table" and connection.nodes or {}
 end
 local function plural(count, one, many) return count == 1 and one or many end
+
+local function signature(rollup)
+  local items, seen = {}, {}
+  for _, list in ipairs({ nodes(rollup.contexts), nodes(rollup.rest) }) do
+    for _, check in ipairs(list) do
+      local key = text(check.id) ~= "" and text(check.id) or text(check.url)
+      local entry = table.concat({ text(check.name), text(check.conclusion), key, text(check.completedAt) }, "\t")
+      if not seen[entry] then seen[entry], items[#items + 1] = true, entry end
+    end
+  end
+  table.sort(items)
+  local total = type(rollup.contexts) == "table" and rollup.contexts.totalCount
+  return (math.type(total) and tostring(total) or "") .. "\n" .. table.concat(items, "\n")
+end
 
 local function quote(body)
   if #body > M.comment_bytes then
@@ -46,8 +55,6 @@ local function quote(body)
   return "> " .. body:gsub("\r", ""):gsub("\n", "\n> ")
 end
 
--- Comments and reviews after the last known one. Those of the user's own
--- account are left out, because agents write with it too.
 ---@param pull table
 ---@param viewer string
 ---@param since string
@@ -106,7 +113,6 @@ function M.compare(old, pull, viewer)
   if state.head ~= pull.headRefOid then
     state.head, state.failed, state.green, state.passed = pull.headRefOid, nil, nil, nil
   end
-  -- Right after a push the checks can still belong to the commit before it.
   if commit.oid == pull.headRefOid then
     local known = "\n" .. (state.failed or "") .. "\n"
     local names, fresh, seen = {}, {}, {}
@@ -122,7 +128,6 @@ function M.compare(old, pull, viewer)
         if broken[check.conclusion] then failed(text(check.name), text(check.url)) end
       end
     end
-    -- GitHub does not list all the checks of a large repository.
     local total = type(rollup.contexts) == "table" and rollup.contexts.totalCount
     if #names == 0 and broken[rollup.state] and math.type(total) and total > 200 then
       failed("one of " .. total .. " checks", "")
@@ -144,18 +149,24 @@ function M.compare(old, pull, viewer)
         notice = "checks still fail after " .. M.max_fixes .. " attempts"
       end
     elseif rollup.state == "SUCCESS" then
-      if state.green and not state.passed then
-        state.passed, state.fixes, final = true, nil, true
-        labels[#labels + 1] = "checks passed"
-        parts[#parts + 1] = "All checks passed on commit " .. state.head:sub(1, 7) .. "."
+      local sig = signature(rollup)
+      if state.passed == true then
+        state.passed = sig
+      elseif state.passed ~= sig then
+        if state.green == sig or state.green == true then
+          state.passed, state.fixes, final = sig, nil, true
+          labels[#labels + 1] = "checks passed"
+          parts[#parts + 1] = "All checks passed on commit " .. state.head:sub(1, 7) .. "."
+        else
+          state.passed = nil
+        end
       end
-      state.green = true
+      state.green = sig
     else
-      state.green = nil
+      state.green, state.passed = nil, nil
     end
   end
 
-  -- GitHub answers UNKNOWN while it works this out.
   if pull.mergeable == "CONFLICTING" and not state.conflict then
     state.conflict = true
     labels[#labels + 1] = "conflicts"
@@ -187,11 +198,9 @@ local poll = require("naive.waits.poll").new(kind, function() return M.poll_seco
   if not repo then return done("Invalid pull request") end
   api.activity({ repo = repo, number = id }, function(pull, problem, viewer)
     if not pull or not viewer then return done(problem or "Not signed in to GitHub") end
-    -- The user may have sent a prompt or stopped a watch meanwhile.
     for _, entry in ipairs(schedules.waiting(kind)) do
       local session = entry.session
       if entry.wait.key == url and pull.state ~= "OPEN" then
-        -- A merge can settle the session, and it leaves nothing to fix.
         schedules.cancel(session.id, entry.id)
       elseif entry.wait.key == url and not session.busy then
         local before = naive.json.encode(entry.wait.state)
@@ -209,7 +218,6 @@ local poll = require("naive.waits.poll").new(kind, function() return M.poll_seco
     done()
   end)
 end, function(entry)
-  -- What happens during a turn wakes the agent once, after it.
   return not entry.session.busy
 end)
 
@@ -228,11 +236,9 @@ schedules.register(kind, {
   describe = function(entry) return "Watch " .. entry.args.url end,
   run = function(entry, session)
     local url, event = entry.args.url, entry.event
-    -- A parent that stopped its task does not want it back.
     if session.links[report] == "stopped" then return end
     local again = prompts.send(session, "Naive: " .. url .. " changed.\n\n", event.text, event.label)
     if again then return again end
-    -- The session that delegated this task hears when it is ready or stuck.
     if event.final and session.links[report] then naive.sessions.set_link(session.id, report, "pending") end
     wait(session.id, url, event.state)
     poll.soon()
@@ -247,13 +253,13 @@ function M.watch(ctx, args)
   assert(naive.g.github ~= false, "The user has disabled GitHub checks")
   local url = github.link(ctx, { url = args.url }).url
   assert(url:match(pattern), "Expected https://github.com/owner/repo/pull/number")
-  for _, session in ipairs(naive.sessions.list()) do
-    for _, entry in ipairs(session.id == ctx.session and schedules.list(session) or {}) do
+  local session = naive.sessions.list({ id = ctx.session })[1]
+  if session then
+    for _, entry in ipairs(schedules.list(session)) do
       if entry.action == kind and entry.args.url:lower() == url:lower() then schedules.cancel(ctx.session, entry.id) end
     end
   end
   local entry = wait(ctx.session, url, { since = os.date("!%Y-%m-%dT%H:%M:%SZ") --[[@as string]] })
-  -- GitHub needs a moment after a push to start the checks.
   poll.soon(30)
   return {
     schedule_id = entry.id,
@@ -261,6 +267,8 @@ function M.watch(ctx, args)
   }
 end
 
-naive.group("schedules"):on("session.enter", function() poll.scan() end, { desc = "Check the pull requests that sessions watch" })
+local group = naive.group("schedules", { role = "daemon" })
+group:on("session.enter", function() poll.scan() end, { desc = "Check the pull requests that sessions watch" })
+group:on("daemon.start", function() poll.scan() end, { desc = "Check the pull requests that sessions watch" })
 
 return M

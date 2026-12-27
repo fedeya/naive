@@ -1,4 +1,3 @@
--- Drive checkout through the first prompt. Simulate external processes and the agent.
 local function eventually(app, expected)
   for _ = 1, 30 do
     app:wait(10)
@@ -147,7 +146,6 @@ for scenario, reason in pairs {
   app:lua([[assert(#switches == 1 and saves == 0 and lists == (scenario == "invalid" and 1 or 0))]])
 end
 
--- Never accept unseen commands in a small terminal.
 local narrow = dialog("narrow")
 narrow:resize(40, 12)
 narrow:feed("jj<CR>")
@@ -159,7 +157,6 @@ narrow:feed("<CR>")
 eventually(narrow, "/work/tree")
 narrow:lua([[assert(saves == 1 and #switches == 2)]])
 
--- A short command can be answered directly while the next draft stays editable.
 for _, label in ipairs { "Approve and remember", "Skip hooks", "Cancel" } do
   local app = start("single")
   eventually(app, "Approve and remember")
@@ -178,7 +175,6 @@ for _, label in ipairs { "Approve and remember", "Skip hooks", "Cancel" } do
   end
 end
 
--- Waiting for permission in the background never takes over another conversation.
 local background = start("background")
 background:lua([[naive.sessions.create({cwd = "/work/other"})]])
 background:type("Unrelated draft")

@@ -1,5 +1,3 @@
--- Read a conversation from the file where Claude Code keeps it. The CLI has no
--- command for this, and its own SDK reads the same file.
 local worker = naive --[[@as Naive.Worker]]
 local thinking = require("naive.backends.thinking")
 local compaction = require("naive.backends.compaction")
@@ -13,7 +11,6 @@ local path_cache_count = 0
 ---@param id string
 ---@param done fun(path?: string)
 local function find(id, done)
-  -- The ID becomes part of a pattern.
   if not id:match("^[%w-]+$") then return done() end
   local root = os.getenv("CLAUDE_CONFIG_DIR")
   if not root or root == "" then root = (os.getenv("HOME") or "") .. "/.claude" end
@@ -27,7 +24,6 @@ local function find(id, done)
   end
   ---@type string?
   local path
-  -- Its folder depends on the project path, which may have moved.
   worker.spawn({
     "find", "-L", root .. "/projects", "-mindepth", "2", "-maxdepth", "2", "-name", id .. ".jsonl",
   }, {
@@ -46,11 +42,9 @@ local function find(id, done)
   })
 end
 
--- Slash commands are saved with the tags that describe them.
 ---@param text string
 ---@return string
 local function prompt(text)
-  -- Quoted messages can themselves contain slash command tags.
   if text:find("^<naive%-context bytes=%d+>") then return text end
   local name = text:match("<command%-name>(.-)</command%-name>")
   if not name then return text end
@@ -74,8 +68,6 @@ local function user_prompt(entry)
   return prompt(text)
 end
 
--- Scan back in blocks to a real prompt, then replay only this page forwards.
--- Byte offsets stay valid when Claude appends another turn.
 ---@param file file*
 ---@param stop integer
 ---@param limit integer
@@ -143,7 +135,6 @@ local function decode(lines)
     positions, counts = {}, {}
   end
 
-  -- A plan reads like a message, as it did during the turn.
   ---@param id string
   ---@param source unknown
   local function plan(id, source)
@@ -182,7 +173,6 @@ local function decode(lines)
     end
   end
 
-  -- The answer of a slash command that ran without the model.
   ---@param id string
   ---@param content unknown
   local function answer(id, content)
@@ -219,7 +209,6 @@ local function decode(lines)
   end
 
   for line in lines do
-    -- Most lines are bookkeeping. Skip them without decoding.
     if line:find('"type":"user"', 1, true) or line:find('"type":"assistant"', 1, true)
         or line:find('"type":"queued_command"', 1, true)
         or line:find('"subtype":"compact_boundary"', 1, true)
@@ -250,7 +239,6 @@ local function decode(lines)
       end
     end
   end
-  -- A tool without a result or a turn with only thinking was cut off.
   for _, past in ipairs(turns) do
     local answered = false
     for _, item in ipairs(past.items) do

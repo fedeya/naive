@@ -1,17 +1,12 @@
--- Keep one snapshot for the visible checkout. Only an action callback starts
--- processes, and a late result from another checkout never replaces this one.
 local current
 
-naive.on("workspace.focus", function(event)
-  if not event.attached then current = nil end
-end)
+local attached = true
 
 local function refresh()
   local snapshot = current
   if not snapshot then return end
-  -- Later steps get nothing when a command fails.
   local function git(args, done)
-    naive.system({ "git", table.unpack(args) }, { cwd = snapshot.cwd, timeout = 2000 }, function(result)
+    naive.host.system({ "git", table.unpack(args) }, { cwd = snapshot.cwd, timeout = 2000 }, function(result)
       if current ~= snapshot then return end
       local branch, added, removed, ahead = snapshot.branch, snapshot.added, snapshot.removed, snapshot.ahead
       done(not result.error and result.code == 0 and result.stdout or nil)
@@ -25,7 +20,6 @@ local function refresh()
       return naive.defer(30000, refresh)
     end
     local name = branch:match("^[^\r\n]+") or "HEAD"
-    -- Match the unstaged diff opened by the branch action.
     git({ "diff", "--no-ext-diff", "--no-textconv", "--numstat" }, function(diff)
       if snapshot.branch ~= name then snapshot.ahead = nil end
       snapshot.branch, snapshot.added, snapshot.removed = name, nil, nil
@@ -37,8 +31,6 @@ local function refresh()
         end
         snapshot.added, snapshot.removed = added, removed
       end
-      -- Compare with every remote branch, since a new branch has no upstream.
-      -- Without remotes there is nowhere to push.
       git({ "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes" }, function(remote)
         if not remote or remote == "" then
           snapshot.ahead = nil
@@ -53,11 +45,28 @@ local function refresh()
   end)
 end
 
-return function(cwd)
-  if not cwd then current = nil return end
-  if not current or current.cwd ~= cwd then
+local function stop()
+  naive.cancel_timer(refresh)
+  current = nil
+end
+
+naive.on("workspace.focus", function(event)
+  attached = event.attached
+  if not attached then stop() end
+end)
+
+local request, pending = naive.ui.loader(function(_, cwd)
+  if not attached or (current and current.cwd == cwd) then return end
+  stop()
+  if cwd then
     current = { cwd = cwd }
-    naive.defer(0, refresh)
+    refresh()
   end
-  return current
+end)
+
+return function(cwd)
+  if attached and ((current and current.cwd) ~= cwd or pending("repository")) then
+    request("repository", cwd)
+  end
+  if cwd then return current and current.cwd == cwd and current or {} end
 end

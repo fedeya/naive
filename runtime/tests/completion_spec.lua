@@ -208,9 +208,15 @@ t.describe("File mentions", function()
   end)
 end)
 
-t.describe("Session reference text", function()
+t.describe("Mention text", function()
+  t.it("keeps model labels in previews and leaves unrelated links visible", function()
+    local conversation = require("naive.conversation")
+    local preview = "Ask @[Opus](model:opencode:vendor/opus:latest) about @[docs](https://example.com)"
+    t.eq("Ask @Opus about @[docs](https://example.com)", conversation.title({ preview = preview }))
+  end)
+
   t.it("maps UTF-8 labels to the chosen UUID even for duplicate titles", function()
-    local source = require("naive.sources.sessions")
+    local source = require("naive.mentions")
     local first = "@[Diseño del menú](session:019a-abcd)"
     local second = "@[Diseño del menú](session:019b-ef01)"
     local before = "Compará 🍊 "

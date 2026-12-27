@@ -1,5 +1,8 @@
 //! Drive the Claude Code adapter with messages recorded from the real CLI.
-use super::{Output, Protocol};
+use super::{
+    Output, Protocol,
+    replay::{TALL_PNG, WIDE_PNG},
+};
 use crate::{
     Provider,
     process::{Event, Exit, Request, Spec},
@@ -216,7 +219,6 @@ fn claude_suggestion_follows_the_result_once() {
     );
     agent.receive(suggestion);
 
-    // A follow-up should not kill a background process just to turn suggestions off.
     agent.receive(json!({"type":"system","subtype":"background_tasks_changed",
         "tasks":[{"task_id":"server"}]}));
     let next = agent
@@ -296,7 +298,6 @@ fn thinking_is_separate_from_answers_and_skips_signatures_and_hidden_blocks() {
     assert_eq!(items[0].info.status, ItemStatus::Completed);
     assert_eq!(items[1].text, "another");
     assert_eq!(items[1].info.status, ItemStatus::Completed);
-    // A thinking block alone must not suppress the CLI's result.
     assert_eq!(items[2].info.kind, "message");
     assert_eq!(items[2].text, "done");
 }
@@ -314,7 +315,6 @@ fn a_turn_streams_text_and_tools_and_ignores_other_turns() {
     assert_eq!(pair(spec, "--model"), None);
     assert_eq!(agent.sent[0]["message"]["content"], "fix it");
 
-    // A background command can wake Claude before it reads this prompt.
     agent.assistant(json!({"type":"text","text":"from another turn"}));
     agent.receive(json!({"type":"result","is_error":false,"result":"from another turn"}));
     agent.begin();
@@ -365,7 +365,6 @@ fn a_turn_streams_text_and_tools_and_ignores_other_turns() {
     agent.tool("mcp", "mcp__linear__get_issue", &json!({"id":"NAI-1"}));
     assert_eq!(agent.turn().items[3].info.title, "linear · get_issue");
     agent.output("mcp", "found", false, Value::Null);
-    // A message opens the session that received it, but did not start it.
     let input = json!({"session_id":"0a-1","message":"Hi"});
     for (id, server) in [("send", "naive"), ("other", "linear")] {
         agent.tool(id, &format!("mcp__{server}__send_message"), &input);
@@ -403,7 +402,6 @@ fn edits_show_their_diff_before_and_after_approval() {
     let diff = "@@ -3,7 +3,8 @@\n line 3\n line 4\n line 5\n-line 6\n+six\n+and a half\n line 7\n line 8\n line 9";
     assert_eq!(item.text, format!("{}\n{diff}", path.display()));
 
-    // The offer to accept every edit is the narrowest one here.
     let mode = json!([{"type":"setMode","mode":"acceptEdits","destination":"session"}]);
     agent.ask(
         "ask",
@@ -466,7 +464,6 @@ fn a_session_approval_never_widens_beyond_the_command() {
         (&json!("addRules"), &json!("session"))
     );
 
-    // Another client or an interruption can settle a request first.
     agent.ask("gone", "bash", "Bash", &input, json!({}));
     agent.receive(json!({"type":"control_cancel_request","request_id":"gone"}));
     assert!(agent.turn().requests.is_empty());
@@ -509,7 +506,6 @@ fn questions_and_plans_become_requests() {
     agent.respond("approve");
     assert_eq!(agent.decision()["updatedPermissions"][0]["mode"], "default");
     agent.finish();
-    // The session still says "Read only", so the next prompt sets it again.
     agent.submit("next");
     assert_eq!(
         agent.sent.last().unwrap()["request"]["subtype"],
@@ -589,7 +585,6 @@ fn new_options_apply_before_the_prompt_or_fail_the_turn() {
     agent.begin();
     agent.finish();
 
-    // Full access, a model and an effort need another process.
     set(&mut agent, "permissions", "full");
     set(&mut agent, "model", "haiku");
     set(&mut agent, "reasoning", "low");
@@ -622,7 +617,6 @@ fn worktrees_move_the_session_but_shell_directories_do_not() {
     agent.finish();
     agent.submit("two");
     agent.begin();
-    // The shell ran `cd web` in the previous turn.
     agent.receive(init("/app/web"));
     assert!(agent.directories.is_empty());
 
@@ -635,7 +629,6 @@ fn worktrees_move_the_session_but_shell_directories_do_not() {
     );
     assert_eq!(agent.directories, ["/trees/fix"]);
     agent.finish();
-    // Following it keeps the process and what it runs in the background.
     agent.workspace.relocate(agent.session, "/trees/fix".into());
     agent.submit("three");
     assert!(agent.killed.is_empty());
@@ -651,7 +644,6 @@ fn worktrees_move_the_session_but_shell_directories_do_not() {
     agent.finish();
     agent.workspace.relocate(agent.session, "/app".into());
 
-    // Naive moved this one, so another process has to resume there.
     agent.workspace.relocate(agent.session, "/trees/own".into());
     agent.submit("four");
     assert_eq!(agent.killed.len(), 1);
@@ -660,7 +652,6 @@ fn worktrees_move_the_session_but_shell_directories_do_not() {
     assert_eq!(spec.cwd.as_deref(), Some("/trees/own"));
     assert_eq!(pair(spec, "--resume"), Some(CONVERSATION));
     agent.begin();
-    // Claude can resume in a worktree that Naive has not heard of.
     agent.receive(init("/trees/other"));
     assert_eq!(agent.directories.last().unwrap(), "/trees/other");
 }
@@ -763,7 +754,6 @@ fn context_use_combines_the_window_of_the_model_with_the_last_message() {
         "request_id":request["request_id"],"response":{"totalTokens":5,"maxTokens":200}}}),
     );
     assert_eq!(context(&agent), Some((100, 200)));
-    // A subagent has a window of its own.
     usage(&mut agent, "task".into(), 1000);
     assert_eq!(context(&agent), Some((100, 200)));
     agent.finish();
@@ -772,7 +762,6 @@ fn context_use_combines_the_window_of_the_model_with_the_last_message() {
     usage(&mut agent, Value::Null, 80);
     assert_eq!(context(&agent), Some((120, 200)));
     assert_eq!(asked(&agent).len(), 1);
-    // The totals count the shared context again for each model that answered.
     agent.receive(json!({"type":"stream_event","parent_tool_use_id":null,"event":{
         "type":"message_delta","delta":{},"usage":{"input_tokens":290,"output_tokens":9,"iterations":[
             {"type":"message","input_tokens":140,"output_tokens":4},
@@ -782,7 +771,6 @@ fn context_use_combines_the_window_of_the_model_with_the_last_message() {
     agent.receive(json!({"type":"system","subtype":"compact_boundary",
         "compact_metadata":{"trigger":"auto","pre_tokens":155,"post_tokens":20}}));
     assert_eq!(context(&agent), Some((20, 200)));
-    // Claude can close a compaction with an empty message.
     agent.receive(
         json!({"type":"stream_event","parent_tool_use_id":null,"event":{
         "type":"message_delta","delta":{},"usage":{"input_tokens":0,"output_tokens":0}}}),
@@ -821,14 +809,12 @@ fn background_work_lasts_until_claude_answers_its_last_task() {
     tasks(&mut agent, &["b"]);
     answer(&mut agent);
     assert_eq!(count(&agent), 1);
-    // The list is empty before Claude starts to answer.
     notify(&mut agent, "b");
     tasks(&mut agent, &[]);
     assert_eq!(count(&agent), 1);
     answer(&mut agent);
     assert_eq!(count(&agent), 0);
 
-    // A server from an earlier prompt says nothing about the next ones.
     agent.submit("serve");
     agent.begin();
     tasks(&mut agent, &["server"]);
@@ -863,7 +849,6 @@ fn only_a_few_idle_conversations_keep_their_process() {
         let output = agent.protocol.process(agent.process, begin).unwrap();
         agent.apply(output);
         if n == 0 {
-            // Its command still runs, so this process stays.
             let tasks =
                 message(json!({"type":"system","subtype":"background_tasks_changed","tasks":[{}]}));
             let output = agent.protocol.process(agent.process, tasks).unwrap();
@@ -994,17 +979,26 @@ fn claude_mcp_credentials_stay_out_of_the_command_line() {
 }
 
 #[test]
-fn read_keeps_an_inline_image_and_text() {
+fn read_keeps_image_positions_and_text() {
     let mut agent = Agent::new();
     agent.submit("inspect");
     agent.begin();
     agent.tool("read", "Read", &json!({"file_path":"/app/sample.png"}));
-    agent.receive(json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[
+    let image = |data: &str| json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":data}});
+    let first = image(TALL_PNG);
+    let second = image(WIDE_PNG);
+    agent.receive(
+        json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[
         {"type":"tool_result","tool_use_id":"read","content":[
-            {"type":"image","source":{"type":"base64","media_type":"image/png",
-                "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg=="}},
-            {"type":"text","text":"caption"}]}]}}));
+            image("!"),first,{"type":"text","text":"caption"},second,first]}]}}),
+    );
     let item = &agent.turn().items[0];
-    assert_eq!(item.info.data["thumbnail"]["height"], 2);
-    assert_eq!(item.text, "[Image]\ncaption");
+    let data = &item.info.data;
+    assert_eq!(data["thumbnail_index"], 2);
+    assert_eq!(data["thumbnail"]["height"], 2);
+    assert_eq!(data["images"][0]["index"], 4);
+    assert_eq!(data["images"][0]["thumbnail"]["width"], 2);
+    assert_eq!(data["images"][1]["index"], 5);
+    assert_eq!(data["images"][1]["thumbnail"], data["thumbnail"]);
+    assert_eq!(item.text, "[Image]\n[Image]\ncaption\n[Image]\n[Image]");
 }

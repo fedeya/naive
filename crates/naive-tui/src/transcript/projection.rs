@@ -30,7 +30,6 @@ pub(super) struct Plan {
     opened: Vec<usize>,
     pub visible: Vec<Slot>,
     slots: HashMap<usize, usize>,
-    // A hidden child scrolls to its closest visible ancestor.
     hidden: HashMap<usize, usize>,
     tools: BTreeSet<usize>,
     /// Changes whenever `visible` is rebuilt.
@@ -83,7 +82,6 @@ impl Plan {
                 };
                 structural = true;
             }
-            // Text arrives in one item at a time. Keep what Lua made of the rest.
             for source in 0..=turn.items.len() {
                 let revision = revision(turn, source);
                 if self.composed.get(&source).map(|c| c.revision) != Some(revision) {
@@ -154,7 +152,6 @@ impl Plan {
                             blocks: Some(blocks),
                         }) = composed.get(source)
                     {
-                        // The item keeps a position where its first part is.
                         let first = closed.unwrap_or(self.visible.len());
                         self.hidden.insert(*source, first);
                         self.place(blocks, turn, composed, Some(*revision), closed);
@@ -217,7 +214,6 @@ impl Plan {
 
 impl Projection {
     pub fn prune(&mut self, keep: &BTreeMap<usize, Layout>) {
-        // Retain plans for visible turns plus turn 0 (used by `first_block`).
         if self.turns.len() > keep.len().saturating_add(4) {
             self.turns
                 .retain(|index, _| *index == 0 || keep.contains_key(index));
@@ -251,7 +247,6 @@ impl Projection {
                 self.turn(session, i, view, ui)
                     .gap(&session.turns[i], &theme)
             })
-            // No leading gap before the first block.
             .unwrap_or(usize::MAX)
     }
 

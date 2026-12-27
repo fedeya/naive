@@ -83,7 +83,6 @@ impl Processes {
                 });
             }
             ProcessRequest::Write(id, data) => {
-                // Never block the UI or silently skip part of a live protocol.
                 if let Some(handle) = self.live.get_mut(&id)
                     && let Some(input) = &handle.input
                     && let Err(mpsc::error::TrySendError::Full(_)) = input.try_send(data)
@@ -107,7 +106,6 @@ impl Processes {
     }
 
     pub async fn next(&mut self) -> (u64, ProcessEvent) {
-        // This struct holds a sender, so the channel cannot close.
         let (id, event) = self.received.recv().await.unwrap();
         if matches!(event, ProcessEvent::Exited(_)) {
             self.live.remove(&id);
@@ -201,9 +199,6 @@ async fn execute(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    // Spawning itself can stall for hundreds of milliseconds under load.
-    // Arm the group on the worker so cancellation during spawn also kills
-    // descendants. Drop the guard before the child can release its PID.
     let spawned = tokio::task::spawn_blocking(move || {
         command.spawn().map(|child| (Group(child.id()), child))
     })
@@ -219,7 +214,6 @@ async fn execute(
             let _ = pipe.write_all(text.as_bytes()).await;
         } else if let Some(mut writes) = writes {
             while let Some(data) = writes.recv().await {
-                // The program can exit or close its input before reading everything.
                 if pipe.write_all(&data).await.is_err() {
                     break;
                 }
@@ -239,10 +233,8 @@ async fn execute(
     );
     let mut output = pin!(async {
         let (stdout, stderr) = tokio::try_join!(stdout, stderr)?;
-        // Reap it last, so its ID stays valid for as long as we may signal it.
         io::Result::Ok((child.wait().await?, stdout, stderr))
     });
-    // A process can exit while the plugin still holds its input handle.
     let mut work = pin!(async {
         tokio::select! {
             result = &mut output => result,
@@ -544,7 +536,6 @@ printf '%s\n' "$@"
         spec.timeout = Some(Duration::from_secs(5));
         let base = Path::new("/");
         processes.apply(ProcessRequest::Start(1, spec), base);
-        // Stay on this task until the queue fills.
         for _ in 0..=INPUT_QUEUE {
             processes.apply(ProcessRequest::Write(1, "x".into()), base);
         }
@@ -570,7 +561,6 @@ printf '%s\n' "$@"
     #[tokio::test]
     async fn stopping_a_process_reaches_its_descendants() {
         let mut processes = Processes::new();
-        // The child keeps the pipe open, so this ends only when both stop.
         let mut spec = shell("sleep 60 & echo $!; wait");
         spec.timeout = Some(Duration::from_millis(100));
         let (_, result) = finish(&mut processes, spec).await;

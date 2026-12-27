@@ -10,14 +10,6 @@ local function resume(session)
   return M.resume and session.unseen_turns ~= nil and not session.send_failed
 end
 
-group:on("session.agent_label", function(event)
-  if resume(event.session) then
-    event.label = event.label .. " · resume"
-  elseif event.session.send_failed and event.session.unseen_turns then
-    event.label = event.label .. " · retry in new thread"
-  end
-end, { desc = "Show how the selected agent will continue" })
-
 local function recent_turns(session, count)
   local id, limit, more = session.id, count + 1, session.has_older
   while true do
@@ -36,16 +28,15 @@ local function recent_turns(session, count)
       more = remaining
       limit = limit + missing
     else
-      -- Some loaded turns may have failed before acknowledgement.
       limit = math.min(limit * 2, turns[#turns].index)
     end
   end
 end
 
-group:on("session.before_submit", function(event)
+naive.group("handoff", { role = "daemon" }):on("session.before_submit", function(event)
   local session = event.session
   local from = session.conversation_provider
-  if not from or from == session.provider then return end
+  if not conversation.switching(session) then return end
 
   event.resume = resume(session)
   local missed = event.resume and session.unseen_turns or nil

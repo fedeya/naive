@@ -116,7 +116,6 @@ impl Net {
         match request {
             NetRequest::Connect(id, spec) => {
                 let (mut handle, mut wires) = wire(spec.keep_alive);
-                // Its handlers already exist.
                 let _ = handle.read.take().unwrap().send(());
                 self.live.insert(id, handle);
                 let reports = self.reports.clone();
@@ -208,7 +207,6 @@ impl Net {
         let Some(input) = &handle.input else { return };
         let size = outgoing.0.len();
         if handle.queued.fetch_add(size, Ordering::Relaxed) + size > LIMIT {
-            // Never block the UI or silently skip part of a protocol.
             handle.input = None;
             if let Some(stop) = handle.stop.take() {
                 let _ = stop.send(Stop::Fail("Write queue full".into()));
@@ -219,7 +217,6 @@ impl Net {
     }
 
     pub async fn next(&mut self) -> (u64, NetEvent) {
-        // This struct holds a sender, so the channel cannot close.
         let (id, report) = self.received.recv().await.unwrap();
         let event = match report {
             Report::Accepted(stream) => {
@@ -278,7 +275,6 @@ fn identity(path: &std::path::Path) -> io::Result<(u64, u64)> {
 async fn bind(path: &std::path::Path) -> io::Result<(UnixListener, SocketFile)> {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     let listener = match UnixListener::bind(path) {
-        // A crash leaves the file behind, and nobody answers there.
         Err(error)
             if error.kind() == io::ErrorKind::AddrInUse
                 && std::fs::symlink_metadata(path)?.file_type().is_socket()
@@ -328,8 +324,6 @@ async fn accepted(id: u64, stream: io::Result<Box<dyn Stream>>, reports: &Report
         Ok(stream) => {
             let _ = reports.send((id, Report::Accepted(stream))).await;
         }
-        // A client that left early or too many open files. Neither ends the
-        // listener, but the second one would repeat at once.
         Err(_) => sleep(Duration::from_millis(100)).await,
     }
 }
@@ -354,7 +348,6 @@ async fn exchange(
     } = wires;
     let (mut input, mut output) = tokio::io::split(stream);
     let mut read = pin!(async {
-        // Without handlers the plugin closes the connection instead.
         if read.await.is_err() {
             return pending().await;
         }
@@ -364,9 +357,6 @@ async fn exchange(
             match input.read_buf(&mut buffer).await {
                 Ok(0) => break,
                 Ok(_) => {}
-                // Many TLS servers drop the connection without saying goodbye.
-                // Like other clients, take it as the end. Protocols that care
-                // mark where their messages end.
                 Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
                 Err(error) => return Err(error),
             }
@@ -401,7 +391,6 @@ async fn exchange(
                 writing = false;
                 match result {
                     Ok(()) => return None,
-                    // The other side can reply and close before reading it all.
                     Err(error) if reading && !closing => {
                         failure = Some(error.to_string());
                         deadline.as_mut().reset(tokio::time::Instant::now() + GRACE);

@@ -72,7 +72,7 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 
 Each task is a row in the parent's transcript. Select it with `j` or `k` and press `Enter` to [open its session](projects.md#subagents), `<leader>wv` to open it on the right or `<leader>ws` below. `:children` and `<leader>as` list it with its current status even when it is [hidden from the sidebar](projects.md#subagents-in-the-sidebar).
 
-Each result comes back as one row, such as `▸ ✓ Review the parser  Claude · completed`. Press `za` to read it in place or `Enter` to open its session. A message from another agent also takes one row, with its sender. The parent agent still receives the full text. The [reports module](../runtime/lua/naive/reports.lua) writes these prompts and [draws them](transcript.md#prompts-from-plugins) in Lua.
+Each result comes back as one row, such as `▸ ✓ Review the parser  Claude · completed`. Press `za` to read it in place or `Enter` to open its session. A message from another agent also takes one row, with its sender. The parent agent still receives the full text. The [reports module](../runtime/lua/naive/reports.lua) writes these prompts. Its [client half](../runtime/lua/naive/reports/client.lua) [draws them](transcript.md#prompts-from-plugins).
 
 ### Give a task its own worktree
 
@@ -164,9 +164,11 @@ Tell the agent to "see this PR through" or "fix the CI until it passes". It call
 | What happened | When the agent hears |
 | --- | --- |
 | Checks failed | Once per check and commit, with their names and links. After three commits in a row that fail, Naive tells you instead of waking it again. |
-| Checks passed | Once per commit, after two looks in a row, so that a check that starts late counts. |
+| Checks passed | After two consecutive polls see the same passing checks on the current commit. Rerunning checks on that commit can wake the session again. |
 | A comment or a review | Every new one, with the text and the inline comments. |
 | A conflict with the base | Once, until it is gone. |
+
+GitHub can still report checks from the previous commit immediately after a push. The watcher compares the commit and the identities of individual runs, so it can also detect a rerun that finishes between polls.
 
 - **Whose comments count.** Only those of the owner, members and collaborators of the repository, because anyone can comment on a public PR and the agent acts on what it reads. Comments from your own account never count, since agents write with it too. Add review bots by name. After five wakes in a row that only bots caused, their comments stop waking the agent until a person comments.
 - **During a turn.** Naive looks again when the turn ends. Several changes arrive in one prompt.

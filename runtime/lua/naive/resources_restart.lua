@@ -1,5 +1,3 @@
--- Restart data travels in argv. Only providers explicitly opting in with
--- save and restore may contribute a small, non-secret JSON value per view.
 return function(provider_for, specs, views)
   local M, pending = {}, {}
   local prefix = "naive:views:1:"
@@ -26,7 +24,6 @@ return function(provider_for, specs, views)
       end
     end
     if #records == 0 and (not data or data:sub(1, #prefix) ~= prefix) then return data end
-    -- Keep opaque caller bytes intact, including an empty payload.
     local ok, json = pcall(naive.json.encode, records)
     if ok then
       local packed = prefix .. #json .. ":" .. json .. (data and "1" .. data or "0")
@@ -53,8 +50,6 @@ return function(provider_for, specs, views)
     if data:sub(tail, tail) == "1" then return data:sub(tail + 1) end
   end
 
-  -- One placement per action, after the session has a measured layout.
-  -- Never switch sessions or replay input, requests or terminal commands.
   function M.resume(session)
     local queue = pending[session.uuid]
     if not queue or queued then return end

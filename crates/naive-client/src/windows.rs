@@ -140,13 +140,11 @@ pub(crate) struct Windows {
     sizes: HashMap<String, u16>,
     next_tab: u64,
     pub pending_prompt: bool,
-    // Persist the reading position of the last view of each conversation.
     pub last: HashMap<SessionId, WindowId>,
     pub visible: Vec<WindowId>,
 }
 
 struct Tabpage {
-    // Session context for leaves without a session of their own, such as a PTY.
     session: Option<SessionId>,
     independent: bool,
     root: ResourceId,
@@ -171,8 +169,6 @@ impl Tabpage {
         }
     }
 
-    // A floating leaf may cover an already zoomed tree. Keep the zoom on
-    // its background while focus moves between the two layers.
     fn zoomed(&self) -> Option<WindowId> {
         if !self.zoom {
             None
@@ -222,8 +218,6 @@ impl Tabpage {
         });
     }
 
-    // A tab can outlive its original shell or plugin. Its key and remaining
-    // windows stay stable when the root resource disappears.
     fn repair_root(&mut self, panels: &Panels) {
         if !self.independent {
             return;
@@ -250,8 +244,6 @@ impl Tabpage {
         let (width, height) = self.tree.minimum();
         let mut out = WindowLayout::default();
         if let Some(id) = self.overlay {
-            // Keep the real leaf in the tree so closing, swapping and hiding
-            // have the same ownership rules in every placement.
             let mut behind = self.tree.clone();
             if let Some(other) = behind.remove(id) {
                 let (w, h) = behind.minimum();
@@ -355,7 +347,6 @@ impl Share {
 #[derive(Clone, Copy)]
 enum ResizeTarget {
     By(i32),
-    // Position relative to the subtree, with one leaf across the divider.
     To(WindowId, u16),
 }
 
@@ -446,8 +437,6 @@ impl Tree {
         }
     }
 
-    // Follow the path to the leaf and move the nearest divider on the
-    // requested axis. An orthogonal split does not change that axis's length.
     fn resize_cells(
         &mut self,
         id: WindowId,
@@ -480,8 +469,6 @@ impl Tree {
                 }
                 (i32::from(cut) + delta).clamp(i32::from(min), i32::from(max)) as u16
             }
-            // The mouse targets the common ancestor of the two leaves.
-            // Absolute positions stay accurate across queued drag events.
             ResizeTarget::To(other, cell) if children[side].contains(other) => {
                 let offset = if side == 0 { 0 } else { cut + 1 };
                 return children[side].resize_cells(
@@ -590,7 +577,7 @@ impl LayoutSplit {
 
 impl App {
     pub fn clear_layout_splits(&mut self) {
-        self.windows.layout.clear();
+        self.view.windows.layout.clear();
     }
 
     /// The key retains the requested cell count when the viewport temporarily
@@ -610,6 +597,7 @@ impl App {
             return Err("Not enough room for layout split");
         }
         let cut = self
+            .view
             .windows
             .sizes
             .get(&key)
@@ -618,7 +606,7 @@ impl App {
             .clamp(min, max);
         let parts = area.split(horizontal, cut);
         let id = self.panels.text(&key, String::new(), None, false);
-        self.windows.layout.push(LayoutSplit {
+        self.view.windows.layout.push(LayoutSplit {
             key,
             id,
             area,
@@ -632,7 +620,7 @@ impl App {
     }
 
     pub fn layout_panel(&mut self, id: WindowId, bounds: Bounds) {
-        for split in &mut self.windows.layout {
+        for split in &mut self.view.windows.layout {
             if split.area.contains(bounds.x, bounds.y) {
                 split.panels.push(id);
             }
@@ -640,21 +628,25 @@ impl App {
     }
 
     pub fn has_layout_split(&self, id: WindowId) -> bool {
-        self.windows.layout.iter().any(|s| s.panels.contains(&id))
+        self.view
+            .windows
+            .layout
+            .iter()
+            .any(|s| s.panels.contains(&id))
     }
 }
 
 impl App {
-    // A PTY has a single visible size. Also reuse leaves hidden by zoom.
     fn terminal_leaf(&self, target: WindowId, resource: ResourceId) -> Option<WindowId> {
         let group = self
+            .view
             .windows
             .tabs
             .values()
             .find(|g| g.tree.contains(target))?;
         self.panels.iter().find_map(|(id, panel)| {
             (panel.view.as_ref().is_some_and(|v| v.resource == resource)
-                && (self.windows.visible.contains(&id) || group.tree.contains(id)))
+                && (self.view.windows.visible.contains(&id) || group.tree.contains(id)))
             .then_some(id)
         })
     }
@@ -665,8 +657,8 @@ impl App {
         resource: ResourceId,
     ) -> Result<Option<Bounds>, &'static str> {
         if let Some(id) = self.terminal_leaf(split.target, resource) {
-            if !self.windows.visible.contains(&id)
-                && let Some(group) = self.windows.tab_mut(id)
+            if !self.view.windows.visible.contains(&id)
+                && let Some(group) = self.view.windows.tab_mut(id)
             {
                 group.zoom = false;
             }
@@ -674,6 +666,7 @@ impl App {
             return Ok(None);
         }
         let group = self
+            .view
             .windows
             .tab_mut(split.target)
             .ok_or("Focus a window first")?;
@@ -686,7 +679,7 @@ impl App {
     /// Programs in these windows keep running without a view.
     pub(crate) fn close_windows(&mut self, session: SessionId) {
         self.lifecycle(crate::Event::SessionClosed(session));
-        self.windows.last.remove(&session);
+        self.view.windows.last.remove(&session);
         self.detach_matching(|resource| resource.session() == Some(session));
     }
 
@@ -709,7 +702,7 @@ impl App {
         for id in ids {
             let mut fallback = None;
             let mut closed = None;
-            self.windows.tabs.retain(|key, tab| {
+            self.view.windows.tabs.retain(|key, tab| {
                 if matches!(tab.tree, Tree::Leaf(leaf) if leaf == id) {
                     closed = Some(key.clone());
                     return false;
@@ -723,18 +716,18 @@ impl App {
             if let Some(key) = closed {
                 self.lifecycle(crate::Event::WindowClosed(key));
             }
-            self.windows.visible.retain(|&visible| visible != id);
-            self.windows.last.retain(|_, last| *last != id);
+            self.view.windows.visible.retain(|&visible| visible != id);
+            self.view.windows.last.retain(|_, last| *last != id);
             let focused = self.panels.owner(self.panel()) == id;
             self.panels.retire(id);
             if focused {
-                let capture = self.mode == Mode::Terminal;
-                self.mode = Mode::Normal;
+                let capture = self.view.mode == Mode::Terminal;
+                self.view.mode = Mode::Normal;
                 if let Some(other) = fallback {
                     self.focus_panel(other);
                     if capture && self.window_terminal(other).is_some() {
                         self.remember_terminal(other);
-                        self.mode = Mode::Terminal;
+                        self.view.mode = Mode::Terminal;
                     }
                 }
             }
@@ -744,17 +737,17 @@ impl App {
     pub fn view_anchor(&self, window: WindowId, session: SessionId) -> Option<Anchor> {
         match self.panels.window(window) {
             Some(view) => view.anchor,
-            None => self.anchors.get(&session).copied(),
+            None => self.view.anchors.get(&session).copied(),
         }
     }
 
     pub(crate) fn remember_window(&mut self, id: WindowId) {
-        let Some(group) = self.windows.tab_mut(id) else {
+        let Some(group) = self.view.windows.tab_mut(id) else {
             return;
         };
         group.select(id);
         if let ResourceId::Conversation(session) = self.panels.window(id).unwrap().resource {
-            self.windows.last.insert(session, id);
+            self.view.windows.last.insert(session, id);
             self.panels.set_transcript(Some(id));
         }
     }
@@ -765,13 +758,13 @@ impl App {
         session: SessionId,
         anchor: Option<Anchor>,
     ) {
-        if window == self.panels.native_transcript() && self.active == Some(session) {
+        if window == self.panels.native_transcript() && self.view.active == Some(session) {
             if let Some(position) = anchor {
-                self.anchors.insert(session, position);
+                self.view.anchors.insert(session, position);
             } else {
-                self.anchors.remove(&session);
+                self.view.anchors.remove(&session);
             }
-        } else if self.windows.visible.contains(&window)
+        } else if self.view.windows.visible.contains(&window)
             && let Some(view) = self.panels.window_mut(window)
             && view.resource == ResourceId::Conversation(session)
         {
@@ -780,7 +773,7 @@ impl App {
             view.cursor = None;
             view.selection = None;
             if anchor.is_none() {
-                self.anchors.remove(&session);
+                self.view.anchors.remove(&session);
             }
         }
     }
@@ -791,7 +784,7 @@ impl App {
     /// keep the selected block. Return whether the frame is now out of date.
     pub fn settle_window(&mut self, window: WindowId, session: SessionId, at_end: bool) -> bool {
         let Some(view) = self.panels.window_mut(window) else {
-            return at_end && self.anchors.remove(&session).is_some();
+            return at_end && self.view.anchors.remove(&session).is_some();
         };
         if view.resource != ResourceId::Conversation(session) {
             return false;
@@ -800,7 +793,7 @@ impl App {
         if !at_end || view.pinned {
             return changed;
         }
-        self.anchors.remove(&session);
+        self.view.anchors.remove(&session);
         view.anchor.take().is_some()
     }
 
@@ -812,6 +805,7 @@ impl App {
 
     pub fn divider_at(&self, x: u16, y: u16) -> Option<Divider> {
         if let Some(split) = self
+            .view
             .windows
             .layout
             .iter()
@@ -819,10 +813,11 @@ impl App {
         {
             return Some(Divider::Layout(split.id));
         }
-        self.windows
+        self.view
+            .windows
             .tabs
             .values()
-            .filter(|tab| !tab.zoom && self.windows.visible.contains(&tab.selected))
+            .filter(|tab| !tab.zoom && self.view.windows.visible.contains(&tab.selected))
             .flat_map(|tab| &tab.dividers)
             .find(|(_, r)| r.contains(x, y))
             .map(|&(divider, _)| divider)
@@ -839,8 +834,7 @@ impl App {
             Direction::Up | Direction::Left => -i32::from(cells),
             Direction::Down | Direction::Right => i32::from(cells),
         };
-        // Prefer an inner divider on this axis, then the closest enclosing layout split.
-        if let Some(group) = self.windows.tab_mut(id) {
+        if let Some(group) = self.view.windows.tab_mut(id) {
             let (width, height) = group.tree.minimum();
             if !group.zoom
                 && !group.dividers.is_empty()
@@ -865,6 +859,7 @@ impl App {
         }
         let panel = self.panel();
         let s = self
+            .view
             .windows
             .layout
             .iter()
@@ -876,7 +871,7 @@ impl App {
         if cut == next {
             return Err("Split reached its minimum size");
         }
-        self.windows.sizes.insert(s.key.clone(), next);
+        self.view.windows.sizes.insert(s.key.clone(), next);
         Ok(())
     }
 
@@ -884,15 +879,17 @@ impl App {
         use WindowAction::*;
         let id = match action {
             DragDivider(Divider::Layout(id), x, y) => {
-                if let Some(s) = self.windows.layout.iter().find(|s| s.id == id) {
-                    self.windows
+                if let Some(s) = self.view.windows.layout.iter().find(|s| s.id == id) {
+                    self.view
+                        .windows
                         .sizes
                         .insert(s.key.clone(), s.position(x, y).clamp(s.min, s.max));
                 }
                 return Ok(());
             }
             DragDivider(Divider::Windows(first, second), ..) => {
-                if !self.windows.visible.contains(&first) || !self.windows.visible.contains(&second)
+                if !self.view.windows.visible.contains(&first)
+                    || !self.view.windows.visible.contains(&second)
                 {
                     return Ok(());
                 }
@@ -903,17 +900,22 @@ impl App {
         if let ResizeCells(direction, cells) = action {
             return self.resize_cells(id, direction, cells);
         }
-        let group = self.windows.tab_mut(id).ok_or("Focus a window first")?;
+        let group = self
+            .view
+            .windows
+            .tab_mut(id)
+            .ok_or("Focus a window first")?;
         let terminal = matches!(group.root, ResourceId::Terminal(_));
         let resource = self.panels.window(id).unwrap().resource;
         let mut target = id;
         match action {
             PreviousTurn | NextTurn | SelectTurn | SetTurn { .. } => {
-                let session = self.active.ok_or("Open a session first")?;
+                let session = self.view.active.ok_or("Open a session first")?;
                 if self.panels.window(id).unwrap().resource != ResourceId::Conversation(session) {
                     return Err("Focus a conversation window first");
                 }
                 let last = self
+                    .projection
                     .workspace
                     .get(session)
                     .and_then(|s| s.turns.len().checked_sub(1))
@@ -929,7 +931,7 @@ impl App {
                 if terminal && matches!(resource, ResourceId::Terminal(_)) {
                     return Err("Use a shell split in a terminal group");
                 }
-                let session = self.active.ok_or("Open a session first")?;
+                let session = self.view.active.ok_or("Open a session first")?;
                 target = group
                     .split(
                         &mut self.panels,
@@ -953,7 +955,6 @@ impl App {
                     return Err("Only one window");
                 }
                 group.zoom = group.overlay.take().is_some() || !group.zoom;
-                // Layout callbacks read the selected window before the next mount.
                 group.sync_placement(&mut self.panels);
             }
             DragDivider(divider @ Divider::Windows(_, second), x, y) => {
@@ -998,13 +999,13 @@ impl App {
                 self.panels.window_mut(id).unwrap().zoomed = false;
             }
         }
-        if self.mode != Mode::Terminal || target != id {
-            self.mode = Mode::Normal;
+        if self.view.mode != Mode::Terminal || target != id {
+            self.view.mode = Mode::Normal;
             if target != id {
                 self.focus_panel(target);
             }
             if terminal && self.window_terminal(target).is_some() {
-                self.mode = Mode::Terminal;
+                self.view.mode = Mode::Terminal;
             }
         }
         Ok(())

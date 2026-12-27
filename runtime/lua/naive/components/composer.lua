@@ -13,14 +13,12 @@ return function(ctx)
   local session = ctx.session
   ---@cast session Naive.ActiveSession
   local suggestion, keys = suggestions.for_draft(session)
-  -- Keep permissions visible when other panes leave little room.
   ---@param width integer
   ---@return Naive.InputFooter
   local function footer(width)
     local fields = {}
     local function add(text, open)
       local span = ui.span(text, "muted")
-      -- Pickers change the focused session. Elsewhere a click focuses the draft.
       if session.active then span.on_click = open end
       fields[#fields + 1] = span
     end
@@ -35,10 +33,7 @@ return function(ctx)
       if width < 0 then break end
       first = first - 1
     end
-    fields[first].style = "special"
-    if first == 1 and (not session.conversation_provider or session.conversation_provider == session.provider) then
-      fields[first].style = "agent." .. session.provider
-    end
+    fields[first].style = first == 1 and "agent." .. session.provider or "special"
     local right = { fields[first] }
     for i = first + 1, #fields do
       right[#right + 1] = ui.span(" · ", "muted")
@@ -71,7 +66,7 @@ return function(ctx)
     background = "composer",
     footer = footer,
     complete = complete,
-    conceal = require("naive.sources.sessions").conceal,
+    conceal = require("naive.mentions").conceal,
     max_rows = math.max(1, math.min(6, ctx.height // 4)),
     ---@param text string
     on_submit = function(text)
@@ -93,7 +88,6 @@ return function(ctx)
         naive.notify("Message already queued · draft preserved")
         return
       end
-      -- Picking up a settled session puts it back on the list.
       if session.stage == "settled" and text:find("%S") then naive.sessions.set_stage(id) end
       naive.sessions.submit(id)
     end,

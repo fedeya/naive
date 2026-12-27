@@ -1,5 +1,5 @@
 //! Load the bundled Lua modules and apply init.lua before entering raw mode.
-use crate::runtime::Runtime;
+use crate::{role::Role, runtime::Runtime};
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -39,24 +39,31 @@ impl Source {
             })
     }
 
+    /// Load both sides of the workspace in one process.
     pub fn load(&self) -> io::Result<Config> {
+        self.load_as(Role::Combined)
+    }
+
+    /// Load the same init.lua for one side of the workspace.
+    pub fn load_as(&self, role: Role) -> io::Result<Config> {
+        let other = |e: mlua::Error| io::Error::other(e.to_string());
         match self {
-            Self::Bundled => parse_config("", None).map_err(|e| io::Error::other(e.to_string())),
-            Self::Default(path) => match load_file(path) {
+            Self::Bundled => parse_config("", None, role).map_err(other),
+            Self::Default(path) => match load_file_as(path, role) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    parse_config("", Some(path)).map_err(|e| io::Error::other(e.to_string()))
+                    parse_config("", Some(path), role).map_err(other)
                 }
                 result => result,
             },
-            Self::Explicit(path) => load_file(path),
+            Self::Explicit(path) => load_file_as(path, role),
         }
     }
 }
 
-fn load_file(path: &Path) -> io::Result<Config> {
+fn load_file_as(path: &Path, role: Role) -> io::Result<Config> {
     let source = fs::read_to_string(path)
         .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", path.display())))?;
-    parse_config(&source, Some(path)).map_err(|e| {
+    parse_config(&source, Some(path), role).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} · {e}", path.display()),
@@ -65,8 +72,13 @@ fn load_file(path: &Path) -> io::Result<Config> {
 }
 
 #[cfg(test)]
+fn load_file(path: &Path) -> io::Result<Config> {
+    load_file_as(path, Role::Combined)
+}
+
+#[cfg(test)]
 fn parse(source: &str) -> mlua::Result<Config> {
-    parse_config(source, None)
+    parse_config(source, None, Role::Combined)
 }
 
 /// Put the directory of a configuration or controller first in its runtimepath.
@@ -78,15 +90,17 @@ pub fn lua_for(file: Option<&Path>) -> mlua::Result<Lua> {
     Ok(lua)
 }
 
-fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
+fn parse_config(source: &str, file: Option<&Path>, role: Role) -> mlua::Result<Config> {
     let lua = lua_for(file)?;
-    // Expand <leader> after init.lua finishes, including in the defaults.
     let (settings, finish): (Table, Function) = lua.load(include_str!("keymap.lua")).call((
         DEFAULT_LEADER.to_string(),
         Keymap::DEFAULT_INSERT_TIMEOUT_MS,
     ))?;
-    let mut runtime = Runtime::load(lua.clone())?;
+    let mut runtime = Runtime::load_as(lua.clone(), role)?;
     naive_backend::Registry::install(&lua)?;
+    let bundled = settings.get::<String>("backend")?;
+    lua.load("require('naive.roles').install_backends()")
+        .exec()?;
     lua.set_app_data(Panels::default());
     lua.load(source)
         .set_name(format!(
@@ -95,7 +109,9 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
         ))
         .set_mode(ChunkMode::Text)
         .exec()?;
-    theme::install(&runtime)?;
+    if role.has_client() {
+        theme::install(&runtime)?;
+    }
     let panels = lua.remove_app_data::<Panels>().unwrap();
     let edits: Table = finish.call(&runtime.lent)?;
     let value = settings.get::<String>("mapleader")?;
@@ -149,8 +165,17 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
         }
         appearance.inactive_dim = dim;
     }
+    let chosen = settings.get::<mlua::Value>("backend")?;
+    if !role.has_daemon() {
+        settings.set("backend", bundled)?;
+    }
+    let mut backends = naive_backend::Registry::finish(&lua)?;
+    if !role.has_daemon() {
+        backends.default = lua.unpack(chosen.clone())?;
+        settings.set("backend", chosen)?;
+    }
     Ok(Config {
-        backends: naive_backend::Registry::finish(&lua)?,
+        backends,
         runtime,
         appearance,
         keymap: map,

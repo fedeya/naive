@@ -38,8 +38,6 @@ local function invalidate(model)
   if resources.visible(model.resource) then ui.redraw() end
 end
 
--- The files endpoint returns a patch per file. Cache it across check updates,
--- but never carry patches or line comments across revisions.
 local function load(pr, resource)
   if not pr.data or pr.pending[resource] then return end
   if pr[resource] and not pr.due[resource] then return end
@@ -64,7 +62,6 @@ local function load(pr, resource)
   end)
 end
 
--- Tick the elapsed labels locally between GitHub snapshots.
 local function tick(pr)
   if not pr.checks or not pr.checks.pending or pr.ticking then return end
   pr.ticking = true
@@ -89,50 +86,6 @@ local function details(pr)
   load(pr.model, "threads")
 end
 
-local function refresh(pr)
-  if pr.closed or pr.loading or pr.writing then return end
-  if not resources.visible(pr.resource) then return end
-  pr.loading, pr.expired = true, false
-  api.read(pr, function(data, err)
-    if pr.closed then return end
-    pr.loading, pr.error = false, err
-    if data then
-      local old = pr.data
-      local changed = not old or old.headRefOid ~= data.headRefOid or old.baseRefOid ~= data.baseRefOid
-      if changed then
-        pr.files, pr.threads, pr.pending, pr.errors = nil, nil, {}, {}
-        pr.commits, pr.patches = nil, {}
-        order.cancel(pr)
-        pr.open_threads, pr.guide = nil, nil
-        for _, view in pairs(resources.states(pr.resource)) do
-          if view.cursors then
-            view.cursors.Diff, view.cursors.Commits, view.last_thread, view.commit = nil, nil, nil, nil
-          end
-          for key in pairs(view.expanded or {}) do
-            if key:match("^hunk:") or key:match("^step:") then view.expanded[key] = nil end
-          end
-        end
-      end
-      -- Other pull requests change the stack without touching this one, so ask
-      -- again after a while. A walk costs one request per level.
-      local moved = changed or old.state ~= data.state or old.baseRefName ~= data.baseRefName
-      local native = type(data.stack) == "table"
-      if moved or native or (old and type(old.stack) == "table") then
-        pr.pending.stack, pr.stack, pr.stack_at, pr.errors.stack = nil, nil, nil, nil
-      end
-      if moved or os.time() - (pr.stack_at or 0) >= 120 then pr.due.stack = true end
-      pr.data, pr.checks, pr.due.threads = data, checks.collect(data), true
-      if native then load(pr, "stack") end
-      for _, view in pairs(resources.states(pr.resource)) do
-        if view.model and active(view) then details(view) end
-      end
-      if not resources.visible(pr.resource) then pr.expired = true end
-    end
-    invalidate(pr)
-    naive.defer(err and 60000 or 20000, pr.expire)
-  end)
-end
-
 local function mergeable(pr)
   local data = pr.data
   return data and data.state == "OPEN" and not data.isDraft and not pr.error
@@ -143,48 +96,7 @@ local function conflicting(pr)
   return pr.data and pr.data.state == "OPEN" and pr.data.mergeable == "CONFLICTING"
 end
 
-local function branch_action(pr)
-  if not pr.data or pr.data.state ~= "OPEN" or pr.error or pr.writing then return end
-  if conflicting(pr) then return "fix" end
-  if pr.data.viewerCanUpdateBranch then return "update" end
-end
-
-local function resolve(pr)
-  for _, session in ipairs(naive.sessions.list({ writable = true })) do
-    if session.id == pr.session and session.active and not session.busy then
-      naive.sessions.follow_up(pr.session, ("Resolve merge conflicts for %s (expected head %s). " ..
-        "Verify the repository, PR head and base before editing. Stop if the head changed or the checkout is unsafe. " ..
-        "Merge the current PR base into its head, preserve unrelated work, run relevant tests and push the resolution " ..
-        "to the PR branch without force. Do not merge the PR."):format(pr.url, pr.data.headRefOid))
-      return
-    end
-  end
-  naive.notify("Wait for an idle, writable session")
-end
-
-local function submit(view, reviewed, action, payload)
-  local pr = view.model
-  if not active(view) or pr.writing or pr.loading or pr.error or pr.data.headRefOid ~= reviewed.headRefOid
-    or pr.data.baseRefOid ~= reviewed.baseRefOid or pr.data.baseRefName ~= reviewed.baseRefName
-    or pr.data.headRefName ~= reviewed.headRefName
-    or (action == "merge" and type(pr.data.stack) == "table")
-    or ((action == "merge" or action == "reviews") and not mergeable(pr))
-    or ((action == "fix" or action == "update") and branch_action(pr) ~= action)
-    or (action == "merge_stack" and (not pr.stack or pr.stack.number ~= payload.stack.number)) then
-    naive.notify("PR changed or refreshing · review it again")
-    return
-  end
-  if action == "fix" then return resolve(pr) end
-  if action == "reply" then
-    local available = false
-    for _, thread in ipairs(pr.threads or {}) do
-      if thread.id == payload.id then available = thread.viewerCanReply break end
-    end
-    if not available or pr.errors.threads then
-      naive.notify("Thread unavailable · refresh and try again")
-      return
-    end
-  end
+local function perform(pr, action, payload, view)
   pr.writing, pr.message = action, nil
   invalidate(pr)
   local function finish(err, status)
@@ -197,7 +109,6 @@ local function submit(view, reviewed, action, payload)
     pr.message = err
     naive.notify(pr.repo .. " #" .. pr.number .. " · " .. (err or status or success[action]))
     if not err and action == "reply" then
-      -- Discard any in-flight snapshot that predates the reply.
       pr.pending.threads = nil
       view.expanded[payload.fold] = true
       invalidate(pr)
@@ -220,14 +131,128 @@ local function submit(view, reviewed, action, payload)
   else api.write(pr, action, payload, finish) end
 end
 
+local function cancel_merge(pr, reason)
+  pr.waiting = nil
+  pr.message = "Merge canceled" .. (reason and " · " .. reason or "")
+  naive.notify(pr.repo .. " #" .. pr.number .. " · " .. pr.message)
+  invalidate(pr)
+end
+
+local function waiting(pr)
+  if pr.waiting and not next(resources.states(pr.resource)) then pr.waiting = nil end
+  return pr.waiting
+end
+
+local function refresh(pr)
+  if pr.closed or pr.loading or pr.writing then return end
+  if not resources.visible(pr.resource) and not waiting(pr) then return end
+  pr.loading, pr.expired = true, false
+  api.read(pr, function(data, err)
+    if pr.closed then return end
+    pr.loading, pr.error = false, err
+    if data then
+      local old = pr.data
+      local changed = not old or old.headRefOid ~= data.headRefOid or old.baseRefOid ~= data.baseRefOid
+      if changed then
+        pr.files, pr.threads, pr.pending, pr.errors = nil, nil, {}, {}
+        pr.commits, pr.patches = nil, {}
+        order.cancel(pr)
+        pr.open_threads, pr.guide = nil, nil
+        for _, view in pairs(resources.states(pr.resource)) do
+          if view.cursors then
+            view.cursors.Diff, view.cursors.Commits, view.last_thread, view.commit = nil, nil, nil, nil
+          end
+          for key in pairs(view.expanded or {}) do
+            if key:match("^hunk:") or key:match("^step:") then view.expanded[key] = nil end
+          end
+        end
+      end
+      local moved = changed or old.state ~= data.state or old.baseRefName ~= data.baseRefName
+      local native = type(data.stack) == "table"
+      if moved or native or (old and type(old.stack) == "table") then
+        pr.pending.stack, pr.stack, pr.stack_at, pr.errors.stack = nil, nil, nil, nil
+      end
+      if moved or os.time() - (pr.stack_at or 0) >= 120 then pr.due.stack = true end
+      pr.data, pr.checks, pr.due.threads = data, checks.collect(data), true
+      if native then load(pr, "stack") end
+      for _, view in pairs(resources.states(pr.resource)) do
+        if view.model and active(view) then details(view) end
+      end
+      if not resources.visible(pr.resource) then pr.expired = true end
+    end
+    local queued = waiting(pr)
+    if queued then
+      if err then cancel_merge(pr, "refresh failed")
+      elseif not api.same_revision(data, queued.reviewed) or not mergeable(pr) or conflicting(pr)
+        or type(data.stack) == "table" then cancel_merge(pr, "PR changed")
+      elseif pr.checks.failed then cancel_merge(pr, "checks failed")
+      elseif pr.checks.passed then
+        pr.waiting = nil
+        return perform(pr, "merge", queued.payload)
+      end
+    end
+    invalidate(pr)
+    naive.defer(err and 60000 or 20000, pr.expire)
+  end)
+end
+
+local function branch_action(pr)
+  if not pr.data or pr.data.state ~= "OPEN" or pr.error or pr.writing then return end
+  if conflicting(pr) then return "fix" end
+  if pr.data.viewerCanUpdateBranch then return "update" end
+end
+
+local function resolve(pr)
+  local session = pr.session and naive.sessions.list({ id = pr.session, writable = true, active = true })[1]
+  if session and not session.busy then
+    naive.sessions.follow_up(pr.session, ("Resolve merge conflicts for %s (expected head %s). " ..
+      "Verify the repository, PR head and base before editing. Stop if the head changed or the checkout is unsafe. " ..
+      "Merge the current PR base into its head, preserve unrelated work, run relevant tests and push the resolution " ..
+      "to the PR branch without force. Do not merge the PR."):format(pr.url, pr.data.headRefOid))
+    return
+  end
+  naive.notify("Wait for an idle, writable session")
+end
+
+local function submit(view, reviewed, action, payload, wait)
+  local pr = view.model
+  if not active(view) or pr.writing or pr.loading or pr.error or not api.same_revision(pr.data, reviewed)
+    or (action == "merge" and (pr.waiting or conflicting(pr) or type(pr.data.stack) == "table"))
+    or ((action == "merge" or action == "reviews") and not mergeable(pr))
+    or ((action == "fix" or action == "update") and branch_action(pr) ~= action)
+    or (action == "merge_stack" and (not pr.stack or pr.stack.number ~= payload.stack.number)) then
+    naive.notify("PR changed or refreshing · review it again")
+    return
+  end
+  if action == "fix" then return resolve(pr) end
+  if action == "reply" then
+    local available = false
+    for _, thread in ipairs(pr.threads or {}) do
+      if thread.id == payload.id then available = thread.viewerCanReply break end
+    end
+    if not available or pr.errors.threads then
+      naive.notify("Thread unavailable · refresh and try again")
+      return
+    end
+  end
+  if action == "merge" and wait then
+    pr.waiting = { reviewed = reviewed, payload = payload }
+    pr.message = nil
+    invalidate(pr)
+    return refresh(pr)
+  end
+  perform(pr, action, payload, view)
+end
+
 local function write(pr, action, item)
+  if action == "merge" and pr.waiting and active(pr) then return cancel_merge(pr.model) end
   if not active(pr) or not pr.data or pr.loading or pr.error or pr.writing then
     naive.notify("Wait for a successful PR refresh")
     return
   end
   local reviewed = pr.data
   if action == "merge" and type(reviewed.stack) == "table" then action = "merge_stack" end
-  local function send(payload) submit(pr, reviewed, action, payload) end
+  local function send(payload, wait) submit(pr, reviewed, action, payload, wait) end
   if action == "reply" then
     local thread = item and item.thread
     if not thread then
@@ -290,16 +315,18 @@ local function review(uri)
   end
   model.expire = function()
     model.expired = true
-    if not model.closed and resources.visible(model.resource) then naive.defer(0, model.refresh) end
+    if not model.closed and (model.waiting or resources.visible(model.resource)) then naive.defer(0, model.refresh) end
   end
   return {
     title = "PR #" .. number,
+    on_close = function() waiting(model) end,
     setup = function(resource)
       model.resource = resource
       resource:on("visible", function() if model.expired then refresh(model) end end)
       resource:on("dispose", function()
-        model.closed = true
-        -- Stopping a task needs an action.
+        model.closed, model.waiting = true, nil
+        naive.cancel_timer(model.expire)
+        naive.cancel_timer(model.refresh)
         naive.defer(0, function() order.cancel(model) end)
         model.gallery.close()
       end)
@@ -353,8 +380,6 @@ local function close(pr)
 end
 local function browser(pr) require("naive.links").external(pr.url) end
 
--- Keep one focusable list mounted so switching tabs never moves focus to
--- the conversation. Save the row ID, which survives inserts on refresh.
 local function switch(pr, name)
   local cursor = ui.cursor(pr.list)
   if cursor then pr.cursors[pr.tab] = cursor.id end
@@ -373,7 +398,6 @@ local function cycle(pr, step)
   end
 end
 
--- Motions never ask. A question sends the diff and can consume quota.
 local function jump_step(pr, item, step)
   if not order.shown(pr) then
     naive.notify("Press gk for a reading order")
@@ -383,7 +407,6 @@ local function jump_step(pr, item, step)
   return order.jump(pr, item, step)
 end
 
--- Ask once per revision. Afterwards, switch this view between both orders.
 local function reading_order(pr, item)
   local guide = pr.guide
   if not pr.files or not pr.data then
@@ -393,7 +416,6 @@ local function reading_order(pr, item)
   end
   if guide and guide.status == "ready" then
     pr.patch_order, pr.rows = not pr.patch_order, nil
-    -- Titles only exist in one of them.
     return item and item.step and pr.files[item.file].key or nil
   end
   if order.cancel(pr.model) then return invalidate(pr.model) end
@@ -407,9 +429,8 @@ function M.menu()
   local pr = current()
   if not pr or not active(pr) then
     local links = {}
-    for _, session in ipairs(naive.sessions.list()) do
-      if session.active then links = require("naive.github").pull_requests(session) end
-    end
+    local session = naive.sessions.list({ active = true })[1]
+    if session then links = require("naive.github").pull_requests(session) end
     if #links == 0 then return naive.notify("No linked pull requests · try :pr or :links") end
     local link = #links == 1 and links[1] or ui.select(links, {
       prompt = "Pull requests", format_item = function(item) return item.url end,
@@ -433,7 +454,7 @@ function M.menu()
   if mergeable(pr) then
     items[#items + 1] = { "Approve…", function() write(pr, "reviews") end, "a" }
     if type(pr.data.stack) ~= "table" and not conflicting(pr) then
-      items[#items + 1] = { "Merge…", function() write(pr, "merge") end, "m" }
+      items[#items + 1] = { pr.waiting and "Cancel merge" or "Merge…", function() write(pr, "merge") end, "m" }
     end
   end
   local branch = branch_action(pr)
@@ -619,6 +640,7 @@ local function footer(pr, width)
   local action = pr.loading and "Updating" or "Refresh"
   local merge = ""
   if pr.writing then merge = "Saving…"
+  elseif pr.waiting then merge = "Cancel merge"
   elseif pr.stack and pr.stack.number and pr.data.state == "OPEN" then merge = "Merge stack…"
   elseif mergeable(pr) and type(pr.data.stack) ~= "table" and not conflicting(pr) then merge = "Merge…" end
   local gap = math.max(1, width - naive.str.width(hint .. "? keys" .. action .. merge) - 5)
@@ -654,6 +676,7 @@ function M.view(pr, width, height)
         if item.open_image then item.open_image(column) return item.id end
         if item.url then require("naive.links").open(item.url) return item.id end
         if item.reply then write(pr, "reply", item) end
+        if item.report then toggle(pr, buffer, item.id) return item.parent end
         if item.fold then toggle(pr, buffer, item.fold) end
         return item.id
       end,
@@ -662,6 +685,9 @@ function M.view(pr, width, height)
   local threads = pr.tab == "Diff" or pr.tab == "Comments"
   local message, style = pr.error or (threads and pr.errors.threads), "warning"
   if not message and pr.tab == "Diff" then message, style = order.status(pr) end
+  if pr.waiting then
+    message = "Waiting for checks · " .. pr.waiting.payload.merge_method .. " · m cancels"
+  end
   message = message or pr.message
   if message and height >= 5 then
     local text = naive.str.truncate(" " .. message:gsub("%c", " "), width)

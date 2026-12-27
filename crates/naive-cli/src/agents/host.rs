@@ -39,7 +39,6 @@ const RESULTS: Duration = Duration::from_secs(10 * 60);
 /// Run until nothing is left to do. `socket` is in a private directory.
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve(socket: PathBuf) -> io::Result<()> {
-    // Closing the terminal that started the workspace must not reach agents.
     let _ = rustix::process::setsid();
     host(&socket, naive_store::data_dir()?, crate::signals()?).await
 }
@@ -137,8 +136,6 @@ impl Agents {
         mut events: mpsc::Receiver<Event>,
         mut calls: mpsc::Receiver<Call>,
     ) {
-        // Keep the partially read greeting across events. A probe never becomes
-        // a workspace and cannot claim queued calls or reset result retention.
         let mut incoming = std::pin::pin!(hello(listener));
         loop {
             let attached = self.client.is_some();
@@ -180,8 +177,6 @@ impl Agents {
         let (input, output) = stream.into_split();
         let (out, replies) = mpsc::channel(256);
         let (tx, requests) = mpsc::channel(64);
-        // Only the socket writer waits for cache answers. Keep processing
-        // turns, interrupts and shutdown while it waits.
         let (answers, cached) = mpsc::channel(1);
         tokio::spawn(write(output, replies, cached));
         tokio::spawn(read(input, tx, answers));
@@ -205,7 +200,6 @@ impl Agents {
         for (name, options) in self.options.clone() {
             self.send(Reply::Options(name, options)).await;
         }
-        // A single attachment can replay many turns sharing the same image.
         let mut sent = HashSet::new();
         for (run, turn) in std::mem::take(&mut self.live) {
             let reply = Reply::Turn(self.slots.uuid(run.session), Box::new(turn));
@@ -235,7 +229,6 @@ impl Agents {
             self.retire();
         }
         self.waiting = Instant::now() + if self.live.is_empty() { START } else { RESULTS };
-        // The workspace may have run these already.
         for (_, reply) in self.asked.drain() {
             let _ = reply.send(Err(
                 "Naive restarted during this call. Check whether it took effect before retrying"
@@ -252,7 +245,6 @@ impl Agents {
 
     async fn write(&self, reply: Encoded) {
         if let Some(client) = &self.client {
-            // The end of its requests reports a lost workspace.
             let _ = client.out.send(reply).await;
         }
     }
@@ -264,7 +256,6 @@ impl Agents {
             Request::Retire => self.retire(),
             Request::Open(providers) => self.host.registry = providers.into(),
             Request::Connect(name) => {
-                // Sending a prompt reports the same failure without losing it.
                 let _ = self.host.connect(&name);
             }
             Request::Action {
@@ -328,7 +319,6 @@ impl Agents {
             }
             Event::Agent(event) => self.agent(event).await,
             Event::Disconnected(name, reason) => {
-                // Report each turn separately, even if another host serves this provider.
                 let lost: Vec<_> = self
                     .live
                     .iter()
@@ -346,7 +336,6 @@ impl Agents {
 
     async fn agent(&mut self, event: AgentEvent) {
         let reply = Reply::Agent(self.slots.uuid(event.session()), event);
-        // Recording consumes the change.
         let encoded = self.client.is_some().then(|| encode(&reply));
         let Reply::Agent(_, event) = reply else {
             unreachable!()
@@ -359,7 +348,6 @@ impl Agents {
             } else if let Some(turn) = self.live.get_mut(&run).filter(|t| t.outcome.is_none()) {
                 turn.apply(change);
                 if self.client.is_none() && turn.outcome.is_some() {
-                    // A long turn can outlast the original detach deadline.
                     self.waiting = Instant::now() + RESULTS;
                 }
             } else {
@@ -372,7 +360,6 @@ impl Agents {
     }
 
     async fn call(&mut self, call: Call) {
-        // The agent may have stopped waiting.
         if call.reply.is_closed() {
             return;
         }
@@ -402,8 +389,6 @@ async fn hello(listener: &UnixListener) -> io::Result<(UnixStream, Request)> {
     Ok((stream, request))
 }
 
-// Queue only handles. A slow workspace must not pin hundreds of full
-// images in addition to the bounded cache.
 struct Encoded {
     json: Vec<u8>,
     images: Vec<String>,
@@ -411,7 +396,6 @@ struct Encoded {
 }
 
 fn encode(reply: &Reply) -> Encoded {
-    // Plugins can nest thumbnails anywhere in item data.
     fn collect(value: &Value, keys: &mut Vec<String>) {
         match value {
             Value::Object(map) => {
@@ -465,8 +449,6 @@ fn encode(reply: &Reply) -> Encoded {
     }
 }
 
-// One query in flight per connection. If either direction is backed up,
-// send the pixels directly until the stale answer has been drained.
 struct CacheChecks {
     answers: mpsc::Receiver<Vec<String>>,
     pending: bool,
@@ -713,6 +695,9 @@ mod tests {
         image::RgbImage::new(37, 29)
             .save(dir.join("chart.png"))
             .unwrap();
+        image::RgbImage::new(29, 37)
+            .save(dir.join("other.png"))
+            .unwrap();
         std::fs::write(
             dir.join("sample.lua"),
             r#"
@@ -720,18 +705,21 @@ mod tests {
                 submit = function(run)
                     run:started("thread")
                     local image = naive.thumbnail { path = "CHART" }
-                    for i = 1, 3 do
+                    local other = naive.thumbnail { path = "OTHER" }
+                    for i = 1, 4 do
                         run:item { id = "chart", title = tostring(i), kind = "tool",
-                            status = "completed", data = { thumbnail = image } }
+                            status = "completed", data = { thumbnail = image, thumbnail_index = 1,
+                                images = { { index = 2, thumbnail = image }, { index = 3, thumbnail = other } } } }
                     end
                 end,
             } end }
             "#
-            .replace("CHART", dir.join("chart.png").to_str().unwrap()),
+            .replace("CHART", dir.join("chart.png").to_str().unwrap())
+            .replace("OTHER", dir.join("other.png").to_str().unwrap()),
         )
         .unwrap();
         let mut client = fixture.submit().await;
-        for hit in [false, true, false] {
+        for hits in [0, 2, 1, 0] {
             let keys = loop {
                 match next(&mut client).await {
                     Reply::Capabilities(..)
@@ -746,28 +734,31 @@ mod tests {
                     other => panic!("unexpected {other:?}"),
                 }
             };
-            assert_eq!(keys.len(), 1);
-            ask(
-                &mut client,
-                Request::CachedImages(if hit { keys } else { vec![] }),
-            )
-            .await;
-            if !hit {
+            assert_eq!(keys.len(), 2);
+            assert_ne!(keys[0], keys[1]);
+            ask(&mut client, Request::CachedImages(keys[..hits].to_vec())).await;
+            for _ in hits..keys.len() {
                 let Reply::Image(header) = next(&mut client).await else {
                     panic!("missing image")
                 };
                 header.receive(&mut client).await.unwrap();
             }
-            assert!(matches!(
-                next(&mut client).await,
-                Reply::Agent(
-                    _,
-                    AgentEvent::Turn {
-                        change: Change::Item(_),
-                        ..
-                    }
-                )
-            ));
+            let Reply::Agent(
+                _,
+                AgentEvent::Turn {
+                    change: Change::Item(item),
+                    ..
+                },
+            ) = next(&mut client).await
+            else {
+                panic!("missing tool result")
+            };
+            let data = &item.info.data;
+            assert_eq!(data["images"][0]["thumbnail"], data["thumbnail"]);
+            assert_eq!(data["images"][1]["index"], 3);
+            for thumbnail in [&data["thumbnail"], &data["images"][1]["thumbnail"]] {
+                assert!(keys.iter().any(|key| thumbnail["graphic"] == *key));
+            }
         }
         ask(&mut client, Request::Stop).await;
         fixture.exits().await;
@@ -815,7 +806,6 @@ mod tests {
             .live
             .insert(run, LiveTurn::joined(run, thread, "Work".into()));
         agents.detach();
-        // The turn kept working past the deadline set by detach.
         agents.waiting = Instant::now();
         let finished = Instant::now();
         agents
@@ -831,14 +821,12 @@ mod tests {
     async fn a_turn_that_ends_unattended_waits_until_a_workspace_records_it() {
         let mut fixture = Fixture::new();
         let (mut client, _) = fixture.begin().await;
-        // The workspace exits right after sending the answer.
         ask(&mut client, fixture.answer()).await;
         drop(client);
         let mut client = fixture.connect().await;
         let turns = fixture.turns(&mut client).await;
         assert_eq!(turns.len(), 1);
         if turns[0].outcome.is_none() {
-            // It attached before the agent replied.
             while !matches!(
                 next(&mut client).await,
                 Reply::Agent(
@@ -850,7 +838,6 @@ mod tests {
                 )
             ) {}
         }
-        // Reading the result is not enough. It has to be saved.
         drop(client);
         let mut client = fixture.connect().await;
         let turns = fixture.turns(&mut client).await;
@@ -892,9 +879,7 @@ mod tests {
         assert_eq!(lost["result"]["isError"], true, "{lost}");
         assert!(lost.to_string().contains("Naive restarted"));
 
-        // Nobody is attached. The call has not reached any workspace yet.
         say(call(3)).await;
-        // Give the host time to enqueue it before a stop probe.
         tokio::time::sleep(Duration::from_millis(30)).await;
         let error = crate::agents::stop(&fixture.dir.path().join("test"), false)
             .await
