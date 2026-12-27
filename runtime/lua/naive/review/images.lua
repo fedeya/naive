@@ -98,6 +98,8 @@ function M.new(changed)
 
     local function append(item, n, image, open)
       local indent = 1 + naive.str.width(item.line.indent or "")
+      local alt = item.line.image_alts and item.line.image_alts[n] or "Image"
+      local media = { width_px = image.width, height_px = image.height, column = indent, max_rows = M.height, alt = alt }
       local sizes = {}
       local function fit(width, cell)
         local w, h = cell and cell.width, cell and cell.height
@@ -106,7 +108,7 @@ function M.new(changed)
         for _, size in ipairs(sizes) do
           if size.room == room and size.w == w and size.h == h then return size.lines, column end
         end
-        local lines = ui.image_rows(image, room, M.height, cell)
+        local lines = ui.image_rows(image, room, media.max_rows, cell)
         table.insert(sizes, 1, { room = room, w = w, h = h, lines = lines })
         sizes[5] = nil
         return lines, column
@@ -114,7 +116,7 @@ function M.new(changed)
       rows[#rows + 1] = {
         id = "image:" .. item.id .. ":" .. n,
         line = {}, thread = item.thread, parent = item.parent, full = item.full, file = item.file, hunk = item.hunk,
-        open_image = open, image = image, fit = fit,
+        open_image = open, image = image, fit = fit, media = media,
       }
     end
 

@@ -124,9 +124,14 @@ return function(lent, entry_for)
     for _, row in ipairs(rows) do
       if previous and (previous.item ~= row.item or previous.line ~= row.line) then text[#text + 1] = "\n" end
       local source = view:line(row.number).text
-      local following = view:row(row.index + 1)
-      local last = following and following.number == row.number and following.byte or #source
-      text[#text + 1], previous = source:sub(row.byte + 1, last), row
+      if row.row_index then
+        if not previous or previous.number ~= row.number then text[#text + 1] = source end
+        previous = row
+      else
+        local following = view:row(row.index + 1)
+        local last = following and following.number == row.number and following.byte or #source
+        text[#text + 1], previous = source:sub(row.byte + 1, last), row
+      end
     end
     return table.concat(text)
   end

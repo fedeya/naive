@@ -25,6 +25,7 @@
 ---@field continuation? string Equal-width prefix after a soft break.
 ---@field rule? boolean A horizontal line sized by the reader.
 ---@field images? string[] Image source URLs reported by ui.html.
+---@field image_alts? string[] Corresponding labels in logical HTML lines.
 ---@field heading? integer Level of the Markdown or HTML heading on this row, from 1 to 6.
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
 ---@field width? integer Width in cells of a row from ui.image_rows.
@@ -414,11 +415,14 @@
 ---@class Naive.StaticFloat: Naive.FloatView
 ---@field focusable? boolean
 
+---@class Naive.DocumentRowPosition: Naive.DocumentPosition
+---@field row_index? integer One-based visual row within a media line.
+
 ---@class Naive.DocumentMount: Naive.Size
 ---@field follow? boolean
 ---@field filter? fun(item: string): boolean Include this item and consider its children. Replace the function when visibility changes.
 ---@field navigate? {from?: Naive.Document, item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
----@field decorate? fun(pos: Naive.DocumentPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
+---@field decorate? fun(pos: Naive.DocumentRowPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
 ---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
 ---@field key string

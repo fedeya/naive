@@ -647,6 +647,7 @@ impl Vim {
             }
             let mut cursor = vim::Cursor {
                 at,
+                display_row: None,
                 goal: self.goal,
                 find: self.find,
                 layout: self.layout.as_deref(),

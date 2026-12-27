@@ -36,17 +36,26 @@ impl Layout {
         t.set("line", part.item.lines[r.line].id.as_str())?;
         t.set("byte", p.byte)?;
         t.set("index", p.row + 1)?;
+        t.set("row_index", r.row_index)?;
         Ok(t)
     }
-    pub fn locate(&self, item: &str, line: &str, byte: usize, strip: bool) -> Option<Point> {
+    pub fn locate(&self, item: &str, line: &str, byte: usize, strip: usize) -> Option<Point> {
         let i = *self.ids.get(item)?;
         let p = &self.parts[i];
         let row = self.source.segment_start(i).0;
         let n = p.item.lines.iter().position(|l| l.id == line)?;
         if n >= p.source.lines() {
-            return (strip && p.item.limit.is_some()).then(|| self.start(row + p.rows.len() - 1));
+            return None;
         }
         let start = p.source.first_row(n);
+        if p.rows[start].row_index.is_some() {
+            let end = if n + 1 == p.source.lines() {
+                p.rows.len()
+            } else {
+                p.source.first_row(n + 1)
+            };
+            return Some(self.start(row + (start + strip).min(end - 1)));
+        }
         let (offset, byte) = p.source.position(p.source.offset(start, byte)?);
         Some(Point {
             row: row + offset,
@@ -55,6 +64,9 @@ impl Layout {
     }
     fn restore(&self, old: &Self, point: &Point) -> Option<Point> {
         if std::ptr::eq(self, old) {
+            if self.row(point.row).1.row_index.is_some() {
+                return Some(point.clone());
+            }
             let offset = self.source.offset(point.row, point.byte)?;
             let (row, byte) = self.source.position(offset);
             return Some(Point { row, byte });
@@ -64,7 +76,7 @@ impl Layout {
             &p.item.id,
             &p.item.lines[r.line].id,
             point.byte,
-            self.revision == old.revision,
+            r.row_index.unwrap_or(1) - 1,
         )
     }
     fn first(&self, id: &str) -> Option<Point> {
@@ -116,6 +128,7 @@ impl Motion {
 pub(super) struct Pending {
     motion: Option<Motion>,
     reveal: Option<Point>,
+    reveal_line: bool,
     folds: HashMap<String, bool>,
     follow: Option<bool>,
 }
@@ -328,7 +341,18 @@ impl Reader {
                     pos = layout.start(visible)
                 }
             } else {
-                start = show(start, pos.row)
+                start = show(start, pos.row);
+                if pending.is_some_and(|p| p.reveal_line)
+                    && layout.row(pos.row).1.row_index == Some(1)
+                {
+                    let next = layout.source.line_number(pos.row) + 1;
+                    let end = if next < layout.source.lines() {
+                        layout.source.first_row(next)
+                    } else {
+                        count
+                    };
+                    start = show(start, end.min(pos.row + height) - 1);
+                }
             }
             top = Some(
                 previous
@@ -397,7 +421,7 @@ impl Layout {
         };
         let byte = usize::try_from(byte).map_err(|_| Error::runtime("invalid byte"))?;
         let point = self
-            .locate(&item, &line, byte, false)
+            .locate(&item, &line, byte, 0)
             .ok_or_else(|| Error::runtime("unknown position"))?;
         let n = self.source.line_number(point.row);
         if !self.source.text(n).is_char_boundary(byte) {
@@ -464,6 +488,7 @@ impl UserData for Reader {
         });
         m.add_method_mut("commit", |_, r, t: Table| {
             if let Some(m) = t.get::<Option<Table>>("motion")? {
+                r.pending.reveal_line = m.get("reveal_line")?;
                 r.pending.motion = Some(Motion::read(&m)?)
             }
             if let Some(map) = t.get::<Option<HashMap<String, bool>>>("folds")? {
@@ -565,7 +590,10 @@ impl UserData for Reader {
             let t = lua.create_table()?;
             t.set("item", &*item.id)?;
             t.set("line", item.lines[i].id.as_str())?;
-            t.set("text", text)?;
+            t.set(
+                "text",
+                item.lines[i].media.as_ref().map_or(text, |m| &*m.alt),
+            )?;
             Ok(Some(t))
         });
         m.add_method("locate", |_, r, p: Table| Ok(r.layout.address(&p)?.0 + 1));
@@ -588,5 +616,66 @@ impl Reader {
             t.set("style", s.style.as_str())?
         }
         Ok(Some(t))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_item_keeps_text_and_strip_anchors_per_reader() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store = ...
+            store:replace { {id="turn",lines={
+                {id="before",text="Before"},
+                {id="image",media={width_px=2,height_px=1,max_rows=10,alt="Café 界"}},
+                {id="after",text="After 界"},
+                {id="end",text="End"},
+            }} }
+        "#,
+        )
+        .call::<()>(data.clone())?;
+        let store = data.borrow::<Store>()?;
+        let mount = |old: Option<&Reader>, width: usize, cell: Option<(u16, u16)>, wheel: i32| {
+            let opts = lua.create_table()?;
+            opts.set("width", width)?;
+            opts.set("height", 2)?;
+            opts.set("wheel", wheel)?;
+            if let Some((w, h)) = cell {
+                let pixels = lua.create_table()?;
+                pixels.set("width", w)?;
+                pixels.set("height", h)?;
+                opts.set("cell", pixels)?;
+            }
+            Reader::mount(&store, old, opts, 1)
+        };
+        layout::WRAPS.with_borrow_mut(|w| w.clear());
+        let mut left = mount(None, 40, Some((9, 18)), 11)?;
+        let right = mount(None, 32, Some((10, 24)), 4)?;
+        assert_eq!(left.layout.source.rows(), 13);
+        assert_eq!(right.layout.source.rows(), 10);
+        let right = mount(Some(&right), 32, Some((10, 24)), 0)?;
+        assert_eq!(right.top.as_ref().unwrap().row, 4);
+        assert_eq!(right.layout.row(4).1.row_index, Some(4));
+        left.state.anchor = left.state.cursor.clone();
+        left.state.cursor.as_mut().unwrap().byte = 2;
+        for (cell, top) in [(Some((10, 24)), 9), (None, 11)] {
+            left = mount(Some(&left), 40, cell, 0)?;
+            assert_eq!(left.top.as_ref().unwrap().row, top);
+            let doc = &left.layout.source;
+            let selection = left.selection(left.cursor().unwrap()).unwrap();
+            assert_eq!(doc.copy(&selection), "Aft");
+            assert_eq!(
+                doc.copy(&doc.visual(0, doc.size(), Shape::Line)),
+                "Before\nCafé 界\nAfter 界\nEnd"
+            );
+            assert_eq!(right.top.as_ref().unwrap().row, 4);
+        }
+        layout::WRAPS.with_borrow(|w| assert_eq!(w.iter().map(|v| v.2).sum::<usize>(), 6));
+        Ok(())
     }
 }

@@ -320,10 +320,19 @@
 ---@field setup? fun(resource: Naive.WindowResource)
 ---@field on_close? fun(id: integer, state: table) Runs once per retired window.
 
+---@class Naive.DocumentMedia
+---@field width_px integer Positive pixel width.
+---@field height_px integer Positive pixel height.
+---@field max_rows integer Visual height limit from 1 to 1000.
+---@field max_columns? integer Width limit after the inset, from 1 to 1000. Defaults to 1000.
+---@field column? integer Zero-based starting column, clamped to the last available cell.
+---@field alt? string Single-line UTF-8 label exported once per media line.
+
 ---@class Naive.DocumentLine
+---@field media? Naive.DocumentMedia One logical stop at byte zero.
 ---@field version? string|integer Include export metadata in selection validation.
 ---@field id string
----@field text? string Supply either text or spans.
+---@field text? string Supply text, spans or media.
 ---@field spans? Naive.Span[] Concatenated source with inline styles.
 ---@field prefix? Naive.Span Decoration before the first display row.
 ---@field continuation? Naive.Span Equal-width decoration for subsequent rows.
@@ -336,7 +345,6 @@
 ---@field parent? string ID of an earlier item.
 ---@field folded? boolean Initial fold state in each reader.
 ---@field foldable? boolean Set false to disable folding this item.
----@field line_limit? fun(width: integer, cell: {width: integer, height: integer}?): integer Visible height of a nonfolding item of empty lines.
 ---@field wrap_words? boolean Prefer breaks after spaces.
 ---@field gutter? {open: Naive.Span, closed?: Naive.Span, leaf?: Naive.Span}
 ---@field preview? Naive.Span Suffix on a folded one-row preview.

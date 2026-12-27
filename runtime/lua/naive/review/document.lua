@@ -107,18 +107,10 @@ function M.get(pr)
       },
     }
     if row.fit then
-      local lines = {}
-      for n = 1, images.height do
-        lines[n] = { id = tostring(n), text = "" }
-      end
       items[i] = {
         id = row.id,
         parent = row.parent,
-        foldable = false,
-        lines = lines,
-        line_limit = function(width, cell)
-          return #row.fit(width, cell)
-        end,
+        lines = { { id = "image", media = row.media } },
       }
     end
   end
@@ -230,7 +222,7 @@ function M.mount(pr)
       local row = doc.targets[pos.item]
       if row.fit then
         local strips, column = row.fit(width, cell)
-        return { graphics = { { column = column, pixels = strips[tonumber(pos.line)].pixels } } }
+        return { graphics = { { column = column, pixels = strips[pos.row_index].pixels } } }
       end
       if row.line.clock then
         return { suffix = ui.span("  " .. checks.elapsed(row.line.clock, os.time()), "muted") }
