@@ -63,6 +63,18 @@ impl Palette {
         }
     }
 
+    /// Color a match. Themes without the group reverse the cell.
+    pub fn mark(&self, cell: &mut Cell, name: &str) {
+        let paint = self.0.styles.get(name);
+        match paint.and_then(|p| p.bg) {
+            Some(bg) => cell.bg = rgb(bg),
+            None => cell.modifier.insert(Modifier::REVERSED),
+        }
+        if let Some(fg) = paint.and_then(|p| p.fg) {
+            cell.fg = rgb(fg);
+        }
+    }
+
     pub fn line<'a>(&self, spans: &'a [Span]) -> Line<'a> {
         Line::from_iter(spans.iter().map(|s| self.span(s)))
     }

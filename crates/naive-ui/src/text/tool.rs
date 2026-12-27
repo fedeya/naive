@@ -164,6 +164,7 @@ fn run(text: &str, start: usize, style: TextStyle) -> Run<'_> {
         source: start..start + text.len(),
         style,
         added: false,
+        single: false,
     }
 }
 

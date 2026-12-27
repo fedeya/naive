@@ -100,10 +100,10 @@ local overview = [[
             pageInfo { hasNextPage endCursor }
             nodes {
               ... on CheckRun {
-                name status conclusion startedAt completedAt detailsUrl
+                id name status conclusion startedAt completedAt detailsUrl
                 checkSuite { status conclusion workflowRun { id runNumber workflow { name } } }
               }
-              ... on StatusContext { context state }
+              ... on StatusContext { id context state }
             }
           } } } }
         }

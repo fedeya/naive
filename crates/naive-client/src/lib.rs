@@ -1,4 +1,5 @@
 //! Modal client state shared by frontends. Commands are independent of input devices.
+mod commands;
 mod float;
 mod keymap;
 pub mod modal;
@@ -9,6 +10,7 @@ mod process;
 mod state;
 mod terminals;
 mod windows;
+pub use commands::WorkspaceCommand;
 pub use float::{
     Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
 };
@@ -26,11 +28,11 @@ use windows::Windows;
 pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
-    History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn, OptionChoice,
-    OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment,
-    Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status, Submission, Summary,
-    Turn, Uuid, valid_title,
+    Action, AdvertisedTurn, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef,
+    HistoricalTurn, History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn,
+    OptionChoice, OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId,
+    Segment, Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status, Submission,
+    Summary, Turn, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -55,8 +57,10 @@ pub struct ChildOptions {
 /// A session with a directory of its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewSession {
+    pub host: Option<String>,
     /// One that an agent already has, to continue here.
     pub conversation: Option<ConversationRef>,
+    pub stage: Option<String>,
     pub title: Option<String>,
     pub links: std::collections::BTreeMap<String, String>,
     pub parent: Option<SessionId>,
@@ -190,7 +194,24 @@ pub enum InputAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentPoint {
+    pub item: String,
+    pub line: String,
+    pub byte: usize,
+    pub row_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentSelection {
+    pub generation: i64,
+    pub revision: u64,
+    pub anchor: DocumentPoint,
+    pub cursor: DocumentPoint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    SelectDocument(PanelId, Box<DocumentSelection>),
     ModalError(String),
     ToggleTerminal,
     EnterTerminal(WindowId),
@@ -231,6 +252,7 @@ pub enum Command {
     ScrollList(PanelId, isize),
     Activate(PanelId, Option<ItemId>),
     ListKey(PanelId, String, Option<i64>),
+    ReaderAction(PanelId, i64, u64),
     Input(PanelId, InputAction),
     Alternate,
     Insert,
@@ -271,10 +293,12 @@ pub enum Command {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    SelectDocument(PanelId, Box<DocumentSelection>),
     Selected(String),
     TranscriptAction(std::sync::Arc<str>),
     Activate(PanelId, Option<ItemId>, Option<u16>),
     ListKey(PanelId, String),
+    ReaderAction(u64),
     Input(PanelId, InputAction),
     Projects,
     NewSession,
@@ -282,6 +306,8 @@ pub enum UiEvent {
     Modal(ModalAction, Option<TextSelection>),
     Float(FloatAction),
     Discovered(Vec<PathBuf>),
+    HostDiscovered(u64, Vec<PathBuf>),
+    ProjectResolved(String, PathBuf),
     Process(u64, ProcessEvent),
     Net(u64, NetEvent),
     Timer,
@@ -318,7 +344,7 @@ pub enum Effect {
         data: Option<String>,
     },
     /// Start this backend early, so its options are known before the first prompt.
-    Connect(String),
+    Connect(String, Option<String>),
     Discover(u64),
     Open(u64, PathBuf),
     Terminal(TerminalSpec, TerminalPlacement),
@@ -371,11 +397,19 @@ impl DraftEdits {
 /// Today the in-process Workspace also carries SessionLocal alongside each
 /// slot. Only shared metadata and submitted turns cross the daemon boundary.
 #[derive(Default)]
-struct WorkspaceProjection {
-    workspace: Workspace,
+struct Catalog {
+    default_backend: Option<String>,
     offline: HashMap<String, String>,
     capabilities: HashMap<String, Capabilities>,
     options: HashMap<String, Vec<OptionSpec>>,
+}
+#[derive(Default)]
+struct WorkspaceProjection {
+    local: Catalog,
+    remote: HashMap<String, Catalog>,
+    workspace: Workspace,
+    read_only: std::collections::HashSet<SessionId>,
+
     /// Advances when a session changes stage or is deleted, even without focus.
     organized: u64,
 }
@@ -390,6 +424,7 @@ struct ClientView {
     floats: u64,
     /// The latest project discovery still running.
     scan: Option<u64>,
+    scans: HashMap<u64, String>,
     last_focused: HashMap<PathBuf, SessionId>,
     notice: Option<String>,
     active: Option<SessionId>,
@@ -400,7 +435,7 @@ struct ClientView {
     history_cache: Vec<SessionId>,
     picker_target: Option<SessionId>,
     prefetching: Option<SessionId>,
-    opening: Option<(u64, OpenIntent)>,
+    opening: Option<(u64, OpenIntent, Option<String>)>,
     pending_terminal: Option<(SessionId, Vec<String>)>,
     windows: Windows,
     /// Focus targets in the last frame.
@@ -415,6 +450,7 @@ struct ClientView {
 #[derive(Default)]
 pub struct App {
     projection: WorkspaceProjection,
+    commands: Option<Vec<WorkspaceCommand>>,
     view: ClientView,
     pub keymap: Keymap,
     /// Whether an agent may replace the title taken from the first prompt.
@@ -492,11 +528,15 @@ impl App {
             && self.view.active != Some(id)
             && self.projection.workspace.get(id).is_some()
         {
+            let closing =
+                self.commands.is_some() && self.view.active.is_some() && self.current().is_none();
             self.view.active = Some(id);
             self.panels.select_draft(id);
             self.touch_history(id);
             self.visit(id);
-            self.mark_current_read();
+            if !closing {
+                self.mark_focused_read();
+            }
         }
         if owner != panel
             && let Some(view) = self.panels.window_mut(owner)
@@ -593,6 +633,9 @@ impl App {
         self.storage_failed
     }
 
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.view.notice.take()
+    }
     pub fn notice(&self) -> Option<&str> {
         if self.storage_failed {
             return Some("SQLite error · changes won't be saved");
@@ -638,6 +681,9 @@ impl App {
             );
         let effect = match msg {
             Msg::Command(command) => self.dispatch(command),
+            Msg::Discovered(id, paths) if self.view.scans.remove(&id).is_some() => {
+                Effect::Ui(UiEvent::HostDiscovered(id, paths))
+            }
             Msg::Discovered(id, paths) if self.view.scan == Some(id) => {
                 self.view.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
@@ -679,6 +725,10 @@ impl App {
                 let (session, followed) = self.moving.remove(&id).unwrap();
                 let result = result.map(|directory| {
                     let from = self.projection.workspace.relocate(session, directory)?;
+                    self.record(session, |s| WorkspaceCommand::MoveSession {
+                        session: s.uuid,
+                        cwd: s.directory.clone(),
+                    });
                     Some(Move {
                         session,
                         from,
@@ -693,13 +743,13 @@ impl App {
                     .view
                     .opening
                     .as_ref()
-                    .is_some_and(|(pending, _)| *pending == id) =>
+                    .is_some_and(|(pending, ..)| *pending == id) =>
             {
-                let (_, intent) = self.view.opening.take().unwrap();
+                let (_, intent, host) = self.view.opening.take().unwrap();
                 match (result, intent) {
                     (Ok(cwd), OpenIntent::Terminal(argv, split)) => {
                         return Update {
-                            effect: Effect::Terminal(TerminalSpec { cwd, argv }, split),
+                            effect: Effect::Terminal(TerminalSpec { host, cwd, argv }, split),
                             persist: false,
                             redraw: true,
                         };
@@ -711,7 +761,10 @@ impl App {
                             Effect::None
                         }
                     },
-                    (Ok(path), OpenIntent::Resume) => self.open(path),
+                    (Ok(path), OpenIntent::Resume) => match host {
+                        Some(host) => Effect::Ui(UiEvent::ProjectResolved(host, path)),
+                        None => self.open(path),
+                    },
                     (Err(reason), _) => {
                         self.view.notice = Some(format!("Could not open directory · {reason}"));
                         Effect::None
@@ -862,7 +915,10 @@ impl App {
                 Effect::None
             }
             Msg::BackendCapabilities(provider, capabilities) => {
-                self.projection.capabilities.insert(provider, capabilities);
+                self.projection
+                    .local
+                    .capabilities
+                    .insert(provider, capabilities);
                 Effect::None
             }
             Msg::BackendOptions(provider, options) => {
@@ -878,7 +934,7 @@ impl App {
                 } else if let Some((id, value)) = unknown {
                     self.view.notice = Some(format!("{provider} has no {id} \"{value}\""));
                 }
-                self.projection.options.insert(provider, options);
+                self.projection.local.options.insert(provider, options);
                 Effect::None
             }
             Msg::Disconnected(provider, reason) => {
@@ -893,7 +949,7 @@ impl App {
                     self.view.notice = Some(reason.clone());
                 }
                 self.mark_current_read();
-                self.projection.offline.insert(provider, reason);
+                self.projection.local.offline.insert(provider, reason);
                 Effect::None
             }
             Msg::Discovered(..) | Msg::Resolved(..) => {
@@ -964,17 +1020,20 @@ impl App {
     }
 
     /// A thread belongs to one session, even after a backend switch.
-    fn unowned(&self, reference: &ConversationRef) -> Result<(), String> {
+    fn unowned(&self, reference: &ConversationRef, host: Option<&str>) -> Result<(), String> {
         let id = &reference.native_id;
         if id.trim().is_empty() || id.contains(char::is_control) {
             return Err("Expected a conversation ID".into());
         }
-        let owned = self.live_sessions().any(|s| {
-            s.conversation.as_ref() == Some(reference)
-                || s.previous_conversations
-                    .iter()
-                    .any(|old| &old.conversation == reference)
-        });
+        let owned = self
+            .live_sessions()
+            .filter(|s| s.host.as_deref() == host)
+            .any(|s| {
+                s.conversation.as_ref() == Some(reference)
+                    || s.previous_conversations
+                        .iter()
+                        .any(|old| &old.conversation == reference)
+            });
         if owned {
             return Err("Conversation already belongs to a session".into());
         }
@@ -985,7 +1044,7 @@ impl App {
     /// through `take_launched` under the returned token.
     pub fn launch(&mut self, path: PathBuf, new: NewSession) -> Result<(u64, Effect), String> {
         if let Some(reference) = &new.conversation {
-            self.unowned(reference)?;
+            self.unowned(reference, new.host.as_deref())?;
         }
         self.serial += 1;
         self.launching.insert(self.serial, new);
@@ -996,29 +1055,74 @@ impl App {
         std::mem::take(&mut self.launched)
     }
 
+    pub fn clear_focus(&mut self) {
+        self.view.active = None;
+    }
+    pub fn workspace(&self) -> &Workspace {
+        &self.projection.workspace
+    }
+    /// For host state and incoming projections. UI actions go through App to record intent.
+    pub fn workspace_mut(&mut self) -> &mut Workspace {
+        &mut self.projection.workspace
+    }
+    pub fn visible_sessions(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.view
+            .windows
+            .visible
+            .iter()
+            .filter_map(|&id| self.window_session(id).map(|s| s.id))
+            .chain(self.current().map(|s| s.id))
+    }
     fn create_at(
         &mut self,
         directory: PathBuf,
         new: NewSession,
     ) -> Result<(SessionId, Effect), String> {
+        self.create_shared(directory, new, None)
+    }
+    pub fn create_shared(
+        &mut self,
+        directory: PathBuf,
+        new: NewSession,
+        uuid: Option<Uuid>,
+    ) -> Result<(SessionId, Effect), String> {
         if let Some(reference) = &new.conversation {
-            self.unowned(reference)?;
+            self.unowned(reference, new.host.as_deref())?;
         }
-        let backend = new.backend.as_deref().unwrap_or(&self.default_backend);
-        if !self.valid_options(backend, None, &new.options) {
+        let backend = new
+            .backend
+            .as_deref()
+            .unwrap_or_else(|| self.default_for(new.host.as_deref()));
+        if !self.valid_options(
+            self.catalog(new.host.as_deref()),
+            backend,
+            None,
+            &new.options,
+        ) {
             return Err("These options are no longer available".into());
         }
         let draft = new.prompt.unwrap_or_default();
         if !draft.trim().is_empty()
-            && let Some(reason) = self.projection.offline.get(backend)
+            && let Some(reason) = self.catalog(new.host.as_deref()).offline.get(backend)
         {
             return Err(reason.clone());
         }
         let existing_thread = new.conversation.is_some();
-        let id = self.projection.workspace.restore(
+        if let Some(parent) = new.parent
+            && self
+                .workspace()
+                .get(parent)
+                .is_none_or(|s| s.host != new.host)
+        {
+            return Err("Parent belongs to another host".into());
+        }
+        let id = self.projection.workspace.restore_on_host(
+            new.host,
             directory.clone(),
             Record {
+                uuid,
                 conversation: new.conversation,
+                stage: new.stage,
                 title: new.title,
                 links: new.links,
                 parent: new.parent,
@@ -1030,6 +1134,7 @@ impl App {
                 ..Record::new()
             },
         );
+        self.record_creation(id);
         if new.prepare {
             self.setup_events.push(SetupEvent::Created(id));
         }
@@ -1059,9 +1164,7 @@ impl App {
         if !prepare {
             return self.send(id);
         }
-        if self.projection.workspace.queue(id) {
-            self.setup_events.push(SetupEvent::Submitted(id));
-        }
+        self.queue_prompt(id, None);
         Effect::None
     }
 
@@ -1092,11 +1195,11 @@ impl App {
             if opts.prompt.is_some() || opts.consume.is_some() || opts.prepare {
                 return Err("Open an existing conversation without a new prompt".into());
             }
-            self.unowned(reference)?;
+            self.unowned(reference, source.host.as_deref())?;
         }
         let draft = opts.prompt.unwrap_or_default();
         if !draft.trim().is_empty()
-            && let Some(reason) = self.projection.offline.get(backend)
+            && let Some(reason) = self.catalog_for(parent).offline.get(backend)
         {
             return Err(reason.clone());
         }
@@ -1106,7 +1209,7 @@ impl App {
             Settings::default()
         };
         options.extend(opts.options.clone());
-        let resolved = self.preview_options(backend, None, &options);
+        let resolved = self.preview_in(self.catalog_for(parent), backend, None, &options);
         if opts.options.iter().any(|(key, value)| {
             !resolved
                 .iter()
@@ -1119,6 +1222,7 @@ impl App {
         } else {
             (source.directory.clone(), source.project.clone())
         };
+        let host = source.host.clone();
         let existing_thread = conversation.is_some();
         let record = Record {
             conversation,
@@ -1141,7 +1245,11 @@ impl App {
             }
             self.projection.workspace.set_draft(parent, String::new());
         }
-        let child = self.projection.workspace.restore(directory, record);
+        let child = self
+            .projection
+            .workspace
+            .restore_on_host(host, directory, record);
+        self.record_creation(child);
         if opts.prepare {
             self.setup_events.push(SetupEvent::Created(child));
         }
@@ -1176,7 +1284,7 @@ impl App {
             || s.conversation
                 .as_ref()
                 .is_none_or(|r| r.provider != self.backend(id))
-            || self.projection.offline.contains_key(self.backend(id))
+            || self.catalog_for(id).offline.contains_key(self.backend(id))
             || !self.claim(id)
         {
             return if focus { self.focus(id) } else { Effect::None };
@@ -1201,22 +1309,51 @@ impl App {
             return false;
         }
         self.projection.workspace.promote(id);
+        self.record(id, |s| WorkspaceCommand::PromoteSession { session: s.uuid });
         self.projection.organized += 1;
         true
     }
 
+    pub fn set_read_only(&mut self, id: SessionId, locked: bool) {
+        if locked {
+            self.projection.read_only.insert(id);
+            if self.current().is_some_and(|s| s.id == id) {
+                self.notify(state::IN_USE.into());
+            }
+        } else {
+            self.projection.read_only.remove(&id);
+        }
+    }
+    pub fn clear_title(&mut self, id: SessionId) -> bool {
+        if self.claim(id) {
+            self.projection.workspace.clear_title(id);
+            self.record(id, |s| WorkspaceCommand::SetTitle {
+                session: s.uuid,
+                title: None,
+            });
+            self.projection.organized += 1;
+            return true;
+        }
+        false
+    }
     pub fn read_only(&self, id: SessionId) -> bool {
         self.reserved(id)
-            || self
-                .locks
-                .as_ref()
-                .is_some_and(|locks| locks.busy(id.index()))
+            || self.locks.as_ref().is_some_and(|locks| {
+                self.workspace()
+                    .get(id)
+                    .is_some_and(|s| s.host.is_none() && locks.busy(s.uuid))
+            })
     }
 
     pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) -> bool {
         if self.projection.workspace.get(id).is_none() || !self.claim(id) {
             return false;
         }
+        self.record(id, |s| WorkspaceCommand::SetLink {
+            session: s.uuid,
+            key: key.clone(),
+            value: state.clone(),
+        });
         self.projection.workspace.set_link(id, key, state);
         self.projection.organized += 1;
         true
@@ -1228,6 +1365,10 @@ impl App {
             return false;
         }
         self.projection.workspace.set_stage(id, stage);
+        self.record(id, |s| WorkspaceCommand::SetStage {
+            session: s.uuid,
+            stage: s.stage.clone(),
+        });
         self.projection.organized += 1;
         true
     }
@@ -1238,6 +1379,10 @@ impl App {
             return false;
         }
         self.projection.workspace.set_title(id, title);
+        self.record(id, |s| WorkspaceCommand::SetTitle {
+            session: s.uuid,
+            title: s.title.clone(),
+        });
         self.projection.organized += 1;
         true
     }
@@ -1248,13 +1393,14 @@ impl App {
         let Some(session) = self.projection.workspace.get(id) else {
             return false;
         };
-        if session.busy() {
+        if session.busy() || session.advertised.is_some() {
             self.notify("Session in progress · interrupt it before deleting".into());
             return false;
         }
         if !self.claim(id) {
             return false;
         }
+        self.record(id, |s| WorkspaceCommand::DeleteSession { session: s.uuid });
         self.forget(id);
         self.projection.organized += 1;
         true
@@ -1265,7 +1411,16 @@ impl App {
         self.projection.organized
     }
 
-    fn forget(&mut self, id: SessionId) {
+    pub fn forget(&mut self, id: SessionId) {
+        if self.view.prefetching == Some(id) {
+            self.view.prefetching = None;
+        }
+        if self.view.picker_target == Some(id) {
+            self.view.picker_target = None;
+        }
+        if matches!(self.view.pending_terminal,Some((s,_)) if s==id) {
+            self.view.pending_terminal = None;
+        }
         self.projection.workspace.delete(id);
         self.close_windows(id);
         self.view.history_cache.retain(|&key| key != id);
@@ -1291,8 +1446,67 @@ impl App {
         self.recent().map_or(Effect::None, |id| self.focus(id))
     }
 
+    pub fn remote_default(&mut self, host: &str, backend: Option<String>) {
+        self.projection
+            .remote
+            .entry(host.into())
+            .or_default()
+            .default_backend = backend;
+    }
+    fn default_for(&self, host: Option<&str>) -> &str {
+        self.catalog(host)
+            .default_backend
+            .as_deref()
+            .unwrap_or(&self.default_backend)
+    }
+    pub fn remote_provider(
+        &mut self,
+        host: &str,
+        name: String,
+        caps: Capabilities,
+        options: Vec<OptionSpec>,
+        offline: Option<String>,
+    ) {
+        let catalog = self.projection.remote.entry(host.to_owned()).or_default();
+        catalog.capabilities.insert(name.clone(), caps);
+        catalog.offline.remove(&name);
+        if let Some(reason) = offline {
+            catalog.offline.insert(name.clone(), reason);
+        }
+        catalog.options.insert(name, options);
+    }
+    pub fn remove_providers(&mut self, host: &str) {
+        self.projection.remote.remove(host);
+    }
+    fn catalog(&self, host: Option<&str>) -> &Catalog {
+        static EMPTY: std::sync::LazyLock<Catalog> = std::sync::LazyLock::new(Catalog::default);
+        match host {
+            None => &self.projection.local,
+            Some(host) => self.projection.remote.get(host).unwrap_or(&EMPTY),
+        }
+    }
+    fn catalog_for(&self, id: SessionId) -> &Catalog {
+        self.catalog(self.sessions()[id.index()].host.as_deref())
+    }
+    pub fn providers(&self) -> impl Iterator<Item = (&str, Capabilities, &[OptionSpec])> {
+        self.projection
+            .local
+            .capabilities
+            .iter()
+            .map(|(name, &caps)| {
+                (
+                    name.as_str(),
+                    caps,
+                    self.projection
+                        .local
+                        .options
+                        .get(name)
+                        .map_or(&[][..], Vec::as_slice),
+                )
+            })
+    }
     pub fn capabilities(&self, id: SessionId) -> Option<&Capabilities> {
-        self.projection.capabilities.get(self.backend(id))
+        self.catalog_for(id).capabilities.get(self.backend(id))
     }
 
     /// The active turn available to interrupt through a key or a click.
@@ -1321,12 +1535,26 @@ impl App {
         id: Option<SessionId>,
         overrides: &Settings,
     ) -> Vec<(&OptionSpec, &OptionChoice)> {
-        let Some(specs) = self.projection.options.get(backend) else {
+        self.preview_in(
+            id.map_or(&self.projection.local, |id| self.catalog_for(id)),
+            backend,
+            id,
+            overrides,
+        )
+    }
+    fn preview_in<'a>(
+        &'a self,
+        catalog: &'a Catalog,
+        backend: &str,
+        id: Option<SessionId>,
+        overrides: &Settings,
+    ) -> Vec<(&'a OptionSpec, &'a OptionChoice)> {
+        let Some(specs) = catalog.options.get(backend) else {
             return Vec::new();
         };
         let mut layers = vec![overrides];
         if let Some(session) = id.and_then(|id| self.projection.workspace.get(id)) {
-            if session.provider_or(&self.default_backend) == backend {
+            if session.provider_or(self.default_for(session.host.as_deref())) == backend {
                 layers.push(&session.options);
             } else {
                 layers.extend(session.provider_options.get(backend));
@@ -1336,11 +1564,63 @@ impl App {
         naive_core::resolve(specs, &layers)
     }
 
-    fn valid_options(&self, backend: &str, id: Option<SessionId>, options: &Settings) -> bool {
+    pub fn change_backend(
+        &mut self,
+        session: SessionId,
+        backend: String,
+        remember: bool,
+        options: Settings,
+    ) -> Option<Effect> {
+        let switching = self.backend(session) != backend;
+        if !switching && options.is_empty() {
+            return Some(Effect::None);
+        }
+        if !self.claim(session) {
+            return None;
+        }
+        let source = (remember || !switching).then_some(session);
+        if !self.valid_options(self.catalog_for(session), &backend, source, &options) {
+            self.view.notice = Some("These options are no longer available".into());
+            return None;
+        }
+        if switching
+            && !self
+                .projection
+                .workspace
+                .set_backend(session, backend, remember)
+        {
+            self.view.notice =
+                Some("Wait for the current turn to finish before switching agents".into());
+            return None;
+        }
+        for (key, value) in options {
+            self.projection.workspace.set_option(session, key, value);
+        }
+        self.record_backend(session, remember);
+        if !switching {
+            return Some(Effect::None);
+        }
+        if let Some(error) = self.catalog_for(session).offline.get(self.backend(session)) {
+            self.view.notice = Some(error.clone());
+        } else if self.capabilities(session).is_none() {
+            return Some(Effect::Connect(
+                self.backend(session).to_owned(),
+                self.sessions()[session.index()].host.clone(),
+            ));
+        }
+        Some(Effect::None)
+    }
+    fn valid_options(
+        &self,
+        catalog: &Catalog,
+        backend: &str,
+        id: Option<SessionId>,
+        options: &Settings,
+    ) -> bool {
         if options.is_empty() {
             return true;
         }
-        let resolved = self.preview_options(backend, id, options);
+        let resolved = self.preview_in(catalog, backend, id, options);
         options.iter().all(|(key, value)| {
             resolved
                 .iter()
@@ -1357,7 +1637,7 @@ impl App {
         if let Some(session) = self.projection.workspace.get(id) {
             settings.extend(session.options.clone());
         }
-        if let Some(specs) = self.projection.options.get(backend) {
+        if let Some(specs) = self.catalog_for(id).options.get(backend) {
             let listed = self.options(id);
             settings.retain(|option, _| {
                 !naive_core::offers(specs, option)
@@ -1379,7 +1659,7 @@ impl App {
             .workspace
             .get(id)
             .map_or(&self.default_backend, |s| {
-                s.provider_or(&self.default_backend)
+                s.provider_or(self.default_for(s.host.as_deref()))
             })
     }
 
@@ -1474,15 +1754,50 @@ impl App {
         Effect::Discover(self.serial)
     }
 
+    pub fn scan_host(&self, id: u64) -> Option<&str> {
+        self.view.scans.get(&id).map(String::as_str)
+    }
+    pub fn discover_on(&mut self, host: String) -> (u64, Effect) {
+        self.serial += 1;
+        self.view.scans.insert(self.serial, host);
+        (self.serial, Effect::Discover(self.serial))
+    }
+    pub fn open_host(&self, token: u64) -> Option<&str> {
+        if let Some(new) = self.launching.get(&token) {
+            return new.host.as_deref();
+        }
+        if let Some((id, _)) = self.moving.get(&token) {
+            return self.sessions()[id.index()].host.as_deref();
+        }
+        self.view
+            .opening
+            .as_ref()
+            .filter(|(id, ..)| *id == token)
+            .and_then(|(_, _, host)| host.as_deref())
+    }
     pub fn resolve(&mut self, path: PathBuf, intent: OpenIntent) -> Effect {
+        let host = match &intent {
+            OpenIntent::Create(new) => new.host.clone(),
+            OpenIntent::Terminal(..) => self.current().and_then(|s| s.host.clone()),
+            _ => None,
+        };
+        self.resolve_on_host(path, intent, host)
+    }
+    pub fn resolve_on_host(
+        &mut self,
+        path: PathBuf,
+        intent: OpenIntent,
+        host: Option<String>,
+    ) -> Effect {
         if let OpenIntent::Terminal(argv, placement) = &intent
             && placement.fresh()
             && self
                 .current()
-                .is_some_and(|s| s.host.is_none() && s.directory == path && s.setup.is_none())
+                .is_some_and(|s| s.host == host && s.directory == path && s.setup.is_none())
         {
             return Effect::Terminal(
                 TerminalSpec {
+                    host,
                     cwd: path,
                     argv: argv.clone(),
                 },
@@ -1494,12 +1809,12 @@ impl App {
             && let Some(live) = self
                 .terminals
                 .iter()
-                .find(|t| t.spec.cwd == path && &t.spec.argv == argv)
+                .find(|t| t.spec.host == host && t.spec.cwd == path && &t.spec.argv == argv)
         {
             return Effect::Terminal(live.spec.clone(), *split);
         }
         self.serial += 1;
-        self.view.opening = Some((self.serial, intent));
+        self.view.opening = Some((self.serial, intent, host));
         Effect::Open(self.serial, path)
     }
 
@@ -1527,6 +1842,10 @@ impl App {
 
     /// Give a session the directory it waits for. Late results change nothing.
     pub fn place(&mut self, id: SessionId, path: PathBuf, project: Option<PathBuf>) -> Effect {
+        if self.commands.is_some() {
+            self.notify("naive.sessions.place is only available in the daemon (current role: client); wrap in naive.on_daemon(...)".into());
+            return Effect::None;
+        }
         if self
             .projection
             .workspace
@@ -1579,9 +1898,9 @@ impl App {
         {
             return Effect::None;
         }
-        if let Some(error) = self.projection.offline.get(self.backend(id)) {
-            self.projection.workspace.restore_queued(id);
+        if let Some(error) = self.catalog_for(id).offline.get(self.backend(id)) {
             self.view.notice = Some(error.clone());
+            self.projection.workspace.restore_queued(id);
             return Effect::None;
         }
         self.send(id)
@@ -1591,7 +1910,7 @@ impl App {
     pub fn follow_up(&mut self, id: SessionId, text: String, origin: Option<Origin>) -> Effect {
         if self.projection.workspace.get(id).is_none_or(|s| {
             s.deleted || s.conversation.is_none() || s.busy() || s.history != History::Ready
-        }) || self.projection.offline.contains_key(self.backend(id))
+        }) || self.catalog_for(id).offline.contains_key(self.backend(id))
             || !self.claim(id)
         {
             return Effect::None;
@@ -1600,7 +1919,7 @@ impl App {
             return Effect::None;
         };
         submission.options = self.settings(id);
-        Effect::Agent(Action::Submit(submission))
+        self.submission(submission)
     }
 
     /// Whether another message can join this session's running turn.
@@ -1631,6 +1950,27 @@ impl App {
             .map_or(Effect::None, Effect::Agent)
     }
 
+    pub fn submit_shared(&mut self, id: SessionId, text: String, origin: Option<Origin>) -> Effect {
+        if !self.claim(id) {
+            return Effect::None;
+        }
+        if self.sessions()[id.index()].setup.is_some() {
+            if self.sessions()[id.index()].queued() {
+                return Effect::None;
+            }
+            self.projection.workspace.set_draft(id, text);
+            self.queue_prompt(id, origin);
+            return Effect::None;
+        }
+        let Some(mut submission) = self.projection.workspace.follow_up(id, text, origin) else {
+            return Effect::None;
+        };
+        if self.needs_title(id) {
+            submission.title_seed = naive_core::title_from_prompt(&submission.text);
+        }
+        submission.options = self.settings(id);
+        self.submission(submission)
+    }
     fn send(&mut self, id: SessionId) -> Effect {
         if self.capabilities(id).is_some_and(|c| c.steer)
             && let Some(action) = self.projection.workspace.steer(id, None, None)
@@ -1644,7 +1984,7 @@ impl App {
             submission.title_seed = naive_core::title_from_prompt(&submission.text);
         }
         submission.options = self.settings(id);
-        Effect::Agent(Action::Submit(submission))
+        self.submission(submission)
     }
 
     pub fn notify(&mut self, message: String) {
@@ -1658,7 +1998,14 @@ impl App {
             .last_focused
             .get(&directory)
             .copied()
-            .unwrap_or_else(|| self.projection.workspace.open(directory));
+            .unwrap_or_else(|| {
+                let count = self.sessions().len();
+                let id = self.projection.workspace.open(directory);
+                if id.index() == count {
+                    self.record_creation(id);
+                }
+                id
+            });
         self.focus(id)
     }
 
@@ -1676,9 +2023,20 @@ impl App {
         self.view.picker_target = session;
     }
 
-    pub fn prefetch_target(&self) -> Option<SessionId> {
-        let id = if self.view.float.is_some() {
-            self.view.picker_target?
+    pub fn prefetching(&self) -> Option<SessionId> {
+        self.view.prefetching
+    }
+
+    pub fn cancel_prefetch(&mut self, id: SessionId) {
+        if self.view.prefetching == Some(id) {
+            self.view.prefetching = None;
+        }
+        self.projection.workspace.cancel_history(id);
+    }
+
+    pub fn prefetch_candidate(&self) -> Option<SessionId> {
+        if self.view.float.is_some() {
+            self.view.picker_target
         } else {
             let panel = self.panels.get(self.panel())?;
             if panel.local_key() != Some("sessions") {
@@ -1687,14 +2045,20 @@ impl App {
             let ItemId::Integer(n) = panel.list.as_ref()?.cursor.as_ref()? else {
                 return None;
             };
-            self.sessions()
-                .get(usize::try_from(*n).ok()?.checked_sub(1)?)?
-                .id
-        };
+            Some(
+                self.sessions()
+                    .get(usize::try_from(*n).ok()?.checked_sub(1)?)?
+                    .id,
+            )
+        }
+    }
+
+    pub fn prefetch_target(&self) -> Option<SessionId> {
+        let id = self.prefetch_candidate()?;
         let s = self.projection.workspace.get(id)?;
         (self.view.active != Some(id)
             && s.outdated()
-            && !self.projection.offline.contains_key(self.backend(id))
+            && !self.catalog_for(id).offline.contains_key(self.backend(id))
             && !self
                 .view
                 .prefetching
@@ -1753,7 +2117,7 @@ impl App {
     fn earlier(&mut self, id: SessionId, anchor: Option<Anchor>) -> Effect {
         if self.view.active == Some(id)
             && anchor.is_some_and(|a| a.turn < 3)
-            && !self.projection.offline.contains_key(self.backend(id))
+            && !self.catalog_for(id).offline.contains_key(self.backend(id))
             && let Some(action) = self.projection.workspace.load_older(id)
         {
             return Effect::Agent(action);
@@ -1763,13 +2127,26 @@ impl App {
 
     /// Read a conversation without focusing its session.
     pub fn load_history(&mut self, id: SessionId) -> Effect {
-        if self.projection.offline.contains_key(self.backend(id)) {
+        if self.catalog_for(id).offline.contains_key(self.backend(id)) {
             return Effect::None;
         }
         self.projection
             .workspace
             .load_recent(id, 4)
             .map_or(Effect::None, Effect::Agent)
+    }
+
+    pub fn mark_focused_read(&mut self) {
+        if let Some(s) = self
+            .current()
+            .filter(|s| s.advertised.is_none() && s.summary.unread())
+        {
+            self.record(s.id, |s| WorkspaceCommand::MarkRead {
+                session: s.uuid,
+                completed_at: s.summary.completed_at,
+            });
+        }
+        self.mark_current_read();
     }
 
     fn mark_current_read(&mut self) {
@@ -1798,7 +2175,7 @@ impl App {
         }
         self.visit(id);
         self.touch_history(id);
-        self.mark_current_read();
+        self.mark_focused_read();
         self.view.windows.visible.clear();
         self.view.windows.pending_prompt = false;
         self.panels.set_transcript(None);
@@ -1809,7 +2186,11 @@ impl App {
         } else {
             self.locks
                 .as_ref()
-                .is_some_and(|locks| locks.busy(id.index()))
+                .is_some_and(|locks| {
+                    self.workspace()
+                        .get(id)
+                        .is_some_and(|s| s.host.is_none() && locks.busy(s.uuid))
+                })
                 .then(|| state::IN_USE.into())
         };
         let start = self
@@ -1819,6 +2200,9 @@ impl App {
         self.view.pending_terminal = None;
         match start {
             Some(Ok(SessionStart::Terminal(argv))) => {
+                if !self.prepare_terminal(id) {
+                    return Effect::None;
+                }
                 self.view.pending_terminal = Some((id, argv));
                 self.focus_panel(self.panels.prompt());
                 self.view.mode = Mode::Insert;
@@ -1864,7 +2248,10 @@ impl App {
             .is_some_and(|(owner, _)| *owner == id)
     }
 
-    fn start_terminal(&mut self, id: SessionId) -> Effect {
+    pub fn start_terminal(&mut self, id: SessionId) -> Effect {
+        if !self.awaiting_terminal(id) {
+            return Effect::None;
+        }
         let session = self.projection.workspace.get(id).unwrap();
         if session.setup.is_some() {
             return Effect::None;
@@ -1872,6 +2259,7 @@ impl App {
         let (_, argv) = self.view.pending_terminal.take().unwrap();
         Effect::Terminal(
             TerminalSpec {
+                host: session.host.clone(),
                 cwd: session.directory.clone(),
                 argv,
             },
@@ -1880,7 +2268,7 @@ impl App {
     }
 
     pub fn connect_agent(&mut self, id: SessionId) -> Effect {
-        if let Some(error) = self.projection.offline.get(self.backend(id)) {
+        if let Some(error) = self.catalog_for(id).offline.get(self.backend(id)) {
             self.view.notice = Some(error.clone());
             return Effect::None;
         }
@@ -1888,7 +2276,10 @@ impl App {
             return Effect::Agent(action);
         }
         if self.capabilities(id).is_none() {
-            return Effect::Connect(self.backend(id).to_owned());
+            return Effect::Connect(
+                self.backend(id).to_owned(),
+                self.sessions()[id.index()].host.clone(),
+            );
         }
         Effect::None
     }
@@ -1989,6 +2380,30 @@ impl App {
             }
             Command::SelectText(text) if text.trim().is_empty() => {}
             Command::SelectText(text) => return Effect::Ui(UiEvent::Selected(text)),
+            Command::SelectDocument(panel, range) => {
+                if self.panel_available(panel)
+                    && self.view.float.is_none()
+                    && self
+                        .panels
+                        .get(panel)
+                        .and_then(|p| p.list.as_ref())
+                        .is_some_and(|list| {
+                            list.document == Some(range.generation)
+                                && list.wheel.unwrap_or_default() == 0
+                        })
+                {
+                    return Effect::Ui(UiEvent::SelectDocument(panel, range));
+                }
+            }
+            Command::ReaderAction(panel, generation, ticket) => {
+                if self.panel() == panel
+                    && self.focused_list().is_some_and(|list| {
+                        list.document == Some(generation) && list.wheel.unwrap_or_default() == 0
+                    })
+                {
+                    return Effect::Ui(UiEvent::ReaderAction(ticket));
+                }
+            }
             Command::ListKey(panel, keys, document) => {
                 if self.panel() == panel
                     && self.focused_list().is_some_and(|list| {
@@ -2052,7 +2467,10 @@ impl App {
             } => {
                 if self.current().is_some_and(|s| {
                     s.id == session && s.history_revision == revision && !s.older_failed
-                }) && !self.projection.offline.contains_key(self.backend(session))
+                }) && !self
+                    .catalog_for(session)
+                    .offline
+                    .contains_key(self.backend(session))
                     && let Some(action) = self.projection.workspace.load_older_page(session, limit)
                 {
                     return Effect::Agent(action);
@@ -2119,6 +2537,7 @@ impl App {
                     self.view.notice = Some("This option is no longer available".into());
                 } else if self.claim(session) {
                     self.projection.workspace.set_option(session, option, value);
+                    self.record_backend(session, true);
                     if self
                         .projection
                         .workspace
@@ -2135,36 +2554,9 @@ impl App {
                 remember,
                 options,
             } => {
-                let switching = self.backend(session) != backend;
-                if (!switching && options.is_empty()) || !self.claim(session) {
-                    return Effect::None;
-                }
-                let source = (remember || !switching).then_some(session);
-                if !self.valid_options(&backend, source, &options) {
-                    self.view.notice = Some("These options are no longer available".into());
-                    return Effect::None;
-                }
-                if switching
-                    && !self
-                        .projection
-                        .workspace
-                        .set_backend(session, backend, remember)
-                {
-                    self.view.notice =
-                        Some("Wait for the current turn to finish before switching agents".into());
-                    return Effect::None;
-                }
-                for (key, value) in options {
-                    self.projection.workspace.set_option(session, key, value);
-                }
-                if !switching {
-                    return Effect::None;
-                }
-                if let Some(error) = self.projection.offline.get(self.backend(session)) {
-                    self.view.notice = Some(error.clone());
-                } else if self.capabilities(session).is_none() {
-                    return Effect::Connect(self.backend(session).to_owned());
-                }
+                return self
+                    .change_backend(session, backend, remember, options)
+                    .unwrap_or(Effect::None);
             }
             Command::Submit if self.field_focused() => {
                 return self.dispatch(Command::Input(self.panel(), InputAction::Submit));
@@ -2176,7 +2568,7 @@ impl App {
                 if let Some(error) = self
                     .view
                     .active
-                    .and_then(|id| self.projection.offline.get(self.backend(id)))
+                    .and_then(|id| self.catalog_for(id).offline.get(self.backend(id)))
                 {
                     self.view.notice = Some(error.clone());
                 } else if let Some(id) = self.view.active {
@@ -2196,9 +2588,8 @@ impl App {
                         return Effect::None;
                     }
                     if self.current().is_some_and(|s| s.setup.is_some()) {
-                        if self.projection.workspace.queue(id) {
+                        if self.queue_prompt(id, None) {
                             self.view.pending_terminal = None;
-                            self.setup_events.push(SetupEvent::Submitted(id));
                         }
                         return Effect::None;
                     }
@@ -3051,7 +3442,7 @@ mod async_tests {
         );
         let created = app.update(Msg::Resolved(2, Ok("/work/app".into())));
         assert!(created.persist);
-        assert_eq!(created.effect, Effect::Connect("".into()));
+        assert_eq!(created.effect, Effect::Connect("".into(), None));
         assert!(app.float().is_none());
         assert_eq!(app.mode(), Mode::Insert);
         let second = app.current().unwrap();

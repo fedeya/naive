@@ -10,8 +10,11 @@ mod net;
 mod process;
 mod projects;
 mod protocol;
+#[cfg(unix)]
+mod remote;
 mod server;
 mod storage;
+mod workspace;
 
 use std::{
     io::{self, IsTerminal},
@@ -54,11 +57,7 @@ fn require_terminal() -> io::Result<()> {
 async fn shared(source: config::Source, restart: Option<String>) -> io::Result<()> {
     require_terminal()?;
     let executable = std::env::current_exe()?;
-    let shutdown = signals()?;
-    let farewell = tokio::select! {
-        farewell = daemon::attach(&source, restart.as_deref()) => farewell?,
-        result = shutdown => return result,
-    };
+    let farewell = daemon::attach(&source, restart.as_deref()).await?;
     finish(&executable, farewell)
 }
 
@@ -74,14 +73,16 @@ async fn standalone(source: config::Source, restart: Option<String>) -> io::Resu
     let executable = std::env::current_exe()?;
     let shutdown = signals()?;
     let (server, client) = tokio::io::duplex(1 << 16);
+    let (processes, jobs) = process::Processes::interactive();
     let (ended, farewell) = tokio::join!(
         run(
             &source,
             restart,
             shutdown,
-            server::Listener::Once(Some(server))
+            server::Listener::Once(Some(server)),
+            processes
         ),
-        attach::attach(client),
+        attach::attach(client, jobs, std::future::pending()),
     );
     ended?;
     match farewell? {
@@ -133,7 +134,14 @@ async fn serve(source: config::Source, restart: Option<String>) -> io::Result<()
     let Some(lock) = daemon::lock(&naive_store::data_dir()?, &source).await? else {
         return Ok(());
     };
-    run(&source, restart, shutdown, server::Listener::Shared(lock)).await
+    run(
+        &source,
+        restart,
+        shutdown,
+        server::Listener::Shared(lock),
+        process::Processes::new(),
+    )
+    .await
 }
 
 #[cfg(unix)]
@@ -159,8 +167,20 @@ async fn run(
     restart: Option<String>,
     shutdown: impl Future<Output = io::Result<()>>,
     listener: server::Listener,
+    processes: process::Processes,
 ) -> io::Result<()> {
-    let config = source.load()?;
+    let shared_mode = !matches!(listener, server::Listener::Once(_));
+    let mut config = source.load_as(if shared_mode {
+        naive_runtime::Role::Daemon
+    } else {
+        naive_runtime::Role::Combined
+    })?;
+    if shared_mode {
+        config
+            .runtime
+            .attach_bridge()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+    }
     if let Some(data) = restart {
         config
             .runtime
@@ -178,6 +198,9 @@ async fn run(
         synced,
         writer,
     } = local;
+    if shared_mode {
+        app.clear_focus();
+    }
     app.keymap = config.keymap;
     app.panels = config.panels;
     app.titles = config.titles;
@@ -186,7 +209,13 @@ async fn run(
     let control = ipc::Server::start()?;
     #[cfg(unix)]
     let shared = match &listener {
-        server::Listener::Shared(lock) => Some(lock.agents()),
+        server::Listener::Shared(lock) => {
+            config
+                .runtime
+                .workspace_start(lock.path())
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            Some(lock.agents())
+        }
         server::Listener::Once(_) => None,
     };
     let (mut connections, mut tui) = server::Connections::open(listener, control.path.clone())?;
@@ -207,7 +236,7 @@ async fn run(
     }
     let result = tokio::select! {
         result = shutdown => result.map(|()| Ending::Stop),
-        result = event_loop(&mut tui, &mut app, (config.runtime, first), (saves, synced), &mut agents, (events, calls), control, &mut connections) => result,
+        result = event_loop(&mut tui, &mut app, (config.runtime, first,processes), (saves, synced), &mut agents, (events, calls), control, &mut connections) => result,
     };
     drop(tui);
     connections.close().await;
@@ -334,7 +363,7 @@ fn agent_config(
 async fn event_loop(
     tui: &mut Tui,
     app: &mut App,
-    (mut runtime, first): (Runtime, Command),
+    (mut runtime, first, mut processes): (Runtime, Command, process::Processes),
     (saves, mut synced): (storage::Saves, storage::Synced),
     agents: &mut Agents,
     (mut events, mut calls): (mpsc::Receiver<BackendEvent>, mpsc::Receiver<Call>),
@@ -343,13 +372,20 @@ async fn event_loop(
 ) -> io::Result<Ending> {
     let mut jobs = JoinSet::new();
     let executable = std::env::current_exe()?;
-    let mut processes = process::Processes::new();
+
     let mut sockets = net::Net::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
     let mut restart: Option<(Option<String>, Instant)> = None;
     let mut frames = Frames::default();
-    let mut msg = Msg::Command(first);
+    let shared = connections.shared();
+    let mut ownership = tokio::time::interval(Duration::from_secs(1));
+    ownership.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut msg = if shared {
+        Msg::Timer
+    } else {
+        Msg::Command(first)
+    };
     loop {
         let immediate = !matches!(
             msg,
@@ -365,6 +401,9 @@ async fn event_loop(
             }) => Some(*run),
             _ => None,
         };
+        if shared {
+            connections.hub.before(app, &msg);
+        }
         let update = runtime.update(app, msg);
         if command && app.float().is_none() && !matches!(update.effect, Effect::Quit) {
             quit_armed = None;
@@ -390,11 +429,20 @@ async fn event_loop(
         {
             app.notify(format!("Could not copy · {reason}"));
         }
-        match update.effect {
+        let effect = connections
+            .hub
+            .restart
+            .take()
+            .map_or(update.effect, |(force, data)| Effect::Restart {
+                force,
+                data,
+            });
+        match effect {
             Effect::Restart { force, data } => {
                 if !cfg!(unix) || !executable.is_file() {
                     app.notify("Cannot restart this executable".into());
-                } else if app.storage_failed() || !tui.is_attached() {
+                } else if app.storage_failed() || !(tui.is_attached() || connections.hub.attached())
+                {
                 } else if force {
                     app.notify("Restarting Naive…".into());
                     tui.draw(app, &mut runtime);
@@ -402,7 +450,16 @@ async fn event_loop(
                         interrupt(app, agents, &mut events).await;
                     }
                     saves.queue(app);
-                    tui.restart(&executable, data);
+                    if shared {
+                        connections
+                            .hub
+                            .broadcast(&naive_protocol::DaemonEvent::Restart(
+                                naive_protocol::HostPath(executable.clone()),
+                                data,
+                            ));
+                    } else {
+                        tui.restart(&executable, data);
+                    }
                     return Ok(Ending::Restart);
                 } else {
                     restart = Some((data, Instant::now() + PATIENCE));
@@ -447,7 +504,7 @@ async fn event_loop(
                     )
                 });
             }
-            Effect::Connect(name) => {
+            Effect::Connect(name, _) => {
                 agents.connect(&name);
             }
             #[cfg_attr(
@@ -458,6 +515,9 @@ async fn event_loop(
                 )
             )]
             Effect::Agent(mut action) => {
+                if shared && matches!(action, naive_client::Action::Submit(_)) {
+                    connections.hub.publish(app, &mut runtime);
+                }
                 #[cfg(unix)]
                 if let naive_client::Action::Submit(submit) = &mut action {
                     match agent_config(&runtime, app, submit.run.session) {
@@ -481,33 +541,58 @@ async fn event_loop(
             Effect::Ui(_) => unreachable!("Lua effects run synchronously"),
             Effect::None => {}
         }
+        if shared && connections.hub.publish(app, &mut runtime) {
+            msg = Msg::Timer;
+            continue;
+        }
+        if let Some(event) = runtime.next_local_completion() {
+            msg = Msg::Agent(event);
+            continue;
+        }
         msg = loop {
             if let Some((data, deadline)) = &mut restart {
                 let turns = if agents.persistent() { 0 } else { turns(app) };
                 let lasting = describe(app, 0, turns);
                 let work = describe(app, processes.len(), turns);
-                if !tui.is_attached() {
+                if !(tui.is_attached() || connections.hub.attached()) {
                     restart = None;
                 } else if let Some(work) = work {
                     if lasting.is_some() || *deadline <= Instant::now() {
-                        app.notify(format!("Cannot restart · {work} still running"));
+                        let message = format!("Cannot restart · {work} still running");
+                        if shared {
+                            connections
+                                .hub
+                                .broadcast(&naive_protocol::DaemonEvent::Notice(message));
+                        } else {
+                            app.notify(message);
+                        }
                         frames.request(Instant::now(), true);
                         restart = None;
                     }
                 } else {
-                    tui.restart(&executable, data.take());
+                    if shared {
+                        connections
+                            .hub
+                            .broadcast(&naive_protocol::DaemonEvent::Restart(
+                                naive_protocol::HostPath(executable.clone()),
+                                data.take(),
+                            ));
+                    } else {
+                        tui.restart(&executable, data.take());
+                    }
                     return Ok(Ending::Restart);
                 }
             }
 
-            let idle = !is_running(app, processes.len())
+            let idle = !is_running(app, 0)
+                && !processes.active()
                 && jobs.is_empty()
                 && !runtime.keep_alive()
                 && !sockets.keep_alive();
-            if connections.finished(tui.is_attached(), idle) {
+            if connections.finished(tui.is_attached() || connections.hub.attached(), idle) {
                 return Ok(Ending::Stop);
             }
-            if frames.take_due(Instant::now()) {
+            if frames.take_due(Instant::now()) && !shared {
                 tui.draw(app, &mut runtime);
             }
             let timer = runtime.next_timer().map(Instant::from_std);
@@ -519,17 +604,32 @@ async fn event_loop(
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                 _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
-                stop = connections.next() => match (stop, running(app, processes.len())) {
-                    (None, _) => {}
-                    (Some(stop), _) if !stop.force && agents.unavailable() => {
-                        let _ = stop.refused.send("An agent process did not respond · try :restart or `naive stop --force`".into());
+                _ = ownership.tick(), if shared && connections.hub.attached() => connections.hub.refresh_ownership(app),
+                incoming = connections.next_input() => match incoming {
+                    server::Incoming::Peer(input) => {
+                        let mutation = input.mutates();
+                        let work = running(app, processes.len());
+                        if connections.hub.input(*input, app, &mut runtime, agents, control.path.clone(), work).await {
+                            return Ok(Ending::Stop)
+                        }
+                        if mutation {
+                            agents.retain(app);
+                            saves.queue(app);
+                        }
+                        break Msg::Timer
                     }
-                    (Some(stop), Some(work)) if !stop.force => {
-                        let _ = stop.refused.send(format!(
-                            "{work} still running · `naive stop --force` ends that work"
-                        ));
+                    server::Incoming::Output(id, event) => {
+                        connections.hub.output(id, event, app);
+                        if connections.hub.drop_failed(&mut runtime) {
+                            break Msg::Timer
+                        }
                     }
-                    _ => return Ok(Ending::Stop),
+                    server::Incoming::Accepted => {}
+                    server::Incoming::Stop(stop) => if let Some(work) = running(app,processes.len()).filter(|_| !stop.force) {
+                        let _ = stop.refused.send(work);
+                    } else {
+                        return Ok(Ending::Stop)
+                    }
                 },
                 _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
                 Some(event) = synced.recv() => match event {
@@ -565,6 +665,7 @@ async fn event_loop(
                     }
                 }
                 Some(request) = control.requests.recv() => {
+                    if shared{connections.hub.window(request);continue;}
                     if let Some(cmd) = request.apply(tui, app, &mut runtime) {
                         break Msg::Command(cmd);
                     }

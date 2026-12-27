@@ -149,6 +149,10 @@ fn invalid_arguments_fail_before_entering_the_workspace() {
 #[cfg(unix)]
 mod attached {
     use super::*;
+    use ghostty_vt::{
+        TerminalOptions,
+        fmt::{Formatter, FormatterOptions},
+    };
     use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
     use std::{
         io::{Read, Write},
@@ -224,13 +228,27 @@ mod attached {
             self.send(&format!("\x1b[200~{text}\x1b[201~"));
         }
 
+        fn wait_reopened(&self, text: &str) {
+            self.wait_after("\x1b[?1049h", text);
+        }
+
         fn wait(&self, text: &str) -> String {
+            self.wait_after("", text)
+        }
+
+        fn wait_after(&self, marker: &str, text: &str) -> String {
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut seen = Vec::new();
-            while !String::from_utf8_lossy(&seen).contains(text) {
+            while !String::from_utf8_lossy(&seen)
+                .split_once(marker)
+                .is_some_and(|(_, screen)| screen.contains(text))
+            {
                 let left = deadline.saturating_duration_since(Instant::now());
                 let Ok(bytes) = self.output.recv_timeout(left) else {
-                    panic!("{text:?} not in {}", String::from_utf8_lossy(&seen));
+                    panic!(
+                        "{text:?} missing after {marker:?} in {}",
+                        String::from_utf8_lossy(&seen)
+                    );
                 };
                 seen.extend(bytes);
             }
@@ -262,8 +280,8 @@ exec /bin/sh -c "$4"
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
         fs::hard_link(&binary, dir.join("host's naive")).unwrap();
         for (flags, expected) in [
-            (&[][..], "remote:0:"),
-            (&["--clean"], "remote:1:--clean"),
+            (&["--remote-bin", "naive"][..], "remote:0:"),
+            (&["--remote-bin", "naive", "--clean"], "remote:1:--clean"),
             (
                 &[
                     "--remote-bin",
@@ -378,7 +396,7 @@ exec /bin/sh -c "$4"
         terminal.send(":update\r");
         terminal.wait("force");
         terminal.send(":update!\r");
-        terminal.wait("INSERT");
+        terminal.wait_reopened("INSERT");
         terminal.send("\x03");
         terminal.wait("NORMAL");
         terminal.send(":qa\r");
@@ -415,7 +433,7 @@ exec /bin/sh -c "$4"
                 dir.join("lua/shell.lua"),
                 r#"
                 return {
-                  capabilities = { history = true, interrupt = true, respond = true },
+                  capabilities = { history = true, interrupt = true, respond = true, steer = true },
                   connect = function()
                     local live = {}
                     return {
@@ -441,6 +459,10 @@ exec /bin/sh -c "$4"
                         })
                         live[run.session] = process
                       end,
+                      steer = function(run, text, done)
+                        run:final("steer", "accepted-" .. text)
+                        done()
+                      end,
                       respond = function(run) live[run.session]:send({ ok = true }) end,
                       interrupt = function(run)
                         live[run.session]:kill()
@@ -464,6 +486,12 @@ exec /bin/sh -c "$4"
 
         fn dir(&self) -> &Path {
             self.tmp.path()
+        }
+
+        fn configure(&self, extra: &str) {
+            let path = self.dir().join("config.lua");
+            let config = fs::read_to_string(&path).unwrap();
+            fs::write(path, config + extra).unwrap();
         }
 
         fn open(&self) -> Terminal {
@@ -667,7 +695,7 @@ exec /bin/sh -c "$4"
         for _ in 0..2 {
             terminal.send(":lua naive.system({'sleep', '0.5'}, {cwd = '/'}, function() end)\r");
             terminal.send(":restart\r");
-            terminal.wait("first-reply");
+            terminal.wait_reopened("first-reply");
             assert!(Agent::alive(&pid));
         }
         terminal.send(" ay");
@@ -675,13 +703,1195 @@ exec /bin/sh -c "$4"
         Agent::ends(&pid);
 
         terminal.send(":restart\r");
-        terminal.wait("first-reply");
+        terminal.wait_reopened("first-reply");
         let next = Agent::follow_up(&mut terminal);
         assert_eq!(Agent::parent(&next), host);
         terminal.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
         terminal.send(" ay");
         terminal.wait(&format!("end-{next}"));
+    }
+
+    #[tokio::main(flavor = "current_thread")]
+    async fn remote_control_is_denied(data: &Path, port: u16) {
+        use naive_protocol::{
+            ClientFrame, ClientRequest as C, DaemonEvent as E, DaemonReply as R, VERSION, frame,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(data.join("remote.json")).unwrap()).unwrap();
+        let target=serde_json::from_value(serde_json::json!({
+            "name":"Office","key":saved["computers"][0]["key"],"command":["nc","127.0.0.1",port.to_string()]
+        })).unwrap();
+        let probe = async {
+            for first in [true, false] {
+                let mut stream = naive_remote::connect(data, &target).await.unwrap();
+                let requests = if first {
+                    vec![C::Stop { force: true }]
+                } else {
+                    vec![
+                        C::Hello(VERSION),
+                        C::Stop { force: true },
+                        C::Restart {
+                            force: true,
+                            data: None,
+                        },
+                        C::WindowResult {
+                            token: 1,
+                            accepted: true,
+                        },
+                    ]
+                };
+                for (id, request) in (0..).zip(requests) {
+                    let hello = matches!(request, C::Hello(_));
+                    stream
+                        .write_all(&frame::encode(&ClientFrame::Request { id, request }).unwrap())
+                        .await
+                        .unwrap();
+                    loop {
+                        let len = stream.read_u32().await.unwrap();
+                        let mut bytes = vec![0; len as usize];
+                        stream.read_exact(&mut bytes).await.unwrap();
+                        if let E::Reply { id: reply, result } =
+                            serde_json::from_slice(&bytes).unwrap()
+                        {
+                            assert_eq!(reply, id);
+                            if hello {
+                                let R::Welcome { capabilities, .. } = result.unwrap() else {
+                                    panic!()
+                                };
+                                assert_eq!(capabilities, ["remote"]);
+                            } else {
+                                assert!(result.unwrap_err().contains("Local workspace control"));
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), probe)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn interrupting_a_dial_returns_to_the_local_workspace() {
+        let laptop = Agent::new();
+        laptop.configure(r#"
+            naive.remote.register("stall", {
+              share=function() return "desk" end,
+              connect=function()
+                return {command={"sh","-c","echo dialing >/dev/tty; exec sleep 30"}}
+              end
+            })
+            naive.remote.computers=function()
+              return {{name="Slow",transport="stall",address="desk",port=4281,key=string.rep("ab",32)}}
+            end
+        "#);
+        let mut client = laptop.open();
+        client.open_project();
+        client.send("\x03");
+        client.wait("NORMAL");
+        client.send(":connect Slow\r");
+        client.wait("dialing");
+        let interrupt = Instant::now();
+        client.send("\x03");
+        client.wait("NORMAL");
+        assert!(interrupt.elapsed() < Duration::from_secs(10));
+        client.send("i");
+        client.wait("INSERT");
+    }
+
+    #[test]
+    fn stopped_foreground_job_resumes_and_returns_the_terminal() {
+        let agent = Agent::new();
+        agent.configure(r#"
+            naive.on_client(function()
+              naive.commands.add("pausejob",function()
+                naive.system({"sh","-c","echo before-stop; read line; kill -TSTP $$; echo after-stop; read line; exit 7"},
+                  {foreground=true,timeout=5000})
+              end,"Stop a foreground job")
+            end)
+        "#);
+        let mut client = agent.open();
+        client.open_project();
+        client.send("\x03");
+        client.wait("NORMAL");
+        client.send(":pausejob\r");
+        client.wait("before-stop");
+        client.send("\r");
+        client.wait("after-stop");
+        client.send("\r");
+        client.wait("NORMAL");
+        client.send("i");
+        client.wait("INSERT");
+    }
+
+    #[test]
+    fn successful_foreground_job_leaves_background_children_running() {
+        let agent = Agent::new();
+        agent.configure(
+            r#"
+            naive.on_client(function()
+              naive.commands.add("background",function()
+                naive.system({"sh","-c","sleep 20 </dev/null >/dev/null 2>&1 & echo spawned-$!"},
+                  {foreground=true})
+              end,"Start a background process")
+            end)
+        "#,
+        );
+        let mut client = agent.open();
+        client.open_project();
+        client.send("\x03");
+        client.wait("NORMAL");
+        client.send(":background\r");
+        let pid = Agent::pid(&client, "spawned-");
+        client.wait("NORMAL");
+        assert!(Agent::alive(&pid));
+        assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    }
+
+    #[test]
+    fn cancelling_foreground_jobs_ends_descendants() {
+        let agent = Agent::new();
+        agent.configure(
+            r#"
+            naive.on_client(function()
+              local argv={"sh","-c","trap 'wait; exit' TERM; sleep 30 & echo descendant-$!; wait"}
+              naive.commands.add("expire",function()
+                naive.system(argv,{foreground=true,timeout=1000})
+              end,"Time out a foreground job")
+              naive.commands.add("cancel",function()
+                local job=naive.system(argv,{foreground=true},function() end)
+                naive.defer(1000,function() job:kill() end)
+              end,"Cancel a foreground job")
+            end)
+        "#,
+        );
+        let mut client = agent.open();
+        client.open_project();
+        client.send("\x03");
+        client.wait("NORMAL");
+        for command in [":expire\r", ":cancel\r"] {
+            client.send(command);
+            let pid = Agent::pid(&client, "descendant-");
+            client.wait("NORMAL");
+            Agent::ends(&pid);
+        }
+    }
+
+    fn restored(mut nested: Terminal) {
+        assert!(nested.child.wait().unwrap().success());
+        use nix::sys::termios::LocalFlags;
+        let flags = nested._master.get_termios().unwrap().local_flags;
+        assert!(
+            flags.contains(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG),
+            "{flags:?}"
+        );
+        let cleanup: Vec<_> = nested.output.iter().flatten().collect();
+        let cleanup = String::from_utf8_lossy(&cleanup);
+        assert!(cleanup.contains("\x1b[?1049l") && cleanup.contains("\x1b[?1000l"));
+    }
+
+    #[tokio::main(flavor = "current_thread")]
+    async fn studio_session_saved(agent: &Agent, uuid: &str) -> bool {
+        naive_store::read_sessions(&agent.dir().join("data"))
+            .await
+            .unwrap()
+            .iter()
+            .any(|row| row.uuid.to_string() == uuid)
+    }
+
+    #[test]
+    fn multi_daemon_client_keeps_local_turns_and_shells_on_revocation() {
+        let host = Agent::new();
+        let laptop = Agent::new();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let transport = r#"
+            naive.remote.register("pipe", {
+              share=function() return "desk" end,
+              connect=function(_,port) return {command={"nc","127.0.0.1",tostring(port)}} end
+            })
+            naive.remote.setup{transport="pipe",name="Office",port=PORT}
+            naive.on_client(function()
+              naive.commands.add("removepeer",function()
+                local devices=assert(naive.bridge.call("naive.remote.share",{action="devices"}))
+                assert(naive.bridge.call("naive.remote.share",{action="revoke",key=devices[1].key}))
+              end,"Remove laptop")
+            end)
+        "#
+        .replace("PORT", &port.to_string());
+        host.configure(&transport);
+        for (agent, name) in [(&host, "studio"), (&laptop, "laptop")] {
+            fs::write(agent.dir().join("projects/alpha/location"), name).unwrap();
+            fs::write(
+                agent.dir().join("lua/shell.lua"),
+                r#"return {
+              capabilities={interrupt=true},connect=function()
+                local live={}
+                return {
+                  submit=function(run,text)
+                    live[run.session]=naive.spawn({"/bin/sh","-c","echo $0 > \"$1\"; echo ready; read line",text,"$MARK"},{
+                      on_line=function() run:started(text) run:final("turn", "running-"..text) end,
+                      on_exit=function() run:finish("completed") end
+                    })
+                  end,
+                  interrupt=function(run) live[run.session]:kill() end
+                }
+              end
+            }"#
+                .replace("$MARK", agent.dir().join("turn").to_str().unwrap()),
+            )
+            .unwrap();
+        }
+        let mut control = host.open();
+        let mut grid = screen();
+        wait_visible(&control, &mut grid, "alpha");
+        control.send("\r");
+        wait_visible(&control, &mut grid, "Write a message");
+        control.send("\x03");
+        wait_visible(&control, &mut grid, "NORMAL");
+        control.send(":share\r");
+        wait_visible(&control, &mut grid, "copy code");
+        let bytes = Formatter::new(&grid, FormatterOptions::new().with_trim(true))
+            .unwrap()
+            .format_alloc()
+            .unwrap();
+        let visible = String::from_utf8_lossy(&bytes);
+        let code = visible
+            .split_whitespace()
+            .find(|part| part.len() == 19 && part.matches('-').count() == 3)
+            .unwrap();
+        control.send("q");
+        laptop.configure(&transport);
+        laptop.configure(&r#"
+          naive.on_client(function()
+            local function add(name,fn) naive.commands.add(name,fn,name) end
+            add("mounttest",function()
+              local target=naive.json.decode(naive.remote.resolve(naive.json.encode{host="pipe:desk:PORT",code="CODE"}))
+              assert(not target.error,target.error)
+              target.name="studio"
+              naive.hosts.connect(target,function(ok,err)
+                assert(ok,err)
+                assert(#naive.hosts.list()==2)
+                local sessions=naive.sessions.list()
+                assert(#sessions==2 and not sessions[1].host and sessions[2].host=="studio")
+                naive.notify("mounted-both")
+              end)
+            end)
+            add("services",function()
+              local paths=naive.projects.scan(nil,{host="studio"})
+              local cwd=assert(paths[1])
+              assert(naive.host.read(cwd.."/location",{host="studio"})=="studio")
+              assert(naive.host.list_files(cwd,{host="studio",query="location"})[1]=="location")
+              local result=naive.host.system({"sh","-c","cd \"$NAIVE_PROJECTS\" && pwd -P"},{host="studio",cwd="/"})
+              assert(cwd==result.stdout:match("([^\n]+)").."/alpha",result.stdout)
+              naive.notify("services-ok")
+            end)
+            add("localturn",function()
+              naive.sessions.create{cwd=naive.projects.current(),background=true,prompt="local-turn",title="local-turn"}
+            end)
+            add("farturn",function()
+              naive.sessions.create({host="studio",cwd=naive.sessions.list()[2].cwd,title="OnlyStudio",prompt="studio-turn"},function(session)
+                assert(session.host=="studio")
+                assert(naive.fs.write("UUID_PATH",session.uuid))
+                naive.notify("remote-created")
+              end)
+            end)
+            add("shelltest",function()
+              naive.terminals.open{window=true,command={"sh","-c","echo pty-$(cat location)-$(cat $NAIVE_PROJECTS/alpha/location); exec sh"}}
+            end)
+            add("bothshells",function()
+              local t=naive.terminals.list()
+              local working={}
+              for _,s in ipairs(naive.sessions.list()) do
+                if s.status=="working" then working[s.host or "local"]=true end
+              end
+              assert(working.studio and working["local"])
+              assert(#t==2 and t[1].id~=t[2].id and t[1].host=="studio" and not t[2].host)
+              naive.notify("two-shells")
+            end)
+            naive.on("hosts.changed",function(e)
+              if not e.connected then
+                assert(#naive.hosts.list()==1)
+                local t=naive.terminals.list()
+                assert(#t==1 and not t[1].host)
+                local sessions=naive.sessions.list()
+                assert(#sessions==2 and not sessions[1].host and not sessions[2].host)
+                assert(naive.sessions.list({active=true})[1])
+                naive.notify("only-local")
+              end
+            end)
+            add("backtoshell",function()
+              naive.terminals.open{resource=naive.terminals.list()[1].resource}
+            end)
+          end)
+        "#.replace("PORT",&port.to_string()).replace("CODE",code).replace("UUID_PATH",laptop.dir().join("uuid").to_str().unwrap()));
+        let mut client = laptop.open();
+        let mut screen = screen();
+        wait_visible(&client, &mut screen, "alpha");
+        for (input, expected) in [
+            ("\r", "Write a message"),
+            ("\x03", "NORMAL"),
+            (":mounttest\r", "mounted-both"),
+            (":services\r", "services-ok"),
+            (":shelltest\r", "pty-laptop-laptop"),
+            ("\x1b[24~", "NORMAL"),
+            (":localturn\r", "local-turn"),
+            (":farturn\r", "remote-created"),
+        ] {
+            client.send(input);
+            wait_visible(&client, &mut screen, expected);
+        }
+        for (agent, name) in [(&host, "studio-turn"), (&laptop, "local-turn")] {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while fs::read_to_string(agent.dir().join("turn"))
+                .unwrap_or_default()
+                .trim()
+                != name
+            {
+                assert!(Instant::now() < deadline, "missing {name}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        let uuid = fs::read_to_string(laptop.dir().join("uuid")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !studio_session_saved(&host, &uuid) {
+            assert!(
+                Instant::now() < deadline,
+                "remote UUID {uuid} missing in SQLite"
+            );
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(!studio_session_saved(&laptop, &uuid));
+        client.send("\x03:shelltest\r");
+        wait_visible(&client, &mut screen, "pty-studio-studio");
+        client.send("\x1b[24~");
+        wait_visible(&client, &mut screen, "NORMAL");
+        client.send(":bothshells\r");
+        wait_visible(&client, &mut screen, "two-shells");
+        control.send(":removepeer\r");
+        wait_visible(&client, &mut screen, "only-local");
+        client.send(":backtoshell\r");
+        wait_visible(&client, &mut screen, "TERMINAL");
+        client.send("echo $((91000+373))\r");
+        wait_visible(&client, &mut screen, "91373");
+    }
+
+    #[test]
+    fn encrypted_workspace_keeps_views_independent_and_revokes_live_clients() {
+        let host = Agent::new();
+        let laptop = Agent::new();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let transport = r#"
+            naive.remote.register("pipe",{
+              share=function() assert(naive.role=="daemon") return "desk" end,
+              connect=function(address,port)
+                assert(naive.role=="client" and address=="desk")
+                return {command={"nc","127.0.0.1",tostring(port)}}
+              end
+            })
+            naive.remote.setup{transport="pipe",name="Office",port=PORT}
+            naive.on_client(function()
+              local remote=naive.host.remote
+              naive.commands.add("scope",function()
+                local s=naive.sessions.list({active=true})[1]
+                naive.notify("scope-"..tostring(remote).."-"..s.id.."-"..naive.sessions.draft(s.id))
+              end,"Check the client")
+              naive.commands.add("second",function()
+                naive.sessions.create{cwd=naive.projects.current(),title="Session Bravo"}
+              end,"Create another session")
+              naive.commands.add("probe",function()
+                local value,reason=naive.bridge.call("naive.remote.share",{action="status"})
+                assert(value==nil and reason:find("Only local clients"))
+                naive.notify("Management refused")
+              end,"Probe the remote bridge")
+              naive.commands.add("revoke",function()
+                local devices=assert(naive.bridge.call("naive.remote.share",{action="devices"}))
+                assert(devices[1].connected)
+                assert(naive.bridge.call("naive.remote.share",{action="revoke",key=devices[1].key}))
+                naive.notify("Removed laptop")
+              end,"Remove the connected client")
+            end)
+        "#
+        .replace("PORT", &port.to_string());
+        host.configure(&transport);
+        laptop.configure(&transport);
+        fs::write(host.dir().join("lua/shell.lua"),r#"return {capabilities={},connect=function() return {
+            submit=function(run,text) run:started("turn") run:final("answer","answered-"..text) run:finish("completed") end
+        } end}"#).unwrap();
+        let mut local = host.open();
+        let mut grid = screen();
+        wait_visible(&local, &mut grid, "alpha");
+        local.send("\r");
+        wait_visible(&local, &mut grid, "Write a message");
+        local.paste("localdraft");
+        wait_visible(&local, &mut grid, "localdraft");
+        local.send("\x03");
+        wait_visible(&local, &mut grid, "NORMAL");
+        local.send(":share\r");
+        wait_visible(&local, &mut grid, "copy code");
+        let bytes = Formatter::new(&grid, FormatterOptions::new().with_trim(true))
+            .unwrap()
+            .format_alloc()
+            .unwrap();
+        let visible = String::from_utf8_lossy(&bytes);
+        assert!(visible.contains(":connect pipe:desk"));
+        let code = visible
+            .split_whitespace()
+            .find(|part| part.len() == 19 && part.matches('-').count() == 3)
+            .unwrap();
+        let address = format!("pipe:desk:{port}");
+        let connect = || {
+            Terminal::with_args(
+                laptop.dir(),
+                100,
+                &["--config", "config.lua", "connect", &address],
+            )
+        };
+        let mut remote = connect();
+        let mut remote_grid = screen();
+        wait_visible(&remote, &mut remote_grid, "Pairing code");
+        remote.send(&format!("{code}\r"));
+        wait_visible(&remote, &mut remote_grid, "NORMAL");
+        remote_control_is_denied(&laptop.dir().join("data"), port);
+        remote.send(":scope\r");
+        wait_visible(&remote, &mut remote_grid, "scope-true-1-");
+        remote.send(":probe\r");
+        wait_visible(&remote, &mut remote_grid, "Management refused");
+        remote.send(":share\r");
+        wait_visible(&remote, &mut remote_grid, "Sharing is only available");
+        remote.send(":restart\r");
+        wait_visible(
+            &remote,
+            &mut remote_grid,
+            "Restart is only available on the local computer",
+        );
+        fs::write(
+            host.dir().join("bin/zoxide"),
+            "#!/bin/sh\necho /work/host-project\n",
+        )
+        .unwrap();
+        remote.send(":new\r");
+        wait_visible(&remote, &mut remote_grid, "host-project");
+        remote.send("\x03");
+        wait_visible(&remote, &mut remote_grid, "NORMAL");
+        remote.send(":second\r");
+        wait_visible(&remote, &mut remote_grid, "Session Bravo");
+        wait_visible(&remote, &mut remote_grid, "INSERT");
+        remote.paste("privatedraft");
+        wait_visible(&remote, &mut remote_grid, "privatedraft");
+        wait_visible(&local, &mut grid, "Session Bravo");
+        local.send(":scope\r");
+        wait_visible(&local, &mut grid, "scope-false-1-localdraft");
+        remote.send("\r");
+        wait_visible(&remote, &mut remote_grid, "answered-privatedraft");
+        remote.send("\x03");
+        wait_visible(&remote, &mut remote_grid, "NORMAL");
+        remote.send(":scratch\r");
+        wait_visible(&remote, &mut remote_grid, "No project");
+        wait_visible(&remote, &mut remote_grid, "INSERT");
+        let scratch = |agent: &Agent| {
+            fs::read_dir(agent.dir().join("data"))
+                .unwrap()
+                .any(|entry| {
+                    entry
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".naive-scratch-")
+                })
+        };
+        assert!(scratch(&host));
+        assert!(!scratch(&laptop));
+        remote.send("\x03");
+        wait_visible(&remote, &mut remote_grid, "NORMAL");
+        remote.send(":quit\r");
+        assert!(remote.child.wait().unwrap().success());
+        let mut again = connect();
+        let mut again_grid = screen();
+        wait_visible(&again, &mut again_grid, "NORMAL");
+        again.send(" t");
+        wait_visible(&again, &mut again_grid, "TERMINAL");
+        again.send("echo $((500000+323))\r");
+        wait_visible(&again, &mut again_grid, "500323");
+        let mut nested = laptop.open();
+        let mut nested_grid = screen();
+        wait_visible(&nested, &mut nested_grid, "alpha");
+        nested.send("\r");
+        wait_visible(&nested, &mut nested_grid, "Write a message");
+        nested.send("\x03");
+        wait_visible(&nested, &mut nested_grid, "NORMAL");
+        let enter = |nested: &mut Terminal| {
+            nested.send(":connect Office\r");
+            nested.wait_reopened("NORMAL");
+            let mut grid = screen();
+            nested.send(":scope\r");
+            wait_visible(nested, &mut grid, "scope-true-");
+        };
+        let back = |nested: &mut Terminal| {
+            nested.wait_reopened("NORMAL");
+            let mut grid = screen();
+            nested.send(":scope\r");
+            wait_visible(nested, &mut grid, "scope-false-");
+        };
+        enter(&mut nested);
+        nested.send(":quit\r");
+        back(&mut nested);
+        enter(&mut nested);
+        let mut control = laptop.open();
+        control.wait("NORMAL");
+        control.send(":restart\r");
+        back(&mut nested);
+        enter(&mut nested);
+        control.wait_reopened("NORMAL");
+        enter(&mut control);
+        let pid = nix::unistd::Pid::from_raw(control.child.process_id().unwrap() as i32);
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+        restored(control);
+        laptop.stop(true);
+        restored(nested);
+        local.send(":revoke\r");
+        wait_visible(&local, &mut grid, "Removed laptop");
+        again.wait("Disconnected from Office");
+        assert!(!again.child.wait().unwrap().success());
+        let mut refused = connect();
+        refused.wait("no longer paired");
+        assert!(!refused.child.wait().unwrap().success());
+        let mut returned = laptop.open();
+        returned.wait("NORMAL");
+        returned.send(":connect Office\r");
+        returned.wait("no longer paired");
+    }
+
+    #[test]
+    fn invalid_plugin_reply_only_disconnects_its_sender() {
+        use naive_protocol::{ClientFrame, ClientRequest, PluginMessage, VERSION, frame};
+        let agent = Agent::new();
+        let mut healthy = agent.open();
+        healthy.open_project();
+        let key = fs::read_dir(agent.dir().join("data"))
+            .unwrap()
+            .find_map(|entry| {
+                let name = entry.ok()?.file_name();
+                Some(
+                    name.to_str()?
+                        .strip_prefix("server-")?
+                        .strip_suffix(".lock")?
+                        .to_owned(),
+                )
+            })
+            .unwrap();
+        let uid = rustix::process::getuid().as_raw();
+        let mut bad =
+            std::os::unix::net::UnixStream::connect(format!("/tmp/naive-{uid}/{key}.sock"))
+                .unwrap();
+        bad.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for message in [
+            ClientFrame::Request {
+                id: 1,
+                request: ClientRequest::Hello(VERSION),
+            },
+            ClientFrame::Plugin(PluginMessage::PluginReply {
+                id: u64::MAX,
+                result: naive_protocol::PluginResult::Ok(serde_json::Value::Null),
+                unhandled: false,
+            }),
+        ] {
+            bad.write_all(&frame::encode(&message).unwrap()).unwrap();
+        }
+        let mut data = Vec::new();
+        bad.read_to_end(&mut data).unwrap();
+        assert!(matches!(
+            frame::decode::<naive_protocol::DaemonEvent>(&mut data.as_slice()).unwrap(),
+            Some(naive_protocol::DaemonEvent::Reply {
+                id: 1,
+                result: Ok(_)
+            })
+        ));
+        healthy.paste("still here");
+        healthy.send("\r");
+        healthy.wait("begin-");
+    }
+
+    fn screen() -> ghostty_vt::Terminal {
+        ghostty_vt::Terminal::new(TerminalOptions {
+            cols: 100,
+            rows: 24,
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    fn wait_visible(client: &Terminal, screen: &mut ghostty_vt::Terminal, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let bytes = Formatter::new(screen, FormatterOptions::new().with_trim(true))
+                .unwrap()
+                .format_alloc()
+                .unwrap();
+            let visible = String::from_utf8_lossy(&bytes);
+            if visible.contains(text) {
+                return;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(output) = client.output.recv_timeout(left) else {
+                panic!("{text:?} not visible in {visible}");
+            };
+            screen.vt_write(&output);
+        }
+    }
+
+    #[test]
+    fn hiding_an_alternate_screen_preserves_shell_output_and_scrollback() {
+        let agent = Agent::new();
+        let mut viewer = agent.open();
+        let mut grid = screen();
+        wait_visible(&viewer, &mut grid, "alpha");
+        viewer.send("\r");
+        wait_visible(&viewer, &mut grid, "Write a message");
+        viewer.send("\x1b");
+        wait_visible(&viewer, &mut grid, "NORMAL");
+        viewer.send(" t");
+        wait_visible(&viewer, &mut grid, "TERMINAL");
+        viewer.send("python3 -c 'for i in range(40): print(\"history-%02d\" % i)'\r");
+        wait_visible(&viewer, &mut grid, "history-39");
+        viewer.send(
+            "printf '\\033[?1049h\\033[Heditor-%s' active; read -r line; printf '\\033[?1049l'\r",
+        );
+        wait_visible(&viewer, &mut grid, "editor-active");
+        viewer.send("\x1b[24~");
+        wait_visible(&viewer, &mut grid, "NORMAL");
+        viewer.send(" t");
+        wait_visible(&viewer, &mut grid, "editor-active");
+        viewer.send("\r");
+        wait_visible(&viewer, &mut grid, "history-39");
+        viewer.send(&"\x1b[<64;60;10M".repeat(8));
+        wait_visible(&viewer, &mut grid, "history-10");
+    }
+
+    #[test]
+    fn shell_receives_a_burst_of_two_thousand_keystrokes() {
+        let agent = Agent::new();
+        let mut viewer = agent.open();
+        viewer.open_project();
+        viewer.send("\x1b");
+        viewer.wait("NORMAL");
+        viewer.send(" t");
+        viewer.wait("TERMINAL");
+        viewer.send("stty raw -echo; echo $((880000 + 1)); python3 -c 'import sys; print(880000 + sys.stdin.buffer.read(2000).count(120))'; stty sane\r");
+        viewer.wait("880001");
+        viewer.send(&"x".repeat(2000));
+        viewer.wait("882000");
+        viewer.send("echo $((700000+1))\r");
+        viewer.wait("700001");
+    }
+
+    #[test]
+    fn shell_flood_keeps_viewer_and_unattached_client_responsive() {
+        let agent = Agent::new();
+        let mut viewer = agent.open();
+        viewer.open_project();
+        let mut other = agent.open();
+        other.wait("NORMAL");
+        viewer.send("\x1b");
+        viewer.wait("NORMAL");
+        viewer.send(" t");
+        viewer.wait("TERMINAL");
+        viewer.send("python3 -c 'print(\"x\"*4194304)' && echo $((300000+42))\r");
+        viewer.wait("300042");
+        viewer.send("echo $((788888+1))\r");
+        viewer.wait("788889");
+        other.send("i");
+        other.wait("INSERT");
+        other.paste("independent");
+        other.wait("independent");
+    }
+
+    #[test]
+    fn hidden_shell_alerts_reach_lua_once_per_emission() {
+        let agent = Agent::new();
+        let mut config = fs::OpenOptions::new()
+            .append(true)
+            .open(agent.dir().join("config.lua"))
+            .unwrap();
+        config
+            .write_all(
+                br#"
+        naive.on_client(function()
+          alerts = {}
+          naive.on("terminal.bell", function() table.insert(alerts, "bell") end)
+          naive.on("terminal.notification", function(e)
+            table.insert(alerts, e.terminal.visible and "visible" or "hidden")
+          end)
+        end)
+        "#,
+            )
+            .unwrap();
+        let mut client = agent.open();
+        client.open_project();
+        client.send("\x1b");
+        client.wait("NORMAL");
+        client.send(" t");
+        client.wait("TERMINAL");
+        client.send("echo $((123400+56)); sleep 1; printf '\\007\\033]9;hidden-note\\007'\r");
+        client.wait("123456");
+        client.send("\x1b[24~");
+        client.wait("NORMAL");
+        client.wait("hidden-note");
+        client.send(" t");
+        client.wait("TERMINAL");
+        client.send("printf '\\007\\033]9;visible-note\\007'; echo $((543200+10))\r");
+        client.wait("543210");
+        client.send("\x1b[24~");
+        client.wait("NORMAL");
+        client.send(":lua naive.notify(table.concat(alerts, '-'))\r");
+        client.wait("bell-hidden-bell-visible");
+    }
+
+    #[test]
+    fn storage_failure_warns_current_and_late_clients() {
+        let agent = Agent::new();
+        let mut first = agent.open();
+        let mut grid = screen();
+        wait_visible(&first, &mut grid, "alpha");
+        first.send("\r");
+        wait_visible(&first, &mut grid, "Write a message");
+        let fail_save = r#"
+import sqlite3
+with sqlite3.connect("data/naive.db") as db:
+    db.execute("CREATE TRIGGER fail_save BEFORE UPDATE ON sessions BEGIN SELECT RAISE(FAIL,'disk full'); END")
+"#;
+        assert!(
+            Command::new("python3")
+                .current_dir(agent.dir())
+                .args(["-c", fail_save])
+                .status()
+                .unwrap()
+                .success()
+        );
+        first.paste("trigger write");
+        first.send("\r");
+        let warning = "SQLite error · changes won't be saved";
+        wait_visible(&first, &mut grid, warning);
+        wait_visible(&agent.open(), &mut screen(), warning);
+    }
+
+    #[test]
+    fn thousand_final_items_converge_on_both_clients() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+        return {capabilities={},connect=function() return {
+          submit=function(run)
+            run:started("burst")
+            for i=1,1000 do run:final("item"..i,"final-"..i) end
+            run:finish("completed")
+          end
+        } end}
+        "#,
+        )
+        .unwrap();
+        let mut first = agent.open();
+        first.open_project();
+        let mut second = agent.open();
+        second.wait("NORMAL");
+        first.paste("go");
+        first.send("\r");
+        first.wait("final-1000");
+        second.wait("final-1000");
+        first.send("\x1b");
+        first.wait("NORMAL");
+        for client in [&mut first, &mut second] {
+            client.send(":lua local a=naive.sessions.turns(1)[1].items; for i,v in ipairs(a) do assert(v.text=='final-'..i) end; naive.notify('ordered-'..#a)\r");
+            client.wait("ordered-1000");
+        }
+    }
+
+    #[test]
+    fn four_thousand_deltas_reach_both_clients() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+        return {capabilities={},connect=function() return {
+          submit=function(run)
+            run:started("burst")
+            for i=1,4096 do run:delta("a","x") end
+            run:delta("a","burst-done")
+            run:finish("completed")
+          end
+        } end}
+        "#,
+        )
+        .unwrap();
+        let mut first = agent.open();
+        first.open_project();
+        let mut second = agent.open();
+        second.wait("NORMAL");
+        first.paste("go");
+        first.send("\r");
+        first.wait("burst-done");
+        second.wait("burst-done");
+        second.send(":lua naive.notify('length-' .. #naive.sessions.turns(1)[1].items[1].text)\r");
+        second.wait("length-4106");
+        first.paste("ready again");
+        first.wait("ready again");
+    }
+
+    #[test]
+    fn daemon_hook_completion_allows_the_next_submission() {
+        let agent = Agent::new();
+        agent.configure(
+            r#"
+          naive.on_daemon(function()
+            naive.on("session.before_submit", function(event)
+              if event.text == "cancel" then event.cancelled = true end
+              if event.text == "fail" then error("hook failed") end
+            end)
+          end)
+          naive.on_client(function()
+            naive.sessions.on_finish(function(_, outcome) naive.notify("client-" .. outcome) end)
+          end)
+        "#,
+        );
+        let mut client = agent.open();
+        let mut grid = screen();
+        wait_visible(&client, &mut grid, "alpha");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "Write a message");
+        for (text, outcome) in [("cancel", "interrupted"), ("fail", "failed")] {
+            client.paste(text);
+            wait_visible(&client, &mut grid, text);
+            client.send("\r");
+            wait_visible(&client, &mut grid, &format!("client-{outcome}"));
+            client.send("\x1b");
+            wait_visible(&client, &mut grid, "NORMAL");
+            client.send(":lua naive.sessions.set_draft(1, '')\r");
+            client.send("i");
+            wait_visible(&client, &mut grid, "INSERT");
+        }
+        client.paste("retry");
+        client.send("\r");
+        client.wait("begin-");
+    }
+
+    #[test]
+    fn daemon_shell_startup_has_no_agent_tab() {
+        let agent = Agent::new();
+        agent.configure(r#"
+          naive.g.default_tab = "shell"
+          naive.on_client(function()
+            naive.on("window.open", function(event)
+              naive.defer(0, function()
+                naive.notify(event.startup and naive.tabs.shell_only(event.session) and naive.tabs.count() == 1 and "shell-only" or "extra-tab")
+              end)
+            end)
+          end)
+        "#);
+        let mut client = agent.open();
+        client.wait("alpha");
+        client.send("\r");
+        client.wait("shell-only");
+    }
+
+    #[test]
+    fn daemon_follows_a_native_child_and_streams_its_turn() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+          return { capabilities = { history = true }, connect = function()
+            return { submit = function() end, history = function(id, done, _, _, _, follow)
+              if not follow then return done(nil, "missing follow") end
+              done({}, nil, nil, function(run)
+                run:final("answer", "live-child-" .. id)
+              end, "child prompt")
+            end }
+          end }
+        "#,
+        )
+        .unwrap();
+        let mut client = agent.open();
+        client.open_project();
+        client.send("\x1b");
+        client.wait("NORMAL");
+        client
+            .send(":lua naive.sessions.create({parent=1, backend='shell', native_id='native'})\r");
+        client.wait("live-child-native");
+    }
+
+    #[test]
+    fn simultaneous_submits_keep_the_losing_draft_and_the_winning_turn() {
+        race("");
+    }
+
+    #[test]
+    fn simultaneous_submits_keep_edits_made_before_rejection() {
+        race("x");
+    }
+
+    fn race(extra: &str) {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+        return {capabilities={},connect=function() return {
+          submit=function(run,text)
+            run:started("race")
+            run:delta("answer","tick-1 for " .. text)
+            naive.spawn({"/bin/sh","-c","sleep 0.4; echo tick-2"},{
+              on_line=function(line)
+                run:delta("answer"," " .. line)
+                run:finish("completed")
+              end, on_exit=function() end,
+            })
+          end
+        } end}
+        "#,
+        )
+        .unwrap();
+        let mut a = agent.open();
+        a.open_project();
+        let mut b = agent.open();
+        b.wait("NORMAL");
+        b.send("i");
+        b.wait("INSERT");
+        a.paste("from-A");
+        b.paste("from-B");
+        a.wait("from-A");
+        b.wait("from-B");
+        let name = agent.dir().file_name().unwrap().to_str().unwrap();
+        let pattern = format!("{}.*config.lua server", name.trim_start_matches('.'));
+        let signal = |sig: &str| {
+            assert!(
+                Command::new("pkill")
+                    .args([sig, "-f", &pattern])
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        signal("-STOP");
+        a.send("\r");
+        b.send("\r");
+        if !extra.is_empty() {
+            a.paste(extra);
+            b.paste(extra);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        signal("-CONT");
+        let mut drafts = 0;
+        for (client, own) in [(&mut a, "from-A"), (&mut b, "from-B")] {
+            let seen = client.wait("tick-2");
+            assert!(seen.contains("tick-1"));
+            client.send("\x1b");
+            client.wait("NORMAL");
+            client.send(":lua local t=naive.sessions.turns(1); naive.notify(((#t..'/'..t[1].prompt..'/'..t[1].items[1].text..'/'..naive.sessions.draft(1)..'/'..'ok'):gsub('%s','_')))\r");
+            let seen = client.wait("/ok");
+            let other = if own == "from-A" { "from-B" } else { "from-A" };
+            let suffix = if extra.is_empty() { "" } else { "__x" };
+            if seen.contains(&format!(
+                "1/{other}/tick-1_for_{other}_tick-2/{own}{suffix}/ok"
+            )) {
+                drafts += 1;
+            } else {
+                assert!(
+                    seen.contains(&format!("1/{own}/tick-1_for_{own}_tick-2/{extra}/ok")),
+                    "{seen}"
+                );
+            }
+        }
+        assert_eq!(drafts, 1);
+    }
+
+    #[test]
+    fn backend_connect_failure_reaches_the_client() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"return {capabilities={},connect=function() error("connection-refused-236",0) end}"#,
+        )
+        .unwrap();
+        let mut client = agent.open();
+        client.wait("alpha");
+        client.send("\r");
+        client.wait("connection-refused-236");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn lua_sees_a_silent_foreground_job() {
+        let agent = Agent::new();
+        let mut client = agent.open();
+        client.open_project();
+        let mut observer = agent.open();
+        observer.wait("NORMAL");
+        client.send("\x1b");
+        client.wait("NORMAL");
+        client.send(" t");
+        client.wait("TERMINAL");
+        client.send("echo job-$((6+3)); sleep 12\r");
+        client.wait("job-9");
+        std::thread::sleep(Duration::from_millis(750));
+        observer.send(":lua naive.notify('running-'..naive.terminals.list()[1].process)\r");
+        observer.wait("running-sleep");
+        client.send("\x03");
+    }
+
+    #[test]
+    fn scrolling_a_shared_transcript_keeps_the_other_view_at_the_bottom() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+        return {capabilities={},connect=function() return {
+          submit=function(run)
+            run:started("scroll")
+            run:final("lines","top-of-report\n" .. string.rep("middle\n",60) .. "bottom-of-report")
+            run:finish("completed")
+          end
+        } end}
+        "#,
+        )
+        .unwrap();
+        let mut first = agent.open();
+        first.open_project();
+        let mut second = agent.open();
+        second.wait("NORMAL");
+        first.paste("report");
+        first.send("\r");
+        first.wait("bottom-of-report");
+        second.wait("bottom-of-report");
+        second.send("gg");
+        second.wait("top-of-report");
+        first.paste("keep following");
+        let seen = first.wait("keep following");
+        assert!(!seen.contains("top-of-report"));
+        second.send("G");
+        second.wait("bottom-of-report");
+    }
+
+    #[test]
+    fn shared_session_keeps_the_stage_set_by_import() {
+        let agent = Agent::new();
+        let mut creator = agent.open();
+        creator.open_project();
+        creator.send("\x1b");
+        creator.wait("NORMAL");
+        let mut observer = agent.open();
+        observer.wait("NORMAL");
+        creator.send(concat!(
+            ":lua require('naive.import').attach({cwd=naive.sessions.list({id=1})[1].cwd,",
+            "backend='shell',id='imported',stage='settled'}, {background=true}, function() end)\r"
+        ));
+        observer.wait("Settled");
+        for client in [&mut creator, &mut observer] {
+            client.send(
+                ":lua naive.notify('stage-'..tostring(naive.sessions.list({id=2})[1].stage))\r",
+            );
+            client.wait("stage-settled");
+        }
+    }
+
+    #[test]
+    fn shared_session_promotion_reaches_another_client() {
+        let agent = Agent::new();
+        let mut creator = agent.open();
+        creator.open_project();
+        creator.send("\x1b");
+        creator.wait("NORMAL");
+        let mut observer = agent.open();
+        observer.wait("NORMAL");
+        creator.send(":lua naive.sessions.create({parent=1, title='Nested'})\r");
+        creator.wait("INSERT");
+        creator.send("\x1b");
+        creator.wait("NORMAL");
+        observer.wait("Nested");
+        observer.send(
+            ":lua naive.notify('parent-'..tostring(naive.sessions.list({id=2})[1].parent))\r",
+        );
+        observer.wait("parent-1");
+        creator.send(":promote\r");
+        creator.wait("Session is now independent");
+        creator.send(":lua naive.sessions.set_title(1, 'Original session')\r");
+        observer.wait("Original session");
+        for client in [&mut creator, &mut observer] {
+            client.send(
+                ":lua naive.notify('parent-'..tostring(naive.sessions.list({id=2})[1].parent))\r",
+            );
+            client.wait("parent-nil");
+        }
+    }
+
+    #[test]
+    fn focus_mode_and_split_layout_stay_local() {
+        let agent = Agent::new();
+        let mut first = agent.open();
+        first.open_project();
+        first.paste("unsent");
+        first.wait("unsent");
+        let mut second = agent.open();
+        second.wait("NORMAL");
+        second.send(":lua naive.sessions.create({ parent = 1, title = 'Other view' })\r");
+        second.wait("INSERT");
+        second.send("\x1b");
+        second.wait("NORMAL");
+        second.send(":lua naive.windows.split('right')\r");
+        second.send(":lua naive.notify(naive.sessions.list({active=true})[1].id .. '-' .. #naive.windows.list() .. '-views')\r");
+        second.wait("2-3-views");
+        first.paste(" addition");
+        first.wait("addition");
+        first.send("\x1b");
+        first.wait("NORMAL");
+        first.send(":lua naive.notify(naive.sessions.list({active=true})[1].id .. '-' .. #naive.windows.list() .. '-' .. naive.sessions.draft(1))\r");
+        first.wait("1-1-unsent addition");
+    }
+
+    #[test]
+    fn two_clients_share_turns_and_approvals_without_sharing_drafts() {
+        let agent = Agent::new();
+        let mut first = agent.open();
+        first.open_project();
+        first.paste("hello agent");
+        first.wait("hello agent");
+        let mut second = agent.open();
+        let seen = second.wait("NORMAL");
+        assert!(!seen.contains("hello agent"));
+        second.send("i");
+        second.wait("INSERT");
+        second.paste("private note");
+        second.wait("private note");
+        first.send("\r");
+        let pid = Agent::pid(&first, "begin-");
+        second.wait(&format!("begin-{pid}"));
+        first.paste("revision");
+        first.send("\r");
+        second.wait("accepted-revision");
+        second.send("\x1b");
+        second.wait("NORMAL");
+        second.send(" ay");
+        first.wait(&format!("end-{pid}"));
+        second.wait(&format!("end-{pid}"));
+        second.send("i");
+        second.wait("INSERT");
+        second.paste(" suffix");
+        second.wait("suffix");
+        second.send("\x1b");
+        second.wait("NORMAL");
+        second.send("u");
+        second.send(":lua naive.notify(naive.sessions.draft(1) == 'private note' and ('undo' .. '-ok') or 'undo-failed')\r");
+        second.wait("undo-ok");
     }
 
     #[test]
@@ -828,8 +2038,11 @@ exec /bin/sh -c "$4"
         first.wait("alpha");
         let mut second = Terminal::open(dir, 80);
         second.wait("beta");
-        first.paste("shared");
-        second.wait("shared");
+        first.paste("private-filter");
+        first.wait("private-filter");
+        second.paste("another-filter");
+        let seen = second.wait("another-filter");
+        assert!(!seen.contains("private-filter"));
 
         for _ in 0..2 {
             first.send("\x1b");
@@ -838,7 +2051,33 @@ exec /bin/sh -c "$4"
         first.send(" t");
         first.wait("TERMINAL");
         first.send("VALUE=kept\r");
+        first.wait("VALUE=kept");
+        for _ in 0..2 {
+            second.send("\x1b");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        second.send(" t");
         second.wait("VALUE=kept");
+        fs::write(
+            dir.join("queries.py"),
+            r#"import os, re, select, termios, tty
+old = termios.tcgetattr(0)
+try:
+    tty.setraw(0)
+    os.write(1, b'\x1b[c\x1b[6n\x1b]10;?\x07\x1b]11;?\x07\x1b[?996n')
+    data = b''
+    while select.select([0], [], [], 0.5)[0]:
+        data += os.read(0, 4096)
+finally:
+    termios.tcsetattr(0, termios.TCSANOW, old)
+assert all(data.count(prefix) == 1 for prefix in (b'\x1b]10;rgb:', b'\x1b]11;rgb:', b'\x1b[?997;')), data
+print("query-counts", data.count(b'\x1b[?62;22c'), len(re.findall(rb'\x1b\[\d+;\d+R', data)), sep='-')
+"#,
+        )
+        .unwrap();
+        second.send("python3 queries.py\r");
+        first.wait("query-counts-1-1");
+        second.wait("query-counts-1-1");
         first.child.kill().unwrap();
         first.child.wait().unwrap();
         second.send("echo is-$VALUE\r");
@@ -853,8 +2092,12 @@ exec /bin/sh -c "$4"
         assert!(second.child.wait().unwrap().success());
         assert!(workspace.stop(false).contains("--force"));
         let mut third = Terminal::open(dir, 90);
-        third.wait("NORMAL");
-        third.send("\x1b[24~");
+        third.wait("alpha");
+        for _ in 0..2 {
+            third.send("\x1b");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        third.send(" t");
         third.wait("is-kept");
         assert_eq!(workspace.stop(true).trim(), "Naive stopped");
         third.wait("Naive stopped");

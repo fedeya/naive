@@ -10,7 +10,7 @@ return function(patch, width, opts)
       local number = line.new_line or line.old_line
       if number then digits = math.max(digits, #tostring(number)) end
     end
-    if width < digits + 16 then digits = 0 end
+    if not opts.logical and width < digits + 16 then digits = 0 end
   end
 
   local rows = {}
@@ -26,8 +26,9 @@ return function(patch, width, opts)
     if digits > 0 and number then
       gutter = string.format("%" .. digits .. "d ", number)
     end
-    local sign = width > 1 and code and line.text:match("^[+%- ]") or ""
-    local room = math.max(1, width - #gutter - #sign)
+    local sign = (opts.logical or width > 1) and code and line.text:match("^[+%- ]") or ""
+    local room
+    if not opts.logical then room = math.max(1, width - #gutter - #sign) end
     local parts = naive.syntax.highlight(line.text:sub(#sign + 1), language, room)
     for part, row in ipairs(parts) do
       local used = #gutter + #sign
@@ -36,13 +37,15 @@ return function(patch, width, opts)
         elseif not code then span.style = "muted" end
         if background then used = used + naive.str.width(span.text) end
       end
-      if sign ~= "" then table.insert(row, 1, ui.span(part == 1 and sign or " ", background)) end
-      if gutter ~= "" then
+      if opts.logical then
+        row.gutter, row.body = gutter .. sign, line.text:sub(#sign + 1)
+      elseif sign ~= "" then table.insert(row, 1, ui.span(part == 1 and sign or " ", background)) end
+      if not opts.logical and gutter ~= "" then
         table.insert(row, 1, ui.span(part == 1 and gutter or string.rep(" ", #gutter), "muted"))
       end
       if background then
         row.background = background
-        if used < width then row[#row + 1] = ui.span(string.rep(" ", width - used)) end
+        if not opts.logical and used < width then row[#row + 1] = ui.span(string.rep(" ", width - used)) end
       end
       row.source, row.part, row.last = source, part, part == #parts
       row.kind, row.old_line, row.new_line = kind, line.old_line, line.new_line

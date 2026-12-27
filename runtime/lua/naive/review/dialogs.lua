@@ -196,21 +196,21 @@ end
 
 function M.help()
   local lines = {
-    row("j/k", "Move down/up"), row("Tab", "Toggle fold"),
-    row("h/l", "Previous/next tab"), row("Enter", "Open image or toggle fold"),
+    row("j/k · gj/gk", "Move by line · display row"), row("Tab", "Toggle fold"),
+    row("[[ / ]]", "Previous/next tab"), row("Enter", "Open image or toggle fold"),
     row("go", "Open PR on GitHub"), row("gd", "Diff · follow thread to code"),
     row("gc", "Comments · follow code to thread"),
     row("gh", "Commits · Enter toggles patch"), row("gs", "Checks · Enter expands workflow"), row("gb", "Overview"),
-    row("1–4", "Diff · all / files / hunks / patch"),
-    row("gk", "Diff · reading order from an agent"),
+    row("z1–z4", "Diff · summary / files / hunks / patch"),
+    row("gK", "Diff · reading order from an agent"),
     row("[k / ]k", "Previous / next step"),
-    row("[c / ]c", "Previous / next hunk"), row("v", "Select rows · y copies"),
+    row("[c / ]c", "Previous / next hunk"), row("v / V", "Select text / lines · y copies"), row("ih", "Patch hunk · yih copies"),
     row("c / r", "Comment / reply to thread…"), row("a / m", "Approve / merge or cancel wait"),
-    row("u", "Update branch…"), row("f", "Resolve conflicts with agent…"), row("M", "Merge native stack…"),
-    row("R / q", "Refresh / close panel"), row(":review", "Action menu"),
+    row("u", "Update branch…"), row("gf", "Resolve conflicts with agent…"), row("M", "Merge native stack…"),
+    row("R / q", "Refresh / close panel"), row("/ ? · n / N", "Search · next/previous match"), row(":review", "Action menu"),
   }
   ui.float {
-    mode = "normal", keys = { n = { q = ui.close, ["?"] = ui.close } },
+    mode = "normal", keys = { n = { q = ui.close, ["g?"] = ui.close } },
     render = function(ctx)
       return {
         width = math.min(48, ctx.width), height = #lines + 2,

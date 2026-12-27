@@ -18,7 +18,7 @@ impl TestApp {
 
     fn apply(&mut self, effect: Effect) -> Result<Option<&'static str>> {
         match effect {
-            Effect::None | Effect::Connect(_) => Ok(None),
+            Effect::None | Effect::Connect(..) => Ok(None),
             Effect::Terminal(
                 spec,
                 placement @ (TerminalPlacement::Window
@@ -113,7 +113,11 @@ impl UserData for TestApp {
                 .map_or_else(|| "/work".into(), |s| s.directory.clone());
             this.app
                 .show_terminal(
-                    TerminalSpec { cwd, argv: vec![] },
+                    TerminalSpec {
+                        host: None,
+                        cwd,
+                        argv: vec![],
+                    },
                     TerminalPlacement::Window,
                 )
                 .map_err(Error::runtime)?;
@@ -248,7 +252,7 @@ impl UserData for TestApp {
             |lua, this, (prefix, global, width, height): (String, Option<bool>, Option<u16>, Option<u16>)| {
                 let (views, _) = this.runtime.passive_floats(
                     &mut this.app, width.unwrap_or(90), height.unwrap_or(16),
-                    Some((&prefix, global.unwrap_or(false))),
+                    Some(naive_ui::KeyPreview{prefix:&prefix, global:global.unwrap_or(false),text_mode:None}),
                 );
                 this.check_error()?;
                 let Some(view) = views.last() else { return Ok(None) };

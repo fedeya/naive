@@ -40,7 +40,7 @@ Run `naive` to open the workspace or attach to the one already running. When wor
 
 | Command | Behavior |
 |---|---|
-| `naive connect [user@]host` | [Open the host's workspace over SSH](server.md#connect-over-ssh). Use `--remote-bin /path/to/naive` if needed. |
+| `naive connect host` | [Open a shared daemon in a local client](remote.md). Use `--remote-bin naive` for [legacy SSH](server.md#connect-over-ssh). |
 | `naive stop` | Stop the [background workspace](server.md). Add `--force` to end running agents and terminals too. |
 | `naive --standalone` | Open an independent workspace that ends with this terminal. |
 | `naive --help` or `naive --version` | Print help or the installed version without loading Lua. |
@@ -222,14 +222,14 @@ Naive reads `~/.config/naive/init.lua` when the [workspace starts](server.md#att
 
 ```lua
 naive.g.mapleader = ","
-naive.keymap.del("n", "<leader>p")
+naive.keymap.del("n", "<leader>p", { default = true })
 naive.keymap.set("n", "<leader>f", require("naive.pickers").projects)
 ```
 
 The two maps are independent. The example leaves `<prefix>p` bound to the project picker. To move the global shortcut too, add these lines.
 
 ```lua
-naive.keymap.del("n", "<prefix>p")
+naive.keymap.del("n", "<prefix>p", { default = true })
 naive.keymap.set("n", "<prefix>f", require("naive.pickers").projects)
 ```
 
@@ -241,6 +241,8 @@ Use [terminal mode](terminal.md#terminal-keybindings) to remap a Ctrl chord only
 naive.keymap.del("t", "<C-h>")
 naive.keymap.set("t", "<C-b>", "panels.left")
 ```
+
+In a draft or [document](ui.md#text-mappings), move by wrapped row with `naive.keymap.set("n", "j", "gj")`. Strings in normal, visual and operator-pending mappings now mean keys. Wrap old command names in `<Cmd>…<CR>`, for example `"<Cmd>panels.left<CR>"`, or pass a Lua function.
 
 To leave insert mode in the [Vim draft editor](ui.md#draft-inputs) by typing `jk` quickly, add this mapping to your own `init.lua`.
 

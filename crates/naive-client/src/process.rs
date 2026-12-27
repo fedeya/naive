@@ -3,6 +3,8 @@ use std::{path::PathBuf, time::Duration};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSpec {
+    pub foreground: bool,
+    pub service: bool,
     /// Program followed by its arguments. No shell interprets them.
     pub argv: Vec<String>,
     /// Defaults to the directory of the terminal in use.

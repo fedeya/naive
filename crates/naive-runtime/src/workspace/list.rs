@@ -1,11 +1,10 @@
-use std::{collections::HashMap, rc::Rc};
+use std::collections::HashMap;
 
 use mlua::{Error, Function, Lua, Result, Table, Value};
 use naive_client::{App, ItemId, PanelId};
 use naive_ui::{Bounds, Line, List, Navigation, Row, Span};
 
 struct Rows {
-    source: Table,
     keys: Vec<ItemId>,
     items: HashMap<ItemId, (usize, Table)>,
 }
@@ -20,11 +19,9 @@ pub(super) struct ListSpec {
     render: Function,
     pub(super) activate: Function,
     row_height: u16,
-    pub(super) top: Option<usize>,
-    pub(super) document: Option<Table>,
     pub(super) active: Option<ItemId>,
     pub(super) follow_active: bool,
-    rows: Rc<Rows>,
+    rows: Rows,
     /// What the plugin passed, for actions on the rows it mounted.
     pub(super) spec: Table,
 }
@@ -50,22 +47,13 @@ impl ListSpec {
         self.rows.items.get(key).map(|(_, row)| row)
     }
 
-    pub(super) fn parse(
-        spec: &Table,
-        key: String,
-        title: String,
-        previous: Option<&Self>,
-    ) -> Result<Self> {
+    pub(super) fn parse(spec: &Table, key: String, title: String) -> Result<Self> {
         let row_height = spec.get::<Option<u16>>("row_height")?.unwrap_or(1);
         if row_height == 0 {
             return Err(Error::runtime("Lists need a positive row height"));
         }
         let source = spec.get::<Table>("items")?;
-        let rows = if let Some(old) =
-            previous.filter(|old| old.document.is_some() && old.rows.source == source)
-        {
-            Rc::clone(&old.rows)
-        } else {
+        let rows = {
             let mut items = HashMap::new();
             let mut keys = Vec::new();
             for item in source.sequence_values::<Table>() {
@@ -76,11 +64,7 @@ impl ListSpec {
                 }
                 keys.push(id);
             }
-            Rc::new(Rows {
-                source,
-                items,
-                keys,
-            })
+            Rows { items, keys }
         };
         let mut shortcuts = HashMap::new();
         if let Some(bindings) = spec.get::<Option<Table>>("keys")? {
@@ -111,8 +95,6 @@ impl ListSpec {
             on_button,
             rows,
             row_height,
-            top: None,
-            document: None,
             render: spec.get("render")?,
             activate: spec.get("on_activate")?,
             active: spec
@@ -164,12 +146,8 @@ impl ListSpec {
             row_height: self.row_height,
             rows: vec![],
             navigation: None,
-            document: state.and_then(|list| list.document),
         };
         if let Some((nav, range)) = Navigation::window(&self.rows.keys, position, capacity, row) {
-            let range = self.top.map_or(range, |start| {
-                start..(start + capacity).min(self.rows.keys.len())
-            });
             let cursor_row = position.saturating_sub(range.start);
             for i in range {
                 let key = &self.rows.keys[i];
@@ -186,6 +164,8 @@ impl ListSpec {
                     key: key.clone(),
                     active,
                     marked,
+                    selection: None,
+                    cursor: None,
                     background: match &value {
                         Value::Table(rows) => rows.get("background")?,
                         _ => None,
@@ -231,34 +211,39 @@ pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
 
 /// Parse image placements once for both list items and workspace text.
 pub(super) fn styled(row: Value) -> Result<Line> {
+    let mut line = Line {
+        spans: line(row.clone())?,
+        graphics: vec![],
+        background: None,
+    };
+    if let Value::Table(parts) = row {
+        placements(&parts, &mut line)?
+    }
+    Ok(line)
+}
+
+pub(crate) fn placements(parts: &Table, line: &mut Line) -> Result<()> {
     use std::sync::Arc;
     use unicode_width::UnicodeWidthStr;
-    let spans = line(row.clone())?;
-    let mut graphics = Vec::new();
-    let mut background = None;
-    if let Value::Table(parts) = row {
-        background = parts.raw_get("background")?;
-        let mut place = |column, data: mlua::AnyUserData| -> Result<()> {
-            let pixels = data.borrow::<Arc<naive_ui::PixelRow>>()?;
-            graphics.push((column, Arc::clone(&pixels)));
-            Ok(())
-        };
-        if let Some(data) = parts.raw_get::<Option<mlua::AnyUserData>>("pixels")? {
-            let prefix: usize = spans.iter().map(|s| s.text.width()).sum();
-            place(prefix.min(u16::MAX as usize) as u16, data)?;
-        }
-        if let Some(images) = parts.raw_get::<Option<Table>>("graphics")? {
-            for image in images.sequence_values::<Table>() {
-                let image = image?;
-                place(image.raw_get("column")?, image.raw_get("pixels")?)?;
-            }
+    line.background = parts.raw_get("background")?;
+    let spans = &line.spans;
+    let graphics = &mut line.graphics;
+    let mut place = |column, data: mlua::AnyUserData| -> Result<()> {
+        let pixels = data.borrow::<Arc<naive_ui::PixelRow>>()?;
+        graphics.push((column, Arc::clone(&pixels)));
+        Ok(())
+    };
+    if let Some(data) = parts.raw_get::<Option<mlua::AnyUserData>>("pixels")? {
+        let prefix: usize = spans.iter().map(|s| s.text.width()).sum();
+        place(prefix.min(u16::MAX as usize) as u16, data)?;
+    }
+    if let Some(images) = parts.raw_get::<Option<Table>>("graphics")? {
+        for image in images.sequence_values::<Table>() {
+            let image = image?;
+            place(image.raw_get("column")?, image.raw_get("pixels")?)?;
         }
     }
-    Ok(Line {
-        spans,
-        background,
-        graphics,
-    })
+    Ok(())
 }
 
 pub(crate) fn lines(value: Value, height: u16) -> Result<Vec<Line>> {

@@ -64,19 +64,32 @@ end
 
 local function forward_notices()
   local bridge, last = naive.bridge, 0
+  local active = bridge.shared("naive.notify.active")
   function naive.notify(content, opts)
     last = last + 1
-    local id, notice = last, {}
+    local id, notice, closed = last, {}, false
     local function send(text, options, update)
       naive.after_action(function()
-        bridge.emit("naive.notify", { id = id, content = text, opts = options, update = update })
+        if closed then return end
+        local message = { id = id, content = text, opts = options, update = update }
+        if options and (options.duration == 0 or (options.kind == "loading" and not options.duration)) then
+          active.set(id, message)
+        else
+          if active.get(id) then
+            active.set(id, nil)
+            message.update = false
+          end
+          bridge.emit("naive.notify", message)
+        end
       end)
     end
     function notice:update(text, options)
       send(text, options, true)
     end
     function notice:close()
+      closed = true
       naive.after_action(function()
+        if active.get(id) then active.set(id, nil) end
         bridge.emit("naive.notify", { id = id, close = true })
       end)
     end
@@ -86,7 +99,9 @@ local function forward_notices()
 end
 
 local function without_client()
+  naive.hosts = unavailable("naive.hosts")
   naive.keymap.set, naive.keymap.del, naive.keymap.hint = nothing, nothing, nothing
+  naive.keymap.after_setup = ignored
   naive.commands.add = nothing
   naive.commands.open = wrong("naive.commands.open")
   naive.colorscheme = nothing
@@ -113,6 +128,7 @@ local function without_client()
   naive.tabs = unavailable("naive.tabs")
   naive.panels = unavailable("naive.panels")
   naive.clipboard = unavailable("naive.clipboard")
+  naive.registers = unavailable("naive.registers")
   naive.resources = unavailable("naive.resources", {
     register = ignored,
     _pack = naive.resources._pack,
@@ -127,6 +143,7 @@ local function without_client()
 end
 
 local function without_daemon()
+  guard(naive.bridge, "naive.bridge", { "focused" })
   naive.tools.register, naive.tools.remove = nothing, nothing
   guard(naive.tools, "naive.tools", { "call", "describe", "wait" })
   naive.instructions.add, naive.instructions.remove, naive.instructions.clear = nothing, nothing, nothing
@@ -163,7 +180,8 @@ function M.install_backends()
     named[name] = true
   end
   backends.setup = nothing
-  function backends.list()
+  function backends.list(host)
+    if host then return naive.hosts._backends(host) end
     local names, seen = list(), {}
     for _, name in ipairs(names) do
       seen[name] = true

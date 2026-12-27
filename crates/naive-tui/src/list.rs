@@ -38,12 +38,82 @@ pub fn draw(
     let (Some(nav), Some(top)) = (&list.navigation, lines.next()) else {
         return;
     };
-    let select = |key: &ItemId| Command::SelectItem(panel, key.clone());
     let activate = |key: &ItemId| Command::Activate(panel, Some(key.clone()));
-    let enter = match list.document {
-        Some(generation) => Command::ListKey(panel, "<CR>".into(), Some(generation)),
-        None => activate(&nav.selected),
-    };
+    navigation(
+        hits,
+        panel,
+        nav,
+        Rect::new(area.x, top.y, area.width, area.bottom() - top.y),
+        list.row_height,
+        activate(&nav.selected),
+    );
+    for (i, row) in list.rows.iter().enumerate() {
+        let area = Rect::new(
+            area.x,
+            top.y + i as u16 * list.row_height,
+            area.width,
+            list.row_height,
+        );
+        let highlight_row = row.cursor.is_none() && row.selection.is_none();
+        let selected = highlight_row && focused && nav.selected == row.key;
+        let active = highlight_row && row.active;
+        let bg = if let Some(name) = &row.background {
+            palette.bg(name)
+        } else if selected {
+            palette.fg("line")
+        } else if active {
+            palette.bg("selected")
+        } else {
+            palette.bg("panel")
+        };
+        frame.render_widget(Block::new().bg(bg), area);
+        for (line, rect) in row.lines.iter().zip(area.rows()) {
+            let mut color = bg;
+            if row.background.is_none()
+                && !selected
+                && !active
+                && let Some(name) = &line.background
+            {
+                color = palette.bg(name);
+                frame.render_widget(Block::new().bg(color), rect);
+            }
+            let text = palette.line(&line.spans).bg(color);
+            frame.render_widget(text, rect);
+            if row.marked {
+                for at in rect.positions() {
+                    palette.select(&mut frame.buffer_mut()[at]);
+                }
+            }
+            if let Some(range) = &row.selection {
+                for x in range.start..range.end.min(rect.width) {
+                    palette.select(&mut frame.buffer_mut()[(rect.x + x, rect.y)]);
+                }
+            }
+            if let Some(range) = &row.cursor {
+                for x in range.start..range.end.min(rect.width) {
+                    frame.buffer_mut()[(rect.x + x, rect.y)]
+                        .set_bg(palette.fg("visual"))
+                        .set_fg(palette.bg("panel"));
+                }
+            }
+            crate::graphics::draw_line(frame, &mut hits.graphics, rect, line, palette);
+        }
+        if row.marked && selected && !area.is_empty() {
+            frame.buffer_mut()[(area.x, area.y)].set_bg(palette.fg("visual"));
+        }
+        hits.targets.push((area, activate(&row.key)));
+    }
+}
+
+pub(crate) fn navigation(
+    hits: &mut Hits,
+    panel: PanelId,
+    nav: &naive_ui::Navigation,
+    area: Rect,
+    row_height: u16,
+    enter: Command,
+) {
+    let select = |key: &ItemId| Command::SelectItem(panel, key.clone());
     hits.enter.push((panel, enter));
     for (binding, target) in [
         (Binding::Up, &nav.up),
@@ -57,8 +127,8 @@ pub fn draw(
         hits.bindings.push((panel, binding, select(target)));
     }
     let wheel = |direction: isize| {
-        let height = area.bottom() - top.y;
-        let items = (WHEEL / usize::from(list.row_height)).max(1);
+        let height = area.height;
+        let items = (WHEEL / usize::from(row_height)).max(1);
         wheel_steps(height)
             .map(|n| Command::ScrollList(panel, direction * (n * items) as isize))
             .collect()
@@ -66,7 +136,7 @@ pub fn draw(
     hits.scrolls.push((
         panel,
         Scroll {
-            area: Rect::new(area.x, top.y, area.width, area.bottom() - top.y),
+            area,
             up: select(&nav.up),
             down: select(&nav.down),
             wheel_up: wheel(-1),
@@ -74,46 +144,4 @@ pub fn draw(
             end: select(&nav.last),
         },
     ));
-    for (i, row) in list.rows.iter().enumerate() {
-        let area = Rect::new(
-            area.x,
-            top.y + i as u16 * list.row_height,
-            area.width,
-            list.row_height,
-        );
-        let selected = focused && nav.selected == row.key;
-        let bg = if let Some(name) = &row.background {
-            palette.bg(name)
-        } else if selected {
-            palette.fg("line")
-        } else if row.active {
-            palette.bg("selected")
-        } else {
-            palette.bg("panel")
-        };
-        frame.render_widget(Block::new().bg(bg), area);
-        for (line, rect) in row.lines.iter().zip(area.rows()) {
-            let mut color = bg;
-            if row.background.is_none()
-                && !selected
-                && !row.active
-                && let Some(name) = &line.background
-            {
-                color = palette.bg(name);
-                frame.render_widget(Block::new().bg(color), rect);
-            }
-            let text = palette.line(&line.spans).bg(color);
-            frame.render_widget(text, rect);
-            if row.marked {
-                for at in rect.positions() {
-                    palette.select(&mut frame.buffer_mut()[at]);
-                }
-            }
-            crate::graphics::draw_line(frame, &mut hits.graphics, rect, line, palette);
-        }
-        if row.marked && selected && !area.is_empty() {
-            frame.buffer_mut()[(area.x, area.y)].set_bg(palette.fg("visual"));
-        }
-        hits.targets.push((area, activate(&row.key)));
-    }
 }

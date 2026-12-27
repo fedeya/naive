@@ -1,6 +1,4 @@
-//! Select visible text with the mouse. The area under the pointer keeps the
-//! contents it had when the button went down, so streaming output cannot move
-//! the text while someone selects it.
+//! Document gestures track a published reader. Other surfaces freeze visible text on press.
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use naive_client::Command;
 use ratatui::{
@@ -9,7 +7,59 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::palette::Palette;
+use crate::{input::Hits, palette::Palette};
+mod document;
+
+pub(crate) enum Gesture {
+    Screen(Press),
+    Document(Press<document::Drag>),
+}
+
+impl Gesture {
+    pub fn document(
+        hits: &Hits,
+        origin: Position,
+        region: Rect,
+        click: &mut Option<Command>,
+    ) -> Option<Self> {
+        let source = document::Drag::start(hits, origin)?;
+        Some(Self::Document(Press {
+            origin,
+            region,
+            head: None,
+            click: click.take(),
+            source,
+        }))
+    }
+
+    pub fn active_document(&self) -> Option<(naive_client::PanelId, i64)> {
+        match self {
+            Self::Document(d) => d.active(),
+            Self::Screen(_) => None,
+        }
+    }
+
+    pub fn valid(&self, hits: &Hits) -> bool {
+        match self {
+            Self::Screen(p) => hits.text_region(p.region.as_position()) == Some(p.region),
+            Self::Document(d) => d.valid(hits),
+        }
+    }
+
+    pub fn follow(&mut self, event: &Event, hits: &Hits) -> Follow {
+        match self {
+            Self::Screen(p) => p.follow(event),
+            Self::Document(d) => d.follow_document(event, hits),
+        }
+    }
+
+    pub fn draw(&self, hits: &Hits, buffer: &mut Buffer, palette: &Palette) {
+        match self {
+            Self::Screen(p) => p.draw(buffer, palette),
+            Self::Document(d) => d.draw(hits, buffer, palette),
+        }
+    }
+}
 
 /// Where a row shows text, without margins, guides or line numbers. A row that
 /// nobody described counts as one line across its whole area.
@@ -47,13 +97,17 @@ pub struct Cell {
 }
 
 /// The left button is down over text.
-pub(crate) struct Press {
+pub(crate) struct Press<T = Snapshot> {
     origin: Position,
     /// The other end, once the pointer moved.
     head: Option<Position>,
     pub region: Rect,
     /// What a click does here. It waits, because this may become a selection.
     click: Option<Command>,
+    source: T,
+}
+
+pub(crate) struct Snapshot {
     cells: Buffer,
     lines: Vec<TextLine>,
 }
@@ -64,6 +118,7 @@ pub(crate) enum Follow {
     Forward,
     /// Something else happened first. The event still counts.
     Cancel,
+    Dismiss,
     Consumed,
     Redraw,
     Run(Command),
@@ -92,8 +147,10 @@ impl Press {
             head: None,
             region,
             click,
-            lines: lines.collect(),
-            cells,
+            source: Snapshot {
+                lines: lines.collect(),
+                cells,
+            },
         }
     }
 
@@ -102,20 +159,28 @@ impl Press {
     pub fn uncover(&mut self, covered: &[Buffer]) {
         for layer in covered.iter().rev() {
             for at in self.region.intersection(layer.area).positions() {
-                self.cells[at] = layer[at].clone();
+                self.source.cells[at] = layer[at].clone();
             }
         }
     }
 
-    /// Continue the gesture. Everything except `Consumed` and `Redraw` ends it.
     pub fn follow(&mut self, event: &Event) -> Follow {
+        match self.track(event, |p, _| Follow::Run(Command::SelectText(p.text()))) {
+            Follow::Dismiss => Follow::Run(Command::SelectText(String::new())),
+            other => other,
+        }
+    }
+}
+
+impl<T> Press<T> {
+    fn track(&mut self, event: &Event, finish: impl FnOnce(&Self, Position) -> Follow) -> Follow {
         let selecting = self.head.is_some();
         let mouse = match event {
             Event::Mouse(mouse) => mouse,
             Event::FocusGained => return Follow::Forward,
             Event::Key(key) if key.kind == KeyEventKind::Release => return Follow::Forward,
             Event::Key(key) if key.code == KeyCode::Esc && selecting => {
-                return Follow::Run(Command::SelectText(String::new()));
+                return Follow::Dismiss;
             }
             _ => return Follow::Cancel,
         };
@@ -133,23 +198,23 @@ impl Press {
                 self.head = Some(at);
                 Follow::Redraw
             }
-            MouseEventKind::Up(MouseButton::Left) if selecting => {
-                Follow::Run(Command::SelectText(self.text()))
-            }
-            MouseEventKind::Up(MouseButton::Left) => {
-                self.click.take().map_or(Follow::Cancel, Follow::Run)
-            }
+            MouseEventKind::Up(MouseButton::Left) => match self.head {
+                Some(at) => finish(self, at),
+                None => self.click.take().map_or(Follow::Cancel, Follow::Run),
+            },
             MouseEventKind::Moved | MouseEventKind::Down(_) => Follow::Cancel,
             _ => Follow::Consumed,
         }
     }
+}
 
+impl Press {
     /// The selected part of each piece of text, in the order it reads. A row of
     /// a table reads cell by cell, so a selection takes the same text however
     /// the table is drawn.
     fn rows(&self) -> Vec<(Rect, Option<&TextLine>)> {
         let mut starts: Vec<(Cell, u16)> = Vec::new();
-        for line in &self.lines {
+        for line in &self.source.lines {
             if let Some(cell) = line.text_cell()
                 && !starts.iter().any(|(other, _)| same_row(*other, cell))
             {
@@ -165,7 +230,7 @@ impl Press {
             None => (line.area.y, 0, line.area.y),
         };
         let place = |at: Position| {
-            let cells = self.lines.iter().filter(|line| line.area.y == at.y);
+            let cells = self.source.lines.iter().filter(|line| line.area.y == at.y);
             let cells = cells.filter_map(|line| Some((line, line.text_cell()?)));
             let nearest = cells.min_by_key(|(line, cell)| {
                 let area = line.area;
@@ -193,7 +258,8 @@ impl Press {
             let (mut left, mut right) = (area.left(), area.right());
             if key == from {
                 left = left.max(start).min(right);
-                if left > area.left() && self.cells[(left - 1, area.y)].symbol().width() > 1 {
+                if left > area.left() && self.source.cells[(left - 1, area.y)].symbol().width() > 1
+                {
                     left -= 1;
                 }
             }
@@ -205,7 +271,7 @@ impl Press {
         let mut rows = Vec::new();
         for y in self.region.top()..self.region.bottom() {
             let mut described = false;
-            for line in self.lines.iter().filter(|line| line.area.y == y) {
+            for line in self.source.lines.iter().filter(|line| line.area.y == y) {
                 described = true;
                 let key = key(line);
                 let border = line.cell.is_some() && line.text_cell().is_none();
@@ -242,7 +308,7 @@ impl Press {
                 row.push('\t');
                 continue;
             }
-            let symbol = self.cells[at].symbol();
+            let symbol = self.source.cells[at].symbol();
             covered = at.x + (symbol.width() as u16).max(1);
             row.push_str(symbol);
         }
@@ -296,7 +362,7 @@ impl Press {
             return;
         }
         for at in self.region.positions() {
-            buffer[at] = self.cells[at].clone();
+            buffer[at] = self.source.cells[at].clone();
         }
         for (area, _) in self.rows() {
             for at in area.positions() {

@@ -260,7 +260,7 @@ async fn reopening_restores_navigation_drafts_and_lazy_loading() {
     let mut db = Store::open(dir.path()).await.unwrap();
     let (mut app, first) = App::restore(db.load().await.unwrap());
     let first = app.update(Msg::Command(first)).effect;
-    assert_eq!(first, Effect::Connect("other".into()));
+    assert_eq!(first, Effect::Connect("other".into(), None));
     assert_eq!(app.saved_state(), saved);
     assert_eq!(app.current().unwrap().draft, "draft b");
     let request = app.update(Msg::Command(Command::Alternate));
@@ -425,6 +425,41 @@ async fn several_clients_can_create_the_database_at_once() {
     }
 }
 
+#[tokio::test]
+async fn interleaved_remote_sessions_keep_local_rows_and_locks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut writer = Client::open(tmp.path()).await;
+    writer.app.open("/a".into());
+    writer.app.workspace_mut().restore_on_host(
+        Some("lab".into()),
+        "/remote".into(),
+        Default::default(),
+    );
+    writer.save().await;
+    let mut other = Client::open(tmp.path()).await;
+    other.app.open("/b".into());
+    other.save().await;
+    writer.sync().await;
+    writer.save().await;
+    assert!(writer.app.read_only(writer.app.sessions()[2].id));
+    drop(other);
+    writer.edit(2, "private");
+    writer.save().await;
+    let mut reader = Client::open(tmp.path()).await;
+    assert_eq!(reader.drafts(), ["", "private"]);
+    assert!(reader.app.read_only(reader.app.sessions()[1].id));
+    writer.edit(2, "changed");
+    writer.save().await;
+    reader.sync().await;
+    assert_eq!(reader.drafts(), ["", "changed"]);
+    drop(writer);
+    reader.edit(1, "claimed");
+    reader.save().await;
+    let reopened = Client::open(tmp.path()).await;
+    assert_eq!(reopened.drafts(), ["", "claimed"]);
+    assert!(reopened.app.read_only(reopened.app.sessions()[1].id));
+}
+
 struct Client {
     db: Store,
     app: App,
@@ -544,7 +579,7 @@ fn steering_only_probes_the_lock_for_a_running_turn() {
         },
     ));
     let locks = Locks::new(dir.path()).unwrap();
-    locks.reset(vec![Some(1)]);
+    locks.reset([(app.current().unwrap().uuid, 1)]);
     app.locks = Some(Box::new(locks));
     assert!(!app.steerable(session));
     assert!(
@@ -570,7 +605,7 @@ fn steering_only_probes_the_lock_for_a_running_turn() {
     assert!(app.steerable(session));
 
     let observer = Locks::new(dir.path()).unwrap();
-    observer.reset(vec![Some(1)]);
+    observer.reset([(app.current().unwrap().uuid, 1)]);
     let _owner = app.locks.replace(Box::new(observer));
     assert!(!app.steerable(session));
 }

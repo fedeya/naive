@@ -14,6 +14,7 @@ mlua = { workspace = true, features = ["serde"] }
 serde_json.workspace = true
 naive-backend.workspace = true
 naive-client.workspace = true
+naive-protocol.workspace = true
 naive-ui.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true

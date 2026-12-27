@@ -145,6 +145,22 @@ end, { desc = "Show notifications from terminal programs" })
 
 if naive.role == "client" then
   local shown = {}
+  naive.on("bridge.disconnect", function()
+    for _, toast in pairs(shown) do
+      if toast.duration == 0 then toast:close() end
+    end
+    shown = {}
+  end)
+  naive.bridge.shared("naive.notify.active", function(id, notice)
+    local toast = shown[id]
+    if notice then
+      if toast and not toast.closed then return toast:update(notice.content, notice.opts) end
+      shown[id] = naive.notify(notice.content, notice.opts)
+    elseif toast then
+      toast:close()
+      shown[id] = nil
+    end
+  end)
   naive.bridge.on("naive.notify", function(notice)
     for id, toast in pairs(shown) do
       if toast.closed then shown[id] = nil end

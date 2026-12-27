@@ -13,7 +13,7 @@ use naive_client::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
+    process::{Child, Command},
     sync::{mpsc, oneshot},
     time::{Duration, sleep, timeout},
 };
@@ -30,12 +30,176 @@ const GRACE: Duration = Duration::from_secs(2);
 type Events = mpsc::Sender<(u64, ProcessEvent)>;
 
 struct Handle {
+    service: bool,
     /// Dropping the sender stops the process. Send a reason on failure.
     stop: Option<oneshot::Sender<String>>,
     input: Option<mpsc::Sender<Vec<u8>>>,
 }
 
+pub struct Job {
+    command: Command,
+    stderr: Option<(u64, Stream, Events)>,
+    done: oneshot::Sender<io::Result<ExitStatus>>,
+}
+
+#[cfg(unix)]
+struct Terminal {
+    owner: nix::unistd::Pid,
+    modes: nix::sys::termios::Termios,
+    changes: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Terminal {
+    fn save() -> io::Result<Self> {
+        Ok(Self {
+            owner: nix::unistd::tcgetpgrp(io::stdin())?,
+            modes: nix::sys::termios::tcgetattr(io::stdin())?,
+            changes: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?,
+        })
+    }
+
+    fn give_to(&self, group: &Group) -> io::Result<()> {
+        let pid = nix::unistd::Pid::from_raw(group.pid()?.as_raw_pid());
+        nix::unistd::tcsetpgrp(io::stdin(), pid)?;
+        group.signal(rustix::process::Signal::CONT);
+        Ok(())
+    }
+
+    fn reclaim(&self) -> io::Result<()> {
+        use nix::sys::{
+            signal::{SigSet, SigmaskHow, Signal},
+            termios::{SetArg, tcsetattr},
+        };
+        let mut mask = SigSet::empty();
+        mask.add(Signal::SIGTTOU);
+        let old = mask.thread_swap_mask(SigmaskHow::SIG_BLOCK)?;
+        let result = nix::unistd::tcsetpgrp(io::stdin(), self.owner)
+            .and_then(|()| tcsetattr(io::stdin(), SetArg::TCSANOW, &self.modes));
+        old.thread_set_mask()?;
+        Ok(result?)
+    }
+
+    async fn wait(&mut self, child: &mut Child, group: &Group) -> io::Result<ExitStatus> {
+        loop {
+            tokio::select! {
+                status = child.wait() => return status,
+                Some(()) = self.changes.recv() => self.resume_stopped(group)?,
+            }
+        }
+    }
+
+    fn resume_stopped(&self, group: &Group) -> io::Result<()> {
+        use nix::sys::{
+            signal::{Signal, raise},
+            termios::{SetArg, tcgetattr, tcsetattr},
+        };
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+        let opts = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG;
+        let status = match waitid(WaitId::Pid(group.pid()?), opts) {
+            Ok(Some(status)) if status.stopped() => status,
+            Ok(_) | Err(rustix::io::Errno::CHILD) => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        if status.stopping_signal() == Some(Signal::SIGTSTP as i32) {
+            let modes = tcgetattr(io::stdin())?;
+            self.reclaim()?;
+            raise(Signal::SIGTSTP)?;
+            tcsetattr(io::stdin(), SetArg::TCSANOW, &modes)?;
+            self.give_to(group)?;
+        } else {
+            group.signal(rustix::process::Signal::CONT);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.reclaim();
+    }
+}
+
+impl Job {
+    pub async fn run(self, cancel: oneshot::Receiver<()>) {
+        let mut done = self.done;
+        if done.is_closed() {
+            return;
+        }
+        let result = Self::execute(self.command, self.stderr, &mut done, cancel).await;
+        if result.as_ref().is_ok_and(|status| status.code().is_none()) {
+            naive_tui::Console::restore();
+        }
+        let _ = done.send(result);
+    }
+
+    async fn execute(
+        mut command: Command,
+        report: Option<(u64, Stream, Events)>,
+        done: &mut oneshot::Sender<io::Result<ExitStatus>>,
+        cancel: oneshot::Receiver<()>,
+    ) -> io::Result<ExitStatus> {
+        #[cfg(unix)]
+        let mut terminal = Terminal::save()?;
+        if report.is_some() {
+            command.stderr(Stdio::piped());
+        }
+        let (mut group, mut child) = spawn_group(command).await?;
+        #[cfg(unix)]
+        terminal.give_to(&group)?;
+        let pipe = child.stderr.take();
+        let stderr = async move {
+            if let Some(pipe) = pipe {
+                read(pipe, report, false).await?;
+            }
+            io::Result::Ok(())
+        };
+        let wait = async {
+            #[cfg(unix)]
+            let exit = terminal.wait(&mut child, &group);
+            #[cfg(not(unix))]
+            let exit = child.wait();
+            tokio::select! {
+                biased;
+                _ = cancel => {}
+                _ = done.closed() => {}
+                status = exit => {
+                    let status = status?;
+                    if status.code().is_some() {
+                        group.0 = None;
+                    }
+                    return Ok(status);
+                }
+            }
+            group.terminate();
+            match timeout(GRACE, child.wait()).await {
+                Ok(status) => status,
+                Err(_) => {
+                    group.kill();
+                    #[cfg(not(unix))]
+                    child.start_kill()?;
+                    timeout(GRACE, child.wait()).await?
+                }
+            }
+        };
+        tokio::pin!(wait, stderr);
+        tokio::select! {
+            status = &mut wait => {
+                let status = status?;
+                timeout(GRACE, stderr).await??;
+                Ok(status)
+            }
+            logged = &mut stderr => {
+                logged?;
+                wait.await
+            }
+        }
+    }
+}
+
 pub struct Processes {
+    console: Option<mpsc::Sender<Job>>,
     live: HashMap<u64, Handle>,
     events: Events,
     received: mpsc::Receiver<(u64, ProcessEvent)>,
@@ -46,13 +210,27 @@ impl Processes {
         let (events, received) = mpsc::channel(64);
         Self {
             live: HashMap::new(),
+            console: None,
             events,
             received,
         }
     }
 
     pub fn len(&self) -> usize {
-        self.live.len()
+        self.live.values().filter(|h| !h.service).count()
+    }
+    pub fn active(&self) -> bool {
+        !self.live.is_empty()
+    }
+    pub fn interactive() -> (Self, mpsc::Receiver<Job>) {
+        let (tx, rx) = mpsc::channel(1);
+        (
+            Self {
+                console: Some(tx),
+                ..Self::new()
+            },
+            rx,
+        )
     }
 
     pub fn apply(&mut self, request: ProcessRequest, base: &Path) {
@@ -68,13 +246,22 @@ impl Processes {
                 self.live.insert(
                     id,
                     Handle {
+                        service: spec.service,
                         stop: Some(stop),
                         input,
                     },
                 );
                 let (events, base) = (self.events.clone(), base.to_owned());
+                let console = self.console.clone();
                 tokio::spawn(async move {
-                    let result = execute(id, spec, base, &events, stopped, writes).await;
+                    let result = if spec.foreground {
+                        let stderr = spec
+                            .stream_stderr
+                            .then(|| (id, Stream::Stderr, events.clone()));
+                        foreground(spec, base, console, stopped, stderr).await
+                    } else {
+                        execute(id, spec, base, &events, stopped, writes).await
+                    };
                     let result = result.unwrap_or_else(|error| ProcessResult {
                         error: Some(error.to_string()),
                         ..Default::default()
@@ -114,14 +301,28 @@ impl Processes {
     }
 }
 
+async fn spawn_group(mut command: Command) -> io::Result<(Group, Child)> {
+    #[cfg(unix)]
+    command.process_group(0);
+    tokio::task::spawn_blocking(move || command.spawn().map(|child| (Group(child.id()), child)))
+        .await?
+}
+
 /// The process and its descendants. They end together unless disarmed.
 struct Group(Option<u32>);
 
 impl Group {
     #[cfg(unix)]
+    fn pid(&self) -> io::Result<rustix::process::Pid> {
+        self.0
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw)
+            .ok_or_else(|| io::Error::other("Missing child PID"))
+    }
+
+    #[cfg(unix)]
     fn signal(&self, signal: rustix::process::Signal) {
-        let id = self.0.and_then(|id| i32::try_from(id).ok());
-        if let Some(id) = id.and_then(rustix::process::Pid::from_raw) {
+        if let Ok(id) = self.pid() {
             let _ = rustix::process::kill_process_group(id, signal);
         }
     }
@@ -172,6 +373,41 @@ pub async fn tool(
     });
 }
 
+async fn foreground(
+    spec: ProcessSpec,
+    base: PathBuf,
+    console: Option<mpsc::Sender<Job>>,
+    mut stop: oneshot::Receiver<String>,
+    stderr: Option<(u64, Stream, Events)>,
+) -> io::Result<ProcessResult> {
+    let (done, result) = oneshot::channel();
+    let mut command = Command::new(&spec.argv[0]);
+    command
+        .args(&spec.argv[1..])
+        .envs(spec.env)
+        .current_dir(base.join(spec.cwd.unwrap_or_default()))
+        .kill_on_drop(true);
+    let unavailable = || io::Error::other("No terminal available");
+    console
+        .ok_or_else(unavailable)?
+        .try_send(Job {
+            command,
+            done,
+            stderr,
+        })
+        .map_err(|_| unavailable())?;
+    let status = tokio::select! {
+        status = result => status.map_err(|_| unavailable())??,
+        reason = &mut stop => return Err(io::Error::other(reason.unwrap_or_default())),
+        _ = sleep(spec.timeout.unwrap_or_default()), if spec.timeout.is_some() => return Err(io::Error::from(io::ErrorKind::TimedOut)),
+    };
+    Ok(ProcessResult {
+        code: status.code(),
+        signal: signal(status),
+        ..Default::default()
+    })
+}
+
 async fn execute(
     id: u64,
     spec: ProcessSpec,
@@ -197,16 +433,9 @@ async fn execute(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    let spawned = tokio::task::spawn_blocking(move || {
-        command.spawn().map(|child| (Group(child.id()), child))
-    })
-    .await?
-    .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", spec.argv[0])))?;
-
-    let mut child = spawned.1;
-    let mut group = spawned.0;
+    let (mut group, mut child) = spawn_group(command)
+        .await
+        .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", spec.argv[0])))?;
     let input = child.stdin.take();
     let write = async move {
         let Some(mut pipe) = input else { return };
@@ -395,6 +624,8 @@ printf '%s\n' "$@"
             stream_stdout: false,
             stream_stderr: false,
             binary: false,
+            foreground: false,
+            service: false,
         }
     }
 

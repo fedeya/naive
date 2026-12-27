@@ -13,13 +13,15 @@ use crate::workspace::{Lists, RequestTarget, Resource, Scene, lend, styled_rows}
 use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
     App, Binding, Command, Direction, Effect, History, HttpHead, HttpSpec, InputBuffer,
-    InsertAction, ItemId, Keymap, LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec,
-    OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Response,
+    InsertAction, ItemId, Keymap, LastResult, LiveTerminal, Msg, NetAddress, NetEvent, NetRequest,
+    NetSpec, OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Response,
     SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit,
     UdpSpec, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
+mod bridge;
+pub use bridge::OutboundPlugin;
 mod submission;
 
 #[derive(Default)]
@@ -98,6 +100,7 @@ pub struct Runtime {
     /// Tells this Lua state from any other of the process.
     pub(crate) id: u64,
     role: Role,
+    bridge: Option<bridge::Bridge>,
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
     pub(crate) expressions: std::rc::Rc<crate::expression::Expressions>,
     pub(crate) started: Instant,
@@ -119,6 +122,7 @@ pub struct Runtime {
     pub(crate) cell: Option<(u16, u16)>,
     pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
+    discoveries: HashMap<u64, Function>,
     /// Creation callbacks for conversations waiting for their directory.
     launching: HashMap<u64, Function>,
     moving: HashMap<u64, Function>,
@@ -134,6 +138,7 @@ pub struct Runtime {
     children: VecDeque<(Table, ToolReader)>,
     waits: Vec<ToolWait>,
     submissions: Vec<submission::Pending>,
+    local_completions: VecDeque<naive_client::AgentEvent>,
 }
 
 /// Install the same bundled modules for the UI and standalone Lua clients.
@@ -184,8 +189,27 @@ fn optional_index(lua: &Lua) -> mlua::Result<Table> {
     Ok(index)
 }
 
-fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
-    use naive_client::{AgentEvent, Change, Outcome};
+/// Changes applied to the local session projection outside Runtime::update.
+pub enum SessionEvent<'a> {
+    Create,
+    Enter,
+    Start {
+        untitled: bool,
+    },
+    Finish(LastResult),
+    Request(String),
+    Signal(&'a serde_json::Value),
+    Background,
+    Directory(&'a str),
+    BackendChanged(&'a str),
+    Moved {
+        from: &'a std::path::Path,
+        followed: bool,
+    },
+}
+
+fn turn_event(app: &App, msg: &Msg) -> Option<(SessionId, SessionEvent<'static>)> {
+    use naive_client::{AgentEvent, Change};
     let Msg::Agent(AgentEvent::Turn { run, change, .. }) = msg else {
         return None;
     };
@@ -199,12 +223,7 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
     match change {
         Change::Finished(outcome) => {
             active()?;
-            let status = match outcome {
-                Outcome::Completed => "completed",
-                Outcome::Interrupted => "interrupted",
-                Outcome::Failed(_) => "failed",
-            };
-            Some(("session.finish", index, status.into()))
+            Some((run.session, SessionEvent::Finish(outcome.into())))
         }
         Change::Started(_) => {
             if active()?.status != naive_client::Status::Sending {
@@ -212,14 +231,13 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
             }
             let session = &app.sessions()[index];
             let untitled = session.conversation.is_none() && session.title.is_none();
-            let value = if untitled { "untitled" } else { "" };
-            Some(("session.start", index, value.into()))
+            Some((run.session, SessionEvent::Start { untitled }))
         }
         Change::Requested(request) => {
             if active()?.requests.iter().any(|r| r.id == request.id) {
                 return None;
             }
-            Some(("session.request", index, request.id.clone()))
+            Some((run.session, SessionEvent::Request(request.id.clone())))
         }
         _ => None,
     }
@@ -234,10 +252,14 @@ impl Runtime {
     /// Load the bundled modules of one side. The rest of the API either ignores
     /// what the other side registers or says where the call belongs.
     pub fn load_as(lua: Lua, role: Role) -> mlua::Result<Self> {
+        Self::load_scoped(lua, role, false)
+    }
+    pub(crate) fn load_scoped(lua: Lua, role: Role, remote: bool) -> mlua::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         api.set("role", role.name())?;
+        api.set("remote_host", remote)?;
         let modal = crate::modal::install(&lua, &api)?;
         api.set(
             "executable",
@@ -342,14 +364,55 @@ impl Runtime {
         )?;
         ui.set(
             "html",
-            lua.create_function(|lua, (html, width): (String, usize)| {
-                let rows = naive_ui::html_rows(&html, width);
-                let lines = crate::workspace::html_lines(lua, rows.rows, width)?;
-                for (index, images) in rows.images {
-                    lines.raw_get::<Table>(index + 1)?.set("images", images)?;
-                }
-                Ok(lines)
-            })?,
+            lua.create_function(
+                |lua, (html, width, opts): (String, Option<usize>, Option<Table>)| {
+                    let logical = opts.is_some_and(|opts| opts.get("logical").unwrap_or(false));
+                    let (lines, images) = if logical {
+                        use unicode_segmentation::UnicodeSegmentation;
+                        use unicode_width::UnicodeWidthStr;
+                        let html = naive_ui::html_lines(&html);
+                        let lines = crate::workspace::project_rows(lua, &html.rows, None)?;
+                        for (&index, urls) in &html.images {
+                            let row = &html.rows[index];
+                            let labels = lua.create_table()?;
+                            let mut column = 0;
+                            let mut glyphs = row.text.graphemes(true);
+                            let mut next = 0;
+                            for action in &row.actions {
+                                if urls.get(next).is_none_or(|url| url != &*action.value) {
+                                    continue;
+                                }
+                                let mut label = String::new();
+                                while column < action.range.end {
+                                    let Some(g) = glyphs.next() else { break };
+                                    if column >= action.range.start {
+                                        label.push_str(g);
+                                    }
+                                    column += g.width();
+                                }
+                                labels.raw_push(label)?;
+                                next += 1;
+                            }
+                            lines
+                                .raw_get::<Table>(index + 1)?
+                                .set("image_alts", labels)?;
+                        }
+                        (lines, html.images)
+                    } else {
+                        let width =
+                            width.ok_or_else(|| mlua::Error::runtime("expected HTML width"))?;
+                        let html = naive_ui::html_rows(&html, width);
+                        (
+                            crate::workspace::html_lines(lua, html.rows, width)?,
+                            html.images,
+                        )
+                    };
+                    for (index, images) in images {
+                        lines.raw_get::<Table>(index + 1)?.set("images", images)?;
+                    }
+                    Ok(lines)
+                },
+            )?,
         )?;
         ui.set("image_rows", lua.create_function(image_rows)?)?;
         let diff = lua.create_table()?;
@@ -389,9 +452,23 @@ impl Runtime {
         markdown.set(
             "layout",
             lua.create_function(
-                |lua, (text, width, tail): (mlua::BorrowedStr, usize, Option<usize>)| {
-                    let rows = TextFormat::markdown_tail(&text, width, tail);
-                    styled_rows(lua, &rows, width)
+                |lua,
+                 (text, width, tail, logical): (
+                    mlua::BorrowedStr,
+                    Option<usize>,
+                    Option<usize>,
+                    Option<bool>,
+                )| {
+                    if logical.unwrap_or(false) {
+                        let lines = TextFormat::markdown_lines(&text);
+                        let start = lines.len().saturating_sub(tail.unwrap_or(usize::MAX));
+                        crate::workspace::project_rows(lua, &lines[start..], None)
+                    } else {
+                        let width = width
+                            .ok_or_else(|| mlua::Error::runtime("expected a Markdown width"))?;
+                        let rows = TextFormat::markdown_tail(&text, width, tail);
+                        styled_rows(lua, &rows, width)
+                    }
                 },
             )?,
         )?;
@@ -519,31 +596,8 @@ impl Runtime {
                 },
             )?,
         )?;
-        lent.set(
-            "source_byte",
-            lua.create_function(|_, (text, byte): (String, usize)| {
-                use unicode_segmentation::UnicodeSegmentation;
-                Ok(text
-                    .grapheme_indices(true)
-                    .map(|(offset, _)| offset)
-                    .take_while(|offset| *offset <= byte)
-                    .last()
-                    .unwrap_or(0))
-            })?,
-        )?;
-        lent.set(
-            "wrap_source",
-            lua.create_function(|lua, (text, width): (String, u16)| {
-                let rows = lua.create_table()?;
-                for (offset, row) in naive_ui::draft_rows(&text, width.saturating_add(1)) {
-                    let part = lua.create_table()?;
-                    part.set("byte", offset)?;
-                    part.set("text", row)?;
-                    rows.raw_push(part)?;
-                }
-                Ok(rows)
-            })?,
-        )?;
+        modal.lent.replace(Some(lent.clone()));
+        crate::document::install(&lua, &lent, modal.clone())?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
             .load(include_str!("runtime.lua"))
@@ -587,6 +641,7 @@ impl Runtime {
         Ok(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             role,
+            bridge: None,
             modal,
             expressions: expressions.into(),
             started: Instant::now(),
@@ -605,6 +660,7 @@ impl Runtime {
             cell: None,
             had_pending_graphics: false,
             discovery: None,
+            discoveries: HashMap::new(),
             launching: HashMap::new(),
             moving: HashMap::new(),
             processes: HashMap::new(),
@@ -616,6 +672,7 @@ impl Runtime {
             waits: vec![],
             loads: vec![],
             submissions: vec![],
+            local_completions: VecDeque::new(),
         })
     }
 
@@ -630,6 +687,11 @@ impl Runtime {
             .get(name)
     }
 
+    pub fn workspace_start(&self, socket: &std::path::Path) -> mlua::Result<()> {
+        let api: Table = self.lua.globals().get("naive")?;
+        api.set("socket", socket.to_str())?;
+        api.get::<Function>("emit")?.call("workspace.start")
+    }
     /// Agents run in another process, so `naive.restart` leaves them working.
     pub fn keep_agents(&self) -> mlua::Result<()> {
         let api: Table = self.lua.globals().get("naive")?;
@@ -653,8 +715,15 @@ impl Runtime {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn expire_next_timer(&self) {
+        if let Some(timer) = self.lua.app_data_mut::<Vec<Timer>>().unwrap().last_mut() {
+            timer.due = timer.due.min(Instant::now());
+        }
+    }
+
     pub fn next_timer(&self) -> Option<Instant> {
-        if self.submissions.iter().any(submission::Pending::ready) {
+        if !self.deferred.is_empty() || self.submissions.iter().any(submission::Pending::ready) {
             return Some(Instant::now());
         }
         let timers = self.lua.app_data_ref::<Vec<Timer>>().unwrap();
@@ -698,10 +767,18 @@ impl Runtime {
             let edit = edit?;
             let keys = edit.get::<String>(1)?;
             let mode = edit.get::<String>("mode")?;
-            if matches!(mode.as_str(), "x" | "o") {
+            if matches!(mode.as_str(), "x" | "o")
+                || edit.get::<bool>("motion")? && edit.get::<bool>("default")?
+            {
                 continue;
             }
             let action = match edit.get::<Value>(2)? {
+                Value::Function(_)
+                    if mode == "n"
+                        && (edit.get::<bool>("expr")? || edit.get::<bool>("motion")?) =>
+                {
+                    None
+                }
                 Value::Function(callback) if edit.get::<bool>("expr")? => {
                     let id = self.next_callback + added.len();
                     added.insert(id, callback);
@@ -726,19 +803,43 @@ impl Runtime {
                     continue;
                 }
                 Value::String(command) => {
-                    Some(Binding::named(&command.to_str()?).map_err(mlua::Error::runtime)?)
+                    let rhs = command.to_str()?;
+                    if mode == "t" && !rhs.starts_with("<Cmd>") {
+                        Some(Binding::named(&rhs).map_err(mlua::Error::runtime)?)
+                    } else if let Some(name) = rhs
+                        .strip_prefix("<Cmd>")
+                        .and_then(|s| s.strip_suffix("<CR>"))
+                    {
+                        if let Ok(binding) = Binding::named(name) {
+                            Some(binding)
+                        } else {
+                            let id = self.next_callback + added.len();
+                            added.insert(
+                                id,
+                                self.lent
+                                    .get::<Function>("run_command")?
+                                    .bind(name.to_string())?,
+                            );
+                            Some(Binding::Callback(id))
+                        }
+                    } else {
+                        None
+                    }
                 }
                 _ => None,
             };
             match mode.as_str() {
                 "i" => updated.set_insert(&keys, action.map(InsertAction::Run)),
                 "t" => updated.set_terminal(&keys, action),
-                _ => updated.set_binding(&keys, action),
+                _ => updated.set_layer(
+                    &keys,
+                    action,
+                    edit.get("default")?,
+                    edit.get(3)?,
+                    edit.get("repeat_ms")?,
+                ),
             }
             .map_err(mlua::Error::runtime)?;
-            if mode == "n" {
-                updated.configure(&keys, edit.get(3)?, edit.get("repeat_ms")?);
-            }
         }
 
         let mut callbacks = HashMap::new();
@@ -836,6 +937,24 @@ impl Runtime {
         method: &str,
         argument: &str,
     ) -> mlua::Result<(Update, String)> {
+        let (update, output) = self.start_action(app, module, method, argument)?;
+        let value = output.get::<Option<String>>("value")?.ok_or_else(|| {
+            mlua::Error::runtime(
+                app.notice()
+                    .unwrap_or("Expected a string from UI action")
+                    .to_owned(),
+            )
+        })?;
+        Ok((update, value))
+    }
+
+    pub fn start_action(
+        &mut self,
+        app: &mut App,
+        module: &str,
+        method: &str,
+        argument: &str,
+    ) -> mlua::Result<(Update, Table)> {
         let output = self.lua.create_table()?;
         let action = self
             .lua
@@ -851,37 +970,54 @@ impl Runtime {
         self.callbacks.insert(id, action);
         let update = self.update(app, Msg::Command(Command::Callback(id)));
         self.callbacks.remove(&id);
-        let value = output.get::<Option<String>>("value")?.ok_or_else(|| {
-            mlua::Error::runtime(
-                app.notice()
-                    .unwrap_or("Expected a string from UI action")
-                    .to_owned(),
-            )
-        })?;
-        Ok((update, value))
+        Ok((update, output))
     }
 
-    fn emit_session(&self, app: &mut App, name: &str, index: usize, value: impl IntoLua) {
-        let session = &app.sessions()[index];
-        let snapshot = crate::workspace::session_item(&self.lua, app, session, &app.label(session));
-        if let Err(error) =
-            snapshot.and_then(|item| self.session_event.call::<()>((name, item, value)))
-        {
+    /// Emit once after resolving a daemon UUID to a local session. Updates
+    /// handled by Runtime::update already emit their own events.
+    pub fn emit_session(&self, app: &mut App, id: SessionId, event: SessionEvent<'_>) {
+        if let Err(error) = self.dispatch_session(app, id, event) {
             app.notify(format!("Lua · {error}"));
         }
     }
 
-    fn emit_move(&self, app: &App, moved: &naive_client::Move) -> mlua::Result<()> {
-        let session = &app.sessions()[moved.session.index()];
-        let event = self.lua.create_table()?;
-        event.set(
-            "session",
-            crate::workspace::session_item(&self.lua, app, session, &app.label(session))?,
-        )?;
-        event.set("from", moved.from.as_path())?;
-        event.set("followed", moved.followed)?;
-        let api: Table = self.lua.globals().get("naive")?;
-        api.get::<Function>("emit")?.call(("session.moved", event))
+    fn dispatch_session(
+        &self,
+        app: &App,
+        id: SessionId,
+        event: SessionEvent<'_>,
+    ) -> mlua::Result<()> {
+        let session = app
+            .sessions()
+            .get(id.index())
+            .ok_or_else(|| mlua::Error::runtime("unknown session"))?;
+        let item = crate::workspace::session_item(&self.lua, app, session, &app.label(session))?;
+        let emit = &self.session_event;
+        match event {
+            SessionEvent::Create => emit.call(("session.create", item)),
+            SessionEvent::Enter => emit.call(("session.enter", item)),
+            SessionEvent::Start { untitled } => emit.call(("session.start", item, untitled)),
+            SessionEvent::Finish(result) => {
+                let outcome = match result {
+                    LastResult::Completed => "completed",
+                    LastResult::Interrupted => "interrupted",
+                    LastResult::Failed => "failed",
+                };
+                emit.call(("session.finish", item, outcome))
+            }
+            SessionEvent::Request(request) => emit.call(("session.request", item, request)),
+            SessionEvent::Signal(data) => {
+                emit.call(("session.signal", item, self.lua.to_value(data)?))
+            }
+            SessionEvent::Background => emit.call(("session.background", item)),
+            SessionEvent::Directory(path) => emit.call(("session.directory", item, path)),
+            SessionEvent::BackendChanged(from) => {
+                emit.call(("session.backend_changed", item, from))
+            }
+            SessionEvent::Moved { from, followed } => {
+                emit.call(("session.moved", item, from, followed))
+            }
+        }
     }
 
     fn emit_terminal(&self, app: &App, event: &TerminalEvent) -> mlua::Result<()> {
@@ -909,6 +1045,14 @@ impl Runtime {
         api.get::<Function>("emit")?.call((name, table))
     }
 
+    pub fn projection_changed(&mut self) {
+        self.scene.refresh();
+    }
+    pub fn enqueue(&mut self, effect: Effect) {
+        if effect != Effect::None {
+            self.deferred.push_back(effect);
+        }
+    }
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
         let background_callback = matches!(msg, Msg::Timer | Msg::Process(..) | Msg::Net(..));
@@ -955,10 +1099,7 @@ impl Runtime {
                 .get(run.session.index())
                 .is_some_and(|s| !s.deleted && s.is_latest_run(*run))
         {
-            match self.lua.to_value(data) {
-                Ok(value) => self.emit_session(app, "session.signal", run.session.index(), value),
-                Err(error) => app.notify(format!("Lua · {error}")),
-            }
+            self.emit_session(app, run.session, SessionEvent::Signal(data));
         }
         let reported = match &msg {
             Msg::Agent(naive_client::AgentEvent::Directory { run, path }) => app
@@ -966,13 +1107,13 @@ impl Runtime {
                 .get(run.session.index())
                 .filter(|s| s.is_latest_run(*run) && s.setup.is_none() && !s.deleted)
                 .filter(|s| s.directory != std::path::Path::new(path))
-                .map(|s| (s.id.index(), path.clone())),
+                .map(|s| (s.id, path.clone())),
             _ => None,
         };
         let background = match &msg {
             Msg::Agent(naive_client::AgentEvent::Background { run, .. }) => {
                 let index = run.session.index();
-                app.sessions().get(index).map(|s| (index, s.background()))
+                app.sessions().get(index).map(|s| (s.id, s.background()))
             }
             _ => None,
         };
@@ -980,19 +1121,24 @@ impl Runtime {
         if background_callback {
             update.redraw = false;
         }
-        if let Some((index, before)) = background
-            && app.sessions()[index].background() != before
+        if let Some((id, before)) = background
+            && app.sessions()[id.index()].background() != before
         {
-            self.emit_session(app, "session.background", index, Value::Nil);
+            self.emit_session(app, id, SessionEvent::Background);
         }
-        if let Some((index, path)) = reported {
-            self.emit_session(app, "session.directory", index, Some(path));
+        if let Some((id, path)) = reported {
+            self.emit_session(app, id, SessionEvent::Directory(&path));
         }
         for (token, result) in app.take_moves() {
-            if let Ok(Some(moved)) = &result
-                && let Err(error) = self.emit_move(app, moved)
-            {
-                app.notify(format!("Lua · {error}"));
+            if let Ok(Some(moved)) = &result {
+                self.emit_session(
+                    app,
+                    moved.session,
+                    SessionEvent::Moved {
+                        from: &moved.from,
+                        followed: moved.followed,
+                    },
+                );
             }
             match self.finish_move(app, token, result.err()) {
                 Ok(Effect::None) => {}
@@ -1000,8 +1146,8 @@ impl Runtime {
                 Err(error) => app.notify(format!("Lua · {error}")),
             }
         }
-        if let Some((name, index, value)) = event {
-            self.emit_session(app, name, index, Some(value));
+        if let Some((id, event)) = event {
+            self.emit_session(app, id, event);
         }
         loop {
             for event in app.take_setup_events() {
@@ -1039,7 +1185,7 @@ impl Runtime {
                     );
                     (self.handle(app, event), background)
                 }
-                Effect::Agent(naive_client::Action::Submit(submit)) => {
+                Effect::Agent(naive_client::Action::Submit(submit)) if self.role.has_daemon() => {
                     let run = submit.run;
                     update.effect = Effect::None;
                     match self.begin_submit(app, submit) {
@@ -1076,13 +1222,13 @@ impl Runtime {
         }
         if let Some(start) = created_from {
             for index in start..app.sessions().len() {
-                self.emit_session(app, "session.create", index, Value::Nil);
+                self.emit_session(app, app.sessions()[index].id, SessionEvent::Create);
             }
         }
         if let Some(id) = app.current().map(|s| s.id)
             && previous.0.as_ref().map(|s| s.0) != Some(id)
         {
-            self.emit_session(app, "session.enter", id.index(), Value::Nil);
+            self.emit_session(app, id, SessionEvent::Enter);
         }
         update = self.process_submissions(app, update);
         update.persist |= previous != version(app);
@@ -1150,8 +1296,48 @@ impl Runtime {
         self.call(app, callback, args)
     }
 
-    /// Only Lua knows where a session should run.
-    fn prepare(&mut self, app: &mut App, id: SessionId) -> mlua::Result<Effect> {
+    pub fn list_importable(
+        &mut self,
+        app: &mut App,
+        cwd: PathBuf,
+        provider: String,
+        done: impl Fn(Result<Vec<naive_protocol::Importable>, String>) + 'static,
+    ) -> mlua::Result<()> {
+        let imports: Table = self
+            .lua
+            .globals()
+            .get::<Function>("require")?
+            .call("naive.import")?;
+        let callback = self.lua.create_function(move |_, items: Vec<Table>| {
+            let collect = || -> mlua::Result<_> {
+                let mut matches = vec![];
+                for item in items {
+                    if item.get::<String>("backend")? != provider
+                        || item.get::<PathBuf>("cwd")? != cwd
+                    {
+                        continue;
+                    }
+                    matches.push(naive_protocol::Importable {
+                        conversation: naive_client::ConversationRef {
+                            provider: provider.clone(),
+                            native_id: item.get("id")?,
+                        },
+                        cwd: naive_protocol::HostPath(cwd.clone()),
+                        title: item.get("title")?,
+                        updated_at: item.get::<Option<f64>>("updated")?.unwrap_or_default() as i64,
+                    });
+                }
+                Ok(matches)
+            };
+            done(collect().map_err(|e| e.to_string()));
+            Ok(())
+        })?;
+        let effect = self.call(app, imports.get("list")?, callback)?;
+        self.enqueue(effect);
+        Ok(())
+    }
+
+    pub fn prepare(&mut self, app: &mut App, id: SessionId) -> mlua::Result<Effect> {
         let project = app.sessions()[id.index()].project().to_owned();
         let callback = self.checkouts.get("prepare")?;
         self.call(app, callback, (id.index() + 1, project))
@@ -1286,12 +1472,14 @@ impl Runtime {
     fn create_session(&mut self, app: &mut App, open: &Table) -> mlua::Result<Effect> {
         let backend = open.get::<Option<String>>("backend")?;
         let new = naive_client::NewSession {
+            host: open.get("host")?,
             conversation: open.get::<Option<_>>("native_id")?.map(|native_id| {
                 naive_client::ConversationRef {
                     provider: backend.clone().unwrap_or_default(),
                     native_id,
                 }
             }),
+            stage: None,
             title: open.get("title")?,
             links: open.get::<Option<_>>("links")?.unwrap_or_default(),
             parent: open
@@ -1437,6 +1625,20 @@ impl Runtime {
                 };
                 self.call(app, callback, value.as_ref())
             }
+            UiEvent::SelectDocument(panel, range) => {
+                let Some(doc) = self.scene.document(panel) else {
+                    return Ok(Effect::None);
+                };
+                let Some((callback, motion)) = doc.drag(&self.lua, &range)? else {
+                    return Ok(Effect::None);
+                };
+                app.dispatch(Command::FocusPanel(panel));
+                self.call(app, callback, motion)
+            }
+            UiEvent::ReaderAction(id) => {
+                let run = self.modal.take_action(id)?;
+                self.call(app, run, ())
+            }
             UiEvent::ListKey(panel, keys) => {
                 let Some((callback, item)) = self.scene.list_key(app, panel, &keys) else {
                     return Ok(Effect::None);
@@ -1456,6 +1658,21 @@ impl Runtime {
             UiEvent::Projects => self.call(app, self.picker("projects")?, ()),
             UiEvent::NewSession => self.call(app, self.picker("new_session")?, ()),
             UiEvent::Modal(cmd, selection) => {
+                if let Some(ticket) = cmd.callback {
+                    let run = self.modal.take_action(ticket)?;
+                    let value = selection
+                        .map(|v| crate::modal::snapshot(&self.lua, v))
+                        .transpose()?;
+                    if let (Some(value), Some((start, end))) = (&value, cmd.span) {
+                        let range = self.lua.create_table()?;
+                        range.set("start", start)?;
+                        range.set("end", end)?;
+                        value.set("range", range)?;
+                        value.set("count", cmd.count.max(1))?;
+                        value.set("count_given", cmd.count != 0)?;
+                    }
+                    return self.call(app, run, value);
+                }
                 let args = crate::modal::Invocation {
                     list: app.focused_list().is_some(),
                     cmd,
@@ -1485,7 +1702,11 @@ impl Runtime {
             }
             UiEvent::Timer if self.wait_due() => Ok(Effect::None),
             UiEvent::Timer => {
-                let timer = self.lua.app_data_mut::<Vec<Timer>>().unwrap().pop();
+                let timer = self
+                    .lua
+                    .app_data_mut::<Vec<Timer>>()
+                    .unwrap()
+                    .pop_if(|timer| timer.due <= Instant::now());
                 match timer {
                     Some(timer) => self.call(app, timer.callback, ()),
                     None => Ok(Effect::None),
@@ -1493,6 +1714,22 @@ impl Runtime {
             }
             UiEvent::Process(id, event) => self.process(app, id, event),
             UiEvent::Net(id, event) => self.net(app, id, event),
+            UiEvent::ProjectResolved(host, path) => {
+                let resume = self
+                    .lua
+                    .globals()
+                    .get::<Table>("naive")?
+                    .get::<Table>("projects")?
+                    .get("resume")?;
+                self.call(app, resume, (host, path))
+            }
+            UiEvent::HostDiscovered(id, mut paths) => {
+                let Some(done) = self.discoveries.remove(&id) else {
+                    return Ok(Effect::None);
+                };
+                paths.sort_by_cached_key(|p| project_name(p).to_lowercase());
+                self.call(app, done, paths)
+            }
             UiEvent::Discovered(mut paths) => {
                 let Some(done) = self.discovery.take() else {
                     return Ok(Effect::None);
@@ -1650,7 +1887,7 @@ impl Runtime {
 
     fn apply(&mut self, app: &mut App, pending: Table) -> mlua::Result<Effect> {
         let float = pending.get::<Option<Table>>("float")?;
-        let discover = pending.get::<Option<Function>>("discover")?;
+        let discover = pending.get::<Option<Vec<Table>>>("discover")?;
         let open = pending.get::<Option<Table>>("open")?;
         let focus = pending.get::<Option<usize>>("focus")?;
         let draft = pending.get::<Option<Table>>("draft")?;
@@ -1817,7 +2054,7 @@ impl Runtime {
                 options: spec.get("options")?,
             });
             if app.backend(session) != from {
-                self.emit_session(app, "session.backend_changed", session.index(), Some(from));
+                self.emit_session(app, session, SessionEvent::BackendChanged(&from));
             }
             effect
         } else if let Some(choices) = options {
@@ -2119,7 +2356,7 @@ impl Runtime {
                 } else {
                     OpenIntent::Resume
                 };
-                app.resolve(open.get("path")?, intent)
+                app.resolve_on_host(open.get("path")?, intent, open.get("host")?)
             }
         } else {
             acted = false;
@@ -2151,18 +2388,27 @@ impl Runtime {
                 Some(session_id(app, id)?)
             });
         }
-        if let Some(name) = pending.get::<Option<String>>("connect")? {
-            self.deferred.push_back(Effect::Connect(name));
+        if let Some(connect) = pending.get::<Option<Table>>("connect")? {
+            self.deferred
+                .push_back(Effect::Connect(connect.get("name")?, connect.get("host")?));
         }
-        let effect = match discover {
-            Some(done) => {
-                self.discovery = Some(done);
-                app.discover()
+        if let Some(scans) = discover {
+            for spec in scans {
+                let done = spec.get("done")?;
+                let scan = if let Some(host) = spec.get::<Option<String>>("host")? {
+                    let (id, effect) = app.discover_on(host);
+                    self.discoveries.insert(id, done);
+                    effect
+                } else {
+                    self.discovery = Some(done);
+                    app.discover()
+                };
+                self.enqueue(scan);
             }
-            None => match load {
-                Some(load) => self.queue_history(app, load, None, effect),
-                None => effect,
-            },
+        }
+        let effect = match load {
+            Some(load) => self.queue_history(app, load, None, effect),
+            None => effect,
         };
         for (request, callbacks) in processes {
             if let ProcessRequest::Start(id, _) = request {
@@ -2329,6 +2575,8 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         stream_stdout: callbacks.stdout.is_some(),
         stream_stderr: callbacks.stderr.is_some(),
         binary: callbacks.binary,
+        foreground: spec.get("foreground")?,
+        service: spec.get("service")?,
     };
     Ok((ProcessRequest::Start(id, process), callbacks))
 }

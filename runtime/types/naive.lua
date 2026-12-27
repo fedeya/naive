@@ -5,7 +5,7 @@
 ---@alias Naive.Split "right"|"down"
 ---@alias Naive.SessionId integer One-based UI session ID.
 ---@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"|"request.decline"
----@alias Naive.Mapping (fun())|Naive.Command
+---@alias Naive.Mapping function|string
 ---Chooses the action for a key before the program receives it. Return nil to pass the key through.
 ---@alias Naive.KeyExpression fun(): Naive.Mapping?
 
@@ -80,9 +80,20 @@
 
 ---@alias Naive.Scope "draft"|"conversation"|"list"
 
+---@class Naive.MapOptions
+---@field desc? string
+---@field buffer? Naive.Document
+---@field default? boolean
+---@field expr? boolean
+---@field remap? boolean
+---@field repeat_ms? integer
+---@field scope? Naive.Scope Legacy adapters only.
+---@field target? "item"
+
 ---@class Naive.Keymap
----@field set (fun(mode: "n"|"x"|("n"|"x")[], keys: string, action: fun(ctx: Naive.DocumentAction), opts: {buffer: Naive.Document, target?: "item", desc?: string}))|(fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string, repeat_ms?: integer}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
----@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: Naive.Scope, buffer?: Naive.Document})
+---@field set fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, action: Naive.Mapping, opts?: Naive.MapOptions)
+---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: Naive.MapOptions)
+---@field after_setup fun(run: fun(buf: Naive.Document)): fun()
 ---@field hint fun(action: Naive.Mapping): string?
 
 ---Directories that hold `lua/`, `doc/` and other plugin files. The directory of init.lua comes first.
@@ -222,7 +233,7 @@
 ---@field draft fun(id: Naive.SessionId): string
 ---@field set_draft fun(id: Naive.SessionId, text: string, opts?: {undo?: boolean})
 ---@field options fun(backend?: string, overrides?: table<string,string>, session?: Naive.SessionId): Naive.SessionOption[] Preview backend choices or read the active session.
----@field connect fun(name: string) Request the backend catalog without switching sessions.
+---@field connect fun(name: string, opts?: {host?: string|false}) Request a catalog on the active host, a named mount or the primary (false).
 ---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
 
 ---Stable handles shared by the session, window, provider and event APIs.
@@ -309,16 +320,48 @@
 ---@field setup? fun(resource: Naive.WindowResource)
 ---@field on_close? fun(id: integer, state: table) Runs once per retired window.
 
+---@class Naive.DocumentSpan: Naive.Span
+---@field action? string Destination for on_link.
+
+---@class Naive.DocumentMedia
+---@field action? string Destination for clicks within the image.
+---@field width_px integer Positive pixel width.
+---@field height_px integer Positive pixel height.
+---@field max_rows integer Visual height limit from 1 to 1000.
+---@field max_columns? integer Width limit after the inset, from 1 to 1000. Defaults to 1000.
+---@field column? integer Zero-based starting column, clamped to the last available cell.
+---@field alt? string Single-line UTF-8 label exported once per media line.
+
 ---@class Naive.DocumentLine
+---@field media? Naive.DocumentMedia One logical stop at byte zero.
+---@field version? string|integer Include export metadata in selection validation.
 ---@field id string
----@field text string
+---@field text? string Supply text, spans or media.
+---@field spans? Naive.DocumentSpan[] Concatenated source with inline styles.
+---@field prefix? Naive.Span Decoration before the first display row.
+---@field continuation? Naive.Span Equal-width decoration for subsequent rows.
+---@field fill? Naive.Span One cell repeated across an empty line.
 ---@field style? Naive.Style
 
 ---@class Naive.DocumentItem
 ---@field id string
----@field lines Naive.DocumentLine[]
+---@field lines? Naive.DocumentLine[] Supply lines or markdown_table.
+---@field markdown_table? string One Markdown table. Row IDs start at "1". Tabs separate cells in each logical line.
+---@field parent? string ID of an earlier item.
+---@field folded? boolean Initial fold state in each reader.
+---@field foldable? boolean Set false to disable folding this item.
+---@field wrap_words? boolean Prefer breaks after spaces.
+---@field gutter? {open: Naive.Span, closed?: Naive.Span, leaf?: Naive.Span}
+---@field preview? Naive.Span Suffix on a folded one-row preview.
+
+---@class Naive.DocumentPatch
+---@field updated? Naive.DocumentItem[]
+---@field removed? string[]
+---@field moved? {id: string, index?: integer}[]
+---@field inserted? {item: Naive.DocumentItem, index?: integer}[]
 
 ---@class Naive.Document
+---@field patch fun(self: Naive.Document, base_rev: integer, ops: Naive.DocumentPatch): integer?
 ---@field key string
 ---@field resource Naive.WindowResource
 ---@field revision integer
@@ -327,12 +370,98 @@
 ---@class Naive.DocumentPosition
 ---@field item string
 ---@field line string
----@field byte integer Zero-based source byte.
+---@field byte integer Zero-based byte at a grapheme boundary in the logical line.
+---@field source_byte? integer Original zero-based Markdown byte (message-relative for streams) on a table character.
 
 ---@class Naive.DocumentTarget: Naive.DocumentPosition
 ---@field revision integer
 
+---@class Naive.DocumentReader
+---@field next_item fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, count: integer): Naive.DocumentPosition?
+---@field item_bounds fun(self: Naive.DocumentReader, item: string, count: integer): Naive.DocumentPosition?, Naive.DocumentPosition?
+---@field slice fun(self: Naive.DocumentReader, first: Naive.DocumentPosition, last: Naive.DocumentPosition): string
+---@field advance_bytes fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, bytes: integer): Naive.DocumentPosition?
+---@field find fun(self: Naive.DocumentReader, query: string, opts?: Naive.FindOptions): Naive.DocumentMatch? Search visible content without moving.
+
+---@class Naive.FindOptions
+---@field from? Naive.DocumentPosition|Naive.RestoredPosition Defaults to the cursor. A match there comes last.
+---@field backward? boolean
+---@field count? integer Take the nth match.
+---@field wrap? boolean Continue past the ends. Defaults to true.
+---@field case? "smart"|"ignore"|"match" Smart ignores case unless the query has an uppercase letter.
+
+---@class Naive.DocumentMatch: Naive.DocumentPosition
+---@field end_byte integer Exclusive end in the same line. Equal to `byte` on a media label.
+---@field wrapped boolean The search passed an end of the document.
+
+---@class Naive.HighlightOptions
+---@field case? "smart"|"ignore"|"match"
+---@field style? Naive.Style Defaults to `search`. The match at the cursor adds `.current`.
+---@field keep? boolean Stay on when the cursor moves.
+
+---@class Naive.SavedView Opaque.
+
+---@class Naive.RestoredPosition: Naive.DocumentPosition
+---@field gap? "before"|"after" The saved line is gone. It was before or after this one.
+
+---@class Naive.ReaderId Opaque. Unique to a reader until its mount goes away.
+
+---@class Naive.ReaderActions
+---@field id Naive.ReaderId
+---@field follow fun(self: Naive.ReaderActions, enabled?: boolean): boolean
+---@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition, opts?: {extend?: boolean, center?: boolean}) Extend keeps the selection. Center applies when the row is offscreen.
+---@field highlight fun(self: Naive.ReaderActions, query?: string, opts?: Naive.HighlightOptions) Mark the matches of a query, or nil to clear them.
+---@field save fun(self: Naive.ReaderActions): Naive.SavedView
+---@field restore fun(self: Naive.ReaderActions, saved: Naive.SavedView): Naive.RestoredPosition? Return the saved cursor, or the line next to it if its own is gone.
+---@field select fun(self: Naive.ReaderActions, range: table)
+---@field reveal fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition)
+---@field folded fun(self: Naive.ReaderActions, item: string): boolean
+---@field fold fun(self: Naive.ReaderActions, item: string, closed: boolean)
+
+---@class Naive.OperatorSnapshot
+---@field text string
+---@field source string
+---@field range {start: integer, ["end"]: integer} Zero-based, half-open byte offsets.
+---@field count integer
+---@field count_given boolean
+---@field register? string
+---@field kind "character"|"line"|"block"
+---@field revision integer
+---@field buffer? Naive.Document
+
+---@class Naive.RangeSource
+---@field buffer Naive.Document
+---@field revision integer
+---@field first Naive.DocumentPosition
+---@field last Naive.DocumentPosition
+---@field shape "character"|"line"|"block"
+---@field text string Plain text of the range.
+---@field lines {item: string, line: string, text: string}[] Whole logical lines that the range touches.
+
+---@class Naive.RangeOptions
+---@field export fun(source: Naive.RangeSource): string? Text for a yank or an operator. Anything but valid UTF-8 text cancels it.
+---@field validate? fun(source: Naive.RangeSource): boolean? Runs before the export. Anything but true cancels.
+
 ---@class Naive.DocumentAction
+---@field column? integer Panel column for a click.
+---@field selection? {anchor: Naive.DocumentPosition, head: Naive.DocumentPosition, shape: string}
+---@field reader Naive.ReaderActions
+---@field document Naive.DocumentReader
+---@field buffer Naive.Document
+---@field key string Qualified mount key for `naive.ui.document_action` and `document_row`.
+---@field cursor? Naive.DocumentPosition
+---@field anchor? Naive.DocumentPosition
+---@field top? Naive.DocumentPosition
+---@field revision integer
+---@field count integer
+---@field count_given boolean
+---@field mode "n"|"x"|"o"
+---@field register? string
+---@field motion fun(self: Naive.DocumentAction, to: Naive.DocumentPosition, shape: string, rule: string): table
+---@field range fun(self: Naive.DocumentAction, first: Naive.DocumentPosition, last: Naive.DocumentPosition, shape: string, rule: string, opts?: Naive.RangeOptions): table
+---@field operator string|fun(self: Naive.DocumentAction, run: fun(value: Naive.OperatorSnapshot), opts?: {default?: string}): table
+---@field no_target fun(self: Naive.DocumentAction): table
+---@field handled fun(self: Naive.DocumentAction): table
 ---@field buffer Naive.Document
 ---@field host integer|"root"
 ---@field window? Naive.Window
@@ -340,9 +469,17 @@
 ---@field target? Naive.DocumentTarget
 ---@field cursor? Naive.DocumentPosition
 ---@field anchor? Naive.DocumentPosition
+---@field shape? "character"|"line"|"block" Present during visual selection.
 ---@field top? Naive.DocumentPosition
 
+---@class Naive.MarkdownStream
+---@field resize fun(self: Naive.MarkdownStream, width: integer) Queue reflow at a positive column count.
+---@field append fun(self: Naive.MarkdownStream, text: string) Queue a UTF-8 delta.
+---@field poll fun(self: Naive.MarkdownStream, index?: integer): Naive.DocumentPatch?, boolean Returns the next patch and whether all queued input has been processed.
+---@field close fun(self: Naive.MarkdownStream) Discard pending work.
+
 ---@class Naive.Buffers
+---@field markdown fun(opts: {prefix: string, width: integer}): Naive.MarkdownStream
 ---@field get_or_create fun(resource: Naive.WindowResource, key: string): Naive.Document
 
 ---@class Naive.Placement
@@ -445,10 +582,12 @@
 
 ---@class Naive.Backends
 ---@field register fun(id: string, module: string)
----@field list fun(): string[] Registered IDs in alphabetical order.
+---@field list fun(host?: string): string[] Registered IDs in alphabetical order.
 ---@field setup fun(id: string, options: table<string, string|boolean>) Session choice defaults and boolean connection flags. The ID "*" covers every backend.
 
 ---@class Naive.ProcessOptions
+---@field foreground? boolean Give the local terminal to this command until it exits.
+---@field service? boolean Keep the daemon alive without blocking stop or restart.
 ---@field cwd? string Defaults to the current project.
 ---@field env? table<string, string> Added to the inherited environment.
 ---@field stdin_path? string Regular file relative to cwd or absolute. Mutually exclusive with stdin.
@@ -610,6 +749,33 @@
 ---@field title string Empty when the program sent only a body.
 ---@field body string
 
+---@class Naive.Register
+---@field text string
+---@field kind? string `character`, `line`, `block` or the name of an object. `character` by default.
+---@field session? integer
+---@field [string] any
+
+---@class Naive.Registers
+---@field get fun(name?: string): Naive.Register? Copy of a register from `a` to `z`. The unnamed one by default.
+---@field set fun(value: Naive.Register, name?: string) Store a copy in the unnamed register and an optional named one.
+
+---@class Naive.YankEvent
+---@field text string
+---@field kind string
+---@field register? string Nil for the unnamed register.
+---@field partial boolean A folded preview hid part of the text.
+---@field session integer
+---@field buffer? Naive.Document Absent outside documents.
+
+---@class Naive.PutEvent
+---@field value? Naive.Register Nil for an empty register.
+---@field register? string
+---@field before boolean
+---@field count integer
+---@field session integer
+---@field buffer Naive.Document
+---@field cancelled? boolean Skip the remaining listeners and the rest of the mapping.
+
 ---@class Naive.SelectionEvent
 ---@field text string Wrapped rows are joined and line numbers are left out.
 
@@ -678,6 +844,8 @@
 ---| (fun(name: "terminal.bell", callback: fun(event: Naive.TerminalEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "yank", callback: fun(event: Naive.YankEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "put", callback: fun(event: Naive.PutEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.start", callback: fun(event: Naive.StartEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "workspace.focus", callback: fun(event: {attached: boolean, focused: boolean}), opts?: Naive.ListenerOptions): fun())
@@ -713,7 +881,9 @@
 ---@field sleep fun(ms: integer) Suspend this action for a delay.
 ---@field g Naive.Settings
 ---@field keymap Naive.Keymap
+---@field motions table<string, function>
 ---@field modal Naive.Modal
+---@field registers Naive.Registers Shared by drafts, documents, conversations and lists.
 ---@field commands Naive.Commands
 ---@field tools Naive.Tools
 ---@field instructions Naive.Instructions
@@ -746,6 +916,9 @@
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
 ---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript
+---@field remote Naive.Remote
+---@field config_args string[] Flags selecting the local configuration.
+---@field socket? string Workspace socket in a running daemon.
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field keeps_agents boolean Whether running turns continue through naive.restart. Set after init.lua.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.

@@ -54,7 +54,7 @@ ui.buffer = require("naive.ui.buffer")
 ui.diff = require("naive.ui.diff")
 
 function ui.markdown(text, width, opts)
-  local lines = naive.markdown.layout(text, width, opts and opts.tail)
+  local lines = naive.markdown.layout(text, width, opts and opts.tail, opts and opts.logical)
   if opts and (opts.bold or opts.styles) then
     for _, line in ipairs(lines) do
       for _, part in ipairs(line) do
@@ -67,8 +67,8 @@ function ui.markdown(text, width, opts)
 end
 
 local input = constructor("input")
-function ui.input(spec)
-  if type(spec) == "string" then return require("naive.ui.prompt")(spec) end
+function ui.input(spec, initial, opts)
+  if type(spec) == "string" then return require("naive.ui.prompt")(spec, initial, opts) end
   if spec.conceal then
     local render = spec.conceal
     local node = {}

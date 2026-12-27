@@ -7,14 +7,21 @@ local M = {}
 ---@field type "event"|"request"|"reply"
 ---@field topic? string Of an event.
 ---@field method? string Of a request.
----@field id? integer Joins a reply to its request.
+---@field id? integer|string Joins a reply to its request.
 ---@field payload? unknown
 ---@field error? string Why a request failed.
+---@field unhandled? boolean No handler was registered on this peer.
 
 local combined = naive.role == "combined"
 ---@type table<string, function[]>, table<string, function>
 local listeners, handlers = {}, {}
----@type table<integer, fun(result: unknown, reason?: string)>
+local daemon = naive.role == "daemon"
+local peers = {}
+local function scope(name, host)
+  if host and not daemon then return #host .. ":" .. host .. name end
+  return ":" .. name
+end
+---@type table<integer, {done: function, targets?: table<string, boolean>}>
 local waiting = {}
 ---@type (fun(message: Naive.BridgeMessage, peer?: unknown))?
 local send
@@ -77,9 +84,9 @@ end
 
 ---@param topic string
 ---@param payload unknown
-local function deliver(topic, payload)
+local function deliver(topic, payload, ...)
   for _, listener in ipairs { table.unpack(listeners[topic] or {}) } do
-    local ok, err = pcall(tasks._invoke, listener, plain(payload))
+    local ok, err = pcall(tasks._invoke, listener, plain(payload), ...)
     if not ok then
       naive.defer(0, function()
         error(err, 0)
@@ -93,8 +100,12 @@ end
 ---@return boolean
 local function post(message, peer)
   if send then
+    if not daemon and peer and not peers[peer] then return false end
+    if daemon and (not next(peers) or peer and not peers[peer]) then
+      return false
+    end
     send(message, peer)
-  elseif queue then
+  elseif queue and not peer then
     queue[#queue + 1] = message
   else
     return false
@@ -106,12 +117,13 @@ end
 ---@param payload unknown
 ---@return unknown result
 ---@return string? reason
-local function run(method, payload)
-  local handler = handlers[method]
+---@return boolean? unhandled
+local function run(method, payload, ...)
+  local handler = handlers[scope(method, ...)]
   if not handler then
-    return nil, "Nothing answers " .. method
+    return nil, "Nothing answers " .. method, true
   end
-  local ok, result, reason = pcall(handler, payload)
+  local ok, result, reason = pcall(handler, payload, ...)
   if ok then
     ok, result = pcall(plain, result)
   end
@@ -125,32 +137,35 @@ end
 ---nobody hears it while none is connected.
 ---@param topic string
 ---@param payload? unknown Text, numbers, booleans, and tables of them.
-function M.emit(topic, payload)
+function M.emit(topic, payload, opts)
   named(topic, "a topic")
   payload = plain(payload)
   if combined then
-    return deliver(topic, payload)
+    return deliver(scope(topic), payload)
   end
-  post { type = "event", topic = topic, payload = payload }
+  post({ type = "event", topic = topic, payload = payload }, opts and opts.host)
 end
 
 ---Listen to what the other side emits. Each call runs as an action.
 ---@param topic string
----@param fn fun(payload: any)
+---@param fn fun(payload: any, peer?: string)
 ---@return fun() remove
-function M.on(topic, fn)
+function M.on(topic, fn, opts)
   named(topic, "a topic")
   assert(type(fn) == "function", "expected a listener")
+  topic = scope(topic, opts and opts.host)
   local list = listeners[topic] or {}
   listeners[topic] = list
-  local function entry(payload)
-    return fn(payload)
+  local function entry(...)
+    return fn(...)
   end
   list[#list + 1] = entry
   return function()
     for i, item in ipairs(list) do
       if item == entry then
-        return table.remove(list, i) and nil
+        table.remove(list, i)
+        if #list == 0 then listeners[topic] = nil end
+        return
       end
     end
   end
@@ -159,11 +174,12 @@ end
 ---Answer the calls of the other side. The function can wait. Return a value, or
 ---nil and a reason. An error also reaches the caller as a reason.
 ---@param method string
----@param fn fun(payload: any): unknown, string?
+---@param fn fun(payload: any, peer?: string): unknown, string?
 ---@return fun() remove
-function M.handle(method, fn)
+function M.handle(method, fn, opts)
   named(method, "a method")
   assert(type(fn) == "function", "expected a handler")
+  method = scope(method, opts and opts.host)
   assert(not handlers[method], "already handled: " .. method)
   handlers[method] = fn
   return function()
@@ -176,34 +192,48 @@ end
 ---Ask the other side. Without a callback, wait for the reply in a suspendable
 ---action. In a single process the callback can run before `call` returns, and
 ---across a connection it runs later, so do not depend on the order. Several
----clients can be connected, and then the first reply counts.
+---clients can be connected, and then the first handler to reply counts.
 ---@param method string
 ---@param payload? unknown
 ---@param done? fun(result: any, reason?: string)
+---@param peer? string|{host?: string} Target a client from the daemon or a mounted host from a client.
 ---@return any result
 ---@return string? reason
-function M.call(method, payload, done)
+function M.call(method, payload, done, peer)
+  assert(peer == nil or daemon and type(peer) == "string" or not daemon and type(peer) == "table", "only the daemon targets a client")
   named(method, "a method")
   assert(done == nil or type(done) == "function", "expected a reply callback")
   payload = plain(payload)
   if combined then
     if not done then
-      return run(method, payload)
+      local result, reason = run(method, payload)
+      return result, reason
     end
     tasks._invoke(function()
-      done(run(method, payload))
+      local result, reason = run(method, payload)
+      done(result, reason)
     end)
     return
   end
   if not done then
     return tasks.wait(function(resume)
-      M.call(method, payload, resume)
+      M.call(method, payload, resume, peer)
     end)
   end
+  if not daemon then peer = peer and peer.host end
   requests = requests + 1
   local id = requests
-  waiting[id] = done
-  if not post { type = "request", id = id, method = method, payload = payload } then
+  local targets
+  if daemon then
+    targets = {}
+    for client in pairs(peers) do
+      if not peer or client == peer then
+        targets[client] = true
+      end
+    end
+  end
+  waiting[id] = { done = done, targets = targets, host = not daemon and peer or nil }
+  if not post({ type = "request", id = id, method = method, payload = payload }, peer) then
     waiting[id] = nil
     done(nil, naive.role == "client" and "The connection was lost" or "No client is connected")
   end
@@ -214,14 +244,16 @@ end
 ---@generic V
 ---@param name string
 ---@param changed? fun(key: string|integer, value?: any) Runs in the clients.
----@return {get: (fun(key: string|integer): any), set: fun(key: string|integer, value?: any)}
+---@return {get: (fun(key: string|integer): any), set: fun(key: string|integer, value?: any), dispose: fun()}
 function M.shared(name, changed)
   local values = {}
   local S = {}
+  local remove, reload, disposed
   function S.get(key)
     return values[key]
   end
   function S.set(key, value)
+    assert(not disposed, "disposed " .. name)
     assert(naive.role ~= "client", "only the daemon writes " .. name)
     assert(type(key) == "string" or math.type(key) == "integer", "expected a text or integer key")
     values[key] = plain(value)
@@ -234,7 +266,7 @@ function M.shared(name, changed)
     end
   end
   if naive.role == "daemon" then
-    M.handle(name, function()
+    remove = M.handle(name, function()
       local entries = {}
       for key, value in pairs(values) do
         entries[#entries + 1] = { key = key, value = value }
@@ -248,15 +280,16 @@ function M.shared(name, changed)
         changed(entry.key, entry.value)
       end
     end
-    M.on(name, apply)
+    remove = M.on(name, apply)
     local function load()
+      local current = connection
       M.call(name, nil, function(entries)
-        if not entries then
+        if disposed or connection ~= current then
           return
         end
         local old = values
         values = {}
-        for _, entry in ipairs(entries) do
+        for _, entry in ipairs(entries or {}) do
           apply(entry)
         end
         for key in pairs(old) do
@@ -266,23 +299,89 @@ function M.shared(name, changed)
         end
       end)
     end
+    reload = load
     mirrors[#mirrors + 1] = load
     if send then
       load()
+    end
+  end
+  function S.dispose()
+    if disposed then return end
+    disposed = true
+    if remove then remove() end
+    if reload then
+      for i, load in ipairs(mirrors) do
+        if load == reload then
+          table.remove(mirrors, i)
+          break
+        end
+      end
+    end
+    local old = values
+    values = {}
+    if daemon then
+      for key in pairs(old) do
+        M.emit(name, { key = key })
+      end
+    elseif combined and changed then
+      for key in pairs(old) do
+        changed(key)
+      end
     end
   end
   return S
 end
 
 ---Fail the calls that a connection leaves without an answer.
-local function abandon()
-  local lost = waiting
-  waiting = {}
-  for _, done in pairs(lost) do
-    naive.defer(0, function()
-      done(nil, "The connection was lost")
-    end, true)
+local function abandon(peer)
+  for id, call in pairs(waiting) do
+    if peer and daemon then call.targets[peer] = nil end
+    if not peer or daemon and not next(call.targets) or call.host == peer then
+      waiting[id] = nil
+      naive.defer(0, function()
+        call.done(nil, "The connection was lost")
+      end, true)
+    end
   end
+end
+
+function M.remote(peer)
+  return peer ~= nil and (not peers[peer] or peers[peer].remote) or false
+end
+
+function M._host(host, connected)
+  assert(not daemon)
+  peers[host] = connected and {remote=true} or nil
+  if not connected then abandon(host) end
+end
+
+function M._peer(peer, connected, remote)
+  assert(daemon and send, "expected an attached daemon")
+  if connected then
+    assert(not peers[peer], "already connected")
+    peers[peer] = {remote=remote==true}
+  else
+    peers[peer] = nil
+    abandon(peer)
+  end
+end
+
+function M._focus(peer, uuid)
+  assert(peers[peer], "unknown client").focus = uuid
+end
+
+---Whether any connected client focuses this session or it is active locally in combined mode.
+---@param uuid string
+function M.focused(uuid)
+  if not uuid then return false end
+  if combined then
+    local session = naive.sessions.list({ uuid = uuid })[1]
+    return session ~= nil and session.active == true
+  end
+  for _, client in pairs(peers) do
+    if client.focus == uuid then return true end
+  end
+  return false
 end
 
 ---The host connects the other side here. `send` receives each message and, for a
@@ -295,6 +394,10 @@ function M._attach(to)
   assert(not combined, "a single process needs no connection")
   if send or not to then
     abandon()
+    peers = {}
+    if send and not daemon then
+      naive.emit("bridge.disconnect")
+    end
   end
   local pending = queue or {}
   send, queue = to, nil
@@ -309,23 +412,33 @@ function M._attach(to)
   for _, message in ipairs(pending) do
     to(message)
   end
-  return function(message, peer)
+  return function(message, peer, host)
+    if current ~= connection then return end
+    if not daemon then peer = host end
+    local client = peer and assert(peers[peer], "unknown peer")
+    local function live()
+      return current == connection and (not peer or peers[peer] == client)
+    end
     naive.defer(0, function()
-      if current ~= connection then
+      if not live() then
         return
       end
       if message.type == "event" then
-        deliver(message.topic, message.payload)
+        deliver(scope(message.topic, peer), message.payload, peer)
       elseif message.type == "request" then
-        local result, reason = run(message.method, message.payload)
-        if current == connection then
-          post({ type = "reply", id = message.id, payload = result, error = reason }, peer)
+        local result, reason, unhandled = run(message.method, message.payload, peer)
+        if live() then
+          post({ type = "reply", id = message.id, payload = result, error = reason, unhandled = unhandled }, peer)
         end
       else
-        local done = waiting[message.id]
-        waiting[message.id] = nil
-        if done then
-          done(message.payload, message.error)
+        local call = waiting[message.id]
+        if call and (daemon and call.targets[peer] or not daemon and call.host == peer) then
+          if daemon and message.unhandled then
+            call.targets[peer] = nil
+            if next(call.targets) then return end
+          end
+          waiting[message.id] = nil
+          call.done(message.payload, message.error)
         end
       end
     end, true)

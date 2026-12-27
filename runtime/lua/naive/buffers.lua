@@ -1,7 +1,41 @@
 return function(lent, entry_for)
   local api, ui = {}, naive.ui
+  local events = require("naive.events")
+  function api.markdown(opts)
+    lent.outside_render("naive.buffers.markdown")
+    local worker = lent.markdown_stream(opts)
+    return {
+      append = function(_, text)
+        lent.outside_render("appending Markdown")
+        worker:append(text)
+      end,
+      resize = function(_, width)
+        lent.outside_render("resizing Markdown")
+        worker:resize(width)
+      end,
+      poll = function(_, index)
+        lent.outside_render("publishing Markdown")
+        return worker:poll(index or 1)
+      end,
+      close = function()
+        lent.outside_render("closing Markdown")
+        worker:close()
+      end,
+    }
+  end
+  local keys = lent.reader_keys
+  require("naive.text_keys")(keys)
+  keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
+  keys.motions.za = "fold"
+  keys.operators.d, keys.operators.c = "delete", "change"
   local models = setmetatable({}, { __mode = "k" })
   local slots, presented, serial = {}, {}, 0
+
+  function lent.reader_frame(generation)
+    for _, frame in pairs(presented) do
+      if generation == frame.generation and frame.valid() then return frame end
+    end
+  end
 
   local function model(buffer)
     local data = assert(models[buffer], "unknown buffer")
@@ -15,26 +49,48 @@ return function(lent, entry_for)
   end
 
   local function replace(buffer, items)
-    local data, snapshot, seen = model(buffer), {}, {}
-    for _, item in ipairs(items) do
-      local key, lines, ids = id(item.id), {}, {}
-      assert(not seen[key], "duplicate item ID")
-      seen[key] = true
-      for _, line in ipairs(item.lines) do
-        local name = id(line.id)
-        assert(not ids[name], "duplicate line ID")
-        ids[name] = true
-        assert(type(line.text) == "string" and utf8.len(line.text) and not line.text:find("[\r\n]"),
-          "expected a UTF-8 source line")
-        assert(line.style == nil or type(line.style) == "string", "expected a highlight name")
-        lines[#lines + 1] = { id = name, text = line.text, style = line.style }
-      end
-      assert(#lines > 0, "expected at least one line")
-      snapshot[#snapshot + 1] = { id = key, lines = lines }
-    end
-    data.items, data.revision = snapshot, data.revision + 1
+    local data = model(buffer)
+    data.revision = data.store:replace(items)
+    data.replaced = data.revision
     ui.redraw()
     return data.revision
+  end
+
+  local function patch(buffer, base, ops)
+    local data = model(buffer)
+    if math.type(base) ~= "integer" or base ~= data.revision then return nil end
+    local revision = data.store:patch(base, ops)
+    if revision then
+      data.revision = revision
+      ui.redraw()
+    end
+    return revision
+  end
+
+  local hooks, waiting = {}, {}
+  function naive.keymap.after_setup(run)
+    lent.outside_render("naive.keymap.after_setup")
+    assert(type(run) == "function")
+    local hook = { run = run }
+    hooks[#hooks + 1] = hook
+    for buffer, data in pairs(models) do
+      if data.ready and not data.entry.disposed then run(buffer) end
+    end
+    return function()
+      lent.outside_render("removing a keymap setup hook")
+      hook.run = nil
+    end
+  end
+
+  function lent.finish_buffers(value)
+    for _, buffer in ipairs(waiting) do
+      if not models[buffer].entry.disposed then
+        for _, hook in ipairs(hooks) do if hook.run then hook.run(buffer) end end
+        models[buffer].ready = true
+      end
+    end
+    waiting = {}
+    return value
   end
 
   function api.get_or_create(resource, key)
@@ -42,223 +98,475 @@ return function(lent, entry_for)
     assert(not entry.disposed, "resource disposed")
     entry.buffers = entry.buffers or {}
     if entry.buffers[id(key)] then return entry.buffers[key] end
-    local data = { entry = entry, resource = resource, key = key, items = {}, revision = 0,
-      replace = replace, maps = { n = {}, x = {} } }
+    local data = { entry = entry, resource = resource, key = key, store = lent.document_store(), patch = patch, revision = 0,
+      replace = replace, maps = { n = {}, x = {}, o = {} } }
     local buffer = setmetatable({}, {
       __index = function(_, name)
-        if name == "resource" or name == "key" or name == "revision" or name == "replace" then return data[name] end
+        if name == "resource" or name == "key" or name == "revision" or name == "replace" or name == "patch" then return data[name] end
       end,
       __newindex = function() error("read-only buffer handle") end,
     })
+    waiting[#waiting + 1] = buffer
     models[buffer], entry.buffers[key] = data, buffer
     return buffer
   end
 
-  function api._map(mode, keys, callback, opts)
+  function api._map(mode, keys, callback, opts, motion)
+    lent.outside_render("changing buffer mappings")
     local data = model(opts.buffer)
-    assert(not callback or type(callback) == "function", "expected a function")
+    assert(not opts.expr or type(callback) == "function", "expr mappings require a function")
     assert(not opts.target or opts.target == "item", "expected item target")
     local printable = keys:gsub("<leader>", "")
-    assert(keys ~= "" and not keys:find("%c") and (keys == "<CR>" or not printable:find("<[^>]+>")),
-      "expected printable keys, <leader> or <CR>")
+    assert(keys ~= "" and not keys:find("%c") and (keys == "<CR>" or keys == "<Tab>" or not printable:find("<[^>]+>")),
+      "expected printable keys, <leader>, <Tab> or <CR>")
     local modes = type(mode) == "table" and mode or { mode }
     assert(#modes > 0, "expected at least one mode")
-    for _, name in ipairs(modes) do assert(data.maps[name], "expected n or x") end
+    for _, name in ipairs(modes) do assert(data.maps[name], "expected n, x or o") end
     for _, name in ipairs(modes) do
       local layer = data.maps[name]
-      layer[keys] = callback and { callback = callback, target = opts.target }
+      layer[keys] = callback and { [2] = callback, motion = motion, target = opts.target, expr = opts.expr, remap = opts.remap, [3] = opts.desc }
       data.map_revision = (data.map_revision or 0) + 1
     end
     ui.redraw()
   end
 
+  local mount
   function ui.document(spec)
     id(spec.key)
     model(spec.buffer)
-    spec.kind = "document"
+    spec.kind, spec._mount = "document", mount
     return spec
   end
 
   local function position(row)
-    if row then return { item = row.item, line = row.line, byte = row.byte } end
+    if row then return { item = row.item, line = row.line, byte = row.byte, source_byte = row.source_byte } end
   end
 
-  local function layout(data, width, folds)
-    local rows, by_id, lines = {}, {}, {}
-    for _, item in ipairs(data.items) do
-      local item_lines = {}
-      lines[item.id] = item_lines
-      for n, line in ipairs(item.lines) do
-        if n > 1 and folds[item.id] then break end
-        local wraps = lent.wrap_source(line.text, width)
-        item_lines[line.id] = wraps
-        for _, row in ipairs(wraps) do
-          serial = serial + 1
-          row.item, row.line, row.style = item.id, line.id, line.style
-          row.id, row.index = serial, #rows + 1
-          rows[row.index], by_id[serial] = row, row
-        end
-      end
-    end
-    return { revision = data.revision, width = width, rows = rows, by_id = by_id, lines = lines }
-  end
-
-  local function locate(view, pos)
-    local item = pos and view.lines[pos.item]
-    local wraps = item and item[pos.line]
-    if not wraps then return end
-    local lo, hi = 1, #wraps
-    while lo < hi do
-      local mid = (lo + hi + 1) // 2
-      if wraps[mid].byte <= pos.byte then lo = mid else hi = mid - 1 end
-    end
-    return wraps[lo].index
-  end
-
-  local function copy(rows)
+  local function copy(view, rows)
     local text, previous = {}, nil
     for _, row in ipairs(rows) do
       if previous and (previous.item ~= row.item or previous.line ~= row.line) then text[#text + 1] = "\n" end
-      text[#text + 1], previous = row.text, row
+      local source = view:line(row.number).text
+      if row.row_index or row.mapped then
+        if not previous or previous.number ~= row.number then text[#text + 1] = source end
+        previous = row
+      else
+        local following = view:row(row.index + 1)
+        local last = following and following.number == row.number and following.byte or #source
+        text[#text + 1], previous = source:sub(row.byte + 1, last), row
+      end
     end
     return table.concat(text)
   end
 
-  function ui._document(node, host, key, width, height, cursor, anchor, wheel)
+  local updates = setmetatable({}, { __mode = "k" })
+  local policies = setmetatable({}, { __mode = "k" })
+
+  local function same(a, b)
+    return a.item == b.item and a.line == b.line and a.byte == b.byte
+  end
+
+  local function spans(policy, a, b, shape)
+    return policy.shape == shape
+      and (same(a, policy.first) and same(b, policy.last) or same(a, policy.last) and same(b, policy.first))
+  end
+
+  local function exported(text)
+    if type(text) == "string" and utf8.len(text) then return text end
+  end
+
+  function lent.commit_reader(ctx)
+    local change = updates[ctx]
+    if not change then return end
+    updates[ctx] = nil
+    local reader = change.reader
+    local ready = change.live or function() return reader:valid() end
+    if change.cursor and ready() then
+      change.motion = {
+        cursor = change.cursor, find = reader:state().find,
+        extend = change.extend, center = change.center,
+      }
+    end
+    if change.saved then
+      policies[reader], change.saved = change.saved.policy, change.saved.native
+    end
+    if change.motion then policies[reader] = nil end
+    reader:commit(change)
+  end
+
+  local function find(reader)
+    if type(reader) ~= "table" then return presented[reader] end
+    for _, frame in pairs(presented) do
+      if frame.id == reader then return frame end
+    end
+  end
+
+  function ui.document_row(reader, target)
+    local frame = find(reader)
+    if not frame or not frame.reader.top then return end
+    local index
+    if type(target) == "table" then
+      index = frame.native:row_of(target)
+    else
+      local first = frame.native:bounds(target, 1)
+      index = first and frame.native:locate(first)
+    end
+    if not index then return end
+    local offset = index - frame.reader.top.index
+    if offset >= 0 and offset < frame.height then
+      return { x = frame.x, y = frame.y + offset, width = frame.width }
+    end
+  end
+
+  ---Positions refer to the frame on screen, also while cursor changes of an
+  ---earlier action wait for the next one. Content must be current.
+  function ui.document_action(target, run)
+    lent.outside_render("naive.ui.document_action")
+    assert(lent.pending(), "call this function from an action callback")
+    assert(type(run) == "function", "expected a function")
+    local frame = find(target)
+    if not frame then return false end
+    if not frame.live() then return false, "stale" end
+    local ctx = frame.context(frame.live)
+    ctx.mode, ctx.count, ctx.count_given = ctx.anchor and "x" or "n", 1, false
+    run(lent.key_context(ctx))
+    if not frame.live() then return false, "stale" end
+    lent.commit_reader(ctx)
+    ui.redraw()
+    return true
+  end
+
+  ---A reader keeps its identity until its slot is released.
+  local function retain(slot, frame)
+    local buffer = frame.buffer
+    slot.ids[buffer] = slot.ids[buffer] or {}
+    slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
+  end
+
+  function mount(node, host, key, opts)
     local buffer = node.buffer
     local data = model(buffer)
     local slot = slots[key]
-    local prior = slot and slot.readers[buffer] or {}
-    local folds, view = prior.folds or {}, prior.layout
+    local prior = slot and slot.readers[buffer]
+    local jump = node.navigate
+    if jump and jump.from and slot and (not prior or prior:requested(jump)) and slot.readers[jump.from] then
+      prior, opts.transfer = slot.readers[jump.from], true
+    end
+    opts.follow, opts.navigate, opts.filter = node.follow, jump, node.filter
+    local view = lent.mount_reader(data.store, prior, opts)
+    local reader = view:state()
+    local policy = prior and policies[prior]
+    if policy and reader.anchor and not reader.moved then policies[view] = policy end
+    local at, start = reader.cursor and reader.cursor.index, reader.anchor and reader.anchor.index
     local active = presented[key]
-    if not active or active.buffer ~= buffer or prior.fold_changed or not view or view.width ~= width or view.revision ~= data.revision then
-      view = layout(data, width, folds)
-    end
-    local rows = view.rows
-    local old, mark = prior.cursor, prior.anchor
-    if prior.layout and prior.layout.by_id[cursor] then
-      if cursor ~= prior.selected then old = prior.layout.by_id[cursor] end
-      if anchor ~= prior.marked then mark = prior.layout.by_id[anchor] end
-    end
-    local at, start = locate(view, old), locate(view, mark)
-    local function clamp(pos, index)
-      if not index then return end
-      local row = rows[index]
-      if pos.byte == row.byte then return row end
-      local result = position(row)
-      result.byte = row.byte + lent.source_byte(row.text, pos.byte - row.byte)
-      return result
-    end
-    if at then old = clamp(old, at) end
-    mark = clamp(mark, start)
-    if not at then
-      start = nil
-      if old and view.lines[old.item] then
-        for i, row in ipairs(rows) do
-          if row.item == old.item then at = i break end
-        end
-      end
-      at = at or math.min(prior.index or 1, #rows)
-      old = rows[at]
-    end
-    local last_top = math.max(1, #rows - height + 1)
-    local previous_top = locate(view, prior.top)
-    local top = math.min(previous_top or 1, last_top)
-    local scrolling = wheel and wheel ~= 0
-    if scrolling then top = math.max(1, math.min(last_top, top + wheel)) end
-    if start and (scrolling or (prior.scrolled and cursor == prior.selected)) then
-      scrolling = true
-    elseif scrolling and at > 0 then
-      at = math.max(top, math.min(top + height - 1, at))
-      old = rows[at]
-    else
-      top = math.max(1, math.min(top, at), at - height + 1)
-    end
-    local origin = top == previous_top and clamp(prior.top, top) or rows[top]
-    local reader = {
-      cursor = position(old), anchor = start and position(mark), top = position(origin), index = at,
-      selected = rows[at] and rows[at].id, marked = start and rows[start].id, layout = view, folds = folds, scrolled = scrolling and start ~= nil,
-    }
     serial = serial + 1
-    local generation = active and active.buffer == buffer and active.revision == data.revision
-      and active.map_revision == data.map_revision
+    local generation = active and active.buffer == buffer and active.valid()
       and active.reader.selected == reader.selected and active.reader.marked == reader.marked
-      and active.reader.layout == view and active.generation or serial
+      and not opts.wheel and active.reader.shape == reader.shape
+      and active.reader.token == reader.token and active.generation or serial
+    local drag_id = active and active.buffer == buffer and active.replaced == data.replaced
+      and active.map_revision == data.map_revision and active.filter == node.filter
+      and not opts.wheel and active.drag_id or serial
     local frame = {
+      drag_id = drag_id, replaced = data.replaced, filter = node.filter,
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
+      x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
-    local spec = {
-      generation = generation, items = rows, active = reader.selected, anchor = reader.marked,
-      keys = {}, normal_keys = {}, visual_keys = {}, top = top - 1, document = frame,
-    }
-    function spec.render(row)
-      return { { ui.span(row.text, row.style) } }
+    function frame.publish()
+      retain(slots[key], frame)
+      presented[key] = frame
     end
-
-    local function valid()
+    frame.native = view
+    function frame.row(i) return view:row(i) end
+    local spec = setmetatable({ document = frame }, {
+      __index = function(_, k) if k == "items" then return view:rows() end end,
+    })
+    local function current()
       return presented[key] == frame and frame.revision == data.revision
         and frame.map_revision == data.map_revision and not data.entry.disposed
     end
-    function spec.copy(selected)
-      if valid() then return copy(selected) end
+    local function valid() return view:valid() and current() end
+    function frame.live() return view:settled() and current() end
+    local function covered(a, b)
+      local lines = {}
+      for n = math.min(a, b), math.max(a, b) do
+        local line = view:line(n)
+        lines[#lines + 1] = { item = line.item, line = line.line, text = line.text }
+      end
+      return lines
     end
-    local function invoke(mapping, row)
-      if not valid() or not mapping then return end
-      if mapping.target and (not row or row.id ~= reader.selected) then return end
-      local win = host and naive.windows.get(host)
-      if host and not win then return end
+    local function export(a, b)
+      local text = node.export_lines(covered(a, b))
+      if valid() then return exported(text) end
+    end
+    local function structured(range, low, high, shape, text)
+      local source = {
+        buffer = buffer, revision = frame.revision, first = position(range.first), last = position(range.last),
+        shape = shape, text = text, lines = covered(view:row(low).number, view:row(high).number),
+      }
+      if range.validate and range.validate(source) ~= true then return end
+      if not valid() then return end
+      local result = range.export(source)
+      if valid() then return exported(result) end
+    end
+    local function export_selection(policy, text)
+      if not spans(policy, reader.anchor, reader.cursor, reader.shape) then return end
+      if not view:covers(policy.view, policy.first, policy.last) then return end
+      return structured(policy.range, math.min(at, start), math.max(at, start), reader.shape, text)
+    end
+    function spec.copy(selected)
+      if not valid() then return end
+      if reader.anchor and selected[1] and selected[1].index == math.min(at, start)
+        and selected[#selected].index == math.max(at, start) then
+        if policies[view] then return export_selection(policies[view], view:copy()) end
+        if node.export_lines and reader.shape == "line" then return export(view:row(at).number, view:row(start).number) end
+        return view:copy()
+      end
+      return copy(view, selected)
+    end
+    frame.valid, frame.maps = valid, data.maps
+    function frame.context(live)
+      local valid = live or valid
       local target = position(reader.cursor)
       if target then target.revision = frame.revision end
-      mapping.callback { buffer = buffer, host = host or "root", window = win, mount = node.key,
-        target = target, cursor = position(reader.cursor), anchor = position(reader.anchor), top = position(reader.top) }
+      local win = host and lent.windows and naive.windows.get(host)
+      local doc = {}
+      function doc:next_item(p, count)
+        assert(valid(), "stale document")
+        return view:next_item(p, count)
+      end
+      function doc:item_bounds(item, count)
+        assert(valid(), "stale document")
+        return view:bounds(item, count or 1)
+      end
+      function doc:slice(a, z)
+        assert(valid(), "stale document")
+        return view:slice(a, z)
+      end
+      function doc:advance_bytes(p, bytes)
+        assert(valid(), "stale document")
+        assert(math.type(bytes) == "integer", "invalid offset")
+        return view:advance(p, bytes)
+      end
+      function doc:find(query, opts)
+        assert(valid(), "stale document")
+        return view:search(query, opts or {}, opts and opts.from)
+      end
+      local function offset(p)
+        assert(valid(), "stale document")
+        return view:offset(p)
+      end
+      local ctx = { buffer = buffer, host = host or "root", window = win, mount = node.key,
+        key = key, revision = frame.revision, document = doc, target = target, shape = reader.shape,
+        cursor = position(reader.cursor), anchor = position(reader.anchor), top = position(reader.top) }
+      local access = { id = frame.id }
+      local function writable()
+        assert(valid() and lent.pending(), "expected an active reader action")
+        if not updates[ctx] then updates[ctx] = { reader = view, live = live } end
+        return updates[ctx]
+      end
+      function access:move(pos, opts)
+        local change = writable()
+        offset(pos)
+        change.cursor, access.result = position(pos), nil
+        change.extend, change.center = opts and opts.extend, opts and opts.center
+        change.cursor.index = view:locate(pos)
+      end
+      function access:save()
+        assert(valid(), "stale document")
+        return { reader = frame.id, native = view:save(), policy = policies[view] }
+      end
+      function access:restore(saved)
+        local change = writable()
+        assert(type(saved) == "table" and saved.native and saved.reader == frame.id, "expected a saved view of this reader")
+        change.saved, change.cursor, change.highlight, access.result = saved, nil, nil, nil
+        local at, gap = view:saved_cursor(saved.native)
+        local origin = position(at)
+        if origin then origin.gap = gap end
+        return origin
+      end
+      function access:highlight(query, opts)
+        local change = writable()
+        change.highlight = false
+        if query ~= nil then
+          view:check_highlight(query, opts or {})
+          change.highlight = { query = query, case = opts and opts.case, style = opts and opts.style, keep = opts and opts.keep }
+        end
+      end
+      function access:select(range)
+        assert(not live, "select a range from a key mapping")
+        local change = writable()
+        assert(range.kind == "range", "expected ctx:range")
+        change.cursor, access.result = nil, range
+      end
+      function access:reveal(pos)
+        local change = writable()
+        offset(pos)
+        change.reveal = position(pos)
+        change.reveal.index = view:locate(pos)
+      end
+      function access:folded(item)
+        assert(valid() and view:first(item), "unknown or stale item")
+        local change = updates[ctx]
+        if change and change.folds and change.folds[item] ~= nil then return change.folds[item] end
+        return (view:fold(item))
+      end
+      function access:fold(item, closed)
+        local change = writable()
+        assert(view:first(item) and type(closed) == "boolean", "expected item and fold state")
+        local _, foldable = view:fold(item)
+        if not foldable then return end
+        change.folds = change.folds or {}
+        change.folds[item] = closed
+      end
+      function access:follow(value)
+        assert(valid(), "stale document")
+        if value ~= nil then
+          assert(type(value) == "boolean", "expected a follow state")
+          writable().follow = value
+        end
+        if updates[ctx] and updates[ctx].follow ~= nil then return updates[ctx].follow end
+        return reader.follow
+      end
+      ctx.reader = access
+      return ctx, offset
     end
     function spec.on_activate(row, column)
       if not valid() then return end
       if not row then return end
-      if column then ui.set_cursor(key, row.id); return row.id end
+      if column then
+        local link = node.on_link and view:link(row.id, column)
+        if link then
+          node.on_link(link, row, column)
+          return
+        end
+        ui.set_cursor(key, row.id)
+        local mapping = data.maps.n["<CR>"]
+        if node.activate_on_click and not reader.marked and mapping and mapping.target then
+          frame.enter(mapping, row, column)
+          return
+        end
+        return row.id
+      end
       local focused = ui.cursor()
       if focused and focused.list == key and focused.id == row.id and row.id == reader.selected then
         if focused.anchor ~= reader.marked then return end
-        invoke(data.maps[reader.marked and "x" or "n"]["<CR>"], row)
+        local mapping = data.maps[reader.marked and "x" or "n"]["<CR>"]
+        if mapping then frame.enter(mapping) end
       end
     end
 
-    spec.keys["<CR>"] = spec.on_activate
+    frame.activate = spec.on_activate
 
-    local function move(row, step)
-      local wraps = view.lines[row.item][row.line]
-      local edge = step < 0 and wraps[1] or wraps[#wraps]
-      local adjacent = rows[edge.index + step]
-      if not adjacent then return row.id end
-      return view.lines[adjacent.item][adjacent.line][1].id
+    local apply
+    function frame.drag(motion)
+      if not valid() then return end
+      policies[view] = nil
+      motion.kind, motion.find = motion.shape, reader.find
+      motion.anchor, motion.shape = nil, nil
+      apply(motion)
     end
-    local defaults = {
-      j = function(row) return move(row, 1) end,
-      k = function(row) return move(row, -1) end,
-      za = function(row)
-        folds[row.item] = not folds[row.item]
-        reader.fold_changed = true
-      end,
-    }
-    local bound = {}
-    local function bind(keys)
-      if keys == "<CR>" or bound[keys] then return end
-      bound[keys] = true
-      local sequence = keys:gsub("<leader>", function() return naive.g.mapleader end)
-      spec.keys[sequence] = function(row)
-        if not valid() then return end
-        local visual = ui.cursor().anchor ~= nil
-        local mapping = data.maps[visual and "x" or "n"][keys]
-        if mapping then invoke(mapping, row)
-        elseif defaults[keys] and row then return defaults[keys](row) end
+
+    function spec.input(sequence, row, operator, resume, range)
+      if not valid() or row and row.id ~= reader.selected then return end
+      local result = lent.source_input(view, sequence)
+      if not valid() then return end
+      if sequence == "za" or result and result.fold then
+        row = view:row(at)
+        if not row then return end
+        local closed, foldable = view:fold(row.item)
+        if not foldable then return end
+        view:commit { folds = { [row.item] = not closed } }
+        if resume then resume() end
+        return
       end
-      if data.maps.n[keys] or defaults[keys] then spec.normal_keys[#spec.normal_keys + 1] = sequence end
-      if data.maps.x[keys] or defaults[keys] then spec.visual_keys[#spec.visual_keys + 1] = sequence end
+      if result then apply(result, operator, resume, range) end
     end
-    for keys in pairs(defaults) do bind(keys) end
-    for keys in pairs(data.maps.n) do bind(keys) end
-    for keys in pairs(data.maps.x) do bind(keys) end
+
+    function apply(result, operator, resume, range)
+      if result.put then
+        if not events.listening("put") then return end
+        local event = naive.dispatch("put", {
+          value = naive.registers.get(result.register), register = result.register,
+          before = result.before, count = result.put, session = naive.windows.session(), buffer = buffer,
+        })
+        if resume and not event.cancelled then resume() end
+        return
+      end
+      if not result.cursor then view:find(result.find); return end
+      local policy = range and range.export and range
+      local selected = reader.anchor and policies[view]
+      local last_row = result.last_row
+      if result.text and (policy or selected) then
+        if policy then
+          local low, high, stop = view:locate(policy.first), view:locate(policy.last), policy.last.byte
+          if low > high then low, high, stop = high, low, policy.first.byte end
+          if policy.rule == "exclusive" and result.kind == "character" and stop == 0 then high = high - 1 end
+          last_row = last_row or math.max(low, high)
+          result.text = structured(policy, low, last_row, result.kind, result.text)
+        else
+          last_row = math.max(at, start)
+          result.text = export_selection(selected, result.text)
+        end
+        if not result.text then return end
+      elseif result.last_row and node.export_lines then
+        result.text = export(view:row(result.cursor.index).number, view:row(result.last_row).number)
+        if not result.text then return end
+      end
+      local partial = false
+      if not operator and last_row then
+        for i = result.cursor.index, last_row do
+          if view:row(i).preview then partial = true; break end
+        end
+      end
+      local motion = result
+      if operator and result.text then
+        motion = { shape = result.shape, find = result.find, goal = result.goal, display = result.display }
+      end
+      motion.cursor, motion.anchor = result.cursor, result.anchor
+      if operator and result.text then
+        operator(result)
+        if valid() then view:commit { motion = motion } end
+        return
+      end
+      if result.anchor and (policy or selected) then
+        local first, last = position(view:row(result.anchor.index)), position(view:row(result.cursor.index))
+        first.byte, last.byte = result.anchor.byte, result.cursor.byte
+        if policy then
+          policies[view] = { range = policy, view = view, first = first, last = last, shape = result.shape }
+        elseif range and range.kind == "range"
+          or not spans({ first = reader.anchor, last = reader.cursor, shape = reader.shape }, first, last, result.shape) then
+          policies[view] = nil
+        end
+      end
+      view:commit { motion = motion }
+      if result.text then
+        local session = naive.windows.session()
+        naive.registers.set({ text = result.text, kind = result.kind, session = session }, result.register)
+        naive.emit("yank", {
+          text = result.text, kind = result.kind, register = result.register, partial = partial,
+          session = session, buffer = buffer,
+        })
+        result.text = nil
+      end
+      if resume then resume() end
+    end
+
+    frame.input = spec.input
+    function frame.enter(mapping, row, column)
+      local cb = mapping[2]
+      if type(cb) ~= "function" then return end
+      local ctx = frame.context()
+      if row then
+        ctx.column = column
+        ctx.cursor, ctx.target = position(row), position(row)
+        ctx.target.revision = frame.revision
+      end
+      ctx.mode, ctx.count, ctx.count_given = reader.marked and "x" or "n", 1, false
+      cb(lent.key_context(ctx))
+      if valid() then lent.commit_reader(ctx) end
+    end
     return spec
   end
 
@@ -267,8 +575,10 @@ return function(lent, entry_for)
     for _, frame in ipairs(frames) do
       local key, host = frame.key, frame.host
       local slot = slots[key]
-      if not slot or slot.resource ~= live[host] then slot = { host = host, resource = live[host], readers = {} } end
-      slot.readers[frame.buffer] = frame.reader
+      if not slot or slot.resource ~= live[host] then
+        slot = { host = host, resource = live[host], readers = {}, ids = {} }
+      end
+      retain(slot, frame)
       slots[key], presented[key] = slot, frame
       visible[frame.buffer.resource] = true
     end
@@ -290,7 +600,7 @@ return function(lent, entry_for)
   local function dispose(entry)
     for _, buffer in pairs(entry.buffers or {}) do
       local data = models[buffer]
-      data.maps, data.items = {}, {}
+      data.maps, data.store = {}, nil
     end
     entry.buffers = nil
   end

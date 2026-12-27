@@ -6,7 +6,7 @@ local function refresh()
   local snapshot = current
   if not snapshot then return end
   local function git(args, done)
-    naive.host.system({ "git", table.unpack(args) }, { cwd = snapshot.cwd, timeout = 2000 }, function(result)
+    naive.host.system({ "git", table.unpack(args) }, { cwd = snapshot.cwd, host = snapshot.host, timeout = 2000 }, function(result)
       if current ~= snapshot then return end
       local branch, added, removed, ahead = snapshot.branch, snapshot.added, snapshot.removed, snapshot.ahead
       done(not result.error and result.code == 0 and result.stdout or nil)
@@ -55,18 +55,19 @@ naive.on("workspace.focus", function(event)
   if not attached then stop() end
 end)
 
-local request, pending = naive.ui.loader(function(_, cwd)
-  if not attached or (current and current.cwd == cwd) then return end
+local request, pending = naive.ui.loader(function(_, target)
+  local cwd, host = target.cwd, target.host
+  if not attached or (current and current.cwd == cwd and current.host == host) then return end
   stop()
   if cwd then
-    current = { cwd = cwd }
+    current = target
     refresh()
   end
 end)
 
-return function(cwd)
-  if attached and ((current and current.cwd) ~= cwd or pending("repository")) then
-    request("repository", cwd)
+return function(cwd, host)
+  if attached and ((current and current.cwd) ~= cwd or (current and current.host ~= host) or pending("repository")) then
+    request("repository", { cwd = cwd, host = host })
   end
-  if cwd then return current and current.cwd == cwd and current or {} end
+  if cwd then return current and current.cwd == cwd and current.host == host and current or {} end
 end

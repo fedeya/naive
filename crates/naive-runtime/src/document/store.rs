@@ -1,0 +1,463 @@
+use super::*;
+use std::collections::HashSet;
+
+#[derive(PartialEq)]
+pub(super) enum Version {
+    Text(String),
+    Integer(i64),
+}
+
+#[derive(PartialEq)]
+pub(super) struct Media {
+    pub action: Option<String>,
+    pub size: (u32, u32),
+    pub column: usize,
+    pub max_rows: u16,
+    pub max_columns: u16,
+    pub alt: std::sync::Arc<str>,
+}
+impl Media {
+    fn parse(t: Table) -> Result<Self> {
+        let dimension = |key| match t.get::<Value>(key)? {
+            Value::Integer(n @ 1..) if u32::try_from(n).is_ok() => Ok(n as u32),
+            _ => Err(Error::runtime("expected a positive media dimension")),
+        };
+        let size = (dimension("width_px")?, dimension("height_px")?);
+        let limit = |key| match dimension(key)? {
+            n @ 1..=1000 => Ok(n as u16),
+            _ => Err(Error::runtime(format!("media {key} exceeds 1000"))),
+        };
+        let max_rows = limit("max_rows")?;
+        let max_columns = if t.contains_key("max_columns")? {
+            limit("max_columns")?
+        } else {
+            1000
+        };
+        let column = match t.get("column")? {
+            Value::Nil => 0,
+            Value::Integer(n @ 0..) => n as usize,
+            _ => return Err(Error::runtime("expected a nonnegative column")),
+        };
+        let alt = match t.get("alt")? {
+            Value::Nil => std::sync::Arc::default(),
+            Value::String(s) if !s.to_str()?.contains(['\r', '\n']) => {
+                std::sync::Arc::from(&*s.to_str()?)
+            }
+            _ => {
+                return Err(Error::runtime(
+                    "expected a UTF-8 media label without line breaks",
+                ));
+            }
+        };
+        Ok(Self {
+            action: t.get("action")?,
+            size,
+            column,
+            max_rows,
+            max_columns,
+            alt,
+        })
+    }
+}
+
+#[derive(Default, PartialEq)]
+pub(super) struct SourceLine {
+    pub actions: Vec<TextAction>,
+    pub media: Option<Box<Media>>,
+    pub id: String,
+    pub text: String,
+    pub spans: Vec<Span>,
+    pub version: Option<Version>,
+    pub prefix: Option<Span>,
+    pub continuation: Option<Span>,
+    pub fill: Option<Span>,
+}
+
+#[derive(Default, PartialEq)]
+pub(super) struct Item {
+    pub ready: Option<layout::Ready>,
+    pub id: Arc<str>,
+    pub parent: Option<String>,
+    pub lines: Vec<SourceLine>,
+    pub table: Option<Box<super::table::TableBlock>>,
+    pub has_media: bool,
+    pub folded: bool,
+    pub foldable: bool,
+    pub gap: bool,
+    pub words: bool,
+    pub preview: Option<Span>,
+    pub open: Option<Span>,
+    pub closed: Option<Span>,
+    pub leaf: Option<Span>,
+}
+
+impl Item {
+    /// Compare everything but the lines.
+    pub fn same_settings(&self, other: &Self) -> bool {
+        let Self {
+            id,
+            parent,
+            lines: _,
+            ready: _,
+            table,
+            has_media: _,
+            folded,
+            foldable,
+            gap,
+            words,
+            preview,
+            open,
+            closed,
+            leaf,
+        } = self;
+        *id == other.id
+            && *parent == other.parent
+            && *table == other.table
+            && *folded == other.folded
+            && *foldable == other.foldable
+            && *gap == other.gap
+            && *words == other.words
+            && *preview == other.preview
+            && *open == other.open
+            && *closed == other.closed
+            && *leaf == other.leaf
+    }
+}
+
+fn id(t: &Table) -> Result<String> {
+    match t.get::<Value>("id")? {
+        Value::String(s) if !s.as_bytes().is_empty() => Ok(s.to_str()?.to_string()),
+        _ => Err(Error::runtime("expected a nonempty string ID")),
+    }
+}
+pub(super) fn span(t: Table) -> Result<Span> {
+    let Value::String(text) = t.get("text")? else {
+        return Err(Error::runtime("expected a UTF-8 source line"));
+    };
+    let text = text.to_str()?.to_string();
+    if text.contains(['\n', '\r']) {
+        return Err(Error::runtime("expected a UTF-8 source line"));
+    }
+    let style = match t.get::<Value>("style")? {
+        Value::Nil => String::new(),
+        Value::String(s) => s.to_str()?.to_string(),
+        _ => return Err(Error::runtime("expected a highlight name")),
+    };
+    Ok(Span {
+        text,
+        style,
+        bold: t.get("bold")?,
+        italic: t.get("italic")?,
+    })
+}
+fn part(t: &Table, k: &str) -> Result<Option<Span>> {
+    t.get::<Option<Table>>(k)?.map(span).transpose()
+}
+fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
+    if let Some(data) = t.raw_get::<Option<AnyUserData>>("block")? {
+        let block = data.borrow::<stream::Block>()?;
+        if *block.0.id != id(&t)? {
+            return Err(Error::runtime("changed Markdown block ID"));
+        }
+        return Ok(Rc::clone(&block.0));
+    }
+    if let Some(markdown) = t.get::<Option<mlua::LuaString>>("markdown_table")? {
+        if t.contains_key("lines")?
+            || t.contains_key("gutter")?
+            || t.contains_key("preview")?
+            || t.get::<bool>("folded")?
+        {
+            return Err(Error::runtime("expected a standalone Markdown table item"));
+        }
+        let id = id(&t)?;
+        let parent = t.get("parent")?;
+        let text = markdown.to_str()?;
+        if let Some(&i) = store.ids.get(id.as_str()) {
+            let old = &store.items[i];
+            if old.parent == parent
+                && old
+                    .table
+                    .as_ref()
+                    .is_some_and(|b| !text.is_empty() && b.markdown == *text)
+            {
+                return Ok(Rc::clone(old));
+            }
+        }
+        let (block, lines) = super::table::TableBlock::parse(&text)?;
+        return Ok(Rc::new(Item {
+            ready: None,
+            gap: false,
+            id: id.into(),
+            parent,
+            lines,
+            table: Some(Box::new(block)),
+            has_media: false,
+            foldable: false,
+            folded: false,
+            words: false,
+            open: None,
+            closed: None,
+            leaf: None,
+            preview: None,
+        }));
+    }
+    let mut lines = vec![];
+    let mut seen = HashSet::new();
+    for row in t.get::<Table>("lines")?.sequence_values::<Table>() {
+        let row = row?;
+        let name = id(&row)?;
+        if !seen.insert(name.clone()) {
+            return Err(Error::runtime("duplicate line ID"));
+        }
+        let media = row
+            .get::<Option<Table>>("media")?
+            .map(Media::parse)
+            .transpose()?
+            .map(Box::new);
+        let mut actions = Vec::new();
+        let mut at = 0;
+        let spans = if media.is_some() {
+            for field in ["text", "spans", "fill", "prefix", "continuation"] {
+                if row.contains_key(field)? {
+                    return Err(Error::runtime("supply media or text content"));
+                }
+            }
+            vec![]
+        } else if let Some(parts) = row.get::<Option<Table>>("spans")? {
+            if row.contains_key("text")? {
+                return Err(Error::runtime("supply text or spans"));
+            }
+            parts
+                .sequence_values::<Table>()
+                .map(|s| {
+                    let s = s?;
+                    let action = s.get::<Option<String>>("action")?;
+                    let run = span(s)?;
+                    let end = at + run.text.len();
+                    if let Some(value) = action {
+                        actions.push(TextAction {
+                            range: at..end,
+                            value: value.into(),
+                            underline: false,
+                        });
+                    }
+                    at = end;
+                    Ok(run)
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            vec![span(row.clone())?]
+        };
+        let text: String = spans.iter().map(|p| p.text.as_str()).collect();
+        let version = match row.get("version")? {
+            Value::Nil => None,
+            Value::Integer(n) => Some(Version::Integer(n)),
+            Value::String(s) => Some(Version::Text(s.to_str()?.to_string())),
+            _ => return Err(Error::runtime("expected a string or integer version")),
+        };
+        let prefix = part(&row, "prefix")?;
+        let continuation = part(&row, "continuation")?;
+        let fill = part(&row, "fill")?;
+        if continuation
+            .as_ref()
+            .is_some_and(|c| Some(c.text.width()) != prefix.as_ref().map(|p| p.text.width()))
+        {
+            return Err(Error::runtime("expected equal prefix widths"));
+        }
+        if fill
+            .as_ref()
+            .is_some_and(|f| f.text.width() != 1 || !text.is_empty())
+        {
+            return Err(Error::runtime("expected a one-cell fill on an empty line"));
+        }
+        lines.push(SourceLine {
+            actions,
+            id: name,
+            media,
+            text,
+            spans,
+            version,
+            prefix,
+            continuation,
+            fill,
+        });
+    }
+    if lines.is_empty() {
+        return Err(Error::runtime("expected at least one line"));
+    }
+    let has_media = lines.iter().any(|l| l.media.is_some());
+    let foldable = t.get::<Option<bool>>("foldable")? != Some(false);
+    let (open, closed, leaf) = if let Some(g) = t.get::<Option<Table>>("gutter")? {
+        let open = span(g.get("open")?)?;
+        let closed = part(&g, "closed")?;
+        let leaf = part(&g, "leaf")?;
+        if closed
+            .iter()
+            .chain(&leaf)
+            .any(|s| s.text.width() != open.text.width())
+        {
+            return Err(Error::runtime("expected equal gutter widths"));
+        }
+        (Some(open), closed, leaf)
+    } else {
+        (None, None, None)
+    };
+    Ok(Rc::new(Item {
+        ready: None,
+        gap: false,
+        id: id(&t)?.into(),
+        table: None,
+        lines,
+        has_media,
+        foldable,
+        open,
+        closed,
+        leaf,
+        parent: t.get("parent")?,
+        folded: t.get("folded")?,
+        words: t.get("wrap_words")?,
+        preview: part(&t, "preview")?,
+    }))
+}
+
+#[derive(Default)]
+pub(super) struct Store {
+    pub revision: u64,
+    pub items: Vec<Rc<Item>>,
+    pub ids: Rc<HashMap<Arc<str>, usize>>,
+    pub parents: HashSet<Arc<str>>,
+}
+impl Store {
+    fn commit(&mut self, mut items: Vec<Rc<Item>>) -> Result<u64> {
+        let mut ids = HashMap::with_capacity(items.len());
+        let mut parents = HashSet::new();
+        for (i, item) in items.iter_mut().enumerate() {
+            if let Some(parent) = &item.parent {
+                let Some((key, _)) = ids.get_key_value(parent.as_str()) else {
+                    return Err(Error::runtime("parent must precede its children"));
+                };
+                parents.insert(Arc::clone(key));
+            }
+            if ids.insert(Arc::clone(&item.id), i).is_some() {
+                return Err(Error::runtime("duplicate item ID"));
+            }
+            if let Some(&j) = self.ids.get(&item.id)
+                && !Rc::ptr_eq(&self.items[j], item)
+                && self.items[j] == *item
+            {
+                *item = Rc::clone(&self.items[j])
+            }
+        }
+        self.items = items;
+        self.ids = Rc::new(ids);
+        self.parents = parents;
+        self.revision += 1;
+        Ok(self.revision)
+    }
+    fn patch(&mut self, base: u64, ops: Table) -> Result<Option<u64>> {
+        if base != self.revision {
+            return Ok(None);
+        }
+        for entry in ops.pairs::<String, Table>() {
+            let (key, array) = entry?;
+            if !matches!(key.as_str(), "updated" | "inserted" | "removed" | "moved") {
+                return Err(Error::runtime("unknown patch operation"));
+            }
+            let len = array.raw_len();
+            let mut count = 0;
+            for pair in array.pairs::<Value, Value>() {
+                if !matches!(pair?.0, Value::Integer(i) if i > 0 && i as usize <= len) {
+                    return Err(Error::runtime(format!("expected a dense array for {key}")));
+                }
+                count += 1;
+            }
+            if count != len {
+                return Err(Error::runtime(format!("expected a dense array for {key}")));
+            }
+        }
+        let mut updates = vec![];
+        let mut seen = HashSet::new();
+        let mut structural = false;
+        for t in ops
+            .raw_get::<Option<Vec<Table>>>("updated")?
+            .unwrap_or_default()
+        {
+            let item = parse(t, self)?;
+            let i = *self
+                .ids
+                .get(&item.id)
+                .ok_or_else(|| Error::runtime("unknown update"))?;
+            if !seen.insert(i) {
+                return Err(Error::runtime("duplicate update"));
+            }
+            structural |= self.items[i].parent != item.parent;
+            if self.items[i] != item {
+                updates.push((i, item))
+            }
+        }
+        if !structural
+            && !ops.contains_key("removed")?
+            && !ops.contains_key("inserted")?
+            && !ops.contains_key("moved")?
+        {
+            for (i, item) in updates {
+                self.items[i] = item
+            }
+            self.revision += 1;
+            return Ok(Some(self.revision));
+        }
+        let mut items = self.items.clone();
+        for (i, item) in updates {
+            items[i] = item
+        }
+        for key in ops
+            .raw_get::<Option<Vec<String>>>("removed")?
+            .unwrap_or_default()
+        {
+            let i = items
+                .iter()
+                .position(|x| *x.id == key)
+                .ok_or_else(|| Error::runtime("unknown removal"))?;
+            items.remove(i);
+        }
+        for op in ["moved", "inserted"] {
+            for t in ops.raw_get::<Option<Vec<Table>>>(op)?.unwrap_or_default() {
+                let item = if op == "moved" {
+                    let key = id(&t)?;
+                    let i = items
+                        .iter()
+                        .position(|x| *x.id == key)
+                        .ok_or_else(|| Error::runtime("unknown move"))?;
+                    items.remove(i)
+                } else {
+                    parse(t.get("item")?, self)?
+                };
+                let at = match t.get::<Value>("index")? {
+                    Value::Nil => items.len() + 1,
+                    Value::Integer(i) if i > 0 => i as usize,
+                    _ => return Err(Error::runtime("invalid patch index")),
+                };
+                if at == 0 || at > items.len() + 1 {
+                    return Err(Error::runtime("invalid patch index"));
+                }
+                items.insert(at - 1, item);
+            }
+        }
+        self.commit(items).map(Some)
+    }
+}
+impl UserData for Store {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(m: &mut M) {
+        m.add_method_mut("replace", |_, s, items: Table| {
+            s.commit(
+                items
+                    .sequence_values::<Table>()
+                    .map(|t| parse(t?, s))
+                    .collect::<Result<_>>()?,
+            )
+        });
+        m.add_method_mut("patch", |_, s, (base, ops): (u64, Table)| {
+            s.patch(base, ops)
+        });
+    }
+}

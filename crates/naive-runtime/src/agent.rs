@@ -129,6 +129,8 @@ impl Runtime {
                 stream_stdout: false,
                 stream_stderr: false,
                 binary: false,
+                foreground: false,
+                service: false,
             }));
         }
         let value = self.lua.from_value(pending.get("value")?)?;

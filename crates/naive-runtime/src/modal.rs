@@ -2,12 +2,13 @@
 //! Completed workspace actions run inside the ordinary staged callback boundary.
 mod indexed;
 mod parse;
+mod stream;
 
 use indexed::Indexed;
 use mlua::{AnyUserData, Function, Lua, Result, Table, UserData};
 use naive_client::{
     Modal, ModalAction, TextSelection,
-    modal::{Mode, Op, Surface, Target},
+    modal::{Mode, Op, Shape, Surface, Target},
 };
 use parse::Parser;
 use std::{
@@ -44,17 +45,10 @@ struct Operator {
     default: Option<String>,
 }
 
-#[derive(Clone)]
-struct Mapping {
-    run: Function,
-    desc: Option<String>,
-    object: bool,
-}
-
 #[derive(Default)]
 struct Bindings {
     operators: RefCell<HashMap<char, Operator>>,
-    maps: RefCell<HashMap<(Scope, bool), HashMap<String, Mapping>>>,
+    maps: RefCell<HashMap<(Scope, bool), HashMap<String, Table>>>,
     registers: RefCell<HashMap<char, Table>>,
     leader: Cell<char>,
 }
@@ -77,8 +71,8 @@ impl Bindings {
             .borrow()
             .get(&(scope, operator))
             .and_then(|map| map.get(key))
-            .map(|entry| entry.run.clone())
-            .ok_or_else(|| mlua::Error::runtime("Mapping removed"))
+            .ok_or_else(|| mlua::Error::runtime("Mapping removed"))?
+            .get(2)
     }
 
     fn operator(&self, cmd: &ModalAction, value: Table) -> Result<Function> {
@@ -141,6 +135,12 @@ pub(crate) struct Grammar {
     workspace: Rc<Indexed>,
     list: Rc<Indexed>,
     text: Table,
+    reader: Table,
+    reader_bindings: Bindings,
+    pub lent: RefCell<Option<Table>>,
+    layers: RefCell<HashMap<(bool, String, String), Table>>,
+    serial: Cell<u64>,
+    deferred: RefCell<Option<(u64, Function)>>,
     pub dispatch: Function,
 }
 
@@ -160,10 +160,63 @@ fn letter(name: &str) -> Result<char> {
     }
 }
 
-fn snapshot(lua: &Lua, value: TextSelection) -> Result<Table> {
+pub(crate) fn snapshot(lua: &Lua, value: TextSelection) -> Result<Table> {
     let table = lua.create_table()?;
     table.set("text", value.text)?;
     table.set("kind", value.kind)?;
+    Ok(table)
+}
+
+fn copy(lua: &Lua, value: &Table) -> Result<Table> {
+    let table = lua.create_table()?;
+    for pair in value.pairs::<mlua::Value, mlua::Value>() {
+        let (key, value) = pair?;
+        table.raw_set(key, value)?;
+    }
+    Ok(table)
+}
+
+fn register_name(value: mlua::Value) -> Result<Option<char>> {
+    match value {
+        mlua::Value::Nil => Ok(None),
+        mlua::Value::String(name) => match *name.as_bytes() {
+            [ch @ b'a'..=b'z'] => Ok(Some(ch.into())),
+            _ => Err(mlua::Error::runtime("Expected a register from a to z")),
+        },
+        _ => Err(mlua::Error::runtime("Expected a register from a to z")),
+    }
+}
+
+/// The public view of the register bank. Callers never share the stored table.
+fn registers(lua: &Lua, bindings: Rc<Bindings>) -> Result<Table> {
+    let table = lua.create_table()?;
+    let bank = bindings.clone();
+    table.set(
+        "get",
+        lua.create_function(move |lua, name: mlua::Value| {
+            bank.get(register_name(name)?)
+                .map(|value| copy(lua, &value))
+                .transpose()
+        })?,
+    )?;
+    table.set(
+        "set",
+        lua.create_function(move |lua, (value, name): (Table, mlua::Value)| {
+            let name = register_name(name)?;
+            let value = copy(lua, &value)?;
+            let utf8 = |value| matches!(value, mlua::Value::String(s) if s.to_str().is_ok());
+            if !utf8(value.raw_get("text")?) {
+                return Err(mlua::Error::runtime("Expected UTF-8 register text"));
+            }
+            match value.raw_get::<mlua::Value>("kind")? {
+                mlua::Value::Nil => value.raw_set("kind", "character")?,
+                kind if utf8(kind.clone()) => {}
+                _ => return Err(mlua::Error::runtime("Expected a register kind")),
+            }
+            bindings.yank(value, name);
+            Ok(())
+        })?,
+    )?;
     Ok(table)
 }
 
@@ -187,6 +240,7 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
     let module = lua.create_table()?;
     let text = lua.create_table()?;
     module.set("text", text.clone())?;
+    api.set("registers", registers(lua, bindings.clone())?)?;
     let bank = bindings.clone();
     module.set(
         "get",
@@ -268,16 +322,57 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
         workspace,
         list,
         text,
+        reader: lua.create_table()?,
+        reader_bindings: Bindings::default(),
+        lent: Default::default(),
+        layers: Default::default(),
+        serial: Default::default(),
+        deferred: Default::default(),
         dispatch,
     }))
 }
 
 impl Grammar {
+    pub fn reader_keys(&self) -> Table {
+        self.reader.clone()
+    }
+
+    pub fn reader_command(&self, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
+        Parser {
+            lua: &self.lua,
+            bindings: &self.reader_bindings,
+            scope: Scope::Draft,
+            spec: &self.reader,
+            hints: None,
+        }
+        .resolve(keys, mode)
+    }
+
     pub fn apply_maps(&self, edits: Table, leader: char) -> Result<()> {
         let mut maps = self.bindings.maps.borrow().clone();
+        let mut layers = self.layers.borrow().clone();
         for edit in edits.sequence_values::<Table>() {
             let edit = edit?;
-            let operator = match edit.get::<String>("mode")?.as_str() {
+            let mode = edit.get::<String>("mode")?;
+            let scope: Option<String> = edit.get("scope")?;
+            if scope.is_none() && matches!(mode.as_str(), "n" | "x" | "o") {
+                let key = edit
+                    .get::<String>(1)?
+                    .replace("<leader>", &leader.to_string());
+                let default = edit.get::<bool>("default")?;
+                let key = if key == "<CR>" && !default {
+                    "\r".into()
+                } else {
+                    key
+                };
+                let slot = (default, mode.clone(), key);
+                if edit.get::<mlua::Value>(2)?.is_nil() {
+                    layers.remove(&slot);
+                } else {
+                    layers.insert(slot, edit.clone());
+                }
+            }
+            let operator = match mode.as_str() {
                 "x" => false,
                 "o" => true,
                 _ => continue,
@@ -285,30 +380,29 @@ impl Grammar {
             let key = edit
                 .get::<String>(1)?
                 .replace("<leader>", &leader.to_string());
-            let scope: Option<String> = edit.get("scope")?;
-            let entry = edit
-                .get::<Option<Function>>(2)?
-                .map(|run| -> Result<_> {
-                    Ok(Mapping {
-                        run,
-                        desc: edit.get(3)?,
-                        object: edit.get("object")?,
-                    })
-                })
-                .transpose()?;
+            let callback = edit.get::<mlua::Value>(2)?.is_function()
+                && !edit.get::<bool>("expr")?
+                && !edit.get::<bool>("motion")?;
             for target in [Scope::Draft, Scope::Conversation, Scope::List] {
                 if scope.as_deref().is_some_and(|s| s != target.name()) {
                     continue;
                 }
                 let map = maps.entry((target, operator)).or_default();
-                if let Some(entry) = &entry {
+                if edit.get::<bool>("default")?
+                    && let Some(existing) = map.get(&key)
+                    && !existing.get::<bool>("default")?
+                {
+                    continue;
+                }
+                if callback && (target != Scope::Draft || scope.is_some()) {
                     map.retain(|old, _| !key.starts_with(old) && !old.starts_with(&key));
-                    map.insert(key.clone(), entry.clone());
+                    map.insert(key.clone(), edit.clone());
                 } else {
                     map.remove(&key);
                 }
             }
         }
+        self.layers.replace(layers);
         self.bindings.maps.replace(maps);
         self.bindings.leader.set(leader);
         Ok(())
@@ -348,7 +442,13 @@ impl Grammar {
         Ok(())
     }
 
-    fn resolve(&self, surface: Surface, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
+    fn resolve(
+        &self,
+        surface: Surface,
+        keys: &str,
+        mode: Mode,
+        mappings: bool,
+    ) -> Result<Option<ModalAction>> {
         let scope = match surface {
             Surface::Workspace => Scope::Conversation,
             Surface::List => Scope::List,
@@ -366,7 +466,7 @@ impl Grammar {
             }
             Surface::Field => Scope::Field,
         };
-        let cmd = self.parser(scope).resolve(keys, mode)?;
+        let cmd = self.parser(scope).parse(keys, mode, mappings)?;
         if cmd.is_none()
             && scope.text()
             && matches!(mode, Mode::Visual(_))
@@ -407,13 +507,28 @@ impl Grammar {
 }
 
 impl Modal for Grammar {
+    fn refresh(
+        self: Rc<Self>,
+        cmd: &ModalAction,
+        text: &str,
+        cursor: usize,
+        visual: Option<(usize, Shape)>,
+    ) -> Option<ModalAction> {
+        stream::Stream::new(self)
+            .refresh(cmd, text, cursor, visual)
+            .ok()
+            .flatten()
+    }
+    fn stream(self: Rc<Self>) -> Box<dyn naive_client::modal::TextStream> {
+        Box::new(stream::Stream::new(self))
+    }
     fn parse(
         &self,
         surface: Surface,
         keys: &str,
         mode: Mode,
     ) -> std::result::Result<Option<ModalAction>, String> {
-        self.resolve(surface, keys, mode)
+        self.resolve(surface, keys, mode, true)
             .map_err(|err| err.to_string())
     }
     fn range(

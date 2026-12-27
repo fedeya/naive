@@ -18,6 +18,7 @@ pub struct Float {
     pub(crate) id: FloatId,
     pub mode: Mode,
     pub text: String,
+    pub multiline: bool,
     keys: Vec<(Mode, Vec<String>)>,
 }
 
@@ -70,6 +71,7 @@ impl Float {
             id: FloatId(0),
             mode,
             text,
+            multiline: false,
             keys,
         }
     }
