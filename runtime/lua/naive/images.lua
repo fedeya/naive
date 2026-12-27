@@ -18,7 +18,6 @@ local function remember(key)
     recent = keep
   end
   generation = generation + 1
-  naive.transcript.invalidate()
 end
 
 local function cached(thumbnail)
@@ -26,6 +25,36 @@ local function cached(thumbnail)
   local entry = previews[thumbnail.source.key]
   if entry and entry.done then return entry.image end
   return thumbnail
+end
+
+local sources = setmetatable({}, { __mode = "v" })
+local visible, attempted, loading = {}, {}, {}
+
+local repair = ui.loader(function(key)
+  if not visible[key] or attempted[key] or loading[key] or running >= 2 then return end
+  local present, retained = naive.image.cached(key)
+  local source = sources[key]
+  if present or not (retained or source) then return end
+  running = running + 1
+  attempted[key], loading[key] = true, true
+  local image = retained and naive.image.decode({ graphic = key })
+  if not image and source then naive.image.decode(source) end
+  loading[key] = nil
+  running = running - 1
+  ui.redraw()
+end, 2)
+
+function naive.image.on_missing(rows)
+  visible = rows
+  for key in pairs(attempted) do
+    if rows[key] == nil then attempted[key] = nil end
+  end
+  for key, missing in pairs(rows) do
+    if missing and not attempted[key] and not loading[key] and running < 2 then
+      local present, retained = naive.image.cached(key)
+      if not present and (retained or sources[key]) then repair(key) end
+    end
+  end
 end
 
 local request = ui.loader(function(key, thumbnail)
@@ -41,10 +70,16 @@ local request = ui.loader(function(key, thumbnail)
     local image = naive.image.decode(source)
     if image and image.width == thumbnail.width and image.height == thumbnail.height then
       entry.image = image
+      if image.graphic then
+        entry.source = source
+        sources[image.graphic] = source
+      end
     end
   end
-  entry.done, running = true, running - 1
+  entry.done = true
   remember(key)
+  running = running - 1
+  naive.transcript.invalidate()
   ui.redraw()
 end, 2)
 
@@ -190,6 +225,13 @@ function M.show(images, index)
         images[wanted] = preview
         if not cell then break end
         local image = naive.image.original(preview)
+        local source = sources[preview.graphic]
+        if not image and source and index == wanted and not naive.image.cached(preview.graphic) then
+          local restored = naive.image.decode(source)
+          if restored and restored.graphic == preview.graphic and index == wanted then
+            image = naive.image.original(restored)
+          end
+        end
         if ui.is_open(spec) then
           original, original_index = image, wanted
           ui.redraw()

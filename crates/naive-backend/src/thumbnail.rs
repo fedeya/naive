@@ -30,7 +30,7 @@ fn open(path: &Path) -> Option<File> {
     File::open(path).ok()
 }
 
-fn read(file: File) -> Option<Vec<u8>> {
+fn read(file: &File) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     Some(bytes)
@@ -121,7 +121,7 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         if let Some(color) = source.get::<Option<[u8; 4]>>("placeholder")? {
             return placeholder(lua, &path, file, color);
         }
-        read(file)
+        read(&file)
     } else if let Some(data) = source.get::<Option<mlua::LuaString>>("bytes")? {
         let bytes = data.as_bytes();
         (bytes.len() <= MAX_BYTES as usize).then(|| bytes.to_vec())
@@ -199,6 +199,15 @@ fn enqueue<I: Send + 'static, T: Send + 'static>(
 
 pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
     if let Value::Table(source) = source {
+        if let Value::String(graphic) = source.get("graphic")? {
+            let key = graphic.to_string_lossy();
+            return enqueue(
+                lua,
+                move || key,
+                |key| preview(&self::source(&key)?),
+                |lua, entry| preview_table(lua, &entry),
+            );
+        }
         let path = source.get::<std::path::PathBuf>("path")?;
         let key = source.get::<String>("key")?;
         return enqueue(
@@ -209,7 +218,9 @@ pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
                 if file_key(&file)? != key {
                     return None;
                 }
-                preview(&read(file)?)
+                let bytes = read(&file)?;
+                (file_key(&file)? == key).then_some(())?;
+                preview(&bytes)
             },
             |lua, entry| preview_table(lua, &entry),
         );
@@ -409,6 +420,18 @@ static SOURCES: Mutex<VecDeque<(String, Arc<[u8]>)>> = Mutex::new(VecDeque::new(
 pub fn graphic(key: &str) -> Option<Graphic> {
     let cache = CACHE.lock().ok()?;
     cache.iter().find(|entry| entry.key == key)?.graphic.clone()
+}
+
+/// A layout probe must neither read a file nor promote the entire transcript
+/// in the LRU. Only check for compressed bytes on a preview miss.
+pub fn image_cached(key: &str) -> (bool, bool) {
+    if graphic(key).is_some() {
+        return (true, false);
+    }
+    let retained = SOURCES
+        .lock()
+        .is_ok_and(|sources| sources.iter().any(|(id, _)| id == key));
+    (false, retained)
 }
 
 /// Refresh both LRU entries on a hit. A scaled preview alone cannot
@@ -747,6 +770,86 @@ mod tests {
         let key = replace("first.png");
         std::fs::remove_file(&link).unwrap();
         assert_ne!(key, replace("second.png"));
+    }
+
+    fn evict(key: &str) {
+        CACHE.lock().unwrap().retain(|entry| entry.key != key);
+        assert!(graphic(key).is_none());
+    }
+
+    fn run_decode(lua: &Lua, input: Table) -> Result<Option<Table>> {
+        let (send, mut jobs) = mpsc::channel::<Job>(1);
+        lua.set_app_data(send);
+        let poll = decode_image(lua, Value::Table(input))?;
+        assert!(!poll.call::<bool>(())?);
+        jobs.try_recv().unwrap()();
+        let (done, image) = poll.call::<(bool, Option<Table>)>(())?;
+        assert!(done);
+        Ok(image)
+    }
+
+    #[test]
+    fn measured_file_recovers_only_the_same_version_after_eviction() -> Result<()> {
+        let lua = Lua::new();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("first.png");
+        let pixels = image::RgbImage::new(139, 27);
+        pixels.save(&path).unwrap();
+        let input = lua.create_table()?;
+        input.set("path", path.as_path())?;
+        input.set("placeholder", [0u8; 4])?;
+        let measured = thumbnail(&lua, input)?.unwrap().get::<Table>("source")?;
+        let live = run_decode(&lua, measured.clone())?.unwrap();
+        let key = live.get::<String>("graphic")?;
+        let png = graphic(&key).unwrap().png;
+        evict(&key);
+        assert_eq!(image_cached(&key), (false, false));
+        let restored = run_decode(&lua, measured.clone())?.unwrap();
+        assert_eq!(restored.get::<String>("graphic")?, key);
+        assert_eq!(graphic(&live.get::<String>("graphic")?).unwrap().png, png);
+
+        evict(&key);
+        let replacement = dir.path().join("second.png");
+        pixels.save(&replacement).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert!(run_decode(&lua, measured.clone())?.is_none());
+        std::fs::remove_file(&path).unwrap();
+        assert!(run_decode(&lua, measured)?.is_none());
+        assert!(graphic(&key).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn agent_preview_recovers_only_with_transferred_bytes() -> Result<()> {
+        let lua = Lua::new();
+        for width in [83, 1603] {
+            let png = encode(&DynamicImage::new_rgb8(width, 19)).unwrap();
+            let entry = preview(&STANDARD.decode(&*png.png).unwrap()).unwrap();
+            let key = &entry.key;
+            let live = preview_table(&lua, &entry)?;
+            let transfer = export_image(key).unwrap();
+            let mut wire = transfer.png.as_bytes().to_vec();
+            if let Some(bytes) = transfer.source {
+                wire.extend_from_slice(&bytes);
+            }
+            evict(key);
+            SOURCES.lock().unwrap().retain(|(id, _)| id != key);
+            transfer.header.receive(&mut wire.as_slice()).await.unwrap();
+            assert!(image_cached(key).0);
+            evict(key);
+            let scaled = width > GRAPHIC_SIZE.0;
+            assert_eq!(image_cached(key), (false, scaled));
+            let restored = run_decode(&lua, live.clone())?;
+            assert_eq!(restored.is_some(), scaled);
+            assert_eq!(reuse_image(key), scaled);
+            if scaled {
+                assert_eq!(graphic(key).unwrap().png, transfer.png);
+                evict(key);
+                SOURCES.lock().unwrap().retain(|(id, _)| id != key);
+                assert!(run_decode(&lua, live)?.is_none());
+            }
+        }
+        Ok(())
     }
 
     #[test]

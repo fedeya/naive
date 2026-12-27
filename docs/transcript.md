@@ -311,6 +311,10 @@ On Kitty and Ghostty, Naive sends a PNG up to 1440 × 1080 for each preview to t
 
 On reopening a session, local images in Markdown and Codex `imageView` results start as muted rectangles sized from the file headers. Naive reads and decodes the files in the background as it lays out the surrounding turns or opens the image viewer. The rectangles and the previews use the same sample dimensions, so they wrap and resize together. Restored video links reserve a 16∶9 rectangle while a background process extracts the first frame near the viewport. Its shape can change for other aspect ratios. If extraction fails the rectangle disappears and the link remains. Embedded image data still arrives with its pixels.
 
+The workspace caches up to 128 PNG previews (32 MiB total) and up to 64 MiB of compressed sources for images that lost detail. A thumbnail can outlive its PNG. When a preview loses its PNG, it keeps its color samples and click target. After clipping and applying overlays, the workspace requests only missing previews still visible to a graphics client. The loader tries retained bytes or the same measured local file once per continuous appearance. Scrolling away and back allows another attempt. Restoring a PNG repaints the visible rows without rebuilding the transcript. If the file changed or disappeared, the old reference keeps its samples. Reopen the history to measure a new version.
+
+The agent connection can transfer a compressed source with a reduced preview. A complete preview normally arrives without a second copy. If only the samples remain, the workspace cannot fetch the agent's file by its graphic handle. A later agent event can supply the image again through the existing cache check.
+
 Codex reports a path for `imageView`. Reloading history resolves paths again and shows the files as they exist now. Missing files, unsupported formats and oversized images keep their text fallback. The backend decodes PNG, JPEG, GIF and WebP as still images, with limits of 16 MiB of input, 8192 pixels per side and a 64 MiB decoder allocation budget.
 
 ### Plugin API

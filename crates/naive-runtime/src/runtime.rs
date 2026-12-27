@@ -114,6 +114,7 @@ pub struct Runtime {
     pub(crate) float: Option<FloatSpec>,
     /// Pixels per cell of the terminal in use.
     pub(crate) cell: Option<(u16, u16)>,
+    pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
     /// Creation callbacks for conversations waiting for their directory.
     launching: HashMap<u64, Function>,
@@ -499,6 +500,12 @@ impl Runtime {
             })?,
         )?;
         lent.set(
+            "image_cached",
+            lua.create_function(|_, key: mlua::LuaString| {
+                Ok(naive_backend::image_cached(&key.to_str()?))
+            })?,
+        )?;
+        lent.set(
             "decode_image",
             lua.create_function(naive_backend::decode_image)?,
         )?;
@@ -600,6 +607,7 @@ impl Runtime {
             next_callback: 0,
             float: None,
             cell: None,
+            had_pending_graphics: false,
             discovery: None,
             launching: HashMap::new(),
             moving: HashMap::new(),
