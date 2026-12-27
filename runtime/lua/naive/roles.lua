@@ -87,6 +87,7 @@ end
 
 local function without_client()
   naive.keymap.set, naive.keymap.del, naive.keymap.hint = nothing, nothing, nothing
+  naive.keymap.after_setup = ignored
   naive.commands.add = nothing
   naive.commands.open = wrong("naive.commands.open")
   naive.colorscheme = nothing

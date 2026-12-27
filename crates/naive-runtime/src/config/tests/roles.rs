@@ -13,7 +13,7 @@ const INIT: &str = r#"
     naive.pack.add("naive.epic", { item_chars = 120 })
     naive.pack.add("naive.worktrees")
     naive.keymap.set("n", "<leader>x", naive.windows.zoom)
-    naive.keymap.set("n", "<leader>f", "projects.pick")
+    naive.keymap.set("n", "<leader>f", "<Cmd>projects.pick<CR>")
     require("naive.modal").text.normal.Z = "line"
     naive.modal.operator("m", function() end)
     naive.commands.add("hello", function() naive.notify("Hello") end, { desc = "Greet" })
@@ -285,6 +285,16 @@ fn registrations_for_the_other_side_do_nothing() {
         for _, tool in ipairs(naive.tools.list("/work")) do found[tool.name] = true end
         assert(found.hello and found.start_epic and found.delegate_task)
         eq(0, #naive.commands.complete("hello"))
+        local weak = setmetatable({}, { __mode = "v" })
+        local function register()
+          local function setup() end
+          weak[1] = setup
+          return naive.keymap.after_setup(setup)
+        end
+        local stop = register()
+        collectgarbage("collect")
+        assert(weak[1] == nil, "the daemon retained a client keymap hook")
+        stop()
         "#,
     );
     let mut client = Side::new(INIT, Role::Client);
