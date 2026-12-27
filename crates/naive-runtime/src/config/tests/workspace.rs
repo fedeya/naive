@@ -2661,6 +2661,60 @@ fn document_callbacks_refresh_sibling_text_after_handling_selecting_and_operatin
 }
 
 #[test]
+fn document_row_tracks_wrapping_and_viewport_bounds() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "report")
+        b:replace {
+          { id = "title", lines = { { id = "text", text = string.rep("x", 48) } } },
+          { id = "reply", lines = { { id = "line", text = "" } } },
+        }
+        ui.root(function()
+          return ui.row {
+            ui.text("left", { width = 8 }),
+            ui.column {
+              ui.text("head", { height = 1 }),
+              ui.document { key = "body", buffer = b },
+            },
+          }
+        end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    for (width, rows) in [(80, 1), (40, 2)] {
+        let bounds = runtime
+            .compose(&mut app, width, 10)
+            .iter()
+            .find(|p| p.document.is_some())
+            .unwrap()
+            .bounds;
+        let row: (u16, u16, u16) = runtime
+            .lua
+            .load(
+                r#"
+            local row = naive.ui.document_row("body", "reply")
+            return row.x, row.y, row.width
+        "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(row, (bounds.x, bounds.y + rows, bounds.width));
+    }
+    runtime.compose(&mut app, 40, 3);
+    runtime
+        .lua
+        .load(
+            r#"
+        assert(naive.ui.document_row("body", "title"))
+        assert(not naive.ui.document_row("body", "reply"))
+        assert(not naive.ui.document_row("body", "missing"))
+    "#,
+        )
+        .exec()
+        .unwrap();
+}
+
+#[test]
 fn document_wheel_only_pauses_follow_when_the_viewport_moves() {
     let config=parse(r#"
         local ui = naive.ui

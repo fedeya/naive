@@ -246,8 +246,8 @@ impl Vim {
     /// Edit the single line of a dialog.
     pub fn field(&mut self, float: &Float, event: &Event) -> Option<Edit> {
         let insert = float.mode == Mode::Insert;
-        let editing = self.press(insert, false, event)?;
-        if self.state.text.contains('\n') {
+        let editing = self.press(insert, float.multiline, event)?;
+        if !float.multiline && self.state.text.contains('\n') {
             let removed = self.state.text[..self.state.at].matches('\n').count();
             self.state.text.retain(|c| c != '\n');
             let at = boundary_at_or_after(&self.state.text, self.state.at - removed);
@@ -1150,6 +1150,22 @@ mod tests {
         assert_eq!(press(&mut editor, 'y'), None);
         assert_eq!(press(&mut editor, 'w'), None);
         assert_eq!(editor.text(), "word");
+    }
+
+    #[test]
+    fn dialog_fields_preserve_line_breaks_only_when_requested() {
+        for (multiline, expected) in [(false, "a b"), (true, "a\nb")] {
+            let mut editor = Editor::new();
+            let mut float = Float::new(Mode::Insert, String::new(), vec![]);
+            float.multiline = multiline;
+            let event = Event::Paste("a\nb".into());
+            let Some(Edit::Changed(Command::Float(_, FloatAction::Edit { text, .. }))) =
+                editor.vim.field(&float, &event)
+            else {
+                panic!("missing field edit")
+            };
+            assert_eq!(text, expected);
+        }
     }
 
     #[test]

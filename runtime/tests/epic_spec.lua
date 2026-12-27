@@ -29,7 +29,11 @@ local function session(id, parent, status, links)
 end
 
 local function use(sessions)
-  naive.sessions.list = function() return sessions end
+  naive.sessions.list = function(opts)
+    if opts and opts.id then return { sessions[opts.id] } end
+    return sessions
+  end
+  naive.sessions.turns = function(id) return { { prompt = "Turn " .. id } } end
   naive.sessions.set_link = function(id, key, value) sessions[id].links[key] = value end
 end
 
@@ -124,7 +128,7 @@ t.it("shares notes with tasks through tools and their first prompt", function()
     { section = "Open questions", add = "Review of #12: hold, two tests fail" } }) do
     assert(not pcall(call, 1, "update_epic", args), naive.json.encode(args))
   end
-  call(2, "update_epic", { section = "Open questions", add = "Drop /v1? I recommend keeping it" })
+  call(2, "update_epic", { section = "Open questions", add = "Drop /v1?", blocks = "API migration", recommendation = "Keep /v1" })
   call(2, "update_epic", { section = "Plan", add = ("é"):rep(240) })
   disk["/epics/a.md"] = disk["/epics/a.md"]:gsub("Port tokens", ("x"):rep(500))
   call(2, "update_epic", { section = "Plan", remove = ("x"):rep(500) })
@@ -170,8 +174,11 @@ t.it("counts reported turn usage and distinct PRs only within the epic", functio
   local lead = session(1, nil, "working", { ["epic:notes"] = "a", ["naive:epic:started"] = "100" })
   local sessions = { lead, session(2, 1, "done"), session(3, 2, "working"), session(4, 1, "done", {}) }
   use(sessions)
-  local function measure() return { epic.metrics(lead, epic.tasks(sessions, 1)) } end
-  t.eq({ "", "" }, measure())
+  local function measure()
+    local delivery, tokens, pulls = epic.metrics(lead, epic.tasks(sessions, 1))
+    return { delivery, tokens }, pulls
+  end
+  t.eq({ "", "" }, (measure()))
   for _, id in ipairs({ 1, 2, 2, 3, 4 }) do
     naive.dispatch("session.signal", { session = sessions[id], data = { kind = "token_usage", tokens = 400 } })
   end
@@ -183,7 +190,15 @@ t.it("counts reported turn usage and distinct PRs only within the epic", functio
   assert(lead.links["naive:epic:first_pr"])
   lead.links["naive:epic:first_pr"] = "230"
   naive.dispatch("github.link", { session_id = 2, url = url })
-  t.eq({ "1 PR · first link 2m", "1.6k tokens · 400 coordinator" }, measure())
+  t.eq({ "1 PR · 1 merged · first link 2m", "1.6k tokens · 400 coordinator" }, (measure()))
+  lead.links["https://github.com/EXAMPLE/api/pull/1"] = "linked"
+  lead.links["https://github.com/example/web/pull/1"] = "open"
+  lead.links["https://github.com/example/web/pull/2"] = "unlinked"
+  local _, pulls = measure()
+  t.eq(2, #pulls)
+  t.eq("#1 open", pulls[1].label)
+  t.eq("#1 merged", pulls[2].label)
+  t.eq(url, pulls[2].url)
 end)
 
 t.it("tells a session what changed in the notes since it last saw them", function()
@@ -206,7 +221,9 @@ t.it("tells a session what changed in the notes since it last saw them", functio
   t.eq("- Decisions: Opaque tokens\n- 1 earlier note was changed or removed. Call read_epic with full=true if you relied on the old notes.", news(2))
   t.eq("", news(2))
   disk["/epics/a.md"] = disk["/epics/a.md"]:gsub("Swap middleware", "Swap  it\n  soon")
-  update(2, "Open questions", "Keep /v1?")
+  naive.tools.call(sessions[2], nil, "update_epic", {
+    section = "Open questions", add = "Keep /v1?", blocks = "API migration", recommendation = "Keep /v1",
+  })
   t.eq("- Plan: Swap it soon\n- 1 earlier note was changed or removed. Call read_epic with full=true if you relied on the old notes.", news(2))
   assert(news(1):find("^%- Open questions: Keep /v1%?\n%- Plan: Swap it soon\n"))
   update(1, "Decisions", "Keep /v1")
@@ -308,7 +325,8 @@ t.it("turns a conversation into an epic with what it already settled", function(
   local function start(id, args) return naive.tools.call(sessions[id], nil, "start_epic", args) end
   for _, args in ipairs({ {}, { title = " " }, { title = "A", other = "B" }, { title = "A", items = "B" },
     { title = "A", items = { { section = "Other", text = "B" } } }, { title = "A", items = { { section = "Plan" } } },
-    { title = "A", items = { { section = "Open questions", text = "Left for later" } } } }) do
+    { title = "A", items = { { section = "Open questions", text = "Left for later" } } },
+    { title = "A", items = { { section = "Open questions", text = "Progress update?" } } } }) do
     assert(not pcall(start, 3, args), naive.json.encode(args))
   end
   t.eq(nil, next(disk))
@@ -344,4 +362,70 @@ t.it("explains how to start without a session", function(app)
     assert(app:notice():find(notice, 1, true), app:notice())
   end
   t.eq(nil, next(disk))
+end)
+
+t.it("counts only verified plan items and leaves older plans unestimated", function()
+  t.eq(nil, epic.progress(epic.outline(notes)))
+  local outline = epic.outline("# Film\n## Plan\n- [x] Camera\n- [!] Water\n- [~] Rain\n- Audio\n## Decisions\n- [x] Noise")
+  t.eq("1/4 deliverables · 3 left · 1 active · 1 blocked", epic.progress(outline))
+end)
+
+t.it("keeps the original requester across retries and drops the link on resolution", function()
+  local disk = files()
+  disk["/epics/a.md"] = notes
+  local sessions = { session(1, nil, "working", { ["epic:notes"] = "a" }), session(2, 1, "working") }
+  use(sessions)
+  for _, section in ipairs({ "Open questions", "Reviews" }) do
+    local text = "Check the [capture](out/demo.mp4)?"
+    local key = epic.request_key(section, text)
+    local function update(id, add, remove, options)
+      local decision = section == "Open questions" and add
+      return naive.tools.call(sessions[id], nil, "update_epic", {
+        section=section, add=add, remove=remove, options=options,
+        blocks=decision and "Final cut" or nil, recommendation=decision and "Keep" or nil,
+      }).updated
+    end
+    local choices = { "Keep", "Replace" }
+    assert(not pcall(update, 2, text, nil, { "Keep", "keep" }))
+    if section == "Reviews" then assert(not pcall(update, 2, text, nil, choices)) end
+    local options = section == "Open questions" and choices or nil
+    assert(update(2, text, nil, options))
+    assert(not update(1, "  "..text))
+    t.eq({uuid="s2",anchor=epic.anchor("Turn 2"),options=options,
+      blocks=options and "Final cut",recommendation=options and "Keep"},naive.json.decode(sessions[1].links[key]))
+    assert(update(2, nil, text))
+    t.eq(nil,sessions[1].links[key])
+    assert(not disk["/epics/a.md"]:find(text,1,true))
+  end
+end)
+
+t.it("requires a blocked outcome and a recommendation only for new user decisions", function()
+  local disk = files()
+  disk["/epics/a.md"] = notes
+  local lead = session(1, nil, "working", { ["epic:notes"] = "a" })
+  use({ lead })
+  local function update(args)
+    args.section = args.section or "Open questions"
+    return naive.tools.call(lead, nil, "update_epic", args)
+  end
+  for _, args in ipairs({
+    { add = "Done. Thoughts?" },
+    { add = "Keep /v1?", blocks = "Release" },
+    { add = "Keep /v1?", recommendation = "Keep" },
+    { add = "Keep /v1?", blocks = " ", recommendation = "Keep" },
+    { add = "Keep /v1?", blocks = "Release", recommendation = " " },
+    { add = "Status update für heute", blocks = "Release", recommendation = "Keep" },
+    { add = "Keep /v1?", blocks = "Release", recommendation = "Wait", options = { "Keep", "Drop" } },
+    { section = "Reviews", add = "Check video", blocks = "Release", recommendation = "Keep" },
+  }) do
+    assert(not pcall(update, args), naive.json.encode(args))
+    t.eq(notes, disk["/epics/a.md"])
+  end
+  local question = "Keep /v1?"
+  assert(update({add=question,blocks="Release",recommendation="Keep it for one release"}).updated)
+  local key = epic.request_key(epic.questions, question)
+  assert(not pcall(update, {add="Update?",remove=question}))
+  t.eq("Release", naive.json.decode(lead.links[key]).blocks)
+  assert(update({remove=question}).updated)
+  t.eq(nil, lead.links[key])
 end)

@@ -31,9 +31,14 @@ app:lua([[
   assert(#naive.sessions.list() == 1 and naive.sessions.turns(1)[2].prompt == "Turn this work into an epic.")
   naive.tools.call(session, nil, "start_epic",
     { title = "Move login", items = {
-      { section = "Decisions", text = "Opaque tokens" }, { section = "Open questions", text = "Drop /v1? I recommend keeping it" },
+      { section = "Decisions", text = "Opaque tokens" },
       { section = "Plan", text = ("Replace the cookie middleware in every service "):rep(3) .. "last" },
     } })
+]])
+app:lua([[
+  local epic = require("naive.epic")
+  local path = epic.path(naive.sessions.list()[1].links[epic.links.notes])
+  assert(naive.fs.write(path,naive.fs.read(path) .. "\n- Drop /v1? I recommend keeping it\n"))
   naive.on("session.before_submit", function(event) context = event.context end)
 ]])
 shows("◆")
@@ -56,16 +61,21 @@ app:lua([[
   end
 ]])
 app:feed("<Esc>:epics<CR>")
-shows("1 of 2 done · 1 working · 1 question")
+shows("1 of 2 done · 1 working · 1 decision")
 local function hides(text) assert(not app:screen():find(text, 1, true), app:screen()) end
 
-assert(app:screen():find("Open questions  1.*Drop /v1.*Tasks  1.*Test expiry.*▸ 1 done.*Plan  1.*▸ Replace.*▸ Decisions  1"),
+assert(app:screen():find("Needs your decision  1.*Drop /v1.*Tasks  1.*Test expiry.*▸ 1 done.*Plan  1.*▸ Replace.*▸ Decisions  1"),
   app:screen())
+assert(app:screen():find("Drop /v1[^\n]*\n[^\n]*│ *\n[^\n]*▾ Tasks"), app:screen())
+app:feed("ggza")
+assert(app:screen():find("▸ Needs your decision[^\n]*\n[^\n]*▾ Tasks"), app:screen())
+app:feed("zajVjjy")
+assert(app:inspect().clipboard:find("keeping it\n\nTasks", 1, true), app:inspect().clipboard)
 hides("last")
 hides("Opaque tokens")
 app:feed("G<CR>")
 shows("• Opaque tokens")
-app:feed("k<CR>")
+app:feed("2k<CR>")
 shows("last")
 app:feed("gj<CR>")
 hides("last")
@@ -83,11 +93,11 @@ app:resize(150, 30)
 assert(app:lua("=wraps") == "1")
 app:resize(130, 30)
 shows("▸ Replace")
-app:feed("gg3j<CR>")
+app:feed("gg4j<CR>")
 assert(app:inspect().session == 3)
 app:feed("<Esc>:epics<CR>")
 shows("1 of 2 done")
-app:feed("gg4j<CR>")
+app:feed("gg6j<CR>")
 assert(app:screen():find("▾ 1 done[^\n]*\n[^\n]*✓ Port tokens"), app:screen())
 
 local notes = naive.headless.new()
@@ -160,7 +170,7 @@ readers:lua([[
   revision = buffer.revision
 ]])
 assert(readers:screen():find("• Keep tokens", 1, true) and readers:screen():find("▸ Risks", 1, true))
-readers:feed("gg4jV")
+readers:feed("gg5jV")
 readers:resize(190, 18)
 readers:lua("assert(naive.ui.selection().anchor)")
 readers:feed("y")
@@ -168,7 +178,7 @@ readers:wait(20)
 assert(readers:screen():find("Copied visible preview only", 1, true), readers:screen())
 assert(readers:inspect().clipboard:find("^Check the login") and not readers:inspect().clipboard:find("…"))
 readers:resize(170, 18)
-readers:feed("gg4j<CR>JX")
+readers:feed("gg5j<CR>JX")
 readers:lua("assert(state.cursor.byte > 0 and state.window == second); wrapped = state.cursor")
 readers:feed("gkX")
 readers:lua("assert(state.cursor.byte == 0 and state.cursor.item == wrapped.item)")
@@ -181,14 +191,14 @@ readers:feed("0Vy")
 readers:wait(20)
 assert(readers:inspect().clipboard == note:gsub("[*`]", ""))
 readers:resize(170, 10)
-readers:feed("gg4j0v5gjX")
+readers:feed("gg5j0v5gjX")
 readers:lua([[
   assert(state.anchor and state.cursor.byte > 0 and revision == buffer.revision)
   before = state
   assert(naive.ui.selection().anchor)
   naive.windows.focus(first)
 ]])
-readers:feed("gg3j<CR>X")
+readers:feed("gg4j<CR>X")
 readers:lua([[
   assert(state.window == first and state.cursor.item:find("Plan"))
   add("Inserted")
@@ -209,7 +219,7 @@ readers:feed("X")
 readers:lua([[
   assert(state.window == second and state.anchor.byte == 0 and state.cursor.byte == before.cursor.byte)
 ]])
-readers:feed("<Esc>gg4j<CR><CR>jX")
+readers:feed("<Esc>gg5j<CR><CR>jX")
 readers:lua("assert(state.cursor.item == wrapped.item and not state.anchor)")
 assert(readers:screen():find("▾ Check") and readers:screen():find("▸ Plan"), readers:screen())
 readers:feed("egg2j")
@@ -227,7 +237,7 @@ for _, w in ipairs(readers:inspect().windows) do
   end
 end
 assert(wide[3] > narrow[3])
-readers:click(wide[1]+5, wide[2]+3)
+readers:click(wide[1]+5, wide[2]+4)
 assert(readers:screen():find("▸ Check") and readers:screen():find("▾ Check"), readers:screen())
 readers:lua([[naive.sessions.set_link(4, "naive:subagent")]])
 readers:click(wide[1]+8, wide[2]+2)
@@ -282,15 +292,21 @@ outline:lua([[
   end
   tokens()
 ]])
-outline:wait(150)
-assert(outline:screen():find("1.2k tokens"), outline:screen())
+local function wait_tokens(expected)
+  for _ = 1, 40 do
+    if outline:screen():find(expected, 1, true) then return end
+    outline:wait(25)
+  end
+  assert(outline:screen():find(expected, 1, true), outline:screen())
+end
+wait_tokens("1.2k tokens")
 outline:lua("assert(doc.revision == revision and naive.ui.selection().anchor)")
 outline:feed("y")
 outline:wait(20)
 assert(outline:inspect().clipboard == "login")
 outline:feed("0y")
 outline:lua("tokens()")
-outline:wait(150)
+wait_tokens("2.4k tokens")
 outline:feed("iw")
 outline:wait(20)
 assert(outline:inspect().clipboard == "Keep")
@@ -350,4 +366,238 @@ for _, field in ipairs({ "id", "uuid" }) do
   ]]):format(field, field == "id" and "3" or '"another-uuid"'))
   client:feed("<CR>")
   assert(client:inspect().session == 1, client:screen())
+end
+
+do
+  local app = naive.headless.new({ width = 156, height = 32 })
+  local function shows(text)
+    assert(app:screen():find(text, 1, true), app:screen())
+  end
+  app:open("/work/corte")
+  app:submit("Build the film")
+  app:notify("reply", { session = 1, text = "Ready" })
+  app:lua([[
+    local epic = require("naive.epic")
+    epic.setup { poll_ms=100 }
+    local lead = naive.sessions.list({id=1})[1]
+    naive.tools.call(lead,nil,"start_epic",{title="Studio",items={
+      {section="Plan",text="[x] Camera — matches the storyboard"},
+      {section="Plan",text="[~] Water — compare the two renders"},
+      {section="Plan",text="[!] Export — waiting for color approval"},
+      {section="Plan",text="[ ] Sound — no clicks at cuts"},
+    }})
+    function update(id, section, add, remove, options, blocks, recommendation)
+      local owner = naive.sessions.list({id=id})[1]
+      return naive.tools.call(owner,nil,"update_epic",{section=section,add=add,remove=remove,options=options,
+        blocks=blocks,recommendation=recommendation})
+    end
+    naive.sessions.create { parent=1, background=true, title="Water", prompt="Render water",
+      links={["naive:subagent"]="spawn"} }
+  ]])
+  app:lua([[
+    question="Which pass?"
+    review="Check the [video](out/water.mp4) and [PR](https://github.com/example/demo/pull/7)"
+    update(2,"Open questions",question,nil,{"First pass","Second pass"},"Final water render","Second pass")
+    pr="https://github.com/example/demo/pull/9"
+    naive.sessions.set_link(1,pr,"open")
+    naive.sessions.set_link(2,"https://github.com/example/demo/pull/7","merged")
+  ]])
+  app:lua([[
+    update(2,"Reviews",review)
+    require("naive.links").register(function(path) opened=path;return true end)
+  ]])
+  app:lua([[assert(not update(1,"Open questions",question,nil,nil,"Export","First pass").updated)]])
+  app:notify("reply", { session = 2, text = "Two passes" })
+  app:lua('naive.sessions.follow_up(2,"Unrelated follow-up")')
+  app:notify("reply", { session = 2, text = "Done" })
+  app:lua('naive.sessions.set_draft(1,"Keep this draft")')
+  app:feed("<Esc>:epics<CR>")
+  shows("1/4 deliverables")
+  shows("3 left")
+  shows("1 active")
+  shows("1 blocked")
+  shows("Needs your decision  1")
+  shows("Blocks  Final water render")
+  shows("2 Second pass (recommended)")
+  shows("Reviews  1")
+  shows("Pull requests  2")
+  shows("#9 open")
+  shows("#7 merged")
+  shows("2 PRs · 1 open · 1 merged")
+  app:feed("gpza")
+  assert(not app:screen():find("#7 merged",1,true),app:screen())
+  app:feed("gggpj<CR>")
+  app:lua('assert(opened == pr,opened)')
+  app:lua('naive.sessions.set_link(1,pr,"closed")')
+  app:wait(200)
+  shows("#9 closed")
+  shows("2 PRs · 1 merged · 1 closed")
+  app:feed("gg6j<CR>")
+  shows("Review evidence")
+  app:feed("<CR>")
+  app:lua('assert(opened and opened:find("/work/corte/out/water.mp4",1,true),opened)')
+  app:feed("gg6j<CR><Down><CR>")
+  app:lua('assert(opened=="https://github.com/example/demo/pull/7")')
+  app:feed("ggjr")
+  shows("Reply to Water")
+  shows("1 First pass")
+  local function inline()
+    local screen = app:screen()
+    local question = assert(screen:find("Which pass?", 1, true), screen)
+    local field = assert(screen:find("Reply to Water", 1, true), screen)
+    local reviews = assert(screen:find("Reviews  1", 1, true), screen)
+    assert(question < field and field < reviews, screen)
+  end
+  inline()
+  app:resize(72, 22)
+  inline()
+  app:resize(156, 32)
+  inline()
+  app:feed("2")
+  shows("Enter send · Second pass")
+  app:feed("<Esc>")
+  assert(not app:screen():find("Reply to Water",1,true))
+  app:lua([[
+    local sources = require("naive.defaults.completion").sources
+    table.insert(sources,1,{name="test",trigger="@",complete=function()
+      return {{label="Camera",insert="Camera.md "}}
+    end})
+    local system = naive.system
+    naive.system = function(args,...)
+      if args[1] ~= "/usr/bin/osascript" then return system(args,...) end
+      pasted = args[4]
+      assert(naive.fs.write(pasted,"simulated"))
+      return {code=0}
+    end
+  ]])
+  app:feed("r")
+  app:type("@Cam")
+  shows("Tab Camera")
+  app:feed("<Tab>")
+  shows("Camera.md")
+  app:feed("<C-v>")
+  app:wait(120)
+  app:lua('assert(pasted and naive.fs.stat(pasted))')
+  app:feed("<Esc>")
+  app:lua('assert(not naive.fs.stat(pasted))')
+  app:feed("r")
+  app:type("Use the second pass")
+  app:feed("<C-n>")
+  app:type("Keep the highlights")
+  shows("Keep the highlights")
+  app:lua([[
+    stop = naive.on("session.before_submit",function(event)
+      attempts = (attempts or 0) + 1
+      while not reject do naive.sleep(20) end
+      event.cancelled = true
+    end)
+  ]])
+  app:feed("<CR>")
+  app:wait(50)
+  shows("Sending…")
+  app:feed("<CR>")
+  app:lua("reject = true")
+  for _ = 1, 40 do
+    if app:screen():find("Reply unconfirmed",1,true) then break end
+    app:wait(25)
+  end
+  app:lua([[
+    local key = require("naive.epic").request_key("Open questions",question)
+    local source = naive.sessions.list({id=1})[1].links[key]
+    assert(attempts==1 and not naive.json.decode(source).answer,source)
+    local turns = naive.sessions.turns(2)
+    assert(#turns==3 and not turns[3].accepted and turns[3].status=="interrupted")
+    stop()
+  ]])
+  shows("Keep the highlights")
+  shows("Reply unconfirmed")
+  assert(not app:screen():find("You  Use the second pass",1,true),app:screen())
+  app:feed("<CR>")
+  app:wait(180)
+  app:lua([[
+    local turns = naive.sessions.turns(2)
+    assert(#turns==4 and turns[4].prompt:find(question,1,true) and turns[4].prompt:find("Use the second pass",1,true))
+    assert(turns[4].prompt:find("pass\nKeep the highlights",1,true),turns[4].prompt)
+    assert(turns[4].prompt_item.data.origin.kind=="epic.reply")
+    assert(naive.sessions.draft(1)=="Keep this draft")
+    assert(#naive.sessions.turns(1)==1)
+  ]])
+  app:notify("reply", { session = 2, text = "OK" })
+  app:wait(150)
+  shows("Which pass?")
+  shows("You  Use the second pass")
+  shows("Blocks  Final water render")
+  shows("2 Second pass (recommended)")
+  app:lua([[
+    follow_up = naive.sessions.follow_up
+    naive.sessions.follow_up = function() end
+  ]])
+  app:feed("ggjr2<CR>")
+  app:wait(150)
+  shows("Reply unconfirmed")
+  app:lua([[
+    naive.sessions.follow_up = follow_up
+    local key = require("naive.epic").request_key("Open questions",question)
+    local source = naive.sessions.list({id=1})[1].links[key]
+    assert(naive.json.decode(source).answer=="Use the second pass\nKeep the highlights",source)
+  ]])
+  app:feed("<CR>")
+  app:wait(200)
+  app:lua('assert(naive.sessions.turns(2)[5].prompt:find("Second pass",1,true))')
+  app:notify("reply", {session=2,text="OK"})
+  shows("You  Second pass")
+  app:feed("ggjr")
+  app:type("Stale reply")
+  app:lua('update(2,"Open questions",nil,question)')
+  app:feed("<CR>")
+  app:wait(220)
+  app:lua("assert(#naive.sessions.turns(2)==5)")
+  assert(not app:screen():find("Which pass?", 1, true), app:screen())
+  assert(not app:screen():find("Needs your decision", 1, true), app:screen())
+  app:feed("ggjgd")
+  app:wait(120)
+  assert(app:inspect().session == 2, app:screen())
+  app:lua("assert(naive.windows.current().cursor == 1)")
+  shows("1/4 deliverables")
+  app:resize(72, 20)
+  app:feed("<Esc>:epics<CR>")
+  shows("Reviews  1")
+  app:feed("ggjza")
+  shows("Check the video")
+  app:resize(98, 20)
+  app:lua('update(1,"Plan","[x] Water — compare the two renders","[~] Water — compare the two renders")')
+  app:wait(200)
+  shows("2/4 deliverables")
+  shows("2 left")
+end
+
+do
+  local client = naive.headless.new { width = 82, height = 23 }
+  client:open("/work/api")
+  client:submit("Plan the release")
+  client:notify("reply", {session=1, text="Ready"})
+  client:lua([[
+    local lead = naive.sessions.list({id=1})[1]
+    naive.tools.call(lead,nil,"start_epic",{title="Release",items={
+      {section="Open questions",text="When should we ship?",blocks="Release schedule",recommendation="After the audit"},
+    }})
+  ]])
+  client:lua([[
+    local epic = require("naive.epic")
+    local path = epic.path(naive.sessions.list({id=1})[1].links[epic.links.notes])
+    assert(naive.fs.write(path,naive.fs.read(path) .. "\n- Keep the old endpoint?\n"))
+  ]])
+  client:feed("<Esc>:epics<CR>")
+  local screen = client:screen()
+  assert(screen:find("Needs your decision  2",1,true),screen)
+  assert(screen:find("Recommended  After the audit",1,true),screen)
+  assert(screen:find("Keep the old endpoint?",1,true),screen)
+  client:feed("Gr")
+  client:type("Keep it")
+  client:feed("<CR>")
+  wait_turn(client,2)
+  client:lua([[
+    local reply = naive.sessions.turns(1)[2].prompt
+    assert(reply:find("Keep the old endpoint?",1,true) and reply:find("Keep it",1,true),reply)
+  ]])
 end

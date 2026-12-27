@@ -215,6 +215,8 @@ impl Mount {
         bounds: Bounds,
     ) -> Result<DocumentView> {
         let opts = lua.create_table()?;
+        opts.set("x", bounds.x)?;
+        opts.set("y", bounds.y)?;
         opts.set("width", bounds.width)?;
         opts.set("height", bounds.height)?;
         if let Some(state) = app.panels.get(id).and_then(|p| p.list.as_ref()) {

@@ -165,6 +165,17 @@ return function(lent, entry_for)
     reader:commit(change)
   end
 
+  function ui.document_row(key, item)
+    local frame = presented[key]
+    if not frame or not frame.reader.top then return end
+    local first = frame.native:bounds(item, 1)
+    if not first then return end
+    local offset = frame.native:locate(first) - frame.reader.top.index
+    if offset >= 0 and offset < frame.height then
+      return { x = frame.x, y = frame.y + offset, width = frame.width }
+    end
+  end
+
   function mount(node, host, key, opts)
     local buffer = node.buffer
     local data = model(buffer)
@@ -189,6 +200,7 @@ return function(lent, entry_for)
     local frame = {
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
+      x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
     function frame.publish()
       slots[key].readers[buffer], presented[key] = view, frame
