@@ -159,13 +159,14 @@ end
 
 ---@param content unknown
 ---@param data? table
+---@param thumbnail? Naive.MakeThumbnail
 ---@return string
-function M.text(content, data)
+function M.text(content, data, thumbnail)
   if type(content) == "string" then return content end
   if not worker.json.is_array(content) then return "" end
   ---@type string[]
   local parts = {}
-  local add = images.tool()
+  local add = images.tool(thumbnail)
   for index, block in ipairs(content --[[@as Naive.ClaudeBlock[] ]]) do
     if type(block) == "table" and block.type == "text" and type(block.text) == "string" then
       parts[#parts + 1] = block.text
@@ -184,9 +185,10 @@ end
 ---@param item Naive.ItemSnapshot
 ---@param block Naive.ClaudeBlock
 ---@param detail unknown Structured output, whose shape depends on the tool.
+---@param thumbnail? Naive.MakeThumbnail
 ---@return Naive.ItemSnapshot
-function M.finish(item, block, detail)
-  local text = M.text(block.content, not block.is_error and item.data or nil)
+function M.finish(item, block, detail, thumbnail)
+  local text = M.text(block.content, not block.is_error and item.data or nil, thumbnail)
   if block.is_error == true then
     if text == M.declined or text:sub(1, #rejected) == rejected then
       return { id = item.id, kind = item.kind, status = "declined", title = item.title, data = item.data }

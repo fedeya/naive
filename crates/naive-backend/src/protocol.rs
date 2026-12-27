@@ -13,13 +13,17 @@ use naive_core::{
 };
 use serde_json::Value;
 
-use crate::{Provider, process};
+use crate::{
+    Provider, process,
+    thumbnail::{ImageProofs, Legacy, Operation},
+};
 
 #[derive(Debug)]
 pub(crate) enum Output {
     Send(Value),
     Process(process::Request),
     Event(AgentEvent),
+    Illustrated(AgentEvent, ImageProofs),
     Options(Vec<OptionSpec>),
 }
 
@@ -143,7 +147,16 @@ fn outcome(status: String, error: Option<String>) -> Result<Outcome> {
     }
 }
 
+fn illustrated(lua: &Lua, event: AgentEvent, images: ImageProofs) {
+    if images.is_empty() {
+        push(lua, Output::Event(event));
+    } else {
+        push(lua, Output::Illustrated(event, images));
+    }
+}
+
 struct Run {
+    images: Operation,
     directory: std::path::PathBuf,
     id: RunId,
     provider: String,
@@ -168,7 +181,12 @@ fn required(table: &Table, field: &str) -> Result<String> {
     Ok(value)
 }
 
-fn snapshot(lua: &Lua, spec: Table) -> Result<ItemSnapshot> {
+fn snapshot(
+    lua: &Lua,
+    spec: Table,
+    scope: &Operation,
+    images: &mut ImageProofs,
+) -> Result<ItemSnapshot> {
     let status = match required(&spec, "status")?.as_str() {
         "running" => ItemStatus::Running,
         "completed" => ItemStatus::Completed,
@@ -183,13 +201,15 @@ fn snapshot(lua: &Lua, spec: Table) -> Result<ItemSnapshot> {
     } else {
         required(&spec, "title")?
     };
+    let id = required(&spec, "id")?;
+    let data = images.data(lua, scope, spec.get("data")?)?.into();
     Ok(ItemSnapshot {
-        id: required(&spec, "id")?,
+        id,
         info: ItemInfo {
             kind,
             status,
             title,
-            data: lua.from_value(spec.get("data")?)?,
+            data,
         },
         text: spec.get("text")?,
     })
@@ -240,7 +260,7 @@ fn options(specs: Table) -> Result<Vec<OptionSpec>> {
 }
 
 impl Run {
-    fn request(&mut self, lua: &Lua, request: Request) -> Result<()> {
+    fn request(&mut self, lua: &Lua, request: Request, images: ImageProofs) -> Result<()> {
         if !self.respond {
             return Err(mlua::Error::runtime("Requests need a response handler"));
         }
@@ -251,7 +271,12 @@ impl Run {
             request.id.clone(),
             request.actions.iter().map(|a| a.id.clone()).collect(),
         );
-        self.emit(lua, Change::Requested(request))
+        illustrated(
+            lua,
+            AgentEvent::turn(self.id, Change::Requested(request)),
+            images,
+        );
+        Ok(())
     }
 
     fn emit(&self, lua: &Lua, change: Change) -> Result<()> {
@@ -262,6 +287,7 @@ impl Run {
 
 impl UserData for Run {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("thumbnail", |_, run| Ok(run.images.thumbnail.clone()));
         fields.add_field_method_get("session", |_, run| Ok(run.id.session.index()));
         fields.add_field_method_get("from_draft", |_, run| Ok(run.from_draft));
         fields.add_field_method_get("wants_title", |_, run| Ok(run.title_seed.is_some()));
@@ -316,23 +342,39 @@ impl UserData for Run {
             Ok(())
         });
         methods.add_method("item", |lua, run, spec: Table| {
-            run.emit(lua, Change::Item(snapshot(lua, spec)?))
+            let mut images = ImageProofs::default();
+            let item = snapshot(lua, spec, &run.images, &mut images)?;
+            illustrated(lua, AgentEvent::turn(run.id, Change::Item(item)), images);
+            Ok(())
         });
         methods.add_method("delta", |lua, run, (item, text)| {
             run.emit(lua, Change::Delta { item, text })
         });
         methods.add_method("final", |lua, run, (item, text): (String, String)| {
-            if let Some(data) = message_data(lua, &text, run.directory.to_str(), false) {
+            let mut images = ImageProofs::default();
+            if let Some(data) = message_data(
+                lua,
+                &text,
+                run.directory.to_str(),
+                false,
+                &run.images,
+                &mut images,
+            ) {
                 let mut info = ItemInfo::message(ItemStatus::Completed);
                 info.data = data.into();
-                return run.emit(
+                illustrated(
                     lua,
-                    Change::Item(ItemSnapshot {
-                        id: item,
-                        info,
-                        text: Some(text),
-                    }),
+                    AgentEvent::turn(
+                        run.id,
+                        Change::Item(ItemSnapshot {
+                            id: item,
+                            info,
+                            text: Some(text),
+                        }),
+                    ),
+                    images,
                 );
+                return Ok(());
             }
             run.emit(lua, Change::Final { item, text })
         });
@@ -363,10 +405,12 @@ impl UserData for Run {
             if actions.is_empty() {
                 return Err(mlua::Error::runtime("A request needs at least one action"));
             }
+            let mut images = ImageProofs::default();
+            let data = images.data(lua, &run.images, spec.get("data")?)?;
             run.request(
                 lua,
                 Request {
-                    data: lua.from_value(spec.get("data")?)?,
+                    data,
                     id: required(&spec, "id")?,
                     kind: required(&spec, "kind")?,
                     title: required(&spec, "title")?,
@@ -376,6 +420,7 @@ impl UserData for Run {
                     actions,
                     responding: false,
                 },
+                images,
             )
         });
         methods.add_method_mut("requested", |lua, run, (id, description)| {
@@ -394,6 +439,7 @@ impl UserData for Run {
                     }],
                     responding: false,
                 },
+                ImageProofs::default(),
             )
         });
         methods.add_method_mut("resolved", |lua, run, id: String| {
@@ -409,8 +455,9 @@ impl UserData for Run {
             Ok(())
         });
         methods.add_method("signal", |lua, run, data: Table| {
-            let data = lua.from_value(mlua::Value::Table(data))?;
-            push(lua, Output::Event(AgentEvent::Signal { run: run.id, data }));
+            let mut images = ImageProofs::default();
+            let data = images.data(lua, &run.images, mlua::Value::Table(data))?;
+            illustrated(lua, AgentEvent::Signal { run: run.id, data }, images);
             Ok(())
         });
         methods.add_method("directory", |lua, run, path: String| {
@@ -430,6 +477,8 @@ impl UserData for Run {
             Ok(())
         });
         methods.add_method("finish", |lua, run, (status, error, duration)| {
+            let outcome = outcome(status, error)?;
+            run.images.close();
             let duration_ms = match duration {
                 mlua::Value::Integer(ms) => u64::try_from(ms).ok(),
                 _ => None,
@@ -438,7 +487,7 @@ impl UserData for Run {
                 lua,
                 Output::Event(AgentEvent::Turn {
                     run: run.id,
-                    change: Change::Finished(outcome(status, error)?),
+                    change: Change::Finished(outcome),
                     duration_ms,
                 }),
             );
@@ -447,11 +496,20 @@ impl UserData for Run {
     }
 }
 
-fn message_data(lua: &Lua, text: &str, cwd: Option<&str>, restored: bool) -> Option<Value> {
+fn message_data(
+    lua: &Lua,
+    text: &str,
+    cwd: Option<&str>,
+    restored: bool,
+    scope: &Operation,
+    images: &mut ImageProofs,
+) -> Option<Value> {
     let api = lua.globals().get::<Table>("naive").ok()?;
     let render = api.get::<Function>("message_data").ok()?;
-    let data = render.call::<Option<Table>>((text, cwd, restored)).ok()??;
-    lua.from_value(mlua::Value::Table(data)).ok()
+    let data = render
+        .call::<Option<Table>>((text, cwd, restored, &scope.thumbnail))
+        .ok()??;
+    images.data(lua, scope, mlua::Value::Table(data)).ok()
 }
 
 type HistoryReply = (
@@ -462,7 +520,13 @@ type HistoryReply = (
     Option<String>,
 );
 
-fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalTurn>> {
+fn history(
+    lua: &Lua,
+    turns: Table,
+    cwd: Option<&str>,
+    scope: &Operation,
+    images: &mut ImageProofs,
+) -> Result<Vec<HistoricalTurn>> {
     turns
         .sequence_values::<Table>()
         .map(|turn| {
@@ -471,7 +535,7 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
                 if let Some(items) = turn.get::<Option<Table>>("items")? {
                     items
                         .sequence_values::<Table>()
-                        .map(|item| snapshot(lua, item?))
+                        .map(|item| snapshot(lua, item?, scope, images))
                         .collect::<Result<_>>()?
                 } else {
                     turn.get::<Table>("messages")?
@@ -490,7 +554,7 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
                 if item.info.kind == "message"
                     && item.info.data.is_null()
                     && let Some(text) = &item.text
-                    && let Some(data) = message_data(lua, text, cwd, true)
+                    && let Some(data) = message_data(lua, text, cwd, true, scope, images)
                 {
                     item.info.data = data.into();
                 }
@@ -562,7 +626,7 @@ impl InMemory {
         output
             .into_iter()
             .map(|item| match item {
-                Output::Event(event) => Ok(event),
+                Output::Event(event) | Output::Illustrated(event, _) => Ok(event),
                 _ => Err(mlua::Error::runtime(
                     "In-memory backends may only emit agent events",
                 )),
@@ -585,12 +649,19 @@ pub(crate) struct Protocol {
 impl Protocol {
     #[cfg(test)]
     pub fn new(provider: &Provider) -> Result<Self> {
-        Self::tracked(provider, Default::default())
+        Self::tracked(provider, Default::default(), false)
     }
 
-    pub fn tracked(provider: &Provider, sources: crate::runtimepath::Sources) -> Result<Self> {
+    pub fn tracked(
+        provider: &Provider,
+        sources: crate::runtimepath::Sources,
+        agent_images: bool,
+    ) -> Result<Self> {
         let lua = Lua::new();
         lua.set_app_data(sources);
+        if agent_images {
+            Legacy::install(&lua)?;
+        }
         let (lua, module) = provider.load_in(lua)?;
         let api = lua.globals().get::<Table>("naive")?;
         api.set("system", lua.create_function(system)?)?;
@@ -749,6 +820,7 @@ impl Protocol {
             Action::Submit(s) => {
                 let native_id = s.conversation.map(|r| r.native_id);
                 let handle = self.lua.create_userdata(Run {
+                    images: Operation::new(&self.lua)?,
                     directory: s.directory.clone(),
                     id: s.run,
                     provider: self.provider.clone(),
@@ -791,12 +863,20 @@ impl Protocol {
                 let root = directory.clone();
                 let respond = self.capabilities.respond;
                 let legacy_decline = self.legacy_decline;
+                let scope = Operation::new(&self.lua)?;
+                let creator = scope.thumbnail.clone();
                 let done = self.lua.create_function(
                     move |lua, (turns, error, older, live, prompt): HistoryReply| {
-                        let result = match turns {
-                            Some(turns) => Ok(history(lua, turns, root.to_str())?),
-                            None => Err(error.unwrap_or_else(|| "History unavailable".into())),
-                        };
+                        if scope.closed() {
+                            return Ok(());
+                        }
+                        let mut images = ImageProofs::default();
+                        let page = turns
+                            .map(|turns| history(lua, turns, root.to_str(), &scope, &mut images))
+                            .transpose();
+                        scope.close();
+                        let result = page?
+                            .ok_or_else(|| error.unwrap_or_else(|| "History unavailable".into()));
                         let join = if let Some(live) = live {
                             if !follow {
                                 return Err(mlua::Error::runtime("Unexpected live history"));
@@ -804,6 +884,7 @@ impl Protocol {
                             let index = result.as_ref().map_err(mlua::Error::runtime)?.len();
                             let id = RunId { session, index };
                             let handle = lua.create_userdata(Run {
+                                images: Operation::new(lua)?,
                                 id,
                                 directory: root.clone(),
                                 provider: conversation.provider.clone(),
@@ -818,14 +899,15 @@ impl Protocol {
                         } else {
                             None
                         };
-                        push(
+                        illustrated(
                             lua,
-                            Output::Event(AgentEvent::History {
+                            AgentEvent::History {
                                 older,
                                 session,
                                 conversation: conversation.clone(),
                                 result,
-                            }),
+                            },
+                            images,
                         );
                         if let Some((id, handle, live)) = join {
                             lua.app_data_mut::<Queue>()
@@ -848,7 +930,15 @@ impl Protocol {
                     },
                 )?;
                 if let Some(load) = self.api.get::<Option<Function>>("history")? {
-                    load.call::<()>((native_id, done, cursor, limit, directory.to_str(), follow))?;
+                    load.call::<()>((
+                        native_id,
+                        done,
+                        cursor,
+                        limit,
+                        directory.to_str(),
+                        follow,
+                        creator,
+                    ))?;
                 } else {
                     done.call::<()>((mlua::Value::Nil, "Backend does not support history"))?;
                 }

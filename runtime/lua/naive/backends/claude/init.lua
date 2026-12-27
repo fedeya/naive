@@ -376,7 +376,7 @@ local function connect(_, flags)
         if turn.moves[block.tool_use_id] and type(detail) == "table" then
           locate(conversation, str(detail.restoredCwd) or str(detail.originalCwd) or str(detail.worktreePath))
         end
-        local done = tools.finish(item, block, message.tool_use_result)
+        local done = tools.finish(item, block, message.tool_use_result, turn.run.thumbnail)
         if done.status == "declined" and turn.interrupted then done.status = "interrupted" end
         turn.run:item(done)
       end

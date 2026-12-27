@@ -69,7 +69,10 @@
 ---@field data? table JSON-compatible metadata.
 ---@field text? string Replace output when present, preserve it when omitted.
 
+---@alias Naive.MakeThumbnail fun(source: {path: string, root?: string, placeholder?: integer[]}|{base64: string}|{bytes: string}): Naive.Thumbnail?
+
 ---@class Naive.Run
+---@field thumbnail Naive.MakeThumbnail Use run.thumbnail(source) until the turn finishes.
 ---@field from_draft boolean Whether the submission came from the session draft.
 ---@field signal fun(self: Naive.Run, data: table) Send temporary JSON data to session.signal listeners.
 ---@field wants_title boolean Whether the first prompt can receive a native title.
@@ -108,7 +111,7 @@
 ---@field retire? fun() Release idle resources while outstanding turns finish on a retiring host.
 ---@field submit fun(run: Naive.Run, text: string, cwd: string, native_id: string?, options: table<string, string>, integration?: Naive.AgentIntegration)
 ---@field options? fun(publish: fun(options: Naive.OptionSpec[])) Called once when the connection is ready.
----@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer, cwd: string?, follow: boolean)
+---@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer, cwd: string?, follow: boolean, thumbnail: Naive.MakeThumbnail)
 ---@field steer? fun(run: Naive.Run, text: string, done: fun(error?: string))
 ---@field interrupt? fun(run: Naive.Run)
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string, text?: string)

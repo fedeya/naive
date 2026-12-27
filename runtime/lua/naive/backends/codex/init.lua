@@ -223,8 +223,9 @@ local function connect(rpc, flags)
   ---@param limit integer
   ---@param cwd? string
   ---@param follow boolean
-  function api.history(thread, done, cursor, limit, cwd, follow)
-    if not follow then return history.load(rpc, thread, done, cursor, limit, cwd) end
+  ---@param thumbnail Naive.MakeThumbnail
+  function api.history(thread, done, cursor, limit, cwd, follow, thumbnail)
+    if not follow then return history.load(rpc, thread, done, cursor, limit, cwd, thumbnail) end
     if active[thread] then return done(nil, "Codex thread is already active") end
     rpc:request("thread/resume", { threadId = thread }, function(result, err)
       local child = type(result) == "table" and result.thread
@@ -241,16 +242,19 @@ local function connect(rpc, flags)
       for i, turn in ipairs(child.turns) do
         local running = i == #child.turns and turn.status == "inProgress"
         if running and type(turn.id) ~= "string" then return finish(nil, "Missing active turn ID") end
-        local live = running and {} or nil
-        local snapshot = history.decode(turn, cwd, live)
-        if not snapshot then return finish(nil, "Missing turn messages") end
-        if live then
+        if running then
+          local prompt = history.active_prompt(turn)
+          if not prompt then return finish(nil, "Missing turn messages") end
           return done(turns, nil, nil, function(run)
+            local live = {}
+            local snapshot = assert(history.decode(turn, cwd, live, run.thumbnail))
             threads[run.session] = thread
             active[thread] = { run = run, cwd = cwd, turn = turn.id, requests = {}, edits = {}, thoughts = {}, agents = live }
             for _, item in ipairs(snapshot.items) do run:item(item) end
-          end, snapshot.prompt)
+          end, prompt)
         end
+        local snapshot = history.decode(turn, cwd, nil, thumbnail)
+        if not snapshot then return finish(nil, "Missing turn messages") end
         turns[#turns + 1] = snapshot
       end
       finish(turns)
@@ -363,10 +367,10 @@ local function connect(rpc, flags)
         local snapshot = command(item)
         if snapshot then run:item(snapshot) end
       elseif item.type == "imageView" then
-        local snapshot = image(item, a.cwd, method == "item/completed")
+        local snapshot = image(item, a.cwd, method == "item/completed", false, run.thumbnail)
         if snapshot then run:item(snapshot) end
       elseif item.type == "mcpToolCall" then
-        local snapshot = mcp(item)
+        local snapshot = mcp(item, run.thumbnail)
         if snapshot then run:item(snapshot) end
       elseif item.type == "fileChange" then
         patch(item)

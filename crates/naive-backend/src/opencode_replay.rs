@@ -546,6 +546,10 @@ fn page(p: &mut Protocol, id: u64, data: Value, next: Value) -> Vec<Output> {
 fn history_maps_inline_files_to_acp_image_blocks() {
     let (mut ws, id) = saved_session();
     let mut p = connect();
+    p.lua
+        .load("naive.thumbnail = function() error('unexpected legacy thumbnail') end")
+        .exec()
+        .unwrap();
     let first = p.command(ws.load_history(id).unwrap()).unwrap();
     let request = page_request(&first, "order=desc&limit=3");
     let file = |uri: &str| json!({"type":"file","mime":"image/png","uri":uri});
@@ -725,6 +729,91 @@ fn antigravity_replays_prompts_without_instruction_blocks() {
     assert_eq!(turns[1].items[0].text, "two");
     assert_eq!(turns[2].prompt, legacy);
     assert_eq!(turns[3].prompt, "Custom rules");
+}
+
+#[test]
+fn acp_uses_the_history_operation_then_the_current_run_on_a_reused_connection() {
+    let mut p = Agent::antigravity();
+    super::Legacy::install(&p.protocol.lua).unwrap();
+    p.protocol
+        .lua
+        .load("naive.thumbnail = function() error('unexpected legacy thumbnail') end")
+        .exec()
+        .unwrap();
+    let mut ws = Workspace::default();
+    let id = ws.restore(
+        "/other".into(),
+        Record {
+            conversation: Some(ConversationRef {
+                provider: "antigravity".into(),
+                native_id: "s".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    let picture = |data: &str| {
+        json!({"method":"session/update","params":{"sessionId":"s","update":{
+            "sessionUpdate":"tool_call","toolCallId":"chart","title":"Chart","status":"completed",
+            "content":[{"type":"content","content":{"type":"image","mimeType":"image/png","data":data}}]
+        }}})
+    };
+    let output = p.command(ws.load_history(id).unwrap()).unwrap();
+    let load = p.handshake(&output, false, &mut ws, false);
+    assert_eq!(load["method"], "session/load");
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"user_message_chunk","messageId":"q","content":{"type":"text","text":"saved"}}),
+    );
+    assert!(p.receive(picture(TALL_PNG)).unwrap().is_empty());
+    let out = p.receive(json!({"id":load["id"],"result":{}})).unwrap();
+    let [
+        Output::Process(process::Request::Close(pid)),
+        Output::Illustrated(event @ AgentEvent::History { .. }, proofs),
+    ] = &out[..]
+    else {
+        panic!("{out:?}")
+    };
+    assert_eq!(*pid, p.process);
+    assert!(ws.apply(event.clone()));
+    let data = &ws.get(id).unwrap().turns[0].items[0].info.data;
+    let saved = data["thumbnail"]["graphic"].as_str().unwrap().to_owned();
+    assert!(proofs.contains(&saved));
+
+    ws.set_draft(id, "live".into()).unwrap();
+    let resume = p.begin(Action::Submit(ws.submit(id).unwrap()), true, &mut ws);
+    assert_eq!(resume["method"], "session/resume");
+    let mut prompt = send(
+        &mut ws,
+        p.receive(json!({"id":resume["id"],"result":{}})).unwrap(),
+    );
+    for (i, bytes) in [WIDE_PNG, TALL_PNG].into_iter().enumerate() {
+        if i == 1 {
+            ws.set_draft(id, "again".into()).unwrap();
+            let out = p.command(Action::Submit(ws.submit(id).unwrap())).unwrap();
+            assert!(
+                out.iter()
+                    .all(|m| !matches!(m, Output::Process(process::Request::Start(..))))
+            );
+            prompt = send(&mut ws, out);
+        }
+        assert_eq!(prompt["method"], "session/prompt");
+        assert!(ws.get(id).unwrap().steerable());
+        let out = p.receive(picture(bytes)).unwrap();
+        let [Output::Illustrated(event @ AgentEvent::Turn { .. }, proofs)] = &out[..] else {
+            panic!("{out:?}")
+        };
+        assert!(ws.apply(event.clone()));
+        let data = &ws.get(id).unwrap().latest().unwrap().items[0].info.data;
+        let key = data["thumbnail"]["graphic"].as_str().unwrap();
+        assert_eq!(key == saved, i == 1);
+        assert!(proofs.contains(key));
+        apply(
+            &mut ws,
+            p.receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+                .unwrap(),
+        );
+    }
 }
 
 #[test]

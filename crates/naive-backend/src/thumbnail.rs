@@ -6,8 +6,13 @@ use std::{
     io::{BufReader, Cursor, Read},
     os::unix::fs::MetadataExt,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
+
+mod cache;
+mod proof;
+pub use proof::{ImageProofs, TurnImages};
+pub(crate) use proof::{Legacy, Operation};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
@@ -100,6 +105,10 @@ fn placeholder(lua: &Lua, path: &Path, file: File, color: [u8; 4]) -> Result<Opt
 }
 
 pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
+    create(lua, source, None)
+}
+
+fn create(lua: &Lua, source: Table, scope: Option<&proof::Scope>) -> Result<Option<Table>> {
     let bytes = if let Some(path) = source.get::<Option<String>>("path")? {
         let path = if let Some(root) = source.get::<Option<String>>("root")? {
             let Ok(root) = Path::new(&root).canonicalize() else {
@@ -133,9 +142,19 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         None
     };
     let Some(bytes) = bytes else { return Ok(None) };
-    preview(&bytes)
-        .map(|image| preview_table(lua, &image))
-        .transpose()
+    let legacy = scope.is_none() && lua.app_data_ref::<Legacy>().is_some();
+    let Some((image, original)) = preview_from(&bytes, scope.is_some() || legacy) else {
+        return Ok(None);
+    };
+    let table = preview_table(lua, &image)?;
+    if image.graphic.is_some() {
+        if let Some(scope) = scope {
+            scope.record(&table, &image, original)?;
+        } else if let Some(records) = lua.app_data_ref::<Legacy>() {
+            records.record(&table, &image)?;
+        }
+    }
+    Ok(Some(table))
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -285,7 +304,7 @@ fn source(key: &str) -> Option<Arc<[u8]>> {
     let mut sources = SOURCES.lock().ok()?;
     let index = sources.iter().position(|(other, _)| other == key)?;
     let entry = sources.remove(index)?;
-    let bytes = entry.1.clone();
+    let bytes = Arc::clone(&entry.1.bytes);
     sources.push_back(entry);
     Some(bytes)
 }
@@ -293,7 +312,7 @@ fn source(key: &str) -> Option<Arc<[u8]>> {
 fn original(key: &str) -> Option<(String, Graphic)> {
     let Some(source) = source(key) else {
         let cache = CACHE.lock().ok()?;
-        let entry = cache.iter().find(|entry| entry.key == key)?;
+        let entry = cache.peek(key)?;
         let image = entry.graphic.clone()?;
         return (entry.original == (image.width, image.height)).then(|| (key.into(), image));
     };
@@ -318,66 +337,111 @@ fn bounded(mut image: DynamicImage, limit: usize) -> Option<Graphic> {
 }
 
 /// Keep the compressed file of each image whose preview lost detail.
-fn remember(key: &str, bytes: &[u8]) {
-    let Ok(mut sources) = SOURCES.lock() else {
-        return;
-    };
+struct Source {
+    bytes: Arc<[u8]>,
+}
+
+const SOURCE_BYTES: usize = 64 << 20;
+type Sources = VecDeque<(String, Arc<Source>)>;
+
+fn remember(key: &str, bytes: &[u8]) -> Option<Weak<Source>> {
+    let mut sources = SOURCES.lock().ok()?;
     let index = sources.iter().position(|(other, _)| other == key);
-    let source = index
-        .and_then(|index| sources.remove(index))
-        .unwrap_or_else(|| (key.into(), bytes.into()));
-    sources.push_back(source);
-    let mut size = sources.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
-    while size > 64 << 20 {
-        size -= sources.pop_front().unwrap().1.len();
+    let entry = index.and_then(|i| sources.remove(i)).unwrap_or_else(|| {
+        (
+            key.into(),
+            Arc::new(Source {
+                bytes: bytes.into(),
+            }),
+        )
+    });
+    let mut size = sources
+        .iter()
+        .map(|(_, src)| src.bytes.len())
+        .sum::<usize>()
+        + entry.1.bytes.len();
+    while size > SOURCE_BYTES {
+        let index = sources
+            .iter()
+            .position(|(_, src)| Arc::strong_count(src) == 1)?;
+        size -= sources.remove(index)?.1.bytes.len();
     }
+    let id = Arc::downgrade(&entry.1);
+    sources.push_back(entry);
+    Some(id)
+}
+
+fn pin_source(id: &Weak<Source>) -> Option<Arc<Source>> {
+    let sources = SOURCES.lock().ok()?;
+    let held: usize = sources
+        .iter()
+        .filter(|(_, src)| Arc::strong_count(src) > 1)
+        .map(|(_, src)| src.bytes.len())
+        .sum();
+    let source = id.upgrade()?;
+    if Arc::strong_count(&source) == 2
+        && held + source.bytes.len() > SOURCE_BYTES - MAX_BYTES as usize
+    {
+        return None;
+    }
+    Some(source)
 }
 
 fn cached(key: &str) -> Option<Arc<Entry>> {
-    let mut cache = CACHE.lock().ok()?;
-    let index = cache.iter().position(|entry| entry.key == key)?;
-    let entry = cache.remove(index)?;
-    cache.push_back(entry.clone());
-    Some(entry)
+    CACHE.lock().ok()?.touch(key)
 }
 
 fn cache_preview(entry: Arc<Entry>) {
     if let Ok(mut cache) = CACHE.lock() {
-        cache.retain(|old| old.key != entry.key);
-        cache.push_back(entry);
-        let mut size = cache.iter().map(|entry| entry.bytes()).sum::<usize>();
-        while size > CACHE_BYTES || cache.len() > 128 {
-            size -= cache.pop_front().unwrap().bytes();
-        }
+        cache.insert(entry, false);
     }
 }
 
 fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
+    preview_from(bytes, false).map(|(image, _)| image)
+}
+
+type Preview = (Arc<Entry>, Option<Weak<Source>>);
+
+fn preview_from(bytes: &[u8], scoped: bool) -> Option<Preview> {
     if bytes.len() > MAX_BYTES as usize {
         return None;
     }
     let key = blake3::hash(bytes).to_hex().to_string();
-    let entry = match cached(&key) {
+    let hit = CACHE
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.acquire(&key, scoped));
+    let entry = match hit {
         Some(entry) => entry,
         None => {
-            let image = decode(bytes)?;
-            let (small, graphic) = previews(&image);
-            let entry = Arc::new(Entry {
-                key,
-                original: (image.width(), image.height()),
-                size: small.dimensions(),
-                rgba: STANDARD.encode(small.as_raw()),
-                graphic,
-            });
-            cache_preview(entry.clone());
-            entry
+            let entry = Arc::new(decode_preview(key, bytes)?);
+            if let Ok(mut cache) = CACHE.lock() {
+                cache.admit(entry, scoped)
+            } else {
+                entry
+            }
         }
     };
-    let complete = |g: &Graphic| (g.width, g.height) == entry.original;
-    if !entry.graphic.as_ref().is_some_and(complete) {
-        remember(&entry.key, bytes);
-    }
-    Some(entry)
+    let original = if entry.complete() {
+        None
+    } else {
+        remember(&entry.key, bytes)
+    };
+    Some((entry, original))
+}
+
+fn decode_preview(key: String, bytes: &[u8]) -> Option<Entry> {
+    let image = decode(bytes)?;
+    let (small, graphic) = previews(&image);
+    Some(Entry {
+        local: true,
+        key,
+        original: (image.width(), image.height()),
+        size: small.dimensions(),
+        rgba: STANDARD.encode(small.as_raw()),
+        graphic,
+    })
 }
 
 fn preview_table(lua: &Lua, entry: &Entry) -> Result<Table> {
@@ -394,6 +458,7 @@ fn preview_table(lua: &Lua, entry: &Entry) -> Result<Table> {
 }
 
 struct Entry {
+    local: bool,
     key: String,
     original: (u32, u32),
     size: (u32, u32),
@@ -402,6 +467,12 @@ struct Entry {
 }
 
 impl Entry {
+    fn complete(&self) -> bool {
+        self.graphic
+            .as_ref()
+            .is_some_and(|g| (g.width, g.height) == self.original)
+    }
+
     fn bytes(&self) -> usize {
         self.rgba.len() + self.graphic.as_ref().map_or(0, |g| g.png.len())
     }
@@ -414,12 +485,12 @@ pub struct Graphic {
     pub png: Arc<str>,
 }
 
-static CACHE: Mutex<VecDeque<Arc<Entry>>> = Mutex::new(VecDeque::new());
-static SOURCES: Mutex<VecDeque<(String, Arc<[u8]>)>> = Mutex::new(VecDeque::new());
+static CACHE: std::sync::LazyLock<Mutex<cache::Cache>> = std::sync::LazyLock::new(Mutex::default);
+static SOURCES: Mutex<Sources> = Mutex::new(VecDeque::new());
 
 pub fn graphic(key: &str) -> Option<Graphic> {
     let cache = CACHE.lock().ok()?;
-    cache.iter().find(|entry| entry.key == key)?.graphic.clone()
+    cache.peek(key)?.graphic.clone()
 }
 
 /// A layout probe must neither read a file nor promote the entire transcript
@@ -465,11 +536,26 @@ pub struct ImageTransfer {
     pub source: Option<Arc<[u8]>>,
 }
 
+pub fn can_export_image(key: &str) -> bool {
+    CACHE.lock().is_ok_and(|cache| {
+        cache.exportable(key) && cache.peek(key).is_some_and(|entry| !entry.local)
+    })
+}
+
 pub fn export_image(key: &str) -> Option<ImageTransfer> {
-    let entry = cached(key)?;
+    let entry = {
+        let mut cache = CACHE.lock().ok()?;
+        if !cache.exportable(key) {
+            return None;
+        }
+        cache.touch(key)?
+    };
     let graphic = entry.graphic.as_ref()?;
-    let source = source(key);
-    Some(ImageTransfer {
+    Some(transfer(&entry, graphic, source(key)))
+}
+
+fn transfer(entry: &Entry, graphic: &Graphic, source: Option<Arc<[u8]>>) -> ImageTransfer {
+    ImageTransfer {
         header: ImageHeader {
             key: entry.key.clone(),
             original: entry.original,
@@ -481,7 +567,7 @@ pub fn export_image(key: &str) -> Option<ImageTransfer> {
         },
         png: graphic.png.clone(),
         source,
-    })
+    }
 }
 
 fn is_base64_alphabet(bytes: &[u8]) -> bool {
@@ -557,6 +643,7 @@ impl ImageHeader {
             remember(&self.key, source);
         }
         cache_preview(Arc::new(Entry {
+            local: false,
             key: self.key,
             original: self.original,
             size: self.size,
@@ -798,7 +885,7 @@ mod tests {
     }
 
     fn evict(key: &str) {
-        CACHE.lock().unwrap().retain(|entry| entry.key != key);
+        CACHE.lock().unwrap().evict(key);
         assert!(graphic(key).is_none());
     }
 
@@ -891,7 +978,7 @@ mod tests {
         assert!(!reuse_image(&large.key));
 
         let other = make(1602);
-        CACHE.lock().unwrap().retain(|entry| entry.key != other.key);
+        CACHE.lock().unwrap().evict(&other.key);
         assert!(source(&other.key).is_some());
         assert!(!reuse_image(&other.key));
     }

@@ -49,7 +49,7 @@ local function tool(state, update)
       item.data.thumbnail, item.data.thumbnail_index, item.data.images = nil, nil, nil
     end
     local lines = {}
-    local add = images.tool()
+    local add = images.tool(state.run and state.run.thumbnail or state.thumbnail)
     for index, block in ipairs(update.content) do
       if type(block) == "table" and block.type == "diff" and type(block.newText) == "string" then
         item.kind = "edit"

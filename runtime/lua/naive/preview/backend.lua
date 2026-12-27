@@ -21,9 +21,10 @@ return {
       })
     end)
     rpc:on("image", function(params)
-      current(params):item({
+      local run = current(params)
+      run:item({
         id = "image", kind = "tool", title = "View    " .. params.name, status = "completed",
-        text = params.name, data = { thumbnail = naive.thumbnail { base64 = params.base64 } },
+        text = params.name, data = { thumbnail = run.thumbnail { base64 = params.base64 } },
       })
     end)
     rpc:on("reply", function(params)

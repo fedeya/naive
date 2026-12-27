@@ -1025,11 +1025,11 @@
 
 ---Backend workers have their own Lua state with only these fields.
 ---@class Naive.Worker
----@field thumbnail fun(source: {path: string, root?: string, placeholder?: integer[]}|{base64: string}|{bytes: string}): Naive.Thumbnail?
+---@field thumbnail Naive.MakeThumbnail Legacy previews use only the hot cache.
 ---@field system? fun(command: string[], opts?: {stdin_path?: string, timeout?: integer}): Naive.ProcessResult Wait for a short command and capture binary stdout and stderr.
 ---@field fs Naive.Files
 ---@field markdown_links fun(text: string): {url: string, image: boolean, offset: integer}[]
----@field message_data? fun(text: string, cwd?: string, restored?: boolean): table? Metadata for final and restored assistant messages.
+---@field message_data? fun(text: string, cwd: string?, restored: boolean, thumbnail: Naive.MakeThumbnail): table? Metadata for final and restored assistant messages.
 ---@field version string
 ---@field json Naive.Json
 ---@field spawn fun(command: string[], opts: Naive.WorkerProcessOptions): Naive.WorkerProcess Start a program that speaks one JSON object per line.

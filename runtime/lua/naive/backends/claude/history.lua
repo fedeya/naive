@@ -122,7 +122,7 @@ end
 
 ---@param lines fun(): string?
 ---@return Naive.HistoricalTurn[]
-local function decode(lines)
+local function decode(lines, thumbnail)
   ---@type Naive.HistoricalTurn[], table<string, true>
   local turns, seen = {}, {}
   ---@type Naive.HistoricalTurn?, table<string, integer>, table<string, integer>
@@ -194,7 +194,7 @@ local function decode(lines)
         if not position then
           plan(block.tool_use_id, entry.toolUseResult)
         elseif turn and turn.items[position].kind ~= "message" then
-          turn.items[position] = tools.finish(turn.items[position], block, entry.toolUseResult)
+          turn.items[position] = tools.finish(turn.items[position], block, entry.toolUseResult, thumbnail)
         end
       end
     end
@@ -258,7 +258,7 @@ end
 ---@param cursor? string
 ---@param limit integer
 ---@return Naive.HistoricalTurn[]? turns, string? reason, string? cursor
-local function read(path, cursor, limit)
+local function read(path, cursor, limit, thumbnail)
   local file <close> = path and io.open(path, "rb")
   if not file then return nil, "Claude Code no longer has this conversation" end
   local size = assert(file:seek("end"))
@@ -273,7 +273,7 @@ local function read(path, cursor, limit)
     if not line then return nil end
     pos = pos + #line
     return line
-  end)
+  end, thumbnail)
   return turns, nil, start > 0 and tostring(start) or nil
 end
 
@@ -281,9 +281,9 @@ end
 ---@param done Naive.HistoryDone
 ---@param cursor? string
 ---@param limit integer
-local function load(id, done, cursor, limit)
+local function load(id, done, cursor, limit, _, _, thumbnail)
   find(id, function(path)
-    local ok, turns, reason, older = pcall(read, path, cursor, limit)
+    local ok, turns, reason, older = pcall(read, path, cursor, limit, thumbnail)
     if not ok then return done(nil, tostring(turns)) end
     done(turns, reason, older)
   end)

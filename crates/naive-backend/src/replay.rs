@@ -139,7 +139,7 @@ fn replay_interleaved_projects_interrupt_and_followup() {
                 Output::Send(req) => assert_eq!(req["method"], "turn/start"),
                 Output::Options(_) => panic!("options belong to describe"),
                 Output::Process(_) => panic!("this backend has one process"),
-                Output::Event(ev) => {
+                Output::Event(ev) | Output::Illustrated(ev, _) => {
                     if let AgentEvent::Turn {
                         run,
                         change: Change::Delta { text, .. },
@@ -932,6 +932,34 @@ fn local_adapter(source: &str) -> (Protocol, RunId, Vec<Output>) {
 }
 
 #[test]
+fn local_plugins_get_a_stable_thumbnail_function_that_closes_with_the_run() {
+    let (_, _, output) = local_adapter(
+        &r#"
+        return { connect = function() return {
+          submit = function(run)
+            local thumbnail = run.thumbnail
+            local source = { base64 = "TALL_PNG" }
+            assert(rawequal(thumbnail, run.thumbnail))
+            assert(thumbnail(source).height == 2)
+            local ok, err = pcall(function() run:thumbnail(source) end)
+            assert(not ok and tostring(err):find("run.thumbnail(source)", 1, true))
+            run:finish("completed")
+            assert(thumbnail(source) == nil)
+          end
+        } end }
+    "#
+        .replace("TALL_PNG", TALL_PNG),
+    );
+    assert!(matches!(
+        &output[..],
+        [Output::Event(AgentEvent::Turn {
+            change: Change::Finished(Outcome::Completed),
+            ..
+        })]
+    ));
+}
+
+#[test]
 fn adapters_can_report_their_own_progress_keys() {
     let (_, _, output) = local_adapter(
         r#"
@@ -1678,28 +1706,35 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
     )
     .exec()
     .unwrap();
+    let render = |text: &str, cwd: Option<&str>, restored| {
+        super::message_data(
+            lua,
+            text,
+            cwd,
+            restored,
+            &super::Operation::new(lua).unwrap(),
+            &mut super::ImageProofs::default(),
+        )
+    };
     let link = "[demo](demo%20clip.MP4)";
     let text = format!(
         "{link} {link} [bad](missing.webm) ![web](https://example.org/a.mov) `[code](clip.mkv)`"
     );
-    let history = super::message_data(lua, &text, dir.path().to_str(), true).unwrap();
+    let history = render(&text, dir.path().to_str(), true).unwrap();
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 0);
     assert_eq!(history["images"].as_array().unwrap().len(), 1);
     let pending = &history["images"][0];
     assert_eq!(pending["video"], json!(path));
     assert_eq!(pending["thumbnail"]["source"]["video"], true);
     assert_eq!(pending["thumbnail"]["source"]["path"], json!(path));
-    let data = super::message_data(lua, &text, dir.path().to_str(), false).unwrap();
+    let data = render(&text, dir.path().to_str(), false).unwrap();
     assert_eq!(data["images"].as_array().unwrap().len(), 1);
     let entry = &data["images"][0];
     assert_eq!(entry["offset"], link.len());
     assert_eq!(entry["video"], json!(path));
     assert_eq!(entry["thumbnail"]["width"], 64);
-    assert!(super::message_data(lua, link, None, false).is_none());
-    assert_eq!(
-        super::message_data(lua, link, dir.path().to_str(), false).unwrap(),
-        data
-    );
+    assert!(render(link, None, false).is_none());
+    assert_eq!(render(link, dir.path().to_str(), false).unwrap(), data);
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 1);
     std::fs::File::options()
         .write(true)
@@ -1707,13 +1742,10 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
         .unwrap();
-    assert_eq!(
-        super::message_data(lua, link, dir.path().to_str(), false).unwrap(),
-        data
-    );
+    assert_eq!(render(link, dir.path().to_str(), false).unwrap(), data);
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 2);
     std::fs::write(path, b"invalid frame").unwrap();
-    assert!(super::message_data(lua, link, dir.path().to_str(), false).is_none());
+    assert!(render(link, dir.path().to_str(), false).is_none());
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 3);
 }
 
@@ -1762,6 +1794,71 @@ fn worker_stat_reports_file_and_directory_metadata() {
     )
     .exec()
     .unwrap();
+}
+
+#[test]
+fn follow_creates_the_live_images_with_the_joined_run() {
+    let mut p = Protocol::default();
+    super::Legacy::install(&p.0.lua).unwrap();
+    p.0.lua
+        .load("naive.thumbnail = function() error('unexpected legacy thumbnail') end")
+        .exec()
+        .unwrap();
+    let out = p.command(Action::LoadHistory {
+        session: Workspace::default().create("/work".into()),
+        follow: true,
+        limit: 10,
+        cursor: None,
+        directory: "/work".into(),
+        conversation: ConversationRef {
+            provider: "codex".into(),
+            native_id: "child".into(),
+        },
+    });
+    let [Output::Send(request)] = &out[..] else {
+        panic!()
+    };
+    let turn = |id, status, bytes| {
+        json!({"id":id,"status":status,"items":[
+            {"type":"userMessage","content":[{"text":id}]},
+            {"id":"capture","type":"mcpToolCall","status":"completed","server":"browser","tool":"capture",
+             "result":{"content":[{"type":"image","data":bytes}]}}
+        ]})
+    };
+    let out = p.receive(
+        json!({"id":request["id"],"result":{"thread":{"id":"child","turns":[
+            turn("earlier","completed",TALL_PNG), turn("current","inProgress",WIDE_PNG)
+        ]}}}),
+    );
+    let [
+        Output::Illustrated(
+            AgentEvent::History {
+                result: Ok(turns), ..
+            },
+            past,
+        ),
+        Output::Event(AgentEvent::Turn {
+            change: Change::Joined(_, prompt),
+            ..
+        }),
+        Output::Illustrated(
+            AgentEvent::Turn {
+                change: Change::Item(item),
+                ..
+            },
+            live,
+        ),
+    ] = &out[..]
+    else {
+        panic!("missing operation-bound image")
+    };
+    assert_eq!(prompt, "current");
+    let first = turns[0].items[0].info.data["thumbnail"]["graphic"]
+        .as_str()
+        .unwrap();
+    let second = item.info.data["thumbnail"]["graphic"].as_str().unwrap();
+    assert!(past.contains(first) && !past.contains(second));
+    assert!(live.contains(second) && !live.contains(first));
 }
 
 #[test]
