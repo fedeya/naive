@@ -177,10 +177,19 @@ local counted = [[
  end
 ]]
 local large = ("a paragraph\n\n"):rep(750) .. "done"
+local function wait_for_workers(app)
+  for _ = 1, 200 do
+    if app:lua("=active") == "0" then
+      return
+    end
+    app:wait(25)
+  end
+  app:lua([[assert(active==0, ("workers still active %d, peak %d, started %d"):format(active,peak,total))]])
+end
 check("finished answer", function()
   local app = start(counted)
   app:notify("tool", { kind = "message", title = "", id = "answer", text = large })
-  app:wait(200)
+  wait_for_workers(app)
   app:lua("assert(total==1 and active==0)")
   app:notify("tool", { id = "log", title = "Build", text = "later" })
   app:lua("assert(total==1 and active==0,total)")
@@ -212,7 +221,7 @@ check("workers", function()
     app:lua("T.invalidate()")
   end
   app:notify("finish", {})
-  app:wait(250)
+  wait_for_workers(app)
   app:lua("assert(total>0 and active==0,active)")
 end)
 check("resize pool", function()
@@ -224,10 +233,10 @@ check("resize pool", function()
       app:submit("Read " .. i)
     end
   end
-  app:wait(1000)
-  app:lua("peak=active")
+  wait_for_workers(app)
+  app:lua("peak,total=0,0")
   app:resize(60, 25)
-  app:wait(1000)
-  app:lua("assert(peak<=4 and active==0,peak)")
+  wait_for_workers(app)
+  app:lua("assert(peak<=4,peak) assert(total==60,total) assert(active==0,active)")
 end)
 assert(#failures == 0, table.concat(failures, "\n"))
