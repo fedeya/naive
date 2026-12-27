@@ -12,9 +12,9 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor, DraftLayout};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    CellText, Cells, DiffLine, Graphic, HtmlRows, PixelRow, Pixels, Section, TAB, TextAction,
-    TextFormat, TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_lines,
-    html_rows, parse_diff,
+    CellPosition, CellText, Cells, DiffLine, Graphic, HtmlRows, PixelRow, Pixels, Section, TAB,
+    TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows,
+    html_lines, html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 

@@ -1,6 +1,11 @@
 //! Turn text into styled rows. Each row remembers its byte in the source, so a
 //! reading position survives another width or another format.
-use std::{borrow::Cow, ops::Range, rc::Rc, sync::Arc};
+use std::{
+    borrow::{Borrow, Cow},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -94,6 +99,9 @@ pub struct Cells {
     pub columns: Arc<[Range<usize>]>,
     /// Where this row shows text of the cells, in either layout.
     pub text: Vec<CellText>,
+    /// Where that text comes from, in the order of the source. Only Markdown
+    /// has one.
+    sources: Box<[CellSource]>,
 }
 
 /// Columns that show the text of one cell without a gap. The layout adds
@@ -110,7 +118,143 @@ pub struct CellText {
     pub join: Option<String>,
 }
 
+/// A character of a table cell, both in the source and on a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellPosition {
+    /// The number of the cell in its row.
+    pub column: usize,
+    /// Empty if the character takes no columns, such as a blank or a line break
+    /// where the cell wraps. It stays at the end of the row above the break.
+    pub columns: Range<usize>,
+    /// Zero-based bytes. An entity is one character. The backslash of an escape
+    /// and the marks of a style or a link are not part of any.
+    pub source: Range<usize>,
+}
+
+/// Consecutive columns of a cell that show consecutive bytes of the source.
+/// Tables can have many, so the positions are narrow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CellSource {
+    column: u32,
+    columns: Range<u32>,
+    source: Range<u32>,
+    /// The first byte in the text of the row.
+    text: u32,
+    /// The row has the same bytes as the source. Otherwise all the columns show
+    /// one character, such as a tab or an entity.
+    verbatim: bool,
+}
+
+impl CellSource {
+    fn new(column: usize, glyph: &Glyph, start: usize, text: usize) -> Option<Self> {
+        let narrow = |value: usize| u32::try_from(value).ok();
+        let source = narrow(glyph.source)?;
+        Some(Self {
+            column: narrow(column)?,
+            columns: narrow(start)?..narrow(start + glyph.cells)?,
+            source: source..source.checked_add(glyph.bytes)?,
+            text: narrow(text)?,
+            verbatim: glyph.text.len() == glyph.bytes as usize,
+        })
+    }
+
+    /// Add what follows on the same row, if one range can describe both. A mark
+    /// without columns starts another range, because it could join the character
+    /// before it when they are measured together.
+    fn extend(&mut self, next: &Self) -> bool {
+        let adjacent = (self.column, self.columns.end) == (next.column, next.columns.start);
+        let follows = if self.verbatim && next.verbatim {
+            self.source.end == next.source.start && !next.columns.is_empty()
+        } else {
+            self.verbatim == next.verbatim && self.source == next.source
+        };
+        if adjacent && follows {
+            self.columns.end = next.columns.end;
+            self.source.end = next.source.end;
+        }
+        adjacent && follows
+    }
+
+    /// The characters of this range, given the text of its row.
+    fn characters<'a>(&self, row: &'a str) -> impl Iterator<Item = CellPosition> + use<'a> {
+        let wide = |range: &Range<u32>| range.start as usize..range.end as usize;
+        let (column, columns, source) = (
+            self.column as usize,
+            wide(&self.columns),
+            wide(&self.source),
+        );
+        let text = self.text as usize;
+        let text = row.get(text..text + source.len());
+        let text = text.filter(|_| self.verbatim).unwrap_or_default();
+        let whole = (!self.verbatim).then(|| CellPosition {
+            column,
+            columns: columns.clone(),
+            source: source.clone(),
+        });
+        let mut at = columns.start;
+        let glyphs = text.grapheme_indices(true);
+        whole.into_iter().chain(glyphs.map(move |(byte, glyph)| {
+            let start = at;
+            at += glyph.width();
+            let byte = source.start + byte;
+            CellPosition {
+                column,
+                columns: start..at,
+                source: byte..byte + glyph.len(),
+            }
+        }))
+    }
+}
+
 impl TextRow {
+    /// The character of a table cell at a column of this row. None where the
+    /// layout adds something, such as a border, a margin, the name of a column
+    /// or the address of a link, and outside a Markdown table.
+    pub fn cell_at_column(&self, column: usize) -> Option<CellPosition> {
+        let sources = &self.cells.as_ref()?.sources;
+        let inside = |source: &&CellSource| {
+            (source.columns.start as usize..source.columns.end as usize).contains(&column)
+        };
+        let mut characters = sources.iter().find(inside)?.characters(&self.text);
+        characters.find(|character| character.columns.contains(&column))
+    }
+
+    /// The character of a table cell that has a zero-based byte of the source.
+    /// None if this row doesn't have it.
+    pub fn cell_at_source(&self, byte: usize) -> Option<CellPosition> {
+        let sources = &self.cells.as_ref()?.sources;
+        let inside = |source: &&CellSource| {
+            (source.source.start as usize..source.source.end as usize).contains(&byte)
+        };
+        let mut characters = sources.iter().find(inside)?.characters(&self.text);
+        characters.find(|character| character.source.contains(&byte))
+    }
+
+    /// The first of these rows that has a zero-based byte of the source in a
+    /// table cell, by its index. The rows are consecutive and share a layout.
+    /// A list repeats the header as names of the columns, which have no source,
+    /// so only a box finds those bytes.
+    pub fn find_cell_source<R: Borrow<Self>>(
+        rows: &[R],
+        byte: usize,
+    ) -> Option<(usize, CellPosition)> {
+        let mut past = None;
+        for (index, row) in rows.iter().enumerate() {
+            let row = row.borrow();
+            let Some(cells) = &row.cells else { continue };
+            let Some(first) = cells.sources.first() else {
+                continue;
+            };
+            if first.source.start as usize > byte && *past.get_or_insert(cells.row) != cells.row {
+                return None;
+            }
+            if let Some(found) = row.cell_at_source(byte) {
+                return Some((index, found));
+            }
+        }
+        None
+    }
+
     pub fn plain(offset: usize, text: String) -> Self {
         Self {
             offset,
@@ -343,16 +487,31 @@ struct Glyph<'a> {
     text: &'a str,
     cells: usize,
     source: usize,
+    /// How many bytes of the source it shows.
+    bytes: u32,
     synthetic: bool,
     added: bool,
     style: TextStyle,
+}
+
+impl<'a> Glyph<'a> {
+    /// A reader without a width expands the tabs itself.
+    fn shown(&self, logical: bool) -> &'a str {
+        if logical && self.text == TAB {
+            "\t"
+        } else {
+            self.text
+        }
+    }
 }
 
 fn glyphs<'a>(runs: &'a [Run]) -> Vec<Glyph<'a>> {
     runs.iter()
         .flat_map(|run| {
             let exact = run.text.len() == run.source.len();
+            let whole = u32::try_from(run.source.len()).unwrap_or(u32::MAX);
             run.text.grapheme_indices(true).map(move |(at, text)| {
+                let bytes = if exact { text.len() as u32 } else { whole };
                 let text = match text {
                     "\n" | "\r\n" => "\n",
                     text => visible(text),
@@ -361,6 +520,7 @@ fn glyphs<'a>(runs: &'a [Run]) -> Vec<Glyph<'a>> {
                     text,
                     cells: if text == "\n" { 0 } else { text.width() },
                     source: run.source.start + if exact { at } else { 0 },
+                    bytes,
                     synthetic: run.source.is_empty(),
                     added: run.added,
                     style: run.style,
@@ -468,6 +628,43 @@ fn cell_text(
             join,
         });
     }
+}
+
+/// Find the source of a cell on a row, like `cell_text`. The row has this part of
+/// the cell from a byte of its text. Return the byte after it.
+fn cell_source(
+    sources: &mut Vec<CellSource>,
+    column: usize,
+    glyphs: &[Glyph],
+    part: Range<usize>,
+    mut at: usize,
+    mut text: usize,
+    logical: bool,
+) -> usize {
+    let mut add = |glyph: &Glyph, start, text| {
+        if !glyph.added
+            && let Some(next) = CellSource::new(column, glyph, start, text)
+            && !sources.last_mut().is_some_and(|last| last.extend(&next))
+        {
+            sources.push(next);
+        }
+    };
+    for glyph in &glyphs[part.clone()] {
+        add(glyph, at, text);
+        at += glyph.cells;
+        text += glyph.shown(logical).len();
+    }
+    if let Some(broken) = glyphs.get(part.end)
+        && matches!(broken.text, "\n" | " ")
+    {
+        let hidden = Glyph {
+            text: "",
+            cells: 0,
+            ..*broken
+        };
+        add(&hidden, at, text);
+    }
+    text
 }
 
 /// Find the tabs of a row whose text starts at this column.

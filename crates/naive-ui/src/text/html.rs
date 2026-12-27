@@ -645,6 +645,18 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
     }
 
     #[test]
+    fn cells_have_no_place_in_the_markup() {
+        let html = "<table><tr><th>a</th><th>b</th></tr><tr><td>one</td><td>two</td></tr></table>";
+        for width in [6, 40] {
+            let rows = render(html, width).rows;
+            assert!(rows.iter().any(|row| row.text.contains("one")));
+            for row in &rows {
+                assert!((0..width).all(|column| row.cell_at_column(column).is_none()));
+            }
+        }
+    }
+
+    #[test]
     fn records_keep_a_header_image_once() {
         let html = r#"<table><tr><th><img src="icon" alt="key"></th></tr>
             <tr><td>one</td></tr><tr><td>two</td></tr></table>"#;
