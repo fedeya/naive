@@ -5,7 +5,7 @@ local projects = require("naive.projects")
 local M = {}
 
 local provisional = {}
-local cleanup = naive.group("empty_sessions", { clear = true })
+local cleanup = naive.group("empty_sessions", { clear = true, role = "client" })
 
 cleanup:on("session.create", function(event)
   local session = event.session
@@ -276,7 +276,7 @@ function M.root(key)
 end
 
 local entered
-naive.group("session_view", { clear = true }):on("session.enter", function(event)
+naive.group("session_view", { clear = true, role = "client" }):on("session.enter", function(event)
   local key = M.group(event.session)
   if key ~= entered and viewing then
     viewing = nil

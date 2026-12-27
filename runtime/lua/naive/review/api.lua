@@ -82,7 +82,7 @@ local overview = [[
     $withComments:Boolean!, $withReviews:Boolean!, $withChecks:Boolean!) {
     repository(owner:$owner, name:$name) {
       pullRequest(number:$number) {
-        id viewerCanUpdateBranch
+        id viewerCanUpdateBranch createdAt updatedAt mergedAt closedAt
         ]] .. membership .. [[
         title state isDraft author { login } body bodyHTML
         headRefName baseRefName headRefOid baseRefOid additions deletions changedFiles reviewDecision

@@ -1,6 +1,6 @@
 //! Turn text into styled rows. Each row remembers its byte in the source, so a
 //! reading position survives another width or another format.
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, rc::Rc, sync::Arc};
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -56,8 +56,12 @@ pub struct TextAction {
 #[derive(Clone, Debug, Default)]
 pub struct TextRow {
     pub actions: Vec<TextAction>,
-    /// One-based byte in the source. It grows with every row.
+    /// One-based byte in the source. It grows with every row of text.
     pub offset: usize,
+    /// Set on a row without text of the source, such as a gap, a border or part
+    /// of an image. Its offset is where the text after it can start, and this
+    /// counts the rows that share it.
+    pub filler: Option<usize>,
     pub text: String,
     /// End of each styled part. The rest is ordinary text.
     marks: Vec<(usize, TextStyle)>,
@@ -76,7 +80,7 @@ pub struct TextRow {
     /// of the source.
     pub join: Option<String>,
     /// Where this row draws the cells of a table.
-    pub cells: Option<Cells>,
+    pub cells: Option<Box<Cells>>,
 }
 
 /// The cells that a row of a table shows on one row of the screen.
@@ -85,9 +89,25 @@ pub struct Cells {
     /// The row of the table. A row that wraps keeps its number on every line,
     /// and a border has the number of the row before it.
     pub row: usize,
-    /// The columns of each cell without its border and margins. A border has
-    /// none.
-    pub columns: Vec<Range<usize>>,
+    /// The columns of each cell in a box, without its border and margins. A
+    /// border has none, and neither has a table drawn as a list.
+    pub columns: Arc<[Range<usize>]>,
+    /// Where this row shows text of the cells, in either layout.
+    pub text: Vec<CellText>,
+}
+
+/// Columns that show the text of one cell without a gap. The layout adds
+/// everything else, such as the name of the column, the space that aligns the
+/// text and the address of a link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellText {
+    /// The number of the cell in its row.
+    pub column: usize,
+    /// Empty if the row belongs to the cell and shows none of its text.
+    pub columns: Range<usize>,
+    /// Blanks where wrapping broke the cell before this row. None starts a line
+    /// of the source.
+    pub join: Option<String>,
 }
 
 impl TextRow {
@@ -99,6 +119,17 @@ impl TextRow {
         }
     }
 
+    /// Turn this into a row without text of its own, below another one.
+    pub fn fill(mut self, above: Option<&Self>) -> Self {
+        let above = above.map(|row| (row.offset, row.filler));
+        (self.offset, self.filler) = match above {
+            Some((offset, Some(row))) if offset >= self.offset => (offset, Some(row + 1)),
+            Some((offset, None)) => (self.offset.max(offset + 1), Some(0)),
+            _ => (self.offset, Some(0)),
+        };
+        self
+    }
+
     pub fn muted(offset: usize, text: String) -> Self {
         let marks = vec![(text.len(), MUTED)];
         Self {
@@ -107,6 +138,11 @@ impl TextRow {
             marks,
             ..Default::default()
         }
+    }
+
+    /// The first offset that text below this row can have.
+    fn next_offset(&self) -> usize {
+        self.offset + usize::from(self.filler.is_none())
     }
 
     fn map_actions(&mut self, actions: &[TextAction], glyphs: &[Glyph], mut column: usize) {
@@ -199,6 +235,7 @@ impl TextFormat {
             text: text.into(),
             source: 0..text.len(),
             style: TextStyle::default(),
+            added: false,
         }];
         let glyphs = glyphs(&runs);
         wrap(&glyphs, width.max(1), true)
@@ -298,6 +335,8 @@ struct Run<'a> {
     text: Cow<'a, str>,
     source: Range<usize>,
     style: TextStyle,
+    /// The layout adds this text, even if a click on it leads to the source.
+    added: bool,
 }
 
 struct Glyph<'a> {
@@ -305,6 +344,7 @@ struct Glyph<'a> {
     cells: usize,
     source: usize,
     synthetic: bool,
+    added: bool,
     style: TextStyle,
 }
 
@@ -322,6 +362,7 @@ fn glyphs<'a>(runs: &'a [Run]) -> Vec<Glyph<'a>> {
                     cells: if text == "\n" { 0 } else { text.width() },
                     source: run.source.start + if exact { at } else { 0 },
                     synthetic: run.source.is_empty(),
+                    added: run.added,
                     style: run.style,
                 }
             })
@@ -363,14 +404,70 @@ fn wrap(glyphs: &[Glyph], width: usize, words: bool) -> Vec<Range<usize>> {
 /// How a row that starts at this glyph continues the previous one. Spaces at a
 /// break are invisible on screen, so the row has to remember them.
 fn joined(glyphs: &[Glyph], start: usize) -> Option<String> {
+    Some(blanks(glyphs, start)?.iter().map(blank).collect())
+}
+
+fn blanks<'a, 'b>(glyphs: &'a [Glyph<'b>], start: usize) -> Option<&'a [Glyph<'b>]> {
     let before = &glyphs[..start];
     if before.last()?.text == "\n" {
         return None;
     }
-    let blank = |glyph: &&Glyph| matches!(glyph.text, " " | TAB);
-    let first = start - before.iter().rev().take_while(blank).count();
-    let source = |glyph: &Glyph| if glyph.text == TAB { '\t' } else { ' ' };
-    Some(before[first..].iter().map(source).collect())
+    let count = before.iter().rev().take_while(|g| is_blank(g)).count();
+    Some(&before[start - count..])
+}
+
+fn is_blank(glyph: &Glyph) -> bool {
+    matches!(glyph.text, " " | TAB)
+}
+
+fn blank(glyph: &Glyph) -> char {
+    if glyph.text == TAB { '\t' } else { ' ' }
+}
+
+/// Find the text of a cell on a row that starts at this column and shows this
+/// part of the cell.
+fn cell_text(
+    text: &mut Vec<CellText>,
+    column: usize,
+    glyphs: &[Glyph],
+    part: Range<usize>,
+    mut at: usize,
+) {
+    let own = |blanks: &[Glyph]| blanks.iter().filter(|g| !g.added).map(blank).collect();
+    let mut join = blanks(glyphs, part.start).map(own);
+    let mut line = &glyphs[part.clone()];
+    while part.end < glyphs.len()
+        && let Some((last, rest)) = line.split_last()
+        && is_blank(last)
+    {
+        line = rest;
+    }
+    let first = text.len();
+    let mut open = false;
+    for glyph in line {
+        let columns = at..at + glyph.cells;
+        at = columns.end;
+        if glyph.added {
+            open = false;
+        } else if open && let Some(last) = text.last_mut() {
+            last.columns.end = columns.end;
+        } else {
+            open = true;
+            let join = join.take();
+            text.push(CellText {
+                column,
+                columns,
+                join,
+            });
+        }
+    }
+    if text.len() == first {
+        text.push(CellText {
+            column,
+            columns: 0..0,
+            join,
+        });
+    }
 }
 
 /// Find the tabs of a row whose text starts at this column.
@@ -388,12 +485,12 @@ fn tabs(line: &[Glyph], mut column: usize) -> Vec<usize> {
 #[derive(Default)]
 struct Writer {
     rows: Vec<TextRow>,
-    last_offset: usize,
+    /// The row above the first one, when another writer made it.
+    above: Option<Rc<TextRow>>,
 }
 
 impl Writer {
-    /// Add a row that starts at a byte of the source. Decorations have none of
-    /// their own, so they take the next free position.
+    /// Add a row that starts at a byte of the source.
     fn push<'a>(
         &mut self,
         source: usize,
@@ -403,7 +500,8 @@ impl Writer {
         let next = self
             .rows
             .last()
-            .map_or(self.last_offset + 1, |row| row.offset + 1);
+            .or(self.above.as_deref())
+            .map_or(1, TextRow::next_offset);
         let mut row = TextRow {
             offset: next.max(source + 1),
             background,
@@ -418,6 +516,14 @@ impl Writer {
         }
         self.rows.push(row);
     }
+
+    /// The last row is a decoration, without text of the source.
+    fn fill(&mut self) {
+        if let Some(row) = self.rows.pop() {
+            let row = row.fill(self.rows.last().or(self.above.as_deref()));
+            self.rows.push(row);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -430,7 +536,8 @@ mod tests {
 
     /// Scrolling needs every row to have a later position than the previous one.
     pub(super) fn ordered(rows: &[TextRow]) {
-        assert!(rows.windows(2).all(|w| w[0].offset < w[1].offset));
+        let place = |row: &TextRow| (row.offset, row.filler.is_none(), row.filler);
+        assert!(rows.windows(2).all(|w| place(&w[0]) < place(&w[1])));
     }
 
     #[test]

@@ -199,7 +199,7 @@ return function(lent, entry_for)
     return count
   end
 
-  local function layout(data, width, folds, cell, previous, limits)
+  local function layout(data, width, folds, cell, filter, previous, limits)
     local source = lent.source()
     local rows, by_id, lines, logical, first = {}, {}, {}, {}, {}
     local hidden, closed, rendered, starts, foldable = {}, {}, {}, {}, {}
@@ -297,12 +297,14 @@ return function(lent, entry_for)
       local parent = item.parent
       if parent and (hidden[parent] or closed[parent]) then
         hidden[item.id] = hidden[parent] or parent
+      elseif filter and not filter(item.id) then
+        hidden[item.id] = parent or true
       else
         append(item)
       end
     end
     return { source = source, first = first, logical = logical, revision = data.revision, width = width,
-      limits = limits,
+      limits = limits, filter = filter,
       rows = rows, by_id = by_id, lines = lines, hidden = hidden, closed = closed, rendered = rendered, starts = starts, foldable = foldable }
   end
 
@@ -316,7 +318,7 @@ return function(lent, entry_for)
         if old ~= count then changed = true end
       end
     end
-    if changed then return layout(data, view.width, folds, cell, view, limits) end
+    if changed then return layout(data, view.width, folds, cell, view.filter, view, limits) end
     return view
   end
 
@@ -398,8 +400,9 @@ return function(lent, entry_for)
     end
     local active = presented[key]
     local w, h = cell and cell.width, cell and cell.height
-    if not active or active.buffer ~= buffer or prior.fold_changed or not view or view.width ~= width or view.revision ~= data.revision then
-      view = layout(data, width, folds, cell)
+    if not active or active.buffer ~= buffer or prior.fold_changed or not view or view.width ~= width
+      or view.revision ~= data.revision or view.filter ~= node.filter then
+      view = layout(data, width, folds, cell, node.filter)
     elseif next(view.limits) and (prior.cell_width ~= w or prior.cell_height ~= h) then
       view = remeasure(data, view, folds, cell)
     end
@@ -431,7 +434,7 @@ return function(lent, entry_for)
       result.byte = lent.source_byte(view.source, index, pos.byte)
       return result
     end
-    if start and (from or prior.fold_changed or prior.layout.revision ~= view.revision)
+    if start and (from or prior.fold_changed or prior.layout.filter ~= view.filter or prior.layout.revision ~= view.revision)
       and not unchanged(prior, view, at, start) then
       start = nil
     end

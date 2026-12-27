@@ -130,6 +130,7 @@ local function details(pr)
 end
 
 local overview_fields = {
+  "createdAt", "updatedAt", "mergedAt", "closedAt",
   "title", "author", "body", "bodyHTML", "state", "viewerCanUpdateBranch", "mergeable",
   "reviewDecision", "changedFiles", "additions", "deletions", "stack",
 }
@@ -422,6 +423,7 @@ local function review(uri)
         setmetatable(view, { __index = model })
         view.model, view.id, view.navigation = model, win.id, {}
         view.tab = view.tab or model.tab
+        view.reports = {}
       end
       return M.view(view, win.width, win.height)
     end,
@@ -626,26 +628,22 @@ local function commit_patch(pr, oid, reader)
   end)
 end
 
-local function toggle_report(pr, key, ctx)
-  local show_summary = ctx.reader:folded(key)
-  pr.expanded[key], pr.expanded[key .. ":body"] = show_summary, not show_summary
-  return key
-end
-
 local function activate(pr, item, ctx)
   if item.commit then commit_patch(pr, item.commit, ctx.reader)
   elseif item.action then write(pr, item.action)
   elseif item.open_image then item.open_image(ctx.column)
   elseif item.url then require("naive.links").open(item.url)
   elseif item.reply then write(pr, "reply", item)
-  elseif item.report then return toggle_report(pr, item.report, ctx)
+  elseif item.report then
+    pr.reports[item.parent] = not item.full
+    pr.report_filter = nil
+    return item.parent
   elseif item.fold then pr.expanded[item.fold] = ctx.reader:folded(item.fold)
   end
 end
 
 local function toggle(pr, item, ctx)
   if item.commit then commit_patch(pr, item.commit, ctx.reader) return item.id end
-  if item.report then return toggle_report(pr, item.report, ctx) end
   local key = item.fold or item.parent
   if key then pr.expanded[key] = ctx.reader:folded(key) return key end
 end
@@ -676,7 +674,7 @@ bind = function(model, buffer, key)
   map("[[", "Previous review tab", function(pr) cycle(pr, -1) end)
   map("]]", "Next review tab", function(pr) cycle(pr, 1) end)
   map("<Tab>", "Toggle fold", toggle)
-  if key == "Comments" then map("za", "Toggle thread or report", toggle) end
+  if key == "Comments" then map("za", "Toggle thread, comment or review", toggle) end
   map("<CR>", "Open or toggle fold", activate)
   map("?", "Review keys", dialogs.help)
   map("R", "Refresh review", model.reload)

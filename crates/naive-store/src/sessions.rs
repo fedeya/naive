@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    num::TryFromIntError,
+    path::{Path, PathBuf},
+};
 
 use naive_client::{
     Anchor, ContextWindow, ConversationRef, LastResult, SavedSession, SavedState, SessionLocks,
@@ -464,16 +467,16 @@ async fn set_conversation(
     Ok(())
 }
 
-fn index(value: i64) -> sqlx::Result<usize> {
-    usize::try_from(value).map_err(decode)
+fn index<T: TryFrom<i64, Error = TryFromIntError>>(value: i64) -> sqlx::Result<T> {
+    T::try_from(value).map_err(decode)
 }
 
-fn decode(error: std::num::TryFromIntError) -> sqlx::Error {
+fn decode(error: TryFromIntError) -> sqlx::Error {
     sqlx::Error::Decode(error.into())
 }
 
-fn integer(value: usize) -> sqlx::Result<i64> {
-    i64::try_from(value).map_err(|e| sqlx::Error::Encode(e.into()))
+fn integer(value: impl TryInto<i64, Error = TryFromIntError>) -> sqlx::Result<i64> {
+    value.try_into().map_err(|e| sqlx::Error::Encode(e.into()))
 }
 
 fn encode_path(path: &Path) -> sqlx::Result<&[u8]> {

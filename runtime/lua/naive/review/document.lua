@@ -19,9 +19,6 @@ local function gutter(row, parts)
       parts[1] = ui.span(rest, parts[1].style, parts[1].bold)
     end
     local open, closed = ui.span(prefix .. "▾ ", "accent"), ui.span(prefix .. "▸ ", "muted")
-    if row.report then
-      open, closed = closed, open
-    end
     return { open = open, closed = closed }
   end
   if row.source then
@@ -63,10 +60,13 @@ function M.get(pr)
     end
     local fold = row.fold
     local closed = fold
-      and not (fold == "Changes" or fold:match("^thread:") or fold:match("^hunk:") or fold:match("^step:"))
-    if row.report then
-      closed = row.details
-    end
+      and not (
+        fold == "Changes"
+        or fold:match("^comment:")
+        or fold:match("^thread:")
+        or fold:match("^hunk:")
+        or fold:match("^step:")
+      )
     if fold and row.thread then
       closed = row.hunk ~= nil or row.thread.isResolved or row.thread.isOutdated
     end
@@ -160,6 +160,8 @@ function M.current(pr, doc, item)
     not current
     or current.url ~= item.url
     or current.action ~= item.action
+    or current.report ~= item.report
+    or current.full ~= item.full
     or current.commit ~= item.commit
     or current.reply ~= item.reply
     or current.image ~= item.image
@@ -196,8 +198,22 @@ function M.hunk(ctx, doc)
   return ctx:range(first, last, "line", "inclusive")
 end
 
+local function report_filter(targets, reports)
+  return function(id)
+    local row = targets[id]
+    return row.full == nil or row.full == (reports[row.parent] == true)
+  end
+end
+
 function M.mount(pr)
   local doc = pr.documents[M.key(pr)]
+  if doc and pr.tab == "Comments" then
+    if pr.document ~= doc or not pr.report_filter then
+      pr.report_filter = report_filter(doc.targets, pr.reports)
+    end
+  else
+    pr.report_filter = nil
+  end
   pr.document = doc
   if not doc then
     pr.prepare(pr.id, pr)
@@ -208,6 +224,7 @@ function M.mount(pr)
     title = "Pull request",
     buffer = doc.buffer,
     activate_on_click = true,
+    filter = pr.report_filter,
     navigate = pr.navigation[doc.buffer],
     decorate = function(pos, width, cell)
       local row = doc.targets[pos.item]

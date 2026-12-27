@@ -191,6 +191,7 @@ headless!(
 );
 headless!(activity, "runtime/tests/headless/activity.lua");
 headless!(selection, "runtime/tests/headless/selection.lua");
+headless!(links, "runtime/tests/headless/links.lua");
 headless!(mounts, "runtime/tests/headless/mounts.lua");
 headless!(footer, "runtime/tests/headless/footer.lua");
 headless!(preview, "runtime/tests/headless/preview.lua");

@@ -31,7 +31,12 @@ app:lua([[
   end
   api.files = function(_, done) done(files()) end
   api.commits = function(_, done) done({ { oid = head, messageHeadline = "Change\rsubject" } }) end
-  api.patch = function(_, oid, done) assert(oid == head); done(files()) end
+  api.patch = function(_, oid, done)
+    assert(oid == head)
+    local patch = files()
+    patch[1].filename = "title"
+    done(patch)
+  end
   api.threads = function(_, done) delayed = done end
   function threads(line)
     local done = assert(delayed)
@@ -113,7 +118,9 @@ app:lua('answer({ steps = { { title = "Other", files = {2} }, { title = "First",
 contains("Other")
 app:lua('assert(view.document.buffer.key == "Reading" and naive.ui.cursor().anchor)')
 yank("y", "-old\rfoo\n+new")
-app:feed("ghj<CR>jjj<Tab>")
+app:feed("ghj<CR>")
+app:lua('assert(view.document.targets["commit:aaa:title"] and view.document.targets["commit:aaa:file:title"])')
+app:feed("jjj<Tab>")
 assert(not app:screen():find("old�foo", 1, true))
 app:feed("<CR>")
 contains("old�foo")
@@ -232,6 +239,42 @@ app:feed("<CR>X")
 app:lua("assert(at == original and opened == 3 and shared.buffer.revision == version)")
 
 do
+  local activity = naive.headless.new { width = 120, height = 32 }
+  activity:open("/work/activity")
+  activity:lua([[
+    local api = require("naive.review.api")
+    local now = os.time()
+    local function date(minutes) return os.date("!%Y-%m-%dT%H:%M:%SZ", now - minutes * 60 - 10) end
+    api.read = function(_, done)
+      done({ title = "Activity", headRefName = "topic", baseRefName = "main", headRefOid = "abc",
+        baseRefOid = "def", state = "OPEN", additions = 1, deletions = 0, changedFiles = 1,
+        author = { login = "maya" }, createdAt = date(3000), updatedAt = date(8),
+        comments = { { id = "a", body = "Earlier", createdAt = date(12) }, { id = "b", body = "Latest", createdAt = date(1) } },
+        reviews = { { id = "r", state = "APPROVED", submittedAt = date(8) } } })
+    end
+    api.stack = function(_, done) done({}) end
+    api.files = function(_, done) done({}) end
+    api.threads = function(_, done)
+      done({ { id = "t", path = "src/main.lua", comments = { nodes = {
+        { id = "root", body = "Question", createdAt = date(80) },
+        { id = "reply", body = "Answer", createdAt = date(5) },
+      } } } })
+    end
+    require("naive.review").open("https://github.com/example/demo/pull/38")
+  ]])
+  activity:feed("R")
+  activity:resize(30, 32)
+  assert(activity:screen():gsub("%s+", " "):find("@maya opened 2d ago Updated 8m ago"), activity:screen())
+  activity:resize(120, 32)
+  activity:feed("gcgg")
+  assert(activity:screen():find("Newest first.*Latest.*Question.*Answer.*Approved.*Earlier"), activity:screen())
+  activity:feed("jj<Tab>jza")
+  local folded = activity:screen()
+  assert(not folded:find("Latest") and not folded:find("Question") and not folded:find("Answer"), folded)
+  assert(folded:find("Last reply 5m ago") and folded:find("Earlier"), folded)
+end
+
+do
   local bot = naive.headless.new { width = 120, height = 32 }
   bot:open("/work/reports")
   bot:lua([==[
@@ -255,6 +298,7 @@ api.read = function(_,done)
     } })
 end
 api.stack = function(_,done) done({}) end
+api.files = function(_,done) done({}) end
 api.threads = function(_,done) done({}) end
 
 require("naive.links").open = function(url) opened = url end
@@ -270,18 +314,32 @@ require("naive.review").open("https://github.com/example/demo/pull/37")
   end
   bot:feed("Rgcjj")
   folded()
+  local function click_control(label)
+    local y, target = 0
+    for line in (bot:screen() .. "\n"):gmatch("(.-)\n") do
+      if line:find(label, 1, true) then
+        target = y
+      end
+      y = y + 1
+    end
+    bot:click(84, assert(target))
+  end
+  click_control("Show full comment")
+  assert(bot:screen():find("Deployment details"), bot:screen())
+  click_control("Show summary")
+  folded()
   bot:resize(40, 30)
   folded()
-  bot:feed("jXV3j")
+  bot:feed("G4kXV3j")
   bot:lua([[
-  assert(at == "report:deploy:summary:1", at)
+  assert(at == "comment:deploy:summary:1", at)
   first = naive.windows.current()
   snapshot = first.state.document
   first.state.model.refresh()
 ]])
   bot:resize(120, 44)
   bot:lua("naive.windows.split('right')")
-  bot:feed("gcjj<CR>")
+  bot:feed("gcG<CR>")
   bot:lua("assert(naive.windows.current().state.document == snapshot)")
   local split = bot:screen()
   assert(select(2, split:gsub("Project: demo", "")) == 1, split)
@@ -290,15 +348,20 @@ require("naive.review").open("https://github.com/example/demo/pull/37")
   bot:lua('assert(opened == "https://example.org/preview", tostring(opened))')
   assert(bot:inspect().clipboard == "Preview  https://example.org/preview", bot:inspect().clipboard)
   bot:feed("<Tab>X")
-  bot:lua('assert(at == "report:deploy"); naive.windows.focus(first.id)')
+  bot:lua('assert(at == "comment:deploy"); naive.windows.focus(first.id)')
   bot:feed("y")
   assert(
     bot:inspect().clipboard == "Project: demo\nDeployment: ✓ Ready\nActions: Preview\nUpdated: 12-22 21:11Z",
     bot:inspect().clipboard
   )
+  bot:feed("zaX")
+  bot:lua('assert(at == "comment:deploy")')
+  assert(not bot:screen():find("Project: demo", 1, true) and not bot:screen():find("Deployment details"))
   bot:feed("za")
+  folded()
+  bot:feed("G<CR>")
   assert(bot:screen():find("Deployment details"), bot:screen())
-  bot:feed("za")
+  bot:feed("j<CR>")
   folded()
 end
 

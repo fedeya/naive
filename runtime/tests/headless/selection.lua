@@ -106,6 +106,51 @@ eq("<cargo>", copied())
 assert(not app:screen():find("cargo test", 1, true))
 
 app = naive.headless.new({ width = 60, height = 24 })
+app:lua('require("naive.defaults").setup { sidebar = false }')
+app:open("/work/selection")
+app:submit("Compare")
+local prose = "The document owns this line of text."
+app:notify("reply", { session = 1, text = "Start here\n\n" .. prose .. "\n\nStop here" })
+local left, line = find(prose)
+app:lua(([[
+  local ui = naive.ui
+  function hint(y, x, text)
+    return ui.float { focusable = false, x = x, y = y, width = #text, height = 1, view = ui.text(text) }
+  end
+  close1 = hint(%d, 7, "First hint")
+  close2 = hint(%d, 13, "Second hint")
+]]):format(line, line))
+find("First Second hint")
+mouse("Down", left, line)
+app:lua("close2(); close1()")
+mouse("Drag", left + #prose - 1, line)
+mouse("Up", left + #prose - 1, line)
+eq(prose, copied())
+
+app:lua([[
+  local ui = naive.ui
+  ui.float { x = 3, y = 4, width = 33, height = 3, view = ui.text { "Dialog start", "Dialog content", "Dialog end" } }
+  hint(5, 8, "Top hint")
+]])
+find("Top hint")
+eq("Dialog start\nDialog content\nDialog end", select("Dialog start", "Dialog end"))
+
+app = naive.headless.new({ width = 32, height = 24 })
+app:lua('require("naive.defaults").setup { sidebar = false }')
+app:open("/work/notifications")
+app:submit("Compare")
+app:notify("reply", { session = 1, text = [[
+| ID | Description |
+|----|-------------|
+| 10 | abcd |
+| 20 | efgh |
+| 30 | ijkl |]] })
+app:lua([[for i = 1, 3 do naive.notify("Build finished", { kind = "error" }) end]])
+app:wait(35)
+find("Desc ! Build")
+eq("ID\tDescription\n10\tabcd\n20\tefgh\n30\tijkl", select("ID", "ijkl"))
+
+app = naive.headless.new({ width = 60, height = 24 })
 app:open("/work/gamma")
 app:submit("Compare")
 app:notify("reply", { session = 1, text = [[
@@ -129,3 +174,54 @@ eq("out replies", select("out", "replies"))
 eq("Lays out replies while they arrive, and tables with them", select("Lays", "with them"))
 eq("File\nmarkdown.rs\nhtml.rs", select("File", "html.rs"))
 eq("824\n635", select("824", "635"))
+
+app = naive.headless.new({ width = 80, height = 34 })
+app:lua('require("naive.defaults").setup { sidebar = false }')
+app:lua("naive.transcript.on_click = function(value) clicked = value end")
+app:open("/work/delta")
+app:submit("Compare")
+app:notify("reply", { session = 1, text = [[
+Before.
+
+| Name | Notes | Count |
+|---|---|--:|
+| alpha | see [the guide](https://example.test/guide) and  more | 1 |
+| | superlongidentifierhere | 22 |
+| omega | done | |
+
+A paragraph that wraps in a narrow window. After.]] })
+local drags = {
+  { "alpha", "more", "alpha\tsee the guide and  more" },
+  { "guide", "tifierhere", "guide and  more\nsuperlongidentifierhere" },
+  { "alpha", "22", "alpha\tsee the guide and  more\t1\n\tsuperlongidentifierhere\t22" },
+  { "alpha", "omega", "alpha\n\nomega" },
+  { "more", "omega", "more\t1\n\tsuperlongidentifierhere\t22\nomega" },
+}
+local function back(from, to)
+  local fx, fy = find(from)
+  local tx, ty = find(to)
+  app:drag(tx + utf8.len(to) - 1, ty, fx, fy)
+  return copied()
+end
+for _, width in ipairs({ 80, 29, 52, 80 }) do
+  app:resize(width, 34)
+  assert((app:screen():find("┌", 1, true) ~= nil) == (width > 29), app:screen())
+  for _, drag in ipairs(drags) do
+    eq(drag[3], select(drag[1], drag[2]))
+    eq(drag[3], back(drag[1], drag[2]))
+  end
+  eq("A paragraph that wraps in a narrow window.", select("A paragraph", "window."))
+  app:lua("clicked = nil")
+  select("the guide", "the guide")
+  eq("nil", app:lua("=clicked"))
+  app:click(find("the guide"))
+  assert(app:lua("=clicked"):find("https://example.test/guide", 1, true))
+end
+app:resize(29, 34)
+assert(app:screen():find("Name: alpha", 1, true), app:screen())
+eq("alpha\tsee the guide", select("Name: alpha", "the guide"))
+eq(
+  "alpha\tsee the guide and  more\t1\n\tsuperlongidentifierhere\t22\nomega\tdone\t\n\n"
+    .. "A paragraph that wraps in a narrow window. After.",
+  select("Name: alpha", "After.")
+)

@@ -54,8 +54,9 @@ function M.wait(url)
   return { on = kind, key = url, name = "#" .. number(url), when = "when " .. url .. " merges or closes" }
 end
 
-local group = naive.group("schedules")
+local group = naive.group("schedules", { role = "daemon" })
 group:on("session.enter", function() poll.scan() end, { desc = "Check the pull requests that schedules wait for" })
+group:on("daemon.start", function() poll.scan() end, { desc = "Check the pull requests that schedules wait for" })
 group:on("github.merged", function(event)
   if naive.g.schedules == false then return end
   for _, url in ipairs(event.urls) do M.resolved(url, true) end

@@ -343,18 +343,23 @@ pub(super) fn measure_block(
     anchor: Anchor,
     mode: ToolMode,
     gap: usize,
-    width: u16,
+    reader: &mut Reader,
     ui: &impl Workspace,
 ) -> Vec<Row> {
+    let width = reader.view.width;
     let mut rows = Vec::new();
     match &slot.content {
         Content::Item(0) => {
             let source = Message::Prompt(&turn.prompt, turn.prompt_status);
-            message(&mut rows, anchor, source, gap, width, ui);
+            message(&mut rows, anchor, source, gap, reader, ui);
         }
         Content::Item(i) => {
             let item = &turn.items[i - 1];
-            append_item(&mut rows, anchor, item, mode, gap, width, ui);
+            if item.info.is_tool() {
+                append_tool(&mut rows, anchor, item, mode, width, ui);
+            } else {
+                message(&mut rows, anchor, Message::Item(*i, item), gap, reader, ui);
+            }
         }
         Content::Text(block) => {
             let inner = usize::from(width - 2 * gutter(&ui.theme(), width));
@@ -364,7 +369,7 @@ pub(super) fn measure_block(
             let lines = block.format.message_rows(&block.text, inner, &actions);
             rows.extend(body(anchor, lines));
             if rows.is_empty() {
-                rows.push(Row::plain(anchor, String::new()));
+                rows.push(Row::heading(anchor, String::new()));
             }
             if guide {
                 frame_rows(&mut rows);
@@ -374,12 +379,12 @@ pub(super) fn measure_block(
         Content::Lines(lines) => {
             rows.extend(
                 (0..lines.len())
-                    .map(|offset| Row::plain(Anchor { offset, ..anchor }, String::new())),
+                    .map(|line| placed(anchor, TextRow::plain(line, String::new()), Part::Tool)),
             );
         }
         Content::Fold(_) => rows.push(Row {
             part: Part::Fold,
-            ..Row::plain(anchor, String::new())
+            ..Row::heading(anchor, String::new())
         }),
     }
     rows

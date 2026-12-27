@@ -43,7 +43,7 @@ To enable [Epic](projects.md#coordinate-an-epic) before Naive restores your wind
 naive.pack.add("naive.epic")
 ```
 
-Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. The catalog shows the short directory name, such as `epic`. Pass the full Lua module name (`naive.epic`) to `naive.pack.add`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle another plugin, create `runtime/pack/opt/board/init.lua` with this content.
+Naive discovers bundled plugins in `runtime/pack/opt/<name>/`, by their `init.lua`, `client.lua` or `daemon.lua`. The catalog shows the short directory name, such as `epic`. Pass the full Lua module name (`naive.epic`) to `naive.pack.add`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle another plugin, create `runtime/pack/opt/board/init.lua` with this content.
 
 ```lua
 -- Share notes across sessions
@@ -61,9 +61,101 @@ Rebuild Naive or run `scripts/preview reload` to see the new entry in `:plugins`
 
 Pressing `e` on Board calls `naive.pack.add("naive.board")`. This requires the module and calls its `setup(opts)` once. Accept nil for the default options. To pass options, use `naive.pack.add("naive.board", { title = "Work" })` in `init.lua`. Repeating the call without options does nothing. Passing options after activation raises an error. A module that also supports direct setup can expose `is_enabled()` so the catalog recognizes it.
 
-The catalog covers bundled plugins. Use [plugin directories](#plugin-directories) for trusted local modules. Naive does not download plugins.
+The catalog covers bundled plugins. `naive.pack.add` also takes any module that `require` finds, such as one in a [plugin directory](#plugin-directories) that you trust. Naive does not download plugins.
 
 If setup fails, the manager reports the error and allows a retry. The plugin is responsible for cleaning up any changes it made before the error.
+
+## Daemon and client
+
+The daemon owns sessions, agents, tools and schedules. A client owns the screen and the keyboard. Both load the same `init.lua`, each in its own Lua state. `naive.role` says which one is running.
+
+| `naive.role` | What it loads |
+|---|---|
+| `"combined"` | Both sides in one process. This is how Naive runs today. |
+| `"daemon"` | Agents, tools, instructions, schedules and checkouts. |
+| `"client"` | Layout, keymaps, commands, dialogs and notifications. |
+
+The separate roles are ready for a daemon that serves local and remote clients. Naive does not start one yet.
+
+Most of `init.lua` needs no changes. Registering something for the other side does nothing, and what would undo it is a harmless function.
+
+- A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.panel`, `naive.ui.highlight`, `naive.resources.register` and `naive.defaults.setup`.
+- A client ignores `naive.backends.register`, `naive.backends.setup`, `naive.tools.register` and `naive.instructions.add`. It never runs schedules or [checkout sources and hooks](projects.md#where-new-sessions-run). It keeps the `describe` function of a schedule action, because `:schedules` shows it.
+- `naive.g`, `naive.o`, `naive.runtimepath.add` and `naive.pack.add` work on both. Changes to `naive.modal` and `naive.transcript` load on both too, and only a client uses them.
+
+Calling something that the other side has is an error. For example, `naive.windows.open(…)` in a daemon says `naive.windows is only available in a client (current role: daemon); wrap in naive.on_client(...)`. Wrap code that runs while `init.lua` loads.
+
+```lua
+naive.on_client(function() require("my-dashboard").open() end)
+naive.on_daemon(function() require("my-indexer").start() end)
+```
+
+Use `naive.group(name, { role = "daemon" })` for listeners that must run once per workspace, whatever the number of clients. A daemon emits `daemon.start` a second after `init.lua`, to resume saved work.
+
+### Split a plugin
+
+Give a package a `daemon.lua` and a `client.lua`, each with `setup(opts)`. `naive.pack.add` runs the one of its role, or the client half and then the daemon half in a single process. A small plugin can return both functions from `init.lua` instead. A package with a plain `setup` runs on both sides, and relies on the rules above.
+
+```lua
+-- lua/builds/daemon.lua
+local M = {}
+
+function M.setup()
+  naive.bridge.handle("builds.run", function(args)
+    local result = naive.system({ "make", args.target }, { cwd = args.cwd })
+    naive.bridge.emit("builds.finished", { target = args.target, code = result.code })
+    return { code = result.code }
+  end)
+end
+
+return M
+```
+
+```lua
+-- lua/builds/client.lua
+local M = {}
+
+function M.setup()
+  naive.bridge.on("builds.finished", function(event) naive.notify(event.target .. " finished") end)
+  naive.commands.add("build", function(target)
+    local result, reason = naive.bridge.call("builds.run", { target = target, cwd = naive.projects.current() })
+    if not result then naive.notify(reason, { kind = "error" }) end
+  end, { args = true })
+end
+
+return M
+```
+
+Code that both halves need goes in `init.lua`, which they `require`. The halves share no variables, not even in a single process if you want the plugin to work across a connection. [Epic](../runtime/pack/opt/epic/init.lua) and [Worktrees](../runtime/pack/opt/worktrees/init.lua) are split this way.
+
+### Bridge
+
+`naive.bridge` carries text, finite numbers, booleans and tables of them. It copies every payload and refuses anything else, also in a single process. Prefix names with the name of your plugin. Name a session by its `uuid`, because `id` only means something on one side. `naive.sessions.list({ uuid = uuid })[1]` finds it again.
+
+| Function | Use |
+|---|---|
+| `emit(topic, payload)` | Tell the other side. A daemon tells every client. Nobody hears it without a connection. |
+| `on(topic, fn)` | Listen. Returns a function that stops listening. |
+| `handle(method, fn)` | Answer calls. Return a value, or nil and a reason. The function can wait. |
+| `call(method, payload, done)` | Ask. `done` receives the result, or nil and a reason. Without it, wait for the reply in an action. |
+| `shared(name, changed)` | State that the daemon writes with `set(key, value)` and every client reads with `get(key)`. A client that connects later receives what is there. |
+
+In a single process the callback of `call` can run before `call` returns. Across a connection it runs later. What a client sends before its first connection waits for it. After that, a call fails with a reason if there is no connection or it ends first, and Naive never sends it again.
+
+A renderer can read shared state with `get(key)`. The other functions need an action, a lifecycle callback or a [loader](#loading-data-for-renderers).
+
+### Files and programs of the host
+
+`naive.fs` and `naive.system` use the computer where the Lua code runs. A client can be on another one, so use `naive.host` for anything under `session.cwd`.
+
+| Function | Use |
+|---|---|
+| `naive.host.system(command, opts, done)` | Run a program. Takes `cwd`, `env`, `stdin`, `timeout` and `binary`. |
+| `naive.host.read(path)` | Read a file, or return nil and a reason. |
+| `naive.host.index(path)` | Search files like `naive.fs.index`. |
+| `naive.host.remote` | Whether the sessions run on another computer. |
+
+In a daemon and in a single process these are the local functions.
 
 ## Plugin directories
 
@@ -480,7 +572,7 @@ For a dynamic view, pass `render(ctx)` in place of the position, size and view. 
 
 Both kinds of floats accept `anchor` values `"top-left"`, `"top-right"`, `"bottom-left"` and `"bottom-right"`. Offsets count inward from that corner and default to zero. Without an anchor, coordinates start at the top left and each omitted coordinate centers that axis.
 
-Passive floats paint in registration order above the workspace and any dialog. Completion menus take precedence unless a key preview is pending. Passive floats use the [dialog widgets](#build-your-own-dialog) except input fields. They block mouse input to covered cells and ignore click and scroll callbacks. Use `ui.close()` for the active dialog and the returned removal function for a passive float.
+Passive floats paint in registration order above the workspace and any dialog. Completion menus take precedence unless a key preview is pending. Passive floats use the [dialog widgets](#build-your-own-dialog) except input fields. They block mouse input to covered cells and ignore click and scroll callbacks. A drag that starts outside a passive float copies the underlying text of its pane or dialog, even if the float disappears during the drag. Use `ui.close()` for the active dialog and the returned removal function for a passive float.
 
 ### Session stages
 
@@ -552,7 +644,7 @@ end)
 
 ### Loading data for renderers
 
-**Migration for plugins** — Calling `naive.defer`, `naive.ui.redraw`, listener registration, filesystem I/O, image decoding, `naive.system` or network setup during rendering now raises a Lua error. This includes workspace and row renderers, floats, previews and transcript components. Use an action or a resource lifecycle callback when you know when to start work. For data discovered while drawing, create a loader during setup and return cached content while it runs.
+**Migration for plugins** — Calling `naive.defer`, `naive.ui.redraw`, listener registration, filesystem I/O, image decoding, `naive.system`, network setup or the functions of [`naive.bridge`](#bridge) during rendering now raises a Lua error. This includes workspace and row renderers, floats, previews and transcript components. Use an action or a resource lifecycle callback when you know when to start work. For data discovered while drawing, create a loader during setup and return cached content while it runs.
 
 ```lua
 local ui = naive.ui
@@ -648,7 +740,7 @@ alerts:on("session.request", function(event)
 end, { desc = "Show background requests" })
 ```
 
-Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ clear = true }` before registering replacements to avoid duplicates on reload. Use `alerts:clear()` to remove the whole group. Both forms of `on` return a function that removes just that registration. Removing a listener cancels queued calls and leaves running actions alone.
+Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ clear = true }` before registering replacements to avoid duplicates on reload. Use `alerts:clear()` to remove the whole group. A group with a [role](#daemon-and-client) only clears the listeners registered with that role. Both forms of `on` return a function that removes just that registration. Removing a listener cancels queued calls and leaves running actions alone.
 
 | Group | What clearing it removes |
 |---|---|
@@ -712,7 +804,7 @@ naive.emit("review.ready", { branch = "feature" })
 
 #### Copy text
 
-Drag over a conversation, a terminal, a list or a dialog to copy what you see. Naive shows **Copied** when you release the button. Lines that only wrap on screen are copied whole. Code keeps its tabs and leaves out its margin and line numbers. A table in a reply leaves out its box. Each row is copied as one line with a tab between its cells, so it pastes into a spreadsheet, and a cell that wraps is copied whole. A drag that starts and ends in the same column copies only that column, which also selects one cell of several lines. In terminals and dialogs, tabs are copied as spaces. Lists, including the pull request panel, are copied row by row as drawn. The selection stays inside the pane where it started, which stands still until you release the button. It cannot reach text outside the visible part. `Esc` cancels it. Clicks on links, folds and sessions act when you release the button.
+Drag over a conversation, a terminal, a list or a dialog to copy what you see. Naive shows **Copied** when you release the button. Lines that only wrap on screen are copied whole. Code keeps its tabs and leaves out its margin and line numbers. A table in a reply is copied without its box, or without the names of the columns when a narrow window lists each row. Each row is copied as one line with a tab between its cells, so it pastes into a spreadsheet. A cell that wraps is copied whole, without the address that Naive adds after a link, so the same cells give the same text at any width. A drag that starts and ends in the same column copies only that column, which also selects one cell of several lines. In terminals and dialogs, tabs are copied as spaces. Lists, including the pull request panel, are copied row by row as drawn. The selection stays inside the pane where it started, which stands still until you release the button. It cannot reach text outside the visible part. `Esc` cancels it. Clicks on links, folds and sessions act when you release the button.
 
 A [bundled listener](../runtime/lua/naive/clipboard.lua) decides what to do with the text. Replace it to change the message or to use the text for something else, such as quoting it in the draft.
 
@@ -791,14 +883,46 @@ end
 - [`ui.diff(patch, width, opts)`](../runtime/lua/naive/ui/diff.lua) accepts text or those parsed records. Pass `path` for bare hunks, `language` to override detection or `numbers = false` to hide the gutter. With `logical = true`, width can be nil and each line supplies the number and sign in `gutter` separately from the unwrapped source spans. Each styled row keeps its `kind`, coordinates, one-based `source` index and wrap `part`. Use `part == 1` for a cursor target and `last` to append a discussion after a wrapped line.
 - `ui.html(fragment, width, opts)` returns the same styled lines as `ui.markdown` for rendered HTML, such as a GitHub review or a documentation preview. Headings, lists, checklists, quotes, alerts, tables and highlighted code look the same in both. Code takes its language from `lang`, a `language-*` class or the classes that GitHub adds. Links show their labels and images show their alt text. A line containing image labels includes their source URLs in `line.images`. Treat these URLs as untrusted input. It does not run scripts, load remote resources or reproduce browser layouts. A fragment without visible content returns no lines. Pass `{ logical = true }` to join soft breaks and keep image metadata on the corresponding logical lines.
   - In a boxed row with images, all wrapped lines share one `line.cells` array. Each cell gives its zero-based `column`, content `width` and `images` (URLs in that cell). The review plugin uses these bounds to fit previews below the captions. Tables with images use the same column widths as tables with the corresponding alt text.
-- `ui.image_rows(thumbnail, columns, rows)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or `ui.list`. Each has a `width` in cells and opaque `pixels` drawn after the text spans. Subtract any prefix width before fitting.
+- `ui.image_rows(thumbnail, columns, rows, cell?)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or `ui.list`. Each has a `width` in cells and opaque `pixels` drawn after the text spans. Subtract any prefix width before fitting.
+  - Pass the reader's cell size in pixels, for example `{ width = 10, height = 24 }` or a dialog's `ctx.cell`. Both dimensions must be integers from 1 to 65535. Passing `nil` or omitting the argument always uses the 1:2 text aspect, independent of the active terminal.
+  - Reserve `#lines` rows and use those same lines for drawing and hit testing. If you cache the result, include both cell dimensions along with the image and the available columns and rows. A square in 39 columns and 10 rows occupies 24×10 cells at 10×24 pixels and 20×10 at 9×18.
+
+  ```lua
+  local function preview(image, columns, cell)
+    local lines = naive.ui.image_rows(image, columns, 10, cell)
+    return naive.ui.text(lines, { height = #lines }), lines[1].width, #lines
+  end
+  ```
+
   - To put several images on one line, reserve spaces in its text and set `line.graphics = { { column = 0, pixels = left[i].pixels }, { column = 24, pixels = right[i].pixels } }`. These strips draw over the text at zero-based columns. A file browser can show adjacent thumbnails and use the click column to open one.
 - `ui.image { thumbnail = image, on_click = callback }` centers a [thumbnail](transcript.md#image-previews) in the available space, preserving its aspect ratio. A plugin can use it in a full-screen viewer or next to text in a report dialog. The optional callback receives the one-based image row.
+  - Omit `zoom` to fit the whole image. Each graphics client uses its own cell dimensions and the original file's proportions, including while it displays a lower-resolution preview. Replace the preview with the result of `naive.image.original` to keep the same fit at higher resolution. The layout and Unicode fallback are shared. The terminal that last sent input sets `ctx.cell` and the grid size. With no measured cells the layout uses a 1∶2 aspect ratio.
   - Set `zoom` to choose the scale in terminal pixels per pixel of the original file. `zoom = 1` shows the actual size. `x` and `y` choose the image point at the center, from 0 to 1. The view stops at the edges of the image and centers a side that fits. Without `ctx.cell` there are no pixels to measure, so the image fits the view.
   - A small scaled image may need less than one terminal cell. For example, `ui.image { thumbnail = icon, zoom = 0.75 }` draws a 16×16 icon at 12×12 pixels. For a fully visible image that needs fractional cells, the native painter can resample the thumbnail colors and place the result at pixel offsets. It limits each extra raster to 10,240 pixels (the thumbnail sample budget). Larger scaled placements use whole cells and reuse the transmitted graphic. The original at 100% uses its own pixels directly.
   - `on_scroll(step, at)` works as in `ui.text`, also on the margins. `on_drag(columns, rows)` reports the cells moved since the last call with the left button down and continues outside the view. The plugin decides what each gesture does.
 - `ui.field { placeholder = ... }` places the text field. A dialog can have one.
 - `ui.rule()` draws a line that joins the frame around it.
+
+A plugin can switch between fit and actual size with the same image node. A numeric scale computed from `ctx.cell` would lock every client to that scale.
+
+```lua
+local function inspect_image(image)
+  local ui, zoom = naive.ui, nil
+  ui.float {
+    mode = "normal",
+    keys = { n = {
+      ["0"] = function() zoom = nil end,
+      ["1"] = function() zoom = 1 end,
+    } },
+    render = function(ctx)
+      return {
+        width = ctx.width, height = ctx.height,
+        view = ui.image { thumbnail = image, zoom = zoom },
+      }
+    end,
+  }
+end
+```
 
 `keys.i` and `keys.n` map sequences such as `gg`, `<C-n>`, `<CR>` or `<S-Tab>` in each mode. They take priority over Vim, except while it waits for a motion. `on_change(text)` runs after an edit. A dialog stays open until a callback calls `naive.ui.close()`, opens another one or moves to a session. `Esc` closes it if you leave that key unmapped, and `on_close` reports it. An error in `render` also closes it. While it is open, clicks and scrolling cannot reach a covered panel.
 
@@ -867,8 +991,11 @@ local branch, status = naive.task.all({
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
 - `opts.binary = true` preserves stdout bytes, including NUL and invalid UTF-8, in the Lua string `result.stdout`. Add `opts.on_stdout` to receive the bytes as they arrive, in one string split anywhere. Protocols such as LSP, whose messages do not end in a newline, need this. Stderr stays text. Use binary capture for Git blobs or screenshots.
 - From a suspendable action or exit callback, `naive.image.decode(bytes)` returns a thumbnail for `ui.image` or `ui.image_rows`. Decoding runs on a worker with the transcript’s [image limits and cache](transcript.md#image-previews). If the shared queue is full, the action stays suspended until a slot opens. Unsupported, oversized, missing or changed inputs return nil. The bytes can come from any source. Pass a [placeholder’s source](transcript.md#image-previews) instead of bytes to read the measured file on the decoder thread.
-- `naive.image.original(thumbnail)` waits in the same way and returns a copy of the thumbnail with all the pixels of its source, for `ui.image` with a `zoom`. Show the preview until it is ready. It returns nil if the workspace no longer has the source. Call `image.graphic:release()` when you finish, because the pixels can take up to 24 MiB. See the [viewer](../runtime/lua/naive/images.lua) for an example.
-- Both image calls share one decoder per workspace with four queue slots. Cancelling the calling task stops it from waiting and skips work that has not started. An active decode can finish, but its result is discarded. The viewer cancels its original image request on close and leaves shared thumbnail loads running.
+- `naive.image.on_missing(rows)` is a render callback for transcript image bodies and Markdown previews. For each visible preview that was missing from the cache at layout time, `rows[graphic]` is true if its PNG is still missing and false if it has become available. The callback receives an empty table when the last such row leaves the screen. Repeated uses of a graphic share one key. Use `ui.loader` to defer recovery, check visibility again before decoding and call `ui.redraw()` when pixels arrive. The [bundled handler](../runtime/lua/naive/images.lua) keeps attempts bounded even when visible images exceed the cache.
+- For a string handle, `local present, retained = naive.image.cached(thumbnail.graphic)` checks memory without reading files or changing cache order. On a miss, `retained` tells whether the workspace still holds compressed bytes. An action can call `naive.image.decode(thumbnail)` with that string handle in `thumbnail.graphic` to rebuild the preview from those bytes. It returns nil if they have since expired. Keep the measured source separately if you want to retry from a file. The [bundled resolver](transcript.md#image-previews) does this for restored files.
+- `naive.image.original(thumbnail)` waits in the same way and returns a copy of the thumbnail with a graphic for `ui.image`. The decoder scales down images that exceed the 24 MiB encoded limit. Show the preview until the request finishes. It returns nil if neither the source nor a full-size preview is available or decoding fails. Call `image.graphic:release()` when you finish to free the pixels. See the [viewer](../runtime/lua/naive/images.lua) for an example.
+- `local w, h = naive.image.resolution(thumbnail)` returns the current PNG dimensions for a cached preview or an original handle without decoding, changing cache order or suspending. It returns two nils if the PNG is missing or released. The thumbnail’s `width` and `height` describe the file and `columns` and `rows` describe color samples. A viewer can report reduced detail and a review plugin can check whether a preview already has enough pixels for a crop.
+- `decode` and `original` share one decoder per workspace with four queue slots. Cancelling the calling task stops it from waiting and skips work that has not started. An active decode can finish, but its result is discarded. The viewer cancels its original image request on close and leaves shared thumbnail loads running.
 - The result contains `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Check `result.error` and `result.code` in either form.
 - The callback form returns a process with a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
 
@@ -1334,6 +1461,7 @@ win.state.jump = { item = "decision:42", folds = { pending = false } }
 return ui.document { key = "body", buffer = inbox, navigate = win.state.jump }
 ```
 
+- Use `filter(item_id)` on a document mount to include different parts of the same snapshot in each reader. Returning false hides the item and its descendants. Keep the predicate pure and replace the function when the choice changes. The reader checks selection endpoints and covered lines again when the filter changes.
 - Use `decorate(position, width, cell)` on the document for visible-row decoration. It can return a table with `background`, `pixels`, `graphics` or a `suffix` span. The suffix appears after the last wrap if space permits and stays outside the source. Use it for a running clock or live job status.
 - For an image or chart, reserve a buffer item with `foldable = false` and empty lines with stable IDs. Its optional `line_limit(width, cell)` returns the number of lines to show, an integer from one to the number reserved. The reader measures this during layout. Keep the function deterministic for the snapshot. Return matching strips from `decorate`. Both callbacks receive the reader width in columns and the terminal cell size in pixels as `{ width, height }`, or `nil` for text. Cache measurements by column count and both pixel dimensions, including the text case. A cell change at fixed width remeasures visible placeholders without rewrapping text. A cursor or selection endpoint on a removed strip moves to the last remaining strip of that item.
 - Use `export_lines(lines)` on the document to format a linewise yank, for example a patch or tab-separated table. Each entry gives the logical `item`, `line` and `text`. Return a string or nil to cancel. Character and block copies use source bytes. Set a buffer line's `version` when export metadata can change independently of those bytes. A changed version within a selection invalidates it on refresh.
