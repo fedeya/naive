@@ -18,7 +18,6 @@ local function remember(key)
     recent = keep
   end
   generation = generation + 1
-  naive.transcript.invalidate()
 end
 
 local function cached(thumbnail)
@@ -26,6 +25,36 @@ local function cached(thumbnail)
   local entry = previews[thumbnail.source.key]
   if entry and entry.done then return entry.image end
   return thumbnail
+end
+
+local sources = setmetatable({}, { __mode = "v" })
+local visible, attempted, loading = {}, {}, {}
+
+local repair = ui.loader(function(key)
+  if not visible[key] or attempted[key] or loading[key] or running >= 2 then return end
+  local present, retained = naive.image.cached(key)
+  local source = sources[key]
+  if present or not (retained or source) then return end
+  running = running + 1
+  attempted[key], loading[key] = true, true
+  local image = retained and naive.image.decode({ graphic = key })
+  if not image and source then naive.image.decode(source) end
+  loading[key] = nil
+  running = running - 1
+  ui.redraw()
+end, 2)
+
+function naive.image.on_missing(rows)
+  visible = rows
+  for key in pairs(attempted) do
+    if rows[key] == nil then attempted[key] = nil end
+  end
+  for key, missing in pairs(rows) do
+    if missing and not attempted[key] and not loading[key] and running < 2 then
+      local present, retained = naive.image.cached(key)
+      if not present and (retained or sources[key]) then repair(key) end
+    end
+  end
 end
 
 local request = ui.loader(function(key, thumbnail)
@@ -41,10 +70,16 @@ local request = ui.loader(function(key, thumbnail)
     local image = naive.image.decode(source)
     if image and image.width == thumbnail.width and image.height == thumbnail.height then
       entry.image = image
+      if image.graphic then
+        entry.source = source
+        sources[image.graphic] = source
+      end
     end
   end
-  entry.done, running = true, running - 1
+  entry.done = true
   remember(key)
+  running = running - 1
+  naive.transcript.invalidate()
   ui.redraw()
 end, 2)
 
@@ -65,27 +100,31 @@ end
 
 local function collect(turns)
   local images, positions = {}, {}
+  local last
   local function add(thumbnail)
     if type(thumbnail) ~= "table" then return end
     thumbnail = cached(thumbnail)
     if not thumbnail then return end
     local key = thumbnail.graphic or (thumbnail.source and thumbnail.source.key)
-    if not key or positions[key] then return end
-    images[#images + 1] = thumbnail
-    positions[key] = #images
+    if not key then return end
+    if not positions[key] then
+      images[#images + 1] = thumbnail
+      positions[key] = #images
+    end
+    last = positions[key]
   end
   for _, turn in ipairs(turns) do
     for _, item in ipairs(turn.items) do
       local data = type(item.data) == "table" and item.data or {}
       add(data.thumbnail)
-      if item.kind == "message" and type(data.images) == "table" then
+      if (item.kind == "message" or data.thumbnail) and type(data.images) == "table" then
         for _, image in ipairs(data.images) do
-          if not image.video then add(image.thumbnail) end
+          if type(image) == "table" and not image.video then add(image.thumbnail) end
         end
       end
     end
   end
-  return images, positions
+  return images, positions, last
 end
 
 function M.open(key)
@@ -93,10 +132,10 @@ function M.open(key)
   if session == 0 then return naive.notify("Open a session first") end
   local turns = naive.sessions.turns(session)
   if not turns then return naive.notify("History unavailable") end
-  local images, positions = collect(turns)
+  local images, positions, last = collect(turns)
   if #images == 0 then return naive.notify("No images in this session") end
   if key and not positions[key] then return naive.notify("Image unavailable") end
-  return M.show(images, key and positions[key] or #images)
+  return M.show(images, key and positions[key] or last)
 end
 
 M.presets = { 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8 }
@@ -121,7 +160,7 @@ function M.show(images, index)
 
   local function fit()
     local image = images[index]
-    return supported(math.min(columns * cell.width / image.width, rows * cell.height / image.height))
+    return math.min(columns * cell.width / image.width, rows * cell.height / image.height)
   end
 
   local function clamp(at, size, room)
@@ -138,7 +177,9 @@ function M.show(images, index)
   local function set_zoom(value, from_x, from_y)
     if not cell then return end
     local image, old = images[index], zoom or fit()
-    zoom = supported(math.max(value, 1 / math.max(image.width, image.height)))
+    local target = supported(math.max(value, 1 / math.max(image.width, image.height)))
+    if value > old and target <= old then return end
+    zoom = target
     local shift = 1 / old - 1 / zoom
     move(x + (from_x or 0) * shift / image.width, y + (from_y or 0) * shift / image.height)
   end
@@ -166,13 +207,13 @@ function M.show(images, index)
   end
 
   local function pan(by_columns, by_rows)
-    if not zoom then return end
+    if not cell or not zoom then return end
     local image = images[index]
     move(x + by_columns * cell.width / (zoom * image.width), y + by_rows * cell.height / (zoom * image.height))
   end
 
   local function overflows()
-    return zoom and zoom > fit() and not same_scale(zoom, fit())
+    return cell and zoom and zoom > fit() and not same_scale(zoom, fit())
   end
 
   local function release()
@@ -195,6 +236,13 @@ function M.show(images, index)
         images[wanted] = preview
         if not cell then break end
         local image = naive.image.original(preview)
+        local source = sources[preview.graphic]
+        if not image and source and index == wanted and not naive.image.cached(preview.graphic) then
+          local restored = naive.image.decode(source)
+          if restored and restored.graphic == preview.graphic and index == wanted then
+            image = naive.image.original(restored)
+          end
+        end
         if ui.is_open(spec) then
           original, original_index = image, wanted
           ui.redraw()
@@ -246,7 +294,9 @@ function M.show(images, index)
       q = close, ["<Esc>"] = close,
       h = left, ["<Left>"] = left, l = right, ["<Right>"] = right,
       k = up, ["<Up>"] = up, j = down, ["<Down>"] = down,
-      ["0"] = function() zoom = nil end,
+      ["0"] = function()
+        if cell then zoom, x, y = nil, 0.5, 0.5 end
+      end,
       ["1"] = function() set_zoom(1) end,
       ["2"] = function() set_zoom(2) end,
       ["+"] = step(1), ["="] = step(1), ["-"] = step(-1),
@@ -254,8 +304,7 @@ function M.show(images, index)
     render = function(ctx)
       local image = images[index]
       columns, rows, cell = math.max(1, ctx.width - 2), math.max(1, ctx.height - 2), ctx.cell
-      if not cell then zoom = nil end
-      if zoom then move(x, y) else x, y = 0.5, 0.5 end
+      if cell and zoom then move(x, y) end
       local scale = cell and (zoom or fit())
       local size = ("%d×%d"):format(image.width, image.height)
       if scale then
@@ -285,7 +334,7 @@ function M.show(images, index)
         view = ui.frame {
           ui.image {
             thumbnail = original_index == index and original or image,
-            zoom = scale, x = x, y = y,
+            zoom = cell and zoom, x = cell and x, y = cell and y,
             on_scroll = function(steps, at)
               if not cell then return end
               local now = zoom or fit()

@@ -205,6 +205,40 @@ t.it("skips a checkout when a session resumes during inspection", function()
   t.eq({}, d.calls)
 end)
 
+t.it("confirms what each client saw, whatever others list since", function()
+  local d = fixture()
+  d.enable()
+  local args = { root = root }
+  local function list()
+    return naive.bridge.call("worktrees.list", args).rows[1]
+  end
+  local function clean(row)
+    return { naive.bridge.call("worktrees.clean", { root = root, snapshot = row.snapshot }) }
+  end
+  local stale = list()
+  d.old.updated_at = d.old.updated_at - 1000000
+  local fresh = list()
+  t.eq({ 8, 8 }, { stale.days, fresh.days })
+  t.eq({ nil, "Session activity changed" }, clean(stale))
+  local inspected = naive.bridge.call("worktrees.inspect", { root = root, snapshot = stale.snapshot }).row
+  t.eq({ "Activity changed", nil }, { inspected.state, inspected.days })
+  t.eq({}, d.calls)
+  t.eq({ true }, clean(fresh))
+  t.eq({ path }, d.calls)
+
+  d.git = tree(root, "main") .. tree(path, "new")
+  t.eq({ nil, "Worktree changed" }, clean(fresh))
+  t.eq(
+    { nil, "Worktree changed" },
+    { naive.bridge.call("worktrees.inspect", { root = root, snapshot = fresh.snapshot }) }
+  )
+  for _, snapshot in ipairs { "", "7", "{}" } do
+    t.eq({ nil, "Worktree changed" }, clean { snapshot = snapshot })
+  end
+  t.eq({ nil, "Worktree changed" }, clean {})
+  t.eq({ path }, d.calls)
+end)
+
 t.it("shows the guide without loading worktrees and enables inspection only once", function()
   local function entry()
     for _, plugin in ipairs(naive.pack.list()) do

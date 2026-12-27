@@ -360,6 +360,7 @@ impl Tui {
         let cell = self.screen.cell();
         workspace.set_cell(cell);
         let shared = self.screen.shares_cells();
+        let has_graphics = self.screen.has_graphics();
         for child in self.children.values_mut() {
             child.set_cell(cell, shared);
         }
@@ -373,6 +374,12 @@ impl Tui {
                 workspace,
                 &mut self.children,
             );
+            if (self.press.is_some() || self.hits.completion.is_some())
+                && let Some(dialog) = &mut self.hits.dialog
+                && let [strip] = dialog.graphics.as_mut_slice()
+            {
+                strip.flush_samples(frame.buffer_mut());
+            }
             self.press.take_if(|press| {
                 self.hits.text_region(press.region.as_position()) != Some(press.region)
             });
@@ -393,6 +400,11 @@ impl Tui {
                     Some(dialog) => &mut dialog.graphics,
                     None => &mut self.hits.graphics,
                 };
+                if !views.is_empty()
+                    && let [strip] = graphics.as_mut_slice()
+                {
+                    strip.flush_samples(frame.buffer_mut());
+                }
                 for view in views {
                     let layer = float::draw(frame, None, &view, &mut self.editors, &palette);
                     self.hits.passive.push(layer.area);
@@ -401,7 +413,7 @@ impl Tui {
                 }
             }
             let keys = app.mode() == Mode::Terminal && app.float().is_none();
-            let graphics = if self.hits.completion.is_none() {
+            let mut graphics = if self.hits.completion.is_none() {
                 if let Some(dialog) = &mut self.hits.dialog {
                     std::mem::take(&mut dialog.graphics)
                 } else {
@@ -410,6 +422,9 @@ impl Tui {
             } else {
                 Vec::new()
             };
+            graphics::resolve(&mut graphics, has_graphics, |visible| {
+                workspace.resolve_graphics(app, visible);
+            });
             let shape = self.hits.cursor_shape.filter(|_| keys);
             screen::Extras {
                 terminal_keys: keys,
@@ -601,11 +616,19 @@ impl Tui {
                     }
                     Input::Event(id, event) => {
                         let switched = !self.screen.is_latest(id);
-                        let accepted = self.screen.accept(id, event);
+                        let cell = self.screen.cell();
+                        let (event, resized) = self.screen.accept(id, event);
                         if switched && self.screen.is_latest(id) {
                             self.reset_input();
                         }
-                        match accepted {
+                        let remeasure = switched
+                            && cell != self.screen.cell()
+                            && self
+                                .hits
+                                .dialog
+                                .as_ref()
+                                .is_some_and(|dialog| dialog.has_image);
+                        match (event, resized || remeasure) {
                             (event, true) => {
                                 self.deferred.extend(event);
                                 return None;
