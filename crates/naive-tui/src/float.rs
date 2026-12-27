@@ -23,6 +23,7 @@ pub struct Dialog {
     pub(crate) graphics: Vec<crate::graphics::Strip>,
     pub area: Rect,
     field: bool,
+    pub(crate) has_image: bool,
     clicks: Vec<(Rect, usize)>,
     scrolls: Vec<(Rect, usize)>,
     drags: Vec<(Rect, usize)>,
@@ -56,6 +57,7 @@ pub fn draw(
         graphics: Vec::new(),
         area,
         field: false,
+        has_image: false,
         clicks: Vec::new(),
         scrolls: Vec::new(),
         drags: Vec::new(),
@@ -98,39 +100,60 @@ pub fn draw(
                 draggable,
             } => {
                 use crate::graphics::Strip;
-                let rows = match viewport {
+                let single = float.is_some()
+                    && !dialog.has_image
+                    && index + 1 == view.views.len()
+                    && view.views[..index].iter().all(|(bounds, node)| {
+                        matches!(node, FloatNode::Frame { .. }) || !place(bounds).intersects(area)
+                    });
+                dialog.has_image = true;
+                let (width, height) = match viewport {
                     Some(view) => {
-                        let bounds = (area.width, area.height);
-                        thumbnail.view(view, view.sections(bounds, view.cell))
+                        let (x, y) = view.sections((area.width, area.height), view.cell);
+                        (x.cells, y.cells)
                     }
-                    None => thumbnail.fit(area.width.into(), area.height.into()),
+                    None => naive_ui::Thumbnail::fit_cells(
+                        thumbnail.size,
+                        (area.width.min(1000), area.height.min(1000)),
+                        thumbnail.cell,
+                    ),
                 };
-                let width = rows[0].cells.len() as u16;
-                let height = rows.len() as u16;
                 let image = Rect::new(
                     area.x + (area.width - width) / 2,
                     area.y + (area.height - height) / 2,
                     width,
                     height,
                 );
+                let mut hit = image;
+                let mut deferred = false;
+                let base = palette.base_rgb();
                 if let Some(graphic) = thumbnail.graphic.clone() {
-                    dialog.graphics.push(match viewport {
-                        Some(view) => Strip::viewport(
-                            graphic,
-                            image,
-                            area,
-                            *view,
-                            thumbnail.clone(),
-                            palette.bg("float"),
-                        ),
-                        None => Strip::centered(graphic, image, area),
-                    });
+                    let mut strip = Strip::viewport(
+                        graphic,
+                        image,
+                        area,
+                        *viewport,
+                        thumbnail.clone(),
+                        palette.bg("float"),
+                    );
+                    if *clickable {
+                        hit = strip.hit_area(thumbnail.cell);
+                    }
+                    deferred = single && strip.defer_samples(base);
+                    dialog.graphics.push(strip);
                 }
-                for (rect, row) in image.rows().zip(&rows) {
-                    frame.render_widget(crate::graphics::line(row, palette), rect);
+                if !deferred {
+                    crate::graphics::draw_samples(
+                        frame.buffer_mut(),
+                        thumbnail,
+                        *viewport,
+                        area,
+                        image,
+                        base,
+                    );
                 }
                 if *clickable {
-                    dialog.clicks.push((image, index));
+                    dialog.clicks.push((hit, index));
                 }
                 if *scrollable {
                     dialog.scrolls.push((area, index));
@@ -442,6 +465,74 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
+    #[tokio::test]
+    async fn first_click_after_switching_fonts_uses_the_new_image_edge() {
+        use crate::{Input, Tui, View};
+        use naive_client::{App, Msg};
+        use naive_runtime::config::Source;
+        use tokio::sync::{mpsc, oneshot};
+
+        let mut app = App::default();
+        app.open("/project".into());
+        let mut runtime = Source::Bundled.load().unwrap().runtime;
+        let (tx, rx) = mpsc::channel(4);
+        let mut tui = Tui::new(rx);
+        for (id, cell) in [(1, (10, 24)), (2, (20, 40))] {
+            tui.screen.attach(
+                id,
+                View {
+                    size: ratatui::layout::Size::new(100, 40),
+                    cell: Some(cell),
+                    directory: "/".into(),
+                    notice: None,
+                    clipboard: mpsc::channel(1).0,
+                    close: oneshot::channel().0,
+                },
+            );
+        }
+        runtime
+            .run_action(
+                &mut app,
+                "naive.eval",
+                "run",
+                r#"
+            naive.ui.float { width = 100, height = 40, view = naive.ui.image {
+              thumbnail = { columns = 1, rows = 1, rgba = "AAAAAA==" },
+              on_click = function(row) clicked = row end,
+            }}
+        "#,
+            )
+            .unwrap();
+        tui.draw(&mut app, &mut runtime);
+        for (column, row) in [(1, 5), (2, 7)] {
+            tx.try_send(Input::Event(
+                1,
+                Event::Mouse(MouseEvent {
+                    column,
+                    row,
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    modifiers: KeyModifiers::NONE,
+                }),
+            ))
+            .ok()
+            .unwrap();
+        }
+        assert!(tui.next_command(&mut app).await.is_none());
+        tui.draw(&mut app, &mut runtime);
+        let command = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            tui.next_command(&mut app),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        runtime.update(&mut app, Msg::Command(command));
+        let (_, row) = runtime
+            .run_action(&mut app, "naive.eval", "run", "=clicked")
+            .unwrap();
+        assert_eq!(row, "8");
+    }
+
     #[test]
     fn a_drag_continues_outside_its_view_until_the_release() {
         let area = Rect::new(2, 1, 10, 5);
@@ -449,6 +540,7 @@ mod tests {
             graphics: Vec::new(),
             area: Rect::new(0, 0, 20, 10),
             field: false,
+            has_image: false,
             clicks: Vec::new(),
             scrolls: vec![(area, 3)],
             drags: vec![(area, 3)],

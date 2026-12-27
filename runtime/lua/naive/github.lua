@@ -1,10 +1,7 @@
-local waits = require("naive.waits.pull_request")
-local api = require("naive.github.api")
+local pr = require("naive.github.api").pull_url
 local M = {}
-local group = naive.group("github", { clear = true })
-local pr = api.pull_url
 
-local conflicts = {}
+M.conflicts = naive.bridge.shared("github.conflicts", function() naive.ui.redraw() end)
 
 ---@param session Naive.Session
 function M.pull_requests(session)
@@ -14,7 +11,7 @@ function M.pull_requests(session)
   for url, state in pairs(links) do
     local _, number = url:match(pr)
     if number and state ~= "unlinked" then
-      local conflicting = state == "open" and conflicts[url:lower()] or nil
+      local conflicting = state == "open" and M.conflicts.get(url:lower()) or nil
       entries[#entries + 1] = {
         url = url, number = number, state = state,
         label = "#" .. number .. " " .. (conflicting and "conflicts" or state), conflicting = conflicting,
@@ -36,16 +33,10 @@ function M.label(session)
   return table.concat(labels, " · ")
 end
 
-local function tracked(session)
-  local urls = {}
-  for url, state in pairs(session.links) do
-    if (state == "open" or state == "linked") and url:match(pr) then urls[#urls + 1] = url end
-  end
-  table.sort(urls)
-  return urls
-end
-
-local function tracking(session)
+---Whether a session has linked PRs that can still change.
+---@param session Naive.Session
+---@return boolean
+function M.tracking(session)
   local links = session.links
   if not links or not next(links) then return false end
   for url, state in pairs(links) do
@@ -54,256 +45,6 @@ local function tracking(session)
   return false
 end
 
-local function conflicting(session)
-  local links = session.links
-  if not links or not next(links) or not next(conflicts) then return false end
-  for url, state in pairs(links) do
-    if (state == "open" or state == "linked") and url:match(pr) and conflicts[url:lower()] then
-      return true
-    end
-  end
-  return false
-end
-
-local organize = require("naive.sessions")
-organize.add_section({
-  name = "Conflicts", mark = require("naive.conversation").icons.needs_input, match = conflicting,
-}, "Working")
-organize.add_section({ name = "In review", folded = true, match = tracking }, "Idle")
-
-local function dedicated(session)
-  return not session.parent and session.cwd ~= session.root
-end
-
-local function eligible(session, manual)
-  return session.ready and session.stage == nil
-    and (manual or dedicated(session) or tracking(session))
-end
-
----@param states table<string, string> By URL, as GitHub names them.
----@param listed table<string, boolean> URLs of the current branch, which can be new to the session.
----@param merges table<string, string> By URL, whether GitHub can merge it into its base.
-local function apply(session, states, listed, manual, merges)
-  local merged = {}
-  for url, state in pairs(states) do
-    local before = conflicts[url:lower()]
-    if state ~= "OPEN" then conflicts[url:lower()] = nil
-    elseif merges[url] == "CONFLICTING" then conflicts[url:lower()] = true
-    elseif merges[url] == "MERGEABLE" then conflicts[url:lower()] = nil end
-    if before ~= conflicts[url:lower()] then naive.ui.redraw() end
-    local old = session.links[url]
-    local known = old == "open" or old == "linked"
-    local discover = listed[url] and (manual or dedicated(session) and old ~= "unlinked")
-    local terminal = state == "MERGED" or state == "CLOSED"
-    if state == "OPEN" and (discover or known) or terminal and known and not session.busy then
-      state = state:lower()
-      if old ~= state then
-        naive.sessions.set_link(session.id, url, state)
-        session.links[url] = state
-        if state == "merged" and old == "open" then table.insert(merged, url) end
-      end
-    end
-  end
-  if #merged > 0 then naive.emit("github.merged", { session = session, urls = merged }) end
-end
-
-local function branch_states(session, repo, branch, pulls)
-  local states, listed, merges = {}, {}, {}
-  for _, pull in ipairs(pulls) do
-    local url = pull.url
-    local owner = url:match(pr)
-    if pull.isCrossRepository == false and pull.headRefName == branch and owner and owner:lower() == repo then
-      for key in pairs(session.links) do
-        if key:lower() == url:lower() then url = key break end
-      end
-      states[url], listed[url], merges[url] = pull.state, true, pull.mergeable
-    end
-  end
-  return states, listed, merges
-end
-
-local function current(snapshot, manual)
-  local s = naive.sessions.list({ id = snapshot.id, writable = true })[1]
-  if s and s.cwd == snapshot.cwd and eligible(s, manual)
-    and s.updated_at == snapshot.updated_at and (not s.busy or snapshot.busy) then return s end
-end
-
-naive.group("auto_settle", { clear = true }):on("github.merged", function(event)
-  if naive.g.auto_settle == false then return end
-  local live = current(event.session, true)
-  if not live or live.busy or live.has_draft or tracking(live) then return end
-  for _, url in ipairs(event.urls) do
-    if waits.awaits(live, url) then return end
-  end
-  for _, url in ipairs(event.urls) do
-    if live.links[url] == "merged" then return naive.sessions.set_stage(live.id, "settled") end
-  end
-end, { desc = "Settle after the last open PR merges" })
-
-local function check(session, manual, done)
-  local function run(argv, next)
-    naive.system(argv, {
-      cwd = session.cwd, timeout = 15000,
-    }, function(result)
-      if result.error or result.code ~= 0 then
-        done(result.error or result.stderr:match("[^\r\n]+") or "PR lookup failed")
-      else
-        next((result.stdout:gsub("[\r\n]+$", "")))
-      end
-    end)
-  end
-  local branch_command = { "git", "branch", "--show-current" }
-  run({ "git", "remote", "get-url", "origin" }, function(remote)
-    local repo = api.repository(remote)
-    if not repo then return done("Expected a github.com origin") end
-    run(branch_command, function(branch)
-      if branch == "" then return done("No current branch") end
-      api.branch(repo, branch, function(pulls, err)
-        if err then return done(err) end
-        local linked = current(session, manual)
-        if not linked then return done("Session or branch changed") end
-        local states, listed, merges = branch_states(linked, repo, branch, pulls)
-        local problem
-        local function finish()
-          run(branch_command, function(now)
-            local live = current(session, manual)
-            if not live or now ~= branch then return done("Session or branch changed") end
-            apply(live, states, listed, manual, merges)
-            done(problem, live)
-          end)
-        end
-        local others = {}
-        for _, url in ipairs(tracked(linked)) do
-          if not states[url] then others[#others + 1] = url end
-        end
-        local function view(i)
-          local url = others[i]
-          if not url then return finish() end
-          api.pull(url, function(pull, reason)
-            if pull then states[url], merges[url] = pull.state, pull.mergeable
-            else problem = problem or reason end
-            view(i + 1)
-          end)
-        end
-        view(1)
-      end)
-    end)
-  end)
-end
-
-local queue, failures, running = {}, {}, false
-local next_scan = os.time() + 1
-local next_check = next_scan
-local function scan()
-  if naive.g.github ~= false then naive.emit("github.scan") end
-end
-
-local function recent(s, now)
-  return not failures[s.id] and now - s.updated_at // 1000000 < 5 * 60
-end
-
-local function advance()
-  local job = table.remove(queue, 1)
-  if job then
-    running = true
-    if job.scan and not current(job.session) then return naive.defer(0, advance, true) end
-    return check(job.session, job.manual, function(err, live)
-      local id = job.session.id
-      failures[id] = err and (failures[id] or 0) + 1 or nil
-      naive.defer(0, advance, true)
-      if not job.manual then return end
-      if err then return naive.notify(err) end
-      local label = M.label(live)
-      naive.notify(label ~= "" and label or "No open pull requests for this branch")
-    end)
-  end
-  running = false
-  if naive.g.github == false then return end
-  local now = os.time()
-  local watch, fast = false, false
-  for _, s in ipairs(naive.sessions.list({ link_prefix = "https://github.com/" })) do
-    local quick = not s.busy and recent(s, now)
-    if (quick or not watch) and eligible(s) and tracking(s) and (failures[s.id] or 0) < 3
-      and naive.sessions.list({ id = s.id, writable = true })[1] then
-      watch = true
-      if quick then fast = true break end
-    end
-  end
-  next_check = fast and math.min(next_check, now + 15) or next_scan
-  local delay = math.max(0, math.min(120, next_check - now))
-  naive.defer(delay * 1000, scan, watch)
-end
-
-group:on("github.scan", function()
-  if naive.g.github == false then return end
-  local now = os.time()
-  local discover = next_check == next_scan or now >= next_scan
-  if discover then next_scan = now + 120 end
-  next_check = next_scan
-  local opts = not discover and { link_prefix = "https://github.com/" } or nil
-  for _, s in ipairs(naive.sessions.list(opts)) do
-    local due = discover and s.saved or (discover or recent(s, now)) and tracking(s)
-    if due and eligible(s) and not s.busy then
-      queue[#queue + 1] = { session = s, scan = true }
-    end
-  end
-  if not running then advance() end
-end, { desc = "Check tracked pull requests" })
-
-local function refresh(id)
-  local manual = id == nil
-  local s = naive.sessions.list({ id = id or naive.windows.session(), writable = true })[1]
-  if s and eligible(s, manual) and (not s.busy or not manual and tracking(s)) then
-    table.insert(queue, 1, { session = s, manual = manual })
-    if not running then advance() end
-  elseif manual then
-    naive.notify(s and s.busy and "Wait for the current turn to finish" or "Open an active, writable session first")
-  end
-end
-
-local function link_url(ctx, args)
-  assert(type(args.url) == "string" and args.url:match(pr) and #args.url <= 512,
-    "Expected https://github.com/owner/repo/pull/number")
-  for key in pairs(args) do assert(key == "url", "Only url is accepted") end
-  for url in pairs(ctx.links) do
-    if url:lower() == args.url:lower() then return url end
-  end
-  return args.url
-end
-
-function M.link(ctx, args)
-  local url = link_url(ctx, args)
-  local state = ctx.links[url]
-  if not state or state == "unlinked" then
-    state = "linked"
-    naive.sessions.set_link(ctx.session, url, state)
-    naive.emit("github.link", { session_id = ctx.session, url = url })
-  end
-  return { url = url, state = state }
-end
-
-function M.unlink(ctx, args)
-  local url = link_url(ctx, args)
-  if ctx.links[url] and ctx.links[url] ~= "unlinked" then
-    naive.sessions.set_link(ctx.session, url, "unlinked")
-  end
-  return { url = url, unlinked = true }
-end
-
-function M.refresh() refresh(nil) end
-
-function M.refresh_link(id, url)
-  if naive.g.github == false then return end
-  local session = naive.sessions.list({ id = id })[1]
-  if session and (session.links[url] == "open" or session.links[url] == "linked") then return refresh(id) end
-end
-
-group:on("github.link", function(event)
-  if naive.g.github ~= false then refresh(event.session_id) end
-end, { desc = "Verify linked pull request" })
-
-group:on("session.finish", function(event)
-  if naive.g.github ~= false then refresh(event.session.id) end
-end, { desc = "Refresh pull requests" })
-naive.defer(1000, scan)
+naive.on_client(function() require("naive.github.client")(M) end)
+naive.on_daemon(function() require("naive.github.daemon")(M) end)
 return M

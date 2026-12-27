@@ -30,9 +30,12 @@ t.it("finishes concurrent previews and originals after cancellation and bad inpu
     for i = 1, 8 do
       requests[i] = function()
         local preview = assert(naive.image.decode(gif))
+        t.eq({ 1, 1 }, { naive.image.resolution(preview) })
         local original = assert(naive.image.original(preview))
         t.eq(1, original.width)
+        t.eq({ 1, 1 }, { naive.image.resolution(original) })
         original.graphic:release()
+        t.eq(nil, naive.image.resolution(original))
         completed = completed + 1
       end
     end

@@ -53,6 +53,29 @@ t.describe("Event listeners", function()
     t.eq({ "independent", "new" }, calls)
   end)
 
+  t.it("clears a group with a role only on its side", function()
+    local calls = {}
+    local function listen(role, clear)
+      naive.group("review", { role = role, clear = clear }):on("review.ready", function()
+        table.insert(calls, role or "both")
+      end)
+    end
+    local function heard()
+      calls = {}
+      naive.dispatch("review.ready")
+      return calls
+    end
+    listen("daemon")
+    listen()
+    listen("client", true)
+    listen("client", true)
+    t.eq({ "daemon", "both", "client" }, heard())
+    listen("daemon", true)
+    t.eq({ "both", "client", "daemon" }, heard())
+    naive.group("review", { clear = true })
+    t.eq({}, heard())
+  end)
+
   t.it("reserves a one-shot listener for the first emission even during recursion", function()
     local calls = {}
     naive.on("review.ready", function(event)
