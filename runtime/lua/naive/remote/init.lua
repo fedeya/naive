@@ -12,8 +12,10 @@ local ui = naive.ui
 ---Functions run in an action, so they can wait for `naive.system`. Raise an
 ---error with a reason when something fails.
 ---@class Naive.RemoteTransport
----@field share fun(port: integer): string Make a local port reachable and return the address for `connect`. Runs again every time Naive starts.
----@field connect fun(address: string, port: integer): Naive.RemoteRoute
+---@field share fun(port: integer, bound?: string): string Make a local port reachable and return the address for `connect`. Runs again every time Naive starts.
+---@field connect fun(address: string, port: integer, auto?: boolean): Naive.RemoteRoute?
+---@field bind? fun(): string?
+---@field authorize? fun(peer: string): boolean
 ---@field unshare? fun(port: integer) Undo `share`.
 ---@field hosts? fun(): Naive.RemoteHost[] Computers to offer in `:connect`.
 
@@ -27,8 +29,8 @@ local ui = naive.ui
 ---@class Naive.Remote
 local M = {}
 local default_port = 4281
-local options = { transport = "tailscale", port = default_port, name = nil }
-local kinds = { transport = "string", port = "number", name = "string" }
+local options = { auto_pair = true, transport = "tailscale", port = default_port, name = nil }
+local kinds = { auto_pair = "boolean", transport = "string", port = "number", name = "string" }
 ---@type table<string, Naive.RemoteTransport>
 local transports = {}
 
@@ -41,14 +43,14 @@ function M.register(name, transport)
   for _, key in ipairs { "share", "connect" } do
     assert(type(transport[key]) == "function", "transport " .. name .. " needs " .. key)
   end
-  for _, key in ipairs { "unshare", "hosts" } do
+  for _, key in ipairs { "unshare", "hosts", "bind", "authorize" } do
     assert(transport[key] == nil or type(transport[key]) == "function", key .. " must be a function")
   end
   transports[name] = transport
 end
 
 ---Change the defaults. Everything works without calling this.
----@param opts {transport?: string, port?: integer, name?: string} The transport for sharing, the local port and what other computers call this one.
+---@param opts {auto_pair?: boolean, transport?: string, port?: integer, name?: string} The transport for sharing, the local port and what other computers call this one.
 function M.setup(opts)
   for key, value in pairs(opts) do
     assert(kinds[key], "unknown remote option: " .. tostring(key))
@@ -94,12 +96,13 @@ local function unique(name, taken)
   return name
 end
 
----@return {computers: Naive.RemoteComputer[], sharing?: {transport: string, port: integer, socket: string}}
+---@return {mounted: table<string, boolean>, computers: Naive.RemoteComputer[], sharing?: {transport: string, port: integer, socket: string}}
 local function load()
   local file <close> = io.open(path(), "rb")
   local saved = file and naive.json.decode(file:read("a"))
   saved = type(saved) == "table" and saved or {}
   saved.computers = saved.computers or {}
+  saved.mounted = saved.mounted or {}
   local taken = {}
   for _, computer in ipairs(saved.computers) do
     taken[computer.name] = true
@@ -120,6 +123,9 @@ local function save(change)
   if #saved.computers == 0 then
     saved.computers = nil
   end
+  if not next(saved.mounted) then
+    saved.mounted = nil
+  end
   local partial = path() .. ".partial"
   local file = assert(io.open(partial, "wb"))
   local written = file:write(naive.json.encode(saved))
@@ -133,8 +139,11 @@ function M.computers()
   return load().computers
 end
 
-local function route(computer)
-  local value = transport(computer.transport).connect(computer.address, computer.port)
+local function route(computer, auto)
+  local value = transport(computer.transport).connect(computer.address, computer.port, auto)
+  if auto and value == nil then
+    return
+  end
   assert(
     type(value) == "table" and type(value.command) == "table" and type(value.command[1]) == "string",
     "transport " .. computer.transport .. " must return { command = { ... } }"
@@ -219,52 +228,177 @@ local function visit(name)
   require("naive.pickers").new_session(nil, nil, nil, name)
 end
 
----@class Naive.RemoteAttempt
----@field notice table
----@field dialing? boolean The client has the request.
----@field cancelled? boolean
+local delays = { 2000, 5000, 15000, 30000 }
+local mounts = {}
 
----@type table<string, Naive.RemoteAttempt>
-local connecting = {}
-
----Bring the sessions of a computer into this workspace. The client reports why
----a connection ends, so a failure needs no second notice.
----@param computer Naive.RemoteComputer
-local function mount(computer)
-  local name = computer.name
-  if connecting[name] then
-    return naive.notify("Already connecting to " .. name)
-  end
-  ---@type Naive.RemoteAttempt
-  local attempt = { notice = naive.notify("Connecting to " .. name, { kind = "loading" }) }
-  connecting[name] = attempt
-  local ok, connected = pcall(function()
-    local target = route(computer)
-    if attempt.cancelled then
-      return false
+local function permanent(reason)
+  reason = tostring(reason):lower()
+  for _, text in ipairs {
+    "no longer paired",
+    "revoked",
+    "another computer answered",
+    "key changed",
+    "key mismatch",
+    "invalid pinned key",
+    "pair it again",
+    "permission denied",
+    "protocol version",
+    "different version",
+    "incompatible naive workspace",
+    "local workspace control is unavailable remotely",
+    "wrong workspace connection scope",
+  } do
+    if reason:find(text, 1, true) then
+      return true
     end
-    target.name, target.key = name, computer.key
-    return naive.task.wait(function(done)
-      naive.hosts.connect(target, done)
-      attempt.dialing = true
-    end)
-  end)
-  if connecting[name] == attempt then
-    connecting[name] = nil
   end
-  attempt.notice:close()
-  if attempt.cancelled then
+end
+
+local function persist(computer, wanted)
+  save(function(saved)
+    saved.mounted[computer.key] = wanted
+  end)
+end
+
+local function cancel(state)
+  if state.timer then
+    naive.cancel_timer(state.timer)
+    state.timer = nil
+  end
+  if state.notice then
+    state.notice:close()
+    state.notice = nil
+  end
+end
+
+local dial
+local function schedule(state, delay)
+  local function retry()
+    if mounts[state.computer.name] == state and state.timer == retry then
+      state.timer = nil
+      dial(state)
+    end
+  end
+  state.timer = retry
+  naive.defer(delay, retry)
+end
+
+local function lost(state, reason)
+  local computer = state.computer
+  local name = computer.name
+  if mounts[name] ~= state then
     return
   end
+  cancel(state)
+  state.dialing = false
+  if not state.saved or permanent(reason) then
+    mounts[name] = nil
+    if state.saved then
+      persist(computer, nil)
+    end
+    return fail(name .. " · " .. tostring(reason or "Disconnected"))
+  end
+  state.step = math.min(state.step + 1, #delays)
+  schedule(state, delays[state.step])
+end
+
+dial = function(state)
+  local computer = state.computer
+  local name = computer.name
+  local ok, reason = pcall(function()
+    local target = route(computer)
+    if mounts[name] ~= state then
+      return
+    end
+    target.name, target.key = name, computer.key
+    state.dialing = true
+    naive.hosts.connect(
+      target,
+      guarded(function(connected, error)
+        if mounts[name] ~= state then
+          return
+        end
+        if not connected then
+          return lost(state, error)
+        end
+        cancel(state)
+        state.dialing, state.step = false, 0
+        if state.saved then
+          return
+        end
+        state.saved = true
+        persist(computer, true)
+        local count = #sessions_on(name)
+        local detail = count == 0 and "use :new to start a session there"
+          or count .. (count == 1 and " session" or " sessions")
+        naive.notify("Connected to " .. name .. " · " .. detail, { kind = "success" })
+      end)
+    )
+  end)
   if not ok then
-    error(connected, 0)
+    lost(state, reason)
   end
-  if connected then
-    local count = #sessions_on(name)
-    local detail = count == 0 and "use :new to start a session there"
-      or count .. (count == 1 and " session" or " sessions")
-    naive.notify("Connected to " .. name .. " · " .. detail, { kind = "success" })
+end
+
+local function mount(computer, saved)
+  local name = computer.name
+  local previous = mounts[name]
+  if previous then
+    if not previous.timer then
+      return naive.notify("Already connecting to " .. name)
+    end
+    cancel(previous)
+    return dial(previous)
   end
+  local state = { computer = computer, saved = saved, step = 0 }
+  mounts[name] = state
+  if saved then
+    schedule(state, 0)
+  else
+    state.notice = naive.notify("Connecting to " .. name, { kind = "loading" })
+    dial(state)
+  end
+end
+
+if naive.role == "client" and not naive.host.remote then
+  local group = naive.group("remote.mounts", { clear = true, role = "client" })
+  group:on(
+    "bridge.connect",
+    guarded(function()
+      local saved = load()
+      for _, computer in ipairs(saved.computers) do
+        if saved.mounted[computer.key] and not is_mounted(computer.name) then
+          mount(computer, true)
+        end
+      end
+    end)
+  )
+  group:on(
+    "hosts.changed",
+    guarded(function(event)
+      local state = mounts[event.name]
+      if not event.connected and state and state.saved and not state.dialing and not state.timer then
+        lost(state, event.error)
+      end
+    end)
+  )
+  group:on("bridge.disconnect", function()
+    for _, state in pairs(mounts) do
+      cancel(state)
+    end
+    mounts = {}
+  end)
+end
+
+local function status(name)
+  if is_mounted(name) then
+    return "mounted"
+  end
+  local state = mounts[name]
+  if state then
+    return state.saved and "reconnecting…" or "connecting…"
+  end
+  return "paired"
 end
 
 ---Only a client of the daemon can hold several computers. A standalone window
@@ -283,22 +417,23 @@ end
 ---Take a computer out of the workspace, or stop connecting to it.
 ---@param name string
 local function leave(name)
-  local attempt = connecting[name]
-  if is_mounted(name) or attempt and attempt.dialing and not attempt.cancelled then
-    naive.hosts.disconnect(name)
+  local state = mounts[name]
+  mounts[name] = nil
+  if state then
+    cancel(state)
   end
-  if attempt then
-    attempt.cancelled = true
-    attempt.notice:close()
-    if not attempt.dialing then
-      connecting[name] = nil
-    end
+  if is_mounted(name) or state and state.dialing then
+    naive.hosts.disconnect(name)
   end
 end
 
 ---@param name string
 local function detach(name)
+  local state = mounts[name]
   leave(name)
+  if state and state.saved then
+    persist(state.computer, nil)
+  end
   naive.notify((is_mounted(name) and "Disconnected from " or "Stopped connecting to ") .. name)
 end
 
@@ -306,8 +441,8 @@ end
 ---@return string[]
 local function attached()
   local names = mounted()
-  for name, attempt in pairs(connecting) do
-    if not attempt.cancelled and not is_mounted(name) then
+  for name in pairs(mounts) do
+    if not is_mounted(name) then
       names[#names + 1] = name
     end
   end
@@ -333,16 +468,28 @@ end
 
 ---@param host {address: string, transport: string, port: integer, label: string}
 local function enroll(host, code)
-  local invitation = route(host)
+  local auto = code == nil
+  local invitation = route(host, auto)
+  if not invitation then
+    return
+  end
   invitation.code, invitation.name = code, options.name
-  local result = naive.system({ naive.executable, "remote", "pair" }, {
+  local command = { naive.executable, "remote", "pair" }
+  if auto then
+    command[4] = "--auto"
+  end
+  local result = naive.system(command, {
     cwd = "/",
     stdin = naive.json.encode(invitation),
     timeout = 30000,
   })
   local paired = result.code == 0 and naive.json.decode(result.stdout)
   if not paired then
-    error(result.error or result.stderr:match("^naive: (.-)%s*$") or "Could not pair", 0)
+    local reason = result.error or result.stderr:match("^naive: (.-)%s*$") or "Could not pair"
+    if auto and reason == "Pairing code required" then
+      return
+    end
+    error(reason, 0)
   end
   local computer = {
     name = paired.name:gsub("%s+", "-"),
@@ -356,6 +503,13 @@ local function enroll(host, code)
 end
 
 local function pair(host)
+  if options.auto_pair and transport(host.transport).authorize then
+    local computer = enroll(host)
+    if computer then
+      naive.notify("Paired with " .. computer.name, { kind = "success" })
+      return attach(computer)
+    end
+  end
   local code = ui.input("Code that :share shows on " .. naive.str.truncate(host.label, 40))
   if code and code:find("%S") then
     attach(enroll(host, code))
@@ -413,6 +567,7 @@ local function forget(computer)
     for i = #saved.computers, 1, -1 do
       if saved.computers[i].key == computer.key then
         table.remove(saved.computers, i)
+        saved.mounted[computer.key] = nil
       end
     end
   end)
@@ -423,10 +578,12 @@ end
 local function choose()
   local items, seen = {}, {}
   for _, computer in ipairs(M.computers()) do
-    local item = { computer = computer, label = computer.name, detail = computer.transport }
-    if is_mounted(computer.name) then
-      item.mounted, item.detail = true, "mounted · " .. item.detail
-    end
+    local item = {
+      computer = computer,
+      label = computer.name,
+      mounted = is_mounted(computer.name),
+      detail = status(computer.name) .. " · " .. computer.transport,
+    }
     items[#items + 1] = item
     seen[computer.transport .. ":" .. computer.address] = item
   end
@@ -461,7 +618,7 @@ local function choose()
     error(problem, 0)
   end
   local item = ui.select(items, {
-    preset = "dropdown",
+    preset = "select",
     header = "Connect",
     action = "connect",
     empty = "Run :share on the other computer first",
@@ -473,7 +630,7 @@ local function choose()
         key = "<C-d>",
         desc = "disconnect",
         run = function(item)
-          if item.mounted then
+          if item.computer and (is_mounted(item.label) or mounts[item.label]) then
             detach(item.label)
           else
             naive.notify("Not connected to " .. item.label)
@@ -555,7 +712,7 @@ function M.complete(tail)
     if computer.name:sub(1, #tail) == tail then
       items[#items + 1] = {
         label = computer.name,
-        detail = (is_mounted(computer.name) and "mounted · " or "") .. computer.transport,
+        detail = status(computer.name) .. " · " .. computer.transport,
         text = "connect " .. computer.name,
         run = function()
           M.connect(computer.name)
@@ -599,6 +756,7 @@ local waiting = {}
 ---@type string? What to type after `:connect`, once the transport is ready.
 local address
 
+local authorize
 local function send(message)
   process:write(naive.json.encode(message) .. "\n")
 end
@@ -622,6 +780,13 @@ local dialog
 local handlers = {}
 function handlers.ready()
   ready = true
+end
+function handlers.pair_request(event)
+  local owner = process
+  local ok, allowed = pcall(authorize, event.peer)
+  if process == owner then
+    send { type = "pair_decision", id = event.id, allow = options.auto_pair and ok and allowed == true }
+  end
 end
 function handlers.paired(event)
   naive.bridge.emit("naive.remote.paired")
@@ -651,7 +816,7 @@ local function stop()
     process:kill()
   end
   local pending = waiting
-  process, ready, waiting, address = nil, false, {}, nil
+  process, ready, waiting, address, authorize = nil, false, {}, nil, nil
   for _, queue in pairs(pending) do
     for _, done in ipairs(queue) do
       done(nil)
@@ -659,7 +824,7 @@ local function stop()
   end
 end
 
-local function serve(port)
+local function serve(port, bind, policy)
   if process then
     return
   end
@@ -670,6 +835,13 @@ local function serve(port)
     error("Open Naive without --standalone to share it", 0)
   end
   local command = { naive.executable, "remote", "serve", "--port", tostring(port), "--socket", naive.socket }
+  if bind then
+    table.move({ "--bind", bind }, 1, 2, #command + 1, command)
+  end
+  authorize = options.auto_pair and policy or nil
+  if authorize then
+    command[#command + 1] = "--authorize"
+  end
   if options.name then
     table.move({ "--name", options.name }, 1, 2, #command + 1, command)
   end
@@ -694,8 +866,12 @@ local function serve(port)
     if process ~= started then
       return
     end
+    local running = ready
+    problem = result.error or (problem or "exit " .. tostring(result.code)):gsub("^naive: ", "")
     stop()
-    fail("Sharing stopped · " .. (result.error or (problem or "exit " .. tostring(result.code)):gsub("^naive: ", "")))
+    if running then
+      fail("Sharing stopped · " .. problem)
+    end
   end)
   process = started
   for _ = 1, 100 do
@@ -706,8 +882,12 @@ local function serve(port)
   end
   if not ready then
     stop()
-    error("Sharing did not start", 0)
+    if bind and problem and problem:find("Listen ", 1, true) then
+      return false
+    end
+    error(problem or "Sharing did not start", 0)
   end
+  return true
 end
 
 ---@return boolean
@@ -720,8 +900,16 @@ local function share(name, port)
     return
   end
   local way = transport(name)
-  serve(port)
-  local ok, result = pcall(way.share, port)
+  local bind = way.bind and way.bind()
+  if bind then
+    if not serve(port, bind, way.authorize) then
+      bind = nil
+      serve(port)
+    end
+  else
+    serve(port, nil, not way.bind and way.authorize)
+  end
+  local ok, result = pcall(way.share, port, bind)
   if not ok then
     error(result, 0)
   end
@@ -750,7 +938,7 @@ local function issue()
       saved.sharing = { transport = name, port = port, socket = naive.socket }
     end)
   end
-  return { code = ask({ type = "code" }, "code").code, address = address }
+  return { code = ask({ type = "code" }, "code").code, address = address, auto = authorize ~= nil }
 end
 
 local function call(action, key)
@@ -803,8 +991,11 @@ local function invite()
         for _, line in ipairs {
           { "On the other computer, run" },
           { command, "accent" },
-          { "and type this code. It works once, for 10 minutes." },
-          { "  " .. code, "accent", true },
+          {
+            invitation.auto and "Your transport can approve pairing. Otherwise use this code."
+              or "Enter this code on the other computer.",
+          },
+          { "  " .. code .. "  ·  single use, 10 minutes", "accent", true },
           { "That computer will be able to do everything you can do here.", "muted" },
         } do
           if spaced and rows > 0 then

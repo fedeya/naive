@@ -1158,6 +1158,85 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn auto_pair_remounts_after_restart_and_revocation_requires_a_code() {
+        let host = Agent::new();
+        let laptop = Agent::new();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let config = r#"
+            naive.remote.register("pipe", {
+              bind=function() return "127.0.0.1" end,
+              share=function() return "studio" end,
+              authorize=function(peer) return peer:match("^127%.0%.0%.1:%d+$") ~= nil end,
+              connect=function(address)
+                assert(address=="studio")
+                return {command={"nc","127.0.0.1","PORT"}}
+              end
+            })
+            naive.remote.setup{transport="pipe",name="studio",port=PORT}
+            naive.on_client(function()
+              naive.commands.add("studio",function()
+                naive.sessions.set_title(naive.sessions.list({active=true})[1].id,"StudioProject")
+              end,"Name the session")
+              naive.commands.add("revoke",function()
+                local devices=assert(naive.bridge.call("naive.remote.share",{action="devices"}))
+                assert(devices[1].connected)
+                assert(naive.bridge.call("naive.remote.share",{action="revoke",key=devices[1].key}))
+                naive.notify("Revoked access")
+              end,"Remove the connected client")
+            end)
+        "#
+        .replace("PORT", &port.to_string());
+        host.configure(&config);
+        laptop.configure(&config);
+        let mut control = host.open();
+        let mut grid = screen();
+        invite(&mut control, &mut grid);
+        control.send(":studio\r");
+        wait_visible(&control, &mut grid, "StudioProject");
+
+        let mut client = laptop.open();
+        let mut view = screen();
+        wait_visible(&client, &mut view, "alpha");
+        client.send("\r");
+        wait_visible(&client, &mut view, "Write a message");
+        client.send("\x03");
+        wait_visible(&client, &mut view, "NORMAL");
+        client.send(":connect studio\r");
+        wait_visible(&client, &mut view, "studio  1");
+        wait_visible(&client, &mut view, "This computer");
+        client.send(":quit\r");
+        assert!(client.child.wait().unwrap().success());
+        let mut client = laptop.open();
+        let mut view = screen();
+        wait_visible(&client, &mut view, "studio  1");
+        client.send("\x03");
+        wait_visible(&client, &mut view, "NORMAL");
+        assert!(host.stop(true).contains("Naive stopped"));
+        wait_hidden(&client, &mut view, "This computer");
+        let mut control = host.open();
+        let mut grid = screen();
+        wait_visible(&control, &mut grid, "StudioProject");
+        control.send("\x03");
+        wait_visible(&control, &mut grid, "NORMAL");
+        wait_visible(&client, &mut view, "studio  1");
+        wait_visible(&client, &mut view, "This computer");
+        control.send(":revoke\r");
+        wait_visible(&control, &mut grid, "Revoked access");
+        wait_hidden(&client, &mut view, "studio  1");
+        wait_visible(&client, &mut view, "no longer paired");
+        client.send(":connect\r");
+        wait_visible(&client, &mut view, "paired · pipe");
+        client.send("\x18");
+        wait_visible(&client, &mut view, "Forgot studio");
+        client.send(":connect studio\r");
+        wait_visible(&client, &mut view, "Code that :share shows");
+    }
+
+    #[test]
     fn connect_shows_both_computers_and_disconnect_removes_one() {
         let host = Agent::new();
         let laptop = Agent::new();

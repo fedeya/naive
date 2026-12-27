@@ -10,10 +10,16 @@ local function fixture(files)
   end
   local api = { ran = {}, notices = {}, prompts = {}, files = files or {}, answers = {} }
   local deferred = {}
+  api.timers = {}
+  naive.cancel_timer = function(fn)
+    api.timers[fn] = nil
+  end
   naive.executable, naive.socket = "/bin/naive", "/tmp/naive.sock"
   naive.defer = function(ms, fn)
     if ms == 0 then
       deferred[#deferred + 1] = fn
+    else
+      api.timers[fn] = ms
     end
   end
   naive.sleep = function()
@@ -24,6 +30,7 @@ local function fixture(files)
   end
   naive.notify = function(text)
     api.notices[#api.notices + 1] = text
+    return { close = function() end }
   end
   naive.task.wait = function(start)
     local result
@@ -63,7 +70,8 @@ local function fixture(files)
     api.prompts[#api.prompts + 1] = prompt
     return api.code
   end
-  naive.ui.select = function(items)
+  naive.ui.select = function(items, opts)
+    api.select = opts
     api.items = items
     return api.pick and api.pick(items)
   end
@@ -93,10 +101,20 @@ local function fixture(files)
         end
       end
       api.say = say
-      say { type = "ready" }
+      if api.bind_error and line:find("--bind", 1, true) then
+        naive.defer(0, function()
+          opts.on_stderr { "naive: Listen 100.64.1.1:4281 · unavailable" }
+          on_exit { code = 1 }
+        end)
+      else
+        say { type = "ready" }
+      end
       return process
     end
     api.options = opts
+    if api.auto and line:find("--auto", 1, true) then
+      return api.auto
+    end
     for pattern, answer in pairs(api.answers) do
       if line:find(pattern, 1, true) then
         if answer.lines then
@@ -134,6 +152,7 @@ end
 
 t.it("pairs once and then opens the computer by name", function()
   local app = fixture()
+  app.remote.setup { auto_pair = false }
   app.code = "aaaa bbbb"
   app.remote.connect(" work.example.ts.net ")
   local target = naive.json.decode(app.remote.resolve(naive.json.encode { host = app.remote.computers()[1].address }))
@@ -182,6 +201,7 @@ end)
 
 t.it("saves nothing when pairing fails or is cancelled", function()
   local app = fixture()
+  app.remote.setup { auto_pair = false }
   app.remote.connect("work")
   t.eq({}, app.ran)
   app.code = "wrong"
@@ -204,7 +224,7 @@ t.it("offers paired computers before the others on the network", function()
   for i, item in ipairs(app.items) do
     rows[i] = item.label .. " " .. item.detail
   end
-  t.eq({ "mine tailscale · offline", "work not paired" }, rows)
+  t.eq({ "mine paired · tailscale · offline", "work not paired" }, rows)
 end)
 
 t.it("copies the transport even when the recipient uses a different default", function()
@@ -228,6 +248,7 @@ t.it("shares through the chosen transport and comes back after a restart", funct
   local app = fixture()
   app.remote.share()
   t.eq({
+    "tailscale status --json",
     "/bin/naive remote serve --port 4281 --socket /tmp/naive.sock",
     "tailscale serve --bg --tcp=4281 tcp://127.0.0.1:4281",
     "tailscale status --json",
@@ -358,4 +379,183 @@ t.it("does not restore sharing on another workspace in the same data directory",
   naive.socket = "/tmp/other.sock"
   naive.dispatch("workspace.start")
   t.eq({}, other.ran)
+end)
+
+local function network(app)
+  app.answers["tailscale status"].stdout = naive.json.encode {
+    BackendState = "Running",
+    Self = { DNSName = "home.", TailscaleIPs = { "100.64.1.1" }, UserID = 17 },
+    Peer = { a = { DNSName = "work.example.ts.net.", TailscaleIPs = { "100.64.1.2" }, UserID = 17 } },
+  }
+end
+
+t.it("authorizes only the direct untagged peer of the same Tailscale user", function()
+  local app = fixture()
+  network(app)
+  local peer = "100.64.1.2:4578"
+  local answer = { code = 0, stderr = "" }
+  app.answers["tailscale whois --json " .. peer] = answer
+  local function check(user, fields)
+    fields.Addresses = { "100.64.1.2/32" }
+    answer.stdout = naive.json.encode { Node = fields, UserProfile = { ID = user } }
+    return require("naive.remote.tailscale").authorize(peer)
+  end
+  app.remote.share()
+  assert(app.ran[2]:find("--bind 100.64.1.1 --authorize", 1, true))
+  assert(check(17, { Tags = {} }))
+  app.say { type = "pair_request", id = 42, peer = peer }
+  naive.sleep()
+  t.eq({ type = "pair_decision", id = 42, allow = true }, app.asked)
+  assert(not check(19, {}) and not check(0, {}) and not check("17", {}))
+  assert(not check(17, { Tags = { "tag:dev" } }))
+  assert(not check(17, { Sharer = 19 }) and not check(17, { ShareeNode = true }))
+  local transport = require("naive.remote.tailscale")
+  answer.stdout = "bad"
+  assert(not transport.authorize(peer))
+  answer.error = "timeout"
+  assert(not check(17, {}))
+end)
+
+t.it("disables approval on opt-out and on loopback fallback", function()
+  for _, fallback in ipairs { false, true } do
+    local app = fixture()
+    network(app)
+    app.remote.setup { auto_pair = fallback }
+    app.bind_error = fallback
+    app.remote.share()
+    assert(app.dialog and not app.notices[1])
+    if fallback then
+      assert(app.ran[2]:find("--authorize", 1, true))
+      t.eq("/bin/naive remote serve --port 4281 --socket /tmp/naive.sock", app.ran[3])
+      assert(app.ran[4]:find("tailscale serve", 1, true))
+    else
+      assert(not app.ran[2]:find("--authorize", 1, true))
+    end
+  end
+end)
+
+local function local_client(files)
+  naive.role = "client"
+  local app = fixture(files)
+  network(app)
+  app.dials = {}
+  naive.hosts.connect = function(target, done)
+    table.insert(app.dials, target)
+    app.reply = done
+  end
+  naive.hosts.list = function()
+    return app.online and { { name = "work" } } or {}
+  end
+  naive.hosts.disconnect = function(name)
+    app.left = name
+  end
+  function app.drop(reason)
+    app.online = false
+    naive.dispatch("hosts.changed", { name = "work", connected = false, error = reason })
+  end
+  function app.key(key)
+    app.remote.connect()
+    for _, action in ipairs(app.select.actions) do
+      if action.key == key then
+        return action.run(app.items[1])
+      end
+    end
+    error("missing action")
+  end
+  return app
+end
+
+t.it("pins the approved host and mounts it without a prompt", function()
+  local app = local_client()
+  app.remote.connect("work")
+  t.eq("/bin/naive remote pair --auto", app.ran[2])
+  t.eq("100.64.1.2", naive.json.decode(app.options.stdin).command[3])
+  t.eq({ 0, "aa11", "Paired with work" }, { #app.prompts, app.dials[1].key, app.notices[1] })
+  app.online = true
+  app.reply(true)
+  assert(app.saved().mounted.aa11)
+  app.remote.disconnect("work")
+  app.drop("Disconnected")
+  t.eq("work", app.left)
+  assert(not app.saved().mounted and not next(app.timers))
+end)
+
+t.it("prompts only for the code refusal and cancels an in-flight mount", function()
+  local app = local_client()
+  app.auto = { code = 1, stderr = "naive: Connection refused\n" }
+  app.remote.connect("work")
+  t.eq({ 0, "Connection refused" }, { #app.prompts, app.notices[1] })
+  app.auto.stderr = "naive: Pairing code required\n"
+  app.code = "code"
+  app.remote.connect("work")
+  t.eq({ 1, "code" }, { #app.prompts, naive.json.decode(app.options.stdin).code })
+  app.key("<C-d>")
+  assert(app.items[1].detail:find("connecting…") and app.left == "work")
+  app.reply(false, "Disconnected")
+  assert(not app.saved().mounted and not next(app.timers))
+end)
+
+local function restored()
+  local app = local_client {
+    ["/data/remote.json"] = naive.json.encode {
+      computers = { { name = "work", key = "k", transport = "tailscale", address = "work", port = 4281 } },
+      mounted = { k = true },
+    },
+  }
+  naive.dispatch("bridge.connect")
+  naive.sleep()
+  t.eq("k", app.dials[1].key)
+  return app
+end
+
+t.it("restores quietly, backs off, retries on Enter and resets after success", function()
+  local app = restored()
+  for _, ms in ipairs { 2000, 5000, 15000, 30000, 30000 } do
+    app.reply(false, "offline")
+    local timer, delay = next(app.timers)
+    t.eq(ms, delay)
+    app.timers[timer] = nil
+    timer()
+  end
+  t.eq({ 6, 0 }, { #app.dials, #app.notices })
+  app.reply(true)
+  app.drop("offline")
+  local _, delay = next(app.timers)
+  t.eq(2000, delay)
+  app.pick = function(items)
+    return items[1]
+  end
+  app.remote.connect()
+  assert(app.items[1].detail:find("reconnecting…"))
+  assert(not next(app.timers) and #app.dials == 7)
+  app.reply(false, "offline")
+  naive.dispatch("bridge.disconnect")
+  assert(not next(app.timers) and app.saved().mounted.k)
+end)
+
+t.it("stops retries on revoked access, a changed key or a protocol mismatch", function()
+  for _, reason in ipairs {
+    "no longer paired",
+    "Another computer answered",
+    "Incompatible Naive workspace",
+    "A different version of Naive",
+  } do
+    local app = restored()
+    app.reply(false, reason)
+    assert(not next(app.timers) and not app.saved().mounted)
+    t.eq("work · " .. reason, app.notices[1])
+  end
+end)
+
+t.it("cancels pending retries on disconnect and forget", function()
+  for _, key in ipairs { "<C-d>", "<C-x>" } do
+    local app = restored()
+    app.reply(false, "offline")
+    local stale = next(app.timers)
+    app.key(key)
+    stale()
+    assert(not next(app.timers) and not app.saved().mounted)
+    t.eq(1, #app.dials)
+    t.eq(key == "<C-d>" and 1 or 0, #app.remote.computers())
+  end
 end)

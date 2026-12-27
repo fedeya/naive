@@ -44,7 +44,7 @@ pub struct Target {
 /// What the plugin knows before pairing.
 #[derive(Debug, Deserialize)]
 pub struct Invitation {
-    code: String,
+    code: Option<String>,
     /// How this computer introduces itself.
     #[serde(default)]
     name: Option<String>,
@@ -129,11 +129,18 @@ async fn call(
     }
 }
 
-/// Exchange keys with a computer that shows a code.
-pub async fn pair(data: &Path, invitation: &Invitation) -> io::Result<Paired> {
+/// Exchange keys using a code or transport authorization.
+pub async fn pair(data: &Path, invitation: &Invitation, auto: bool) -> io::Result<Paired> {
     let name = invitation.name.clone().unwrap_or_else(host_name);
     let otherwise = "No answer. Check the code, which works once for 10 minutes, and that Naive is still sharing there";
-    let expect = Expect::Code(&invitation.code);
+    let (expect, otherwise) = match (auto, invitation.code.as_deref()) {
+        (true, None) => (
+            Expect::Auto,
+            "No answer. Check that Naive is open and sharing there",
+        ),
+        (false, Some(code)) => (Expect::Code(code), otherwise),
+        _ => return Err(io::Error::other("Supply either a pairing code or --auto")),
+    };
     let (_call, _net, peer) = call(data, &invitation.route, expect, &name, otherwise).await?;
     Ok(Paired {
         key: hex(&peer.key),
