@@ -52,8 +52,9 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 1);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 6);
-    assert_eq!(panes[4].bounds.y, 23);
+    assert_eq!(panes.len(), 7);
+    assert!(panes.iter().any(|p| p.document.is_some()));
+    assert_eq!(panes[5].bounds.y, 23);
     assert_eq!(
         panes[0].bounds,
         Bounds {
@@ -484,7 +485,11 @@ fn draft_callbacks_are_explicit_and_fail_without_mutating_the_session() {
 
 #[test]
 fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
-    let config = parse("naive.g.mapleader = ','").unwrap();
+    let config = parse(concat!(
+        "naive.g.mapleader = ','\n",
+        include_str!("../../../../../runtime/tests/transcript_surface.lua")
+    ))
+    .unwrap();
     let mut rt = config.runtime;
     let mut app = App::default();
     app.open("/a".into());

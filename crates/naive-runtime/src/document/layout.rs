@@ -34,8 +34,11 @@ fn blank(n: usize) -> Span {
         ..Default::default()
     }
 }
+type PreparedWidth = (usize, Arc<Document>, Arc<[Row]>);
 pub(super) struct Ready {
     width: usize,
+    other: Vec<PreparedWidth>,
+    defer_layout: bool,
     revision: u64,
     target: Weak<AtomicUsize>,
     source: Arc<Document>,
@@ -48,12 +51,18 @@ impl Ready {
 }
 impl PartialEq for Ready {
     fn eq(&self, other: &Self) -> bool {
-        self.width == other.width && self.same_block(other)
+        self.width == other.width
+            && self
+                .other
+                .iter()
+                .map(|v| v.0)
+                .eq(other.other.iter().map(|v| v.0))
+            && self.same_block(other)
     }
 }
 
 fn gap(item: &Item, source: &mut Document, rows: &mut Vec<Row>) {
-    if item.gap {
+    for _ in 0..item.gap {
         source.prepend_filler();
         rows.insert(0, Row::default());
     }
@@ -63,13 +72,22 @@ impl Part {
     pub fn prepare(
         item: Item,
         width: usize,
+        extra: &[usize],
+        defer_layout: bool,
         revision: u64,
         target: Weak<AtomicUsize>,
     ) -> Result<Item> {
         let item = Rc::new(item);
         let Self { rows, source, .. } = Self::build(&item, width, false, false, None, None)?;
+        let mut other = vec![];
+        for &w in extra {
+            let part = Self::build(&item, w, false, false, None, None)?;
+            other.push((w, part.source, part.rows));
+        }
         let mut item = Rc::into_inner(item).ok_or_else(|| Error::runtime("shared pending item"))?;
         item.ready = Some(Ready {
+            other,
+            defer_layout,
             revision,
             target,
             width,
@@ -79,7 +97,7 @@ impl Part {
         Ok(item)
     }
 
-    fn build(
+    pub(super) fn build(
         item: &Rc<Item>,
         width: usize,
         folded: bool,
@@ -88,16 +106,23 @@ impl Part {
         reuse: Option<&Self>,
     ) -> Result<Self> {
         if let Some(ready) = &item.ready
-            && (ready.width == width
+            && (ready.defer_layout
+                || ready.other.iter().any(|v| v.0 == width)
+                || ready.width == width
                 || ready
                     .target
                     .upgrade()
                     .is_some_and(|w| w.load(Ordering::Relaxed) == width))
         {
+            let (source, rows) = ready
+                .other
+                .iter()
+                .find(|v| v.0 == width)
+                .map_or((&ready.source, &ready.rows), |v| (&v.1, &v.2));
             return Ok(Self {
                 item: Rc::clone(item),
-                rows: Arc::clone(&ready.rows),
-                source: Arc::clone(&ready.source),
+                rows: Arc::clone(rows),
+                source: Arc::clone(source),
                 folded,
                 foldable: false,
                 children,
@@ -128,6 +153,11 @@ impl Part {
         #[cfg(test)]
         let mut text_wraps = 0;
         for (line, l) in item.lines.iter().take(count).enumerate() {
+            let l = if folded {
+                l
+            } else {
+                item.expanded.as_deref().unwrap_or(l)
+            };
             if let Some(media) = &l.media {
                 let room = width
                     .saturating_sub(media.column)

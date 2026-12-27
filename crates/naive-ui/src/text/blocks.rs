@@ -163,6 +163,32 @@ fn placement(above: &Drawn, heading: bool, width: Option<usize>) -> Above {
 }
 
 impl ResolvedBlock {
+    /// Override link targets with byte ranges from the containing message.
+    pub fn set_actions(&mut self, actions: &[TextAction]) {
+        let mut combined: Vec<_> = actions
+            .iter()
+            .filter_map(|a| {
+                let start = a.range.start.saturating_sub(self.base);
+                let end = a.range.end.saturating_sub(self.base).min(self.source.len());
+                (start < end).then(|| TextAction {
+                    range: start..end,
+                    value: Arc::clone(&a.value),
+                    underline: a.underline,
+                })
+            })
+            .collect();
+        for action in self.actions.drain(..) {
+            if !combined
+                .iter()
+                .any(|a| a.range.start < action.range.end && a.range.end > action.range.start)
+            {
+                combined.push(action);
+            }
+        }
+        combined.sort_by_key(|a| a.range.start);
+        self.actions = combined;
+    }
+
     pub fn leading_gap(&self, width: Option<usize>) -> bool {
         placement(&self.above, self.heading, width) == Above::Gap
     }

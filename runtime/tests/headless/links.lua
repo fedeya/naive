@@ -70,7 +70,7 @@ assert(#find("src/one60.rs") == 2, app:screen())
 check(60, 1)
 check(60, 2)
 
-app:feed("<C-u><C-u>")
+app:feed("<C-u><C-u><C-u>")
 assert(#find("src/one60.rs") == 1, app:screen())
 local above = 0
 for n = 30, 59 do

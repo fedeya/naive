@@ -143,7 +143,7 @@
 ---@field height integer
 
 ---@class Naive.WindowLeaf: Naive.ResourceView
----@field view fun(self: Naive.WindowLeaf): Naive.Node Mount the provider once.
+---@field view fun(self: Naive.WindowLeaf, document?: Naive.Node): Naive.Node Mount the provider once.
 
 ---@alias Naive.WindowRenderer fun(win: Naive.WindowLeaf, visible: Naive.WindowLeaf[]): Naive.Node
 
@@ -423,11 +423,14 @@
 ---@field row_index? integer One-based visual row within a media line.
 
 ---@class Naive.DocumentMount: Naive.Size
+---@field margin? integer Symmetric horizontal inset in columns.
+---@field prepare? fun(widths: integer[], draw: function) Called once per shared callback before mounting readers.
+---@field search_folds? fun(): table<string,boolean>, table<string,string> Fold states to search and parent by item ID.
 ---@field cursorline? boolean Highlight the current display row in addition to the cursor cell. Defaults to false.
 ---@field on_link? fun(destination: string, row: Naive.DocumentRowPosition, column: integer) Handles clicks on inline destinations.
 ---@field follow? boolean
 ---@field filter? fun(item: string): boolean Include this item and consider its children. Replace the function when visibility changes.
----@field navigate? {from?: Naive.Document, item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
+---@field navigate? {from?: Naive.Document, follow?: boolean, item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
 ---@field decorate? fun(pos: Naive.DocumentRowPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
 ---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
@@ -439,6 +442,7 @@
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
+---@field document_state fun(key: string|Naive.ReaderId): {buffer: Naive.Document, follow: boolean, cursor?: Naive.DocumentPosition, anchor?: Naive.DocumentPosition, top?: Naive.DocumentPosition, width: integer, height: integer, rows: integer}?
 ---@field document_row fun(reader: string|Naive.ReaderId, target: string|Naive.DocumentPosition): {x: integer, y: integer, width: integer}?
 ---@field document_action fun(reader: string|Naive.ReaderId, run: fun(ctx: Naive.DocumentAction)): boolean, "stale"? Act on a reader from outside its mappings. False if it is not on screen or, with "stale", if it changed since the last frame.
 ---@field parts fun(entries: table[]): Naive.Parts

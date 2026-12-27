@@ -719,6 +719,8 @@ end
 function naive.windows.set_turn(cursor, selection)
   assert(math.type(cursor) == "integer" and cursor > 0, "expected a turn index")
   assert(selection == nil or (math.type(selection) == "integer" and selection > 0), "expected a selection index")
+  local win = naive.windows.current()
+  if win and win.state and win.state.set_turn and win.state.set_turn(cursor, selection) then return end
   request("window", { action = "set_turn", cursor = cursor - 1, selection = selection and selection - 1 })
 end
 
@@ -816,7 +818,7 @@ function naive.sessions.turns(id, opts)
   opts = opts or {}
   local turns = assert(lent.turns, "sessions are only available while a callback runs")
   return turns(session_id(id), opts.last or math.maxinteger, opts.items or math.maxinteger,
-    opts.output == true, opts.through or math.maxinteger)
+    opts.output == true, opts.through or math.maxinteger, opts.offsets)
 end
 
 ---@param id Naive.SessionId

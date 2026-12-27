@@ -131,9 +131,9 @@ impl Layout {
         let (part, start, _) = old.source.segment(point.row);
         let item = &old.parts[part].item;
         if point.row == start
-            && item.gap
+            && item.gap > 0
             && let Some(&i) = self.ids.get(&item.id)
-            && self.parts[i].item.gap
+            && self.parts[i].item.gap > 0
         {
             return Some(self.start(self.source.segment_start(i).0));
         }
@@ -296,6 +296,7 @@ pub(super) struct Pending {
     reveal_line: bool,
     folds: HashMap<String, bool>,
     follow: Option<bool>,
+    destination: Option<(String, String, usize)>,
 }
 
 pub(super) struct Reader {
@@ -422,11 +423,15 @@ impl Reader {
                 moved = true
             }
         }
-        let target = jump
+        let destination = pending
+            .and_then(|p| p.destination.as_ref())
+            .and_then(|(item, line, byte)| layout.locate(item, line, *byte, 0));
+        moved |= destination.is_some();
+        let target = destination.or(jump
             .map(|j| j.get::<Option<String>>("item"))
             .transpose()?
             .flatten()
-            .and_then(|id| layout.first(&id));
+            .and_then(|id| layout.first(&id)));
         let initial = opts.get::<Option<bool>>("follow")?;
         let mut follow = old
             .filter(|r| r.initial == initial)
@@ -439,6 +444,11 @@ impl Reader {
             .unwrap_or(false);
         if moved || target.is_some() || pending.is_some_and(|p| p.reveal.is_some()) {
             follow = false
+        }
+        if let Some(j) = jump
+            && let Some(v) = j.get::<Option<bool>>("follow")?
+        {
+            follow = v
         }
         if let Some(v) = pending.and_then(|p| p.follow) {
             follow = v
@@ -592,6 +602,7 @@ impl Reader {
         t.set("find", self.state.find.map(|(d, c)| format!("{d}{c}")))?;
         t.set("moved", self.moved)?;
         t.set("follow", self.follow)?;
+        t.set("rows", self.layout.source.rows())?;
         t.set("token", self.layout.token)?;
         Ok(t)
     }
@@ -715,6 +726,10 @@ impl UserData for Reader {
                     motion.shape = from.shape;
                 }
                 r.pending.motion = Some(motion)
+            }
+            if let Some(p) = t.get::<Option<Table>>("destination")? {
+                r.pending.destination = Some((p.get("item")?, p.get("line")?, p.get("byte")?));
+                r.pending.center = true;
             }
             match t.get::<Value>("highlight")? {
                 Value::Nil => {}

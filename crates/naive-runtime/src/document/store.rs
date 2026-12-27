@@ -83,7 +83,10 @@ pub(super) struct Item {
     pub has_media: bool,
     pub folded: bool,
     pub foldable: bool,
-    pub gap: bool,
+    pub gap: u8,
+    pub code: bool,
+    pub end_byte: usize,
+    pub expanded: Option<Box<SourceLine>>,
     pub words: bool,
     pub preview: Option<Span>,
     pub open: Option<Span>,
@@ -97,6 +100,7 @@ impl Item {
         let Self {
             id,
             parent,
+            end_byte: _,
             lines: _,
             ready: _,
             table,
@@ -104,6 +108,8 @@ impl Item {
             folded,
             foldable,
             gap,
+            code,
+            expanded,
             words,
             preview,
             open,
@@ -116,6 +122,8 @@ impl Item {
             && *folded == other.folded
             && *foldable == other.foldable
             && *gap == other.gap
+            && *code == other.code
+            && *expanded == other.expanded
             && *words == other.words
             && *preview == other.preview
             && *open == other.open
@@ -186,7 +194,10 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
         let (block, lines) = super::table::TableBlock::parse(&text)?;
         return Ok(Rc::new(Item {
             ready: None,
-            gap: false,
+            gap: 0,
+            code: false,
+            end_byte: 0,
+            expanded: None,
             id: id.into(),
             parent,
             lines,
@@ -285,6 +296,20 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
     if lines.is_empty() {
         return Err(Error::runtime("expected at least one line"));
     }
+    let expanded = if let Some(values) = t.get::<Option<Vec<Table>>>("expanded")? {
+        if lines.len() != 1 || lines[0].media.is_some() || !lines[0].actions.is_empty() {
+            return Err(Error::runtime("expected a single text header"));
+        }
+        let spans = values.into_iter().map(span).collect::<Result<Vec<_>>>()?;
+        let text = spans.iter().map(|s| s.text.as_str()).collect();
+        Some(Box::new(SourceLine {
+            text,
+            spans,
+            ..Default::default()
+        }))
+    } else {
+        None
+    };
     let has_media = lines.iter().any(|l| l.media.is_some());
     let foldable = t.get::<Option<bool>>("foldable")? != Some(false);
     let (open, closed, leaf) = if let Some(g) = t.get::<Option<Table>>("gutter")? {
@@ -304,7 +329,10 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
     };
     Ok(Rc::new(Item {
         ready: None,
-        gap: false,
+        code: false,
+        end_byte: 0,
+        expanded,
+        gap: t.get::<Option<u8>>("gap")?.unwrap_or_default(),
         id: id(&t)?.into(),
         table: None,
         lines,

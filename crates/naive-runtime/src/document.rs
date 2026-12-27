@@ -209,6 +209,16 @@ pub(crate) struct Mount {
     pub frame: Table,
 }
 impl Mount {
+    pub fn inner(&self, mut area: Bounds) -> Result<(Bounds, u16)> {
+        let margin = self
+            .node
+            .get::<Option<u16>>("margin")?
+            .unwrap_or_default()
+            .min(area.width.saturating_sub(1) / 2);
+        area.x += margin;
+        area.width -= 2 * margin;
+        Ok((area, margin))
+    }
     pub fn drag(
         &self,
         lua: &Lua,
@@ -279,6 +289,7 @@ impl Mount {
         id: PanelId,
         bounds: Bounds,
     ) -> Result<DocumentView> {
+        let (bounds, margin) = self.inner(bounds)?;
         let opts = lua.create_table()?;
         opts.set("x", bounds.x)?;
         opts.set("y", bounds.y)?;
@@ -331,6 +342,9 @@ impl Mount {
         );
         let drag_id = self.frame.get("drag_id")?;
         let mut view = DocumentView {
+            margin,
+            top: reader.top.as_ref().map_or(0, |p| p.row),
+            following: self.frame.get::<Table>("reader")?.get("follow")?,
             cursorline: self.node.get("cursorline")?,
             drag_id,
             generation,

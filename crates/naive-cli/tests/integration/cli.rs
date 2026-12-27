@@ -543,7 +543,23 @@ exec /bin/sh -c "$4"
             terminal.wait("INSERT");
             terminal.paste("once more");
             terminal.send("\r");
-            Self::pid(terminal, "next-begin-")
+            let mut grid = screen();
+            let prefix = "next-begin-";
+            wait_visible(terminal, &mut grid, prefix);
+            let bytes = Formatter::new(&grid, FormatterOptions::new().with_trim(true))
+                .unwrap()
+                .format_alloc()
+                .unwrap();
+            let visible = String::from_utf8_lossy(&bytes);
+            let pid: String = visible
+                .split_once(prefix)
+                .unwrap()
+                .1
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            assert!(pid.parse::<u32>().is_ok(), "{visible}");
+            pid
         }
 
         /// End the workspace without giving it time to clean up.
@@ -699,7 +715,7 @@ exec /bin/sh -c "$4"
             assert!(Agent::alive(&pid));
         }
         terminal.send(" ay");
-        terminal.wait(&format!("end-{pid}"));
+        wait_visible(&terminal, &mut screen(), &format!("end-{pid}"));
         Agent::ends(&pid);
 
         terminal.send(":restart\r");
@@ -709,7 +725,7 @@ exec /bin/sh -c "$4"
         terminal.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
         terminal.send(" ay");
-        terminal.wait(&format!("end-{next}"));
+        wait_visible(&terminal, &mut screen(), &format!("end-{next}"));
     }
 
     #[tokio::main(flavor = "current_thread")]
@@ -1076,12 +1092,12 @@ exec /bin/sh -c "$4"
         again.wait("Disconnected from Office");
         assert!(!again.child.wait().unwrap().success());
         let mut refused = connect();
-        refused.wait("no longer paired");
+        wait_visible(&refused, &mut screen(), "no longer paired");
         assert!(!refused.child.wait().unwrap().success());
         let mut returned = laptop.open();
         returned.wait("NORMAL");
         returned.send(":connect Office\r");
-        returned.wait("no longer paired");
+        wait_visible(&returned, &mut screen(), "no longer paired");
     }
 
     #[test]
@@ -1318,8 +1334,8 @@ with sqlite3.connect("data/naive.db") as db:
         second.wait("NORMAL");
         first.paste("go");
         first.send("\r");
-        first.wait("final-1000");
-        second.wait("final-1000");
+        wait_visible(&first, &mut screen(), "final-1000");
+        wait_visible(&second, &mut screen(), "final-1000");
         first.send("\x1b");
         first.wait("NORMAL");
         for client in [&mut first, &mut second] {
@@ -1438,7 +1454,7 @@ with sqlite3.connect("data/naive.db") as db:
         client.wait("NORMAL");
         client
             .send(":lua naive.sessions.create({parent=1, backend='shell', native_id='native'})\r");
-        client.wait("live-child-native");
+        wait_visible(&client, &mut screen(), "live-child-native");
     }
 
     #[test]
@@ -1581,15 +1597,15 @@ with sqlite3.connect("data/naive.db") as db:
         second.wait("NORMAL");
         first.paste("report");
         first.send("\r");
-        first.wait("bottom-of-report");
-        second.wait("bottom-of-report");
+        wait_visible(&first, &mut screen(), "bottom-of-report");
+        wait_visible(&second, &mut screen(), "bottom-of-report");
         second.send("gg");
-        second.wait("top-of-report");
+        wait_visible(&second, &mut screen(), "top-of-report");
         first.paste("keep following");
         let seen = first.wait("keep following");
         assert!(!seen.contains("top-of-report"));
         second.send("G");
-        second.wait("bottom-of-report");
+        wait_visible(&second, &mut screen(), "bottom-of-report");
     }
 
     #[test]
@@ -1633,7 +1649,7 @@ with sqlite3.connect("data/naive.db") as db:
         );
         observer.wait("parent-1");
         creator.send(":promote\r");
-        creator.wait("Session is now independent");
+        wait_visible(&creator, &mut screen(), "Session is now independent");
         creator.send(":lua naive.sessions.set_title(1, 'Original session')\r");
         observer.wait("Original session");
         for client in [&mut creator, &mut observer] {
@@ -1691,8 +1707,8 @@ with sqlite3.connect("data/naive.db") as db:
         second.send("\x1b");
         second.wait("NORMAL");
         second.send(" ay");
-        first.wait(&format!("end-{pid}"));
-        second.wait(&format!("end-{pid}"));
+        wait_visible(&first, &mut screen(), &format!("end-{pid}"));
+        wait_visible(&second, &mut screen(), &format!("end-{pid}"));
         second.send("i");
         second.wait("INSERT");
         second.paste(" suffix");
@@ -1723,7 +1739,7 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.wait("first-reply");
         assert!(Agent::alive(&pid));
         terminal.send(" ay");
-        terminal.wait(&format!("end-{pid}"));
+        wait_visible(&terminal, &mut screen(), &format!("end-{pid}"));
         Agent::ends(&host);
         let next = Agent::follow_up(&mut terminal);
         assert_ne!(Agent::parent(&next), host);
@@ -1751,7 +1767,7 @@ with sqlite3.connect("data/naive.db") as db:
         let mut terminal = agent.open();
         terminal.wait("first-reply");
         terminal.send(" ay");
-        terminal.wait(&format!("end-{pid}"));
+        wait_visible(&terminal, &mut screen(), &format!("end-{pid}"));
 
         Agent::follow_up(&mut terminal);
     }

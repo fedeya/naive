@@ -110,6 +110,8 @@ pub(crate) struct Scene {
     visible_run: Option<(RunId, std::time::Instant)>,
     panes: Vec<Pane>,
     rows_dirty: bool,
+    data_dirty: bool,
+    observed: Vec<(PanelId, u64, u64)>,
     /// The focused window that the visible separators were drawn for.
     split_focus: Option<PanelId>,
     /// Labels by slot, and the sessions they were computed for.
@@ -162,8 +164,14 @@ impl Scene {
             Msg::Agent(AgentEvent::Turn {
                 change: Change::Item(_) | Change::Delta { .. } | Change::Final { .. },
                 ..
-            })
-            | Msg::Command(
+            }) => {
+                self.data_dirty |= self.sources.iter().any(|s| {
+                    s.document
+                        .as_ref()
+                        .is_some_and(|d| d.node.contains_key("prepare").unwrap_or(false))
+                })
+            }
+            Msg::Command(
                 Command::ScrollPanel { .. } | Command::SetField(..) | Command::Prefetch(_),
             )
             | Msg::Terminal(_)
@@ -387,6 +395,7 @@ impl Scene {
                             focused_area = Some(area);
                         }
                         let win = window_snapshot(lua, app, id, app.panels.window(id).unwrap())?;
+                        win.set("projection", projection.as_ref())?;
                         win.set("focused", app.panels.owner(app.panel()) == id)?;
                         win.set("width", area.width)?;
                         win.set("height", area.height)?;
@@ -422,6 +431,7 @@ impl Scene {
                     continue;
                 }
                 Leaf::Mounted(id, view) => {
+                    app.panels.window_document(id, None);
                     sources.push(Source {
                         text: None,
                         view,
@@ -446,7 +456,14 @@ impl Scene {
                     (id, None, None)
                 }
                 Leaf::Document(key, title, node) => {
-                    let id = app.panels.list(&key, title, None, false, vec![]);
+                    let id = if let Some(id) = owner
+                        && node.get::<Option<u64>>("_window")? == Some(id.get())
+                    {
+                        app.panels.window_document(id, Some(&key));
+                        id
+                    } else {
+                        app.panels.list(&key, title, None, false, vec![])
+                    };
                     document = Some(Mount {
                         node,
                         key,
@@ -528,7 +545,7 @@ impl Scene {
                     (id, None, Some(spec.actions))
                 }
             };
-            if let Some(window) = owner {
+            if let Some(window) = owner.filter(|w| *w != id) {
                 app.panels.attach(id, window);
             }
             sources.push(Source {
@@ -640,8 +657,44 @@ impl Scene {
         Ok(())
     }
 
+    fn prepare(&self, lua: &Lua, lent: &Table, app: &App) -> Result<()> {
+        let mut jobs = Vec::<(Function, Vec<u16>)>::new();
+        for source in &self.sources {
+            if let Some(doc) = &source.document
+                && let Some(f) = doc.node.get::<Option<Function>>("prepare")?
+            {
+                let width = doc.inner(source.bounds)?.0.width;
+                if let Some((_, widths)) = jobs.iter_mut().find(|(job, _)| job == &f) {
+                    widths.push(width);
+                } else {
+                    jobs.push((f, vec![width]));
+                }
+            }
+        }
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        lend(lua, lent, app, || {
+            let render = lua.create_function(|lua, (f, args): (Function, mlua::MultiValue)| {
+                rendering(lua, || f.call::<mlua::MultiValue>(args))
+            })?;
+            for (job, widths) in jobs {
+                job.call::<()>((widths, &render))?;
+            }
+            lent.get::<Function>("finish_buffers")?.call::<()>(())
+        })
+    }
+
     fn render(&mut self, lua: &Lua, app: &mut App) -> Result<()> {
         app.reconcile_focus(self.sources.iter().map(|s| s.id));
+        if self.data_dirty && !self.rows_dirty && self.panes.len() == self.sources.len() {
+            for (source, pane) in self.sources.iter_mut().zip(&mut self.panes) {
+                if let Some(doc) = &mut source.document {
+                    pane.document = Some(doc.render(lua, app, source.id, source.bounds)?);
+                }
+            }
+            return Ok(());
+        }
         self.panes.clear();
         for source in &mut self.sources {
             let id = source.id;
@@ -756,19 +809,7 @@ impl Workspace for Runtime {
         height: u16,
     ) -> naive_ui::StyledText {
         self.footer(app, window, width, height)
-            .unwrap_or_else(|error| naive_ui::StyledText {
-                lines: vec![naive_ui::Line {
-                    graphics: vec![],
-                    spans: vec![Span {
-                        text: format!("Lua · {error}").replace(char::is_control, " "),
-                        style: "warning".into(),
-                        ..Default::default()
-                    }],
-                    background: None,
-                }],
-                clickable: vec![false],
-                ..Default::default()
-            })
+            .unwrap_or_else(turn_error)
     }
 
     fn transcript_blocks(
@@ -1044,25 +1085,35 @@ impl Workspace for Runtime {
             scene.terminal_revision = app.terminal_revision();
             scene.size = None;
         }
-        if scene.size != size || (scene.rows_dirty && !scene.sources.is_empty()) {
+        if scene.observed.iter().any(|&(id, revision, history)| {
+            app.window_session(id)
+                .is_some_and(|s| s.revision != revision || s.history_revision != history)
+        }) {
+            scene.data_dirty = true;
+        }
+        if scene.size != size
+            || ((scene.data_dirty || scene.rows_dirty) && !scene.sources.is_empty())
+        {
             let before = app.current().map(|s| s.id);
             let lua = &self.lua;
             let previous = lua.remove_app_data::<Lists>();
             let result = (|| -> Result<()> {
-                let layout = rendering(lua, || {
-                    let mut layout = (scene.size != size)
-                        .then(|| scene.rebuild(lua, app, width, height, self.cell))
-                        .transpose()?;
-                    scene.render(lua, app)?;
-                    let focused = app.panels.owner(app.panel());
-                    if before != app.current().map(|s| s.id)
-                        || scene.split_focus.is_some_and(|seen| seen != focused)
-                    {
-                        layout = Some(scene.rebuild(lua, app, width, height, self.cell)?);
-                        scene.render(lua, app)?;
-                    }
-                    Ok(layout)
-                })?;
+                scene.data_dirty &= scene.size == size;
+                let mut layout = (scene.size != size)
+                    .then(|| rendering(lua, || scene.rebuild(lua, app, width, height, self.cell)))
+                    .transpose()?;
+                scene.prepare(lua, &self.lent, app)?;
+                rendering(lua, || scene.render(lua, app))?;
+                let focused = app.panels.owner(app.panel());
+                if before != app.current().map(|s| s.id)
+                    || scene.split_focus.is_some_and(|seen| seen != focused)
+                {
+                    layout = Some(rendering(lua, || {
+                        scene.rebuild(lua, app, width, height, self.cell)
+                    })?);
+                    scene.prepare(lua, &self.lent, app)?;
+                    rendering(lua, || scene.render(lua, app))?;
+                }
                 let token = lua.create_table()?;
                 if layout.is_some() || scene.sources.iter().any(|s| s.document.is_some()) {
                     if let Some(ctx) = layout {
@@ -1095,6 +1146,16 @@ impl Workspace for Runtime {
                 Ok(())
             })();
             scene.rows_dirty = false;
+            scene.observed = scene
+                .sources
+                .iter()
+                .filter(|s| s.document.is_some())
+                .filter_map(|s| {
+                    app.window_session(s.id)
+                        .map(|session| (s.id, session.revision, session.history_revision))
+                })
+                .collect();
+            scene.data_dirty = false;
             scene.size = size;
             if let Err(error) = result {
                 app.notify(format!("Lua · {error}"));
@@ -1162,6 +1223,9 @@ impl Workspace for Runtime {
                     scene.span_actions.insert(source.id, actions);
                 }
                 pane.text = Some(result.unwrap_or_else(|error| {
+                    if matches!(spec, TextSource::Turn(..)) {
+                        return turn_error(error);
+                    }
                     app.notify(format!("Lua · {error}"));
                     Default::default()
                 }));
@@ -1339,15 +1403,6 @@ fn thumbnail(
     if let Some(cell) = cell {
         image.cell = cell;
     }
-    if image.graphic.is_none()
-        && let Value::String(key) = source.get("graphic")?
-    {
-        image.graphic = Some(std::sync::Arc::new(naive_ui::Graphic {
-            key: key.to_string_lossy(),
-            pixels: naive_ui::Pixels::Pending,
-            ..Default::default()
-        }));
-    }
     image.action = entry.get::<Option<String>>("value")?.map(Into::into);
     Ok(image)
 }
@@ -1370,6 +1425,15 @@ pub(crate) fn parse_thumbnail(
         image.size = (w, h);
     }
     image.graphic = thumbnail_graphic(source)?.map(std::sync::Arc::new);
+    if image.graphic.is_none()
+        && let Value::String(key) = source.get("graphic")?
+    {
+        image.graphic = Some(std::sync::Arc::new(naive_ui::Graphic {
+            key: key.to_string_lossy(),
+            pixels: naive_ui::Pixels::Pending,
+            ..Default::default()
+        }));
+    }
     Ok(image)
 }
 
@@ -1751,8 +1815,24 @@ pub(super) fn lend<R>(
         lent.set(
             "turns",
             scope.create_function(
-                |lua, (id, last, items, output, through): (usize, usize, usize, bool, usize)| {
-                    turns(lua, session(id)?, last, items, output, through)
+                |lua,
+                 (id, last, items, output, through, offsets): (
+                    usize,
+                    usize,
+                    usize,
+                    bool,
+                    usize,
+                    Option<Table>,
+                )| {
+                    turns(
+                        lua,
+                        session(id)?,
+                        last,
+                        items,
+                        output,
+                        through,
+                        offsets.as_ref(),
+                    )
                 },
             )?,
         )?;
@@ -1784,6 +1864,7 @@ fn turns(
     items: usize,
     output: bool,
     through: usize,
+    offsets: Option<&Table>,
 ) -> Result<(Option<Table>, Option<String>)> {
     if session.turns.is_empty() {
         match &session.history {
@@ -1801,6 +1882,17 @@ fn turns(
     for (index, turn) in latest.iter().enumerate() {
         let spec = lua.create_table()?;
         spec.set("index", end - latest.len() + index + 1)?;
+        let run = turn.id.index + 1;
+        spec.set("run", run)?;
+        spec.set("structure", turn.structure_revision)?;
+        let previous = offsets
+            .map(|t| t.raw_get::<Option<Table>>(run))
+            .transpose()?
+            .flatten();
+        let previous = previous.filter(|p| {
+            p.raw_get::<Option<u64>>(1).ok().flatten() == Some(turn.structure_revision)
+        });
+        spec.set("notice", turn.notice.as_deref())?;
         spec.set("prompt", turn.prompt.as_str())?;
         spec.set("prompt_item", transcript::prompt(lua, turn)?)?;
         spec.set("accepted", turn.prompt_status == ItemStatus::Completed)?;
@@ -1811,7 +1903,20 @@ fn turns(
         for item in &turn.items[skipped..] {
             let entry = transcript_item(lua, item)?;
             if output || !item.info.is_tool() {
-                entry.set("text", item.text.as_str())?;
+                let from = previous
+                    .as_ref()
+                    .map(|p| p.raw_get::<Option<usize>>(item.id.as_str()))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_default();
+                entry.set("offset", from)?;
+                entry.set(
+                    "text",
+                    item.text
+                        .get(from..)
+                        .ok_or_else(|| Error::runtime("invalid item offset"))?,
+                )?;
+                entry.set("revision", item.revision)?;
             }
             items.raw_push(entry)?;
         }
@@ -2128,7 +2233,15 @@ fn layout_window(
                 mounted = true;
                 None
             }
-            Leaf::Document(key, ..) => Some(key),
+            Leaf::Document(key, _, node) => {
+                if node.get::<Option<u64>>("_window")? == Some(id.get())
+                    && !mounted
+                    && app.window_session(id).is_some()
+                {
+                    mounted = true;
+                }
+                Some(key)
+            }
             Leaf::List(spec) => Some(&mut spec.key),
             Leaf::Text { key, .. } => Some(key),
             Leaf::Input(input) if input.draft.is_none() => Some(&mut input.key),
@@ -2316,4 +2429,20 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
         height: node_extent(&node, "height")?,
         view,
     })
+}
+
+fn turn_error(error: Error) -> naive_ui::StyledText {
+    naive_ui::StyledText {
+        lines: vec![naive_ui::Line {
+            graphics: vec![],
+            spans: vec![Span {
+                text: format!("Lua · {error}").replace(char::is_control, " "),
+                style: "warning".into(),
+                ..Default::default()
+            }],
+            background: None,
+        }],
+        clickable: vec![false],
+        ..Default::default()
+    }
 }

@@ -316,6 +316,9 @@ pub struct Row {
 
 #[derive(Clone)]
 pub struct DocumentView {
+    pub margin: u16,
+    pub top: usize,
+    pub following: bool,
     pub cursorline: bool,
     pub drag_id: i64,
     pub generation: i64,

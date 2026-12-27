@@ -291,6 +291,17 @@ impl Panels {
         }
     }
 
+    /// Let a primary document share the lifetime and focus identity of its window.
+    pub fn window_document(&mut self, id: WindowId, key: Option<&str>) {
+        if let Some(p) = self.registry.entries.get_mut(&id)
+            && p.view.is_some()
+            && p.key.as_deref() != key
+        {
+            p.list = key.map(|_| ListState::default());
+            p.key = key.map(String::from);
+        }
+    }
+
     pub fn list_id(&self, key: &str) -> Option<PanelId> {
         self.iter()
             .find(|(_, p)| p.list.is_some() && p.key.as_deref() == Some(key))
@@ -360,6 +371,7 @@ impl Panels {
             .iter()
             .filter(|(id, p)| {
                 p.key.is_some()
+                    && p.view.is_none()
                     && !keep(*id)
                     && (matches!(p.input, Some(InputBuffer::Draft(_)))
                         || p.owner.is_none_or(|id| mounted.contains(&id)))
