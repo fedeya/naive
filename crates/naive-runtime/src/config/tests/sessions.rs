@@ -562,8 +562,10 @@ fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
     let (list, _) = document_pane(panes, &app, "sessions").unwrap();
     run(&mut runtime, &mut app, Command::FocusPanel(list));
     move_to(&mut runtime, &mut app, "sessions", "1");
+    settle(&mut runtime, &mut app);
     let skipped = app.prefetch_target().unwrap();
     move_to(&mut runtime, &mut app, "sessions", "2");
+    settle(&mut runtime, &mut app);
     assert_eq!(
         run(&mut runtime, &mut app, Command::Prefetch(skipped)),
         Effect::None

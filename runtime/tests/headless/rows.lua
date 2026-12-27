@@ -114,9 +114,12 @@ case("a list maps only what it is asked to", function(app)
   app:lua([[
     local plain = require("naive.ui.rows").view(resource, "plain")
     plain:map()
-    ui.root(function() return plain:document({ job("a", "One") }, { key = "jobs" }) end)
+    require("naive.defaults").setup {
+      sidebar = function() return plain:document({ job("a", "One") }, { key = "jobs" }) end,
+    }
   ]])
-  app:feed("i")
+  app:feed("<C-h>i")
+  app:lua("assert(ui.document_state('jobs').focused)")
   assert(app:inspect().mode == "Normal", "i belongs to the reader")
 end)
 

@@ -114,6 +114,13 @@ end
 
 if shared then M.attach(shared) end
 
+---Preload the session under the cursor so that opening it shows its history at once.
+---@param item? string
+local function preload(item)
+  local id = math.tointeger(tonumber(item))
+  naive.sessions.prefetch(id and naive.sessions.list({ id = id })[1] and id or nil)
+end
+
 ---Mount a list of sessions in the workspace, or in the window of the context.
 ---@param ctx Naive.Context|{window?: Naive.ResourceView}
 ---@param key "sessions"|"settled"
@@ -126,6 +133,7 @@ function M.mount(ctx, key, rows, opts)
   local view = lists.view(win and win.resource or shared, key)
   opts.key, opts.reader = key, win and win:key(key) or key
   opts.home, opts.cursorline = ctx.active and tostring(ctx.active), "sidebar.selected"
+  opts.on_move = preload
   local reader = opts.reader
   return view:document(rows, opts), reader
 end

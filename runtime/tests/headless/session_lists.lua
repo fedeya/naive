@@ -258,6 +258,36 @@ do
 end
 
 do
+  local app = client()
+  app:lua("naive.sessions.set_stage(4, 'settled')")
+  app:lua([[
+    asked = {}
+    local prefetch = naive.sessions.prefetch
+    naive.sessions.prefetch = function(id)
+      asked[#asked + 1] = tostring(id)
+      return prefetch(id)
+    end
+  ]])
+  local function asked(expected)
+    app:wait(20)
+    local got = app:lua("local seen = table.concat(asked, ' '); asked = {}; print(seen)"):gsub("\n", "")
+    assert(got == expected, ("expected %q, found %q"):format(expected, got))
+  end
+  app:feed("<C-h>")
+  asked("2")
+  app:feed("j")
+  asked("1")
+  app:feed("gg")
+  asked("nil")
+  app:feed("<C-j>")
+  asked("nil nil")
+  app:feed("<CR>j")
+  asked("4")
+  app:feed("<C-l>")
+  asked("nil")
+end
+
+do
   local app = client { 160, 24 }
   app:lua([[
     local all = naive.resources.get_or_create { uri = "sessions://all", scope = "client" }

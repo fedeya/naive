@@ -124,7 +124,7 @@ return function(ctx)
   local outline = organize.sidebar_outline(ctx)
   local root = outline.root
   local list, open = (outline.rooted and rooted or everything)(ctx, outline)
-  local document, reader = rows.mount(ctx, "sessions", list, { title = "Sessions", prefetch = tonumber })
+  local document, reader = rows.mount(ctx, "sessions", list, { title = "Sessions" })
   local heading = ("  %s  %d"):format(root and projects.on(root.label, root.host) or "Sessions", open)
   local button = ui.span(" + ", "info")
   button.on_click = pickers.new_session

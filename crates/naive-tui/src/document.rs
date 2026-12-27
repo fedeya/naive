@@ -7,7 +7,6 @@ pub fn draw(
     frame: &mut Frame,
     panel: PanelId,
     view: &DocumentView,
-    focused: bool,
     area: Rect,
     hits: &mut Hits,
     palette: &Palette,
@@ -30,15 +29,7 @@ pub fn draw(
     let area = area.inner(ratatui::layout::Margin::new(view.margin, 0));
     let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
-        let bg = if view.cursorline && nav.selected == row.key {
-            if focused {
-                palette.fg("line")
-            } else {
-                palette.bg("selected")
-            }
-        } else {
-            palette.bg(row.line.background.as_deref().unwrap_or("panel"))
-        };
+        let bg = palette.bg(row.line.background.as_deref().unwrap_or("panel"));
         frame.render_widget(Block::new().bg(bg), rect);
         frame.render_widget(palette.line(&row.line.spans).bg(bg), rect);
         let covered = |x: u16| {

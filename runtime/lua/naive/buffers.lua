@@ -252,6 +252,33 @@ return function(lent, entry_for)
     return true
   end
 
+  local resting, reported
+  local function report()
+    local from, to = reported, resting
+    if from and not (to and to.key == from.key and to.buffer == from.buffer) then
+      reported = nil
+      if to then naive.defer(0, report) end
+      from.run(nil)
+    elseif to and not (from and from.item == to.item) then
+      reported = to
+      to.run(to.item)
+    end
+  end
+
+  ---Follow the cursor of the focused reader. Callbacks run as actions after the frame.
+  local function rest(frame)
+    local cursor = frame.focused and frame.on_move and frame.reader.cursor
+    if cursor then
+      resting = { key = frame.key, buffer = frame.buffer, item = cursor.item, run = frame.on_move }
+    elseif resting and resting.key == frame.key then
+      resting = nil
+    end
+    local now, last = resting, reported
+    if (now and now.key) ~= (last and last.key) or now and (now.buffer ~= last.buffer or now.item ~= last.item) then
+      naive.defer(0, report)
+    end
+  end
+
   ---A reader keeps its identity until its slot is released.
   local function retain(slot, frame)
     local buffer = frame.buffer
@@ -299,12 +326,13 @@ return function(lent, entry_for)
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
       home = home, focused = opts.focused,
-      on_present = node.on_present, on_hidden = node.on_hidden, restoring = restoring,
+      on_present = node.on_present, on_hidden = node.on_hidden, on_move = node.on_move, restoring = restoring,
       x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
     function frame.publish()
       retain(slots[key], frame)
       presented[key] = frame
+      rest(frame)
     end
     frame.native = view
     function frame.row(i) return view:row(i) end
@@ -638,6 +666,7 @@ return function(lent, entry_for)
       retain(slot, frame)
       slots[key], presented[key] = slot, frame
       visible[frame.buffer.resource] = true
+      rest(frame)
     end
     if composed then
       for buffer, close in pairs(active_buffers) do
@@ -646,6 +675,10 @@ return function(lent, entry_for)
       active_buffers = shown
       for _, frame in ipairs(frames) do
         if frame.on_present then frame.on_present() end
+      end
+      if resting and not presented[resting.key] then
+        resting = nil
+        naive.defer(0, report)
       end
     end
     local pins = {}

@@ -348,14 +348,6 @@ impl Mount {
         let layout = &reader.layout;
         let doc = &layout.source;
         let generation = self.frame.get("generation")?;
-        let prefetch = match self.node.get::<Option<Function>>("prefetch")? {
-            Some(f) if show => match &reader.state.cursor {
-                Some(at) => f.call::<Option<usize>>(&*layout.row(at.row).0.item.id)?,
-                None => None,
-            },
-            _ => None,
-        };
-        let prefetch = prefetch.and_then(|n| crate::runtime::session_id(app, n).ok());
         app.panels.document(
             id,
             generation,
@@ -370,24 +362,23 @@ impl Mount {
                 .anchor
                 .as_ref()
                 .map(|p| ItemId::Integer(layout.key(p.row))),
-            prefetch,
         );
-        let (cursorline, cursor_style) = match self.node.get::<Value>("cursorline")? {
-            Value::Nil => (false, None),
-            Value::Boolean(on) => (on, None),
-            Value::String(style) => (false, show.then(|| style.to_string_lossy())),
+        let cursorline = match self.node.get::<Value>("cursorline")? {
+            Value::Nil | Value::Boolean(false) => None,
+            Value::Boolean(true) => Some("cursorline".to_owned()),
+            Value::String(style) => Some(style.to_string_lossy()),
             _ => {
                 return Err(Error::runtime(
                     "expected a boolean or highlight name for cursorline",
                 ));
             }
-        };
+        }
+        .filter(|_| show);
         let drag_id = self.frame.get("drag_id")?;
         let mut view = DocumentView {
             margin,
             top: reader.top.as_ref().map_or(0, |p| p.row),
             following: self.frame.get::<Table>("reader")?.get("follow")?,
-            cursorline,
             drag_id,
             generation,
             navigation: None,
@@ -461,8 +452,8 @@ impl Mount {
                 }
                 crate::workspace::placements(&style, &mut line)?;
             }
-            if i == current && cursor_style.is_some() {
-                line.background.clone_from(&cursor_style)
+            if i == current && cursorline.is_some() {
+                line.background.clone_from(&cursorline)
             }
             let matches = reader
                 .highlight

@@ -496,9 +496,9 @@
 ---@field margin? integer Symmetric horizontal inset in columns.
 ---@field prepare? fun(widths: integer[], draw: function) Called once per shared callback before mounting readers.
 ---@field search_folds? fun(): table<string,boolean>, table<string,string> Fold states to search and parent by item ID.
----@field cursorline? boolean|string Highlight the current display row in addition to the cursor cell. A highlight group colors it only while this reader has the focus. Defaults to false.
+---@field cursorline? boolean|string Highlight the current display row while this reader has the focus. True uses the `cursorline` group and a string names another. Defaults to false.
 ---@field home? string Item that the cursor goes to on the first frame, when it changes and when the reader loses the focus. While the item is hidden the cursor stays, and moves once it appears in an unfocused reader.
----@field prefetch? fun(item: string): Naive.SessionId? Session to preload while the cursor rests on an item of the focused reader.
+---@field on_move? fun(item?: string) Action after the cursor of the focused reader reaches another item. Gets nil when the reader loses the focus or leaves the layout.
 ---@field on_link? fun(destination: string, row: Naive.DocumentRowPosition, column: integer) Handles clicks on inline destinations.
 ---@field follow? boolean
 ---@field filter? fun(item: string): boolean Include this item and consider its children. Replace the function when visibility changes.

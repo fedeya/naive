@@ -3,7 +3,7 @@ app:open("/work/alpha")
 app:submit("One")
 app:notify("reply", { session = 1, text = "Done" })
 app:lua([[
-  opened, home = {}, "b"
+  opened, moves, home = {}, {}, "b"
   resource = naive.resources.create { title = "Jobs", render = function(win)
     return naive.ui.document { key = "body", buffer = win.primary }
   end }
@@ -21,7 +21,7 @@ app:lua([[
     naive.ui.document {
       key = "jobs", buffer = jobs, home = home, cursorline = "sidebar.selected",
       activate_on_click = true, focus_on_click = false,
-      prefetch = function(item) asked = item end,
+      on_move = function(item) moves[#moves + 1] = item or "gone" end,
       decorate = function(pos)
         if pos.item == "c" then return { suffix = { text = " one", style = "muted" } } end
         return { suffix = { { text = " two", style = "muted" }, { text = " spans", style = "warning" } } }
@@ -37,14 +37,24 @@ end
 local function focused()
   return (app:lua("local s = naive.ui.document_state; print(s('jobs').focused, s('other').focused)"):gsub("%s+", " "))
 end
-local function band(y)
+local function band(y, column)
   for x, row, _, _, bg in app:cells() do
-    if x == 30 and row == y then
+    if x == (column or 30) and row == y then
       return bg
     end
   end
 end
-local selected = app:lua("=naive.ui.highlight.get('sidebar.selected').bg"):match("#%x+")
+local function color(name)
+  return app:lua(("=naive.ui.highlight.get(%q).bg"):format(name)):match("#%x+")
+end
+local function moved(expected)
+  app:wait(20)
+  local got = app:lua("local seen = table.concat(moves, ' '); moves = {}; print(seen)"):gsub("\n", "")
+  assert(got == expected, ("expected %q, found %q"):format(expected, got))
+end
+app:lua("naive.colorscheme('naive', { overrides = { ['sidebar.selected'] = { bg = '#123456' } } })")
+local selected, line = color("sidebar.selected"), color("cursorline")
+assert(selected ~= line)
 
 local screen = app:screen()
 assert(screen:match("^▾ ✓ Job a two spans") and screen:find("- Job c one", 1, true), screen)
@@ -53,21 +63,34 @@ assert(at("jobs") == "b" and at("other") == "a")
 app:feed("<C-h>")
 assert(focused() == "true false", focused())
 assert(band(1) == selected and band(0) ~= selected)
-assert(app:lua("=asked") == '"b"')
+assert(band(0, 50) == band(1, 50), "the default cursorline needs the focus")
+moved("b")
 app:feed("j")
-assert(at("jobs") == "c" and app:lua("=asked") == '"c"' and band(2) == selected)
+assert(at("jobs") == "c" and band(2) == selected)
+moved("c")
+app:feed("l")
+app:lua("naive.ui.redraw()")
+moved("")
 app:feed("yy")
 app:lua("assert(naive.registers.get().text == 'Job c')")
 app:lua("jobs:patch { changed = { { id = 'a', lines = { { id = 'row', text = 'Job a again' } } } } }")
 assert(at("jobs") == "c", "updates keep a focused reader in place")
 app:lua("home = 'd'; naive.ui.redraw()")
 assert(at("jobs") == "d", "a new home moves even a focused reader")
-app:feed("gg<C-l>")
+moved("d")
+app:feed("gg")
+moved("a")
+app:feed("<C-l>")
+moved("gone")
 assert(focused() == "false true", focused())
 assert(at("jobs") == "d", "losing the focus goes home")
-assert(band(3) ~= selected, "a named cursorline needs the focus")
-app:lua("asked = nil; naive.ui.redraw()")
-assert(app:lua("=asked") == "nil", "only the focused reader asks to preload")
+assert(band(3) == band(2), "a named cursorline needs the focus")
+assert(band(0, 50) == line and band(1, 50) ~= line, "true uses the default group")
+app:feed("<C-h>")
+assert(band(0, 50) == band(1, 50), "the default cursorline needs the focus")
+moved("d")
+app:feed("<C-l>")
+moved("gone")
 
 app:click(4, 1)
 assert(app:lua("=table.concat(opened, ' ')") == '"b"' and focused() == "false true" and at("jobs") == "d")
@@ -110,3 +133,19 @@ app:lua("hidden = false; naive.ui.redraw()")
 assert(at("late") == "a", "a focused reader stays where it is: " .. at("late"))
 app:feed("<C-l>")
 assert(at("late") == "b")
+
+app:lua([[
+  moves, shown = {}, true
+  naive.ui.root(function() return naive.ui.row {
+    shown and naive.ui.document {
+      key = "jobs", buffer = jobs, on_move = function(item) moves[#moves + 1] = item or "gone" end,
+    } or naive.ui.text("Nothing"),
+    naive.ui.document { key = "other", buffer = jobs },
+  } end)
+]])
+app:feed("<C-l><C-h>G")
+moved("d")
+app:lua("assert(jobs:patch(jobs.revision, { removed = { 'd' } }))")
+moved("c")
+app:lua("shown = false; naive.ui.redraw()")
+moved("gone")

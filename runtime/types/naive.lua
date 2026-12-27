@@ -219,7 +219,7 @@
 ---@field on_finish fun(callback: fun(id: Naive.SessionId, outcome: Naive.Outcome)): fun() After an agent finishes a turn.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean, offsets?: table<integer,table>}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
 ---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
----@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
+---@field prefetch fun(id?: Naive.SessionId) Preload a session after 150 ms, or none. A dialog keeps its own request until it closes.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
 ---@field promote fun(id: Naive.SessionId) Remove the link to the parent.
 ---@field create fun(opts: Naive.CreateSession, done?: fun(session?: Naive.Session, reason?: string)) Calls done with the new session or why it was refused. Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
