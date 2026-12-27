@@ -77,6 +77,10 @@ impl Runtime {
         }
     }
 
+    pub fn next_local_completion(&mut self) -> Option<AgentEvent> {
+        self.local_completions.pop_front()
+    }
+
     pub(super) fn finish_locally(
         &mut self,
         app: &mut App,
@@ -88,10 +92,13 @@ impl Runtime {
             Some(error) => Outcome::Failed(format!("Lua · {error}")),
             None => Outcome::Interrupted,
         };
-        let finished = self.update(
-            app,
-            Msg::Agent(AgentEvent::turn(run, Change::Finished(outcome))),
-        );
+        let event = AgentEvent::turn(run, Change::Finished(outcome));
+        if self.role == crate::Role::Daemon {
+            self.local_completions.push_back(event);
+            update.effect = Effect::None;
+            return update;
+        }
+        let finished = self.update(app, Msg::Agent(event));
         update.effect = finished.effect;
         update.redraw |= finished.redraw;
         update.persist |= finished.persist;

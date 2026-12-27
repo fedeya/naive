@@ -158,6 +158,7 @@ function lent.key_action(run, ctx, valid, finish)
     if not ctx.window then return end
   end
   local result, last = naive.commands._invoke_key(run, ctx)
+  if valid then naive.ui.redraw() end
   if not valid or valid() then
     local apply = finish(ctx.reader and ctx.reader.result or result, last)
     if apply then apply() end
@@ -170,6 +171,7 @@ function lent.key_operator(run, ctx, value)
   if not value.count then value.count, value.count_given = ctx.count, ctx.count_given end
   value.source, value.buffer, value.revision = value.text, ctx.buffer, ctx.revision
   run(value)
+  if ctx.reader then naive.ui.redraw() end
 end
 
 function lent.run_command(text)
@@ -1145,12 +1147,12 @@ function naive.sessions.on_request(callback)
 end
 
 local fields = {
-  ["session.backend_changed"] = "from", ["session.request"] = "request_id",
+  ["session.start"] = "untitled", ["session.backend_changed"] = "from", ["session.request"] = "request_id",
   ["session.finish"] = "outcome", ["session.directory"] = "cwd", ["session.signal"] = "data",
 }
-return invoke, function(name, session, value)
+return invoke, function(name, session, value, followed)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
-  if name == "session.start" then event.untitled = value == "untitled" end
+  if name == "session.moved" then event.from, event.followed = value, followed end
   naive.emit(name, event)
 end, hooks

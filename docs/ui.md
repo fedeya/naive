@@ -137,12 +137,36 @@ Code that both halves need goes in `init.lua`, which they `require`. The halves 
 | `emit(topic, payload)` | Tell the other side. A daemon tells every client. Nobody hears it without a connection. |
 | `on(topic, fn)` | Listen. Returns a function that stops listening. |
 | `handle(method, fn)` | Answer calls. Return a value, or nil and a reason. The function can wait. |
-| `call(method, payload, done)` | Ask. `done` receives the result, or nil and a reason. Without it, wait for the reply in an action. |
-| `shared(name, changed)` | State that the daemon writes with `set(key, value)` and every client reads with `get(key)`. A client that connects later receives what is there. |
+| `call(method, payload, done, peer?)` | Ask. `done` receives the result, or nil and a reason. Without it, wait for the reply in an action. |
+| `shared(name, changed)` | State that the daemon writes with `set(key, value)` and every client reads with `get(key)`. A client that connects later receives what is there. Use `set(key, nil)` to retire a key and `dispose()` to release the whole table and its registrations. |
+| `focused(uuid)` | On the daemon, check whether any connected client focuses this session. In a combined workspace, check whether the local session is active. Calling this on a client raises an error. Use `naive.on_daemon` in shared code. |
+
+Use `naive.json.null` to send an explicit JSON null in an event, call argument or successful reply. An omitted value or `nil` reaches the other side as `nil`.
 
 In a single process the callback of `call` can run before `call` returns. Across a connection it runs later. What a client sends before its first connection waits for it. After that, a call fails with a reason if there is no connection or it ends first, and Naive never sends it again.
 
+On the daemon, event listeners and request handlers receive an opaque peer string as their second argument. A call can target that connection. Without a target, the first reply from the clients connected at send time wins. If all eligible connections close, the call fails. A client receives the local `bridge.disconnect` event when its connection ends. Use it to dismiss persistent UI owned by the daemon.
+
+```lua
+naive.on_daemon(function()
+  naive.bridge.on("builds.started", function(build, peer)
+    if naive.bridge.focused(build.session) then
+      naive.bridge.call("builds.show", build, nil, peer)
+    end
+  end)
+end)
+```
+
 A renderer can read shared state with `get(key)`. The other functions need an action, a lifecycle callback or a [loader](#loading-data-for-renderers).
+
+#### Connecting a runtime
+
+Call `Runtime::attach_bridge` once on the daemon and on each new client connection. The daemon assigns a fresh `u64` per connection and calls `connect_peer` before delivering client messages. Client attach requests all shared snapshots automatically. Preserve FIFO order in each direction.
+
+- Pass each `PluginMessage` to `receive_plugin` with the authenticated peer ID on the daemon and `None` on the client. Dispatch due timers with `Runtime::update` and `Msg::Timer` as for other Lua actions.
+- Take `drain_plugins()` after actions and before changing membership. Wrap messages in `ClientFrame::Plugin` or `DaemonEvent::Plugin`. A daemon sends `Some(peer_id)` to that client only and broadcasts `None` to current clients.
+- Apply `ClientRequest::SetFocus` with `set_peer_focus`, including `None` when focus clears. On loss call `disconnect_peer` on the daemon and `detach_bridge` on the client. Continue dispatching timers for cleanup.
+- For changes applied outside `Runtime::update`, resolve the session UUID to its local slot and call `emit_session` with the corresponding `SessionEvent` after updating the local session. Use the viewed daemon summary's `mark_read()` to acknowledge its exact completion timestamp.
 
 ### Files and programs of the host
 
@@ -1483,9 +1507,30 @@ end, { buffer = tests })
 - `y` copies the selection to the unnamed register. A character selection on a blank line includes its newline if one exists. A named yank also updates that register and skips the clipboard. Put in the draft with `p` or `"ap` to preserve the shape. In a reader, `p` appends and `P` prepends to an available draft with undo. Neither submits. Edits and dot replay belong to the draft.
 - Positions use source bytes at grapheme boundaries. Tabs advance to four-column stops. Copies retain tabs and omit soft wraps. A rectangle includes each grapheme it touches. Replacing a snapshot preserves a selection only if all covered lines have the same identity, order and text. Callbacks receive `ctx.shape` during selection.
 
-**Cost and scope.** Each reader caches its wrapped rows and ID index. Ordinary movement and typing in another pane reuse that layout and render the visible range. Replacing a snapshot copies the entire source. A new revision, width change, fold change or remount rebuilds the affected reader’s layout across the document. Memory scales with source bytes, grapheme boundaries and rows across readers. Motions look up offsets in the current revision and scan only the traversed text. Finding a distant delimiter can traverse the entire projection. A yank materializes its selected bytes. Asking for `ui.selection()` copies all display rows. Use the callback positions for routine navigation.
+**Incremental updates.** Capture the revision when requesting a page or stream update. A plugin can prepend a page and update the tail in one publication.
 
-Lua owns projections, default keys, actions and clipboard policy. The Inbox and a test report both need access to the draft’s grapheme boundaries, measured cells and pending input. Lua cannot derive these reliably from rendered rows. Rust supplies those mechanics through the existing document mount, including the mapping between source and screen. The list layer still handles focus, paging and wheel events. Incremental providers, source-aware mouse drags and persistence across restarts remain outside this API.
+```lua
+local base = log.revision
+local next_revision = log:patch(base, {
+  updated = { { id = "build", lines = { { id = "output", text = "Tests passed" } } } },
+  inserted = { { index = 1, item = { id = "start", lines = { { id = "time", text = "09:00" } } } } },
+})
+```
+
+A stale base returns nil before applying any changes. Invalid IDs, indices or parent order raise an error and preserve the previous revision. Each successful patch returns the new revision. All four arrays are optional. Supply dense arrays with integer keys starting at one. Holes and extra fields are rejected. Operations run in this order.
+
+1. `updated` supplies complete replacements for existing items by ID.
+2. `removed` lists IDs to delete.
+3. `moved` takes entries such as `{ id = "build", index = 2 }`.
+4. `inserted` takes entries such as `{ item = older, index = 1 }`.
+
+Indices start at one in the current order after earlier operations and, for moves, after taking out the moving item. Omit the index to append. Parents must precede their children in the final order.
+
+Use `ui.document { key = "live", buffer = log, follow = true }` to start at the last display row and keep it visible as data arrives. Follow defaults to false. Movement, selection, explicit navigation and wheel scrolling that moves the viewport pause it in that reader. Scrolling down at the end keeps follow active. Change the mount option or call `ctx.reader:follow(true)` to resume. Pass false to stop or omit the argument to query the state. Another reader of the same buffer keeps its own position.
+
+**Cost and scope.** Rust caches each visible item's wraps and grapheme stops per reader. A replacement compares full items. A patch parses only supplied items. Layout reuses unchanged items at the same width and fold state, and includes pixel cell size for measured placeholders. Composing a changed projection walks item references and their prefix offsets. Movement reuses the projection. Vim scans traversed text and a yank materializes the selected bytes. `ui.selection()` requests all display rows. Prefer callback positions for navigation.
+
+Lua owns projections, default keys, actions and clipboard policy. Inbox and Review both need source positions after wrapping, even with gutters, tabs and wide text. Rust supplies a native document view with cell intervals for those positions. Source-aware mouse drags and persistence across restarts remain outside this API.
 
 ### Text mappings
 

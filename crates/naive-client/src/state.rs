@@ -208,14 +208,15 @@ impl App {
 
     /// Only the client that owns a session can edit its draft or start a turn.
     pub(super) fn reserved(&self, id: SessionId) -> bool {
-        self.locks.as_ref().is_some_and(|locks| {
-            !locks.owned(id.index())
-                && self
-                    .projection
-                    .workspace
-                    .get(id)
-                    .is_some_and(|s| locks.reserved(s.uuid))
-        })
+        self.projection.read_only.contains(&id)
+            || self.locks.as_ref().is_some_and(|locks| {
+                !locks.owned(id.index())
+                    && self
+                        .projection
+                        .workspace
+                        .get(id)
+                        .is_some_and(|s| locks.reserved(s.uuid))
+            })
     }
 
     pub(super) fn claim(&mut self, session: SessionId) -> bool {

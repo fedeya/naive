@@ -132,6 +132,7 @@ pub fn highlight_rows(text: &str, language: &str, width: usize) -> Vec<TextRow> 
         source: 0..text.len(),
         style: TextStyle::default(),
         added: false,
+        single: false,
     }];
     let mut glyphs = glyphs(&runs);
     if !language.is_empty() {

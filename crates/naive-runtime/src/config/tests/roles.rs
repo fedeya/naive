@@ -1,6 +1,8 @@
 //! The same init.lua configures a daemon, its clients, or both in one process.
 use super::*;
 
+mod wire;
+
 const ROLES: [Role; 3] = [Role::Combined, Role::Daemon, Role::Client];
 
 /// What a user writes, with registrations for both sides at the top level.
@@ -115,6 +117,7 @@ impl Pair {
                 receive = naive.bridge._attach(function(message, peer)
                   sent[#sent + 1] = naive.json.encode({ message = message, peer = peer })
                 end)
+                if naive.role == "daemon" then naive.bridge._peer("client-1", true) end
                 "#,
             );
         }
@@ -528,12 +531,12 @@ fn an_earlier_connection_cannot_deliver_or_answer_anything() {
         "#,
     );
     pair.daemon.lua(
-        r#"assert(finish) old({ type = "event", topic = "demo.event", payload = "in flight" })"#,
+        r#"assert(finish) old({ type = "event", topic = "demo.event", payload = "in flight" }, "client-1")"#,
     );
     pair.connect();
     pair.daemon.lua(
         r#"
-        old({ type = "event", topic = "demo.event", payload = "after" })
+        old({ type = "event", topic = "demo.event", payload = "after" }, "client-1")
         finish()
         eq({}, sent)
         receive({ type = "event", topic = "demo.event", payload = "new" }, "client-1")
@@ -635,6 +638,31 @@ const SESSIONS: &str = r#"
       naive.sessions.list({ id = id })[1].links[key] = value
     end
 "#;
+
+const WORKTREES: &str = r#"
+        naive.pack.add("naive.worktrees", { cleanup = { ["/work"] = { command = { "/tools/clean" } } } })
+    "#;
+
+const CHECKOUT: &str = r#"
+        sessions[2] = { id = 2, uuid = "s2", cwd = "/trees/old", root = "/work", ready = true, status = "done",
+          background = 0, updated_at = 1000000, links = {} }
+        naive.terminals.list = function() return {} end
+        cleaned = {}
+        naive.system = function(argv, opts)
+          local out = ""
+          if argv[2] == "worktree" then
+            out = "worktree /work\0branch refs/heads/main\0\0worktree /trees/old\0branch refs/heads/old\0\0"
+          elseif argv[2] == "rev-parse" then
+            out = "/trees/old\n/work/.git\n"
+          elseif argv[1] == "du" then
+            out = "2048\t/trees/old\n"
+          else
+            eq({ "/tools/clean" }, argv)
+            cleaned[#cleaned + 1] = opts.cwd
+          end
+          return { code = 0, stdout = out, stderr = "" }
+        end
+        "#;
 
 impl Pair {
     fn with_sessions(source: &str) -> Self {
@@ -741,7 +769,11 @@ fn epic_notes_that_arrive_late_show_their_sections() {
                 .iter()
                 .flat_map(|l| &l.rows)
                 .flat_map(|r| &r.lines);
-            for line in heading.chain(rows) {
+            for line in heading.chain(rows).chain(
+                pane.document
+                    .iter()
+                    .flat_map(|d| d.rows.iter().map(|r| &r.line)),
+            ) {
                 for span in &line.spans {
                     text.push_str(&span.text);
                 }
@@ -832,32 +864,8 @@ fn a_hidden_epic_cancels_its_poll() {
 
 #[test]
 fn worktrees_are_measured_and_cleaned_by_the_daemon() {
-    let init = r#"
-        naive.pack.add("naive.worktrees", { cleanup = { ["/work"] = { command = { "/tools/clean" } } } })
-    "#;
-    let mut pair = Pair::with_sessions(init);
-    pair.daemon.lua(
-        r#"
-        sessions[2] = { id = 2, uuid = "s2", cwd = "/trees/old", root = "/work", ready = true, status = "done",
-          background = 0, updated_at = 1000000, links = {} }
-        naive.terminals.list = function() return {} end
-        cleaned = {}
-        naive.system = function(argv, opts)
-          local out = ""
-          if argv[2] == "worktree" then
-            out = "worktree /work\0branch refs/heads/main\0\0worktree /trees/old\0branch refs/heads/old\0\0"
-          elseif argv[2] == "rev-parse" then
-            out = "/trees/old\n/work/.git\n"
-          elseif argv[1] == "du" then
-            out = "2048\t/trees/old\n"
-          else
-            eq({ "/tools/clean" }, argv)
-            cleaned[#cleaned + 1] = opts.cwd
-          end
-          return { code = 0, stdout = out, stderr = "" }
-        end
-        "#,
-    );
+    let mut pair = Pair::with_sessions(WORKTREES);
+    pair.daemon.lua(CHECKOUT);
     pair.client.lua(
         r#"
         naive.system = function() error("looked at the wrong computer") end

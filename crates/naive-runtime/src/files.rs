@@ -52,6 +52,12 @@ fn search(index: &SharedFilePicker, text: &str, limit: usize) -> Paths {
         .collect())
 }
 
+pub fn list_files(path: String, query: &str, limit: usize) -> Result<Vec<String>, String> {
+    let index = open(path)?;
+    let result = search(&index, query, limit);
+    index.cancel();
+    result
+}
 pub fn index(lua: &Lua, path: String) -> mlua::Result<Function> {
     let (send, receive) = mpsc::channel::<Search>();
     std::thread::Builder::new()

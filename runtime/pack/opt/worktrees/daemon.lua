@@ -70,7 +70,7 @@ local function snapshot(root)
           return "Other workspace"
         end
         if
-          s.active
+          bridge.focused(s.uuid)
           or s.busy
           or s.queued
           or not s.ready

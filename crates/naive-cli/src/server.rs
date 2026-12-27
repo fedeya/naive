@@ -42,12 +42,6 @@ struct Shared {
 /// How long a new server waits for its first terminal.
 const GRACE: Duration = Duration::from_secs(10);
 
-enum Stream {
-    Local(DuplexStream),
-    #[cfg(unix)]
-    Socket(tokio::net::UnixStream),
-}
-
 pub enum Listener {
     /// The terminal of this process. The workspace ends with it.
     Once(Option<DuplexStream>),
@@ -68,9 +62,38 @@ pub struct Connections {
     stops: mpsc::Receiver<Stop>,
     tasks: JoinSet<()>,
     last_id: ClientId,
+    pub hub: crate::workspace::Hub,
 }
 
+pub enum Incoming {
+    Stop(Stop),
+    Peer(Box<crate::workspace::Input>),
+    Output(u64, naive_pty::PtyEvent),
+    Accepted,
+}
 impl Connections {
+    pub async fn next_input(&mut self) -> Incoming {
+        #[cfg(unix)]
+        if let Source::Shared(listener) = &self.source {
+            tokio::select! {
+                Some(input) = self.hub.rx.recv() => return Incoming::Peer(Box::new(input)),
+                Some((id, event)) = self.hub.output.recv() => return Incoming::Output(id, event),
+                stream = listener.accept() => {
+                    while self.tasks.try_join_next().is_some() {}
+                    self.last_id += 1;
+                    let id = self.last_id;
+                    let tx = self.hub.tx.clone();
+                    self.tasks.spawn(async move {
+                        let _ = crate::workspace::wire::serve(stream, id, tx).await;
+                    });
+                    return Incoming::Accepted
+                }
+                _ = sleep_until(self.grace.unwrap_or_else(Instant::now)), if self.grace.is_some() => return Incoming::Accepted
+            }
+        }
+        self.next().await.map_or(Incoming::Accepted, Incoming::Stop)
+    }
+
     pub fn open(listener: Listener, control: Option<PathBuf>) -> io::Result<(Self, Tui)> {
         let source = match listener {
             Listener::Once(stream) => Source::Once(stream),
@@ -94,6 +117,7 @@ impl Connections {
             stops: stopped,
             tasks: JoinSet::new(),
             last_id: 0,
+            hub: crate::workspace::Hub::new(),
         };
         Ok((connections, tui))
     }
@@ -115,27 +139,17 @@ impl Connections {
     /// Serve the next terminal or return a request to stop. None means that it
     /// may be time to check `finished`.
     pub async fn next(&mut self) -> Option<Stop> {
-        let next = async {
-            match &mut self.source {
-                Source::Once(stream) => match stream.take() {
-                    Some(stream) => Stream::Local(stream),
-                    None => pending().await,
-                },
-                #[cfg(unix)]
-                Source::Shared(listener) => Stream::Socket(listener.accept().await),
-            }
-        };
-        let stream = tokio::select! {
-            stream = next => stream,
-            Some(stop) = self.stops.recv() => return Some(stop),
-            _ = sleep_until(self.grace.unwrap_or_else(Instant::now)), if self.grace.is_some() => return None,
-        };
-        match stream {
-            Stream::Local(stream) => self.serve(stream),
-            #[cfg(unix)]
-            Stream::Socket(stream) => self.serve(stream),
+        if let Source::Once(stream) = &mut self.source
+            && let Some(stream) = stream.take()
+        {
+            self.serve(stream);
+            return None;
         }
-        None
+        tokio::select! {
+            stop=self.stops.recv()=>stop,
+            _=sleep_until(self.grace.unwrap_or_else(Instant::now)), if self.grace.is_some()=>None,
+            _=pending::<()>()=>None,
+        }
     }
 
     fn serve(&mut self, stream: impl AsyncRead + AsyncWrite + Send + 'static) {
@@ -149,6 +163,7 @@ impl Connections {
 
     /// Let everyone read the farewell after the TUI is dropped.
     pub async fn close(mut self) {
+        self.hub.close();
         self.source = Source::Once(None);
         let _ = timeout(Duration::from_secs(1), async {
             while self.tasks.join_next().await.is_some() {}

@@ -1,6 +1,6 @@
 # One workspace in every terminal
 
-Run `naive` in one terminal, then in another. Both show the same workspace. Type in one and the other follows, including streaming answers, approvals and embedded terminals. Close either window and your agents keep working.
+Run `naive` in one terminal, then in another. Each terminal gets its own view of the same workspace. Browse different sessions, or open the same session to follow a streaming answer and respond to an approval from either terminal. Focus, tabs, splits, pickers, mode, drafts, undo and scroll positions belong to each client. Only submitted messages reach the daemon. Close either window and your agents keep working.
 
 ## Attach, detach and stop
 
@@ -9,12 +9,12 @@ The first `naive` starts a background process and attaches to it. Later ones att
 | Action | Result |
 |---|---|
 | `Ctrl-a d`, `:quit`, `:qa` or closing the window | Detach this terminal. Agents, shells and other terminals continue. |
-| `naive` | Attach again. Splits, folds and unsaved Neovim buffers are where you left them. |
+| `naive` | Open a fresh view. Use `<leader>o` to select a running shell or editor with its unsaved buffers. |
 | `naive stop` | Stop the background process. It refuses while an agent, terminal or [program started from Lua](ui.md#run-programs) is running and tells you which. |
 | `naive stop --force` | Stop it anyway, including agents that outlived a crash. **Unsaved edits in embedded editors are lost.** |
 | `naive --standalone` | Open an independent workspace that ends with this terminal. |
 
-The background process exits by itself when the last terminal leaves and nothing is running. The next `naive` starts a fresh one with your current `init.lua` and executable. An open shell, an editor or a [tracked open PR](projects.md#track-github-pull-requests) keeps the old process alive. So does a [socket](ui.md#connect-to-other-programs) opened with `keep_alive = true`. You can stop the workspace between PR checks. The next launch reads the saved links. If you rebuilt Naive in the meantime, attaching shows a notice.
+The background process exits by itself when the last terminal leaves and nothing is running. The next `naive` starts a fresh one with your current `init.lua` and executable. An open shell, an editor or a [tracked open PR](projects.md#track-github-pull-requests) keeps the old process alive. So does a [socket](ui.md#connect-to-other-programs) opened with `keep_alive = true`. You can stop the workspace between PR checks. The next launch reads the saved links.
 
 Processes inherit the environment of the terminal that started the workspace. Relative paths and new shells without a session start where you ran the `naive` you are typing in.
 
@@ -42,7 +42,7 @@ If the server crashes, reopen Naive with the same configuration to reconnect and
 
 With `--standalone`, agents belong to the terminal. `:update` and `:restart` refuse to run while a turn is active. `:update!` interrupts it and sends the same follow-up.
 
-A restart closes the workspace and relaunches attached clients from the same executable path with their original arguments. Clients launched from other binaries disconnect. This also works in `--standalone` mode. Naive loads your configuration again and restores [saved sessions and drafts](persistence.md). In-memory state such as splits and folds resets.
+A restart closes the workspace and relaunches attached clients from the same executable path with their original arguments. Clients launched from other binaries disconnect. This also works in `--standalone` mode. Naive loads your configuration again and restores [saved sessions](persistence.md). Closing or restarting a shared client discards its unsent drafts and local layout. Standalone mode retains its own saved drafts.
 
 ## Connect over SSH
 
@@ -60,13 +60,19 @@ Use the same remote user, data directory and configuration to see the same works
 
 If SSH can't find Naive, pass the executable's absolute path with `--remote-bin`. Both that option and `--config` take literal paths on the host. Relative paths start in the SSH session's working directory, usually your home directory.
 
-Detach as usual or close the SSH connection. Run the same command to reconnect. Both terminals share the same view and follow the sizing rules below.
+Detach as usual or close the SSH connection. Run the same command to reconnect. The SSH session runs its own client on the remote computer.
 
 ## Different window sizes
 
-All terminals share one layout, because a program such as Neovim can only have one size. The terminal you used last sets it. A smaller one shows the top left part, and a larger one leaves the rest blank. Pressing a key adapts the layout to your window and still reaches its target. A click only adapts it, since it pointed at the previous layout. Moving the mouse or resizing an idle window changes nothing for the others.
+Each client lays out its own panes and renders at its own size. An embedded shell or editor has one PTY grid. The last client to focus, resize or type into the pane controls its size and default colors. When it leaves, another visible pane reclaims the grid. A smaller pane clips the shared grid. Changing the grid leaves the surrounding layouts alone.
 
-To look at two sessions side by side at different sizes, use `naive --standalone` in one of the terminals. Both save to the same database, with [one writer per session](persistence.md#separate-workspaces).
+Only clients showing the terminal subscribe to its output. On attach the daemon sends a `TerminalOpened` reply. When more than 2 MiB of output queues for a viewer, a `TerminalReset` event replaces that backlog. Both carry a `TerminalSnapshot` header followed by `len` raw bytes in the native `ghostty-vt` 0.9.0 snapshot format. Clients decode the snapshot once and resume live VT output at `next_seq`. Use matching daemon and client builds.
+
+The snapshot preserves the primary and alternate screens, scrollback, cursor, modes, unfinished input and inline Kitty graphics. If the snapshot exceeds 64 MiB, the daemon sends the renderable state without older history pages or image pixels. If even that cannot fit or the unfinished input exceeds the 64 MiB tracking limit, a zero length tells the viewer to start with a blank grid and continue receiving output. The process and the daemon's grid survive.
+
+The pinned Rust decoder restores up to 10,000,000 bytes of Kitty images per screen. Larger images can disappear and newer images can evict older ones during restore. The decoder applies this limit before it exposes the terminal. Live output uses the usual 64 MiB per screen.
+
+The daemon answers queries once and forwards bells and notifications to clients with hidden terminals. Restoring the screen does not repeat them.
 
 ## Which workspace you get
 
@@ -76,12 +82,12 @@ Running `naive` inside a terminal of the same workspace is refused, because the 
 
 ## How it works
 
-- **Server.** The hidden `naive server` command owns the client state, Lua, PTYs and SQLite writer. The [server](../crates/naive-cli/src/server.rs) exchanges input and frames with the UI loop through channels, so a slow terminal never delays an agent or another terminal.
+- **Server.** The hidden `naive server` command also accepts the alias `naive daemon`. It owns workspace state, daemon Lua plugins, PTYs and the SQLite writer. Each connection has a bounded outgoing queue. A stalled client can disconnect without stopping the workspace.
 - **Agents.** The hidden `naive agents` command owns the [backends](backends.md), the processes they start and the MCP server. On a planned restart, the current [agent process](../crates/naive-cli/src/agents/host.rs) waits up to 30 seconds for a new workspace even when idle. The workspace [connects](../crates/naive-cli/src/agents/link.rs) to all surviving processes and reuses at most one for new turns. It starts a fresh process after a crash, a worker failure or an incompatible change. Each process records every turn until the workspace confirms that it saved the result. Without a server, for example after a crash, it finishes its turns and keeps the results for ten minutes after the last turn ends or the server disconnects, whichever comes later.
-- **Rendering.** The [screen](../crates/naive-tui/src/screen.rs) composes each frame once. Every connection compares the latest frame with what its terminal shows and sends the difference. A slow terminal skips frames, and a new one receives a full frame. Nothing is drawn while nobody is attached.
-- **Client.** The [client](../crates/naive-cli/src/attach.rs) sends keys, mouse events, pasted text and its size. It prints the bytes it receives and restores the terminal at the end.
+- **Client.** Each [local client](../crates/naive-cli/src/workspace/client.rs) runs the client Lua plugins, handles input and clipboard operations, and renders with Ratatui and a local Ghostty emulator. Both roles load the same `init.lua`. Use `naive.on_client`, `naive.on_daemon` and `naive.bridge` for role-specific work.
 - **Discovery.** The [daemon module](../crates/naive-cli/src/daemon.rs) listens on `/tmp/naive-<uid>/<id>.sock`, in a directory only you can access. The ID comes from the data directory and configuration path. A lock on `server-<id>.lock` in the data directory ensures a single process, so a socket left by a crash can be replaced safely. Startup errors and panics go to `server-<id>.log` beside it.
-- **Protocol.** The [frames](../crates/naive-cli/src/protocol.rs) carry JSON messages and painted bytes. The protocol is private and versioned. A client from an incompatible version asks you to run `naive stop`. The [messages to the agent process](../crates/naive-cli/src/agents/wire.rs) have their own version. Increase it when their types change and review which versions can still exchange turns. Version 7 adds optional whole-turn durations to completion events, snapshots and history. It can finish turns from versions 3 through 6. Since version 6 the host checks the workspace cache before transferring [image previews](terminal.md#images-and-the-kitty-graphics-protocol). Version 5 sends images unconditionally and versions 3 and 4 cannot send cached images. Downgrading to version 6 interrupts version 7 turns.
+- **Protocol.** [naive-protocol v1](../crates/naive-protocol/src/lib.rs) carries length-prefixed JSON with separate binary payloads for PTY data, files and images. Clients receive session summaries and subscribe to transcripts by UUID. `SubscribeSession.follow` asks the provider to attach to a live thread, and `SetBackend.remember` carries the retention choice from Lua’s `session.before_backend_change` event. The daemon checks external ownership once per second while clients are attached and sends `ReadOnly` on both acquisition and release. Stop an older workspace with its original executable before switching to this protocol.
+- **Agent protocol.** The [messages to the agent process](../crates/naive-cli/src/agents/wire.rs) have their own version. Increase it when their types change and review which versions can still exchange turns. Version 7 adds optional whole-turn durations to completion events, snapshots and history. It can finish turns from versions 3 through 6. Since version 6 the host checks the workspace cache before transferring [image previews](terminal.md#images-and-the-kitty-graphics-protocol). Version 5 sends images unconditionally and versions 3 and 4 cannot send cached images. Downgrading to version 6 interrupts version 7 turns.
 
 The background workspace requires Unix sockets. On other systems `naive` behaves like `naive --standalone`.
 
@@ -89,4 +95,4 @@ The background workspace requires Unix sockets. On other systems `naive` behaves
 
 The [binary tests](../crates/naive-cli/tests/integration/cli.rs) open real terminals on one workspace, kill one, detach, attach again to the same shell and stop it. Others restart or crash the workspace during a turn and check that the same process answers a pending approval. Tests next to the code cover stalled terminals, different sizes, stale sockets and rejected clients.
 
-Each terminal shows the same view today. Independent navigation per terminal, as well as a public protocol for other frontends, remain [open work](../roadmap.md#phase-2-directing-agents).
+If two clients submit at the same time, the daemon accepts one turn. Both see that prompt and answer. The other prompt returns to its client’s draft.

@@ -4,6 +4,7 @@ pub mod config;
 mod document;
 mod expression;
 mod files;
+pub use files::list_files;
 mod float;
 mod modal;
 #[cfg(any(test, feature = "live-lua"))]
@@ -14,4 +15,4 @@ mod workspace;
 
 pub use agent::{ToolReply, ToolRequest};
 pub use role::Role;
-pub use runtime::{Runtime, install_modules};
+pub use runtime::{OutboundPlugin, Runtime, SessionEvent, install_modules};

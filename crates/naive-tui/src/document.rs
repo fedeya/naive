@@ -1,0 +1,54 @@
+use crate::{input::Hits, palette::Palette};
+use naive_client::{Command, PanelId};
+use naive_ui::DocumentView;
+use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
+
+pub fn draw(
+    frame: &mut Frame,
+    panel: PanelId,
+    view: &DocumentView,
+    focused: bool,
+    area: Rect,
+    hits: &mut Hits,
+    palette: &Palette,
+) {
+    frame.render_widget(Block::new().bg(palette.bg("panel")), area);
+    let Some(nav) = &view.navigation else { return };
+    crate::list::navigation(
+        hits,
+        panel,
+        nav,
+        area,
+        1,
+        Command::ListKey(panel, "<CR>".into(), Some(view.generation)),
+    );
+    for (row, rect) in view.rows.iter().zip(area.rows()) {
+        let bg = if row.cursor.is_none() && row.selection.is_none() && nav.selected == row.key {
+            if focused {
+                palette.fg("line")
+            } else {
+                palette.bg("selected")
+            }
+        } else {
+            palette.bg(row.line.background.as_deref().unwrap_or("panel"))
+        };
+        frame.render_widget(Block::new().bg(bg), rect);
+        frame.render_widget(palette.line(&row.line.spans).bg(bg), rect);
+        if let Some(range) = &row.selection {
+            for x in range.start..range.end.min(rect.width) {
+                palette.select(&mut frame.buffer_mut()[(rect.x + x, rect.y)]);
+            }
+        }
+        if let Some(range) = &row.cursor {
+            for x in range.start..range.end.min(rect.width) {
+                frame.buffer_mut()[(rect.x + x, rect.y)]
+                    .set_bg(palette.fg("visual"))
+                    .set_fg(palette.bg("panel"));
+            }
+        }
+        crate::graphics::draw_line(frame, &mut hits.graphics, rect, &row.line, palette);
+        hits.targets
+            .push((rect, Command::Activate(panel, Some(row.key.clone()))));
+        hits.documents.push((panel, rect, row.geometry.clone()));
+    }
+}

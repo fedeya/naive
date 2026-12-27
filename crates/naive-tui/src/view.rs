@@ -520,7 +520,9 @@ fn widget(
     visual: &mut Option<&'static str>,
 ) {
     let id = pane.id;
-    if let Some(list) = &pane.list {
+    if let Some(doc) = &pane.document {
+        crate::document::draw(frame, id, doc, id == app.panel(), area, hits, palette);
+    } else if let Some(list) = &pane.list {
         crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
     } else if let Some(panel) = app.panels.get(id) {
         if let Some(view) = &pane.input {

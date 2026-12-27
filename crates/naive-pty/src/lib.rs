@@ -309,6 +309,10 @@ impl PtyHost {
         Ok(())
     }
 
+    pub fn size(&self) -> PtySize {
+        self.stream.replay.lock().unwrap().size
+    }
+
     pub fn foreground_process(&self) -> Option<String> {
         self.foreground.lock().unwrap().name()
     }

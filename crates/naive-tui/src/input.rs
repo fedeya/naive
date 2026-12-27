@@ -11,6 +11,7 @@ use naive_client::{
 /// The renderer records clickable regions for the frame actually on screen.
 #[derive(Default)]
 pub struct Hits {
+    pub documents: Vec<(PanelId, Rect, naive_ui::SourceRow)>,
     pub(crate) graphics: Vec<crate::graphics::Strip>,
     /// The shape chosen by the program that placed the cursor.
     pub cursor_shape: Option<crossterm::cursor::SetCursorStyle>,

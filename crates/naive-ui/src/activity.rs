@@ -18,6 +18,15 @@ pub enum Activity {
 
 impl Activity {
     pub fn of(s: &Session) -> Self {
+        use naive_client::AdvertisedTurn;
+        if let Some(status) = s.advertised {
+            return match status {
+                AdvertisedTurn::Queued => Self::Preparing,
+                AdvertisedTurn::Sending => Self::Sending,
+                AdvertisedTurn::Running => Self::Working,
+                AdvertisedTurn::NeedsInput => Self::NeedsInput,
+            };
+        }
         match s.setup {
             Some(Setup::Running { .. }) => return Self::Preparing,
             Some(Setup::Failed(_)) => return Self::Error,

@@ -42,8 +42,8 @@ fn project(html: &str, width: Option<usize>) -> HtmlRows {
     let mut reader = Reader::default();
     reader.read(&dom.document);
     let rows = match width {
-        Some(width) => markdown::layout(reader.events, width.max(1), &reader.images, false),
-        None => markdown::logical_layout(reader.events, &reader.images, false),
+        Some(width) => markdown::layout(reader.events, width.max(1), &reader.images, None),
+        None => markdown::logical_layout(reader.events, &reader.images, None),
     };
     let mut images = BTreeMap::<usize, Vec<String>>::new();
     for (index, row) in rows.iter().enumerate() {
@@ -641,6 +641,18 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
             assert_eq!(columns.len(), 2);
             assert_eq!(first.actions[0].range.start, columns[0].start);
             assert_eq!(first.actions[1].range.start, columns[1].start);
+        }
+    }
+
+    #[test]
+    fn cells_have_no_place_in_the_markup() {
+        let html = "<table><tr><th>a</th><th>b</th></tr><tr><td>one</td><td>two</td></tr></table>";
+        for width in [6, 40] {
+            let rows = render(html, width).rows;
+            assert!(rows.iter().any(|row| row.text.contains("one")));
+            for row in &rows {
+                assert!((0..width).all(|column| row.cell_at_column(column).is_none()));
+            }
         }
     }
 

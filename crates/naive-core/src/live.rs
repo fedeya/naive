@@ -68,6 +68,47 @@ impl SharedLiveTurn {
     }
 }
 
+impl Session {
+    pub fn shared_turn(&self, default: &str) -> Option<SharedLiveTurn> {
+        let turn = self.active_turn()?;
+        Some(
+            LiveTurn {
+                activity: Some(self.activity),
+                provider: self.provider_or(default).into(),
+                conversation: (turn.status == Status::Running)
+                    .then(|| self.conversation.clone())
+                    .flatten(),
+                turn: turn.clone(),
+                outcome: None,
+            }
+            .into(),
+        )
+    }
+    pub fn completed(&self) -> impl DoubleEndedIterator<Item = HistoricalTurn> + '_ {
+        self.turns.iter().filter_map(|turn| {
+            let Status::Finished(outcome) = &turn.status else {
+                return None;
+            };
+            Some(HistoricalTurn {
+                duration_ms: turn.duration_ms,
+                prompt: turn
+                    .origin
+                    .as_ref()
+                    .map_or_else(|| turn.prompt.clone(), |o| o.attach(&turn.prompt)),
+                outcome: outcome.clone(),
+                items: turn
+                    .items
+                    .iter()
+                    .map(|i| crate::ItemSnapshot {
+                        id: i.id.clone(),
+                        info: i.info.clone(),
+                        text: Some(i.text.clone()),
+                    })
+                    .collect(),
+            })
+        })
+    }
+}
 impl LiveTurn {
     pub fn submitted(provider: String, submission: &Submission) -> Self {
         let (_, text) = crate::Origin::detach(submission.text.clone());
@@ -298,7 +339,71 @@ impl Session {
     }
 }
 
+pub struct PendingSteer {
+    item: crate::Item,
+    revision: Option<u64>,
+}
+
 impl Workspace {
+    pub fn take_steer(&mut self, run: RunId) -> Option<PendingSteer> {
+        let s = self.sessions.get_mut(run.session.0)?;
+        let turn = s.turns.last_mut().filter(|t| t.id == run)?;
+        let (revision, index) = turn.steering.take()?;
+        let item = turn.items.remove(index);
+        for position in turn.item_index.values_mut() {
+            if *position > index {
+                *position -= 1;
+            }
+        }
+        turn.structure_revision += 1;
+        if turn.progress.as_deref() == Some("sending") {
+            turn.progress = None;
+        }
+        s.revision += 1;
+        Some(PendingSteer { item, revision })
+    }
+
+    pub fn resolve_steer(&mut self, run: RunId, pending: PendingSteer, accepted: bool) {
+        let s = &mut self.sessions[run.session.0];
+        if accepted {
+            if s.steerable()
+                && let Some(turn) = s.turns.last_mut().filter(|t| t.id == run)
+            {
+                turn.push_steer(pending.item, pending.revision);
+                s.revision += 1;
+            }
+        } else if pending.revision.is_some() && !s.deleted {
+            s.local.draft = s.prepend_prompt(&pending.item.text);
+            s.local.draft_revision += 1;
+        }
+    }
+
+    pub fn discard_active_turn(&mut self, id: SessionId) {
+        let s = &mut self.sessions[id.0];
+        if s.active_turn().is_some() {
+            s.turns.pop();
+            s.history_revision += 1;
+            s.revision += 1;
+        }
+    }
+
+    pub fn withdraw_submission(&mut self, run: RunId) {
+        let Some(s) = self.sessions.get_mut(run.session.0) else {
+            return;
+        };
+        if let Some(turn) = s.latest()
+            && turn.id == run
+            && !turn.observed
+            && matches!(turn.status, Status::Sending | Status::Queued)
+        {
+            s.local.draft = s.prepend_prompt(&turn.prompt);
+            s.local.draft_revision += 1;
+            s.turns.pop();
+            s.history_revision += 1;
+            s.revision += 1;
+        }
+    }
+
     /// Continue a turn that another process kept running.
     pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
         self.sessions.get_mut(id.0)?.adopt(live, true)
@@ -311,6 +416,16 @@ mod tests {
     use crate::{
         History, ItemInfo, ItemSnapshot, ItemStatus, Record, Request, RequestAction, Response,
     };
+
+    #[test]
+    fn rejected_plugin_prompt_precedes_the_private_draft() {
+        let mut ws = Workspace::default();
+        let id = ws.open("/work".into());
+        ws.set_draft(id, "private".into()).unwrap();
+        let run = ws.follow_up(id, "plugin".into(), None).unwrap().run;
+        ws.withdraw_submission(run);
+        assert_eq!(ws.get(id).unwrap().draft, "plugin\n\nprivate");
+    }
 
     fn reference() -> ConversationRef {
         ConversationRef {
@@ -415,6 +530,8 @@ mod tests {
             ws.get(id).unwrap().latest().unwrap().duration_ms,
             Some(154_000)
         );
+        let history = ws.get(id).unwrap().completed().next_back().unwrap();
+        assert_eq!(history.duration_ms, Some(154_000));
     }
 
     #[test]

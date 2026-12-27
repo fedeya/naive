@@ -38,42 +38,15 @@ pub fn draw(
     let (Some(nav), Some(top)) = (&list.navigation, lines.next()) else {
         return;
     };
-    let select = |key: &ItemId| Command::SelectItem(panel, key.clone());
     let activate = |key: &ItemId| Command::Activate(panel, Some(key.clone()));
-    let enter = match list.document {
-        Some(generation) => Command::ListKey(panel, "<CR>".into(), Some(generation)),
-        None => activate(&nav.selected),
-    };
-    hits.enter.push((panel, enter));
-    for (binding, target) in [
-        (Binding::Up, &nav.up),
-        (Binding::Down, &nav.down),
-        (Binding::FirstBlock, &nav.first),
-        (Binding::ScrollUp, &nav.half_page_up),
-        (Binding::ScrollDown, &nav.half_page_down),
-        (Binding::PageUp, &nav.page_up),
-        (Binding::PageDown, &nav.page_down),
-    ] {
-        hits.bindings.push((panel, binding, select(target)));
-    }
-    let wheel = |direction: isize| {
-        let height = area.bottom() - top.y;
-        let items = (WHEEL / usize::from(list.row_height)).max(1);
-        wheel_steps(height)
-            .map(|n| Command::ScrollList(panel, direction * (n * items) as isize))
-            .collect()
-    };
-    hits.scrolls.push((
+    navigation(
+        hits,
         panel,
-        Scroll {
-            area: Rect::new(area.x, top.y, area.width, area.bottom() - top.y),
-            up: select(&nav.up),
-            down: select(&nav.down),
-            wheel_up: wheel(-1),
-            wheel_down: wheel(1),
-            end: select(&nav.last),
-        },
-    ));
+        nav,
+        Rect::new(area.x, top.y, area.width, area.bottom() - top.y),
+        list.row_height,
+        activate(&nav.selected),
+    );
     for (i, row) in list.rows.iter().enumerate() {
         let area = Rect::new(
             area.x,
@@ -130,4 +103,45 @@ pub fn draw(
         }
         hits.targets.push((area, activate(&row.key)));
     }
+}
+
+pub(crate) fn navigation(
+    hits: &mut Hits,
+    panel: PanelId,
+    nav: &naive_ui::Navigation,
+    area: Rect,
+    row_height: u16,
+    enter: Command,
+) {
+    let select = |key: &ItemId| Command::SelectItem(panel, key.clone());
+    hits.enter.push((panel, enter));
+    for (binding, target) in [
+        (Binding::Up, &nav.up),
+        (Binding::Down, &nav.down),
+        (Binding::FirstBlock, &nav.first),
+        (Binding::ScrollUp, &nav.half_page_up),
+        (Binding::ScrollDown, &nav.half_page_down),
+        (Binding::PageUp, &nav.page_up),
+        (Binding::PageDown, &nav.page_down),
+    ] {
+        hits.bindings.push((panel, binding, select(target)));
+    }
+    let wheel = |direction: isize| {
+        let height = area.height;
+        let items = (WHEEL / usize::from(row_height)).max(1);
+        wheel_steps(height)
+            .map(|n| Command::ScrollList(panel, direction * (n * items) as isize))
+            .collect()
+    };
+    hits.scrolls.push((
+        panel,
+        Scroll {
+            area,
+            up: select(&nav.up),
+            down: select(&nav.down),
+            wheel_up: wheel(-1),
+            wheel_down: wheel(1),
+            end: select(&nav.last),
+        },
+    ));
 }
