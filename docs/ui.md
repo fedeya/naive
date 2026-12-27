@@ -137,12 +137,34 @@ Code that both halves need goes in `init.lua`, which they `require`. The halves 
 | `emit(topic, payload)` | Tell the other side. A daemon tells every client. Nobody hears it without a connection. |
 | `on(topic, fn)` | Listen. Returns a function that stops listening. |
 | `handle(method, fn)` | Answer calls. Return a value, or nil and a reason. The function can wait. |
-| `call(method, payload, done)` | Ask. `done` receives the result, or nil and a reason. Without it, wait for the reply in an action. |
-| `shared(name, changed)` | State that the daemon writes with `set(key, value)` and every client reads with `get(key)`. A client that connects later receives what is there. |
+| `call(method, payload, done, peer?)` | Ask. `done` receives the result, or nil and a reason. Without it, wait for the reply in an action. |
+| `shared(name, changed)` | State that the daemon writes with `set(key, value)` and every client reads with `get(key)`. A client that connects later receives what is there. Use `set(key, nil)` to retire a key and `dispose()` to release the whole table and its registrations. |
+| `focused(uuid)` | On the daemon, check whether any connected client focuses this session. In a combined workspace use `session.active`. |
 
 In a single process the callback of `call` can run before `call` returns. Across a connection it runs later. What a client sends before its first connection waits for it. After that, a call fails with a reason if there is no connection or it ends first, and Naive never sends it again.
 
+On the daemon, event listeners and request handlers receive an opaque peer string as their second argument. A call can target that connection. Without a target, the first reply from the clients connected at send time wins. If all eligible connections close, the call fails. A client receives the local `bridge.disconnect` event when its connection ends. Use it to dismiss persistent UI owned by the daemon.
+
+```lua
+naive.on_daemon(function()
+  naive.bridge.on("builds.started", function(build, peer)
+    if naive.bridge.focused(build.session) then
+      naive.bridge.call("builds.show", build, nil, peer)
+    end
+  end)
+end)
+```
+
 A renderer can read shared state with `get(key)`. The other functions need an action, a lifecycle callback or a [loader](#loading-data-for-renderers).
+
+#### Connecting a runtime
+
+Call `Runtime::attach_bridge` once on the daemon and on each new client connection. The daemon assigns a fresh `u64` per connection and calls `connect_peer` before delivering client messages. Client attach requests all shared snapshots automatically. Preserve FIFO order in each direction.
+
+- Pass each `PluginMessage` to `receive_plugin` with the authenticated peer ID on the daemon and `None` on the client. Dispatch due timers with `Runtime::update` and `Msg::Timer` as for other Lua actions.
+- Take `drain_plugins()` after actions and before changing membership. Wrap messages in `ClientFrame::Plugin` or `DaemonEvent::Plugin`. A daemon sends `Some(peer_id)` to that client only and broadcasts `None` to current clients.
+- Apply `ClientRequest::SetFocus` with `set_peer_focus`, including `None` when focus clears. On loss call `disconnect_peer` on the daemon and `detach_bridge` on the client. Continue dispatching timers for cleanup.
+- For changes applied outside `Runtime::update`, resolve the session UUID to its local slot and call `emit_session` with the corresponding `SessionEvent` after updating the local session. Use the viewed daemon summary's `mark_read()` to acknowledge its exact completion timestamp.
 
 ### Files and programs of the host
 

@@ -106,13 +106,19 @@ fn late_subscribers_see_setup_and_activity_without_acknowledging_new_results() {
     assert!(summary.completed_at > 0);
     ws.mark_read(id, summary.completed_at - 1);
     assert!(ws.get(id).unwrap().summary.unread());
-    ws.mark_read(id, summary.completed_at);
+    let ClientRequest::MarkRead { session, through } = summary.mark_read() else {
+        panic!()
+    };
+    assert_eq!((session, through), (summary.uuid, summary.completed_at));
+    ws.mark_read(id, through);
     assert!(!ws.get(id).unwrap().summary.unread());
 }
 
 #[test]
 fn commands_and_host_services() {
     for request in [
+        json!({"SetFocus":{"session":ID}}),
+        json!({"SetFocus":{"session":null}}),
         json!({"SubscribeSession":ID}),
         json!({"UnsubscribeSession":ID}),
         json!({"LoadOlder":ID}),
@@ -213,17 +219,17 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
 #[test]
 fn terminal_attachment_orders_output_resize_and_exit() {
     for request in [
-        json!({"OpenTerminal":{"cwd":"/w","argv":[],"cols":80,"rows":24}}),
+        json!({"OpenTerminal":{"cwd":"/w","argv":[],"cols":80,"rows":24,"pixel_width":720,"pixel_height":432}}),
         json!({"AttachTerminal":1}),
         json!({"DetachTerminal":1}),
         json!({"TerminalInput":{"id":1,"len":1}}),
-        json!({"TerminalResize":{"id":1,"cols":80,"rows":24}}),
+        json!({"TerminalResize":{"id":1,"cols":80,"rows":24,"pixel_width":720,"pixel_height":432}}),
         json!({"CloseTerminal":1}),
     ] {
         golden::<ClientRequest>(request);
     }
     let DaemonReply::TerminalOpened(snapshot) = golden(json!({"TerminalOpened":{
-        "terminal":{"id":1,"cwd":"/w","title":"sh","cols":80,"rows":24},
+        "terminal":{"id":1,"cwd":"/w","title":"sh","cols":80,"rows":24,"pixel_width":720,"pixel_height":432},
         "len":2,"next_seq":42,"exited":false,"status":null
     }})) else {
         panic!()
@@ -235,11 +241,11 @@ fn terminal_attachment_orders_output_resize_and_exit() {
         (json!({"TerminalOutput":{"id":1,"seq":40,"len":2}}), true),
         (json!({"TerminalOutput":{"id":2,"seq":40,"len":2}}), false),
         (
-            json!({"TerminalResized":{"id":1,"seq":41,"cols":80,"rows":24}}),
+            json!({"TerminalResized":{"id":1,"seq":41,"cols":80,"rows":24,"pixel_width":720,"pixel_height":432}}),
             true,
         ),
         (
-            json!({"TerminalResized":{"id":1,"seq":42,"cols":90,"rows":26}}),
+            json!({"TerminalResized":{"id":1,"seq":42,"cols":90,"rows":26,"pixel_width":900,"pixel_height":520}}),
             false,
         ),
         (json!({"TerminalOutput":{"id":1,"seq":43,"len":1}}), false),

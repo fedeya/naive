@@ -1,0 +1,267 @@
+use super::*;
+use crate::SessionEvent;
+use naive_protocol::{ClientFrame, ClientRequest, DaemonEvent, PluginMessage, Uuid, frame};
+
+fn timers(side: &mut Side) {
+    while side
+        .runtime
+        .next_timer()
+        .is_some_and(|due| due <= std::time::Instant::now())
+    {
+        side.runtime.update(&mut side.app, Msg::Timer);
+        side.check();
+    }
+}
+
+fn send(daemon: &mut Side, peer: u64, msg: ClientFrame) {
+    let bytes = frame::encode(&msg).unwrap();
+    match frame::decode(&mut bytes.as_slice()).unwrap().unwrap() {
+        ClientFrame::Plugin(message) => {
+            daemon.runtime.receive_plugin(Some(peer), &message).unwrap()
+        }
+        ClientFrame::Request {
+            request: ClientRequest::SetFocus { session },
+            ..
+        } => daemon.runtime.set_peer_focus(peer, session).unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn focus(daemon: &mut Side, peer: u64, session: Option<Uuid>) {
+    send(
+        daemon,
+        peer,
+        ClientFrame::Request {
+            id: 1,
+            request: ClientRequest::SetFocus { session },
+        },
+    );
+}
+
+fn pump(daemon: &mut Side, clients: &mut [(u64, &mut Side)]) {
+    for _ in 0..50 {
+        let mut busy = false;
+        for (peer, client) in &mut *clients {
+            timers(client);
+            for msg in client.runtime.drain_plugins() {
+                assert_eq!(msg.peer_id, None);
+                send(daemon, *peer, ClientFrame::Plugin(msg.message));
+                busy = true;
+            }
+        }
+        timers(daemon);
+        for msg in daemon.runtime.drain_plugins() {
+            if matches!(msg.message, PluginMessage::PluginReply { .. }) {
+                assert!(msg.peer_id.is_some());
+            }
+            let bytes = frame::encode(&DaemonEvent::Plugin(msg.message)).unwrap();
+            for (peer, client) in &mut *clients {
+                if msg.peer_id.is_none_or(|id| id == *peer) {
+                    let Some(DaemonEvent::Plugin(message)) =
+                        frame::decode(&mut bytes.as_slice()).unwrap()
+                    else {
+                        panic!()
+                    };
+                    client.runtime.receive_plugin(None, &message).unwrap();
+                    busy = true;
+                }
+            }
+        }
+        if !busy {
+            return;
+        }
+    }
+    panic!("bridge did not settle")
+}
+
+fn connect(daemon: &mut Side, peer: u64, client: &mut Side) {
+    daemon.runtime.connect_peer(peer).unwrap();
+    client.runtime.attach_bridge().unwrap();
+}
+
+#[test]
+fn independent_clients_share_state_and_protect_each_others_worktrees() {
+    let init = format!(
+        r#"{WORKTREES}
+        state = naive.bridge.shared("demo.values")
+        naive.on_client(function()
+          naive.bridge.handle("demo.who", function() asked = true return "here" end)
+        end)
+    "#
+    );
+    let mut daemon = Side::new(&init, Role::Daemon);
+    daemon.runtime.attach_bridge().unwrap();
+    daemon.lua(SESSIONS);
+    daemon.lua(CHECKOUT);
+    daemon.lua(
+        r#"
+        sessions[1].uuid = "00000000-0000-0000-0000-000000000001"
+        sessions[2].uuid = "00000000-0000-0000-0000-000000000002"
+        naive.bridge.handle("demo.peer", function(_, peer) return peer end)
+        naive.bridge.on("demo.target", function(_, peer)
+          naive.bridge.call("demo.who", nil, function(value) who = value end, peer)
+        end)
+    "#,
+    );
+    let mut one = Side::new(&init, Role::Client);
+    connect(&mut daemon, 1, &mut one);
+    pump(&mut daemon, &mut [(1, &mut one)]);
+    daemon.lua(r#"state.set("old", { ok = true })"#);
+    pump(&mut daemon, &mut [(1, &mut one)]);
+    let mut two = Side::new(&init, Role::Client);
+    connect(&mut daemon, 2, &mut two);
+    pump(&mut daemon, &mut [(1, &mut one), (2, &mut two)]);
+    for client in [&mut one, &mut two] {
+        client.lua(
+            r#"
+            eq({ ok = true }, state.get("old"))
+            naive.bridge.call("demo.peer", nil, function(value) peer = value end)
+        "#,
+        );
+    }
+    two.lua(r#"naive.bridge.emit("demo.target")"#);
+    pump(&mut daemon, &mut [(1, &mut one), (2, &mut two)]);
+    one.lua(r#"eq("1", peer) eq(nil, asked)"#);
+    two.lua(r#"eq("2", peer) eq(true, asked)"#);
+    daemon.lua(r#"eq("here", who)"#);
+
+    focus(&mut daemon, 1, Some(Uuid::from_u128(1)));
+    one.lua(
+        r#"
+        naive.bridge.call("worktrees.list", { root = "/work" }, function(result)
+          local row = result.rows[1]
+          assert(row.days)
+          function clean()
+            naive.bridge.call("worktrees.clean", {root = "/work", snapshot = row.snapshot},
+              function(ok, reason) outcome = ok or reason end)
+          end
+        end)
+    "#,
+    );
+    pump(&mut daemon, &mut [(1, &mut one), (2, &mut two)]);
+    focus(&mut daemon, 2, Some(Uuid::from_u128(2)));
+    one.lua("clean()");
+    daemon.lua(r#"notice = naive.notify("Working", { kind = "loading" })"#);
+    pump(&mut daemon, &mut [(1, &mut one), (2, &mut two)]);
+    one.lua(r#"eq("Active", outcome)"#);
+    daemon.lua("eq({}, cleaned)");
+    assert_eq!(notification(&two.runtime).as_deref(), Some("Working"));
+
+    daemon.runtime.disconnect_peer(2).unwrap();
+    two.runtime.detach_bridge().unwrap();
+    timers(&mut two);
+    assert_eq!(notification(&two.runtime), None);
+    assert_eq!(notification(&one.runtime).as_deref(), Some("Working"));
+    daemon.lua(r#"state.set("old", nil) state.set("new", 42) notice:close()"#);
+    one.lua("clean()");
+    pump(&mut daemon, &mut [(1, &mut one)]);
+    one.lua(r#"eq(true, outcome) eq(nil, state.get("old"))"#);
+    daemon.lua(r#"eq({"/trees/old"}, cleaned)"#);
+
+    connect(&mut daemon, 3, &mut two);
+    pump(&mut daemon, &mut [(1, &mut one), (3, &mut two)]);
+    two.lua(r#"eq(nil, state.get("old")) eq(42, state.get("new"))"#);
+    daemon.lua("state.dispose()");
+    pump(&mut daemon, &mut [(1, &mut one), (3, &mut two)]);
+    for client in [&mut one, &mut two] {
+        client.lua(r#"eq(nil, state.get("new"))"#);
+    }
+}
+
+#[test]
+fn a_departing_peer_only_abandons_its_own_calls() {
+    let mut daemon = Side::new("", Role::Daemon);
+    daemon.runtime.attach_bridge().unwrap();
+    daemon.runtime.connect_peer(1).unwrap();
+    daemon.runtime.connect_peer(2).unwrap();
+    daemon.lua(
+        r#"
+        naive.bridge.handle("slow", function()
+          naive.task.wait(function(done) resume = done end)
+          return true
+        end)
+        naive.bridge.call("first", nil, function(_, reason) lost = reason end, "1")
+        naive.bridge.call("either", nil, function(value) answer = value end)
+    "#,
+    );
+    let calls = daemon.runtime.drain_plugins();
+    let [first, either] = calls.as_slice() else {
+        panic!()
+    };
+    assert_eq!(first.peer_id, Some(1));
+    assert_eq!(either.peer_id, None);
+    let PluginMessage::PluginRequest { id, .. } = first.message else {
+        panic!()
+    };
+    send(
+        &mut daemon,
+        2,
+        ClientFrame::Plugin(PluginMessage::PluginReply {
+            id,
+            result: Ok(true.into()),
+        }),
+    );
+    timers(&mut daemon);
+    daemon.lua("eq(nil, lost)");
+    let PluginMessage::PluginRequest { id, .. } = either.message else {
+        panic!()
+    };
+    send(
+        &mut daemon,
+        1,
+        ClientFrame::Plugin(PluginMessage::PluginRequest {
+            id: u64::MAX,
+            method: "slow".into(),
+            payload: serde_json::Value::Null,
+        }),
+    );
+    timers(&mut daemon);
+    daemon.runtime.disconnect_peer(1).unwrap();
+    focus(&mut daemon, 2, Some(Uuid::nil()));
+    daemon.lua(r#"eq(true, naive.bridge.focused("00000000-0000-0000-0000-000000000000"))"#);
+    focus(&mut daemon, 2, None);
+    daemon.lua(r#"eq(false, naive.bridge.focused("00000000-0000-0000-0000-000000000000"))"#);
+    send(
+        &mut daemon,
+        2,
+        ClientFrame::Plugin(PluginMessage::PluginReply {
+            id,
+            result: Ok(true.into()),
+        }),
+    );
+    timers(&mut daemon);
+    daemon.lua(r#"eq("The connection was lost", lost) eq(true, answer) resume()"#);
+    timers(&mut daemon);
+    assert!(daemon.runtime.drain_plugins().is_empty());
+}
+
+#[test]
+fn native_events_use_the_local_session_in_each_role() {
+    for role in ROLES {
+        let mut side = Side::new(
+            r#"
+            seen = {}
+            naive.on("session.request", function(e) seen.request = e.request_id end)
+            naive.on("session.finish", function(e) seen.finish = e.outcome end)
+            naive.on("session.moved", function(e) seen.move = {e.from, e.followed, e.session.cwd} end)
+        "#,
+            role,
+        );
+        let (token, _) = side.app.launch("/work".into(), Default::default()).unwrap();
+        side.runtime
+            .update(&mut side.app, Msg::Resolved(token, Ok("/work".into())));
+        let id = side.app.current().unwrap().id;
+        for event in [
+            SessionEvent::Request("r1".into()),
+            SessionEvent::Finish(naive_client::LastResult::Interrupted),
+            SessionEvent::Moved {
+                from: "/old".as_ref(),
+                followed: true,
+            },
+        ] {
+            side.runtime.emit_session(&mut side.app, id, event);
+        }
+        timers(&mut side);
+        side.lua(r#"eq({request="r1", finish="interrupted", move={"/old", true, "/work"}}, seen)"#);
+    }
+}

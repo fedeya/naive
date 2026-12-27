@@ -70,7 +70,8 @@ local function snapshot(root)
           return "Other workspace"
         end
         if
-          s.active
+          (naive.role == "daemon" and bridge.focused(s.uuid))
+          or (naive.role == "combined" and s.active)
           or s.busy
           or s.queued
           or not s.ready

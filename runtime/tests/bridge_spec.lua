@@ -94,6 +94,15 @@ t.it("shares state that only changes through set", function()
   t.eq({ { "url", { open = true } }, { 7, "seven" }, { 7 } }, changes)
 end)
 
+t.it("retires shared keys and prevents writes after disposal", function()
+  local state = bridge.shared("demo.retire")
+  state.set("key", 1)
+  state.dispose()
+  state.dispose()
+  t.eq(nil, state.get("key"))
+  assert(not pcall(state.set, "key", 2))
+end)
+
 t.it("uses the local disk and programs for the host in a single process", function()
   naive.system = function(command, opts)
     return { code = 0, stdout = command[1] .. opts.cwd }

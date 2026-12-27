@@ -1,0 +1,163 @@
+use super::{Role, Runtime};
+use mlua::{Error, Function, Lua, LuaSerdeExt, Result, Table, Value};
+use naive_protocol::{PluginMessage, Uuid};
+use std::{cell::RefCell, rc::Rc};
+
+pub struct OutboundPlugin {
+    /// None addresses the daemon on a client, or all current clients on a daemon.
+    pub peer_id: Option<u64>,
+    pub message: PluginMessage,
+}
+
+pub(super) struct Bridge {
+    receive: Function,
+    outbound: Rc<RefCell<Vec<OutboundPlugin>>>,
+}
+
+fn outbound(lua: &Lua, message: Table) -> Result<PluginMessage> {
+    let payload = || lua.from_value(message.get("payload")?);
+    Ok(match message.get::<String>("type")?.as_str() {
+        "event" => PluginMessage::PluginEvent {
+            topic: message.get("topic")?,
+            payload: payload()?,
+        },
+        "request" => PluginMessage::PluginRequest {
+            id: message.get("id")?,
+            method: message.get("method")?,
+            payload: payload()?,
+        },
+        "reply" => PluginMessage::PluginReply {
+            id: message
+                .get::<String>("id")?
+                .parse()
+                .map_err(Error::external)?,
+            result: match message.get("error")? {
+                Some(reason) => Err(reason),
+                None => Ok(payload()?),
+            },
+        },
+        _ => return Err(Error::runtime("unknown bridge message")),
+    })
+}
+
+fn inbound(lua: &Lua, message: &PluginMessage) -> Result<Table> {
+    let table = lua.create_table()?;
+    let payload = match message {
+        PluginMessage::PluginEvent { topic, payload } => {
+            table.set("type", "event")?;
+            table.set("topic", topic.as_str())?;
+            payload
+        }
+        PluginMessage::PluginRequest {
+            id,
+            method,
+            payload,
+        } => {
+            table.set("type", "request")?;
+            table.set("id", id.to_string())?;
+            table.set("method", method.as_str())?;
+            payload
+        }
+        PluginMessage::PluginReply { id, result } => {
+            table.set("type", "reply")?;
+            table.set("id", i64::try_from(*id).map_err(Error::external)?)?;
+            match result {
+                Ok(payload) => payload,
+                Err(reason) => {
+                    table.set("error", reason.as_str())?;
+                    return Ok(table);
+                }
+            }
+        }
+    };
+    if !payload.is_null() {
+        table.set("payload", lua.to_value(payload)?)?;
+    }
+    Ok(table)
+}
+
+impl Runtime {
+    fn bridge_hook(&self, name: &str) -> Result<Function> {
+        self.lua
+            .globals()
+            .get::<Table>("naive")?
+            .get::<Table>("bridge")?
+            .get(name)
+    }
+
+    /// Attach once per daemon or on each client connection. Client attach queues
+    /// shared snapshot requests before any early calls.
+    pub fn attach_bridge(&mut self) -> Result<()> {
+        let outbound_queue = Rc::new(RefCell::new(Vec::new()));
+        let queue = Rc::clone(&outbound_queue);
+        let send =
+            self.lua
+                .create_function(move |lua, (message, peer): (Table, Option<String>)| {
+                    let message = outbound(lua, message)?;
+                    let peer_id = peer
+                        .map(|id| id.parse())
+                        .transpose()
+                        .map_err(Error::external)?;
+                    queue.borrow_mut().push(OutboundPlugin { peer_id, message });
+                    Ok(())
+                })?;
+        let receive = self.bridge_hook("_attach")?.call(send)?;
+        self.bridge = Some(Bridge {
+            receive,
+            outbound: outbound_queue,
+        });
+        Ok(())
+    }
+
+    pub fn detach_bridge(&mut self) -> Result<()> {
+        self.bridge_hook("_attach")?.call::<()>(Value::Nil)?;
+        self.bridge = None;
+        Ok(())
+    }
+
+    /// Drain broadcasts before accepting another client. Allocate a fresh ID
+    /// per connection so delayed input cannot impersonate a replacement.
+    pub fn connect_peer(&mut self, peer_id: u64) -> Result<()> {
+        self.bridge_hook("_peer")?.call((peer_id.to_string(), true))
+    }
+
+    pub fn disconnect_peer(&mut self, peer_id: u64) -> Result<()> {
+        self.bridge_hook("_peer")?
+            .call::<()>((peer_id.to_string(), false))?;
+        if let Some(bridge) = &self.bridge {
+            bridge
+                .outbound
+                .borrow_mut()
+                .retain(|msg| msg.peer_id != Some(peer_id));
+        }
+        Ok(())
+    }
+
+    pub fn set_peer_focus(&mut self, peer_id: u64, session: Option<Uuid>) -> Result<()> {
+        self.bridge_hook("_focus")?
+            .call((peer_id.to_string(), session.map(|id| id.to_string())))
+    }
+
+    /// Supply the authenticated sender on the daemon. Run due timers as for
+    /// other Lua actions to dispatch the message.
+    pub fn receive_plugin(&mut self, peer_id: Option<u64>, message: &PluginMessage) -> Result<()> {
+        if peer_id.is_some() != (self.role == Role::Daemon) {
+            return Err(Error::runtime("invalid bridge sender"));
+        }
+        let bridge = self
+            .bridge
+            .as_ref()
+            .ok_or_else(|| Error::runtime("bridge disconnected"))?;
+        bridge.receive.call((
+            inbound(&self.lua, message)?,
+            peer_id.map(|id| id.to_string()),
+        ))
+    }
+
+    pub fn drain_plugins(&mut self) -> Vec<OutboundPlugin> {
+        self.bridge
+            .as_ref()
+            .map(|bridge| std::mem::take(&mut *bridge.outbound.borrow_mut()))
+            .unwrap_or_default()
+    }
+}

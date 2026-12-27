@@ -76,6 +76,14 @@ pub struct SessionSummary {
 }
 
 impl SessionSummary {
+    /// Acknowledge the completion in this snapshot, even if a later turn has finished.
+    pub fn mark_read(&self) -> ClientRequest {
+        ClientRequest::MarkRead {
+            session: self.uuid,
+            through: self.completed_at,
+        }
+    }
+
     /// Build without loading history or copying any items, draft or view state.
     pub fn from_session(workspace: &Workspace, session: &Session) -> Self {
         let latest = session.latest();
@@ -152,12 +160,20 @@ pub struct ImageHeader {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct TerminalSize {
+    pub cols: u16,
+    pub rows: u16,
+    pub pixel_width: u16,
+    pub pixel_height: u16,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Terminal {
     pub id: u64,
     pub cwd: HostPath,
     pub title: String,
-    pub cols: u16,
-    pub rows: u16,
+    #[serde(flatten)]
+    pub size: TerminalSize,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +255,10 @@ pub enum ClientFrame {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ClientRequest {
     Hello(u32),
+    /// Replace this connection's focus, independently of its subscriptions.
+    SetFocus {
+        session: Option<Uuid>,
+    },
     SubscribeSession(Uuid),
     UnsubscribeSession(Uuid),
     /// One reply to each CheckImages, in order, listing cache hits.
@@ -338,8 +358,8 @@ pub enum ClientRequest {
     OpenTerminal {
         cwd: HostPath,
         argv: Vec<String>,
-        cols: u16,
-        rows: u16,
+        #[serde(flatten)]
+        size: TerminalSize,
     },
     AttachTerminal(u64),
     DetachTerminal(u64),
@@ -349,8 +369,8 @@ pub enum ClientRequest {
     },
     TerminalResize {
         id: u64,
-        cols: u16,
-        rows: u16,
+        #[serde(flatten)]
+        size: TerminalSize,
     },
     CloseTerminal(u64),
 }
@@ -420,8 +440,8 @@ pub enum DaemonEvent {
     TerminalResized {
         id: u64,
         seq: u64,
-        cols: u16,
-        rows: u16,
+        #[serde(flatten)]
+        size: TerminalSize,
     },
     TerminalTitle {
         id: u64,

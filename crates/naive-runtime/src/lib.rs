@@ -13,4 +13,4 @@ mod workspace;
 
 pub use agent::{ToolReply, ToolRequest};
 pub use role::Role;
-pub use runtime::{Runtime, install_modules};
+pub use runtime::{OutboundPlugin, Runtime, SessionEvent, install_modules};
