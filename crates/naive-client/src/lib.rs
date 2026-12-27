@@ -438,6 +438,7 @@ struct ClientView {
     visit_serial: u64,
     history_cache: Vec<SessionId>,
     picker_target: Option<SessionId>,
+    prefetch: Option<SessionId>,
     prefetching: Option<SessionId>,
     opening: Option<(u64, OpenIntent, Option<String>)>,
     pending_terminal: Option<(SessionId, Vec<String>)>,
@@ -1422,6 +1423,9 @@ impl App {
         if self.view.picker_target == Some(id) {
             self.view.picker_target = None;
         }
+        if self.view.prefetch == Some(id) {
+            self.view.prefetch = None;
+        }
         if matches!(self.view.pending_terminal,Some((s,_)) if s==id) {
             self.view.pending_terminal = None;
         }
@@ -2037,8 +2041,13 @@ impl App {
         self.view.visits.get(&id).copied().unwrap_or_default()
     }
 
-    pub fn set_picker_target(&mut self, session: Option<SessionId>) {
-        self.view.picker_target = session;
+    /// The session to preload. A dialog has its own, dropped when it closes.
+    pub fn set_prefetch(&mut self, session: Option<SessionId>) {
+        if self.view.float.is_some() {
+            self.view.picker_target = session;
+        } else {
+            self.view.prefetch = session;
+        }
     }
 
     pub fn prefetching(&self) -> Option<SessionId> {
@@ -2056,18 +2065,7 @@ impl App {
         if self.view.float.is_some() {
             self.view.picker_target
         } else {
-            let panel = self.panels.get(self.panel())?;
-            if panel.local_key() != Some("sessions") {
-                return None;
-            }
-            let ItemId::Integer(n) = panel.list.as_ref()?.cursor.as_ref()? else {
-                return None;
-            };
-            Some(
-                self.sessions()
-                    .get(usize::try_from(*n).ok()?.checked_sub(1)?)?
-                    .id,
-            )
+            self.view.prefetch
         }
     }
 
@@ -2729,6 +2727,23 @@ fn dismiss(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dialog_keeps_its_preload_apart_from_the_workspace() {
+        let mut app = App::default();
+        app.open("/one".into());
+        app.open("/two".into());
+        let [below, above] = [0, 1].map(|i| app.sessions()[i].id);
+        app.set_prefetch(Some(below));
+        dialog(&mut app);
+        assert_eq!(app.prefetch_candidate(), None);
+        app.set_prefetch(Some(above));
+        assert_eq!(app.prefetch_candidate(), Some(above));
+        dismiss(&mut app);
+        assert_eq!(app.prefetch_candidate(), Some(below));
+        app.forget(below);
+        assert_eq!(app.prefetch_candidate(), None);
+    }
 
     #[test]
     fn rows_without_text_sort_between_the_bytes_around_them() {

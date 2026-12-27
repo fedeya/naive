@@ -1174,7 +1174,7 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
                 Event::Mouse(MouseEvent {
                     kind: MouseEventKind::Down(MouseButton::Left),
                     column: area.x + 1,
-                    row: area.y + 1,
+                    row: area.y,
                     modifiers: KeyModifiers::NONE,
                 }),
                 "inspect",
@@ -1295,7 +1295,7 @@ fn thinking_blocks_can_be_selected_before_the_summary_arrives() {
         assert_eq!(
             hits.bindings
                 .iter()
-                .any(|(_, key, _)| *key == Binding::ToggleFold),
+                .any(|(panel, key, _)| *panel == screen.app.panel() && *key == Binding::ToggleFold),
             !text.is_empty()
         );
         assert_eq!(

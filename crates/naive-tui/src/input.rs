@@ -29,6 +29,8 @@ pub struct Hits {
     pub(crate) overlay_panels: usize,
     pub(crate) overlay_targets: usize,
     pub panels: Vec<(PanelId, Rect)>,
+    /// Text that dims with the view of a key.
+    pub(crate) captions: Vec<(String, Rect)>,
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
     pub enter: Vec<(PanelId, Command)>,
@@ -41,6 +43,16 @@ pub struct Hits {
 }
 
 impl Hits {
+    /// The areas that dim with a panel, including the headings of its view.
+    pub(crate) fn dimming(&self, panels: &naive_client::Panels) -> Vec<(PanelId, Rect)> {
+        let headings = self.captions.iter().filter_map(|(key, area)| {
+            let shows = |id| panels.get(id).and_then(|p| p.key.as_ref()) == Some(key);
+            let (id, _) = self.panels.iter().find(|(id, _)| shows(*id))?;
+            Some((*id, *area))
+        });
+        self.panels.iter().copied().chain(headings).collect()
+    }
+
     pub(crate) fn over_window(&self, point: Position) -> bool {
         self.overlays.iter().any(|area| area.contains(point))
     }

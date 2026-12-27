@@ -1,0 +1,136 @@
+local failures = {}
+local function case(name, run)
+  local app = naive.headless.new { width = 80, height = 10 }
+  app:open("/work/alpha")
+  app:feed("<Esc>")
+  app:lua([[
+    ui, log, options = naive.ui, {}, {}
+    resource = naive.resources.create { title = "Jobs", render = function() end }
+    view = require("naive.ui.rows").view(resource, "jobs", {
+      x = { function(row) log[#log + 1] = "x " .. row.id .. " " .. row.text[1].text .. " " .. row.note end, desc = "Mark" },
+      s = { "<Cmd>prompt.insert<CR>", desc = "Write" },
+    })
+    view:map()
+    function job(id, label)
+      return { id = id, copy = label, note = label, text = { ui.span(label) }, right = { ui.span(label, "muted") },
+        on_activate = function() log[#log + 1] = label end }
+    end
+    jobs = { job("a", "Before"), job("b", "Other"), job("c", "Last") }
+    ui.root(function()
+      options.key = "jobs"
+      return ui.row { view:document(jobs, options), ui.scroll { key = "notes", text = "Notes" } }
+    end)
+  ]])
+  app:feed("<C-h>")
+  local ok, err = pcall(run, app)
+  if not ok then
+    failures[#failures + 1] = name .. ": " .. tostring(err)
+  end
+end
+
+local function logged(app, expected)
+  local got = app:lua("print(table.concat(log, '|'))"):gsub("\n", "")
+  assert(got == expected, ("expected %s, got %s"):format(expected, got))
+end
+
+local function at(app)
+  return (app:lua("print(ui.document_state('jobs').cursor.item)"):gsub("\n", ""))
+end
+
+local function act(app)
+  app:feed("yy<CR>x")
+  return (app:lua("print(naive.registers.get().text .. '|' .. table.concat(log, '|'))"):gsub("\n", ""))
+end
+
+local MUTATE = [[
+  local row = jobs[1]
+  row.text[1].text, row.copy, row.note = "After", "After", "After"
+  row.right[1].text = "After"
+  row.on_activate = function() log[#log + 1] = "After" end
+]]
+
+case("rows changed in place act as they are shown", function(app)
+  app:lua(MUTATE .. "naive.ui.redraw()")
+  local shown = app:screen():match("Before") or app:screen():match("After")
+  local acted = act(app)
+  assert(acted == ("%s|%s|x a %s %s"):format(shown, shown, shown, shown), shown .. " " .. acted)
+  assert(shown == "After", "a redraw publishes them")
+end)
+
+for keys, expected in pairs { ["yyx"] = "Before|x a Before Before", ["yy<CR>"] = "Before|Before" } do
+  case("rows changed after the frame keep what it shows for " .. keys, function(app)
+    app:lua([[
+      local list = ui.root()
+      ui.root(function(ctx)
+        return ui.column { list(ctx), ui.text(function()
+          if late then late() late = nil end
+          return { { ui.span("Status") } }
+        end, { height = 1 }) }
+      end)
+    ]])
+    app:lua("late = function() " .. MUTATE .. " end")
+    assert(app:screen():find("Before", 1, true) and not app:screen():find("After", 1, true), app:screen())
+    app:feed(keys)
+    local acted = app:lua("print(naive.registers.get().text .. '|' .. table.concat(log, '|'))"):gsub("\n", "")
+    assert(acted == expected, acted)
+    assert(app:lua("=jobs[1].copy") == '"After"')
+  end)
+end
+
+case("a list keeps the options of its caller", function(app)
+  app:lua([[
+    presented = 0
+    options.on_present = function() presented = presented + 1 end
+    options.navigate = { item = "c" }
+    ui.redraw()
+  ]])
+  assert(at(app) == "c" and tonumber(app:lua("=presented")) > 0, at(app))
+  app:lua("ui.document_action('jobs', function(ctx) view:jump(ctx, 'b') end)")
+  assert(at(app) == "b", at(app))
+  app:lua("ui.redraw()")
+  assert(at(app) == "b", "a request applies once")
+  app:lua("options.navigate = { item = 'a' }; ui.redraw()")
+  assert(at(app) == "a", at(app))
+  app:lua("assert(options.buffer == nil and options.prepare == nil, 'the options belong to the caller')")
+end)
+
+case("a list can take the focus or ignore clicks", function(app)
+  app:feed("<C-l>")
+  app:click(3, 1)
+  logged(app, "Other")
+  app:lua("assert(not ui.document_state('jobs').focused)")
+  app:lua("options.focus_on_click = true; ui.redraw()")
+  app:click(3, 2)
+  logged(app, "Other|Last")
+  app:lua("assert(ui.document_state('jobs').focused)")
+  assert(at(app) == "c")
+  app:lua("options.activate_on_click = false; ui.redraw()")
+  app:click(3, 0)
+  logged(app, "Other|Last")
+  assert(at(app) == "a")
+end)
+
+case("a list maps only what it is asked to", function(app)
+  app:lua([[
+    local plain = require("naive.ui.rows").view(resource, "plain")
+    plain:map()
+    require("naive.defaults").setup {
+      sidebar = function() return plain:document({ job("a", "One") }, { key = "jobs" }) end,
+    }
+  ]])
+  app:feed("<C-h>i")
+  app:lua("assert(ui.document_state('jobs').focused)")
+  assert(app:inspect().mode == "Normal", "i belongs to the reader")
+end)
+
+case("a mapping can name a command", function(app)
+  app:lua([[
+    local root = require("naive.defaults")
+    local list = function() return view:document(jobs, { key = "jobs" }) end
+    root.setup { sidebar = list }
+  ]])
+  app:feed("<C-h>s")
+  assert(app:inspect().mode == "Insert", app:screen())
+end)
+
+assert(#failures == 0, "\n" .. table.concat(failures, "\n"))

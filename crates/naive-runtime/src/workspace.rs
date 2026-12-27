@@ -129,7 +129,7 @@ pub(crate) struct Lists {
 }
 
 enum TextSource {
-    Content(TextSpec),
+    Content(TextSpec, Option<String>),
     Turn(PanelId, Function, bool),
 }
 
@@ -501,6 +501,7 @@ impl Scene {
                     text,
                     scroll,
                     context,
+                    dim_with,
                 } => {
                     let plain = match (&text, context.as_deref()) {
                         (Value::String(s), None) => Some(s.to_str()?),
@@ -523,7 +524,7 @@ impl Scene {
                             ));
                         }
                         (Value::Table(_) | Value::Function(_), None) if !scroll => {
-                            styled = Some(TextSource::Content(TextSpec::new(text)));
+                            styled = Some(TextSource::Content(TextSpec::new(text), dim_with));
                             None
                         }
                         _ => {
@@ -587,9 +588,10 @@ impl Scene {
             for (i, (id, bounds)) in separators.into_iter().enumerate() {
                 sources.push(Source {
                     id,
-                    text: Some(TextSource::Content(TextSpec::new(Value::Table(
-                        lines.raw_get(i + 1)?,
-                    )))),
+                    text: Some(TextSource::Content(
+                        TextSpec::new(Value::Table(lines.raw_get(i + 1)?)),
+                        None,
+                    )),
                     view: WindowView::default(),
                     bounds,
                     list: None,
@@ -1332,9 +1334,12 @@ impl Workspace for Runtime {
             } else if let Some(spec) = &source.text {
                 let mut actions = Vec::new();
                 let result = rendering(&self.lua, || match spec {
-                    TextSource::Content(spec) => {
-                        spec.draw(&self.lua, &self.lent, source.bounds, title, &mut actions)
-                    }
+                    TextSource::Content(spec, dim_with) => spec
+                        .draw(&self.lua, &self.lent, source.bounds, title, &mut actions)
+                        .map(|text| naive_ui::StyledText {
+                            dim_with: dim_with.clone(),
+                            ..text
+                        }),
                     TextSource::Turn(window, render, auto) => transcript::TurnView {
                         lua: &self.lua,
                         lent: &self.lent,
@@ -2365,6 +2370,7 @@ enum Leaf {
         text: Value,
         scroll: bool,
         context: Option<String>,
+        dim_with: Option<String>,
     },
     Input(Box<InputSpec>),
 }
@@ -2604,6 +2610,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                     text: node.get("text")?,
                     scroll: node.get("scroll")?,
                     context: node.get("context")?,
+                    dim_with: node.get("dim_with")?,
                 },
             })
         }

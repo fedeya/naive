@@ -278,3 +278,23 @@ for _, row in ipairs { 1, 4, 6, 8 } do
   end
   app:feed("j")
 end
+
+local function backgrounds()
+  local rows = {}
+  for x, y, _, _, bg in app:cells() do
+    rows[y] = rows[y] or {}
+    rows[y][x] = bg
+  end
+  return rows
+end
+app:feed("gg")
+local focused = backgrounds()
+app:feed("<C-j>")
+app:lua("assert(not naive.ui.document_state('@window:' .. naive.windows.current().id .. ':naive.history').focused)")
+local idle = backgrounds()
+assert(focused[1][1] == active and focused[1][68] == active, "the line covers the prompt box and its margins")
+assert(focused[1][0] == idle[1][0] and focused[1][69] == idle[1][69], "the line stays inside the prompt box")
+for y = 0, 8 do
+  assert(idle[y][60] ~= active, "no line without the focus on row " .. y)
+end
+assert(idle[1][60] == idle[0][60] and idle[1][1] == idle[0][1], "the prompt box returns")

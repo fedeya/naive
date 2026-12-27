@@ -2,6 +2,7 @@ local ui = require("naive.ui")
 local pickers = require("naive.pickers")
 local questions = require("naive.ui.questions")
 local checkouts = require("naive.checkouts")
+local lists = require("naive.ui.rows")
 local width = naive.str.width
 
 local function link(text, style, callback)
@@ -110,6 +111,11 @@ local function question(ctx, item, hint)
   }
 end
 
+local keys = {
+  i = { "<Cmd>prompt.insert<CR>", desc = "Write a prompt" },
+  n = { function() naive.requests.decline() end, desc = "Decline request" },
+}
+
 ---@param ctx Naive.Context
 ---@return Naive.Node?
 return function(ctx)
@@ -127,28 +133,32 @@ return function(ctx)
   end
 
   local height = math.min(1 + #item.actions, 4, math.max(1, ctx.height - 7))
-  return ui.list {
-    key = ("requests/%d/%d/%s"):format(ctx.session.id, item.turn, item.id),
-    title = "Requests",
-    heading = height > 1 and (prefix .. title) or nil,
+  local rows = {}
+  for i, action in ipairs(item.actions) do
+    local key = shortcut(action.id)
+    local label = action.label .. (height == 1 and " · " .. title or "")
+    local detail = action.detail and "  " .. action.detail:gsub("%s+", " ") or ""
+    rows[i] = {
+      id = action.id, copy = action.label .. detail,
+      prefix = { ui.span("  " .. (key and key .. " " or ""), "warning") },
+      text = { ui.span(label, "warning"), ui.span(detail, "muted") },
+      on_activate = function() naive.requests.respond(item, action.id) end,
+    }
+  end
+  local key = ("requests/%d/%d/%s"):format(ctx.session.id, item.turn, item.id)
+  local view = lists.view(ctx.session.conversation, "requests", keys)
+  local reader = ctx.window and ctx.window:key(key) or key
+  local document = view:document(rows, {
+    key = key, reader = reader, title = "Requests", cursorline = "picker.selected",
+    on_hidden = function() view:clear() end,
+  })
+  if height == 1 then
+    document.height = 1
+    return document
+  end
+  return ui.column {
     height = height,
-    items = item.actions,
-    ---@param action Naive.RequestAction
-    ---@param state Naive.RowState
-    ---@return Naive.Line[]
-    render = function(action, state)
-      local key = shortcut(action.id)
-      local label = (state.selected and "▸ " or "  ") .. (key and (key .. " ") or "") .. action.label
-      if height == 1 then label = label .. " · " .. title end
-      local line = { ui.span(naive.str.truncate(label, state.width), "warning", state.selected) }
-      if action.detail then
-        local used = naive.str.width(label)
-        local detail = "  " .. action.detail:gsub("%s+", " ")
-        line[2] = ui.span(naive.str.truncate(detail, math.max(0, state.width - used - 1)), "muted")
-      end
-      return { line }
-    end,
-    ---@param action Naive.RequestAction
-    on_activate = function(action) naive.requests.respond(item, action.id) end,
+    ui.text({ { ui.span(prefix .. title, "text", true), background = "panel" } }, { height = 1, dim_with = reader }),
+    document,
   }
 end

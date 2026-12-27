@@ -1,0 +1,336 @@
+local function client(size)
+  local app = naive.headless.new { width = size and size[1] or 100, height = size and size[2] or 24 }
+  local count = 0
+  local function session(path, prompt)
+    if count == 0 then
+      app:open(path)
+    else
+      app:lua(("naive.sessions.create({ cwd = %q })"):format(path))
+    end
+    count = count + 1
+    app:submit(prompt)
+    app:notify("reply", { session = count, text = "Ready" })
+  end
+  session("/work/alpha", "Fix the parser")
+  session("/work/alpha", "Run the tests")
+  session("/work/alpha", "Parse the manifest")
+  session("/work/beta", "Write the docs")
+  app:lua("naive.sessions.focus(2)")
+  app:feed("<Esc>")
+  return app
+end
+
+local function row(app, text)
+  local y = 0
+  for line in app:screen():gmatch("[^\n]+") do
+    local x = line:find(text, 1, true)
+    if x and x < 31 then
+      return utf8.len(line:sub(1, x - 1)), y
+    end
+    y = y + 1
+  end
+  error("missing " .. text .. "\n" .. app:screen())
+end
+
+local function at(app, reader)
+  local code = ("local s = naive.ui.document_state(%q); print(s and s.cursor and s.cursor.item)"):format(
+    reader or "sessions"
+  )
+  return (app:lua(code):gsub("\n", ""))
+end
+
+local function expect(app, item, reader)
+  local found = at(app, reader)
+  assert(found == item, ("expected %s, found %s\n%s"):format(item, found, app:screen()))
+end
+
+local function register(app, text, kind)
+  app:lua(([[
+    local got = naive.registers.get()
+    assert(got and got.text == %q and got.kind == %q, got and got.kind .. ": " .. got.text or "empty")
+  ]]):format(text, kind))
+end
+
+local function background(app, y)
+  for x, row_, _, _, bg in app:cells() do
+    if x == 28 and row_ == y then
+      return bg
+    end
+  end
+end
+
+local function color(app, name)
+  return app:lua(("=naive.ui.highlight.get(%q).bg"):format(name)):match("#%x+")
+end
+
+do
+  local app = client()
+  assert(app:inspect().focused ~= nil)
+  expect(app, "2")
+  local _, active = row(app, "Run the tests")
+  assert(background(app, active) == color(app, "sidebar.current"))
+
+  app:feed("<C-h>")
+  assert(background(app, active) == color(app, "sidebar.selected"))
+  app:feed("gg")
+  expect(app, "project:/work/alpha")
+  assert(background(app, active) == color(app, "sidebar.current"))
+  app:feed("jj")
+  expect(app, "3")
+  app:feed("k")
+  expect(app, "section:/work/alpha:Idle")
+  app:feed("G")
+  expect(app, "project:/work/beta")
+
+  app:feed("gg/pars<CR>")
+  expect(app, "3")
+  app:feed("n")
+  expect(app, "1")
+  app:feed("n")
+  expect(app, "3")
+  app:feed("N")
+  expect(app, "1")
+  app:feed("?manifest<CR>")
+  expect(app, "3")
+  assert(app:inspect().session == 2, "browsing keeps the session")
+
+  app:feed("yy")
+  register(app, "Parse the manifest", "line")
+  app:feed("ggVGy")
+  register(app, "alpha\nParse the manifest\nRun the tests\nFix the parser\nbeta", "line")
+  app:feed("ggjyy")
+  register(app, "alpha\nParse the manifest\nRun the tests\nFix the parser\nbeta", "line")
+  assert(app:screen():find("Nothing to copy", 1, true), app:screen())
+  app:feed("G0ve")
+  app:lua("assert(naive.ui.document_state('sessions').anchor)")
+  app:feed("y")
+  register(app, "beta", "character")
+
+  local x, y = row(app, "Run the tests")
+  app:drag(x, y, x + 2, y)
+  register(app, "Run", "character")
+  assert(app:inspect().mode == "Normal")
+  app:lua("assert(not naive.ui.document_state('sessions').anchor)")
+  x, y = row(app, "Parse the manifest")
+  app:drag(0, y, x + 4, y)
+  register(app, "Parse", "character")
+  assert(app:inspect().session == 2)
+end
+
+do
+  local app = client()
+  app:feed("<C-h>gg<CR>")
+  assert(app:screen():find("▸ alpha  3", 1, true) and not app:screen():find("Fix the parser", 1, true), app:screen())
+  row(app, "Run the tests")
+  expect(app, "project:/work/alpha")
+  app:feed("<CR>")
+  assert(app:screen():find("▾ alpha  3", 1, true), app:screen())
+  app:feed("j<CR>")
+  assert(app:screen():find("▸ Idle  3", 1, true) and not app:screen():find("Fix the parser", 1, true), app:screen())
+  app:feed("<CR>G")
+  expect(app, "project:/work/beta")
+  app:feed("k<CR>")
+  assert(app:inspect().session == 1, app:screen())
+  expect(app, "1")
+end
+
+do
+  local app = client()
+  app:feed("<C-h>gg/docs<CR>")
+  expect(app, "project:/work/alpha")
+  app:feed("G.")
+  assert(app:screen():match("^  beta  1") and app:screen():find("‹ Projects  1", 1, true), app:screen())
+  app:feed("ggj")
+  expect(app, "4")
+  app:feed("-")
+  expect(app, "project:/work/beta")
+  assert(app:screen():match("^  Sessions  4"), app:screen())
+  app:feed("-")
+  expect(app, "project:/work/beta")
+
+  app:feed("gg<CR>/parser<CR>")
+  expect(app, "1")
+  app:feed(".")
+  expect(app, "1")
+  assert(app:screen():match("^  alpha  3"), app:screen())
+  app:feed("G/Projects<CR><CR>")
+  expect(app, "project:/work/alpha")
+  assert(app:screen():match("^  Sessions  4"), app:screen())
+
+  app:feed(".")
+  app:feed("<C-l>")
+  app:feed("<C-h>")
+  expect(app, "2")
+  local x, y = row(app, "Projects")
+  app:click(x, y)
+  expect(app, "project:/work/alpha")
+end
+
+do
+  local app = client()
+  app:submit("Keep going")
+  app:feed("<Esc><C-h>gg")
+  app:notify("reply", { session = 2, text = "More" })
+  app:lua("naive.sessions.set_title(3, 'Read the manifest')")
+  expect(app, "project:/work/alpha")
+  app:feed("<C-l>")
+  expect(app, "2")
+  app:feed("<C-h>gg")
+  app:lua("naive.sessions.focus(1)")
+  expect(app, "1")
+  app:feed("<C-h>ggV")
+  app:feed("<C-l>")
+  app:lua("assert(not naive.ui.document_state('sessions').anchor)")
+  expect(app, "1")
+  app:feed("i")
+  assert(app:inspect().mode == "Insert")
+  local x, y = row(app, "beta")
+  app:click(x, y)
+  assert(app:screen():find("Write the docs", 1, true) and app:inspect().mode == "Insert", app:screen())
+  app:type("draft")
+  assert(app:lua("=naive.sessions.draft(1)") == '"draft"')
+  x, y = row(app, "Write the docs")
+  app:click(x, y)
+  assert(app:inspect().session == 4)
+  expect(app, "4")
+  app:lua("assert(naive.ui.cursor() == nil or naive.ui.cursor().list ~= 'sessions')")
+  app:feed("<Esc><C-h>i")
+  assert(app:inspect().mode == "Insert")
+end
+
+do
+  local app = client { 80, 24 }
+  app:click(28, 0)
+  assert(app:screen():find("Choose project", 1, true), app:screen())
+  app:feed("<C-c>")
+  app:lua([[
+    naive.sessions.set_link(2, "https://github.com/acme/app/pull/42", "open")
+    naive.sessions.set_title(2, "Run every test in the workspace twice")
+  ]])
+  local function title()
+    return app:screen():match("›   [^\n]-  *#42 │")
+  end
+  assert(title() and title():find("Run every te", 1, true) and title():find("… #42 │", 1, true), app:screen())
+  app:feed("<Esc><C-h>yy")
+  register(app, "Run every test in the workspace twice", "line")
+  app:drag(30, 5, 14, 5)
+  assert(
+    app:screen():find("›   · Run ev… │", 1, true) and not app:screen():find("#42 │", 1, true),
+    app:screen()
+  )
+end
+
+do
+  local app = client()
+  app:lua("naive.sessions.set_stage(1, 'settled')")
+  app:lua("naive.sessions.set_stage(4, 'settled')")
+  local _, heading = row(app, "▸ Settled  2")
+  assert(background(app, heading) == background(app, heading - 1), "no band without focus")
+  assert(background(app, heading) == background(app, 0), "the title dims with its list")
+  app:feed("<C-h><C-j>")
+  expect(app, "section", "settled")
+  assert(background(app, heading) == color(app, "sidebar.selected"))
+  app:feed("yy")
+  assert(app:screen():find("Nothing to copy", 1, true), app:screen())
+  app:feed("<CR>")
+  expect(app, "section", "settled")
+  assert(app:screen():find("Write the docs +beta") and app:screen():find("Fix the parser +alpha"), app:screen())
+  app:feed("ggVGy")
+  register(app, "Write the docs\nFix the parser", "line")
+  app:feed("/pars<CR>")
+  expect(app, "1", "settled")
+  app:feed("<CR>")
+  assert(app:inspect().session == 1)
+  app:feed("<C-h><C-j>gg")
+  expect(app, "section", "settled")
+  app:feed("<C-l>")
+  expect(app, "1", "settled")
+  local x, y = row(app, "▾ Settled")
+  app:click(x, y)
+  assert(
+    app:screen():find("▸ Settled  2", 1, true) and not app:screen():find("Write the docs", 1, true),
+    app:screen()
+  )
+  row(app, "Fix the parser")
+  app:lua("naive.sessions.set_stage(1); naive.sessions.set_stage(4)")
+  assert(not app:screen():find("Settled", 1, true), app:screen())
+  expect(app, "nil", "settled")
+end
+
+do
+  local app = client()
+  app:lua("naive.sessions.set_stage(4, 'settled')")
+  app:lua([[
+    asked = {}
+    local prefetch = naive.sessions.prefetch
+    naive.sessions.prefetch = function(id)
+      asked[#asked + 1] = tostring(id)
+      return prefetch(id)
+    end
+  ]])
+  local function asked(expected)
+    local got
+    for _ = 1, 50 do
+      app:wait(20)
+      got = app:lua("print(table.concat(asked, ' '))"):gsub("\n", "")
+      if #got >= #expected then
+        break
+      end
+    end
+    app:lua("asked = {}")
+    assert(got == expected, ("expected %q, found %q"):format(expected, got))
+  end
+  app:feed("<C-h>")
+  asked("2")
+  app:feed("j")
+  asked("1")
+  app:feed("gg")
+  asked("nil")
+  app:feed("<C-j>")
+  asked("nil nil")
+  app:feed("<CR>j")
+  asked("4")
+  app:feed("<C-l>")
+  asked("nil")
+end
+
+do
+  local app = client { 160, 24 }
+  app:lua([[
+    local all = naive.resources.get_or_create { uri = "sessions://all", scope = "client" }
+    naive.windows.open(all, { split = "right" })
+  ]])
+  app:lua([[
+    local win = naive.windows.current()
+    local own, shared = naive.ui.document_state(win.state.sessions), naive.ui.document_state("sessions")
+    assert(own.buffer ~= shared.buffer and own.focused and not shared.focused)
+    assert(own.cursor.item == "2" and shared.cursor.item == "2")
+    saved = win.state.sessions
+  ]])
+  app:feed("gg.")
+  app:feed("-")
+  app:lua([[assert(naive.ui.document_state(saved).cursor.item == "project:/work/alpha")
+    assert(naive.ui.document_state("sessions").cursor.item == "2")]])
+  app:feed("/pars<CR><CR>")
+  assert(app:inspect().session == 3, app:screen())
+end
+
+do
+  local app = naive.headless.new { width = 100, height = 24 }
+  app:open("/work/alpha")
+  for i, prompt in ipairs { "One", "Two", "Three" } do
+    if i > 1 then
+      app:lua("naive.sessions.create({ cwd = '/work/alpha' })")
+    end
+    app:submit(prompt)
+    app:notify("reply", { session = i, text = "Ready" })
+  end
+  app:lua("naive.sessions.set_stage(3, 'settled')")
+  app:lua("naive.sessions.focus(1)")
+  app:lua("naive.sessions.focus(3)")
+  app:feed("<Esc><leader>d")
+  assert(app:inspect().session == 3)
+  expect(app, "3")
+  app:feed("<C-h><CR>")
+  assert(app:inspect().session == 3, app:screen())
+end

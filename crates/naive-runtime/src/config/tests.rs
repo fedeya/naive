@@ -937,6 +937,50 @@ fn window_key(map: &Keymap, keys: &str) -> Command {
     Command::Callback(id)
 }
 
+/// The mounted document with this key.
+fn document_pane<'a>(
+    panes: &'a [naive_ui::Pane],
+    app: &App,
+    key: &str,
+) -> Option<(naive_client::PanelId, &'a naive_ui::DocumentView)> {
+    panes.iter().find_map(|pane| {
+        let panel = app.panels.get(pane.id)?;
+        let view = pane.document.as_ref()?;
+        (panel.local_key() == Some(key)).then_some((pane.id, view))
+    })
+}
+
+/// The row that starts an item.
+fn row_of<'a>(view: &'a naive_ui::DocumentView, item: &str) -> Option<&'a naive_ui::DocumentRow> {
+    view.rows.iter().find(|row| &*row.geometry.item == item)
+}
+
+/// The item under the cursor.
+fn cursor_item(view: &naive_ui::DocumentView) -> Option<&str> {
+    let selected = &view.navigation.as_ref()?.selected;
+    let row = view.rows.iter().find(|row| row.key == *selected)?;
+    Some(&row.geometry.item)
+}
+
+/// Move the cursor of a focused document with `j` and `k`.
+fn move_to(runtime: &mut Runtime, app: &mut App, key: &str, item: &str) {
+    for _ in 0..50 {
+        let panes = runtime.compose(app, 100, 24);
+        let (_, view) = document_pane(panes, app, key).expect("a document");
+        let at = cursor_item(view)
+            .and_then(|at| view.rows.iter().position(|row| &*row.geometry.item == at));
+        let to = view.rows.iter().position(|row| &*row.geometry.item == item);
+        let step = match (at.expect("a cursor"), to.expect("a visible item")) {
+            (at, to) if at == to => return,
+            (at, to) if at < to => 'j',
+            _ => 'k',
+        };
+        let step = PendingKeys::default().push_for(app, step, |_| None);
+        run(runtime, app, step.expect("a document motion"));
+    }
+    panic!("the cursor never reached {item}");
+}
+
 mod checkouts;
 mod delegation;
 mod lua;

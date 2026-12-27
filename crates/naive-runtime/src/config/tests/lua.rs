@@ -367,9 +367,24 @@ impl UserData for TestApp {
                     }
                     row.set("spans", spans)?;
                 }
+                row.set(
+                    "key",
+                    this.app.panels.get(pane.id).and_then(|p| p.local_key()),
+                )?;
                 row.set("focused", this.app.panel() == pane.id)?;
                 row.set("prompt", this.app.panels.prompt() == pane.id)?;
                 row.set("transcript", this.app.panels.transcript() == pane.id)?;
+                if let Some(view) = &pane.document {
+                    let shown = lua.create_table()?;
+                    for line in &view.rows {
+                        let part = lua.create_table()?;
+                        part.set("item", &*line.geometry.item)?;
+                        let text = line.line.spans.iter().map(|s| s.text.as_str());
+                        part.set("text", text.collect::<String>())?;
+                        shown.raw_push(part)?;
+                    }
+                    row.set("rows", shown)?;
+                }
                 if let Some(panel) = this.app.panels.get(pane.id) {
                     row.set("lines", panel.lines.as_deref())?;
                 }
@@ -414,9 +429,18 @@ impl UserData for TestApp {
                 .panels
                 .iter()
                 .find(|(_, p)| p.local_key() == Some(&key) && p.list.is_some())
-                .map(|(id, _)| id)
-                .ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
+                .map(|(id, p)| (id, p.list.as_ref().unwrap().document.is_some()));
+            let (panel, document) =
+                panel.ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
             this.dispatch(Command::FocusPanel(panel))?;
+            if document {
+                let item = match id {
+                    ItemId::Integer(n) => n.to_string(),
+                    ItemId::Text(text) => text,
+                };
+                move_to(&mut this.runtime, &mut this.app, &key, &item);
+                return this.check_error();
+            }
             this.dispatch(Command::SelectItem(panel, id))?;
             this.runtime.compose(&mut this.app, 100, 24);
             this.check_error()
@@ -430,6 +454,16 @@ impl UserData for TestApp {
         });
         methods.add_method_mut("list_ids", |lua, this, key: String| {
             let panes = this.runtime.compose(&mut this.app, 100, 24);
+            if let Some((_, view)) = document_pane(panes, &this.app, &key) {
+                let ids = lua.create_table()?;
+                for item in view.rows.iter().map(|row| &*row.geometry.item) {
+                    match item.parse::<i64>() {
+                        Ok(id) => ids.push(id)?,
+                        Err(_) => ids.push(item)?,
+                    }
+                }
+                return Ok(ids);
+            }
             let list = panes
                 .iter()
                 .find_map(|pane| {

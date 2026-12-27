@@ -8,7 +8,10 @@ local function session(path, prompt, result)
 end
 local function shows(text) return app:screen():find(text, 1, true) ~= nil end
 local function cursor()
-  return (app:lua("local at = naive.ui.cursor() return at.list:match('[^:]+$') .. ' ' .. tostring(at.id)"):gsub('[\n"]', ""))
+  return (app:lua([[
+    local list = naive.ui.cursor().list
+    return list:match('[^:]+$') .. ' ' .. naive.ui.document_state(list).cursor.item
+  ]]):gsub('[\n"]', ""))
 end
 
 session("/work/alpha", "Fix the parser", "reply")

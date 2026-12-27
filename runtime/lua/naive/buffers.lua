@@ -222,7 +222,8 @@ return function(lent, entry_for)
     local frame = lent.staged_readers and lent.staged_readers[key] or find(key)
     if frame then
       local reader = frame.reader
-      return { buffer = frame.buffer, explicit = reader.explicit, top_index = reader.top and reader.top.index, follow = reader.follow, top = position(reader.top),
+      return { buffer = frame.buffer, focused = frame.focused, explicit = reader.explicit, top_index = reader.top and reader.top.index,
+        follow = reader.follow, top = position(reader.top),
         cursor = position(reader.cursor), anchor = position(reader.anchor), rows = reader.rows, width = frame.width, height = frame.height }
     end
   end
@@ -262,12 +263,49 @@ return function(lent, entry_for)
     return true
   end
 
+  local resting, reported, scheduled
+  local report
+  ---Keep the first due time so that later frames cannot postpone the callback.
+  local function schedule()
+    if scheduled then return end
+    scheduled = true
+    naive.defer(0, report)
+  end
+
+  function report()
+    scheduled = false
+    local from, to = reported, resting
+    if from and not (to and to.key == from.key and to.buffer == from.buffer) then
+      reported = nil
+      if to then schedule() end
+      from.run(nil)
+    elseif to and not (from and from.item == to.item) then
+      reported = to
+      to.run(to.item)
+    end
+  end
+
+  ---Follow the cursor of the focused reader. Callbacks run as actions after the frame.
+  local function rest(frame)
+    local cursor = frame.focused and frame.on_move and frame.reader.cursor
+    if cursor then
+      resting = { key = frame.key, buffer = frame.buffer, item = cursor.item, run = frame.on_move }
+    elseif resting and resting.key == frame.key then
+      resting = nil
+    end
+    local now, last = resting, reported
+    if (now and now.key) ~= (last and last.key) or now and (now.buffer ~= last.buffer or now.item ~= last.item) then
+      schedule()
+    end
+  end
+
   ---A reader keeps its identity until its slot is released.
   local function retain(slot, frame)
     local buffer = frame.buffer
     slot.restoring = frame.restoring and buffer or nil
     slot.ids[buffer] = slot.ids[buffer] or {}
     slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
+    slot.homes[buffer], slot.focused = frame.home, frame.focused
   end
 
   local function search_pages(next_page, view, opts, query, from, frame, cell, doc)
@@ -337,7 +375,12 @@ return function(lent, entry_for)
       prior, opts.transfer = slot.readers[jump.from], true
     end
     opts.follow, opts.navigate, opts.filter = node.follow, jump, node.filter
+    local home = prior and slot.homes[buffer]
+    if not home or home.item ~= node.home or not opts.focused and (slot.focused or not home.found) then
+      opts.home = node.home
+    end
     local view = lent.mount_reader(data.store, prior, opts)
+    home = { item = node.home, found = node.home ~= nil and view:bounds(node.home, 1) ~= nil }
     local reader = view:state()
     local policy = prior and policies[prior]
     if policy and reader.anchor and not reader.moved then policies[view] = policy end
@@ -355,7 +398,8 @@ return function(lent, entry_for)
       drag_id = drag_id, replaced = data.replaced, filter = node.filter,
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
-      on_present = node.on_present, on_hidden = node.on_hidden, restoring = restoring,
+      home = home, focused = opts.focused,
+      on_present = node.on_present, on_hidden = node.on_hidden, on_move = node.on_move, restoring = restoring,
       x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
     if node.layout_key then
@@ -365,6 +409,7 @@ return function(lent, entry_for)
     function frame.publish()
       retain(slots[key], frame)
       presented[key] = frame
+      rest(frame)
     end
     frame.native = view
     function frame.row(i) return view:row(i) end
@@ -584,13 +629,14 @@ return function(lent, entry_for)
           node.on_link(link, row, column)
           return
         end
-        ui.set_cursor(key, row.id)
+        if node.focus_on_click ~= false then ui.set_cursor(key, row.id) end
         local mapping = data.maps.n["<CR>"]
         if node.activate_on_click and not reader.marked and mapping and mapping.target then
           frame.enter(mapping, row, column)
           return
         end
-        return row.id
+        if node.focus_on_click ~= false or opts.focused and reader.marked then return row.id end
+        return
       end
       local focused = ui.cursor()
       if focused and focused.list == key and focused.id == row.id and row.id == reader.selected then
@@ -726,11 +772,12 @@ return function(lent, entry_for)
       local key, host = frame.key, frame.host
       local slot = slots[key]
       if not slot or slot.resource ~= live[host] then
-        slot = { host = host, resource = live[host], readers = {}, ids = {} }
+        slot = { host = host, resource = live[host], readers = {}, ids = {}, homes = {} }
       end
       retain(slot, frame)
       slots[key], presented[key] = slot, frame
       visible[frame.buffer.resource] = true
+      rest(frame)
     end
     if composed then
       for buffer, close in pairs(active_buffers) do
@@ -739,6 +786,10 @@ return function(lent, entry_for)
       active_buffers = shown
       for _, frame in ipairs(frames) do
         if frame.on_present then frame.on_present() end
+      end
+      if resting and not presented[resting.key] then
+        resting = nil
+        schedule()
       end
     end
     local pins = {}

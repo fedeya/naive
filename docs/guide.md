@@ -173,7 +173,7 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `Ctrl-C` | Cancel editing, a selection or a partial shortcut first. In normal mode, interrupt the active turn. An embedded terminal receives the chord directly. |
 | `Ctrl-a x`, `<leader>x`, `:interrupt` | Interrupt the current turn. Use `Ctrl-a x` while typing to keep editing your draft. |
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
-| `n` | Decline the first pending request. |
+| `n` | Decline the first pending request. In the conversation or Sessions, go to the next match of a search. |
 | `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
 | `<leader>r` | Review pending approvals and answer questions in the current session. |
 | `:images` | Browse [session images](transcript.md#image-previews) full screen. Click a preview to open it and press `Esc` to return. |

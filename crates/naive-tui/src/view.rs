@@ -142,7 +142,7 @@ pub fn render(
         dim_inactive(
             palette,
             frame.buffer_mut(),
-            &hits.panels,
+            &hits.dimming(&app.panels),
             &hits.overlays,
             &app.panels,
             appearance.inactive_dim,
@@ -181,7 +181,7 @@ fn draw_dialog(
         dim_inactive(
             palette,
             buffer,
-            &hits.panels,
+            &hits.dimming(&app.panels),
             &hits.overlays,
             &app.panels,
             amount,
@@ -366,6 +366,9 @@ fn styled_text(
     if let Some(delay) = text.redraw_after {
         hits.redraw_after(delay);
     }
+    if let Some(key) = &text.dim_with {
+        hits.captions.push((key.clone(), area));
+    }
     let mut index = 0;
     for (line, row) in text.lines.iter().zip(area.rows()) {
         if let Some(bg) = &line.background {
@@ -464,7 +467,9 @@ fn workspace(
             hits.enter.push((id, Command::EnterTerminal(id)));
             hits.terminal_scroll(id, area);
         } else if pane.document.is_some() {
-            if let Some(session) = app.window_session(id) {
+            if app.panels.window(id).is_some()
+                && let Some(session) = app.window_session(id)
+            {
                 if let Some(doc) = &pane.document
                     && session.has_older()
                     && !session.loading_older
@@ -575,7 +580,7 @@ fn widget(
 ) {
     let id = pane.id;
     if let Some(doc) = &pane.document {
-        crate::document::draw(frame, id, doc, id == app.panel(), area, hits, palette);
+        crate::document::draw(frame, id, doc, area, hits, palette);
     } else if let Some(list) = &pane.list {
         crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
     } else if let Some(panel) = app.panels.get(id) {
@@ -1252,6 +1257,52 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_heading_dims_with_the_list_below_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("init.lua");
+        std::fs::write(
+            &file,
+            r#"
+            local ui = naive.ui
+            local function line(text) return { { ui.span(text), background = "panel" } } end
+            local function list(key, opts)
+              return ui.column {
+                ui.text(line("Heading"), opts),
+                ui.list { key = key, items = { { id = 1 } }, render = function() return line("Row") end, on_activate = print },
+              }
+            end
+            ui.root(function() return ui.row {
+              list("one", { height = 1, dim_with = "one" }), list("two", { height = 1, dim_with = "two" }),
+              list("three", { height = 1 }), list("four", { height = 1, dim_with = "missing" }),
+            } end)
+        "#,
+        )
+        .unwrap();
+        let mut runtime = Source::Explicit(file).load().unwrap().runtime;
+        let mut app = App::default();
+        let mut screen = |app: &mut App| {
+            let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+            let mut hits = Hits::default();
+            terminal
+                .draw(|frame| hits = draw(frame, app, Appearance::default(), &mut runtime))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert_eq!(app.notice(), None);
+            let bg = |y| [10, 30, 50, 70].map(|x| buffer[(x, y)].bg);
+            (hits.panels, bg(0), bg(5))
+        };
+        let (panels, ..) = screen(&mut app);
+        for focus in [0, 1] {
+            app.dispatch(Command::FocusPanel(panels[focus].0));
+            let (_, heading, rows) = screen(&mut app);
+            assert_eq!(app.panel(), panels[focus].0);
+            assert_eq!(heading[..2], rows[..2]);
+            assert_ne!(rows[focus], rows[1 - focus]);
+            assert_eq!(heading[2..], [rows[focus]; 2]);
+        }
+    }
+
+    #[test]
     fn prompt_and_transcript_share_their_background_only_while_either_has_focus() {
         let palette = &Palette(bundled().theme());
         let mut app = App::default();
@@ -1365,61 +1416,50 @@ pub(super) mod tests {
             session: second,
             text: "draft".into(),
         });
-        let mut press = |app: &mut App, key, modifiers| {
-            let hits = frame_hits(app, 100, &mut runtime);
+        let press = |app: &mut App, runtime: &mut Runtime, key, modifiers| {
+            let hits = frame_hits(app, 100, runtime);
             let event = Event::Key(crossterm::event::KeyEvent::new(key, modifiers));
             let cmd = input::command(app, &hits, &mut Default::default(), &event).unwrap();
             runtime.update(app, naive_client::Msg::Command(cmd))
         };
-        press(&mut app, Char('k'), KeyModifiers::CONTROL);
+        let cursor = |app: &mut App, runtime: &mut Runtime| {
+            let hits = frame_hits(app, 100, runtime);
+            let panel = app.panel();
+            let selected = app.panels.get(panel)?.list.as_ref()?.cursor.clone();
+            let click = Command::Activate(panel, selected);
+            let (area, _) = hits.targets.iter().find(|(_, cmd)| *cmd == click)?;
+            let row = hits.documents.iter().find(|(_, rect, _)| rect == area)?;
+            Some(row.2.item.to_string())
+        };
+        press(&mut app, &mut runtime, Char('k'), KeyModifiers::CONTROL);
         assert_eq!(
             (app.panel(), app.mode()),
             (app.panels.transcript(), Mode::Normal)
         );
-        press(&mut app, Char('j'), KeyModifiers::CONTROL);
+        press(&mut app, &mut runtime, Char('j'), KeyModifiers::CONTROL);
         assert_eq!(
             (app.panel(), app.mode()),
             (app.panels.prompt(), Mode::Normal)
         );
-        press(&mut app, Enter, KeyModifiers::NONE);
+        press(&mut app, &mut runtime, Enter, KeyModifiers::NONE);
         assert_eq!(app.mode(), Mode::Insert);
-        press(&mut app, Char('h'), KeyModifiers::CONTROL);
+        press(&mut app, &mut runtime, Char('h'), KeyModifiers::CONTROL);
         let sessions = app.panel();
         assert_eq!(
             app.panels.get(sessions).unwrap().local_key(),
             Some("sessions")
         );
         assert_eq!(app.mode(), Mode::Normal);
-        press(&mut app, Char('j'), KeyModifiers::NONE);
-        assert_eq!(
-            app.panels
-                .get(sessions)
-                .unwrap()
-                .list
-                .as_ref()
-                .unwrap()
-                .cursor
-                .as_ref(),
-            Some(&naive_client::ItemId::Integer(1))
-        );
+        press(&mut app, &mut runtime, Char('j'), KeyModifiers::NONE);
+        assert_eq!(cursor(&mut app, &mut runtime).as_deref(), Some("1"));
         assert_eq!(app.current().unwrap().id, second);
-        press(&mut app, Char('l'), KeyModifiers::CONTROL);
+        press(&mut app, &mut runtime, Char('l'), KeyModifiers::CONTROL);
         assert_eq!(app.panel(), app.panels.transcript());
         assert_eq!(app.current().unwrap().draft, "draft");
-        press(&mut app, Char('h'), KeyModifiers::CONTROL);
-        assert_eq!(
-            app.panels
-                .get(sessions)
-                .unwrap()
-                .list
-                .as_ref()
-                .unwrap()
-                .cursor
-                .as_ref(),
-            Some(&naive_client::ItemId::Integer(2))
-        );
-        press(&mut app, Char('j'), KeyModifiers::NONE);
-        assert!(press(&mut app, Enter, KeyModifiers::NONE).persist);
+        press(&mut app, &mut runtime, Char('h'), KeyModifiers::CONTROL);
+        assert_eq!(cursor(&mut app, &mut runtime).as_deref(), Some("2"));
+        press(&mut app, &mut runtime, Char('j'), KeyModifiers::NONE);
+        assert!(press(&mut app, &mut runtime, Enter, KeyModifiers::NONE).persist);
         assert_eq!(app.current().unwrap().id, first);
         assert_eq!(app.panel(), app.panels.transcript());
         assert_eq!(app.saved_state().previous, Some(second.index()));
@@ -1821,12 +1861,16 @@ pub(super) mod tests {
         let (body, hits) = screen(&mut app, &mut config.runtime);
         assert!(body.starts_with("  Sessions  1               + "));
         assert!(!body.contains("+ New session") && !body.contains(",c"));
-        let (button, _) = hits
+        let buttons: Vec<_> = hits
             .targets
             .iter()
-            .find(|(_, cmd)| matches!(cmd, Command::Activate(_, None)))
-            .unwrap();
-        assert_eq!(*button, Rect::new(27, 0, 3, 1));
+            .filter(|(_, cmd)| {
+                matches!(cmd, Command::Activate(id, Some(naive_client::ItemId::Integer(0)))
+                    if app.panels.get(*id).is_some_and(|p| p.passive))
+            })
+            .map(|(rect, _)| *rect)
+            .collect();
+        assert_eq!(buttons, [Rect::new(27, 0, 3, 1)]);
         let mut runtime = show_picker(&mut app, 1);
         let (dialog, _) = screen(&mut app, &mut runtime);
         assert!(dialog.trim_end().ends_with("INSERT   /app"));

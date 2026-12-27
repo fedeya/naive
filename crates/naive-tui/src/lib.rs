@@ -1021,11 +1021,11 @@ mod prefix_tests;
 #[cfg(test)]
 mod prefetch_tests {
     use super::*;
-    use naive_client::{ConversationRef, ItemId, SavedState};
+    use naive_client::{ConversationRef, SavedState};
     use std::time::Duration;
 
     #[tokio::test]
-    async fn only_the_session_under_a_resting_cursor_is_requested() {
+    async fn only_the_last_session_asked_for_is_requested() {
         let mut app = App::default();
         for path in ["/one", "/two", "/three"] {
             app.open(path.into());
@@ -1038,10 +1038,6 @@ mod prefetch_tests {
             });
         }
         let (mut app, _) = App::restore(state);
-        let panel = app
-            .panels
-            .list("sessions", "Sessions".into(), None, false, vec![]);
-        app.dispatch(Command::FocusPanel(panel));
         let (tx, rx) = mpsc::channel(1);
         let mut tui = Tui::new(rx);
         let (close, _closed) = tokio::sync::oneshot::channel();
@@ -1059,8 +1055,9 @@ mod prefetch_tests {
         .ok()
         .unwrap();
         assert_eq!(tui.next_command(&mut app).await, None);
-        for i in [1, 2] {
-            app.dispatch(Command::SelectItem(panel, ItemId::Integer(i)));
+        for i in [0, 1] {
+            let id = app.sessions()[i].id;
+            app.set_prefetch(Some(id));
             assert!(
                 tokio::time::timeout(Duration::from_millis(15), tui.next_command(&mut app))
                     .await

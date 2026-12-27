@@ -32,23 +32,21 @@ local function rows(app)
   return table.concat(app:dialog().rows, "\n")
 end
 
+---The rows of the sidebar as a frame of 40 columns shows them.
+---@param app TestApp
 ---@param sessions table[]
 ---@param active integer
-local function sidebar(sessions, active)
+local function sidebar(app, sessions, active)
   local ctx = { sessions = sessions, active = active, width = 40 }
-  local list = require("naive.components.sidebar")(ctx)
+  naive.ui.root(function() return require("naive.components.sidebar")(ctx) end)
+  local heading, _, list = table.unpack(app:panes(40, 24))
+  assert(list.key == "sessions" and list.bounds.width == 40)
   local lines = {}
-  for _, item in ipairs(list.items) do
-    local text = ""
-    local row = list.render(item, { width = 40, selected = false, active = false, focused = false })
-    for _, line in ipairs(row) do
-      for _, span in ipairs(line) do
-        text = text .. span.text
-      end
-    end
-    lines[#lines + 1] = { item.id, (text:gsub("%s+", " ")) }
+  for i, row in ipairs(list.rows) do
+    assert(naive.str.width(row.text) <= 40, row.text)
+    lines[i] = { tonumber(row.item) or row.item, (row.text:gsub("%s+", " ")) }
   end
-  return lines, list
+  return lines, heading.spans[1].text
 end
 
 local function ids(lines)
@@ -82,10 +80,10 @@ local function session(id, host, more)
 end
 
 t.describe("Sidebar", function()
-  t.it("stays the same without another computer", function()
-    local lines, list = sidebar({ session(1, nil, { active = true }), session(2) }, 1)
+  t.it("stays the same without another computer", function(app)
+    local lines, heading = sidebar(app, { session(1, nil, { active = true }), session(2) }, 1)
     t.eq({ "project:/work", "section:/work:Idle", 2, 1 }, ids(lines))
-    t.eq("  Sessions  2", list.heading)
+    t.eq("  Sessions  2", heading)
     for _, line in ipairs(lines) do
       assert(not line[2]:find("This computer"), line[2])
     end
@@ -98,7 +96,7 @@ t.describe("Sidebar", function()
       session(2, "studio", { status = "needs_input" }),
       session(3, "studio", { unread = true }),
     }
-    local lines, list = sidebar(sessions, 1)
+    local lines, heading = sidebar(app, sessions, 1)
     t.eq({
       "host:",
       "project:/work",
@@ -110,17 +108,18 @@ t.describe("Sidebar", function()
     assert(lines[1][2]:find("This computer"), lines[1][2])
     assert(lines[5][2]:find("studio"), lines[5][2])
     assert(lines[5][2]:find("2"), lines[5][2])
-    t.eq("  Sessions  3", list.heading)
+    t.eq("  Sessions  3", heading)
 
-    list.on_activate(list.items[5])
-    t.eq({ "host:", "project:/work", "section:/work:Idle", 1, "host:studio" }, ids((sidebar(sessions, 1))))
+    app:select("sessions", "host:studio")
+    app:feed("\r")
+    t.eq({ "host:", "project:/work", "section:/work:Idle", 1, "host:studio" }, ids((sidebar(app, sessions, 1))))
   end)
 
   t.it("names a computer that has no sessions yet", function(app)
     app:mount("studio")
     t.eq(
       { "host:", "project:/work", "section:/work:Idle", 1, "host:studio" },
-      ids((sidebar({ session(1, nil, { active = true }) }, 1)))
+      ids((sidebar(app, { session(1, nil, { active = true }) }, 1)))
     )
   end)
 

@@ -1,0 +1,168 @@
+local app = naive.headless.new { width = 80, height = 12 }
+app:open("/work/alpha")
+app:submit("One")
+app:notify("reply", { session = 1, text = "Done" })
+app:lua([[
+  opened, moves, home = {}, {}, "b"
+  resource = naive.resources.create { title = "Jobs", render = function(win)
+    return naive.ui.document { key = "body", buffer = win.primary }
+  end }
+  jobs = naive.buffers.get_or_create(resource, "jobs")
+  local items = {}
+  for i, id in ipairs { "a", "b", "c", "d" } do
+    items[i] = { id = id, lines = { {
+      id = "row", text = "Job " .. id,
+      prefix = i < 3 and { { text = "▾ ", style = "muted" }, { text = "✓ ", style = "success" } } or { text = "- ", style = "muted" },
+    } } }
+  end
+  jobs:replace(items)
+  naive.keymap.set("n", "<CR>", function(ctx) opened[#opened + 1] = ctx.target.item end, { buffer = jobs, target = "item" })
+  naive.ui.root(function() return naive.ui.row {
+    naive.ui.document {
+      key = "jobs", buffer = jobs, home = home, cursorline = "sidebar.selected",
+      activate_on_click = true, focus_on_click = false,
+      on_move = function(item) moves[#moves + 1] = item or "gone" end,
+      decorate = function(pos)
+        if pos.item == "c" then return { suffix = { text = " one", style = "muted" } } end
+        return { suffix = { { text = " two", style = "muted" }, { text = " spans", style = "warning" } } }
+      end,
+    },
+    naive.ui.document { key = "other", buffer = jobs, cursorline = true },
+  } end)
+]])
+
+local function at(key)
+  return (app:lua(("print(naive.ui.document_state(%q).cursor.item)"):format(key)):gsub("\n", ""))
+end
+local function focused()
+  return (app:lua("local s = naive.ui.document_state; print(s('jobs').focused, s('other').focused)"):gsub("%s+", " "))
+end
+local function band(y, column)
+  for x, row, _, _, bg in app:cells() do
+    if x == (column or 30) and row == y then
+      return bg
+    end
+  end
+end
+local function color(name)
+  return app:lua(("=naive.ui.highlight.get(%q).bg"):format(name)):match("#%x+")
+end
+local function moved(expected)
+  local got
+  for _ = 1, 50 do
+    app:wait(20)
+    got = app:lua("print(table.concat(moves, ' '))"):gsub("\n", "")
+    if #got >= #expected then
+      break
+    end
+  end
+  app:lua("moves = {}")
+  assert(got == expected, ("expected %q, found %q"):format(expected, got))
+end
+app:lua("naive.colorscheme('naive', { overrides = { ['sidebar.selected'] = { bg = '#123456' } } })")
+local selected, line = color("sidebar.selected"), color("cursorline")
+assert(selected ~= line)
+
+local screen = app:screen()
+assert(screen:match("^▾ ✓ Job a two spans") and screen:find("- Job c one", 1, true), screen)
+assert(at("jobs") == "b" and at("other") == "a")
+
+app:feed("<C-h>")
+assert(focused() == "true false", focused())
+assert(band(1) == selected and band(0) ~= selected)
+assert(band(0, 50) == band(1, 50), "the default cursorline needs the focus")
+moved("b")
+app:feed("j")
+assert(at("jobs") == "c" and band(2) == selected)
+moved("c")
+app:feed("l")
+app:lua("naive.ui.redraw()")
+moved("")
+app:feed("yy")
+app:lua("assert(naive.registers.get().text == 'Job c')")
+app:lua("jobs:patch { changed = { { id = 'a', lines = { { id = 'row', text = 'Job a again' } } } } }")
+assert(at("jobs") == "c", "updates keep a focused reader in place")
+app:lua("home = 'd'; naive.ui.redraw()")
+assert(at("jobs") == "d", "a new home moves even a focused reader")
+moved("d")
+app:feed("gg")
+moved("a")
+app:feed("<C-l>")
+moved("gone")
+assert(focused() == "false true", focused())
+assert(at("jobs") == "d", "losing the focus goes home")
+assert(band(3) == band(2), "a named cursorline needs the focus")
+assert(band(0, 50) == line and band(1, 50) ~= line, "true uses the default group")
+app:feed("<C-h>")
+assert(band(0, 50) == band(1, 50), "the default cursorline needs the focus")
+moved("d")
+app:feed("<C-l>")
+moved("gone")
+
+app:click(4, 1)
+assert(app:lua("=table.concat(opened, ' ')") == '"b"' and focused() == "false true" and at("jobs") == "d")
+app:lua("home = 'missing'; naive.ui.redraw()")
+assert(at("jobs") == "d")
+
+app:lua([[
+  local quiet = naive.buffers.get_or_create(resource, "quiet")
+  local items = {}
+  for i, id in ipairs { "a", "b", "c", "d" } do items[i] = { id = id, lines = { { id = "row", text = "Row " .. id } } } end
+  quiet:replace(items)
+  naive.ui.root(function() return naive.ui.row {
+    naive.ui.document { key = "jobs", buffer = quiet, home = "b", focus_on_click = false },
+    naive.ui.document { key = "other", buffer = jobs },
+  } end)
+]])
+app:feed("<C-l>")
+app:click(2, 3)
+assert(
+  at("jobs") == "b" and focused() == "false true",
+  "a click without an action leaves the focus alone: " .. at("jobs") .. " " .. focused()
+)
+
+app:lua([[
+  view_home, hidden = "b", true
+  naive.ui.root(function() return naive.ui.row {
+    naive.ui.document {
+      key = "late", buffer = jobs, home = view_home, filter = hidden and function(id) return id ~= "b" end or nil,
+    },
+    naive.ui.document { key = "other", buffer = jobs },
+  } end)
+]])
+app:feed("<C-l>")
+assert(at("late") == "a")
+app:lua("hidden = false; naive.ui.redraw()")
+assert(at("late") == "b", "home applies when its item appears: " .. at("late"))
+app:feed("<C-h>gg")
+app:lua("hidden = true; naive.ui.redraw()")
+app:lua("hidden = false; naive.ui.redraw()")
+assert(at("late") == "a", "a focused reader stays where it is: " .. at("late"))
+app:feed("<C-l>")
+assert(at("late") == "b")
+
+app:lua([[
+  moves, shown = {}, true
+  naive.ui.root(function() return naive.ui.row {
+    shown and naive.ui.document {
+      key = "jobs", buffer = jobs, on_move = function(item) moves[#moves + 1] = item or "gone" end,
+    } or naive.ui.text("Nothing"),
+    naive.ui.document { key = "other", buffer = jobs },
+  } end)
+]])
+app:feed("<C-l><C-h>G")
+moved("d")
+app:lua([[naive.defer(0, function()
+  local start = os.clock()
+  repeat until os.clock() - start > 0.05
+  naive.ui.redraw()
+end)]])
+app:feed("k")
+app:wait(20)
+assert(app:lua("=moves[1]") == '"c"', "a frame does not postpone the callback")
+app:feed("j")
+moved("c d")
+app:lua("assert(jobs:patch(jobs.revision, { removed = { 'd' } }))")
+moved("c")
+app:lua("shown = false; naive.ui.redraw()")
+moved("gone")

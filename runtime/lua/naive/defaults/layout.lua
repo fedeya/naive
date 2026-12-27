@@ -15,10 +15,11 @@ naive.resources.register("sessions", {
     if uri ~= "sessions://all" then return end
     return {
       title = "Sessions",
+      setup = require("naive.session_rows").attach,
       render = function(win)
         win.state.sessions = win:key("sessions")
         win.state.settled = win:key("settled")
-        local ctx = setmetatable({ width = win.width, height = win.height }, { __index = win.context })
+        local ctx = setmetatable({ width = win.width, height = win.height, window = win }, { __index = win.context })
         return navigation(ctx, {
           sidebar = require("naive.components.sidebar"),
           settled = require("naive.components.settled"),

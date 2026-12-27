@@ -438,7 +438,7 @@ fn prefetch_tracks_and_releases_non_visible_subscriptions() {
         String::new(),
         vec![],
     ));
-    viewer.app.set_picker_target(Some(a));
+    viewer.app.set_prefetch(Some(a));
     let effect = viewer.app.dispatch(Command::Prefetch(a));
     viewer.client.sync(&mut viewer.app, &effect).unwrap();
     viewer
@@ -465,7 +465,7 @@ fn prefetch_tracks_and_releases_non_visible_subscriptions() {
     ));
     assert!(!viewer.client.subscriptions.contains(&uuid_a));
 
-    viewer.app.set_picker_target(Some(b));
+    viewer.app.set_prefetch(Some(b));
     let effect = viewer.app.dispatch(Command::Prefetch(b));
     viewer.client.sync(&mut viewer.app, &effect).unwrap();
     viewer
@@ -479,7 +479,7 @@ fn prefetch_tracks_and_releases_non_visible_subscriptions() {
     ));
     assert!(viewer.client.subscriptions.contains(&uuid_b));
 
-    viewer.app.set_picker_target(Some(c));
+    viewer.app.set_prefetch(Some(c));
     viewer.sync();
     assert!(matches!(
         viewer.request(),

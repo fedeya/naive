@@ -21,7 +21,7 @@
 
 ---@class Naive.StyledLine
 ---@field extend? integer Extend the document row background into each side margin.
----@field suffix? Naive.Span Visible after the final wrap when returned by document decoration.
+---@field suffix? Naive.Span|Naive.Span[] Visible after the final wrap when returned by document decoration.
 ---@field prefix? string Structural prefix on a logical Markdown line.
 ---@field continuation? string Equal-width prefix after a soft break.
 ---@field rule? boolean A horizontal line sized by the reader.
@@ -94,6 +94,7 @@
 ---@field active? integer
 
 ---@class Naive.TextOptions: Naive.Size
+---@field dim_with? string Key of a view in the workspace. This text dims with it while another view has the focus. Styled lines only.
 ---@field context? "turn"|"turn_footer" Use turn_footer to size text below a conversation document to the returned lines.
 ---@field key? string
 ---@field title? string
@@ -500,7 +501,9 @@
 ---@field load? fun(item: string, backward: boolean, count: integer, offset?: integer) Replace requested pages in a deferred range.
 ---@field search_pages? fun(from: Naive.DocumentPosition, backward?: boolean, selection?: boolean): (fun(): Naive.DocumentItem[]?, boolean, function)? Pages in search order, wrap flag and callback to include a matching page.
 ---@field search_folds? fun(): table<string,boolean>, table<string,string> Fold states to search and parent by item ID.
----@field cursorline? boolean Highlight the current display row in addition to the cursor cell. Defaults to false.
+---@field cursorline? boolean|string Highlight the current display row while this reader has the focus. True uses the `cursorline` group and a string names another. Defaults to false.
+---@field home? string Item that the cursor goes to on the first frame, when it changes and when the reader loses the focus. While the item is hidden the cursor stays, and moves once it appears in an unfocused reader.
+---@field on_move? fun(item?: string) Action after the cursor of the focused reader reaches another item. Gets nil when the reader loses the focus or leaves the layout.
 ---@field on_link? fun(destination: string, row: Naive.DocumentRowPosition, column: integer) Handles clicks on inline destinations.
 ---@field follow? boolean
 ---@field filter? fun(item: string): boolean Include this item and consider its children. Replace the function when visibility changes.
@@ -508,6 +511,7 @@
 ---@field decorate? fun(pos: Naive.DocumentRowPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
 ---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
+---@field focus_on_click? boolean Set to false so that a click never moves the focus or the cursor, with or without that callback. Defaults to true.
 ---@field key string
 ---@field buffer Naive.Document
 ---@field title? string
@@ -516,7 +520,7 @@
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
----@field document_state fun(key: string|Naive.ReaderId): {buffer: Naive.Document, follow: boolean, explicit: boolean, top_index?: integer, cursor?: Naive.DocumentPosition, anchor?: Naive.DocumentPosition, top?: Naive.DocumentPosition, width: integer, height: integer, rows: integer}?
+---@field document_state fun(key: string|Naive.ReaderId): {buffer: Naive.Document, focused: boolean, follow: boolean, explicit: boolean, top_index?: integer, cursor?: Naive.DocumentPosition, anchor?: Naive.DocumentPosition, top?: Naive.DocumentPosition, width: integer, height: integer, rows: integer}?
 ---@field document_row fun(reader: string|Naive.ReaderId, target: string|Naive.DocumentPosition): {x: integer, y: integer, width: integer}?
 ---@field document_action fun(reader: string|Naive.ReaderId, run: fun(ctx: Naive.DocumentAction)): boolean, "stale"? Act on a reader from outside its mappings. False if it is not on screen or, with "stale", if it changed since the last frame.
 ---@field parts fun(entries: table[]): Naive.Parts

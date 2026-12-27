@@ -93,7 +93,7 @@ for _, step in ipairs {
   { "<C-b>", "project:work" }, { "j", "section:work:Idle" }, { "k", "project:work" }, { "G", 1 },
 } do
   sessions:feed(step[1])
-  local at = sessions:lua("=naive.ui.cursor().id"):gsub('[%s"]', "")
+  local at = sessions:lua("=naive.ui.document_state(naive.ui.cursor().list).cursor.item"):gsub('[%s"]', "")
   assert(at == tostring(step[2]), step[1] .. " " .. at .. "\n" .. sessions:screen())
   assert(sessions:inspect().session == 9)
 end
