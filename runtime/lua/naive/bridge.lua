@@ -270,8 +270,9 @@ function M.shared(name, changed)
     end
     remove = M.on(name, apply)
     local function load()
+      local current = connection
       M.call(name, nil, function(entries)
-        if disposed then
+        if disposed or connection ~= current then
           return
         end
         local old = values
@@ -304,12 +305,17 @@ function M.shared(name, changed)
         end
       end
     end
+    local old = values
+    values = {}
     if daemon then
-      for key in pairs(values) do
+      for key in pairs(old) do
         M.emit(name, { key = key })
       end
+    elseif combined and changed then
+      for key in pairs(old) do
+        changed(key)
+      end
     end
-    values = {}
   end
   return S
 end
@@ -342,11 +348,16 @@ function M._focus(peer, uuid)
   assert(peers[peer], "unknown client").focus = uuid
 end
 
----Whether any connected client focuses this session on the daemon.
+---Whether any connected client focuses this session or it is active locally in combined mode.
 ---@param uuid string
 function M.focused(uuid)
+  if not uuid then return false end
+  if combined then
+    local session = naive.sessions.list({ uuid = uuid })[1]
+    return session ~= nil and session.active == true
+  end
   for _, client in pairs(peers) do
-    if uuid and client.focus == uuid then return true end
+    if client.focus == uuid then return true end
   end
   return false
 end

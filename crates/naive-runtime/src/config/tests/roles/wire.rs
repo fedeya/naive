@@ -80,6 +80,59 @@ fn connect(daemon: &mut Side, peer: u64, client: &mut Side) {
 }
 
 #[test]
+fn losing_a_snapshot_keeps_cached_keys_until_a_live_reply_retires_them() {
+    let init = r#"state = naive.bridge.shared("demo.values")"#;
+    let mut daemon = Side::new(init, Role::Daemon);
+    daemon.runtime.attach_bridge().unwrap();
+    daemon.lua(r#"state.set("key", 42)"#);
+    let mut client = Side::new(init, Role::Client);
+    connect(&mut daemon, 1, &mut client);
+    pump(&mut daemon, &mut [(1, &mut client)]);
+    client.lua(r#"eq(42, state.get("key"))"#);
+    daemon.runtime.disconnect_peer(1).unwrap();
+    client.runtime.detach_bridge().unwrap();
+    timers(&mut client);
+
+    connect(&mut daemon, 2, &mut client);
+    for msg in client.runtime.drain_plugins() {
+        send(&mut daemon, 2, ClientFrame::Plugin(msg.message));
+    }
+    timers(&mut daemon);
+    daemon.runtime.disconnect_peer(2).unwrap();
+    client.runtime.detach_bridge().unwrap();
+    timers(&mut client);
+    client.lua(r#"eq(42, state.get("key"))"#);
+
+    daemon.lua("state.dispose()");
+    connect(&mut daemon, 3, &mut client);
+    pump(&mut daemon, &mut [(3, &mut client)]);
+    client.lua(r#"eq(nil, state.get("key"))"#);
+}
+
+#[test]
+fn focus_lasts_until_the_last_peer_focusing_the_session_disconnects() {
+    let mut daemon = Side::new("", Role::Daemon);
+    daemon.runtime.attach_bridge().unwrap();
+    let session = Uuid::from_u128(1);
+    daemon.lua(&format!(r#"session = "{session}""#));
+    for peer in [1, 2] {
+        daemon.runtime.connect_peer(peer).unwrap();
+        focus(&mut daemon, peer, Some(session));
+    }
+    daemon.lua("eq(true, naive.bridge.focused(session))");
+    daemon.runtime.disconnect_peer(1).unwrap();
+    daemon.lua("eq(true, naive.bridge.focused(session))");
+    daemon.runtime.disconnect_peer(2).unwrap();
+    daemon.lua("eq(false, naive.bridge.focused(session))");
+}
+
+#[test]
+fn a_client_cannot_query_workspace_focus() {
+    let mut client = Side::new("", Role::Client);
+    client.lua(r#"fails("wrap in naive.on_daemon", naive.bridge.focused, "s1")"#);
+}
+
+#[test]
 fn independent_clients_share_state_and_protect_each_others_worktrees() {
     let init = format!(
         r#"{WORKTREES}

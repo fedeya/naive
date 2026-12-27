@@ -139,7 +139,7 @@ Code that both halves need goes in `init.lua`, which they `require`. The halves 
 | `handle(method, fn)` | Answer calls. Return a value, or nil and a reason. The function can wait. |
 | `call(method, payload, done, peer?)` | Ask. `done` receives the result, or nil and a reason. Without it, wait for the reply in an action. |
 | `shared(name, changed)` | State that the daemon writes with `set(key, value)` and every client reads with `get(key)`. A client that connects later receives what is there. Use `set(key, nil)` to retire a key and `dispose()` to release the whole table and its registrations. |
-| `focused(uuid)` | On the daemon, check whether any connected client focuses this session. In a combined workspace use `session.active`. |
+| `focused(uuid)` | On the daemon, check whether any connected client focuses this session. In a combined workspace, check whether the local session is active. Calling this on a client raises an error. Use `naive.on_daemon` in shared code. |
 
 In a single process the callback of `call` can run before `call` returns. Across a connection it runs later. What a client sends before its first connection waits for it. After that, a call fails with a reason if there is no connection or it ends first, and Naive never sends it again.
 

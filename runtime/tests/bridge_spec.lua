@@ -81,6 +81,32 @@ t.it("answers calls with a value or a reason", function()
   t.eq("Nothing answers demo.half", select(2, bridge.call("demo.half", 8)))
 end)
 
+t.it("checks local session focus by uuid in a single process", function()
+  local sessions = { here = { active = true }, away = { active = false } }
+  naive.sessions.list = function(opts)
+    return { sessions[opts.uuid] }
+  end
+  t.eq(true, bridge.focused("here"))
+  t.eq(false, bridge.focused("away"))
+  t.eq(false, bridge.focused("missing"))
+end)
+
+t.it("clears all shared keys before notifying about each removal once", function()
+  local removed, state = {}
+  state = bridge.shared("demo.dispose", function(key, value)
+    if value == nil then
+      t.eq(nil, state.get("one"))
+      t.eq(nil, state.get("two"))
+      removed[key] = (removed[key] or 0) + 1
+    end
+  end)
+  state.set("one", 1)
+  state.set("two", 2)
+  state.dispose()
+  state.dispose()
+  t.eq({ one = 1, two = 1 }, removed)
+end)
+
 t.it("shares state that only changes through set", function()
   local changes = {}
   local state = bridge.shared("demo.state", function(key, value)
