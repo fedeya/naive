@@ -70,6 +70,24 @@ t.describe("MCP servers", function()
     t.eq("MCP server late · args must be a list of text", message)
   end)
 
+  t.it("names invalid server fields in the inspector", function(app)
+    naive.mcp.add("docs", function()
+      return { ulr = "https://example.test/mcp" }
+    end)
+    app:open("/work/shop")
+    app:feed(":")
+    app:filter("mcp")
+    app:feed("<CR>")
+    t.eq("MCP server docs · unknown field ulr", app:notice())
+    naive.mcp.add("docs", function()
+      error("private callback details")
+    end)
+    app:feed(":")
+    app:filter("mcp")
+    app:feed("<CR>")
+    t.eq("Could not resolve MCP servers", app:notice())
+  end)
+
   t.it("shows servers in the inspector without their private values", function(app)
     naive.mcp.add(
       "database",

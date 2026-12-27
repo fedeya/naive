@@ -153,6 +153,9 @@ naive.on_daemon(function()
     end
     local ok, items = pcall(inspect, ctx)
     if not ok then
+      if type(items) == "string" and items:match("^MCP server [%w_-]+ · ") then
+        return nil, items
+      end
       return nil, "Could not resolve MCP servers"
     end
     return items
