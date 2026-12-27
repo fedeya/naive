@@ -21,6 +21,7 @@ pub enum DraftCursor {
 pub struct DraftLayout {
     projected: Option<String>,
     replacements: Vec<(Range<usize>, Range<usize>)>,
+    width: u16,
     pub rows: Vec<Range<usize>>,
     pub at: usize,
 }
@@ -28,6 +29,12 @@ pub struct DraftLayout {
 impl DraftLayout {
     pub fn text<'a>(&'a self, source: &'a str) -> &'a str {
         self.projected.as_deref().unwrap_or(source)
+    }
+
+    /// The layout a selection shows, or None if no label is concealed here.
+    pub fn revealed(&self, source: &str, at: usize) -> Option<Self> {
+        (!self.replacements.is_empty())
+            .then(|| DraftCursor::Selecting(at).layout(source, &[], self.width))
     }
 
     /// Where a source byte appears, also after the cursor left `at`.
@@ -104,6 +111,7 @@ impl DraftCursor {
         DraftLayout {
             projected,
             replacements,
+            width,
             rows,
             at,
         }

@@ -228,6 +228,47 @@ local function references()
   eq("x́\tn", copied())
 end
 
+local function rows_and_counts()
+  local tables = {
+    "| Name | Data | Details |\n|---|---|---|\n| | text | end |",
+    "| | Data | |\n|---|---|---|\n| | | end |\n| | | |\n| one two three | | four five |",
+    "| A | B |\n|---|---|\n| | |\n| | last words here |",
+  }
+  for n, markdown in ipairs(tables) do
+    report(markdown)
+    app:lua([[naive.keymap.set({"n","x"}, "X", function(ctx)
+      local c = ctx.cursor
+      at = c.item .. ":" .. c.line .. ":" .. c.byte
+    end)]])
+    for _, width in ipairs { 24, 40, 80 } do
+      app:resize(width, 30)
+      for _, visual in ipairs { "", "v" } do
+        local label = ("table %d at %d%s"):format(n, width, visual)
+        local function at(keys)
+          app:feed("<Esc>gg" .. visual .. keys .. "X")
+          return assert(load("return " .. app:lua("return at")))()
+        end
+        local stops = { at("") }
+        while true do
+          local next = at(("j"):rep(#stops))
+          if next == stops[#stops] then break end
+          stops[#stops + 1] = next
+          assert(#stops < 40, label)
+        end
+        eq("end:tail:0", stops[#stops])
+        local last = #stops - 1
+        for i = 1, last do
+          assert(at(i .. "j") == stops[i + 1], ("%s: %dj gave %s, not %s"):format(label, i, at(i .. "j"), stops[i + 1]))
+          local repeated, counted = at(last .. "j" .. ("k"):rep(i)), at(last .. "j" .. i .. "k")
+          assert(repeated == stops[#stops - i], ("%s: %d k gave %s, not %s"):format(label, i, repeated, stops[#stops - i]))
+          assert(counted == repeated, ("%s: %dk gave %s, not %s"):format(label, i, counted, repeated))
+        end
+      end
+    end
+  end
+end
+
+rows_and_counts()
 wrapped()
 vertical()
 cursor()

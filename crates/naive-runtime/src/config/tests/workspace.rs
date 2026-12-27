@@ -2527,6 +2527,56 @@ fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
 }
 
 #[test]
+fn a_later_strip_moves_to_the_last_one_when_its_image_shrinks() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "report")
+        local items = {
+          {id="header",lines={{id="t",text="Chart"}}},
+          {id="chart",lines={{id="plot",media={width_px=2,height_px=1,max_rows=10}}}},
+        }
+        for i=1,15 do items[#items+1]={id=tostring(i),lines={{id="body",text="Text "..i}}} end
+        b:replace(items)
+        ui.root(function() return ui.document {key="a",width=40,buffer=b} end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime.compose(&mut app, 40, 8)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    let mut reader = |cell, keys: &str| {
+        runtime.set_cell(cell);
+        let mut panes = runtime.compose(&mut app, 40, 8);
+        let mut pending = PendingKeys::default();
+        for key in keys.chars() {
+            if let Some(command) = pending.push_for(&app, key, |_| panic!("unexpected binding")) {
+                run(&mut runtime, &mut app, command);
+                panes = runtime.compose(&mut app, 40, 8);
+            }
+        }
+        let cursor = app.panels.get(panel).unwrap().list.as_ref().unwrap();
+        let cursor = cursor.cursor.clone().unwrap();
+        let rows = &panes[0].document.as_ref().unwrap().rows;
+        let at = rows.iter().find(|r| r.key == cursor).unwrap();
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|r| (r.geometry.item.to_string(), r.geometry.row_index))
+            .collect();
+        (at.geometry.row_index, shown)
+    };
+    let strips = |from, to, texts: usize| {
+        (from..=to)
+            .map(|i| ("chart".into(), Some(i)))
+            .chain((1..=texts).map(|i| (i.to_string(), None)))
+            .collect::<Vec<(String, Option<usize>)>>()
+    };
+    assert_eq!(reader(None, "ggj"), (Some(1), strips(1, 8, 0)));
+    assert_eq!(reader(None, "j"), (Some(9), strips(3, 10, 0)));
+    assert_eq!(reader(Some((10, 24)), ""), (Some(8), strips(3, 8, 2)));
+    assert_eq!(reader(None, ""), (Some(8), strips(3, 10, 0)));
+}
+
+#[test]
 fn render_rejects_effects_even_through_saved_functions_and_recovers() {
     for effect in [
         "timer(0, print)",

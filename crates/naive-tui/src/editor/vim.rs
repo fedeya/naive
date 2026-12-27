@@ -548,6 +548,12 @@ impl Vim {
 
     fn apply_action(&mut self, cmd: &naive_client::ModalAction, count: usize) -> Option<bool> {
         let at = self.state.at;
+        if self.visual()
+            && let Some(layout) = &self.layout
+            && let Some(layout) = layout.revealed(&self.state.text, at)
+        {
+            self.layout = Some(std::rc::Rc::new(layout));
+        }
         let target = cmd.target.primitive();
         let action = cmd.action;
         if action != Op::Move {

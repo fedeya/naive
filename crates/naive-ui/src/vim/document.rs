@@ -304,14 +304,15 @@ impl Document {
         start..start.saturating_add(size).min(end)
     }
 
-    /// Walk `count` stops, skipping borders and fillers. A blank line of a
-    /// mapped block has no cells but keeps its row as a stop. Going up from
-    /// the middle of the first stop returns to its start.
+    /// Walk `count` stops, skipping borders and fillers. A row without
+    /// cells is a stop only if the cursor of its line rests there, as on a
+    /// blank or hidden line. Going up from the middle of the first stop
+    /// returns to its start.
     fn row_stop(&self, from: usize, count: usize, down: bool, size: usize) -> usize {
         let stops = |&row: &usize| {
             self.mapped_cells(row).is_none_or(|cells| {
                 cells.iter().any(|(cols, _)| !cols.is_empty())
-                    || self.row(self.range(row).start) == row
+                    || self.row(self.normal(self.range(row).start)) == row
             })
         };
         let mut row = from;

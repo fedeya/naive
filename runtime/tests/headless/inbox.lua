@@ -673,6 +673,28 @@ local first = assert(wrapped:screen():match("@Plan end(x+)"))
 check_draft(wrapped, "jrQ", links .. first .. "Q" .. ("x"):rep(79 - #first))
 check_draft(wrapped, "ugg0dgj", ("x"):rep(80 - #first))
 
+local mention = "see x @[Review](session:0190aaaa-bbbb-cccc-dddd-eeeeffff0000)"
+local inline = "@[Review](session:0190aaaa-bbbb-cccc-dddd-eeeeffff0000) tail words"
+for _, case in ipairs {
+  { mention .. "\nKEEP THIS\nlast", "vjjd", "EEP THIS\nlast" },
+  { mention .. "\nKEEP THIS\nlast", "vjd" },
+  { mention .. "\nKEEP THIS\nlast", "Vjd", "KEEP THIS\nlast" },
+  { inline .. "\nKEEP THIS\nlast", "vjd" },
+  { "first\n" .. inline .. "\nKEEP THIS\nlast", "vjjd" },
+  { "first\n" .. inline .. "\nKEEP THIS\nlast", "2lvjjkd" },
+} do
+  local text, keys, expected = table.unpack(case)
+  local app = draft_with(text)
+  app:feed(keys)
+  local changed = assert(load("return " .. app:lua("return naive.sessions.draft(1)")))()
+  assert(changed ~= text and changed == (expected or changed), keys .. " gave " .. changed)
+  local start = keys:match("^%d+l") or ""
+  check_draft(app, "u", text)
+  check_draft(app, "gg0" .. start .. ".", changed)
+  check_draft(app, "u", text)
+  check_draft(app, "gg0" .. keys, changed)
+end
+
 local paired = { "(界 (é)", "", "👩‍💻 end)", [=["one\"two"]=], "(missing" }
 local source = table.concat(paired, "\n")
 vim:lua(([[
