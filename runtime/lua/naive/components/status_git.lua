@@ -6,7 +6,7 @@ local function refresh()
   local snapshot = current
   if not snapshot then return end
   local function git(args, done)
-    naive.system({ "git", table.unpack(args) }, { cwd = snapshot.cwd, timeout = 2000 }, function(result)
+    naive.host.system({ "git", table.unpack(args) }, { cwd = snapshot.cwd, timeout = 2000 }, function(result)
       if current ~= snapshot then return end
       local branch, added, removed, ahead = snapshot.branch, snapshot.added, snapshot.removed, snapshot.ahead
       done(not result.error and result.code == 0 and result.stdout or nil)

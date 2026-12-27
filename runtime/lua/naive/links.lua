@@ -92,6 +92,9 @@ end
 
 function M.external(link)
   link = resolve(link)
+  if naive.host.remote and link:sub(1, 1) == "/" then
+    return naive.notify("This file is on another computer · " .. link)
+  end
   if not program then
     local platform = naive.system({ "uname", "-s" }, { cwd = "/" })
     if platform.error or platform.code ~= 0 then

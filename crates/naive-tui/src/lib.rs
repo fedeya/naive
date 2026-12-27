@@ -373,6 +373,12 @@ impl Tui {
                 workspace,
                 &mut self.children,
             );
+            if (self.press.is_some() || self.hits.completion.is_some())
+                && let Some(dialog) = &mut self.hits.dialog
+                && let [strip] = dialog.graphics.as_mut_slice()
+            {
+                strip.flush_samples(frame.buffer_mut());
+            }
             self.press.take_if(|press| {
                 self.hits.text_region(press.region.as_position()) != Some(press.region)
             });
@@ -394,6 +400,11 @@ impl Tui {
                 }
                 self.hits.prefix_visible = prefix.is_some() && !views.is_empty();
                 let palette = palette::Palette(workspace.theme());
+                if !views.is_empty()
+                    && let [strip] = graphics.as_mut_slice()
+                {
+                    strip.flush_samples(frame.buffer_mut());
+                }
                 for view in views {
                     let layer = float::draw(frame, None, &view, &mut self.editors, &palette);
                     self.hits.passive.push(layer.area);
@@ -599,11 +610,19 @@ impl Tui {
                     }
                     Input::Event(id, event) => {
                         let switched = !self.screen.is_latest(id);
-                        let accepted = self.screen.accept(id, event);
+                        let cell = self.screen.cell();
+                        let (event, resized) = self.screen.accept(id, event);
                         if switched && self.screen.is_latest(id) {
                             self.reset_input();
                         }
-                        match accepted {
+                        let remeasure = switched
+                            && cell != self.screen.cell()
+                            && self
+                                .hits
+                                .dialog
+                                .as_ref()
+                                .is_some_and(|dialog| dialog.has_image);
+                        match (event, resized || remeasure) {
                             (event, true) => {
                                 self.deferred.extend(event);
                                 return None;

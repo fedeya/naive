@@ -837,6 +837,7 @@ mod options;
 mod picker;
 mod process;
 mod requests;
+mod roles;
 mod runtimepath;
 mod sessions;
 mod workspace;

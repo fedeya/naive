@@ -6,10 +6,7 @@ local sessions = require("naive.sessions")
 local M = { name = "sessions", trigger = "@" }
 
 function M.enabled()
-  for _, tool in ipairs(naive.tools.list()) do
-    if tool.name == "read_session" then return true end
-  end
-  return false
+  return naive.tools.has("read_session")
 end
 
 function M.complete(ctx)

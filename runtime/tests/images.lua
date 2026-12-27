@@ -101,7 +101,16 @@ for _, name in ipairs({ "first", "second" }) do
   })
   zoom:notify("reply", { session = 1, text = "Done" })
 end
+zoom:lua([[
+  local ui = require("naive.ui")
+  local image = ui.image
+  ui.image = function(node)
+    last_scale = node.zoom or "fit"
+    return image(node)
+  end
+]])
 zoom:feed(":images<CR>")
+assert(zoom:lua("=last_scale") == '"fit"')
 local function status(text)
   assert(zoom:screen():find(text, 1, true), zoom:screen())
 end
@@ -134,6 +143,7 @@ zoom:scroll(40, 15, "down")
 status("1×1 · 43636%")
 zoom:feed("1")
 status("1×1 · 100%")
+assert(zoom:lua("=last_scale") == "1")
 zoom:feed("+")
 status("1×1 · 150%")
 zoom:feed("2")
@@ -142,11 +152,13 @@ zoom:feed("=")
 status("1×1 · 300%")
 zoom:feed("h")
 status("Image 1/2")
+assert(zoom:lua("=last_scale") == '"fit"')
 status("1×2 · 24000%")
 zoom:scroll(40, 15, "up")
 status("1×2 · 26400%")
 status("drag hjkl move")
 zoom:feed("0")
+assert(zoom:lua("=last_scale") == '"fit"')
 zoom:resize(40, 20)
 status("1×2 · 14400%")
 status("browse   Esc close")
@@ -217,6 +229,16 @@ for _, cell in ipairs({ { 20, 40 }, { 10, 24 } }) do
   local width = 120 * cell[1]
   local percent, height = width * 100 // 800, width * 480 // 800
   full(percent, width, height)
+  local before = app:screen()
+  app:lua([[
+    hide = naive.ui.float { focusable = false, width = 32, height = 4, view = naive.ui.text("Overlay") }
+  ]])
+  local _, covered = app:native()
+  local visible = app:screen()
+  assert(#covered == 0 and visible:find("Overlay") and visible:find("▀"), visible)
+  app:lua("hide()")
+  assert(app:screen() == before)
+  full(percent, width, height)
   app:feed("1")
   full(100, 800, 480)
   app:resize(202, 62)
@@ -244,6 +266,26 @@ for _, cell in ipairs({ { 20, 40 }, { 10, 24 } }) do
   app:scroll(50, 20, "up")
   app:scroll(50, 20, "down")
   assert(not app:screen():find("drag"), app:screen())
+
+  app:lua([[
+    local ui = require("naive.ui")
+    local image = ui.image
+    ui.image = function(node)
+      node.on_click = function(row) clicked = row end
+      return image(node)
+    end
+  ]])
+  app:feed("1")
+  for _, columns in ipairs({ 103, 62 }) do
+    app:resize(columns, 42)
+    local x, y = table.unpack(layer(app).destination)
+    x, y = x // cell[1], y // cell[2]
+    app:lua("clicked = nil")
+    app:click(x, y - 1)
+    app:lua("assert(clicked == nil)")
+    app:click(x, y)
+    app:lua("assert(clicked == 1)")
+  end
 end
 
 local strip = viewer({ 8, 16 }, "iVBORw0KGgoAAAANSUhEUgAAAFAAAA+gAQAAAABFsKbwAAAAQklEQVR4nO3BMQEAAADCoPVPbQ0PoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAODHAKvgAAGoo1vWAAAAAElFTkSuQmCC")

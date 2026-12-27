@@ -63,6 +63,7 @@ pub struct Picture {
     graphics: Vec<crate::graphics::Strip>,
     covered: Vec<crate::graphics::Strip>,
     buffer: Buffer,
+    sampled: std::sync::OnceLock<Buffer>,
     cursor: Option<Position>,
     /// None leaves the shape to the user's terminal.
     cursor_shape: Option<SetCursorStyle>,
@@ -73,6 +74,25 @@ pub struct Picture {
 
 impl Picture {
     pub fn buffer(&self) -> &Buffer {
+        if let [strip] = self.graphics.as_slice()
+            && strip.deferred()
+        {
+            return self.sampled.get_or_init(|| {
+                let mut buffer = self.buffer.clone();
+                strip.draw_deferred(&mut buffer);
+                buffer
+            });
+        }
+        &self.buffer
+    }
+
+    fn source(&self, area: Rect, cell: Option<(u16, u16)>) -> &Buffer {
+        if let [strip] = self.graphics.as_slice()
+            && strip.deferred()
+            && !strip.can_place(area, cell)
+        {
+            return self.buffer();
+        }
         &self.buffer
     }
 
@@ -83,6 +103,12 @@ impl Picture {
             cursor: self.cursor,
             ..Default::default()
         };
+        if let [strip] = self.graphics.as_slice()
+            && strip.deferred()
+            && !strip.can_place(grid.buffer.area, Some(cell))
+        {
+            strip.draw_deferred(&mut grid.buffer);
+        }
         if cell.0 == 0 || cell.1 == 0 {
             return (grid, vec![]);
         }
@@ -273,7 +299,18 @@ impl Screen {
 
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame) -> Extras) {
         let mut extras = Extras::default();
-        let Ok(frame) = self.terminal.draw(|frame| extras = render(frame));
+        let Ok(frame) = self.terminal.draw(|frame| {
+            extras = render(frame);
+            if let [strip] = extras.graphics.as_mut_slice()
+                && strip.deferred()
+                && !self
+                    .views
+                    .iter()
+                    .all(|(_, v)| strip.can_place(Rect::from((Position::ORIGIN, v.size)), v.cell))
+            {
+                strip.flush_samples(frame.buffer_mut());
+            }
+        });
         let buffer = frame.buffer.clone();
         let canvas = self.terminal.backend();
         self.pictures.send_replace(Arc::new(Picture {
@@ -284,6 +321,7 @@ impl Screen {
             terminal_keys: extras.terminal_keys,
             graphics: extras.graphics,
             covered: extras.covered,
+            sampled: Default::default(),
         }));
     }
 }
@@ -340,7 +378,11 @@ impl Painter {
             && picture.graphics.is_empty()
             && picture.covered.is_empty();
         if !direct {
-            crop_into(&picture.buffer, area, &mut self.scratch);
+            crop_into(
+                picture.source(area, self.graphics.cell()),
+                area,
+                &mut self.scratch,
+            );
         }
         self.graphics.paint(
             &picture.graphics,
@@ -424,6 +466,162 @@ mod tests {
             clipboard: mpsc::channel(1).0,
             close: oneshot::channel().0,
         }
+    }
+
+    fn image_frame(
+        screen: &mut Screen,
+        image: &Arc<naive_ui::Thumbnail>,
+        zoom: Option<f64>,
+        center: f64,
+    ) -> Arc<Picture> {
+        use naive_client::{Bounds, Float, Mode};
+        use naive_ui::{FloatNode, FloatView, Viewport};
+        let bounds = Bounds {
+            x: 2,
+            y: 1,
+            width: screen.size().width - 4,
+            height: screen.size().height - 2,
+        };
+        let node = FloatNode::Image {
+            thumbnail: Arc::clone(image),
+            viewport: zoom.map(|zoom| Viewport {
+                size: image.size,
+                zoom,
+                center: (center, 0.5),
+                cell: image.cell,
+            }),
+            clickable: true,
+            scrollable: true,
+            draggable: true,
+        };
+        screen.draw(|frame| {
+            let dialog = crate::float::draw(
+                frame,
+                Some(&Float::new(Mode::Normal, String::new(), vec![])),
+                &FloatView {
+                    bounds,
+                    views: vec![(bounds, node)],
+                },
+                &mut Default::default(),
+                &crate::palette::Palette(Default::default()),
+            );
+            Extras {
+                graphics: dialog.graphics,
+                ..Default::default()
+            }
+        });
+        screen.pictures().borrow().clone()
+    }
+
+    fn thumbnail() -> naive_ui::Thumbnail {
+        let mut thumb = naive_ui::Thumbnail::new(b"/wAA/wAA//8=", 2, 1, 2, 1).unwrap();
+        thumb.size = (1000, 500);
+        thumb.cell = (9, 18);
+        thumb.graphic = Some(Arc::new(naive_ui::Graphic {
+            key: "test".into(),
+            width: 1000,
+            height: 500,
+            data: "cG5n".into(),
+            ..Default::default()
+        }));
+        thumb
+    }
+
+    #[test]
+    fn native_frames_skip_text_until_a_reader_needs_it() {
+        let mut screen = Screen::new();
+        let image = Arc::new(thumbnail());
+        let cell = Some(image.cell);
+        screen.attach(
+            1,
+            View {
+                cell,
+                ..view(64, 24)
+            },
+        );
+        let mut native = Painter::new(cell);
+        let mut control = Painter::new(cell);
+        for (width, zoom, x) in [(64, None, 0.5), (48, Some(1.), 0.5), (48, Some(2.), 0.7)] {
+            screen.accept(1, Event::Resize(width, 24));
+            let size = screen.size();
+            let picture = image_frame(&mut screen, &image, zoom, x);
+            assert!(!picture.buffer.content.iter().any(|c| c.symbol() == "▀"));
+            let bytes = native.paint(&picture, size).unwrap();
+            assert_eq!(native.visible_images(), 1);
+            screen.attach(2, view(width, 24));
+            let mixed = image_frame(&mut screen, &image, zoom, x);
+            assert!(mixed.buffer.content.iter().any(|c| c.symbol() == "▀"));
+            assert_eq!(bytes, control.paint(&mixed, size).unwrap());
+            for cell in [(9, 18), (12, 16)] {
+                let (grid, layers) = picture.native(cell);
+                let (expected, reference) = mixed.native(cell);
+                assert_eq!(grid.buffer(), expected.buffer());
+                assert_eq!(layers.len(), 1);
+                assert_eq!(layers[0].source, reference[0].source);
+                assert_eq!(layers[0].destination, reference[0].destination);
+                assert!(Arc::ptr_eq(
+                    &layers[0].png,
+                    &image.graphic.as_ref().unwrap().data
+                ));
+            }
+            assert!(picture.sampled.get().is_none());
+            assert_eq!(picture.buffer(), mixed.buffer());
+            assert!(std::ptr::eq(picture.buffer(), picture.buffer()));
+            assert_eq!(picture.native((0, 0)).0.buffer(), mixed.buffer());
+            assert_eq!(
+                Painter::default().paint(&picture, size).unwrap(),
+                Painter::default().paint(&mixed, size).unwrap()
+            );
+            screen.detach(2);
+        }
+        screen.draw(|_| Extras::default());
+        assert_eq!(Arc::strong_count(&image), 1);
+    }
+
+    #[test]
+    fn samples_survive_client_changes_and_unavailable_images() {
+        let mut screen = Screen::new();
+        let image = Arc::new(thumbnail());
+        screen.attach(1, view(64, 24));
+        let text = image_frame(&mut screen, &image, None, 0.5);
+        screen.set_cell(1, Some(image.cell));
+        let native = image_frame(&mut screen, &image, None, 0.5);
+        assert_ne!(native.buffer, text.buffer);
+        let mut painter = Painter::new(Some(image.cell));
+        painter.paint(&native, screen.size()).unwrap();
+        painter.set_cell(None);
+        let plain = painter.paint(&native, screen.size()).unwrap();
+        assert!(String::from_utf8(plain).unwrap().contains('▀'));
+        assert_eq!(native.buffer(), &text.buffer);
+        screen.attach(
+            2,
+            View {
+                cell: Some((12, 16)),
+                ..view(64, 24)
+            },
+        );
+        assert_eq!(
+            image_frame(&mut screen, &image, None, 0.5).buffer,
+            native.buffer
+        );
+        screen.accept(1, Event::Resize(2, 1));
+        assert_eq!(
+            image_frame(&mut screen, &image, None, 0.5).buffer,
+            text.buffer
+        );
+        screen.detach(1);
+        let mut unavailable = thumbnail();
+        unavailable.graphic = None;
+        assert_eq!(
+            image_frame(&mut screen, &Arc::new(unavailable), None, 0.5).buffer,
+            text.buffer
+        );
+        let mut large = thumbnail();
+        Arc::get_mut(large.graphic.as_mut().unwrap()).unwrap().data =
+            "a".repeat((32 << 20) + 1).into();
+        let over = image_frame(&mut screen, &Arc::new(large), None, 0.5);
+        assert_eq!(over.buffer, text.buffer);
+        assert!(over.native(image.cell).1.is_empty());
     }
 
     fn key() -> Event {
