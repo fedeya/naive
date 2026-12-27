@@ -8,7 +8,7 @@ use naive_ui::{FloatNode, FloatView, Line, Span};
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Position, Rect},
+    layout::{Margin, Position, Rect},
     style::{Style, Stylize},
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
@@ -90,7 +90,19 @@ pub fn draw(
                 status,
                 footer,
                 style,
-            } => frame.render_widget(border(area, title, status, footer, style, palette), area),
+                border,
+            } => {
+                let labels = [title.as_slice(), status, footer];
+                if *border {
+                    frame.render_widget(
+                        labelled(bordered(style, palette), area, labels, palette),
+                        area,
+                    );
+                } else {
+                    let inner = area.inner(Margin::new(1, 0));
+                    frame.render_widget(labelled(Block::new(), area, labels, palette), inner);
+                }
+            }
             FloatNode::Rule => rule(frame, area, palette),
             FloatNode::Image {
                 thumbnail,
@@ -269,22 +281,20 @@ pub fn draw(
     dialog
 }
 
-fn border<'a>(
+fn bordered<'a>(style: &str, palette: &Palette) -> Block<'a> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(palette.fg(style))
+}
+
+/// Both kinds of frame place the labels in the same cells.
+fn labelled<'a>(
+    mut block: Block<'a>,
     area: Rect,
-    title: &'a [Span],
-    status: &'a [Span],
-    footer: &'a [Span],
-    style: &str,
+    labels: [&'a [Span]; 3],
     palette: &Palette,
 ) -> Block<'a> {
-    let mut block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(palette.fg(style));
-    let (title, status, footer) = (
-        palette.line(title),
-        palette.line(status),
-        palette.line(footer),
-    );
+    let [title, status, footer] = labels.map(|spans| palette.line(spans));
     let room = usize::from(area.width.saturating_sub(2));
     if title.width() + status.width() < room {
         block = block.title(status.right_aligned());
@@ -585,6 +595,62 @@ mod tests {
         });
         assert_eq!(send(MouseEventKind::ScrollUp, 5, 3), expected);
         assert_eq!(send(MouseEventKind::ScrollUp, 1, 3), None);
+    }
+
+    #[test]
+    fn a_borderless_frame_keeps_its_labels_in_the_same_cells() {
+        let rows = |border| {
+            let bounds = Bounds {
+                x: 0,
+                y: 0,
+                width: 12,
+                height: 3,
+            };
+            let label = |text: &str| {
+                vec![Span {
+                    text: text.into(),
+                    ..Default::default()
+                }]
+            };
+            let frame = FloatNode::Frame {
+                title: label("Name"),
+                status: label("1/2"),
+                footer: label("Esc"),
+                style: "accent".into(),
+                border,
+            };
+            let rule = Bounds {
+                x: 1,
+                y: 1,
+                width: 10,
+                height: 1,
+            };
+            let view = FloatView {
+                bounds,
+                views: vec![(bounds, frame), (rule, FloatNode::Rule)],
+            };
+            let float = Float::new(Mode::Normal, String::new(), vec![]);
+            let mut terminal = Terminal::new(TestBackend::new(12, 3)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw(
+                        frame,
+                        Layer::Active(&float),
+                        &view,
+                        &mut Editors::default(),
+                        &Palette(Default::default()),
+                    );
+                })
+                .unwrap();
+            let cells = terminal.backend().buffer().content();
+            let text = |row: &[ratatui::buffer::Cell]| row.iter().map(|c| c.symbol()).collect();
+            cells.chunks(12).map(text).collect::<Vec<String>>()
+        };
+        assert_eq!(rows(true), ["╭Name───1/2╮", "├──────────┤", "╰───────Esc╯"]);
+        assert_eq!(
+            rows(false),
+            [" Name   1/2 ", " ────────── ", "        Esc "]
+        );
     }
 
     /// Paint wrapped text in a view of 6 columns and 2 rows.

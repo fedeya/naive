@@ -18,11 +18,14 @@ return function(prompt, initial)
       keys = { i = keys, n = keys },
       on_change = function(value) text = value end,
       on_close = function() done(nil) end,
-      render = function()
+      render = function(ctx)
+        local columns, roomy = math.max(3, math.min(72, ui.cells(0.64, ctx.width))), ctx.height >= 14
         return {
-          width = 0.64, height = 3,
-          view = ui.frame {
-            ui.field {}, title = " " .. prompt .. " ", style = "accent",
+          width = columns, height = roomy and 5 or 3,
+          view = ui.card {
+            width = columns, title = prompt, inset = true,
+            hints = { { "Enter", "accept" }, { "Esc", "cancel" } },
+            ui.column { ui.text("", { height = roomy and 1 or 0 }), ui.field { height = 1 }, ui.text("") },
           },
         }
       end,

@@ -63,11 +63,13 @@ function M.resize()
     mode = "normal",
     keys = { n = keys },
     render = function(ctx)
-      local hint = ctx.width >= 50 and " h ←   j ↓   k ↑   l → " or " h  j  k  l "
+      local hint = ctx.width >= 50 and "h ←   j ↓   k ↑   l →" or "h  j  k  l"
+      local columns = naive.str.width(hint) + 4
       return {
-        anchor = "bottom-left", y = 1, width = naive.str.width(hint) + 2, height = 3,
-        view = ui.frame {
-          title = " Resize ", footer = " Esc done ", style = "accent",
+        anchor = "bottom-left", y = 1, width = columns, height = 3,
+        view = ui.card {
+          width = columns, title = "Resize", inset = true,
+          hints = { { "Esc", "done" } },
           ui.text(hint),
         },
       }

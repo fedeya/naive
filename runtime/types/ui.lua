@@ -318,7 +318,21 @@
 ---@field title? Naive.Line
 ---@field status? Naive.Line Right end of the title row.
 ---@field footer? Naive.Line
----@field style? Naive.Style
+---@field style? Naive.Style Color of the border.
+---@field border? boolean Set false to leave the border cells blank and keep the labels. Defaults to true.
+
+---@alias Naive.CardHint [string, string] A key and what it does.
+
+---@class Naive.Card
+---@field [1] Naive.Node
+---@field width integer Cells the card occupies.
+---@field height? integer
+---@field title? Naive.Line
+---@field status? Naive.Line Right end of the title row.
+---@field hints? Naive.CardHint[] The last one stays at the right edge, so put the way out there.
+---@field margin? integer Cells before the title and hints. Defaults to 2.
+---@field inset? boolean Align the contents with the title. Otherwise they start at the second cell.
+---@field pad? integer Blank rows above the title and below the hints. Defaults to 0.
 
 ---@class Naive.Field: Naive.Size
 ---@field placeholder? string
@@ -370,7 +384,8 @@
 
 ---@class Naive.PickerLayout: Naive.Rect
 ---@field preview? "right"|"below"
----@field preview_size? Naive.Extent Columns, rows or a fraction of the picker, borders included.
+---@field preview_size? Naive.Extent Columns, rows or a fraction of the picker, margins included.
+---@field pad? integer Blank rows at the top and bottom, taken from the height. Defaults to 0.
 
 ---@class Naive.Highlight
 ---@field fg? string
@@ -462,6 +477,7 @@
 ---@field close fun() Close the dialog.
 ---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.
 ---@field frame fun(spec: Naive.Frame): Naive.Node
+---@field card fun(spec: Naive.Card): Naive.Node A borderless dialog surface.
 ---@field image fun(spec: Naive.Image): Naive.Node Float only.
 ---@field rule fun(): Naive.Node
 ---@field field fun(spec: Naive.Field): Naive.Node

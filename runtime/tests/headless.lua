@@ -995,7 +995,9 @@ views:feed("<leader>ws")
 assert(views:screen():find("─┤"), views:screen())
 
 local function dividers(app)
-  local names, colors = { ["#6be5bb"] = "active", ["#3f4352"] = "idle" }, {}
+  local names, colors = {}, {}
+  names[app:lua('=naive.ui.highlight.get("window.separator.active").fg'):match("#%x+")] = "active"
+  names[app:lua('=naive.ui.highlight.get("window.separator").fg'):match("#%x+")] = "idle"
   for x, y, symbol, fg in app:cells() do
     if symbol == "│" or symbol == "─" then colors[x .. "," .. y] = names[fg] or fg end
   end
@@ -1007,7 +1009,7 @@ do
   app:feed("<prefix>%")
   local shell = pane(app, "Terminal")
   local colors = dividers(app)
-  assert(colors["29,8"] == "idle" and colors["29,9"] == "active")
+  for y = 0, 16 do assert(colors["29," .. y] == "idle", app:screen()) end
   app:feed("<prefix>hh")
   assert(pane(app, "Terminal").bounds[3] == 40)
   app:feed("l")
@@ -1017,7 +1019,7 @@ do
   assert(app:inspect().focused == shell.id and app:inspect().mode == "Terminal")
   app:feed("<C-h>")
   colors = dividers(app)
-  assert(colors["24,8"] == "active" and colors["24,9"] == "idle")
+  for y = 0, 16 do assert(colors["24," .. y] == "idle", app:screen()) end
   app:feed("i<prefix><C-h><C-h>xhj")
   assert(pane(app, "Terminal").bounds[3] == 45)
   assert(app:lua("=naive.sessions.draft(1)") == '"xhj"')
@@ -1028,12 +1030,12 @@ do
   app:open("/work/chat")
   app:feed('<prefix>"')
   local colors = dividers(app)
-  assert(colors["29,8"] == "idle" and colors["30,8"] == "active")
+  for x = 0, 59 do assert(colors[x .. ",8"] == "idle", app:screen()) end
   app:drag(9, 8, 8, 0)
   assert(pane(app, "Terminal").bounds[4] == 12)
   app:feed("<C-k>")
   colors = dividers(app)
-  assert(colors["29,4"] == "active" and colors["30,4"] == "idle")
+  for x = 0, 59 do assert(colors[x .. ",4"] == "idle", app:screen()) end
 end
 
 local focus, marks = pane(views, "Prompt").bounds, dividers(views)

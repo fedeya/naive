@@ -124,12 +124,15 @@ return function(ctx)
     for _, span in ipairs(line) do n = n + width(span.text) end
     cells = math.max(cells, n)
   end
-  return {
-    anchor = "bottom-right", y = 1,
-    width = math.min(cells, available) + 4, height = #lines + 2,
-    view = ui.frame {
-      title = { ui.span(" " .. title .. " ", "info", true) }, style = "line",
-      ui.row { ui.text("", { width = 1 }), ui.text(lines), ui.text("", { width = 1 }) },
-    },
+  cells = math.min(cells, available) + 4
+  local height = #lines + 3
+  local view = ui.card {
+    width = cells, height = height, title = title, inset = true,
+    ui.column { ui.text("", { height = 1 }), ui.text(lines) },
   }
+  if height + 1 < ctx.height then
+    height = height + 1
+    view = ui.column { ui.text("", { height = 1 }), view }
+  end
+  return { anchor = "bottom-right", y = 1, width = cells, height = height, view = view }
 end

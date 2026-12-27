@@ -237,6 +237,10 @@ return function()
           lines[#lines + 1] = row.text and { ui.span("  " .. row.text) } or meter(row, width)
         end
       end
+      if ctx.height >= 24 then
+        table.insert(lines, 1, {})
+        lines[#lines + 1] = {}
+      end
       local rows = 0
       for _, line in ipairs(lines) do
         local length = 0
@@ -247,10 +251,11 @@ return function()
       last = rows + 2 - height
       return {
         width = width, height = height,
-        view = ui.frame {
+        view = ui.card {
+          width = width, title = "Agent usage",
+          hints = last > 0 and { { "r", "refresh" }, { "j/k", "scroll" }, { "Esc", "close" } }
+            or { { "r", "refresh" }, { "Esc", "close" } },
           ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = move }),
-          title = " Agent usage ", style = "accent",
-          footer = " Esc close   r refresh " .. (last > 0 and "  j/k scroll " or ""),
         },
       }
     end,

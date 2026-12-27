@@ -203,6 +203,8 @@ pub enum FloatNode {
         status: Vec<Span>,
         footer: Vec<Span>,
         style: String,
+        /// False leaves the reserved cells blank around the same labels.
+        border: bool,
     },
     /// A horizontal line that joins the borders around it.
     Rule,

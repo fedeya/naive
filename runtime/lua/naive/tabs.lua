@@ -16,12 +16,18 @@ function M.rename()
         naive.tabs.rename(name)
       end,
     } },
-    render = function()
+    render = function(ctx)
+      local columns, roomy = math.max(3, ui.cells(0.48, ctx.width)), ctx.height >= 14
       return {
-        width = 0.48, height = 3,
-        view = ui.frame {
-          ui.field { placeholder = "Leave empty for automatic title" },
-          title = { ui.span(" Rename tab ", "info", true) },
+        width = columns, height = roomy and 5 or 3,
+        view = ui.card {
+          width = columns, title = "Rename tab", inset = true,
+          hints = { { "Enter", "rename" }, { "Esc", "cancel" } },
+          ui.column {
+            ui.text("", { height = roomy and 1 or 0 }),
+            ui.field { placeholder = "Leave empty for automatic title", height = 1 },
+            ui.text(""),
+          },
         },
       }
     end,

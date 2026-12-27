@@ -92,10 +92,34 @@ t.it("shows selected text on every background it can have", function()
   for name in pairs(require("naive.ui.schemes")) do
     naive.colorscheme(name)
     local r, g, b = rgb(hl.get("text.selected").bg)
-    for _, group in ipairs({ "composer", "panel", "base", "diff.added", "diff.removed", "review.code" }) do
+    for _, group in ipairs({ "composer", "panel", "base", "float", "diff.added", "diff.removed", "review.code" }) do
       local x, y, z = rgb(hl.get(group).bg)
       local distance = math.abs(r - x) + math.abs(g - y) + math.abs(b - z)
       assert(distance >= 48, ("%s: selection is %d from %s"):format(name, distance, group))
+    end
+  end
+end)
+
+t.it("separates surfaces without borders after inactive panels dim", function()
+  local color = require("naive.ui.color")
+  local function distance(a, b)
+    local r, g, bl = color.rgb(a)
+    local x, y, z = color.rgb(b)
+    return math.abs(r - x) + math.abs(g - y) + math.abs(bl - z)
+  end
+  for name in pairs(require("naive.ui.schemes")) do
+    naive.colorscheme(name)
+    local function bg(group) return hl.get(group).bg end
+    local function dimmed(group) return color.blend(bg("dim"), bg(group), 0.3) end
+    for _, case in ipairs({
+      { "sidebar and conversation", dimmed("panel"), bg("base"), 30 },
+      { "focused and unfocused splits", dimmed("base"), bg("base"), 20 },
+      { "dialog and conversation", bg("float"), dimmed("base"), 48 },
+      { "dialog and sidebar", bg("float"), dimmed("panel"), 48 },
+      { "dialog and selected row", bg("float"), bg("selected"), 40 },
+    }) do
+      local found = distance(case[2], case[3])
+      assert(found >= case[4], ("%s: %s differ by %d"):format(name, case[1], found))
     end
   end
 end)

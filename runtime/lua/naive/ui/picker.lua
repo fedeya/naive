@@ -87,14 +87,15 @@ local function expanded_layout(ctx)
   local columns = preview_width(ctx.width)
   local height = math.min(24, ui.cells(0.85, ctx.height))
   local placement, size
+  local pad = ctx.preview and height >= 18 and 1 or 0
   if ctx.preview and columns >= 88 then
     placement, size = "right", 0.55
   elseif ctx.preview and height >= 18 then
     local items = math.min(math.max(1, ctx.total), (height - 4) // 4)
-    placement, size = "below", height - 4 - items * 2
+    placement, size = "below", height - 2 * pad - 4 - items * 2
   end
   return {
-    width = columns, height = height,
+    width = columns, height = height, pad = pad,
     preview = placement, preview_size = size,
   }
 end
@@ -319,9 +320,8 @@ local function detail_row(entry, selected, columns)
 end
 
 ---@param editing boolean
----@param columns integer
----@return Naive.Line
-function Picker:footer(editing, columns)
+---@return Naive.CardHint[]
+function Picker:hints(editing)
   local opts, keys = self.opts, self.bindings[editing and "i" or "n"]
   local hints = {}
   if keys["<CR>"] == "confirm" then
@@ -332,11 +332,6 @@ function Picker:footer(editing, columns)
       local key = action.key:gsub("^<C%-(.+)>$", "Ctrl-%1")
       hints[#hints + 1] = { key, action.desc }
     end
-  end
-  local used = 0
-  for _, hint in ipairs(hints) do used = used + width(hint[1]) + width(hint[2]) + 3 end
-  if used > columns then
-    for _, hint in ipairs(hints) do hint[1] = hint[1]:gsub("^Ctrl%-(.)$", "^%1") end
   end
   if editing then
     local escape = keys["<Esc>"]
@@ -353,15 +348,7 @@ function Picker:footer(editing, columns)
       hints[#hints + 1] = { "Esc", "close" }
     end
   end
-  local footer = {}
-  local room = columns
-  for _, hint in ipairs(hints) do
-    room = room - width(hint[1]) - width(hint[2]) - 3
-    if room < 0 then break end
-    footer[#footer + 1] = ui.span(" " .. hint[1], "text")
-    footer[#footer + 1] = ui.span(" " .. hint[2] .. " ", "muted")
-  end
-  return footer
+  return hints
 end
 
 ---@param ctx Naive.FloatContext
@@ -378,8 +365,10 @@ function Picker:render(ctx)
   local style = editing and "accent" or "info"
   local side, below = bounds.preview == "right", bounds.preview == "below"
   local size = ui.cells(bounds.preview_size or 0, side and dialog_width or dialog_height)
+  local pad = math.min(bounds.pad or 0, (dialog_height - 3) // 2)
+  local height = dialog_height - 2 * pad
   local columns = dialog_width - (side and size or 0) - 2
-  local available = dialog_height - (below and size or 0) - 4
+  local available = height - (below and size or 0) - 4
   local stacked = ctx.expanded and available >= 2
   local row_height = stacked and 2 or 1
   self.page = math.max(1, available // row_height)
@@ -400,14 +389,16 @@ function Picker:render(ctx)
   end
 
   local prompt = opts.prompt or "Select"
-  local title = { ui.span(" " .. (opts.header or prompt) .. " ", "picker.title", true) }
-  local count = (" %d/%d "):format(#self.matches, #self.items)
-  if self.loading then count = " … " end
+  local title = { ui.span(opts.header or prompt, "picker.title", true) }
+  local count = self.loading and "…" or ("%d/%d"):format(#self.matches, #self.items)
   if opts.header and opts.header ~= prompt
-      and width(opts.header) + width(prompt) + width(count) + 6 <= columns then
-    title[2] = ui.span("· " .. prompt .. " ", "muted")
+      and width(opts.header) + width(prompt) + width(count) + 8 <= columns then
+    title[2] = ui.span(" · " .. prompt, "muted")
   end
-  local list = ui.frame {
+  local hints = self:hints(editing)
+  local list = ui.card {
+    width = dialog_width - (side and size or 0),
+    title = title, status = count, hints = not below and hints or nil,
     ui.column {
       ui.row {
         ui.text({ { ui.span(" ❯ ", style, true) } }, { width = 3 }),
@@ -426,48 +417,54 @@ function Picker:render(ctx)
         on_scroll = function(step) self:move(step) end,
       }),
     },
-    title = title, status = { ui.span(count, "muted") }, footer = self:footer(editing, columns), style = style,
   }
   local view = list
   if side or below then
     local item = self:current()
     local inner = math.max(1, (side and size or dialog_width) - 4)
-    self.preview_page = math.max(1, (side and dialog_height or size) - 2)
+    self.preview_page = math.max(1, (side and height or size) - 2)
     local lines = item ~= nil and opts.preview and opts.preview(item, { width = inner, height = self.preview_page }) or ""
     local overflow = type(lines) == "table" and math.max(0, #lines - self.preview_page) or 0
     if overflow < self.preview_top or (ctx.expanded and overflow <= 0) then
       overflow = M.overflow(lines, inner, self.preview_page)
       self.preview_top = math.min(self.preview_top, overflow)
     end
-    local heading = "Preview"
-    local scroll_hint
+    local heading, scroll = ui.span("Preview", "muted"), nil
     if ctx.expanded and item ~= nil then
-      heading = naive.str.truncate(self.matches[self.selected].label, inner)
+      heading = ui.span(naive.str.truncate(self.matches[self.selected].label, inner), "text", true)
       local mode = editing and "i" or "n"
       if overflow > 0 and self:mapping(mode, "<C-b>") == "preview_up"
           and self:mapping(mode, "<C-f>") == "preview_down" then
-        scroll_hint = { ui.span(" Ctrl-b/f", "text"), ui.span(" scroll ", "muted") }
+        scroll = { "Ctrl-b/f", "scroll" }
       end
     end
-    local preview = ui.frame {
-      ui.row {
-        ui.text("", { width = 1 }),
-        ui.text(lines, {
-          wrap = true, offset = self.preview_top, from_end = opts.preview_end,
-          on_scroll = function(step) self:scroll_preview(step * 3) end,
-        }),
-        ui.text("", { width = 1 }),
-      },
-      title = { ui.span(" " .. heading .. " ", ctx.expanded and "info" or "muted", ctx.expanded) },
-      footer = scroll_hint, style = "muted",
-    }
+    local content = ui.text(lines, {
+      wrap = true, offset = self.preview_top, from_end = opts.preview_end,
+      on_scroll = function(step) self:scroll_preview(step * 3) end,
+    })
     if side then
-      preview.width = size
-      view = ui.row { list, preview }
+      local divider = {}
+      for i = 1, height - 2 do divider[i] = { ui.span("│", "line") } end
+      view = ui.row {
+        list,
+        ui.column { ui.text("", { height = 1 }), ui.text(divider), ui.text("", { height = 1 }), width = 1 },
+        ui.card {
+          width = size - 1, margin = 1, title = { heading }, hints = { scroll },
+          ui.row { content, ui.text("", { width = 1 }) },
+        },
+      }
     else
-      preview.height = size
-      view = ui.column { list, preview }
+      if scroll then table.insert(hints, math.max(1, #hints), scroll) end
+      list.footer = { ui.span(("─"):rep(dialog_width - 2), "line") }
+      view = ui.column {
+        list,
+        ui.card { width = dialog_width, height = size, title = { heading }, hints = hints, inset = true, content },
+      }
     end
+  end
+  if pad > 0 then
+    view.height = height
+    view = ui.column { ui.text("", { height = pad }), view, ui.text("", { height = pad }) }
   end
   return { x = bounds.x, y = bounds.y, width = dialog_width, height = dialog_height, view = view }
 end

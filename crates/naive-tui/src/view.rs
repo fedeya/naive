@@ -1804,7 +1804,17 @@ pub(super) mod tests {
                     .collect();
                 let rows = usize::from(area.height - 4);
                 assert_eq!(text.matches("Item").count(), count.min(rows));
-                assert!(text.contains('├') && text.contains('┤'));
+                let buffer = term.backend().buffer();
+                let row = |y| {
+                    (area.x..area.right())
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                };
+                let hairline = "─".repeat(usize::from(area.width - 2));
+                assert_eq!(row(area.y + 2), format!(" {hairline} "));
+                assert!(
+                    !(area.y..area.bottom()).any(|y| row(y).contains(['│', '╭', '╯', '├', '┤']))
+                );
                 let cursor = term.get_cursor_position().unwrap();
                 assert!(area.contains(cursor));
                 if let Some(previous) = previous {

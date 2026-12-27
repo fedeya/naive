@@ -472,7 +472,7 @@ A key maps to a name in `picker.actions` or to a function that receives the pick
 
 Standard pickers fit within 64 columns and 16 rows. Short lists shrink to fit their items. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. The expanded session picker uses up to 112 columns and 24 rows. All layouts shrink on smaller screens and keep their size while filtering.
 
-For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the preview border.
+For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the margins around the preview. Set `pad = 1` for a blank row at the top and bottom of the picker, taken from its height.
 
 ```lua
 local picker = require("naive.ui.picker")
@@ -888,9 +888,10 @@ return function()
         lines[#lines + 1] = { ui.span(" " .. key .. "  ", "accent", true), ui.span(path) }
       end
       table.sort(lines, function(a, b) return a[1].text < b[1].text end)
+      local width = math.min(40, ctx.width)
       return {
-        width = math.min(40, ctx.width), height = #lines + 2,
-        view = ui.frame { ui.text(lines), title = " Jump to ", style = "accent" },
+        width = width, height = #lines + 2,
+        view = ui.card { ui.text(lines), width = width, title = "Jump to", hints = { { "q", "close" } } },
       }
     end,
   })
@@ -899,7 +900,8 @@ end
 
 `render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. On terminals that draw images, `cell` has the `width` and `height` of a cell in pixels. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. Build the view from `ui.row`, `ui.column` and these nodes.
 
-- `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
+- [`ui.card { child, width = ..., title = ..., status = ..., hints = { { "Enter", "open" }, { "q", "close" } } }`](../runtime/lua/naive/ui/card.lua) gives a dialog the same borderless surface as the bundled ones. It reserves the first row for the title and the last for the hints, plus one cell on each side. The last hint stays at the right edge. Hints that do not fit are dropped from the middle. Set `margin` to move the labels inward, `inset = true` to align the contents with them, and `pad = 1` to add a blank row at both ends. Override the `float` highlight to change the surface.
+- `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child. With `border = false` the labels and contents stay in the same cells and the border is left blank.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step, at)` receive the mouse. `at` has the pointer position `x`, `y` and the view's `width`, `height`, all in cells.
 - `ui.markdown(text, width, opts)` wraps Markdown for `ui.text`. Set `bold = true` or map highlight groups with `styles = { ["markdown.code"] = "info" }`. For custom presentation, `naive.markdown.layout(text, width)` returns the same underlying layout used by messages and previews. Every row of a heading has its level in `line.heading`, so a plugin can restyle sections, list them or jump between them. GitHub alerts such as `> [!WARNING]` use the groups `markdown.note`, `markdown.tip`, `markdown.important`, `markdown.warning` and `markdown.caution`.
 - `naive.syntax.highlight(text, language, width?)` returns styled lines without padding or backgrounds. Omit the width for an inline command, or pass a width to wrap code by grapheme after highlighting. Unknown languages produce plain text.
@@ -1294,7 +1296,7 @@ require("naive.defaults").setup {
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn until the user moves, even while the whole conversation fits, and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
 - Lua controls the outer placement of each group. The client controls its internal splits. Each leaf needs at least 12 columns and four rows. A split reserves one additional column or row between its children. When a resize leaves too little room, the group shows its selected leaf until it fits again.
-- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives all visible workspace and window dividers as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` when no area is focused. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (default `accent`) to show focus. With two windows the left window lights the top half of a vertical divider, and the right window lights the bottom half. With stacked windows the upper window lights the left half and the lower window lights the right half. With more windows the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A window group with a single visible window has no internal separator.
+- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives all visible workspace and window dividers as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` when no area is focused. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (a blend of `accent` and `border`) to show focus. A single divider stays neutral, since it touches both sides and the background already dims on the one without focus. With more dividers the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A window group with a single visible window has no internal separator.
 - `title` names the window in the status line. The host leaves headings to the Lua renderer. The default layout only shows a position label when reading earlier output, selecting turns or zooming. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
 ### Resizable workspace regions
@@ -1771,7 +1773,7 @@ Run `:colorscheme` to preview a scheme as you move with the arrow keys or filter
 
 The short names `rose-pine`, `catppuccin` and `tokyonight` select Main, Mocha and Night respectively. `dawn` selects `rose-pine-dawn`. The picker and `naive.colorscheme()` use the full names.
 
-The three ports use the resolved highlights from Neovim 0.12.6 with default plugin settings. The base, panel, surface and selection use the backgrounds of `Normal`, `StatusLine`, `CursorLine` and `Visual`. Diffs use `DiffAdd` and `DiffDelete`. Syntax uses Tree-sitter groups such as `@keyword` and `@string`. Naive maps its own controls and accents to the palettes. The colors ship with Naive and require no Neovim installation.
+The three ports use the resolved highlights from Neovim 0.12.6 with default plugin settings. The base, panel, surface and selection use the backgrounds of `Normal`, `StatusLine`, `CursorLine` and `Visual`, except that Rosé Pine takes its panel from the palette's darker `_nc` background so the sidebar stays distinct after dimming. Dialogs use the `float` highlight, lifted from the base toward the text in dark schemes and toward white in light ones. Diffs use `DiffAdd` and `DiffDelete`. Syntax uses Tree-sitter groups such as `@keyword` and `@string`. Naive maps its own controls and accents to the palettes. The colors ship with Naive and require no Neovim installation.
 
 A live choice lasts for the workspace. To set your startup scheme, put this in `init.lua`:
 

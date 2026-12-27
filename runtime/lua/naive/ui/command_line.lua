@@ -63,34 +63,50 @@ return function(complete)
     } },
     render = function(ctx)
       local columns = math.max(3, math.min(70, ui.cells(0.8, ctx.width)))
-      local page = math.max(1, math.min(8, ui.cells(0.35, ctx.height), ctx.height - 6, #items))
+      local roomy = ctx.height >= 20
+      local page = math.max(1, math.min(roomy and 7 or 8, ui.cells(0.35, ctx.height), ctx.height - 6, #items))
       top = math.max(1, math.min(top, selected, #items - page + 1), selected - page + 1)
       local last = math.min(#items, top + page - 1)
       local label_width = 0
-      for i = top, last do label_width = math.max(label_width, width(items[i].label)) end
-      label_width = math.min(label_width, math.max(1, columns - 6))
+      for i = top, last do
+        label_width = math.max(label_width, width(items[i].label))
+      end
+      label_width = math.min(label_width, math.max(1, columns - 8))
       ---@type Naive.StyledLine[]
       local rows = {}
       for i = top, last do
         local item = items[i]
         local label = naive.str.truncate(item.label, label_width)
-        rows[#rows + 1] = {
+        local shortcut = item.shortcut or ""
+        local room = math.max(0, columns - label_width - 8)
+        if width(shortcut) + 12 > room then shortcut = "" end
+        local detail = naive.str.truncate(item.detail or "", room - (shortcut == "" and 0 or width(shortcut) + 2))
+        local row = {
           ui.span(i == selected and "▌" or " ", "accent"),
           ui.span(item.current and "● " or "  ", "info"),
           ui.span(label, "text", i == selected),
           ui.span(string.rep(" ", label_width - width(label) + 2)),
-          ui.span(item.detail, "muted"),
+          ui.span(detail, "muted"),
           background = i == selected and "selected" or nil,
         }
+        if shortcut ~= "" then
+          local gap = room - width(detail) - width(shortcut)
+          row[#row + 1] = ui.span(string.rep(" ", gap) .. shortcut, i == selected and "text" or "muted")
+        end
+        rows[#rows + 1] = row
       end
       if #rows == 0 then rows[1] = { ui.span("   " .. (empty or "No matches"), "muted") } end
       local action = items[selected] and items[selected].run and "run" or "select"
       return {
-        width = columns, height = page + 4, y = math.max(0, ctx.height // 6),
-        view = ui.frame {
+        width = columns, height = page + (roomy and 5 or 4), y = math.max(0, ctx.height // 6),
+        view = ui.card {
+          width = columns,
+          title = "Commands",
+          status = ("%d/%d"):format(math.min(selected, #items), #items),
+          hints = { { "Enter", action }, { "Tab", "complete" }, { "Esc", "close" } },
           ui.column {
             ui.row {
-              ui.text({ { ui.span(" :", "accent", true) } }, { width = 2 }),
+              ui.text({ { ui.span(" : ", ctx.mode == "insert" and "accent" or "info", true) } }, { width = 3 }),
               ui.field { placeholder = "Type a command…" },
               height = 1,
             },
@@ -99,15 +115,8 @@ return function(complete)
               on_click = function(row) choose(top + row - 1, true) end,
               on_scroll = move,
             }),
+            ui.text("", { height = roomy and 1 or 0 }),
           },
-          title = { ui.span(" Commands ", "info", true) },
-          status = { ui.span((" %d/%d "):format(math.min(selected, #items), #items), "muted") },
-          footer = {
-            ui.span(" Tab ", "text"), ui.span("complete  ", "muted"),
-            ui.span("Enter ", "text"), ui.span(action .. "  ", "muted"),
-            ui.span("Esc ", "text"), ui.span("close ", "muted"),
-          },
-          style = ctx.mode == "insert" and "accent" or "info",
         },
       }
     end,

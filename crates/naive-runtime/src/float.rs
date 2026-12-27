@@ -270,6 +270,7 @@ fn parse(
                 status: label(&node, "status")?,
                 footer: label(&node, "footer")?,
                 style: node.get::<Option<String>>("style")?.unwrap_or_default(),
+                border: node.get::<Option<bool>>("border")?.unwrap_or(true),
             };
             View::Frame((frame, Target::default()), Box::new(child))
         }

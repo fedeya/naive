@@ -22,7 +22,7 @@ local function rose_pine(c)
   return {
     background = c.background,
     colors = {
-      base = c.base, panel = c.surface, surface = c.overlay, selection = c.visual,
+      base = c.base, panel = c.nc, surface = c.overlay, selection = c.visual,
       text = c.text, muted = c.subtle, accent = c.background == "light" and c.pine or c.rose,
       special = c.iris, info = c.foam, success = c.leaf, warning = c.gold, error = c.love,
     },
@@ -59,13 +59,13 @@ end
 return {
   naive = {
     colors = {
-      base = "#16151d", panel = "#1f1e29", surface = "#24232f", selection = "#393149",
+      base = "#16151d", panel = "#0f0e14", surface = "#24232f", selection = "#393149",
       text = "#e2e3ec", muted = "#979bb1", accent = "#6be5bb", special = "#c1a3ff",
       info = "#85c6ff", warning = "#ffc476", success = "#6be5bb", error = "#ff8791",
       border = "#3f4352",
     },
     highlights = {
-      composer = { bg = "#2f2e3c" }, code = { bg = "#20202d" },
+      float = { bg = "#21202c" }, composer = { bg = "#2f2e3c" }, code = { bg = "#20202d" },
       ["diff.added"] = { bg = "#18332b" }, ["diff.removed"] = { bg = "#3e212a" },
       ["statusline.git"] = { fg = "#ebbcba", bg = "#343047" },
     },
@@ -110,19 +110,19 @@ return {
   },
   ["rose-pine-dawn"] = rose_pine {
     background = "light",
-    base = "#faf4ed", surface = "#fffaf3", overlay = "#f2e9e1", visual = "#eae2e3",
+    base = "#faf4ed", nc = "#f8f0e7", overlay = "#f2e9e1", visual = "#eae2e3",
     text = "#464261", subtle = "#797593", rose = "#d7827e", pine = "#286983",
     foam = "#56949f", leaf = "#6d8f89", gold = "#ea9d34", love = "#b4637a",
     add = "#d9e1dd", delete = "#ecd7d6", iris = "#907aa9",
   },
   ["rose-pine-main"] = rose_pine {
-    base = "#191724", surface = "#1f1d2e", overlay = "#26233a", visual = "#332d41",
+    base = "#191724", nc = "#16141f", overlay = "#26233a", visual = "#332d41",
     text = "#e0def4", subtle = "#908caa", rose = "#ebbcba", pine = "#31748f",
     foam = "#9ccfd8", leaf = "#95b1ac", gold = "#f6c177", love = "#eb6f92",
     add = "#333c48", delete = "#43293a", iris = "#c4a7e7",
   },
   ["rose-pine-moon"] = rose_pine {
-    base = "#232136", surface = "#2a273f", overlay = "#393552", visual = "#3b3551",
+    base = "#232136", nc = "#1f1d30", overlay = "#393552", visual = "#3b3551",
     text = "#e0def4", subtle = "#908caa", rose = "#ea9a97", pine = "#3e8fb0",
     foam = "#9ccfd8", leaf = "#95b1ac", gold = "#f6c177", love = "#eb6f92",
     add = "#3b4456", delete = "#4b3148", iris = "#c4a7e7",

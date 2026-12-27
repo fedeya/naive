@@ -96,6 +96,26 @@ t.describe("Picker", function()
     t.eq(5, app:dialog(80, 32).selected)
   end)
 
+  t.it("takes vertical padding from the picker height", function(app)
+    local layout = { width = 0.8, height = 20, preview = "right", preview_size = 0.25, pad = 1 }
+    require("naive.ui.picker").layout = function() return layout end
+    items = {}
+    for i = 1, 30 do items[i] = tostring(i) end
+    local preview
+    options = { preview = function(item, size)
+      preview = size
+      return item
+    end }
+    app:feed("P")
+    local side = app:dialog(120, 40)
+    t.eq({ 20, 14 }, { side.height, #side.rows })
+    t.eq({ width = 20, height = 16 }, preview)
+    layout.preview, layout.preview_size = "below", 8
+    local below = app:dialog(120, 40)
+    t.eq({ 20, 6 }, { below.height, #below.rows })
+    t.eq({ width = 92, height = 6 }, preview)
+  end)
+
   t.it("measures wrapping only when it can affect preview scrolling", function(app)
     local picker = require("naive.ui.picker")
     local overflow, calls = picker.overflow, 0
