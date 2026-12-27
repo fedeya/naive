@@ -6,12 +6,14 @@ use store::Store;
 pub(super) struct Point {
     pub row: usize,
     pub byte: usize,
+    strip: Option<usize>,
 }
 impl Point {
     pub fn read(t: Table) -> Result<Self> {
         Ok(Self {
             row: t.get::<usize>("index")? - 1,
             byte: t.get("byte")?,
+            strip: None,
         })
     }
 }
@@ -20,6 +22,7 @@ impl Layout {
         Point {
             row,
             byte: self.row(row).1.byte,
+            strip: None,
         }
     }
     pub fn key(&self, row: usize) -> i64 {
@@ -79,6 +82,7 @@ impl Layout {
         Some(Point {
             row: row + offset,
             byte,
+            strip: None,
         })
     }
     fn restore(&self, old: &Self, point: &Point) -> Option<Point> {
@@ -89,7 +93,11 @@ impl Layout {
             }
             let offset = self.source.offset(point.row, point.byte)?;
             let (row, byte) = self.source.position(offset);
-            return Some(Point { row, byte });
+            return Some(Point {
+                row,
+                byte,
+                strip: None,
+            });
         }
         let (p, r) = old.row(point.row);
         self.locate(
@@ -127,12 +135,42 @@ impl Layout {
         let last = self.source.lines().checked_sub(1)?;
         Some((self.start(self.source.first_row(last)), Some("after")))
     }
+    fn viewport_start(&self, row: usize) -> Point {
+        let mut point = self.start(row);
+        let (part, r) = self.row(row);
+        if part.item.words && point.byte > 0 && r.row_index.is_none() && part.item.table.is_none() {
+            let text = &part.item.lines[r.line].text;
+            let spaces = r.text.len() - r.text.trim_start().len();
+            if spaces < r.text.len()
+                && text
+                    .get(point.byte..point.byte + spaces)
+                    .is_some_and(|s| s.trim().is_empty())
+            {
+                point.byte += spaces;
+            }
+        }
+        point
+    }
+
     fn restore_top(&self, old: &Self, point: &Point) -> Option<Point> {
         let (part, start, _) = old.source.segment(point.row);
         let item = &old.parts[part].item;
         if let Some(&i) = self.ids.get(&item.id) {
             let row = point.row - start;
             let base = self.source.segment_start(i).0;
+            if item.table.is_some() && self.parts[i].item == old.parts[part].item {
+                let source = &old.parts[part].source;
+                let next = &self.parts[i].source;
+                let line = source.line_number(row);
+                let relative = row as isize - source.first_row(line) as isize;
+                if let Some(mapped) = next.first_row(line).checked_add_signed(relative)
+                    && mapped < next.rows()
+                    && next.line_number(mapped) == line
+                    && source.row_column(row, point.byte).is_none()
+                {
+                    return Some(self.start(base + mapped));
+                }
+            }
             if row < old.parts[part].source.first_row(0) && row < self.parts[i].source.first_row(0)
             {
                 return Some(self.start(base + row));
@@ -142,6 +180,19 @@ impl Layout {
             {
                 return Some(self.start(base + self.parts[i].rows.len() - remaining));
             }
+        }
+        if let (part, row) = old.row(point.row)
+            && let Some(strip) = row.row_index
+        {
+            let strip = point.strip.unwrap_or(strip);
+            let mut restored = self.locate(
+                &part.item.id,
+                &part.item.lines[row.line].id,
+                point.byte,
+                strip - 1,
+            )?;
+            restored.strip = Some(strip);
+            return Some(restored);
         }
         self.restore(old, point)
     }
@@ -459,8 +510,12 @@ impl Reader {
             let limit = source
                 .offset(source.first_row(end), source.text(end).len())
                 .unwrap_or_default();
-            let (row, _) = source.position(offset.min(limit));
-            target = Some(layout.start(base + row));
+            let (row, byte) = source.position(offset.min(limit));
+            target = Some(Point {
+                row: base + row,
+                byte,
+                strip: None,
+            });
         }
         let initial = opts.get::<Option<bool>>("follow")?;
         let mut follow = old
@@ -483,6 +538,7 @@ impl Reader {
         if let Some(v) = pending.and_then(|p| p.follow) {
             follow = v
         }
+        let target_is_absent = target.is_none();
         let count = layout.source.rows();
         let last = count.saturating_sub(height);
         let mut scrolling = wheel != 0;
@@ -490,11 +546,17 @@ impl Reader {
         let mut still = !moved;
         if count > 0 {
             let restore = |p: &Point| layout.restore(prior?, p);
-            let previous = saved
+            let mut previous = saved
                 .map_or_else(|| old.and_then(|r| r.top.as_ref()), |s| s.top.as_ref())
                 .and_then(|p| layout.restore_top(prior?, p));
             let mut start = previous.as_ref().map_or(0, |p| p.row.min(last));
-            let current = state.cursor.as_ref().and_then(restore);
+            let current = state.cursor.as_ref().and_then(|point| {
+                if !moved && state.anchor.is_none() && prior?.row(point.row).1.row_index.is_none() {
+                    layout.restore_top(prior?, point)
+                } else {
+                    restore(point)
+                }
+            });
             let held = current.clone();
             let mut mark = state.anchor.as_ref().and_then(restore);
             if let (Some(c), Some(a), Some(before), Some(x), Some(y)) =
@@ -518,6 +580,7 @@ impl Reader {
             } else if let Some(t) = target {
                 if top_offset.is_some() {
                     start = t.row.min(last);
+                    previous = Some(t.clone());
                 }
                 mark = None;
                 t
@@ -556,7 +619,15 @@ impl Reader {
             }
             if reveal.is_some() || mark.is_some() && (scrolling || !moved && scrolled) {
                 scrolling = true
-            } else if scrolling {
+            } else if scrolling
+                || (!moved
+                    && !follow
+                    && mark.is_none()
+                    && target_is_absent
+                    && old.is_some_and(|r| {
+                        !r.explicit && (r.layout.width != width || r.layout.cell != cell)
+                    }))
+            {
                 let visible = pos.row.clamp(start, start + height - 1);
                 if visible != pos.row {
                     pos = layout.start(visible)
@@ -582,7 +653,7 @@ impl Reader {
             top = Some(
                 previous
                     .filter(|p| p.row == start)
-                    .unwrap_or_else(|| layout.start(start)),
+                    .unwrap_or_else(|| layout.viewport_start(start)),
             );
             still &= held.as_ref() == Some(&pos);
             state.cursor = Some(pos);
@@ -897,13 +968,6 @@ impl UserData for Reader {
                 .transpose()
         });
         m.add_method("row", |lua, r, i: usize| r.row_table(lua, i));
-        m.add_method("rows", |lua, r, ()| {
-            let t = lua.create_table()?;
-            for i in 1..=r.layout.source.rows() {
-                t.raw_push(r.row_table(lua, i)?)?
-            }
-            Ok(t)
-        });
         m.add_method("first", |_, r, id: String| {
             Ok(r.layout
                 .ids

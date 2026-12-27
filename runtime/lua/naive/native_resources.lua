@@ -15,7 +15,17 @@ return function(resources)
   resources.register("conversation", {
     open = session_resource("conversation"),
     title = "Agent",
-    render = surface,
+    render = function(win)
+      for _, session in ipairs(win.context.sessions) do
+        if session.conversation == win.resource and session.ready then
+          return require("naive.history")({
+            window = win, session = session, sessions = win.context.sessions,
+          }, { footer = naive.transcript.footer })
+        end
+      end
+      win.view = nil
+      return surface(win)
+    end,
   })
 
   resources.register("draft", {

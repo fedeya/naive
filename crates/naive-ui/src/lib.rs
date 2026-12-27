@@ -35,56 +35,6 @@ impl Default for Appearance {
     }
 }
 
-/// One turn in display order. Source zero refers to the original prompt.
-pub enum TranscriptBlock {
-    Item(usize),
-    Text(Rc<TranscriptText>),
-    /// Preformatted rows from a plugin. Each occupies one terminal line.
-    Lines {
-        id: usize,
-        lines: Rc<[Line]>,
-    },
-    Fold {
-        id: usize,
-        summary: Rc<[Span]>,
-        children: Vec<TranscriptBlock>,
-    },
-}
-
-/// Text that Lua adds to a turn.
-pub struct TranscriptText {
-    pub id: usize,
-    pub text: String,
-    pub format: ToolBody,
-    /// Color of a line on the left, if any.
-    pub guide: Option<String>,
-}
-
-/// Which blocks a window shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct TranscriptView {
-    /// The Lua state that numbers the functions below.
-    pub runtime: u64,
-    /// Pixel dimensions used to measure inline images.
-    pub cell: Option<(u16, u16)>,
-    /// Changes with the function that chooses the blocks.
-    pub version: u64,
-    /// Whether to ask Lua. Otherwise every item shows in its original order.
-    pub custom: bool,
-    /// Changes with the function that finds click targets. Zero without one.
-    pub actions: u64,
-    /// Whether that function only depends on the message, not on the window.
-    pub shared_actions: bool,
-}
-
-/// A folded tool can preview the latest result while its turn is active.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ToolMode {
-    Folded,
-    LivePreview,
-    Expanded,
-}
-
 #[derive(Clone, Copy)]
 pub struct KeyPreview<'a> {
     pub prefix: &'a str,
@@ -136,51 +86,6 @@ pub trait Workspace {
         height: u16,
         prefix: Option<KeyPreview>,
     ) -> (Vec<FloatView>, Option<std::time::Duration>);
-
-    /// The blocks that a window shows. A new version invalidates cached turns.
-    fn transcript_view(&self, window: PanelId) -> TranscriptView;
-
-    /// Fixed, interactive lines below each conversation viewport.
-    fn transcript_footer(
-        &mut self,
-        app: &App,
-        window: PanelId,
-        width: u16,
-        height: u16,
-    ) -> StyledText;
-
-    fn transcript_blocks(
-        &self,
-        window: PanelId,
-        turn: &naive_client::Turn,
-        index: usize,
-        width: u16,
-    ) -> Vec<TranscriptBlock>;
-
-    /// The blocks that Lua shows in place of an item, or none to draw it as usual.
-    fn transcript_item(
-        &self,
-        turn: &naive_client::Turn,
-        source: usize,
-        width: u16,
-    ) -> Option<Vec<TranscriptBlock>>;
-
-    /// Describe a visible tool header. Bodies stay in the native text layout.
-    fn transcript_summary(
-        &self,
-        item: &naive_client::Item,
-        mode: ToolMode,
-        width: u16,
-    ) -> Option<Vec<Span>>;
-
-    /// How to display the text of an item. Read once per revision.
-    fn transcript_format(&self, kind: &str) -> TextFormat;
-
-    /// Sorted, disjoint byte ranges in the original message.
-    fn transcript_actions(&self, kind: &str, text: &str) -> Vec<TextAction>;
-
-    /// Select a formatter without sending the output to Lua.
-    fn transcript_body(&self, item: &naive_client::Item, mode: ToolMode, width: usize) -> ToolBody;
 }
 
 /// Painted in order, so a frame comes before the views inside it.
@@ -258,7 +163,6 @@ pub struct Pane {
     pub text: Option<StyledText>,
     pub id: PanelId,
     pub bounds: Bounds,
-    pub list: Option<List>,
     pub document: Option<DocumentView>,
     pub input: Option<InputView>,
 }
@@ -309,27 +213,6 @@ impl InputView {
             + u16::from(self.bottom)
             + u16::from(self.footer.is_some())
     }
-}
-
-#[derive(Clone)]
-pub struct List {
-    pub heading: Option<String>,
-    pub button: Option<String>,
-    pub row_height: u16,
-    pub rows: Vec<Row>,
-    pub navigation: Option<Navigation>,
-}
-
-#[derive(Clone)]
-pub struct Row {
-    pub key: ItemId,
-    pub background: Option<String>,
-    pub lines: Vec<Line>,
-    pub active: bool,
-    /// Inside the visual selection.
-    pub marked: bool,
-    pub selection: Option<std::ops::Range<u16>>,
-    pub cursor: Option<std::ops::Range<u16>>,
 }
 
 #[derive(Clone)]
@@ -391,44 +274,6 @@ pub struct Navigation {
     pub down: ItemId,
     pub first: ItemId,
     pub last: ItemId,
-    pub half_page_up: ItemId,
-    pub half_page_down: ItemId,
-    pub page_up: ItemId,
-    pub page_down: ItemId,
-}
-
-impl Navigation {
-    pub fn window(
-        keys: &[ItemId],
-        index: usize,
-        capacity: usize,
-        cursor_row: Option<usize>,
-    ) -> Option<(Self, std::ops::Range<usize>)> {
-        if capacity == 0 || keys.is_empty() {
-            return None;
-        }
-        let index = index.min(keys.len() - 1);
-        let up = |step| keys[index.saturating_sub(step)].clone();
-        let down = |step| keys[index.saturating_add(step).min(keys.len() - 1)].clone();
-        let half = (capacity / 2).max(1);
-        let start = index
-            .saturating_sub(cursor_row.unwrap_or(capacity / 2).min(capacity - 1))
-            .min(keys.len().saturating_sub(capacity));
-        Some((
-            Self {
-                selected: keys[index].clone(),
-                up: up(1),
-                down: down(1),
-                first: keys[0].clone(),
-                last: keys[keys.len() - 1].clone(),
-                half_page_up: up(half),
-                half_page_down: down(half),
-                page_up: up(capacity),
-                page_down: down(capacity),
-            },
-            start..(start + capacity).min(keys.len()),
-        ))
-    }
 }
 
 /// Byte offsets and visible slices shared by draft measurement and painting.
@@ -457,28 +302,4 @@ pub fn draft_rows(text: &str, columns: u16) -> impl Iterator<Item = (usize, &str
         }
         Some((start, &text[start..]))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn list_jumps_use_display_order_and_clamp_to_the_ends() {
-        let keys = ["z", "a", "y", "b", "x", "c"].map(|s| ItemId::Text(s.into()));
-        let (nav, visible) = Navigation::window(&keys, 2, 4, None).unwrap();
-        assert_eq!(visible, 0..4);
-        assert_eq!(nav.first, keys[0]);
-        assert_eq!(nav.last, keys[5]);
-        assert_eq!(nav.half_page_up, keys[0]);
-        assert_eq!(nav.half_page_down, keys[4]);
-        assert_eq!(nav.page_up, keys[0]);
-        assert_eq!(nav.page_down, keys[5]);
-
-        let (nav, _) = Navigation::window(&keys, 2, 1, None).unwrap();
-        assert_eq!(nav.half_page_up, nav.up);
-        assert_eq!(nav.half_page_down, nav.down);
-        assert!(Navigation::window(&keys, 0, 0, None).is_none());
-        assert!(Navigation::window(&[], 0, 4, None).is_none());
-    }
 }

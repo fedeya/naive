@@ -28,9 +28,12 @@ case("a resize that moves an end of the selection cancels", 210, function(app, p
   press("Gkvit")
   app:lua([[
     function shown()
-      for _, row in ipairs(naive.ui.selection().all) do
-        if row.item == "log" then return #row.text end
-      end
+      local length
+      assert(naive.ui.document_action(naive.ui.cursor().list,function(ctx)
+        local a,z=ctx.document:item_bounds("log")
+        length=#ctx.document:slice(a,z)
+      end))
+      return length
     end
     before = shown()
   ]])
@@ -49,11 +52,8 @@ for _, keys in ipairs { "y", "oy", "ooy" } do
   case("an image that changes height keeps the export for " .. keys, 180, function(app, press)
     app:lua([[
       function strips()
-        local count = 0
-        for _, row in ipairs(naive.ui.selection().all) do
-          if row.item == "photo" then count = count + 1 end
-        end
-        return count
+        local key=naive.ui.cursor().list
+        return naive.ui.document_row(key,"after").y-naive.ui.document_row(key,"photo").y
       end
     ]])
     press("ggvit")

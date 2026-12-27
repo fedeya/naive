@@ -57,9 +57,7 @@ impl Panel {
 
 #[derive(Default)]
 pub struct ListState {
-    pub(crate) shortcuts: Vec<String>,
     pub document: Option<i64>,
-    pub(crate) visual_keys: Vec<String>,
     pub cursor: Option<ItemId>,
     /// The other end of a visual selection.
     pub anchor: Option<ItemId>,
@@ -69,8 +67,6 @@ pub struct ListState {
     pub row: usize,
     /// Pending wheel movement. Some(0) keeps the row on subsequent draws.
     pub wheel: Option<isize>,
-    active: Option<ItemId>,
-    follow_active: bool,
 }
 
 #[derive(Default)]
@@ -308,27 +304,9 @@ impl Panels {
             .map(|(id, _)| id)
     }
 
-    pub fn list(
-        &mut self,
-        key: &str,
-        title: String,
-        active: Option<ItemId>,
-        follow_active: bool,
-        shortcuts: Vec<String>,
-    ) -> PanelId {
+    pub fn document_panel(&mut self, key: &str, title: String) -> PanelId {
         let (id, panel) = self.view(key, title, |p| p.list.is_some());
-        let previous = panel
-            .list
-            .take()
-            .filter(|old| !follow_active || old.active == active);
-        panel.list = Some(ListState {
-            shortcuts,
-            document: None,
-            visual_keys: Vec::new(),
-            active,
-            follow_active,
-            ..previous.unwrap_or_default()
-        });
+        panel.list.get_or_insert_default();
         id
     }
 
@@ -336,13 +314,11 @@ impl Panels {
         &mut self,
         id: PanelId,
         generation: i64,
-        visual_keys: Vec<String>,
         cursor: Option<ItemId>,
         anchor: Option<ItemId>,
     ) {
         if let Some(list) = self.list_mut(id) {
             list.document = Some(generation);
-            list.visual_keys = visual_keys;
             list.cursor = cursor;
             list.anchor = anchor;
             list.wheel = None;
@@ -476,17 +452,6 @@ impl Panels {
     pub(crate) fn focus(&mut self, id: PanelId) -> bool {
         if id == self.focused || !self.focusable(id) {
             return false;
-        }
-        if let Some(list) = self
-            .registry
-            .entries
-            .get_mut(&self.focused)
-            .and_then(|p| p.list.as_mut())
-            && list.follow_active
-        {
-            list.cursor = list.active.clone();
-            list.wheel = None;
-            list.anchor = None;
         }
         self.focused = id;
         true

@@ -1,31 +1,37 @@
 local t = require("test")
 local ui = require("naive.ui")
 
-t.it("builds a test report with local keys, nested folds and named targets", function()
-  local expanded = { suite = true }
-  local function report()
-    local buffer = ui.buffer { expanded = expanded }
-    buffer:fold("suite", "Unit tests", function()
-      buffer:append({ "3 passed", "1 failed" })
-      buffer:fold("failure", "Missing output", function()
-        local item = buffer:line("Expected 42", { id = "assertion" })
-        buffer:mark("first error", item)
-      end)
-    end)
-    buffer:map("]e", function() return buffer:resolve("first error") end)
-    return buffer:view { key = "results" }
+t.it("builds a test report with local keys, nested folds and named targets", function(app)
+  app:open("/work/tests")
+  local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},"report")
+  local function row(id,text,parent,closed)
+    return {id=id,parent=parent,folded=closed,lines={{id="row",text=text}}}
   end
-  local view = report()
-  t.eq(4, #view.items)
-  t.eq("suite", view.items[4].parent)
-  assert(not view.keys["]e"]())
-  t.eq("failure", view.on_activate(view.items[4]))
-  view = report()
-  t.eq("assertion", view.keys["]e"]())
-  t.eq("failure", view.items[5].parent)
-  t.eq("Expected 42", view.render(view.items[5])[1][1].text)
-  view.on_activate(view.items[1])
-  t.eq(1, #report().items)
+  b:replace{row("suite","Unit tests",nil,false),row("ok","3 passed","suite"),
+    row("fail","1 failed","suite"),row("failure","Missing output","suite",true),
+    row("assertion","Expected 42","failure")}
+  naive.keymap.set("n","]e",function(ctx)
+    local first=ctx.document:item_bounds("assertion")
+    if first then ctx.reader:move(first) end
+  end,{buffer=b})
+  ui.root(function() return ui.document{key="results",buffer=b} end)
+  t.eq({"suite","ok","fail","failure"},app:list_ids("results"))
+  app:feed("]e")
+  app:panes(100,24)
+  t.eq("suite",ui.document_state("results").cursor.item)
+  app:feed("G")
+  app:panes(100,24)
+  app:feed("za")
+  t.eq({"suite","ok","fail","failure","assertion"},app:list_ids("results"))
+  app:feed("]e")
+  app:panes(100,24)
+  app:feed("yy")
+  t.eq("Expected 42",naive.registers.get().text)
+  app:panes(100,24)
+  app:feed("gg")
+  app:panes(100,24)
+  app:feed("za")
+  t.eq({"suite"},app:list_ids("results"))
 end)
 
 t.it("highlights plain snippets and styles Markdown without requiring a list", function()

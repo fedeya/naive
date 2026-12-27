@@ -280,6 +280,9 @@ return function(lent, request)
     win.view = function(_, document)
       assert(render, "call win:view() once per window")
       local draw = render
+      if not document and win.resource.kind == "conversation" then
+        return draw(win)
+      end
       win.view, render = nil, nil
       if document then
         assert(document.kind == "document" and document.buffer.resource == win.resource, "expected a document of this resource")

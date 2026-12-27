@@ -20,11 +20,12 @@ fn image_rows_project_each_readers_cell_into_the_drawn_strips() {
         local ui = naive.ui
         local image = { width = 400, height = 400, columns = 1, rows = 2, rgba = "/wAA/wAA//8=" }
         local function reader(key, strips)
-          return ui.list {
-            key = key, items = { { id = "image" } }, row_height = #strips,
-            render = function() return strips end,
-            on_activate = function() end,
-          }
+          local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},key)
+          return ui.document{key=key,buffer=b,prepare=function()
+            local items={}
+            for i=1,#strips do items[i]={id=tostring(i),lines={{id="row",text=""}}} end
+            b:replace(items)
+          end,decorate=function(pos) return strips[tonumber(pos.item)] end}
         end
         ui.root(function()
           return ui.row {
@@ -41,10 +42,10 @@ fn image_rows_project_each_readers_cell_into_the_drawn_strips() {
     let panes = runtime.compose(&mut app, 78, 10);
     assert_eq!(panes.len(), 2);
     for (pane, (cell, width)) in panes.iter().zip([((10, 24), 24), ((1, 2), 20)]) {
-        let lines = &pane.list.as_ref().unwrap().rows[0].lines;
+        let lines = &pane.document.as_ref().unwrap().rows;
         assert_eq!(lines.len(), 10);
         for (index, line) in lines.iter().enumerate() {
-            let (column, strip) = &line.graphics[0];
+            let (column, strip) = &line.line.graphics[0];
             assert_eq!(*column, 0);
             assert_eq!(strip.cell, cell);
             assert_eq!(strip.cells.len(), width);
@@ -182,7 +183,7 @@ fn text_expressions_leave_workspace_bindings_to_their_own_modes() {
 }
 
 #[test]
-fn replacing_text_targets_retires_indexed_callbacks_in_both_modes() {
+fn replacing_draft_targets_retires_callbacks_in_both_modes() {
     use naive_client::modal::{Mode, Shape, Surface, Target};
 
     let config = parse(
@@ -190,7 +191,7 @@ fn replacing_text_targets_retires_indexed_callbacks_in_both_modes() {
         local map = naive.keymap.set
         local modes = {"x","o"}
         for _, key in ipairs({"J","K","L","M"}) do
-            map(modes, key, function() return 1,1 end)
+            map(modes, key, function() return 1,1 end,{scope="draft"})
         end
         map(modes, "J", "w")
         map(modes, "K", function() return "w" end, {expr=true})
@@ -199,7 +200,8 @@ fn replacing_text_targets_retires_indexed_callbacks_in_both_modes() {
     )
     .unwrap();
     let modal = config.keymap.modal.unwrap();
-    for surface in [Surface::Workspace, Surface::List] {
+    {
+        let surface = Surface::Draft { empty: false };
         for (mode, prefix) in [(Mode::Normal, "y"), (Mode::Visual(Shape::Line), "")] {
             let mapped = |key| {
                 modal

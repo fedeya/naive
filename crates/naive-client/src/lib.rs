@@ -227,7 +227,6 @@ pub enum Command {
     NewSession,
     Float(FloatId, FloatAction),
     Callback(usize),
-    TranscriptAction(SessionId, std::sync::Arc<str>),
     /// Text selected on screen. Empty when the selection was abandoned.
     SelectText(String),
     Modal(ModalAction, Option<TextSelection>),
@@ -299,7 +298,6 @@ pub enum Command {
 pub enum UiEvent {
     SelectDocument(PanelId, Box<DocumentSelection>),
     Selected(String),
-    TranscriptAction(std::sync::Arc<str>),
     Activate(PanelId, Option<ItemId>, Option<u16>),
     ListKey(PanelId, String),
     ReaderAction(u64),
@@ -2387,11 +2385,6 @@ impl App {
             Command::SelectItem(panel, key) => {
                 if let Some(list) = self.panels.list_mut(panel) {
                     list.cursor = Some(key);
-                }
-            }
-            Command::TranscriptAction(session, value) => {
-                if self.current().is_some_and(|s| s.id == session) {
-                    return Effect::Ui(UiEvent::TranscriptAction(value));
                 }
             }
             Command::SelectText(text) if text.trim().is_empty() => {}

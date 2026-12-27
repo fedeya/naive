@@ -1,5 +1,8 @@
-use crate::{input::Hits, palette::Palette};
-use naive_client::{Command, PanelId};
+use crate::{
+    input::{Hits, Scroll, WHEEL, wheel_steps},
+    palette::Palette,
+};
+use naive_client::{Binding, Command, ItemId, PanelId};
 use naive_ui::DocumentView;
 use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
 
@@ -19,7 +22,7 @@ pub fn draw(
         naive_client::Binding::ToggleFold,
         Command::ListKey(panel, "za".into(), Some(view.generation)),
     ));
-    crate::list::navigation(hits, panel, nav, area, 1, Some(view.generation));
+    navigation(hits, panel, nav, area, view.generation);
     let area = area.inner(ratatui::layout::Margin::new(view.margin, 0));
     let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
@@ -66,4 +69,50 @@ pub fn draw(
             .push((rect, Command::Activate(panel, Some(row.key.clone()))));
         hits.documents.push((panel, rect, row.geometry.clone()));
     }
+}
+
+fn navigation(
+    hits: &mut Hits,
+    panel: PanelId,
+    nav: &naive_ui::Navigation,
+    area: Rect,
+    generation: i64,
+) {
+    let select = |key: &ItemId| Command::SelectItem(panel, key.clone());
+    let enter = Command::ListKey(panel, "<CR>".into(), Some(generation));
+    hits.enter.push((panel, enter));
+    for (binding, target) in [
+        (Binding::Up, &nav.up),
+        (Binding::Down, &nav.down),
+        (Binding::FirstBlock, &nav.first),
+    ] {
+        hits.bindings.push((panel, binding, select(target)));
+    }
+    for (binding, keys) in [
+        (Binding::ScrollUp, "<C-u>"),
+        (Binding::ScrollDown, "<C-d>"),
+        (Binding::PageUp, "<C-b>"),
+        (Binding::PageDown, "<C-f>"),
+    ] {
+        let command = Command::ListKey(panel, keys.into(), Some(generation));
+        hits.bindings.push((panel, binding, command));
+    }
+    let wheel = |direction: isize| {
+        let height = area.height;
+        let items = WHEEL;
+        wheel_steps(height)
+            .map(|n| Command::ScrollList(panel, direction * (n * items) as isize))
+            .collect()
+    };
+    hits.scrolls.push((
+        panel,
+        Scroll {
+            area,
+            up: select(&nav.up),
+            down: select(&nav.down),
+            wheel_up: wheel(-1),
+            wheel_down: wheel(1),
+            end: select(&nav.last),
+        },
+    ));
 }

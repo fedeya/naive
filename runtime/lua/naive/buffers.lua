@@ -146,23 +146,6 @@ return function(lent, entry_for)
     if row then return { item = row.item, line = row.line, byte = row.byte, source_byte = row.source_byte } end
   end
 
-  local function copy(view, rows)
-    local text, previous = {}, nil
-    for _, row in ipairs(rows) do
-      if previous and (previous.item ~= row.item or previous.line ~= row.line) then text[#text + 1] = "\n" end
-      local source = view:line(row.number).text
-      if row.row_index or row.mapped then
-        if not previous or previous.number ~= row.number then text[#text + 1] = source end
-        previous = row
-      else
-        local following = view:row(row.index + 1)
-        local last = following and following.number == row.number and following.byte or #source
-        text[#text + 1], previous = source:sub(row.byte + 1, last), row
-      end
-    end
-    return table.concat(text)
-  end
-
   local updates = setmetatable({}, { __mode = "k" })
   local policies = setmetatable({}, { __mode = "k" })
 
@@ -413,9 +396,6 @@ return function(lent, entry_for)
     end
     frame.native = view
     function frame.row(i) return view:row(i) end
-    local spec = setmetatable({ document = frame }, {
-      __index = function(_, k) if k == "items" then return view:rows() end end,
-    })
     local function current()
       return presented[key] == frame and frame.revision == data.revision
         and frame.map_revision == data.map_revision and not data.entry.disposed
@@ -448,16 +428,6 @@ return function(lent, entry_for)
       if not spans(policy, reader.anchor, reader.cursor, reader.shape) then return end
       if not view:covers(policy.view, policy.first, policy.last) then return end
       return structured(policy.range, math.min(at, start), math.max(at, start), reader.shape, text)
-    end
-    function spec.copy(selected)
-      if not valid() then return end
-      if reader.anchor and selected[1] and selected[1].index == math.min(at, start)
-        and selected[#selected].index == math.max(at, start) then
-        if policies[view] then return export_selection(policies[view], view:copy()) end
-        if node.export_lines and reader.shape == "line" then return export(view:row(at).number, view:row(start).number) end
-        return view:copy()
-      end
-      return copy(view, selected)
     end
     frame.valid, frame.maps = valid, data.maps
     local function load(item, backward, count, offset)
@@ -542,6 +512,12 @@ return function(lent, entry_for)
         if not updates[ctx] then updates[ctx] = { reader = view, live = live } end
         return updates[ctx]
       end
+      function access:copy()
+        if not valid() or not reader.anchor then return end
+        if policies[view] then return export_selection(policies[view], view:copy()) end
+        if node.export_lines and reader.shape == "line" then return export(view:row(at).number, view:row(start).number) end
+        return view:copy()
+      end
       function access:jump(item)
         writable().destination = { item = id(item) }
       end
@@ -620,7 +596,7 @@ return function(lent, entry_for)
       ctx.reader = access
       return ctx, offset
     end
-    function spec.on_activate(row, column)
+    function frame.activate(row, column)
       if not valid() then return end
       if not row then return end
       if column then
@@ -646,7 +622,6 @@ return function(lent, entry_for)
       end
     end
 
-    frame.activate = spec.on_activate
 
     local apply
     function frame.drag(motion)
@@ -657,7 +632,7 @@ return function(lent, entry_for)
       apply(motion)
     end
 
-    function spec.input(sequence, row, operator, resume, range)
+    function frame.input(sequence, row, operator, resume, range)
       if not valid() or row and row.id ~= reader.selected then return end
       local result = lent.source_input(view, sequence)
       while result and result.load do
@@ -746,7 +721,6 @@ return function(lent, entry_for)
       if resume then resume() end
     end
 
-    frame.input = spec.input
     function frame.enter(mapping, row, column)
       local cb = mapping[2]
       if type(cb) ~= "function" then return end
@@ -760,7 +734,7 @@ return function(lent, entry_for)
       cb(lent.key_context(ctx))
       if valid() then lent.commit_reader(ctx) end
     end
-    return spec
+    return frame
   end
 
   local active_buffers = {}

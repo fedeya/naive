@@ -1,28 +1,29 @@
-for _, failure in ipairs({ "Duplicate", "row failed" }) do
+for _, failure in ipairs({ "duplicate item ID", "row failed" }) do
   local app = naive.headless.new({ width = 110, height = 24 })
   app:open("/work/project")
   app:feed("<Esc>")
   app:lua([[
     local ui = naive.ui
     calls, weak = 0, setmetatable({}, { __mode = "v" })
-    local function list()
-      local items = ui.buffer {}
-      items:line("Test result", { id = 1 })
-      if failure == "Duplicate" then items:line("Duplicate", { id = 1 }) end
-      local function action() calls = calls + 1 end
+    local resource=naive.resources.create {render=function(win)
+      local b=naive.buffers.get_or_create(win.resource,"results")
+      local function action() calls=calls+1 end
       local function copy() action(); return "result" end
-      weak.action, weak.copy = action, copy
-      items:map("X", action)
-      return items:view {
-        key = "results", copy = copy,
-        on_activate = action,
-        render = function()
-          if failure == "row failed" then error(failure) end
-          return "Test result"
+      weak.action, weak.copy=action,copy
+      return ui.document{key="results",buffer=b,activate_on_click=true,export_lines=copy,
+        prepare=function()
+          if b.revision==0 then
+            naive.keymap.set("n","X",function() calls=calls+1 end,{buffer=b})
+            naive.keymap.set("n","<CR>",function() calls=calls+1 end,{buffer=b,target="item"})
+          end
+          if failure=="duplicate item ID" then
+            local row={id="test",lines={{id="test",text="Test result"}}}
+            b:replace{row,row}
+          elseif b.revision==0 then b:replace{{id="test",lines={{id="test",text="Test result"}}}} end
         end,
-      }
-    end
-    naive.windows.open(naive.resources.create { render = list }, { split = "right" })
+        decorate=function() if failure=="row failed" then error(failure) end end}
+    end}
+    naive.windows.open(resource,{split="right"})
   ]])
   local x, y
   for line in (app:screen() .. "\n"):gmatch("(.-)\n") do
@@ -31,54 +32,49 @@ for _, failure in ipairs({ "Duplicate", "row failed" }) do
     if at then x = utf8.len(line:sub(1, at - 1)); break end
   end
   app:click(assert(x), y)
-  app:feed("X")
+  app:feed("XV")
   local function broken(code)
     local ok, err = pcall(app.lua, app, code)
     assert(not ok and tostring(err):find(failure, 1, true), tostring(err))
   end
   broken(([[
     assert(calls == 2, calls)
-    saved = naive.ui.selection()
-    key = saved.list
-    assert(saved.text(saved.items) == "result")
+    key=naive.ui.cursor().list
+    assert(naive.ui.document_action(key,function(ctx) saved=ctx.reader; assert(ctx.reader:copy()=="result") end))
     old = setmetatable({ weak.action, weak.copy }, { __mode = "v" })
     calls, failure = 0, %q
   ]]):format(failure))
   pcall(app.feed, app, "X")
   pcall(app.click, app, x, y)
   broken([[
-    assert(not naive.ui.selection(key), "published failed list")
-    assert(not saved.text(saved.items) and calls == 0, "stale action")
+    assert(not naive.ui.document_state(key), "published failed list")
+    assert(not saved:copy() and calls == 0, "stale action")
+    saved=nil
     collectgarbage("collect")
     collectgarbage("collect")
     assert(not next(old) and not next(weak), "held callbacks")
   ]])
   app:lua("failure = nil")
   app:lua([[
-    assert(not saved.text(saved.items) and calls == 0)
-    local current = assert(naive.ui.selection(key))
-    assert(current.text(current.items) == "result")
+    assert(calls == 0)
+    assert(naive.ui.document_action(key,function(ctx) assert(ctx.reader:copy()=="result") end))
   ]])
 end
 
 local root = naive.headless.new()
 root:lua([[
   local ui = naive.ui
-  local list = ui.list {
-    key = "same", items = { { id = 1 } },
-    render = function() return "First" end, on_activate = function() end,
-  }
-  ui.root(function() return list end)
+  local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},"same")
+  b:replace{{id="a",lines={{id="row",text="First"}}}}
+  ui.root(function() return ui.document{key="same",buffer=b} end)
+]])
+root:feed("V")
+root:lua([[
+  assert(naive.ui.document_action("same",function(c) reader=c.reader; assert(reader:copy()=="First") end))
 ]])
 root:lua([[
-  local rows = assert(naive.ui.selection("same"))
-  text, items = rows.text, rows.items
-  assert(text(items) == "First")
-]])
-root:lua([[
-  assert(text(items) == nil)
-  local rows = assert(naive.ui.selection("same"))
-  assert(rows.text(rows.items) == "First")
+  assert(reader:copy()==nil)
+  assert(naive.ui.document_action("same",function(c) assert(c.reader:copy()=="First") end))
 ]])
 
 local app = naive.headless.new({ width = 120, height = 28 })
@@ -98,10 +94,10 @@ local ok, err = pcall(app.lua, app, [[
     render = function(win)
       win.state.action = win.state.action or function() return win.id end
       owners[win.id] = win.state.action
-      return naive.ui.list {
-        key = "shared", items = { { id = 1 } }, on_activate = win.state.action,
-        render = function() assert(not broken, "first draw"); return "Shared" end,
-      }
+      local b=naive.buffers.get_or_create(win.resource,"shared")
+      return naive.ui.document{key="shared",buffer=b,
+        prepare=function() if b.revision==0 then b:replace{{id="a",lines={{id="row",text="Shared"}}}} end end,
+        decorate=function() assert(not broken,"first draw") end}
     end,
     on_close = function() closed = closed + 1 end,
   }
@@ -153,10 +149,12 @@ motion:open("/work/project")
 motion:feed("<Esc>")
 motion:lua([[
   local ui = naive.ui
-  local items = ui.buffer {}
-  for i = 1, 10000 do items:line("Item " .. i) end
-  items:map("X", function() end)
-  local view = items:view { key = "report" }
+  local items={}
+  for i=1,10000 do items[i]={id=tostring(i),lines={{id="row",text="Item "..i}}} end
+  local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},"report")
+  b:replace(items)
+  naive.keymap.set("n","X",function()end,{buffer=b})
+  local view=ui.document{key="report",buffer=b}
   ui.root(function() return view end)
   local move = table.move
   copies = 0
@@ -168,9 +166,9 @@ motion:lua([[
 motion:feed("ggvjj")
 motion:lua([[
   assert(copies == 0, copies)
-  local rows = naive.ui.selection()
-  assert(rows.cursor == 3 and rows.anchor == 1 and #rows.items == 3)
-  assert(#rows.all == 10000 and not rows.all.keys)
+  local rows = naive.ui.document_state("report")
+  assert(rows.cursor.item=="3" and rows.anchor.item=="1" and rows.rows==10000)
+  assert(naive.ui.document_action("report",function(c) assert(c.reader:copy()=="Item 1\nItem 2\nI") end))
 ]])
 
 local fallback = naive.headless.new({ width = 110, height = 24 })

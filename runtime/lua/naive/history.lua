@@ -31,8 +31,8 @@ local function seek(state, ctx, index)
 end
 
 local function maps(state)
-  local function map(mode, key, fn, target)
-    naive.keymap.set(mode, key, fn, { buffer = state.buffer, target = target })
+  local function map(mode, key, fn, target, desc)
+    naive.keymap.set(mode, key, fn, { buffer = state.buffer, target = target, desc = desc })
   end
   for _, key in ipairs { "i", "a", "I", "A" } do
     map("n", key, naive.sessions.edit)
@@ -46,6 +46,7 @@ local function maps(state)
     end
     local id = ctx.cursor.item
     if state.parents[id] then
+      if ctx.column then ctx.reader:move(ctx.cursor) end
       ctx.reader:fold(id, not ctx.reader:folded(id))
     end
   end, "item")
@@ -215,9 +216,9 @@ local function maps(state)
     local function select(ctx)
       return object(ctx, spec)
     end
-    map({ "x", "o" }, key, select)
+    map({ "x", "o" }, key, select, nil, spec.desc)
     if key:sub(1, 1) == "i" then
-      map({ "x", "o" }, "a" .. key:sub(2), select)
+      map({ "x", "o" }, "a" .. key:sub(2), select, nil, spec.desc)
     end
   end)
 end
@@ -1226,7 +1227,7 @@ return function(area, opts)
   projections[render] = projections[render] or api._version(render)
   local projection = "custom/" .. projections[render] .. "/" .. area.window.id
   for _, key in ipairs { "full", "compact", "summary", "minimal" } do
-    if render == api.views[key] then
+    if render == api.views[key] and (not api.actions or api.actions == require("naive.links")._shared) then
       projection = key
       break
     end
@@ -1322,7 +1323,7 @@ return function(area, opts)
     local turn = cursor and state.owner[cursor.item]
     local mark = anchor and state.owner[anchor.item]
     snapshot.following = following
-    snapshot.cursor = not following and (explicit or mark) and turn and turn.index or nil
+    snapshot.cursor = (mark or not following and explicit) and turn and turn.index or nil
     snapshot.selection_start = mark and mark.index
     return turn
   end
@@ -1434,16 +1435,20 @@ return function(area, opts)
   end
   local function footer(turn)
     turn.sessions = area.sessions
+    local published = false
     turn.follow = nil
     local reading = ui.document_state(win:key("naive.history"))
     if reading and not reading.follow and reading.rows > reading.height then
       turn.follow = function()
+        if not published then return end
         ui.document_action(win:key("naive.history"), function(ctx)
           ctx.reader:follow(true)
         end)
       end
     end
-    return opts.footer(turn)
+    local lines, delay = opts.footer(turn)
+    published = lines and #lines > 0
+    return lines, delay
   end
   return ui.column { doc, ui.text(footer, { context = "turn_footer", height = 1 }) }
 end

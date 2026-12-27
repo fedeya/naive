@@ -389,6 +389,11 @@ fn visual_draft_mappings_receive_the_selected_graphemes_and_shape() {
 }
 
 #[test]
+fn plugin_documents_share_the_grammar_and_keep_separate_selections() {
+    modal_scenario("hunks");
+}
+
+#[test]
 fn modal_plugins_share_operators_and_registers_across_surfaces() {
     modal_scenario("operators");
 }

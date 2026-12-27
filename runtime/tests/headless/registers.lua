@@ -110,9 +110,8 @@ app:lua([[
   assert(value.tag == 7 and naive.registers.get().text == "from plugin")
   value.text = "changed"
   assert(naive.registers.get("b").text == "from plugin")
-  assert(naive.modal.get("b").text == "from plugin")
-  naive.modal.yank({ kind = "line", text = "legacy" }, "c")
-  assert(naive.registers.get("c").text == "legacy" and naive.registers.get().text == "legacy")
+  naive.registers.set({ kind = "line", text = "shared" }, "c")
+  assert(naive.registers.get("c").text == "shared" and naive.registers.get().text == "shared")
   assert(naive.registers.get("z") == nil)
   for _, bad in ipairs { {}, { text = 1 }, { text = "x", kind = 2 } } do
     assert(not pcall(naive.registers.set, bad))
@@ -138,7 +137,7 @@ app:lua([[
 press(app, [["bp]])
 app:lua([[assert(naive.sessions.draft(1) == "from plugin")]])
 press(app, [["c2P]])
-app:lua([[assert(naive.sessions.draft(1) == "legacy\n\nlegacy\n\nfrom plugin")]])
+app:lua([[assert(naive.sessions.draft(1) == "shared\n\nshared\n\nfrom plugin")]])
 press(app, [["zp]])
 assert(app:screen():find("Empty register", 1, true), app:screen())
 app:lua([[
@@ -149,7 +148,7 @@ app:lua([[
   local event = puts[1]
   assert(#puts == 1 and event.value.text == "from plugin" and event.register == "b")
   assert(event.before and event.count == 3 and event.buffer == log and event.session == 1)
-  assert(naive.sessions.draft(1) == "legacy\n\nlegacy\n\nfrom plugin")
+  assert(naive.sessions.draft(1) == "shared\n\nshared\n\nfrom plugin")
   naive.group("clipboard.yank", { clear = true })
 ]])
 press(app, "ggyiw")
@@ -185,22 +184,17 @@ press(draft, "yir")
 draft:lua([[assert(ok == false and #yanks == 2)]])
 
 local chat = naive.headless.new { width = 100, height = 24 }
-chat:lua([[
-  require("naive.components.conversation"):before("queued", "transcript", function(ctx)
-    return ctx.window:view()
-  end)
-]])
 chat:open("/work/chat")
 chat:submit("Question")
 chat:notify("reply", { session = 1, text = "Answer" })
 press(chat, '<Esc><C-k>"eyia')
 chat:lua([[
   local event = yanks[1].event
-  assert(#yanks == 1 and event.text == "Answer" and event.kind == "ia" and event.register == "e")
-  assert(event.session == 1 and event.uuid and event.first == 1 and event.partial == false)
+  assert(#yanks == 1 and event.text == "Answer" and event.kind == "line" and event.register == "e")
+  assert(event.session == 1 and event.buffer and event.partial == false)
   assert(yanks[1].value.text == "Answer")
 ]])
-assert(chat:screen():find("Yanked 6 bytes into e", 1, true), chat:screen())
+chat:lua([[assert(naive.registers.get("e").text=="Answer")]])
 
 local drag = naive.headless.new { width = 60, height = 12 }
 drag:open("/work/drag")
@@ -209,7 +203,7 @@ drag:lua([[
   naive.ui.root(function() return naive.ui.document { key = "report", buffer = log } end)
 ]])
 press(drag, "ggvit")
-drag:lua([[assert(naive.ui.selection().anchor and exports == 0)]])
+drag:lua([[assert(naive.ui.document_state(naive.ui.cursor().list).anchor and exports == 0)]])
 drag:drag(0, 0, 2, 0)
 drag:wait(20)
 assert(drag:inspect().clipboard == "ask", tostring(drag:inspect().clipboard))
@@ -217,7 +211,7 @@ drag:lua([[
   local event = yanks[1].event
   assert(#yanks == 1 and event.buffer == log and event.kind == "character")
   assert(event.text == "ask" and yanks[1].value.text == "ask" and exports == 0)
-  assert(not naive.ui.selection().anchor)
+  assert(not naive.ui.document_state(naive.ui.cursor().list).anchor)
 ]])
 press(drag, '0v2l"ay')
 drag:lua([[assert(#yanks == 2 and naive.registers.get("a").text == "ask" and exports == 0)]])

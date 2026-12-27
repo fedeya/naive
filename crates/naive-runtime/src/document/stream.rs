@@ -116,7 +116,9 @@ fn project(
         } else {
             u8::from(resolved.leading_gap(Some(width)))
         };
-        let (table, lines) = if block.kind == BlockKind::Table {
+        let (table, lines) = if block.kind == BlockKind::Table
+            || matches!(block.kind, BlockKind::Quote | BlockKind::List) && resolved.is_table()
+        {
             let (table, lines) = TableBlock::from_source("", Some(resolved))?;
             (Some(Box::new(table)), lines)
         } else {

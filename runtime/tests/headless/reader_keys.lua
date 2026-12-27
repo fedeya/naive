@@ -73,7 +73,7 @@ app:lua([[
 app:lua("restore_root()")
 expect("gx", "local gx")
 expect("gg0ywX", "one:0")
-app:lua([[assert(require("naive.objects").get().text == "one ")]])
+app:lua([[assert(naive.registers.get().text == "one ")]])
 
 app:lua([[
   local map = naive.keymap.set
@@ -98,7 +98,7 @@ app:lua([[
     return ctx:operator(function(value) hit=value.text end)
   end,opts)
   function copied(text, name)
-    local got=require("naive.objects").get(name).text
+    local got=naive.registers.get(name).text
     assert(got==text,got .. " ~= " .. text)
   end
 ]])
@@ -167,7 +167,7 @@ draft:lua([[assert(given==false)]])
 draft:feed("1j")
 draft:lua([[assert(given==true)]])
 draft:feed('gg0"ayiwQQ')
-draft:lua([[assert(hit=="red green blue" and require("naive.objects").get("a").text=="red")]])
+draft:lua([[assert(hit=="red green blue" and naive.registers.get("a").text=="red")]])
 draft:lua([[assert(snapshot.range.start==0 and snapshot.range["end"]==14 and snapshot.source==hit)]])
 draft:feed('0"b2Q2w')
 draft:lua([[assert(snapshot.count==4 and snapshot.count_given and snapshot.register=="b")]])
@@ -375,12 +375,10 @@ list:lua([[
     return ctx.count_given and "j" or "gj"
   end, { expr = true })
   naive.windows.open(naive.resources.create {
-    render = function()
-      return naive.ui.list {
-        key = "letters", items = { { id = "a" }, { id = "b" } },
-        render = function(item) return item.id end,
-        on_activate = function(item) activated = item.id end,
-      }
+    render = function(win)
+      local view=require("naive.ui.rows").view(win.resource,"letters",{j={"gj"}})
+      local function row(id) return {id=id,text={naive.ui.span(id)},on_activate=function() activated=id end} end
+      return view:document({row("a"),row("b")},{key="letters"})
     end,
   }, { split = "right" })
 ]])
@@ -413,7 +411,7 @@ safe:lua([[
     local request = naive.requests.list()[1]
     assert(request and request.id == "approval-1", "approval is no longer pending")
     assert(naive.sessions.draft(1) == "abc")
-    assert(require("naive.objects").get().text == "abc")
+    assert(naive.registers.get().text == "abc")
     assert(#naive.sessions.turns(1)==1 and naive.sessions.turns(1)[1].status=="working")
   end
   map("n", "H", function(ctx) return ctx:motion(ctx.cursor, "character", "exclusive") end)
@@ -513,12 +511,12 @@ for _, rhs in ipairs { "fzn", "fzyw", "fz<leader>ay", "fz<leader>x", "Hn", "Tn",
 end
 safe:lua([[naive.keymap.set("n","Z","feyiw")]])
 safe:feed("Z")
-safe:lua([[assert(require("naive.objects").get().text == "one")]])
+safe:lua([[assert(naive.registers.get().text == "one")]])
 safe:feed("gg0hyl")
-safe:lua([[assert(require("naive.objects").get().text == "o")]])
+safe:lua([[assert(naive.registers.get().text == "o")]])
 safe:lua([[naive.keymap.set("n", "Z", "gg0vly")]])
 safe:feed("Z")
-safe:lua([[assert(require("naive.objects").get().text == "on")]])
+safe:lua([[assert(naive.registers.get().text == "on")]])
 
 local repeat_edit = naive.headless.new()
 repeat_edit:open("/work/dot")
@@ -588,11 +586,6 @@ expect("1", "digit")
 expect('"', "quote")
 
 local chat = naive.headless.new { width = 85, height = 16 }
-chat:lua([[
-  require("naive.components.conversation"):before("queued", "transcript", function(ctx)
-    return ctx.window:view()
-  end)
-]])
 chat:open("/work/legacy")
 chat:submit("Scroll this message")
 chat:notify("reply", { session = 1, text = ("line\n"):rep(60) .. "bottom" })
@@ -604,9 +597,9 @@ chat:lua([[
 ]])
 chat:feed("<Esc><C-k>")
 assert(chat:screen():find("bottom"), chat:screen())
-chat:feed("kkkkkkkk")
+chat:feed("k20k")
 assert(not chat:screen():find("bottom"), chat:screen())
-chat:lua([[assert(not called)]])
+chat:lua([[assert(called)]])
 
 local edge = naive.headless.new()
 edge:open("/work/edge")
@@ -640,7 +633,7 @@ scoped:lua([[assert(hit=="a",tostring(hit)); hit=nil]])
 scoped:feed("0vX")
 scoped:lua([[assert(hit=="a",tostring(hit))]])
 scoped:feed("0yk")
-scoped:lua([[assert(require("naive.objects").get().text=="a")]])
+scoped:lua([[assert(naive.registers.get().text=="a")]])
 scoped:lua([[
   local map = naive.keymap.set
   map("x","M",function(text) hit = text end,{scope="draft"})
@@ -653,12 +646,12 @@ scoped:feed("gg0Z")
 scoped:lua([[assert(hit=="a"); assert(naive.sessions.draft(1)=="abc\ndef")]])
 scoped:feed("gg0vXy")
 scoped:lua([[
-  assert(require("naive.objects").get().text=="ab")
+  assert(naive.registers.get().text=="ab")
   naive.keymap.set("x","j","l")
   hit=nil
 ]])
 scoped:feed("gg0vjy")
-scoped:lua([[assert(not hit and require("naive.objects").get().text=="ab")]])
+scoped:lua([[assert(not hit and naive.registers.get().text=="ab")]])
 
 local reader = naive.headless.new { width = 65, height = 12 }
 reader:open("/work/reader")
@@ -693,7 +686,7 @@ reader:lua([[
 at("gg0yiw$QFt", "one:a:8")
 reader:lua([[
   assert(seen=="thre",tostring(seen))
-  assert(require("naive.objects").get().text=="one")
+  assert(naive.registers.get().text=="one")
 ]])
 at(";", "one:a:4")
 
@@ -751,7 +744,7 @@ reader:lua([[
   end,opts)
 ]])
 reader:feed("gg0Hy")
-reader:lua([[assert(require("naive.objects").get().text=="one two")]])
+reader:lua([[assert(naive.registers.get().text=="one two")]])
 at("jj", "two:b:0")
 
 reader:lua([[

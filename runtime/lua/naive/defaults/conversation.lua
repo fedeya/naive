@@ -38,7 +38,7 @@ return function(ctx, components, win, visible, status, split)
   area.composer = owned(components.composer, pane)
 
   function area.history(opts)
-    if not session.ready then return win:view() end
+    if not session.ready and not session.queued then return win:view() end
     return require("naive.history")(area, opts or {})
   end
 

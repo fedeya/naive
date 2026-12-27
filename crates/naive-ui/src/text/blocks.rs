@@ -216,18 +216,42 @@ impl ResolvedBlock {
         )
     }
 
+    fn table_depth(&self) -> Option<usize> {
+        let depth = self
+            .events
+            .iter()
+            .take_while(|(e, _)| {
+                matches!(
+                    e,
+                    Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::Item)
+                )
+            })
+            .count();
+        let mut events = self.events[depth..].iter();
+        if !matches!(events.next(), Some((Event::Start(Tag::Table(_)), _))) {
+            return None;
+        }
+        events.find(|(e, _)| matches!(e, Event::End(pulldown_cmark::TagEnd::Table)))?;
+        (events.len() == depth).then_some(depth)
+    }
+
+    pub fn is_table(&self) -> bool {
+        self.table_depth().is_some()
+    }
+
     pub fn table_header(&self) -> Option<(usize, bool, Vec<TextRow>)> {
-        let (Event::Start(Tag::Table(columns)), _) = self.events.first()? else {
+        let depth = self.table_depth()?;
+        let (Event::Start(Tag::Table(columns)), _) = &self.events[depth] else {
             return None;
         };
         let body = self
             .events
             .iter()
             .position(|(e, _)| matches!(e, Event::Start(Tag::TableRow)));
-        let last = self.events.last()?;
-        let header = self.events[..body.unwrap_or(self.events.len() - 1)]
+        let close = self.events.len() - depth - 1;
+        let header = self.events[..body.unwrap_or(close)]
             .iter()
-            .chain([last])
+            .chain(&self.events[close..])
             .cloned();
         Some((
             columns.len(),

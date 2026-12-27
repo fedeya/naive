@@ -8,8 +8,7 @@ use naive_client::{
     Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status, Turn,
 };
 use naive_ui::{
-    Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, TextFormat,
-    ToolBody, ToolMode, View, Workspace,
+    Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, View, Workspace,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -20,13 +19,12 @@ use crate::runtime::rendering;
 mod text;
 use text::TextSpec;
 mod input;
-mod list;
+mod lines;
 mod transcript;
 use crate::document::Mount;
 use input::{InputActions, InputSpec};
-use list::ListSpec;
-pub(crate) use list::placements;
-pub(crate) use list::{item_key, line, lines};
+pub(crate) use lines::placements;
+pub(crate) use lines::{item_key, line, lines};
 
 mod resource;
 pub(super) use resource::Resource;
@@ -122,12 +120,6 @@ pub(crate) struct Scene {
     labeled: (usize, usize),
 }
 
-/// Lists on screen by key, with their width. Actions read them between frames.
-pub(crate) struct Lists {
-    pub by_key: HashMap<String, (Table, u16)>,
-    pub token: Table,
-}
-
 enum TextSource {
     Content(TextSpec, Option<String>),
     Turn(PanelId, Function, bool),
@@ -135,10 +127,8 @@ enum TextSource {
 
 struct Source {
     text: Option<TextSource>,
-    view: WindowView,
     id: PanelId,
     bounds: Bounds,
-    list: Option<ListSpec>,
     document: Option<Mount>,
     actions: Option<InputActions>,
     input: Option<InputView>,
@@ -224,7 +214,7 @@ impl Scene {
             .as_ref()
     }
 
-    pub fn list_key(
+    pub fn document_key(
         &self,
         app: &App,
         panel: PanelId,
@@ -232,13 +222,7 @@ impl Scene {
     ) -> Option<(Function, Option<Table>)> {
         let source = self.sources.iter().find(|s| s.id == panel)?;
         let cursor = app.panels.get(panel)?.list.as_ref()?.cursor.as_ref();
-        if let Some(doc) = &source.document {
-            return doc.action(cursor?, Some(keys));
-        }
-        let list = source.list.as_ref()?;
-        let item = cursor.and_then(|id| list.item(id)).cloned();
-        let handler = list.shortcuts.get(keys)?.clone();
-        Some((handler, item))
+        source.document.as_ref()?.action(cursor?, Some(keys))
     }
 
     pub fn action(
@@ -259,14 +243,7 @@ impl Scene {
             };
             return Some((input.footer.get(*index as usize)?.clone()?, None));
         }
-        if let Some(doc) = &source.document {
-            return doc.action(key?, None);
-        }
-        let list = source.list.as_ref()?;
-        match key {
-            Some(key) => Some((list.activate.clone(), Some(list.item(key)?.clone()))),
-            None => Some((list.on_button.clone()?, None)),
-        }
+        source.document.as_ref()?.action(key?, None)
     }
 
     fn rebuild(
@@ -316,7 +293,8 @@ impl Scene {
             .panels
             .iter()
             .filter(|(id, p)| {
-                p.key.is_none()
+                *id != app.panels.native_transcript()
+                    && p.key.is_none()
                     && p.view.is_none()
                     && (*id != app.panels.native_prompt() || app.current().is_some())
             })
@@ -339,7 +317,7 @@ impl Scene {
             let mut document = None;
             let mut styled = None;
             let mut input = None;
-            let (id, list, actions) = match leaf {
+            let (id, actions) = match leaf {
                 Leaf::Split {
                     key,
                     horizontal,
@@ -422,15 +400,7 @@ impl Scene {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
                         let node = views.raw_get(index + 1)?;
-                        let children = layout_window(
-                            app,
-                            node,
-                            &mut seen,
-                            id,
-                            area,
-                            &projection,
-                            self.cursor,
-                        )?;
+                        let children = layout_window(app, node, &mut seen, id, area, self.cursor)?;
                         layout.extend(
                             children
                                 .into_iter()
@@ -440,21 +410,19 @@ impl Scene {
                     }
                     continue;
                 }
-                Leaf::Mounted(id, view) => {
+                Leaf::Mounted(id) => {
                     app.panels.window_document(id, None);
                     sources.push(Source {
                         text: None,
-                        view,
                         id,
                         bounds,
-                        list: None,
                         document: None,
                         actions: None,
                         input: None,
                     });
                     continue;
                 }
-                Leaf::Surface(handle, _) => {
+                Leaf::Surface(handle) => {
                     let id = surfaces
                         .remove(&handle)
                         .ok_or_else(|| Error::runtime("Unknown or repeated workspace surface"))?;
@@ -463,7 +431,7 @@ impl Scene {
                             "The prompt needs at least five columns and three rows",
                         ));
                     }
-                    (id, None, None)
+                    (id, None)
                 }
                 Leaf::Document(key, title, node) => {
                     let id = if let Some(id) = owner
@@ -472,28 +440,17 @@ impl Scene {
                         app.panels.window_document(id, Some(&key));
                         id
                     } else {
-                        app.panels.list(&key, title, None, false, vec![])
+                        app.panels.document_panel(&key, title)
                     };
                     document = Some(Mount {
                         node,
                         key,
                         owner,
                         cell,
-                        spec: lua.create_table()?,
                         frame: lua.create_table()?,
                         reading: None,
                     });
-                    (id, None, None)
-                }
-                Leaf::List(spec) => {
-                    let id = app.panels.list(
-                        &spec.key,
-                        spec.title.clone(),
-                        spec.active.clone(),
-                        spec.follow_active,
-                        spec.shortcuts.keys().cloned().collect(),
-                    );
-                    (id, Some(*spec), None)
+                    (id, None)
                 }
                 Leaf::Text {
                     key,
@@ -533,11 +490,7 @@ impl Scene {
                             ));
                         }
                     };
-                    (
-                        app.panels.text(&key, title, plain.as_deref(), scroll),
-                        None,
-                        None,
-                    )
+                    (app.panels.text(&key, title, plain.as_deref(), scroll), None)
                 }
                 Leaf::Input(mut spec) => {
                     if let Some(current) = app.current()
@@ -558,7 +511,7 @@ impl Scene {
                         app.panels.input(&spec.key, spec.title, spec.initial)
                     };
                     input = Some(spec.view);
-                    (id, None, Some(spec.actions))
+                    (id, Some(spec.actions))
                 }
             };
             if let Some(window) = owner.filter(|w| *w != id) {
@@ -566,10 +519,8 @@ impl Scene {
             }
             sources.push(Source {
                 text: styled,
-                view: WindowView::default(),
                 id,
                 bounds,
-                list,
                 document,
                 actions,
                 input,
@@ -592,9 +543,7 @@ impl Scene {
                         TextSpec::new(Value::Table(lines.raw_get(i + 1)?)),
                         None,
                     )),
-                    view: WindowView::default(),
                     bounds,
-                    list: None,
                     document: None,
                     actions: None,
                     input: None,
@@ -611,8 +560,7 @@ impl Scene {
         Ok(ctx)
     }
 
-    fn retire(&mut self, lua: &Lua) {
-        lua.remove_app_data::<Lists>();
+    fn retire(&mut self) {
         self.sources.clear();
         self.panes.clear();
         self.span_actions.clear();
@@ -790,11 +738,6 @@ impl Scene {
         for source in &mut self.sources {
             let id = source.id;
             let bounds = source.bounds;
-            let list = source
-                .list
-                .as_ref()
-                .map(|spec| spec.visible(lua, app, id, bounds))
-                .transpose()?;
             let document = source
                 .document
                 .as_mut()
@@ -804,7 +747,6 @@ impl Scene {
                 text: None,
                 id,
                 bounds,
-                list,
                 document,
                 input: source.input.clone(),
             });
@@ -842,9 +784,6 @@ fn key_context(runtime: &Runtime, app: &App, preview: naive_ui::KeyPreview) -> R
     ctx.set("visual", app.visual_selection())?;
     ctx.set("list", app.focused_list().is_some())?;
     ctx.set("matches", matches)?;
-    if text_mode.is_none() {
-        runtime.modal.preview(&ctx)?;
-    }
     Ok(ctx)
 }
 
@@ -857,7 +796,7 @@ impl Workspace for Runtime {
         app.clear_layout_splits();
         self.scene.covered = Some(frame);
         self.scene.refresh();
-        self.scene.retire(&self.lua);
+        self.scene.retire();
         if let Err(error) = self.scene.sync_resources(&self.lua, app, None) {
             app.notify(format!("Lua · {error}"));
         }
@@ -865,155 +804,6 @@ impl Workspace for Runtime {
 
     fn theme(&self) -> std::rc::Rc<naive_ui::Theme> {
         self.theme.borrow().clone()
-    }
-
-    fn transcript_view(&self, window: PanelId) -> naive_ui::TranscriptView {
-        let version = || -> Result<(u64, bool)> {
-            let (api, render) = self.projection(window)?;
-            api.get::<Function>("_version")?.call(render)
-        };
-        let actions = || -> Result<(u64, bool)> {
-            let api: Table = self.lua.globals().get("naive")?;
-            let transcript: Table = api.get("transcript")?;
-            let Some(find) = transcript.get::<Option<Function>>("actions")? else {
-                return Ok((0, false));
-            };
-            transcript.get::<Function>("_finder")?.call(find)
-        };
-        let (version, custom) = rendering(&self.lua, version).unwrap_or_default();
-        let (actions, shared_actions) = rendering(&self.lua, actions).unwrap_or_default();
-        naive_ui::TranscriptView {
-            runtime: self.id,
-            version,
-            custom,
-            actions,
-            shared_actions,
-            cell: self.cell,
-        }
-    }
-
-    fn transcript_footer(
-        &mut self,
-        app: &App,
-        window: PanelId,
-        width: u16,
-        height: u16,
-    ) -> naive_ui::StyledText {
-        self.footer(app, window, width, height)
-            .unwrap_or_else(turn_error)
-    }
-
-    fn transcript_blocks(
-        &self,
-        window: PanelId,
-        turn: &naive_client::Turn,
-        index: usize,
-        width: u16,
-    ) -> Vec<naive_ui::TranscriptBlock> {
-        rendering(&self.lua, || self.project_turn(window, turn, index, width)).unwrap_or_else(
-            |error| transcript::fallback("projection-error", &error, 0..=turn.items.len()),
-        )
-    }
-
-    fn transcript_item(
-        &self,
-        turn: &Turn,
-        source: usize,
-        width: u16,
-    ) -> Option<Vec<naive_ui::TranscriptBlock>> {
-        rendering(&self.lua, || self.compose_item(turn, source, width)).unwrap_or_else(|error| {
-            let key = format!("item-error-{source}");
-            Some(transcript::fallback(&key, &error, source..=source))
-        })
-    }
-
-    fn transcript_summary(
-        &self,
-        item: &naive_client::Item,
-        mode: ToolMode,
-        width: u16,
-    ) -> Option<Vec<Span>> {
-        let render = || -> Result<Option<Vec<Span>>> {
-            let Some(result) = render_tool(&self.lua, "renderers", item, mode, width.into())?
-            else {
-                return Ok(None);
-            };
-            list::line(result.get("summary")?).map(Some)
-        };
-        rendering(&self.lua, render)
-            .ok()
-            .flatten()
-            .filter(|spans| spans.iter().any(|s| !s.text.is_empty()))
-    }
-
-    fn transcript_actions(&self, kind: &str, text: &str) -> Vec<naive_ui::TextAction> {
-        let actions = || -> Result<_> {
-            let api: Table = self.lua.globals().get("naive")?;
-            let transcript: Table = api.get("transcript")?;
-            let Some(render) = transcript.get::<Option<Function>>("actions")? else {
-                return Ok(vec![]);
-            };
-            let ranges: Table = render.call((kind, text))?;
-            let mut result = Vec::new();
-            let mut end = 0;
-            for range in ranges.sequence_values::<Table>() {
-                let range = range?;
-                let first: usize = range.get("first")?;
-                let last: usize = range.get("last")?;
-                if first <= end || last < first || text.get(first - 1..last).is_none() {
-                    continue;
-                }
-                result.push(naive_ui::TextAction {
-                    range: first - 1..last,
-                    value: range.get::<String>("value")?.into(),
-                    underline: range.get::<Option<bool>>("underline")?.unwrap_or_default(),
-                });
-                end = last;
-            }
-            Ok(result)
-        };
-        rendering(&self.lua, actions).unwrap_or_default()
-    }
-
-    fn transcript_format(&self, kind: &str) -> TextFormat {
-        let format = || -> Result<Option<String>> {
-            let api: Table = self.lua.globals().get("naive")?;
-            let transcript: Table = api.get("transcript")?;
-            transcript.get::<Table>("formats")?.get(kind)
-        };
-        let format = rendering(&self.lua, format).ok().flatten();
-        format
-            .and_then(|name| TextFormat::parse(&name))
-            .unwrap_or_default()
-    }
-
-    fn transcript_body(&self, item: &Item, mode: ToolMode, width: usize) -> ToolBody {
-        let kind = item.info.kind.as_str();
-        let select = || -> Result<Option<ToolBody>> {
-            let Some(result) = render_tool(&self.lua, "bodies", item, mode, width)? else {
-                return Ok(None);
-            };
-            Ok(Some(match result.get::<String>("format")?.as_str() {
-                "image" => ToolBody::Image(thumbnail(&result, &result, self.cell)?),
-                "markdown" if result.contains_key("images")? => {
-                    let mut images = Vec::new();
-                    for entry in result.get::<Table>("images")?.sequence_values::<Table>() {
-                        let entry = entry?;
-                        images.push((
-                            entry.get::<usize>("offset")?,
-                            thumbnail(&entry, &result, self.cell)?,
-                        ));
-                    }
-                    images.sort_by_key(|entry| entry.0);
-                    ToolBody::Illustrated(images)
-                }
-                name => text_body(name, &result)?,
-            }))
-        };
-        rendering(&self.lua, select)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| ToolBody::Text(self.transcript_format(kind)))
     }
 
     fn set_focus(&mut self, app: &mut App, focus: Option<bool>) {
@@ -1190,7 +980,6 @@ impl Workspace for Runtime {
         {
             let before = app.current().map(|s| s.id);
             let lua = &self.lua;
-            let previous = lua.remove_app_data::<Lists>();
             let result = (|| -> Result<()> {
                 if scene.size != size
                     || scene.data_dirty
@@ -1231,7 +1020,6 @@ impl Workspace for Runtime {
                     self.lent.set("staged_readers", Value::Nil)?;
                     layout = Some(next?);
                 }
-                let token = lua.create_table()?;
                 if layout.is_some() || scene.sources.iter().any(|s| s.document.is_some()) {
                     if let Some(ctx) = layout {
                         scene.sync_resources(lua, app, ctx.get("session")?)?
@@ -1242,21 +1030,6 @@ impl Workspace for Runtime {
                             }
                         }
                     }
-                    let by_key = scene
-                        .sources
-                        .iter()
-                        .filter_map(|source| {
-                            if let Some(doc) = &source.document {
-                                return Some((
-                                    doc.key.clone(),
-                                    (doc.spec.clone(), source.bounds.width),
-                                ));
-                            }
-                            let list = source.list.as_ref()?;
-                            Some((list.key.clone(), (list.spec.clone(), source.bounds.width)))
-                        })
-                        .collect();
-                    lua.set_app_data(Lists { by_key, token });
                     for source in &mut scene.sources {
                         if let Some((session, anchor)) =
                             source.document.as_mut().and_then(|d| d.reading.take())
@@ -1264,8 +1037,6 @@ impl Workspace for Runtime {
                             app.read_window(source.id, session, anchor);
                         }
                     }
-                } else if let Some(lists) = previous {
-                    lua.set_app_data(Lists { token, ..lists });
                 }
                 Ok(())
             })();
@@ -1292,7 +1063,7 @@ impl Workspace for Runtime {
                 app.notify(format!("Lua · {error}"));
                 app.panels.retain_views(None, |_| false);
                 app.clear_layout_splits();
-                scene.retire(lua);
+                scene.retire();
                 let pane = |id, y, height| Pane {
                     text: None,
                     id,
@@ -1302,7 +1073,6 @@ impl Workspace for Runtime {
                         width,
                         height,
                     },
-                    list: None,
                     document: None,
                     input: None,
                 };
@@ -1540,20 +1310,6 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     Ok(lines)
 }
 
-fn thumbnail(
-    entry: &Table,
-    bounds: &Table,
-    cell: Option<(u16, u16)>,
-) -> Result<naive_ui::Thumbnail> {
-    let source: Table = entry.get("thumbnail")?;
-    let mut image = parse_thumbnail(&source, bounds.get("columns")?, bounds.get("rows")?)?;
-    if let Some(cell) = cell {
-        image.cell = cell;
-    }
-    image.action = entry.get::<Option<String>>("value")?.map(Into::into);
-    Ok(image)
-}
-
 pub(crate) fn parse_thumbnail(
     source: &Table,
     columns: u32,
@@ -1604,39 +1360,6 @@ fn png(key: String, data: naive_backend::Graphic) -> naive_ui::Graphic {
         pixels: naive_ui::Pixels::Png,
         data: data.png,
     }
-}
-
-fn render_tool(
-    lua: &Lua,
-    registry: &str,
-    item: &Item,
-    mode: ToolMode,
-    width: usize,
-) -> Result<Option<Table>> {
-    let api: Table = lua.globals().get::<Table>("naive")?.get("transcript")?;
-    let Some(renderer) = api
-        .get::<Table>(registry)?
-        .get::<Option<Function>>(item.info.kind.as_str())?
-    else {
-        return Ok(None);
-    };
-    let view = lua.create_table_with_capacity(0, 3)?;
-    view.raw_set("expanded", mode == ToolMode::Expanded)?;
-    view.raw_set("live_preview", mode == ToolMode::LivePreview)?;
-    view.raw_set("width", width)?;
-    renderer.call((transcript_item(lua, item)?, view))
-}
-
-/// Formats that need nothing besides the text.
-fn text_body(name: &str, spec: &Table) -> Result<ToolBody> {
-    Ok(match name {
-        "shell" => ToolBody::Shell,
-        "search" => ToolBody::Search,
-        "code" => ToolBody::Code(spec.get::<Option<String>>("language")?.unwrap_or_default()),
-        name => ToolBody::Text(
-            TextFormat::parse(name).ok_or_else(|| Error::runtime("Unknown body format"))?,
-        ),
-    })
 }
 
 struct LazyJson {
@@ -1924,12 +1647,13 @@ pub(super) fn lend<R>(
                         "anchor_turn",
                         view.block.or(view.anchor).map(|a| a.turn + 1),
                     )?;
-                    let (item, key) = match view.block.or(view.anchor) {
-                        Some(anchor) => transcript::anchor(lua, anchor),
-                        None => (None, None),
-                    };
-                    snapshot.set("anchor_item", item)?;
-                    snapshot.set("anchor_key", key)?;
+                    snapshot.set(
+                        "anchor_item",
+                        view.block
+                            .or(view.anchor)
+                            .filter(|a| !a.is_display())
+                            .map(|a| a.item),
+                    )?;
                     snapshot.set("group", leaf.group)?;
                     snapshot.set("independent", leaf.independent)?;
                     snapshot.set("visible", leaf.visible)?;
@@ -2311,7 +2035,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     surfaces.set("header", app.panels.header().get())?;
     surfaces.set("mode", app.panels.mode().get())?;
     surfaces.set("statusline", app.panels.statusline().get())?;
-    surfaces.set("transcript", app.panels.native_transcript().get())?;
     if let Some(session) = active {
         ctx.set(
             "draft",
@@ -2337,12 +2060,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     Ok(ctx)
 }
 
-#[derive(Default)]
-struct WindowView {
-    projection: Option<Function>,
-    footer: Value,
-}
-
 enum Leaf {
     Split {
         key: String,
@@ -2351,8 +2068,8 @@ enum Leaf {
         minimum: [u16; 2],
         children: Box<[Node<Leaf>; 2]>,
     },
-    Mounted(PanelId, WindowView),
-    Surface(u64, WindowView),
+    Mounted(PanelId),
+    Surface(u64),
     Windows {
         resource: AnyUserData,
         key: String,
@@ -2363,7 +2080,6 @@ enum Leaf {
         projection: Option<Function>,
     },
     Document(String, String, Table),
-    List(Box<ListSpec>),
     Text {
         key: String,
         title: String,
@@ -2403,7 +2119,6 @@ fn layout_window(
     seen: &mut HashSet<String>,
     id: PanelId,
     area: Bounds,
-    render: &Option<Function>,
     cursor: DraftCursor,
 ) -> Result<Vec<(Leaf, Bounds)>> {
     let native = !matches!(
@@ -2415,12 +2130,8 @@ fn layout_window(
     let mut mounted = false;
     for (child, rect) in &mut children {
         let local = match child {
-            Leaf::Surface(handle, view) if native && *handle == id.get() && !mounted => {
-                let mut view = std::mem::take(view);
-                if view.projection.is_none() {
-                    view.projection = render.clone();
-                }
-                *child = Leaf::Mounted(id, view);
+            Leaf::Surface(handle) if native && *handle == id.get() && !mounted => {
+                *child = Leaf::Mounted(id);
                 mounted = true;
                 None
             }
@@ -2433,7 +2144,6 @@ fn layout_window(
                 }
                 Some(key)
             }
-            Leaf::List(spec) => Some(&mut spec.key),
             Leaf::Text { key, .. } => Some(key),
             Leaf::Input(input) if input.draft.is_none() => Some(&mut input.key),
             Leaf::Input(input) => {
@@ -2530,14 +2240,8 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                 View::Column(children)
             }
         }
-        "surface" => View::Leaf(Leaf::Surface(
-            node.get("id")?,
-            WindowView {
-                projection: node.get("projection")?,
-                footer: node.get("footer")?,
-            },
-        )),
-        "document" | "list" | "text" | "input" | "windows" | "split" => {
+        "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
+        "document" | "text" | "input" | "windows" | "split" => {
             let key = match node.get::<Option<String>>("key")? {
                 Some(key) if !key.is_empty() => key,
                 None if kind == "text" => format!("@text:{}", seen.len()),
@@ -2548,13 +2252,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
             }
             let title = node
                 .get::<Option<String>>("title")?
-                .unwrap_or_else(|| {
-                    if kind == "list" {
-                        key.clone()
-                    } else {
-                        String::new()
-                    }
-                })
+                .unwrap_or_default()
                 .replace(char::is_control, " ");
             View::Leaf(match kind.as_str() {
                 "split" => {
@@ -2602,7 +2300,6 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                     }
                 }
                 "document" => Leaf::Document(key, title, node.clone()),
-                "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
                 "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title, app)?)),
                 _ => Leaf::Text {
                     key,

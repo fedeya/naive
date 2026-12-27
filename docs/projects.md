@@ -586,8 +586,8 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through the session rows of the [sidebar](#the-sidebar). Folded headings and the folded Settled list stay out. |
 | `[p` / `]p` | `sessions.previous_project` / `sessions.next_project` | Unfold another project in the sidebar and stay in the same session. |
 | `i` | `prompt.insert` | Edit the current prompt. |
-| `k` / `j` | `transcript.up` / `transcript.down` | Move between transcript blocks or move the cursor in Sessions. |
-| `Ctrl-u` / `Ctrl-d` | `transcript.scroll_up` / `transcript.scroll_down` | Move a quarter page in the transcript or half a page in a list. |
+| `k` / `j` | `transcript.up` / `transcript.down` | Move by display row. Use `{` and `}` for transcript blocks. |
+| `Ctrl-u` / `Ctrl-d` | `transcript.scroll_up` / `transcript.scroll_down` | Move half a page in a document. |
 | `Ctrl-b` / `Ctrl-f` | `transcript.page_up` / `transcript.page_down` | Move a full page in the transcript or a list. |
 | `gg` | `transcript.first` | Jump to the first transcript block or list item. |
 | `G` | `transcript.follow` | Follow new output or jump to the last list item. |

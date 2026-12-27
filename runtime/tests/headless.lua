@@ -1998,7 +1998,7 @@ review:feed("gg3jVj")
 assert(review:screen():find("VISUAL", 1, true), review:screen())
 review:feed("y")
 review:lua([[
-  local copied = require("naive.modal").get().text
+  local copied = naive.registers.get().text
   assert(copied == "-old\n+new = function() return 42 end", copied)
   assert(naive.ui.cursor().list and not naive.ui.cursor().anchor)
 ]])
@@ -2266,21 +2266,23 @@ do
   assert(app:inspect().clipboard == "aaa")
   app:feed("V")
   app:lua([[
-    local selected = naive.ui.selection()
-    assert(selected.text(selected.items) == "+aaa")
+    local selected
+    assert(naive.ui.document_action(naive.ui.cursor().list,function(c) selected=c.reader end))
+    assert(selected:copy() == "+aaa")
     saved = selected
     naive.windows.current().state.model.refresh()
   ]])
   app:lua([[
-    assert(not saved.text(saved.items))
-    local current = naive.ui.selection()
-    assert(current.text(current.items) == "+aaa")
+    assert(not saved:copy())
+    local current
+    assert(naive.ui.document_action(naive.ui.cursor().list,function(c) current=c.reader end))
+    assert(current:copy() == "+aaa")
     head = "bbb"
     naive.windows.current().state.model.refresh()
   ]])
   app:lua([[
     assert(not naive.ui.cursor().anchor)
-    assert(require("naive.objects").get().text == "aaa")
+    assert(naive.registers.get().text == "aaa")
   ]])
   app:wait(20)
   assert(app:inspect().clipboard == "aaa")
@@ -2295,10 +2297,9 @@ results:lua([[
     title = "Test results",
     on_close = function(id) closed[id] = true end,
     render = function(win)
-      local buf = ui.buffer()
-      for i = 1, 20 do buf:line("Case " .. i) end
-      buf:map("q", function() naive.windows.close() end)
-      return buf:view { key = "cases", title = "Test results" }
+      local rows={}
+      for i=1,20 do rows[i]={id=tostring(i),text={naive.ui.span("Case " .. i)}} end
+      return require("naive.ui.rows").view(win.resource,"cases", { q={function() naive.windows.close() end} }):document(rows,{key="cases",reader=win:key("cases"),title="Test results"})
     end,
   }
   naive.windows.open(report, { split = "right" })
@@ -2314,15 +2315,15 @@ results:lua([[
   naive.tabs.previous()
 ]])
 results:lua('assert(hidden_key); naive.ui.set_cursor(hidden_key, 9)')
-results:lua('assert(naive.ui.cursor().id == 3 and not closed[b.id]); naive.tabs.next()')
-results:lua('assert(naive.ui.cursor().id == 5 and not closed[a.id])')
+results:lua('assert(tonumber(naive.ui.document_state(naive.ui.cursor().list).cursor.item) == 3 and not closed[b.id]); naive.tabs.next()')
+results:lua('assert(tonumber(naive.ui.document_state(naive.ui.cursor().list).cursor.item) == 5 and not closed[a.id])')
 results:feed("q")
 results:wait(25)
-results:lua('assert(closed[b.id] and not closed[a.id] and naive.ui.cursor().id == 3)')
+results:lua('assert(closed[b.id] and not closed[a.id] and tonumber(naive.ui.document_state(naive.ui.cursor().list).cursor.item) == 3)')
 results:feed("q")
 results:wait(25)
 results:lua('assert(closed[a.id]); naive.windows.open(report, { split = "down" })')
-results:lua('assert(naive.windows.current().id ~= a.id and naive.ui.cursor().id == 1)')
+results:lua('assert(naive.windows.current().id ~= a.id and tonumber(naive.ui.document_state(naive.ui.cursor().list).cursor.item) == 1)')
 
 local browser = naive.headless.new({ width = 130, height = 28 })
 browser:open("/work/views")
@@ -2346,9 +2347,9 @@ browser:lua([[
         resource:on("visible", count, { once = true })
       end,
       render = function(win)
-        local buf = naive.ui.buffer()
-        for i = 1, 10 do buf:line("Test " .. i) end
-        return buf:view { key = "tests" }
+        local rows={}
+      for i=1,10 do rows[i]={id=tostring(i),text={naive.ui.span("Test " .. i)}} end
+      return require("naive.ui.rows").view(win.resource,"tests"):document(rows,{key="tests",reader=win:key("tests"),title=""})
       end,
     }
   end
@@ -2372,7 +2373,7 @@ browser:lua([[
 ]])
 browser:wait(25)
 browser:lua([[
-  assert(w.current().id == saved.id and naive.ui.cursor().id == 4 and registrations == 3)
+  assert(w.current().id == saved.id and tonumber(naive.ui.document_state(naive.ui.cursor().list).cursor.item) == 4 and registrations == 3)
   w.open(saved.resource, { split = "down" })
 ]])
 browser:lua([[
@@ -2416,9 +2417,9 @@ browser:lua([[
     return r.get_or_create {
       scope = "client", uri = "tests://package",
       render = function(win)
-        local buf = naive.ui.buffer()
-        buf:line("Suite")
-        return buf:view { key = "suite" }
+        local rows={}
+      for i=1,1 do rows[i]={id=tostring(i),text={naive.ui.span("Suite")}} end
+      return require("naive.ui.rows").view(win.resource,"suite"):document(rows,{key="suite",reader=win:key("suite"),title=""})
       end,
     }
   end
@@ -2482,9 +2483,9 @@ decorated:lua([[
   report = R.get_or_create {
     uri = "checks://project", title = "Checks",
     render = function(win)
-      local buf = naive.ui.buffer()
-      buf:line("All tests passed")
-      return buf:view { key = "body" }
+      local rows={}
+      for i=1,1 do rows[i]={id=tostring(i),text={naive.ui.span("All tests passed")}} end
+      return require("naive.ui.rows").view(win.resource,"body"):document(rows,{key="body",reader=win:key("body"),title=""})
     end,
   }
   watch(report)
@@ -2536,9 +2537,9 @@ root_view:lua([[
   resource = naive.resources.create {
     title = "Outline",
     render = function(win)
-      local buf = ui.buffer()
-      buf:line("Root view")
-      return buf:view { key = "outline" }
+      local rows={}
+      for i=1,1 do rows[i]={id=tostring(i),text={naive.ui.span("Root view")}} end
+      return require("naive.ui.rows").view(win.resource,"outline"):document(rows,{key="outline",reader=win:key("outline"),title=""})
     end,
   }
   assert(naive.resources.get_or_create { uri = resource.uri } == resource)

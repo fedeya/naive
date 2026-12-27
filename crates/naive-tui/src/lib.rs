@@ -8,12 +8,10 @@ mod float;
 mod graphics;
 mod input;
 mod insert;
-mod list;
 mod palette;
 mod screen;
 mod selection;
 mod terminal;
-mod transcript;
 pub use console::{Console, Events, copy};
 pub use graphics::NativeImage;
 pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
@@ -77,7 +75,6 @@ pub struct Tui {
     last_fill: Option<(SessionId, u64)>,
     prefetch: Option<(naive_client::SessionId, Instant)>,
     editors: Editors,
-    transcripts: transcript::Transcripts,
 }
 
 impl Tui {
@@ -104,7 +101,6 @@ impl Tui {
             last_fill: None,
             prefetch: None,
             editors: Editors::default(),
-            transcripts: transcript::Transcripts::default(),
         }
     }
 
@@ -450,7 +446,6 @@ impl Tui {
                 frame,
                 app,
                 &mut self.editors,
-                &mut self.transcripts,
                 view::Options {
                     appearance: self.appearance,
                     document_drag: self

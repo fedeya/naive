@@ -131,9 +131,24 @@ end
 function naive.ui.set_cursor(list, id, anchor)
   request("list_cursor", { list = list, id = id, anchor = anchor })
 end
-local list_spec = naive.modal.list.spec
-naive.ui.selection, list_spec.position, list_spec.select = require("naive.ui.selection").new(lent.list)
 
+local text = lent.draft_keys
+text.passthrough = { y = true, ['"'] = true }
+text.normal = {
+  i = "insert", a = "append", I = "first_insert", A = "end_insert",
+  o = "below", O = "above", R = "replace", X = "backspace", J = "join",
+  ["~"] = "case", x = "cut", s = "substitute", D = "cut_end", C = "change_end",
+  u = "undo", ["\18"] = "redo",
+}
+text.visual = { x = "delete", s = "change", I = "block_insert", A = "block_append" }
+text.operators = { d = "delete", c = "change" }
+require("naive.text_keys")(text)
+text.field_motions = { j = "row_down", k = "row_up", gj = "down", gk = "up" }
+text.field_operator_motions = { j = "down", k = "up", gj = "row_down", gk = "row_up" }
+text.arguments.r = "replace_char"
+text.normal["."], text.visual["."] = "repeat", "ignore"
+
+text.copied = require("naive.defaults.registers").yanked
 local context = {}
 function context:motion(to, shape, rule)
   return { kind = "motion", last = to, shape = shape, rule = rule }

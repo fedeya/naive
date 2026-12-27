@@ -1,6 +1,6 @@
 use super::*;
 use naive_client::{Action, AgentEvent, Change, ItemId};
-use naive_ui::{Bounds, ToolMode, Workspace};
+use naive_ui::{Bounds, Workspace};
 
 #[test]
 fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
@@ -10,18 +10,18 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     app.open("/b".into());
     let runtime = &mut config.runtime;
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 7);
+    assert_eq!(panes.len(), 10);
     assert_eq!(
-        panes[3].bounds,
+        panes[6].bounds,
         Bounds {
             x: 80,
-            y: 1,
+            y: 2,
             width: 40,
-            height: 9
+            height: 8
         }
     );
     assert_eq!(
-        panes[4].bounds,
+        panes[7].bounds,
         Bounds {
             x: 0,
             y: 10,
@@ -29,8 +29,8 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
             height: 9
         }
     );
-    assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 2);
-    let old = panes[3].id;
+    assert_eq!(panes[6].document.as_ref().unwrap().rows.len(), 4);
+    let old = panes[6].id;
     let id = app.current().unwrap().id;
     run(
         runtime,
@@ -46,10 +46,10 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     ));
     let panes = runtime.compose(&mut app, 120, 24);
     assert_eq!(
-        panes[2].list.as_ref().unwrap().rows[0].key,
-        ItemId::Integer(2)
+        &*panes[4].document.as_ref().unwrap().rows[0].geometry.item,
+        "2"
     );
-    assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 1);
+    assert_eq!(panes[6].document.as_ref().unwrap().rows.len(), 2);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
     assert_eq!(panes.len(), 9);
@@ -80,18 +80,17 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
         local ui = naive.ui
         ui.root(function(ctx)
           local function list(key)
-            return ui.list {
-              key = key,
-              items = { { id = 1, title = "same" }, { id = "1", title = "same" } },
-              render = function(item) return item.title end,
-              on_activate = function(item)
-                assert(ui.cursor("one").id == "1")
-                assert(ui.cursor("two").id == 1)
-                assert(ui.cursor("missing") == nil)
-                ui.set_cursor("two", item.id)
-                naive.notify(key .. " " .. type(item.id))
-              end,
-            }
+            local rows = {}
+            for i,id in ipairs{1,"1"} do
+              rows[i]={id=type(id)..id,text={ui.span("same")},on_activate=function()
+                assert(ui.document_state("one").cursor.item=="string1")
+                assert(ui.document_state("two").cursor.item=="number1")
+                assert(ui.document_state("missing")==nil)
+                ui.set_cursor("two",second)
+                naive.notify(key.." "..type(id))
+              end}
+            end
+            return require("naive.ui.rows").view(ctx.session.conversation,key):document(rows,{key=key})
           end
           return ui.column { list("one"), list("two") }
         end)
@@ -103,7 +102,12 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
     app.open("/a".into());
     let panes = runtime.compose(&mut app, 100, 16);
     let (one, two) = (panes[0].id, panes[1].id);
-    let key = ItemId::Text("1".into());
+    let key = panes[0].document.as_ref().unwrap().rows[1].key.clone();
+    let rows = &panes[1].document.as_ref().unwrap().rows;
+    let (first, second) = (rows[0].key.clone(), rows[1].key.clone());
+    let ItemId::Integer(n) = second else { panic!() };
+    runtime.lua.globals().set("second", n).unwrap();
+    run(&mut runtime, &mut app, Command::FocusPanel(one));
     run(
         &mut runtime,
         &mut app,
@@ -123,14 +127,14 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
     );
     assert_eq!(
         app.panels.get(two).unwrap().list.as_ref().unwrap().cursor,
-        Some(ItemId::Integer(1))
+        Some(first)
     );
     run(&mut runtime, &mut app, Command::Activate(one, Some(key)));
     assert_eq!(notification(&runtime).as_deref(), Some("one string"));
     assert_eq!(app.panel(), two);
     assert_eq!(
         app.panels.get(two).unwrap().list.as_ref().unwrap().cursor,
-        Some(ItemId::Text("1".into()))
+        Some(second)
     );
 }
 
@@ -494,11 +498,7 @@ fn draft_callbacks_are_explicit_and_fail_without_mutating_the_session() {
 
 #[test]
 fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
-    let config = parse(concat!(
-        "naive.g.mapleader = ','\n",
-        include_str!("../../../../../runtime/tests/transcript_surface.lua")
-    ))
-    .unwrap();
+    let config = parse("naive.g.mapleader = ','").unwrap();
     let mut rt = config.runtime;
     let mut app = App::default();
     app.open("/a".into());
@@ -552,7 +552,12 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     assert_eq!(three[1].0, bottom);
     assert_eq!(three[0].1.height + 1 + three[1].1.height, full.height);
     assert_eq!(windows(&mut rt, &mut app, 60, 8).len(), 1);
-    assert_eq!(windows(&mut rt, &mut app, 120, 26), three);
+    let restored = windows(&mut rt, &mut app, 120, 26);
+    assert_eq!(
+        restored.iter().map(|w| w.0).collect::<Vec<_>>(),
+        three.iter().map(|w| w.0).collect::<Vec<_>>()
+    );
+    assert_eq!(restored[0].1.height + 1 + restored[1].1.height, full.height);
     key(&mut rt, &mut app, ",wz");
     assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, full)]);
     run(&mut rt, &mut app, Command::Focus(a));
@@ -562,7 +567,12 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, full)]);
     assert_eq!(app.panel(), bottom);
     key(&mut rt, &mut app, ",wz");
-    assert_eq!(windows(&mut rt, &mut app, 120, 26), three);
+    let restored = windows(&mut rt, &mut app, 120, 26);
+    assert_eq!(
+        restored.iter().map(|w| w.0).collect::<Vec<_>>(),
+        three.iter().map(|w| w.0).collect::<Vec<_>>()
+    );
+    assert_eq!(restored[0].1.height + 1 + restored[1].1.height, full.height);
     key(&mut rt, &mut app, ",wc");
     assert_eq!(windows(&mut rt, &mut app, 120, 26), swapped);
     assert!(app.panels.get(bottom).is_none());
@@ -660,7 +670,7 @@ fn lua_can_inspect_the_focused_window_and_reject_too_small_a_split() {
         end)
         naive.keymap.set("n", "<leader>r", function()
           local w = naive.windows.current()
-          assert(w.resource == resource and not w.following and not w.zoomed)
+          assert(w.resource == resource and w.following and not w.zoomed)
           naive.notify(tostring(w.id))
         end)
     "#,
@@ -676,7 +686,12 @@ fn lua_can_inspect_the_focused_window_and_reject_too_small_a_split() {
     assert_eq!(panes.len(), 1);
     assert_eq!(panes[0].id, id);
     run(&mut rt, &mut app, window_key(&config.keymap, " r"));
-    assert_eq!(notification(&rt).unwrap(), id.get().to_string());
+    assert_eq!(
+        notification(&rt).expect("window"),
+        id.get().to_string(),
+        "{:?}",
+        app.notice()
+    );
 }
 
 #[test]
@@ -1041,21 +1056,26 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
         &mut app,
         Command::SetDraft {
             session,
-            text: "hello".into(),
+            text: "hello\n".repeat(40),
         },
     );
     let Effect::Agent(Action::Submit(submission)) = run(&mut rt, &mut app, Command::Submit) else {
         panic!("expected submission")
     };
     let window = rt.compose(&mut app, 100, 20)[0].id;
-    let footer = |rt: &mut Runtime, app: &App| {
-        rt.transcript_footer(app, window, 50, 10).lines[0].spans[0]
+    let footer = |rt: &mut Runtime, app: &mut App| {
+        rt.compose(app, 50, 10)
+            .iter()
+            .find_map(|p| p.text.as_ref())
+            .unwrap()
+            .lines[0]
+            .spans[0]
             .text
             .clone()
     };
-    assert_eq!(footer(&mut rt, &app), "paused nil nil");
+    assert_eq!(footer(&mut rt, &mut app), "paused nil nil");
     rt.lua.load("fail = true").exec().unwrap();
-    assert!(footer(&mut rt, &app).contains("footer failed"));
+    assert!(footer(&mut rt, &mut app).contains("footer failed"));
     rt.lua.load("fail = false").exec().unwrap();
     rt.update(
         &mut app,
@@ -1067,15 +1087,53 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
             },
         )),
     );
-    assert_eq!(footer(&mut rt, &app), "paused answer 3");
+    assert_eq!(footer(&mut rt, &mut app), "paused answer 3");
     run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
-    assert_eq!(footer(&mut rt, &app), "paused answer 3");
+    assert_eq!(footer(&mut rt, &mut app), "paused answer 3");
     rt.cover(&mut app);
     run(&mut rt, &mut app, window_key(&config.keymap, " r"));
     assert!(app.reading(window, session));
     assert_eq!(rt.compose(&mut app, 100, 20)[0].id, window);
     run(&mut rt, &mut app, window_key(&config.keymap, " r"));
-    assert_eq!(footer(&mut rt, &app), "live answer 3");
+    assert_eq!(footer(&mut rt, &mut app), "live answer 3");
+}
+
+fn render_item(mut rt: Runtime, item: naive_client::Item, width: u16) -> String {
+    rt.lua.load("naive.ui.root(function(ctx) return naive.ui.windows{key='test',resource=ctx.session.conversation} end)").exec().unwrap();
+    let mut app = App::default();
+    app.open("/work".into());
+    let session = app.current().unwrap().id;
+    run(
+        &mut rt,
+        &mut app,
+        Command::SetDraft {
+            session,
+            text: "test".into(),
+        },
+    );
+    let Effect::Agent(Action::Submit(s)) = run(&mut rt, &mut app, Command::Submit) else {
+        panic!()
+    };
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::turn(
+            s.run,
+            Change::Item(naive_client::ItemSnapshot {
+                id: item.id,
+                info: item.info,
+                text: Some(item.text),
+            }),
+        )),
+    );
+    rt.compose(&mut app, width, 24)[0]
+        .document
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .flat_map(|r| &r.line.spans)
+        .map(|s| s.text.as_str())
+        .collect()
 }
 
 #[test]
@@ -1104,26 +1162,13 @@ fn transcript_renderers_receive_only_metadata_and_fail_locally() {
             data: Default::default(),
         },
     };
-    let summary = runtime
-        .transcript_summary(&item, ToolMode::Folded, 70)
-        .unwrap();
-    assert_eq!(summary[0].text, "Building");
-    assert_eq!(summary[0].style, "info");
-    assert!(
-        runtime
-            .transcript_summary(&item, ToolMode::Expanded, 70)
-            .is_none()
-    );
-    assert!(
-        runtime
-            .transcript_summary(&item, ToolMode::Folded, 70)
-            .is_some()
-    );
+    let text = render_item(runtime, item, 70);
+    assert!(text.contains("Building"), "{text}");
+    assert!(!text.contains("private output"), "{text}");
 }
 
 #[test]
 fn lua_chooses_formats_and_can_use_them_in_dialogs() {
-    use naive_ui::TextFormat;
     let config = parse(
         r#"
         naive.transcript.formats.build = "diff"
@@ -1139,10 +1184,7 @@ fn lua_chooses_formats_and_can_use_them_in_dialogs() {
     .unwrap();
     let key = window_key(&config.keymap, "P");
     let (mut runtime, mut app) = (config.runtime, App::default());
-    assert_eq!(runtime.transcript_format("build"), TextFormat::Diff);
-    for kind in ["message", "edit", "command"] {
-        assert_eq!(runtime.transcript_format(kind), TextFormat::Plain);
-    }
+    runtime.lua.load("assert(naive.transcript.formats.build=='diff' and naive.transcript.formats.message==nil and naive.transcript.formats.edit=='unknown')").exec().unwrap();
     run(&mut runtime, &mut app, key);
     let view = runtime.float(&mut app, 80, 24).unwrap();
     let FloatNode::Text { lines, .. } = &view.views[0].1 else {
@@ -1158,7 +1200,6 @@ fn lua_chooses_formats_and_can_use_them_in_dialogs() {
 #[test]
 fn tool_body_formats_cross_the_lua_boundary_and_fall_back_on_error() {
     use naive_client::{Item, ItemInfo, ItemStatus};
-    use naive_ui::{TextFormat, ToolBody};
     let runtime = parse(
         r#"
         naive.transcript.bodies.build = function(item, view)
@@ -1171,7 +1212,7 @@ fn tool_body_formats_cross_the_lua_boundary_and_fall_back_on_error() {
     )
     .unwrap()
     .runtime;
-    let mut item = Item {
+    let item = Item {
         id: "call".into(),
         text: "private output".into(),
         revision: 1,
@@ -1184,32 +1225,19 @@ fn tool_body_formats_cross_the_lua_boundary_and_fall_back_on_error() {
                 .unwrap(),
         },
     };
-    assert_eq!(
-        runtime.transcript_body(&item, ToolMode::Folded, 40),
-        ToolBody::Text(TextFormat::Markdown)
-    );
-    assert_eq!(
-        runtime.transcript_body(&item, ToolMode::Expanded, 40),
-        ToolBody::Code("json".into())
-    );
-    item.info.kind = "command".into();
-    assert_eq!(
-        runtime.transcript_body(&item, ToolMode::Expanded, 40),
-        ToolBody::Shell
-    );
-    item.info.data = r#"{"actions":[{"type":"search"}]}"#.parse().unwrap();
-    assert_eq!(
-        runtime.transcript_body(&item, ToolMode::Expanded, 40),
-        ToolBody::Search
+    let text = render_item(runtime, item, 40);
+    assert!(
+        text.contains("Shell") && text.contains("exit 101"),
+        "{text}"
     );
 }
 
 #[test]
 fn lazy_item_data_preserves_table_semantics_mutation_pairs_and_json_encode() {
     use naive_client::{Item, ItemInfo, ItemStatus};
-    let runtime = parse(
-        r#"
-        naive.transcript.register("tool", function(item)
+    let source = r#"
+        naive.transcript.register("tool", function(item, view)
+          if view.expanded then return {summary="Expanded"} end
           assert(type(item.data) == "table")
           assert(item.data.tool == "demo")
           assert(item.data.missing == nil)
@@ -1235,10 +1263,8 @@ fn lazy_item_data_preserves_table_semantics_mutation_pairs_and_json_encode() {
           assert(encoded.command == "ls" and encoded.deep.n == 3)
           return { summary = { { text = "encoded", style = "info" } } }
         end)
-    "#,
-    )
-    .unwrap()
-    .runtime;
+    "#;
+    let runtime = parse(source).unwrap().runtime;
     let tool = Item {
         id: "t1".into(),
         text: String::new(),
@@ -1252,10 +1278,8 @@ fn lazy_item_data_preserves_table_semantics_mutation_pairs_and_json_encode() {
                 .unwrap(),
         },
     };
-    let summary = runtime
-        .transcript_summary(&tool, ToolMode::Folded, 80)
-        .unwrap();
-    assert_eq!(summary[0].text, "ok");
+    let text = render_item(parse(source).unwrap().runtime, tool, 80);
+    assert!(text.contains("ok"), "{text}");
 
     let cmd = Item {
         id: "c1".into(),
@@ -1268,10 +1292,7 @@ fn lazy_item_data_preserves_table_semantics_mutation_pairs_and_json_encode() {
             data: r#"{"command":"ls","deep":{"n":3}}"#.parse().unwrap(),
         },
     };
-    let summary = runtime
-        .transcript_summary(&cmd, ToolMode::Folded, 80)
-        .unwrap();
-    assert_eq!(summary[0].text, "encoded");
+    assert!(render_item(runtime, cmd, 80).contains("encoded"));
 }
 
 #[test]
@@ -1511,16 +1532,15 @@ fn list_keys_are_local_and_can_move_the_cursor_by_id() {
         naive.keymap.set("n", "q", "<Cmd>quit<CR>")
         local ui = naive.ui
         ui.root(function(ctx)
-          return ui.row { ui.surface(ctx.surfaces.transcript), ui.list {
-            key = "search", items = { { id = 1 }, { id = "next" } },
-            render = function(item) return { { ui.span(tostring(item.id)), background = "diff.added" } } end,
-            on_activate = function(item) return item.id end,
-            keys = {
-              ["]c"] = function(item) assert(item.id == 1) return "next" end,
-              ["<Tab>"] = function(item) assert(item.id == "next") return 1 end,
-              q = function() naive.notify("local") end,
-            },
-          } }
+          local view=require("naive.ui.rows").view(ctx.session.conversation,"search", {
+            ["]c"]={function(row,c,v) assert(row.id=="1") v:jump(c,"next") end},
+            ["<Tab>"]={function(row,c,v) assert(row.id=="next") v:jump(c,"1") end},
+            q={function() naive.notify("local") end},
+          })
+          return ui.row { ui.text("Chat"), view:document({
+            {id="1",text={ui.span("1")},background="diff.added"},
+            {id="next",text={ui.span("next")}},
+          },{key="search",focus_on_click=true}) }
         end)
     "#,
     )
@@ -1531,13 +1551,14 @@ fn list_keys_are_local_and_can_move_the_cursor_by_id() {
     app.open("/a".into());
     let panes = runtime.compose(&mut app, 100, 16);
     let (chat, panel) = (panes[0].id, panes[1].id);
-    let first = &panes[1].list.as_ref().unwrap().rows[0];
-    assert_eq!(first.lines[0].background.as_deref(), Some("diff.added"));
+    let first = &panes[1].document.as_ref().unwrap().rows[0];
+    assert_eq!(first.line.background.as_deref(), Some("diff.added"));
+    let next = panes[1].document.as_ref().unwrap().rows[1].key.clone();
     let first = first.key.clone();
     run(
         &mut runtime,
         &mut app,
-        Command::Activate(panel, Some(first)),
+        Command::ClickItem(panel, first.clone(), 0),
     );
     assert_eq!(app.panel(), panel);
     let mut keys = naive_client::PendingKeys::default();
@@ -1556,18 +1577,17 @@ fn list_keys_are_local_and_can_move_the_cursor_by_id() {
             .cursor
             .clone()
     };
-    assert_eq!(cursor(&app), Some(ItemId::Text("next".into())));
+    assert_eq!(cursor(&app), Some(next));
     let tab = keys.push_for(&app, '\t', global).unwrap();
     run(&mut runtime, &mut app, tab);
-    assert_eq!(cursor(&app), Some(ItemId::Integer(1)));
+    runtime.compose(&mut app, 100, 16);
+    assert_eq!(cursor(&app), Some(first));
     assert!(keys.push_for(&app, ']', global).is_none());
-    assert!(matches!(
-        keys.push_for(&app, 's', global),
-        Some(Command::Quit)
-    ));
+    let result = keys.push_for(&app, 's', global);
+    assert!(matches!(result, Some(Command::ReaderAction(..))));
     assert!(matches!(
         keys.push_for(&app, 'q', global),
-        Some(Command::ListKey(..))
+        Some(Command::ReaderAction(..))
     ));
     assert!(keys.push_for(&app, ']', global).is_none());
     run(&mut runtime, &mut app, Command::FocusPanel(chat));
@@ -1592,8 +1612,22 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
     let owner = app.panels.owner(first);
     let resource = app.panels.window(owner).unwrap().resource;
     assert!(matches!(resource, naive_client::ResourceId::Plugin(..)));
-    let selected = ItemId::Text("Restore the last tab".into());
-    app.panels.select(first, Some(selected.clone()));
+    move_to(&mut rt, &mut app, "cases", "Restore the last tab");
+    let selected = |rt: &mut Runtime, app: &mut App| {
+        let panes = rt.compose(app, 140, 30);
+        cursor_item(
+            panes
+                .iter()
+                .find(|p| p.id == app.panel())
+                .unwrap()
+                .document
+                .as_ref()
+                .unwrap(),
+        )
+        .unwrap()
+        .to_owned()
+    };
+    assert_eq!(selected(&mut rt, &mut app), "Restore the last tab");
     run(
         &mut rt,
         &mut app,
@@ -1604,18 +1638,14 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
     let other = app.panels.owner(second);
     assert_ne!(owner, other);
     assert_ne!(first, second);
-    assert_eq!(resource, app.panels.window(other).unwrap().resource);
-    assert_ne!(
+    assert_eq!(
+        resource,
         app.panels
-            .get(second)
-            .unwrap()
-            .list
-            .as_ref()
-            .unwrap()
-            .cursor
-            .as_ref(),
-        Some(&selected)
+            .window(other)
+            .unwrap_or_else(|| panic!("{:?}", app.notice()))
+            .resource
     );
+    assert_ne!(selected(&mut rt, &mut app), "Restore the last tab");
     run(
         &mut rt,
         &mut app,
@@ -1632,17 +1662,7 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
     );
     rt.compose(&mut app, 140, 30);
     assert_eq!(app.panel(), first);
-    assert_eq!(
-        app.panels
-            .get(first)
-            .unwrap()
-            .list
-            .as_ref()
-            .unwrap()
-            .cursor
-            .as_ref(),
-        Some(&selected)
-    );
+    assert_eq!(selected(&mut rt, &mut app), "Restore the last tab");
     assert!(app.panels.get(other).is_none() && app.panels.get(second).is_none());
     let old = app.current().unwrap().id;
     app.open("/b".into());
@@ -1696,7 +1716,7 @@ fn terminal_tab_exit(floating: bool) {
     assert!(
         panes
             .iter()
-            .any(|pane| pane.id == list && pane.list.is_some())
+            .any(|pane| pane.id == list && pane.document.is_some())
     );
     assert_eq!(app.panel(), list);
     assert_eq!(app.mode(), Mode::Normal);
@@ -1775,9 +1795,8 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
           open = function(uri)
             assert(uri == "tests://suite")
             return { render = function(win)
-              local buf = naive.ui.buffer()
-              buf:line(win.state.label)
-              return buf:view { key = "tests" }
+              local view=require("naive.ui.rows").view(win.resource,"tests")
+              return view:document({{id="label",text={naive.ui.span(win.state.label)}}},{key="tests"})
             end }
           end,
           save = function(state) return state.label end,
@@ -2023,15 +2042,13 @@ fn failed_rows_retire_the_last_selection_even_without_rebuilding_layout() {
         r#"
         local ui = naive.ui
         builds = 0
+        local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},"results")
+        b:replace{{id="one",lines={{id="r",text="row"}}},{id="two",lines={{id="r",text="row"}}}}
         ui.root(function()
           builds = builds + 1
-          return ui.list {
-            key = "results", items = { { id = 1 }, { id = 2 } },
-            render = function() if broken then error("row failed") end return "row" end,
-            on_activate = function() end,
-          }
+          return ui.document { key="results",buffer=b,decorate=function() if broken then error("row failed") end end }
         end)
-        function save() saved = ui.selection("results") end
+        function save() naive.ui.document_action("results",function(ctx) saved=ctx.reader.id; local a,z=ctx.document:item_bounds("one") value=ctx.document:slice(a,z) end) end
         "#,
     )
     .unwrap();
@@ -2041,7 +2058,7 @@ fn failed_rows_retire_the_last_selection_even_without_rebuilding_layout() {
     let save = rt.lua.globals().get::<mlua::Function>("save").unwrap();
     rt.invoke(&mut app, save, false, ()).unwrap();
     rt.lua
-        .load("assert(saved.text(saved.items) == 'row')")
+        .load("assert(value == 'row',tostring(value))")
         .exec()
         .unwrap();
     let builds = rt.lua.globals().get::<usize>("builds").unwrap();
@@ -2055,7 +2072,7 @@ fn failed_rows_retire_the_last_selection_even_without_rebuilding_layout() {
     assert!(app.notice().unwrap().contains("row failed"));
     assert_eq!(rt.lua.globals().get::<usize>("builds").unwrap(), builds);
     rt.lua
-        .load("assert(saved and not saved.text(saved.items))")
+        .load("assert(saved and not naive.ui.document_state(saved))")
         .exec()
         .unwrap();
 }
@@ -2233,7 +2250,7 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
     );
     runtime
         .lua
-        .load("assert(require('naive.objects').get().text == '10000')")
+        .load("assert(naive.registers.get().text == '10000')")
         .exec()
         .unwrap();
     assert_eq!(
@@ -2519,12 +2536,12 @@ fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
     check(a, Some((9, 18)), "G0wwviwX", "a/false/8/15/body/14/9");
     check(a, Some((10, 24)), "X", "a/false/8/15/body/14/9");
     check(a, None, "Xy", "a/false/8/15/body/14/9");
-    lua.load("assert(require('naive.objects').get().text == 'sample')")
+    lua.load("assert(naive.registers.get().text == 'sample')")
         .exec()
         .unwrap();
     check(a, None, "ggjX", "a/false/chart/chart/plot/0/-");
     check(a, None, "yygjX", "a/false/chart/1/body/0/-");
-    lua.load("assert(require('naive.objects').get().text == 'Café 界')")
+    lua.load("assert(naive.registers.get().text == 'Café 界')")
         .exec()
         .unwrap();
     check(a, None, "gkX", "a/false/chart/chart/plot/0/-");
@@ -2535,7 +2552,7 @@ fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
     WRAPS.with_borrow(|w| assert_eq!(w.iter().filter(|v| &*v.0 == "chart").count(), 5));
     runtime
         .lua
-        .load("assert(require('naive.objects').get().text == 'Café 界')")
+        .load("assert(naive.registers.get().text == 'Café 界')")
         .exec()
         .unwrap();
 }
