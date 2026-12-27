@@ -254,7 +254,7 @@ end
 
 Prefix the kind with the name of your plugin. The data can be any JSON value. The agent keeps the history, so the origin is sent as a short frame before the prompt and comes back when the conversation loads. The agent can read it. Naive leaves it out of the transcript, `naive.sessions.turns` and copied text. A prompt whose origin has no function is shown in full, and so is one that could not be delivered.
 
-The bundled [reports](../runtime/lua/naive/reports.lua) and [schedules](../runtime/lua/naive/schedules.lua) use this. To see the results of [delegated tasks](agent-tools.md#delegate-tasks) as they were sent, set `naive.transcript.origins["naive.results"] = nil`.
+The bundled [reports](../runtime/lua/naive/reports/client.lua) and [schedules](../runtime/lua/naive/schedules.lua) use this. To see the results of [delegated tasks](agent-tools.md#delegate-tasks) as they were sent, set `naive.transcript.origins["naive.results"] = nil`.
 
 ## Tool bodies
 
@@ -286,16 +286,22 @@ Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code,
 
 ## Image previews
 
-Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to start at the last distinct image in the loaded conversation. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position. The [viewer](../runtime/lua/naive/images.lua) shows identical images only once.
+Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to open the last available image in the loaded conversation, even if it appeared earlier. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position.
 
-Opening or browsing to an image fits the whole image to the window, enlarging small images as needed. Resize the window and the image follows it. On text terminals the viewer always fits the image.
+The [viewer](../runtime/lua/naive/images.lua) lists each distinct image in order of first appearance. If the conversation shows A, B, then A again, `:images` opens A and `→` moves to B. Clicking B opens B directly. When a restored file finishes loading and matches an earlier image, reopening the viewer can show a smaller count while still opening the same image.
+
+Opening or browsing to an image fits the whole image to the window, enlarging small images as needed. Resize the window and the image follows it. When a text terminal controls the layout the viewer always fits the image.
 
 With native graphics the viewer requests the original pixels and shows the scale in the title. Enlarging a tiny icon can make individual pixels visible.
 
+Attached terminals share the grid, current image, title and controls. The fit percentage describes the terminal that last sent input. Each graphics client fits the whole image independently inside the visible part of the view. Manual zoom and the center point are shared, so a terminal with fewer pixels may show less of the image. A smaller grid can still clip the surrounding dialog. Text clients see the shared half-block fallback. Returning from a text terminal restores the manual zoom and center for the same image.
+
 - Press `1` for 100% (one terminal pixel per source pixel) or `2` for 200%. Manual zoom stays at the chosen scale across resizes, even when there is room to enlarge the image.
-- Scroll to zoom toward the pointer. `+` and `-` step through preset scales and use the wheel factor beyond either end of the list. Zooming out stops when the longer side reaches one pixel or the renderer reaches its minimum scale.
+- Scroll to zoom toward the pointer. `+` and `-` step through preset scales and use the wheel factor beyond either end of the list. If fit already reaches or exceeds the manual limit, zooming in leaves fit active. Zooming out stops when the longer side reaches one pixel or the renderer reaches its minimum scale.
 - Press `0` to center the image and resume automatic fitting.
 - When the image is larger than the view, drag it or use `h`, `j`, `k`, `l` or the arrows to move. Press `0` to browse again.
+
+After loading, the graphics viewer shows `Reduced to 1440×1080` in the footer when only a smaller PNG is available. The numbers give the actual PNG dimensions. A large original can exceed the [encoded size limit](terminal.md#images-and-the-kitty-graphics-protocol), or the workspace may have kept only the preview. `Samples only` means the viewer has just the color samples. Narrow windows show `Reduced` or `Samples` and fall back to `Low` when neither fits. The title and zoom always use the file dimensions.
 
 Set `require("naive.images").presets` to a list of ascending scales or `wheel` to the factor of one scroll step to change them.
 
@@ -303,11 +309,15 @@ When an assistant finishes a reply, Naive displays local images below their Mark
 
 For local MP4, M4V, MOV, MKV and WebM links such as `[Demo](demo.mp4)`, Naive shows the first video frame with a play button. Click the frame or link to open the file in the default app on the workspace host. Video previews stay out of `:images`. They require `ffmpeg` with support for the `fd` input protocol on the backend host. If conversion fails or FFmpeg is unavailable, the link still works.
 
-When Codex opens an image, a thumbnail appears under the tool header until the next item arrives or the turn ends. Claude Code, OpenCode and Codex MCP calls use the same behavior for the first decodable image in a result. Click the header to keep the thumbnail and the path or tool output open, or to reopen them in history. Click the thumbnail to see the image full screen.
+When Codex opens an image, a thumbnail appears under the tool header until the next item arrives or the turn ends. Claude Code, OpenCode and Codex MCP calls use the same behavior for the first decodable image in a result. Click the header to keep the thumbnail and the path or tool output open, or to reopen them in history. Click the thumbnail to open that image, then press `→` to browse the other distinct results. They also appear in `:images` when the tool is collapsed.
 
 On Kitty and Ghostty, Naive sends a PNG up to 1440 × 1080 for each preview to the terminal using the [Kitty graphics protocol](terminal.md#images-and-the-kitty-graphics-protocol). Other terminals show a preview with two color samples per cell. Use `NAIVE_GRAPHICS=text naive` to force the fallback or `NAIVE_GRAPHICS=kitty naive` to opt in on another compatible terminal.
 
 On reopening a session, local images in Markdown and Codex `imageView` results start as muted rectangles sized from the file headers. Naive reads and decodes the files in the background as it lays out the surrounding turns or opens the image viewer. The rectangles and the previews use the same sample dimensions, so they wrap and resize together. Restored video links reserve a 16∶9 rectangle while a background process extracts the first frame near the viewport. Its shape can change for other aspect ratios. If extraction fails the rectangle disappears and the link remains. Embedded image data still arrives with its pixels.
+
+The workspace caches up to 128 PNG previews (32 MiB total) and up to 64 MiB of compressed sources for images that lost detail. A thumbnail can outlive its PNG. When a preview loses its PNG, it keeps its color samples and click target. After clipping and applying overlays, the workspace requests only missing previews still visible to a graphics client. The loader tries retained bytes or the same measured local file once per continuous appearance. Scrolling away and back allows another attempt. Restoring a PNG repaints the visible rows without rebuilding the transcript. If the file changed or disappeared, the old reference keeps its samples. Reopen the history to measure a new version.
+
+The agent connection can transfer a compressed source with a reduced preview. A complete preview normally arrives without a second copy. If only the samples remain, the workspace cannot fetch the agent's file by its graphic handle. A later agent event can supply the image again through the existing cache check.
 
 Codex reports a path for `imageView`. Reloading history resolves paths again and shows the files as they exist now. Missing files, unsupported formats and oversized images keep their text fallback. The backend decodes PNG, JPEG, GIF and WebP as still images, with limits of 16 MiB of input, 8192 pixels per side and a 64 MiB decoder allocation budget.
 
@@ -324,6 +334,16 @@ end
 ```
 
 A backend plugin can call `naive.thumbnail { path = absolute_path }`, `naive.thumbnail { base64 = encoded_bytes }` or `naive.thumbnail { bytes = raw_bytes }`. Pass `root = cwd` with a relative or absolute path to limit reads to that directory after resolving symlinks. The result is `nil` on failure or a JSON-compatible table with the original `width` and `height`, up to 128 × 80 RGBA samples and a cache handle. Attach it as `data.thumbnail` to a completed `tool` item.
+
+For multi-image tool results, keep the first preview in `thumbnail` and append the rest to `images` in result order. The bundled adapters try up to eight base64 images and keep up to four decodable occurrences, including repeats. The one-based block indices belong to the item in its turn. The gallery shows each graphic once, even across tools and replies.
+
+```lua
+-- The first block failed to decode and the third was text.
+item.data = {
+  thumbnail = first, thumbnail_index = 2,
+  images = { { index = 4, thumbnail = second }, { index = 5, thumbnail = first } },
+}
+```
 
 To reserve space before decoding a file, a worker can supply a placeholder color as four RGBA bytes. The resulting thumbnail has a `source` instead of a `graphic`. The UI can draw it immediately and decode the source from an action.
 

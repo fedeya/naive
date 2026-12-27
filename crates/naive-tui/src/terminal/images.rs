@@ -433,7 +433,7 @@ mod tests {
             let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
             let mut bytes = Vec::new();
             self.painter
-                .paint(strips, &mut buffer, false, &mut bytes)
+                .paint(strips, &[], &mut buffer, false, &mut bytes)
                 .unwrap();
             self.term.vt_write(&bytes);
             let snapshot = self.state.update(&self.term).unwrap();
@@ -529,7 +529,7 @@ mod tests {
         let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
         outer
             .painter
-            .paint(&strips, &mut buffer, false, &mut bytes)
+            .paint(&strips, &[], &mut buffer, false, &mut bytes)
             .unwrap();
         assert!(bytes.is_empty());
 
@@ -562,7 +562,15 @@ mod tests {
         let pane = Rect::new(40, 0, 20, 6);
         send(&mut program, "a=T,f=32,s=8,v=16,i=1", &[90; 8 * 16 * 4]);
         let frame = |outer: &mut Outer, program: &Terminal| {
-            let mut strips = vec![Strip::centered(reply.clone(), transcript, transcript)];
+            let samples = naive_ui::Thumbnail::new(b"AAAAAAAAAAA=", 1, 2, 1, 1).unwrap();
+            let mut strips = vec![Strip::viewport(
+                reply.clone(),
+                transcript,
+                transcript,
+                None,
+                samples.into(),
+                ratatui::style::Color::Reset,
+            )];
             strips.extend(outer.renderer.capture(program).unwrap().images(pane));
             let mut shown = outer.paint(&strips);
             shown.sort_by_key(|placement| placement.viewport_col);

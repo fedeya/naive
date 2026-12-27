@@ -9,6 +9,8 @@ use std::sync::Arc;
 pub enum Pixels {
     #[default]
     Png,
+    /// An evicted preview whose key can be resolved after clipping.
+    Pending,
     /// Three bytes per pixel, row by row.
     Rgb,
     /// Four bytes per pixel, row by row.

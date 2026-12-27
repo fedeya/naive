@@ -97,6 +97,16 @@ impl Press {
         }
     }
 
+    /// Undo passive layers in reverse so the first one restores the original
+    /// text where two overlap. The snapshot already includes any active dialog.
+    pub fn uncover(&mut self, covered: &[Buffer]) {
+        for layer in covered.iter().rev() {
+            for at in self.region.intersection(layer.area).positions() {
+                self.cells[at] = layer[at].clone();
+            }
+        }
+    }
+
     /// Continue the gesture. Everything except `Consumed` and `Redraw` ends it.
     pub fn follow(&mut self, event: &Event) -> Follow {
         let selecting = self.head.is_some();
@@ -349,6 +359,18 @@ mod tests {
         let mut up = press((14, 1), &[]);
         drag(&mut up, 13, 0);
         assert_eq!(up.text(), "two\n   three");
+    }
+
+    #[test]
+    fn overlapping_floats_restore_only_the_part_inside_the_selection_region() {
+        let mut press = press((6, 0), &[]);
+        let mut lower = Buffer::with_lines(["xxabcdef"]);
+        lower.area.x = 4;
+        let mut upper = Buffer::with_lines(["XXgh"]);
+        upper.area.x = 10;
+        press.uncover(&[lower, upper]);
+        drag(&mut press, 13, 0);
+        assert_eq!(press.text(), "abcdefgh");
     }
 
     #[test]

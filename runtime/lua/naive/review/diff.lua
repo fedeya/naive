@@ -20,7 +20,7 @@ function M.index(files)
 end
 
 function M.default_open(pr, key)
-  if key:match("^thread:") or key:match("^step:") then return true end
+  if key:match("^comment:") or key:match("^thread:") or key:match("^step:") then return true end
   if key:match("^file:") then return pr.level >= 3 end
   if key:match("^hunk:") then return pr.level ~= 3 end
   return false
