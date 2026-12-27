@@ -152,6 +152,23 @@ impl Layout {
         let below = usize::from(part.item.padding_bottom);
         !(part.source.first_row(0)..part.rows.len() - below).contains(&(row - start))
     }
+    /// The closest row where a motion can stop, for a row that only separates or
+    /// pads items. With two at the same distance, the one of its own item.
+    fn settle(&self, row: usize) -> usize {
+        if !self.filler(row) {
+            return row;
+        }
+        let (i, start, _) = self.source.segment(row);
+        let below = row - start < self.parts[i].source.first_row(0);
+        (1..self.source.rows())
+            .flat_map(|n| {
+                let (up, down) = (row.checked_sub(n), row.checked_add(n));
+                if below { [down, up] } else { [up, down] }
+            })
+            .flatten()
+            .find(|&at| at < self.source.rows() && self.source.is_stop(at))
+            .unwrap_or(row)
+    }
     fn first(&self, id: &str) -> Option<Point> {
         let i = *self.ids.get(id)?;
         Some(self.start(self.source.segment_start(i).0 + self.parts[i].source.first_row(0)))
@@ -445,7 +462,7 @@ impl Reader {
             && let Some(row) = cursor.and_then(|id| l.index(id))
         {
             if state.cursor.as_ref().map(|p| p.row) != Some(row) {
-                state.cursor = Some(l.start(row));
+                state.cursor = Some(l.start(l.settle(row)));
                 moved = true
             }
             if state.anchor.as_ref().map(|p| l.key(p.row)) != anchor {
@@ -1034,6 +1051,7 @@ impl Reader {
         t.set("text", r.text.as_str())?;
         t.set("indent", r.indent)?;
         t.set("preview", r.preview)?;
+        t.set("filler", self.layout.filler(row))?;
         if part.item.table.is_some() {
             t.set("mapped", true)?;
         }

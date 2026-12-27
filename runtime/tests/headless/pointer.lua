@@ -66,6 +66,23 @@ case("a click on another row ignores the subagent that has the cursor", function
   assert(app:inspect().session == 1, "the reply is not a subagent\n" .. app:screen())
 end)
 
+case("a click on the gap above a subagent only moves the cursor", function()
+  local app = delegated()
+  app:feed("G")
+  local x, y = find(app, "Agent   Review parser")
+  local n = 0
+  for line in (app:screen() .. "\n"):gmatch("(.-)\n") do
+    assert(n ~= y - 1 or not line:find("%S"), "expected a gap\n" .. app:screen())
+    n = n + 1
+  end
+  app:click(x, y - 1)
+  app:wait(20)
+  assert(app:inspect().session == 1, "the gap opened the subagent\n" .. app:screen())
+  assert(app:lua("=naive.windows.current().anchor_item") == "1", app:screen())
+  app:click(x, y)
+  assert(app:inspect().session == 2, app:screen())
+end)
+
 case("a click in the other split opens a subagent in that split", function()
   local app = delegated()
   app:lua("naive.sessions.create({ cwd = '/work/other' })")
@@ -197,6 +214,33 @@ case("a drag from a margin copies a table without its borders", function()
   copied(app, "Name\tSize\none\ttwo")
 end)
 
+case("a drag down a margin copies the rows of a table", function()
+  local app = margins()
+  local x, first = find(app, "First line")
+  local _, name = find(app, "Name")
+  local _, one = find(app, "one")
+  local _, last = find(app, "Last line")
+  local function vertical(column, from, to, text)
+    app:drag(x, first, x + 4, first)
+    copied(app, "First")
+    app:drag(column, from, column, to)
+    copied(app, text)
+  end
+  for _, column in ipairs { 0, 1 } do
+    vertical(column, name, one, "Name\tSize\no")
+    vertical(column, one, name, "Name\tSize\no")
+    vertical(column, name - 1, one + 1, "Name\tSize\none\ttwo")
+    vertical(column, name, last, "Name\tSize\none\ttwo\nL")
+    vertical(column, name, name + 1, "Name\tSize")
+  end
+  for _, column in ipairs { 58, 59 } do
+    vertical(column, name, one, "e\none\ttwo")
+    vertical(column, one, name, "e\none\ttwo")
+    vertical(column, name - 1, one + 1, "Name\tSize\none\ttwo")
+  end
+  vertical(2, name, one, "First")
+end)
+
 case("a click on blank padding lands on the nearest text", function()
   local app = margins()
   local first, last = select(2, find(app, "Compare the options")) - 1, select(2, find(app, "Last line"))
@@ -216,13 +260,68 @@ case("a click on blank padding lands on the nearest text", function()
         rows[#rows + 1] = row
       end
     end
-    assert(
-      #rows == 1 and text[rows[1]]:find("%S"),
-      "row " .. y .. " marks " .. table.concat(rows, " ") .. "\n" .. app:screen()
-    )
-    assert(not text[y]:find("%S") or rows[1] == y, "row " .. y .. " marks " .. rows[1])
+    local function nearest(row)
+      if text[y]:find("%S") then
+        return row == y
+      end
+      local distance = math.abs(row - y)
+      for near = y - distance + 1, y + distance - 1 do
+        if text[near]:find("%w") then
+          return false
+        end
+      end
+      return text[row]:find("%w") ~= nil
+    end
+    assert(#rows == 1 and nearest(rows[1]), "row " .. y .. " marks " .. table.concat(rows, " ") .. "\n" .. app:screen())
   end
   assert(blank > 5, blank)
+end)
+
+case("a click on a blank row picks the closest row of either item", function()
+  local app = naive.headless.new { width = 60, height = 24 }
+  app:open("/work/report")
+  app:feed("<Esc>")
+  app:lua([[
+    ui = naive.ui
+    entered = 0
+    resource = naive.resources.create {
+      render = function(win) return ui.document { key = "page", buffer = win.primary } end,
+    }
+    doc = naive.buffers.get_or_create(resource, "report")
+    doc:replace {
+      { id = "intro", lines = { { id = "1", text = "First" }, { id = "2", text = "Second" } } },
+      { id = "card", gap = 2, padding_top = 1, padding_bottom = 2, lines = { { id = "1", text = "Card" } } },
+      { id = "grid", gap = 2, markdown_table = "| Name | Size |\n|---|---|\n| one | two |" },
+      { id = "end", gap = 1, lines = { { id = "1", text = "Last" } } },
+    }
+    naive.keymap.set("n", "<CR>", function() entered = entered + 1 end, { buffer = doc, target = "item" })
+    ui.root(function()
+      return ui.document { key = "root", buffer = doc, start = "top", activate_on_click = true }
+    end)
+  ]])
+  local _, second = find(app, "Second")
+  local _, card = find(app, "Card")
+  local _, name = find(app, "Name")
+  local _, last = find(app, "Last")
+  assert(second == 1 and card == 5 and name == 11, app:screen())
+  local function lands(y, item, line)
+    app:feed("gg")
+    app:click(3, y)
+    app:wait(20)
+    local got = app:lua("local c = ui.document_state('root').cursor; print(c.item .. '/' .. c.line)"):gsub("\n", "")
+    assert(got == item .. "/" .. line, ("row %d lands on %s\n%s"):format(y, got, app:screen()))
+  end
+  lands(second + 1, "intro", "2")
+  lands(second + 2, "card", "1")
+  lands(second + 3, "card", "1")
+  lands(card + 1, "card", "1")
+  lands(card + 2, "card", "1")
+  lands(card + 3, "grid", "1")
+  lands(card + 4, "grid", "1")
+  lands(last - 1, "end", "1")
+  app:lua("assert(entered == 0, entered)")
+  app:click(3, card)
+  app:lua("assert(entered == 1, entered)")
 end)
 
 assert(#failures == 0, "\n" .. table.concat(failures, "\n"))

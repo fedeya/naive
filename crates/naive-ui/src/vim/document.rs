@@ -328,17 +328,20 @@ impl Document {
         start..start.saturating_add(size).min(end)
     }
 
-    /// Walk `count` stops, skipping borders and fillers. A row without
-    /// cells is a stop only if the cursor of its line rests there, as on a
-    /// blank or hidden line. Going up from the middle of the first stop
-    /// returns to its start.
+    /// Whether a motion can stop at a row. Borders and fillers are no stops. A
+    /// row without cells is one only if the cursor of its line rests there, as
+    /// on a blank or hidden line.
+    pub fn is_stop(&self, row: usize) -> bool {
+        self.mapped_cells(row).is_none_or(|cells| {
+            cells.iter().any(|(cols, _)| !cols.is_empty())
+                || self.row(self.normal(self.range(row).start)) == row
+        })
+    }
+
+    /// Walk `count` stops. Going up from the middle of the first stop returns
+    /// to its start.
     fn row_stop(&self, from: usize, count: usize, down: bool, size: usize) -> usize {
-        let stops = |&row: &usize| {
-            self.mapped_cells(row).is_none_or(|cells| {
-                cells.iter().any(|(cols, _)| !cols.is_empty())
-                    || self.row(self.normal(self.range(row).start)) == row
-            })
-        };
+        let stops = |&row: &usize| self.is_stop(row);
         let mut row = from;
         for _ in 0..count {
             let page = self.page(row, size);

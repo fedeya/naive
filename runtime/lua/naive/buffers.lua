@@ -635,7 +635,7 @@ return function(lent, entry_for)
         end
         if node.focus_on_click ~= false then ui.set_cursor(key, row.id) end
         local mapping = data.maps.n["<CR>"]
-        if node.activate_on_click and not reader.marked and mapping and mapping.target then
+        if node.activate_on_click and not row.filler and not reader.marked and mapping and mapping.target then
           frame.enter(mapping, row, column)
           return
         end
