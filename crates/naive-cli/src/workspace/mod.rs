@@ -118,6 +118,7 @@ pub struct Hub {
     next_shell: u64,
     shells: HashMap<u64, terminal::Shell>,
     known: HashMap<Uuid, SessionSummary>,
+    locked: HashSet<Uuid>,
     providers: HashMap<String, Provider>,
     pending: HashMap<(u64, Uuid), (u64, bool)>,
     runs: HashSet<RunId>,
@@ -140,11 +141,25 @@ impl Hub {
             next_shell: 0,
             shells: Default::default(),
             known: Default::default(),
+            locked: Default::default(),
             providers: Default::default(),
             pending: Default::default(),
             runs: Default::default(),
             resets: Default::default(),
             restart: None,
+        }
+    }
+    pub fn refresh_ownership(&mut self, app: &App) {
+        for s in app.live_sessions() {
+            let locked = app.read_only(s.id);
+            let changed = if locked {
+                self.locked.insert(s.uuid)
+            } else {
+                self.locked.remove(&s.uuid)
+            };
+            if changed {
+                self.broadcast(&E::ReadOnly(s.uuid, locked));
+            }
         }
     }
     pub fn attached(&self) -> bool {
@@ -263,6 +278,7 @@ impl Hub {
             let uuid = s.uuid;
             if s.deleted {
                 if self.known.remove(&uuid).is_some() {
+                    self.locked.remove(&uuid);
                     self.broadcast(&E::SessionDeleted(uuid));
                 }
                 continue;
@@ -438,8 +454,9 @@ impl Hub {
                         vec![],
                     )),
                 );
-                for s in app.live_sessions().filter(|s| app.read_only(s.id)) {
-                    p.send(&E::ReadOnly(s.uuid, true), &[]);
+                self.refresh_ownership(app);
+                for &uuid in &self.locked {
+                    p.send(&E::ReadOnly(uuid, true), &[]);
                 }
                 self.peers.insert(peer, p);
                 if runtime.connect_peer(peer).is_err() {
@@ -512,7 +529,7 @@ impl Hub {
                             let _ = tx.send(Input::Done(peer, id, result)).await;
                         });
                     }
-                    C::SubscribeSession(uuid) | C::LoadOlder(uuid)
+                    C::SubscribeSession { session: uuid, .. } | C::LoadOlder(uuid)
                         if app.session_by_uuid(uuid).is_some() =>
                     {
                         let older = matches!(request, C::LoadOlder(_));
@@ -522,7 +539,10 @@ impl Hub {
                             p.reply(prev, Err("Subscription replaced".into()));
                         }
                         let count = p.sessions.entry(uuid).or_default();
-                        let effect = if !older {
+                        let effect = if matches!(request, C::SubscribeSession { follow: true, .. })
+                        {
+                            app.follow_history(sid)
+                        } else if !older {
                             app.load_history(sid)
                         } else if app.sessions()[sid.index()].turns.len()
                             <= *count
@@ -753,9 +773,10 @@ impl Hub {
             C::SetBackend {
                 session: uuid,
                 backend,
+                remember,
                 options,
             } => app
-                .change_backend(session(uuid)?, backend, true, options)
+                .change_backend(session(uuid)?, backend, remember, options)
                 .ok_or("Cannot change backend")?,
             C::SetTitle {
                 session: uuid,
@@ -841,6 +862,7 @@ mod tests {
             C::SetBackend {
                 session,
                 backend: "other".into(),
+                remember: true,
                 options: Default::default(),
             },
             C::SetStage {

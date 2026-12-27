@@ -365,6 +365,8 @@ async fn event_loop(
     let mut restart: Option<(Option<String>, Instant)> = None;
     let mut frames = Frames::default();
     let shared = connections.shared();
+    let mut ownership = tokio::time::interval(Duration::from_secs(1));
+    ownership.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut msg = if shared {
         Msg::Timer
     } else {
@@ -529,6 +531,10 @@ async fn event_loop(
             msg = Msg::Timer;
             continue;
         }
+        if let Some(event) = runtime.next_local_completion() {
+            msg = Msg::Agent(event);
+            continue;
+        }
         msg = loop {
             if let Some((data, deadline)) = &mut restart {
                 let turns = if agents.persistent() { 0 } else { turns(app) };
@@ -583,6 +589,7 @@ async fn event_loop(
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                 _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
+                _ = ownership.tick(), if shared && connections.hub.attached() => connections.hub.refresh_ownership(app),
                 incoming = connections.next_input() => match incoming {
                     server::Incoming::Peer(input) => {
                         let mutation = input.mutates();

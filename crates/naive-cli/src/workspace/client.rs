@@ -24,10 +24,12 @@ struct Client {
 }
 enum Pending {
     History(Uuid),
+    ExpiredHistory,
     Discover(u64),
     Open(u64),
     Terminal(TerminalPlacement),
     Submit(RunId),
+    Steer(RunId, Option<Box<naive_core::PendingSteer>>),
 }
 fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -84,19 +86,7 @@ pub async fn attach(
     app.option_defaults = config.backends.options;
     let (tx, rx) = mpsc::channel(256);
     let (commands, mut input) = mpsc::unbounded_channel();
-    let mut client = Client {
-        tx,
-        next: 0,
-        known: HashMap::new(),
-        queued: HashSet::new(),
-        focus: None,
-        subscriptions: HashSet::new(),
-        runs: HashMap::new(),
-        pending: HashMap::new(),
-        viewing: Default::default(),
-        colors: None,
-        terminals: commands,
-    };
+    let mut client = Client::new(tx, commands);
     for s in sessions {
         client.summary(&mut app, s);
     }
@@ -184,7 +174,7 @@ pub async fn attach(
                 client.colors = Some(colors);
                 client.request(C::TerminalColors(colors), None)?;
             }
-            client.sync(&app)?;
+            client.sync(&app, &update.effect)?;
             match update.effect {
                 Effect::Restart { force: false, data } if processes.len() > 0 => {
                     restart = Some((Instant::now() + crate::PATIENCE, data))
@@ -264,6 +254,22 @@ fn provider(runtime: &mut Runtime, app: &mut App, p: Provider) {
     runtime.update(app, Msg::BackendOptions(p.name, p.options));
 }
 impl Client {
+    fn new(tx: mpsc::Sender<Vec<u8>>, commands: mpsc::UnboundedSender<TerminalCommand>) -> Self {
+        Self {
+            tx,
+            next: 0,
+            known: HashMap::new(),
+            queued: HashSet::new(),
+            focus: None,
+            subscriptions: HashSet::new(),
+            runs: HashMap::new(),
+            pending: HashMap::new(),
+            viewing: Default::default(),
+            colors: None,
+            terminals: commands,
+        }
+    }
+
     fn send(&self, frame: ClientFrame, data: &[u8]) -> io::Result<()> {
         self.tx.try_send(wire::encode(&frame, data)?).map_err(other)
     }
@@ -282,7 +288,9 @@ impl Client {
     }
     fn request(&mut self, request: C, pending: Option<Pending>) -> io::Result<()> {
         let pending = match request {
-            C::SubscribeSession(uuid) | C::LoadOlder(uuid) => Some(Pending::History(uuid)),
+            C::SubscribeSession { session: uuid, .. } | C::LoadOlder(uuid) => {
+                Some(Pending::History(uuid))
+            }
             _ => pending,
         };
         self.binary(request, &[], pending)
@@ -330,6 +338,18 @@ impl Client {
             S::Running => Some(AdvertisedTurn::Running),
             _ => None,
         };
+        if advertised.is_none()
+            && !self.subscriptions.contains(&s.uuid)
+            && app.sessions()[id.index()].active_turn().is_some()
+            && !self
+                .pending
+                .values()
+                .any(|p| matches!(p, Pending::Submit(run) if run.session == id))
+        {
+            self.suspend_steer(app, id);
+            self.runs.remove(&s.uuid);
+            app.workspace_mut().discard_active_turn(id);
+        }
         if s.setup_error.is_some() && app.sessions()[id.index()].queued() {
             if self.queued.remove(&s.uuid) {
                 app.workspace_mut().restore_queued(id);
@@ -367,7 +387,13 @@ impl Client {
         }
         Ok(())
     }
-    fn sync(&mut self, app: &App) -> io::Result<()> {
+    fn loading(&self, session: Uuid) -> bool {
+        self.pending
+            .values()
+            .any(|p| matches!(p, Pending::History(uuid) if *uuid == session))
+    }
+
+    fn sync(&mut self, app: &App, effect: &Effect) -> io::Result<()> {
         for s in app.sessions() {
             let uuid = s.uuid;
             if s.deleted {
@@ -417,6 +443,7 @@ impl Client {
                     requests.push(C::SetBackend {
                         session: uuid,
                         backend: app.backend(s.id).to_owned(),
+                        remember: old.backend == new.backend || s.remember_backend,
                         options: new.options.clone(),
                     });
                 }
@@ -487,10 +514,26 @@ impl Client {
             .collect();
         let old = std::mem::replace(&mut self.subscriptions, visible.clone());
         for &uuid in old.difference(&visible) {
+            for pending in self.pending.values_mut() {
+                if matches!(pending, Pending::History(session) if *session == uuid) {
+                    *pending = Pending::ExpiredHistory;
+                }
+            }
             self.request(C::UnsubscribeSession(uuid), None)?;
         }
         for &uuid in visible.difference(&old) {
-            self.request(C::SubscribeSession(uuid), None)?;
+            if matches!(effect, Effect::Agent(Action::LoadHistory { session, cursor: None, .. }) if app.sessions()[session.index()].uuid == uuid)
+                || self.loading(uuid)
+            {
+                continue;
+            }
+            self.request(
+                C::SubscribeSession {
+                    session: uuid,
+                    follow: false,
+                },
+                None,
+            )?;
         }
         Ok(())
     }
@@ -525,6 +568,10 @@ impl Client {
                     }
                     return Ok(());
                 }
+                if let Err(reason) = app.check_terminal_placement(placement) {
+                    app.notify(reason.into());
+                    return Ok(());
+                }
                 self.request(
                     C::OpenTerminal {
                         cwd: HostPath(spec.cwd),
@@ -543,17 +590,13 @@ impl Client {
                     .copied()
                     .unwrap_or_else(|| action.run().map_or(0, |r| r.index));
                 let request = match action {
-                    Action::LoadHistory { cursor, .. } => {
+                    Action::LoadHistory { cursor, follow, .. } => {
                         if cursor.is_some() {
                             C::LoadOlder(session)
-                        } else if self
-                            .pending
-                            .values()
-                            .any(|p| matches!(p, Pending::History(uuid) if *uuid == session))
-                        {
+                        } else if !follow && self.loading(session) {
                             return Ok(());
                         } else {
-                            C::SubscribeSession(session)
+                            C::SubscribeSession { session, follow }
                         }
                     }
                     Action::Submit(s) => {
@@ -567,14 +610,17 @@ impl Client {
                             Some(Pending::Submit(s.run)),
                         );
                     }
-                    Action::Steer { text, .. } => {
+                    Action::Steer { text, run: local } => {
                         let (origin, text) = naive_client::Origin::detach(text);
-                        C::Steer {
-                            session,
-                            run,
-                            text,
-                            origin,
-                        }
+                        return self.request(
+                            C::Steer {
+                                session,
+                                run,
+                                text,
+                                origin,
+                            },
+                            Some(Pending::Steer(local, None)),
+                        );
                     }
                     Action::Interrupt(_) => C::Interrupt { session, run },
                     Action::Respond(r) => C::RespondRequest {
@@ -588,6 +634,15 @@ impl Client {
                 self.request(request, None)
             }
             Effect::Ui(_) => unreachable!(),
+        }
+    }
+    fn suspend_steer(&mut self, app: &mut App, id: SessionId) {
+        for pending in self.pending.values_mut() {
+            if let Pending::Steer(run, saved @ None) = pending
+                && run.session == id
+            {
+                *saved = app.workspace_mut().take_steer(*run).map(Box::new);
+            }
         }
     }
     fn withdraw_pending(&self, app: &mut App, id: SessionId) {
@@ -614,27 +669,20 @@ impl Client {
             size,
             title,
         } = terminal;
-        if matches!(pending, Some(Pending::Terminal(_))) {
+        let spec = TerminalSpec { cwd: cwd.0, argv };
+        if let Some(Pending::Terminal(placement)) = pending {
+            if let Err(reason) = app.show_new_terminal(id, spec, placement) {
+                app.notify(reason.into());
+                return self.request(C::CloseTerminal(id), None);
+            }
             self.viewing.insert(id);
-        } else if !self.viewing.contains(&id) {
+        } else if self.viewing.contains(&id) {
+            app.register_terminal(id, spec);
+        } else {
             return Ok(());
         }
-        let spec = TerminalSpec { cwd: cwd.0, argv };
         tui.attach_terminal(id, terminal::grid(size), self.terminals.clone(), bytes)?;
-        app.register_terminal(id, spec.clone());
         tui.terminal_process(app, id, title);
-        if let Some(Pending::Terminal(placement)) = pending {
-            let split = match placement {
-                TerminalPlacement::NewSplit(s) | TerminalPlacement::Split(s) => Some(s),
-                _ => None,
-            };
-            if let Err(reason) = app.show_terminal(
-                spec,
-                TerminalPlacement::Resume(ResourceId::Terminal(id), split),
-            ) {
-                app.notify(reason.into());
-            }
-        }
         Ok(())
     }
     fn snapshot(&mut self, app: &mut App, snapshot: SessionSnapshot) {
@@ -645,6 +693,7 @@ impl Client {
                 .values()
                 .any(|p| matches!(p,Pending::Submit(run) if run.session==id));
             if !submitting || snapshot.live.is_some() || snapshot.queued_prompt.is_some() {
+                self.suspend_steer(app, id);
                 self.withdraw_pending(app, id);
                 self.runs.remove(&uuid);
                 app.workspace_mut()
@@ -675,6 +724,7 @@ impl Client {
             E::Reply { id, result } => {
                 let pending = self.pending.remove(&id);
                 match (result, pending) {
+                    (_, Some(Pending::ExpiredHistory)) => return Ok(Msg::Wake),
                     (Ok(R::Projects(paths)), Some(Pending::Discover(token))) => {
                         return Ok(Msg::Discovered(
                             token,
@@ -701,12 +751,31 @@ impl Client {
                             }));
                         }
                     }
+                    (result, Some(Pending::Steer(run, saved))) => {
+                        let ws = app.workspace_mut();
+                        if let Some(item) = saved {
+                            ws.resolve_steer(run, *item, result.is_ok());
+                        } else if result.is_err()
+                            && let Some(item) = ws.take_steer(run)
+                        {
+                            ws.resolve_steer(run, item, false);
+                        }
+                        if let Err(reason) = result {
+                            app.notify(reason);
+                        }
+                    }
                     (Err(reason), Some(Pending::Submit(run))) => {
                         let uuid = app.sessions()[run.session.index()].uuid;
                         app.workspace_mut().withdraw_submission(run);
                         self.queued.remove(&uuid);
                         if self.subscriptions.contains(&uuid) {
-                            self.request(C::SubscribeSession(uuid), None)?;
+                            self.request(
+                                C::SubscribeSession {
+                                    session: uuid,
+                                    follow: false,
+                                },
+                                None,
+                            )?;
                         }
                         if self.runs.contains_key(&uuid) {
                             app.notify("Another client submitted first · draft restored".into());
@@ -782,7 +851,9 @@ impl Client {
                     && let Some(id) = app.session_by_uuid(session)
                     && let Some(t) = app.sessions()[id.index()].active_turn()
                 {
-                    app.observe_steer(t.id, text, origin);
+                    let local = t.id;
+                    self.suspend_steer(app, id);
+                    app.observe_steer(local, text, origin);
                 }
             }
             E::AgentEvent(uuid, mut e) => {
@@ -814,6 +885,15 @@ impl Client {
                     } else {
                         s.latest().map_or(RunId::session(id), |t| t.id)
                     };
+                    if matches!(
+                        e,
+                        AgentEvent::Turn {
+                            change: naive_client::Change::Finished(_),
+                            ..
+                        }
+                    ) {
+                        self.suspend_steer(app, id);
+                    }
                     e.readdress(run);
                     return Ok(Msg::Agent(e));
                 }
@@ -865,3 +945,6 @@ impl Client {
         Ok(Msg::Wake)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -483,17 +483,25 @@ impl Turn {
         origin: Option<&Origin>,
         draft_revision: Option<u64>,
     ) {
-        let index = self.items.len();
-        self.items.push(Item {
-            id: format!("naive:steer:{index}"),
-            info: ItemInfo {
-                kind: "prompt".into(),
-                data: origin.map(Origin::item_data).unwrap_or_default().into(),
-                ..ItemInfo::message(ItemStatus::Running)
+        self.push_steer(
+            Item {
+                id: String::new(),
+                info: ItemInfo {
+                    kind: "prompt".into(),
+                    data: origin.map(Origin::item_data).unwrap_or_default().into(),
+                    ..ItemInfo::message(ItemStatus::Running)
+                },
+                text,
+                revision: 1,
             },
-            text,
-            revision: 1,
-        });
+            draft_revision,
+        );
+    }
+
+    pub(crate) fn push_steer(&mut self, mut item: Item, draft_revision: Option<u64>) {
+        let index = self.items.len();
+        item.id = format!("naive:steer:{index}");
+        self.items.push(item);
         self.steering = Some((draft_revision, index));
         self.progress = Some("sending".into());
         self.notice = None;

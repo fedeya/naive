@@ -113,7 +113,7 @@ fn commands_and_host_services() {
     for request in [
         json!({"SetFocus":{"session":ID}}),
         json!({"SetFocus":{"session":null}}),
-        json!({"SubscribeSession":ID}),
+        json!({"SubscribeSession":{"session":ID,"follow":true}}),
         json!({"UnsubscribeSession":ID}),
         json!({"LoadOlder":ID}),
         json!({"MarkRead":{"session":ID,"through":42}}),
@@ -126,7 +126,7 @@ fn commands_and_host_services() {
         json!({"RespondRequest":{"session":ID,"run":2,
             "request":"r","action":"yes","text":null}}),
         json!({"SetOption":{"session":ID,"option":"model","value":"m"}}),
-        json!({"SetBackend":{"session":ID,"backend":"p","options":{}}}),
+        json!({"SetBackend":{"session":ID,"remember":false,"backend":"p","options":{}}}),
         json!({"SetTitle":{"session":ID,"title":"work"}}),
         json!({"SetStage":{"session":ID,"stage":null}}),
         json!({"SetLink":{"session":ID,"key":"k","value":null}}),

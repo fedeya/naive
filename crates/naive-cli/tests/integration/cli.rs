@@ -474,6 +474,12 @@ exec /bin/sh -c "$4"
             self.tmp.path()
         }
 
+        fn configure(&self, extra: &str) {
+            let path = self.dir().join("config.lua");
+            let config = fs::read_to_string(&path).unwrap();
+            fs::write(path, config + extra).unwrap();
+        }
+
         fn open(&self) -> Terminal {
             Terminal::with_args(self.dir(), 100, &["--config", "config.lua"])
         }
@@ -730,7 +736,7 @@ exec /bin/sh -c "$4"
             },
             ClientFrame::Plugin(PluginMessage::PluginReply {
                 id: u64::MAX,
-                result: Ok(serde_json::Value::Null),
+                result: naive_protocol::PluginResult::Ok(serde_json::Value::Null),
             }),
         ] {
             bad.write_all(&frame::encode(&message).unwrap()).unwrap();
@@ -956,6 +962,88 @@ with sqlite3.connect("data/naive.db") as db:
         second.wait("length-4106");
         first.paste("ready again");
         first.wait("ready again");
+    }
+
+    #[test]
+    fn daemon_hook_completion_allows_the_next_submission() {
+        let agent = Agent::new();
+        agent.configure(
+            r#"
+          naive.on_daemon(function()
+            naive.on("session.before_submit", function(event)
+              if event.text == "cancel" then event.cancelled = true end
+              if event.text == "fail" then error("hook failed") end
+            end)
+          end)
+          naive.on_client(function()
+            naive.sessions.on_finish(function(_, outcome) naive.notify("client-" .. outcome) end)
+          end)
+        "#,
+        );
+        let mut client = agent.open();
+        let mut grid = screen();
+        wait_visible(&client, &mut grid, "alpha");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "Write a message");
+        for (text, outcome) in [("cancel", "interrupted"), ("fail", "failed")] {
+            client.paste(text);
+            wait_visible(&client, &mut grid, text);
+            client.send("\r");
+            wait_visible(&client, &mut grid, &format!("client-{outcome}"));
+            client.send("\x1b");
+            wait_visible(&client, &mut grid, "NORMAL");
+            client.send(":lua naive.sessions.set_draft(1, '')\r");
+            client.send("i");
+            wait_visible(&client, &mut grid, "INSERT");
+        }
+        client.paste("retry");
+        client.send("\r");
+        client.wait("begin-");
+    }
+
+    #[test]
+    fn daemon_shell_startup_has_no_agent_tab() {
+        let agent = Agent::new();
+        agent.configure(r#"
+          naive.g.default_tab = "shell"
+          naive.on_client(function()
+            naive.on("window.open", function(event)
+              naive.defer(0, function()
+                naive.notify(event.startup and naive.tabs.shell_only(event.session) and naive.tabs.count() == 1 and "shell-only" or "extra-tab")
+              end)
+            end)
+          end)
+        "#);
+        let mut client = agent.open();
+        client.wait("alpha");
+        client.send("\r");
+        client.wait("shell-only");
+    }
+
+    #[test]
+    fn daemon_follows_a_native_child_and_streams_its_turn() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+          return { capabilities = { history = true }, connect = function()
+            return { submit = function() end, history = function(id, done, _, _, _, follow)
+              if not follow then return done(nil, "missing follow") end
+              done({}, nil, nil, function(run)
+                run:final("answer", "live-child-" .. id)
+              end, "child prompt")
+            end }
+          end }
+        "#,
+        )
+        .unwrap();
+        let mut client = agent.open();
+        client.open_project();
+        client.send("\x1b");
+        client.wait("NORMAL");
+        client
+            .send(":lua naive.sessions.create({parent=1, backend='shell', native_id='native'})\r");
+        client.wait("live-child-native");
     }
 
     #[test]

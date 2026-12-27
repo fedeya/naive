@@ -339,7 +339,54 @@ impl Session {
     }
 }
 
+pub struct PendingSteer {
+    item: crate::Item,
+    revision: Option<u64>,
+}
+
 impl Workspace {
+    pub fn take_steer(&mut self, run: RunId) -> Option<PendingSteer> {
+        let s = self.sessions.get_mut(run.session.0)?;
+        let turn = s.turns.last_mut().filter(|t| t.id == run)?;
+        let (revision, index) = turn.steering.take()?;
+        let item = turn.items.remove(index);
+        for position in turn.item_index.values_mut() {
+            if *position > index {
+                *position -= 1;
+            }
+        }
+        turn.structure_revision += 1;
+        if turn.progress.as_deref() == Some("sending") {
+            turn.progress = None;
+        }
+        s.revision += 1;
+        Some(PendingSteer { item, revision })
+    }
+
+    pub fn resolve_steer(&mut self, run: RunId, pending: PendingSteer, accepted: bool) {
+        let s = &mut self.sessions[run.session.0];
+        if accepted {
+            if s.steerable()
+                && let Some(turn) = s.turns.last_mut().filter(|t| t.id == run)
+            {
+                turn.push_steer(pending.item, pending.revision);
+                s.revision += 1;
+            }
+        } else if pending.revision.is_some() && !s.deleted {
+            s.local.draft = s.prepend_prompt(&pending.item.text);
+            s.local.draft_revision += 1;
+        }
+    }
+
+    pub fn discard_active_turn(&mut self, id: SessionId) {
+        let s = &mut self.sessions[id.0];
+        if s.active_turn().is_some() {
+            s.turns.pop();
+            s.history_revision += 1;
+            s.revision += 1;
+        }
+    }
+
     pub fn withdraw_submission(&mut self, run: RunId) {
         let Some(s) = self.sessions.get_mut(run.session.0) else {
             return;

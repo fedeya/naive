@@ -137,6 +137,7 @@ pub struct Runtime {
     children: VecDeque<(Table, ToolReader)>,
     waits: Vec<ToolWait>,
     submissions: Vec<submission::Pending>,
+    local_completions: VecDeque<naive_client::AgentEvent>,
 }
 
 /// Install the same bundled modules for the UI and standalone Lua clients.
@@ -633,6 +634,7 @@ impl Runtime {
             waits: vec![],
             loads: vec![],
             submissions: vec![],
+            local_completions: VecDeque::new(),
         })
     }
 

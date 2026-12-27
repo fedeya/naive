@@ -75,6 +75,18 @@ impl Outbox {
             rx,
         )
     }
+    #[cfg(test)]
+    pub(super) fn events(&self) -> Vec<E> {
+        let mut queue = self.queue.lock().unwrap();
+        std::iter::from_fn(|| queue.pop())
+            .filter_map(|frame| match frame {
+                Frame::Control(bytes) | Frame::Session(_, bytes) => {
+                    Some(frame::decode(&mut bytes.as_slice()).unwrap().unwrap())
+                }
+                _ => None,
+            })
+            .collect()
+    }
     fn notify(&self) -> io::Result<()> {
         match self.wake.try_send(()) {
             Err(mpsc::error::TrySendError::Closed(_)) => Err(io::ErrorKind::BrokenPipe.into()),

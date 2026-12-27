@@ -163,8 +163,54 @@ impl App {
         spec: TerminalSpec,
         placement: TerminalPlacement,
     ) -> Result<Option<Bounds>, &'static str> {
+        self.place_terminal(spec, placement, None)
+    }
+
+    pub fn show_new_terminal(
+        &mut self,
+        id: u64,
+        spec: TerminalSpec,
+        placement: TerminalPlacement,
+    ) -> Result<Option<Bounds>, &'static str> {
+        self.place_terminal(spec, placement, Some(id))
+    }
+
+    pub fn check_terminal_placement(
+        &self,
+        placement: TerminalPlacement,
+    ) -> Result<(), &'static str> {
+        if let TerminalPlacement::Split(split) | TerminalPlacement::NewSplit(split) = placement {
+            self.check_terminal_target(split, placement)?;
+            self.check_split(split)?;
+        }
+        Ok(())
+    }
+
+    fn check_terminal_target(
+        &self,
+        split: TerminalSplit,
+        placement: TerminalPlacement,
+    ) -> Result<(), &'static str> {
+        if (self.panels.owner(self.panel()) != split.target
+            && !(placement.fresh()
+                && self.panels.transcript() == split.target
+                && self.panels.window(self.panel()).is_none()))
+            || !self.view.windows.visible.contains(&split.target)
+        {
+            return Err("Focus a window to split");
+        }
+        Ok(())
+    }
+
+    fn place_terminal(
+        &mut self,
+        spec: TerminalSpec,
+        placement: TerminalPlacement,
+        assigned: Option<u64>,
+    ) -> Result<Option<Bounds>, &'static str> {
         use TerminalPlacement::*;
         let existing = match placement {
+            _ if assigned.is_some() => None,
             Resume(id, _) => Some(
                 self.terminals
                     .iter()
@@ -176,21 +222,16 @@ impl App {
         };
         let resource = existing
             .map(|i| self.terminals[i].resource)
-            .unwrap_or(ResourceId::Terminal(self.terminal_revision + 1));
+            .unwrap_or_else(|| {
+                ResourceId::Terminal(assigned.unwrap_or(self.terminal_revision + 1))
+            });
         let split = match placement {
             Split(split) | NewSplit(split) => Some(split),
             Resume(_, split) => split,
             _ => None,
         };
         let bounds = if let Some(split) = split {
-            if (self.panels.owner(self.panel()) != split.target
-                && !(placement.fresh()
-                    && self.panels.transcript() == split.target
-                    && self.panels.window(self.panel()).is_none()))
-                || !self.view.windows.visible.contains(&split.target)
-            {
-                return Err("Focus a window to split");
-            }
+            self.check_terminal_target(split, placement)?;
             let bounds = self.attach_terminal(split, resource)?;
             self.view.mode = Mode::Terminal;
             bounds

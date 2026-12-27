@@ -298,7 +298,10 @@ pub enum ClientRequest {
     SetFocus {
         session: Option<Uuid>,
     },
-    SubscribeSession(Uuid),
+    SubscribeSession {
+        session: Uuid,
+        follow: bool,
+    },
     UnsubscribeSession(Uuid),
     /// One reply to each CheckImages, in order, listing cache hits.
     CachedImages(Vec<String>),
@@ -353,6 +356,7 @@ pub enum ClientRequest {
     },
     SetBackend {
         session: Uuid,
+        remember: bool,
         backend: String,
         options: Settings,
     },

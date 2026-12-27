@@ -72,6 +72,7 @@ pub struct SessionLocal {
     pub draft: String,
     draft_revision: u64,
     pub send_failed: bool,
+    pub remember_backend: bool,
     /// Number of turns to restore for this client's saved anchor.
     pub restore_limit: Option<usize>,
 }
@@ -841,6 +842,7 @@ impl Workspace {
                 session.provider_options.clear();
             }
             session.local.send_failed = false;
+            session.local.remember_backend = remember;
             session.backend = Some(backend);
             session.options_revision += 1;
         }

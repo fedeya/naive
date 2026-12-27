@@ -1296,7 +1296,7 @@ impl App {
         let Some(session) = self.projection.workspace.get(id) else {
             return false;
         };
-        if session.busy() {
+        if session.busy() || session.advertised.is_some() {
             self.notify("Session in progress · interrupt it before deleting".into());
             return false;
         }
