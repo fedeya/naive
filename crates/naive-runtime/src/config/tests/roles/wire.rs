@@ -4,15 +4,17 @@ use naive_protocol::{
     ClientFrame, ClientRequest, DaemonEvent, PluginMessage, PluginResult, Uuid, frame,
 };
 
-fn timers(side: &mut Side) {
+fn timers(side: &mut Side) -> bool {
+    let mut redraw = false;
     while side
         .runtime
         .next_timer()
         .is_some_and(|due| due <= std::time::Instant::now())
     {
-        side.runtime.update(&mut side.app, Msg::Timer);
+        redraw |= side.runtime.update(&mut side.app, Msg::Timer).redraw;
         side.check();
     }
+    redraw
 }
 
 fn send(daemon: &mut Side, peer: u64, msg: ClientFrame) {
@@ -778,4 +780,20 @@ fn mounted_clients_decline_missing_methods_without_racing_other_handlers() {
     }
     timers(&mut daemon);
     daemon.lua(r#"eq({target="Nothing answers target", missing="Nothing answers missing", other="answered"}, replies)"#);
+}
+
+#[test]
+fn quiet_host_changes_redraw_an_idle_client() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    timers(&mut side);
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    for label in [None, Some("Studio")] {
+        side.runtime.projection_changed();
+        side.runtime.host_changed("studio", label, None).unwrap();
+        assert!(timers(&mut side), "host change to {label:?} needs a frame");
+    }
 }
