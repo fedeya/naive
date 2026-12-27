@@ -2108,3 +2108,86 @@ fn acp_restarts_process_when_mcp_server_changes_without_refresh_flag() {
     );
     assert_ne!(p.process, first_process);
 }
+
+#[test]
+fn acp_bounds_idle_processes_with_stalled_prompt_suggestions_using_close_after() {
+    let mut p = Agent::antigravity_with_suggestions(true);
+    let mut ws = Workspace::default();
+    let mut processes = vec![];
+    let mut first_fork = None;
+    for index in 0..5 {
+        let id = ws.create("/app".into());
+        ws.set_draft(id, format!("prompt-{index}"));
+        let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+        processes.push(p.process);
+        let prompt = send(
+            &mut ws,
+            p.receive(json!({"id":new["id"],"result":{"sessionId":format!("s-{index}")}}))
+                .unwrap(),
+        );
+        let end = p
+            .receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+            .unwrap();
+        let close_after: Vec<u64> = end
+            .iter()
+            .filter_map(|o| match o {
+                Output::Process(process::Request::CloseAfter(pid, _)) => Some(*pid),
+                _ => None,
+            })
+            .collect();
+        if index < 4 {
+            assert!(close_after.is_empty());
+        } else {
+            assert_eq!(close_after, vec![processes[0]]);
+        }
+        let [fork] = apply(&mut ws, end).try_into().unwrap();
+        assert_eq!(fork["method"], "session/fork");
+        if index == 0 {
+            first_fork = Some(fork);
+        }
+    }
+
+    let fork = first_fork.unwrap();
+    let ask_out = p
+        .protocol
+        .process(
+            processes[0],
+            process::Event::Message(
+                json!({"id":fork["id"],"result":{"sessionId":"fork-0","configOptions":[]}}),
+            ),
+        )
+        .unwrap();
+    let [ask] = apply(&mut ws, ask_out).try_into().unwrap();
+    let done_out = p
+        .protocol
+        .process(
+            processes[0],
+            process::Event::Message(json!({"id":ask["id"],"result":{"stopReason":"end_turn"}})),
+        )
+        .unwrap();
+    let close_req = done_out
+        .iter()
+        .find_map(|item| match item {
+            Output::Process(process::Request::Send(_, msg)) if msg["method"] == "session/close" => {
+                Some(msg.clone())
+            }
+            _ => None,
+        })
+        .expect("expected session/close");
+    let after_close = p
+        .protocol
+        .process(
+            processes[0],
+            process::Event::Message(json!({"id":close_req["id"],"result":{}})),
+        )
+        .unwrap();
+    assert!(after_close.iter().any(|o| matches!(
+        o,
+        Output::Process(process::Request::Close(pid)) if *pid == processes[0]
+    )));
+    assert!(after_close.iter().any(|o| matches!(
+        o,
+        Output::Process(process::Request::Start(_, spec))
+            if spec.argv == ["agy", "conversations", "clean", "-y", "fork-0"]
+    )));
+}

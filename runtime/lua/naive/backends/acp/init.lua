@@ -118,7 +118,7 @@ local function connect(agent, flags)
   local keys = { mode = "mode", model = "model", [agent.reasoning] = "reasoning" }
   local order = { "mode", "model", agent.reasoning }
   local api, conversations, runs, clock = {}, {}, {}, 0
-  local publish, described
+  local publish, described, cancel_suggestion
 
   local function retire(limit)
     local now = os.time()
@@ -126,17 +126,19 @@ local function connect(agent, flags)
     for session, conv in pairs(conversations) do
       if not conv.turn and (conv.closed or not conv.process) then
         conversations[session] = nil
-      else
-        local busy_fork = limit ~= 0 and conv.suggestion ~= nil
-        if conv.process and not conv.closed and not conv.turn and not busy_fork then
-          idle[#idle + 1] = conv
+      elseif conv.process and not conv.closed and not conv.turn then
+        if limit ~= 0 and conv.suggestion and conv.suggestion.deadline <= now then
+          cancel_suggestion(conv, true)
         end
+        idle[#idle + 1] = conv
       end
     end
     table.sort(idle, function(a, b) return a.used > b.used end)
     for i = (limit or IDLE_LIMIT) + 1, #idle do
       local conv = idle[i]
-      local remaining = limit ~= 0 and conv.title_deadline and conv.title_deadline - now or 0
+      local title_rem = limit ~= 0 and conv.title_deadline and conv.title_deadline - now or 0
+      local fork_rem = limit ~= 0 and conv.suggestion and conv.suggestion.deadline - now or 0
+      local remaining = math.max(title_rem, fork_rem)
       if remaining > 0 then
         if not conv.closing_after then
           conv.closing_after = true
@@ -232,7 +234,7 @@ local function connect(agent, flags)
     end
   end
 
-  local function close_fork(conv, fork_id)
+  local function close_fork(conv, fork_id, quiet)
     if fork_id and conv.can_close and not conv.closed then
       conv.rpc:request("session/close", { sessionId = fork_id }, function()
         clean_fork(conv, cleanup, fork_id)
@@ -240,11 +242,11 @@ local function connect(agent, flags)
       end)
     else
       clean_fork(conv, cleanup, fork_id)
-      retire()
+      if not quiet then retire() end
     end
   end
 
-  local function cancel_suggestion(conv)
+  cancel_suggestion = function(conv, quiet)
     local suggestion = conv.suggestion
     if not suggestion then return end
     conv.suggestion = nil
@@ -255,12 +257,12 @@ local function connect(agent, flags)
         suggestion.aborted = true
         conv.rpc:notify("session/cancel", { sessionId = fork_id })
       end
-      close_fork(conv, fork_id)
+      close_fork(conv, fork_id, quiet)
     end
   end
 
   local function start_suggestion(conv, run)
-    local suggestion = { run = run, parts = {}, aborted = false }
+    local suggestion = { run = run, parts = {}, aborted = false, deadline = os.time() + 20 }
     conv.suggestion = suggestion
     local function done(text)
       if conv.suggestion ~= suggestion then return end
@@ -537,7 +539,7 @@ local function connect(agent, flags)
       and (not agent.full_flag or conv.full == full)
       and (not conv.can_system_prompt or conv.instructions == instructions)
     if reusable then
-      cancel_suggestion(conv)
+      cancel_suggestion(conv, true)
     else
       if conv then close_conv(conv, cleanup) end
       conv = { full = full, server_key = server_key, settings = {} }
