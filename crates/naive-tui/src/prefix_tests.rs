@@ -721,3 +721,34 @@ async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
         Some(Command::FocusPanel(chat))
     );
 }
+
+#[tokio::test]
+async fn stalled_mount_discards_terminal_input_but_accepts_navigation() {
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    app.show_new_terminal(
+        14,
+        TerminalSpec {
+            host: Some("studio".into()),
+            cwd: "/work".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Window,
+    )
+    .unwrap();
+    runtime.update(&mut app, Msg::Wake);
+    tui.draw(&mut app, &mut runtime);
+    assert_eq!(app.mode(), Mode::Terminal);
+    assert!(app.focused_terminal().is_some());
+    assert!(!tui.awaiting_terminal(&app));
+    key(&tx, KeyCode::Char('i'));
+    tx.try_send(Input::Event(1, Event::Paste("private".into())))
+        .ok()
+        .unwrap();
+    key(&tx, KeyCode::Enter);
+    key(&tx, KeyCode::F(12));
+    assert_eq!(
+        next(&mut tui, &mut app).await,
+        Some(Command::ToggleTerminal)
+    );
+    assert!(app.current().unwrap().draft.is_empty());
+}

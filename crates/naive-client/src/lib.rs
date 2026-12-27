@@ -307,6 +307,7 @@ pub enum UiEvent {
     Float(FloatAction),
     Discovered(Vec<PathBuf>),
     HostDiscovered(u64, Vec<PathBuf>),
+    ProjectResolved(String, PathBuf),
     Process(u64, ProcessEvent),
     Net(u64, NetEvent),
     Timer,
@@ -760,30 +761,10 @@ impl App {
                             Effect::None
                         }
                     },
-                    (Ok(path), OpenIntent::Resume) => {
-                        if let Some(host) = host {
-                            let existing = self
-                                .live_sessions()
-                                .filter(|s| {
-                                    s.host.as_ref() == Some(&host)
-                                        && (s.project() == path || s.directory == path)
-                                })
-                                .max_by_key(|s| (self.visited(s.id), s.updated_at))
-                                .map(|s| s.id);
-                            let id = existing.unwrap_or_else(|| {
-                                let id = self.workspace_mut().restore_on_host(
-                                    Some(host),
-                                    path,
-                                    Record::new(),
-                                );
-                                self.record_creation(id);
-                                id
-                            });
-                            self.focus(id)
-                        } else {
-                            self.open(path)
-                        }
-                    }
+                    (Ok(path), OpenIntent::Resume) => match host {
+                        Some(host) => Effect::Ui(UiEvent::ProjectResolved(host, path)),
+                        None => self.open(path),
+                    },
                     (Err(reason), _) => {
                         self.view.notice = Some(format!("Could not open directory · {reason}"));
                         Effect::None

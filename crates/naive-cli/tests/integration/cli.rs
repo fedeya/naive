@@ -987,7 +987,7 @@ exec /bin/sh -c "$4"
             add("services",function()
               local paths=naive.projects.scan(nil,{host="studio"})
               local cwd=assert(paths[1])
-              assert(naive.host.read_file(cwd.."/location",{host="studio"})=="studio")
+              assert(naive.host.read(cwd.."/location",{host="studio"})=="studio")
               assert(naive.host.list_files(cwd,{host="studio",query="location"})[1]=="location")
               local result=naive.host.system({"sh","-c","cd \"$NAIVE_PROJECTS\" && pwd -P"},{host="studio",cwd="/"})
               assert(cwd==result.stdout:match("([^\n]+)").."/alpha",result.stdout)

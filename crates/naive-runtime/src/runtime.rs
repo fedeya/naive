@@ -716,7 +716,7 @@ impl Runtime {
     }
 
     pub fn next_timer(&self) -> Option<Instant> {
-        if self.submissions.iter().any(submission::Pending::ready) {
+        if !self.deferred.is_empty() || self.submissions.iter().any(submission::Pending::ready) {
             return Some(Instant::now());
         }
         let timers = self.lua.app_data_ref::<Vec<Timer>>().unwrap();
@@ -1703,6 +1703,15 @@ impl Runtime {
             }
             UiEvent::Process(id, event) => self.process(app, id, event),
             UiEvent::Net(id, event) => self.net(app, id, event),
+            UiEvent::ProjectResolved(host, path) => {
+                let resume = self
+                    .lua
+                    .globals()
+                    .get::<Table>("naive")?
+                    .get::<Table>("projects")?
+                    .get("resume")?;
+                self.call(app, resume, (host, path))
+            }
             UiEvent::HostDiscovered(id, mut paths) => {
                 let Some(done) = self.discoveries.remove(&id) else {
                     return Ok(Effect::None);
@@ -1867,7 +1876,7 @@ impl Runtime {
 
     fn apply(&mut self, app: &mut App, pending: Table) -> mlua::Result<Effect> {
         let float = pending.get::<Option<Table>>("float")?;
-        let discover = pending.get::<Option<Function>>("discover")?;
+        let discover = pending.get::<Option<Vec<Table>>>("discover")?;
         let open = pending.get::<Option<Table>>("open")?;
         let focus = pending.get::<Option<usize>>("focus")?;
         let draft = pending.get::<Option<Table>>("draft")?;
@@ -2368,27 +2377,27 @@ impl Runtime {
                 Some(session_id(app, id)?)
             });
         }
-        if let Some(name) = pending.get::<Option<String>>("connect")? {
-            self.deferred.push_back(Effect::Connect(
-                name,
-                app.current().and_then(|s| s.host.clone()),
-            ));
+        if let Some(connect) = pending.get::<Option<Table>>("connect")? {
+            self.deferred
+                .push_back(Effect::Connect(connect.get("name")?, connect.get("host")?));
         }
-        let effect = match discover {
-            Some(done) => {
-                if let Some(host) = pending.get::<Option<String>>("scan_host")? {
+        if let Some(scans) = discover {
+            for spec in scans {
+                let done = spec.get("done")?;
+                let scan = if let Some(host) = spec.get::<Option<String>>("host")? {
                     let (id, effect) = app.discover_on(host);
                     self.discoveries.insert(id, done);
                     effect
                 } else {
                     self.discovery = Some(done);
                     app.discover()
-                }
+                };
+                self.enqueue(scan);
             }
-            None => match load {
-                Some(load) => self.queue_history(app, load, None, effect),
-                None => effect,
-            },
+        }
+        let effect = match load {
+            Some(load) => self.queue_history(app, load, None, effect),
+            None => effect,
         };
         for (request, callbacks) in processes {
             if let ProcessRequest::Start(id, _) = request {

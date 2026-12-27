@@ -422,6 +422,7 @@ function M._attach(to)
       if message.type == "event" then
         deliver(scope(message.topic, peer), message.payload, peer)
       elseif message.type == "request" then
+        if not daemon and peer and not handlers[scope(message.method, peer)] then return end
         local result, reason = run(message.method, message.payload, peer)
         if live() then
           post({ type = "reply", id = message.id, payload = result, error = reason }, peer)

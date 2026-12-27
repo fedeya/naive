@@ -439,6 +439,7 @@ impl Hub {
                             daemon_id: self.id,
                             storage_failed: app.storage_failed(),
                             default_backend: Some(app.default_backend.clone()),
+                            backends: runtime.backend_names().unwrap_or_default(),
                             host_label: if remote { "remote" } else { "local" }.into(),
                             capabilities: if remote {
                                 vec!["remote".into()]

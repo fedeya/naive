@@ -183,6 +183,17 @@ impl Runtime {
             .receive
             .call((inbound(&self.lua, message)?, Value::Nil, host))
     }
+    pub fn backend_names(&self) -> Result<Vec<String>> {
+        self.lua
+            .globals()
+            .get::<Table>("naive")?
+            .get::<Table>("backends")?
+            .get::<Function>("list")?
+            .call(())
+    }
+    pub fn host_providers(&self, name: &str, names: Vec<String>) -> Result<()> {
+        self.hosts_hook("_providers")?.call((name, names))
+    }
     fn hosts_hook(&self, name: &str) -> Result<Function> {
         self.lua
             .globals()

@@ -207,7 +207,12 @@ impl Tui {
         );
     }
     pub fn awaiting_terminal(&self, app: &App) -> bool {
-        Self::captured(app).is_some_and(|id| !self.children.contains_key(&id))
+        Self::captured(app).is_some_and(|id| {
+            !self.children.contains_key(&id)
+                && app
+                    .window_terminal(app.panel())
+                    .is_some_and(|t| t.spec.host.is_none())
+        })
     }
     pub fn detach_terminal(&mut self, id: u64) {
         let resource = ResourceId::Terminal(id);
@@ -925,6 +930,9 @@ impl Tui {
             {
                 self.cancel_prefix();
                 let Some(child) = self.children.get_mut(&live.resource) else {
+                    if live.spec.host.is_some() {
+                        continue;
+                    }
                     return Some(Command::Normal);
                 };
                 match child.input(&event) {

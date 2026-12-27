@@ -20,6 +20,7 @@ const REQUEST_WINDOW: usize = 64;
 struct Client {
     host: Option<String>,
     ids: pool::TerminalIds,
+    drafts: HashMap<Uuid, String>,
     tx: mpsc::UnboundedSender<Vec<u8>>,
     next: u64,
     focus: Option<Uuid>,
@@ -27,6 +28,7 @@ struct Client {
     runs: HashMap<Uuid, usize>,
     pending: HashMap<u64, Pending>,
     viewing: HashSet<u64>,
+    failed_attach: HashSet<u64>,
     in_flight: HashSet<u64>,
     backlog: VecDeque<(Option<u64>, Vec<u8>)>,
     colors: Option<[Option<[u8; 3]>; 2]>,
@@ -39,6 +41,7 @@ enum Pending {
     Discover(u64),
     Open(u64),
     Terminal(TerminalPlacement),
+    Attach(u64),
     Submit(RunId),
     Steer(RunId, Option<Box<naive_core::PendingSteer>>),
 }
@@ -280,6 +283,7 @@ impl Client {
         let client = Self {
             host: None,
             ids: Default::default(),
+            drafts: HashMap::new(),
             tx,
             next: 0,
             focus: None,
@@ -287,6 +291,7 @@ impl Client {
             runs: HashMap::new(),
             pending: HashMap::new(),
             viewing: Default::default(),
+            failed_attach: HashSet::new(),
             in_flight: HashSet::new(),
             backlog: VecDeque::new(),
             colors: None,
@@ -389,12 +394,15 @@ impl Client {
                 continue;
             };
             if app.terminal_visible(terminal.resource) {
-                if self.viewing.insert(id) {
-                    self.request(C::AttachTerminal(wire), None)?;
+                if !self.failed_attach.contains(&id) && self.viewing.insert(id) {
+                    self.request(C::AttachTerminal(wire), Some(Pending::Attach(id)))?;
                 }
-            } else if self.viewing.remove(&id) {
-                tui.detach_terminal(id);
-                self.request(C::DetachTerminal(wire), None)?;
+            } else {
+                self.failed_attach.remove(&id);
+                if self.viewing.remove(&id) {
+                    tui.detach_terminal(id);
+                    self.request(C::DetachTerminal(wire), None)?;
+                }
             }
         }
         Ok(())
@@ -744,6 +752,12 @@ impl Client {
                 let mut reply = None;
                 match (result, pending) {
                     (_, Some(Pending::ExpiredHistory)) => return Ok(Msg::Wake),
+                    (Err(reason), Some(Pending::Attach(tid))) => {
+                        if self.viewing.remove(&tid) {
+                            self.failed_attach.insert(tid);
+                        }
+                        app.notify(reason);
+                    }
                     (Ok(R::Projects(paths)), Some(Pending::Discover(token))) => {
                         return Ok(Msg::Discovered(
                             token,
@@ -865,7 +879,14 @@ impl Client {
                     app.forget(id);
                 }
             }
-            E::ProviderUpdated(p) => self.provider(runtime, app, p),
+            E::ProviderUpdated(p) => {
+                if let Some(host) = &self.host {
+                    runtime
+                        .host_providers(host, vec![p.name.clone()])
+                        .map_err(other)?;
+                }
+                self.provider(runtime, app, p);
+            }
             E::TurnStarted(uuid, live) => {
                 if let Some(id) = app.session_by_uuid(uuid) {
                     self.withdraw_pending(app, id);
@@ -973,6 +994,7 @@ impl Client {
             }
             E::TerminalResized { id, size, .. } => tui.resize_terminal(id, terminal::grid(size))?,
             E::TerminalExited { id, .. } => {
+                self.failed_attach.remove(&id);
                 self.viewing.remove(&id);
                 tui.feed_terminal(app, id, vec![]);
             }

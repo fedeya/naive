@@ -121,19 +121,9 @@ elseif naive.role == "client" then
   end
 end
 
-M.read_file = M.read
-
 function M.list_files(path, opts)
   opts = opts or {}
   return M.index(path, opts)(opts.query or "", opts.limit or 100)
-end
-
-function M.git_status(cwd, opts)
-  local result = M.system({ "git", "status", "--porcelain=v1", "-z" }, {
-    cwd = cwd, host = opts and opts.host, binary = true,
-  })
-  if result.error or result.code ~= 0 then return nil, result.error or result.stderr end
-  return result.stdout
 end
 
 return M

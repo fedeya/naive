@@ -29,6 +29,16 @@ impl TerminalIds {
                 t.id = self.assign(t.id, next);
                 return true;
             }
+            E::Window { message, .. } => {
+                let Some(id) = message.get_mut("terminal") else {
+                    return false;
+                };
+                let Some(local) = id.as_u64().and_then(|wire| self.local.get(&wire)) else {
+                    return false;
+                };
+                *id = (*local).into();
+                return true;
+            }
             E::TerminalReset(t) => &mut t.terminal.id,
             E::TerminalOutput { id, .. }
             | E::TerminalTitle { id, .. }
@@ -68,6 +78,7 @@ pub(super) struct Pool {
     tasks: HashMap<HostKey, tokio::task::JoinHandle<()>>,
     ready: HashSet<HostKey>,
     session_host: HashMap<Uuid, HostKey>,
+    drafts: HashMap<String, HashMap<Uuid, String>>,
     next: HostKey,
     terminal: u64,
 }
@@ -83,6 +94,7 @@ impl Pool {
     pub(super) fn new(primary: Client, app: &App) -> Self {
         Self {
             names: HashMap::new(),
+            drafts: HashMap::new(),
             clients: HashMap::from([(PRIMARY, primary)]),
             tasks: HashMap::new(),
             ready: HashSet::from([PRIMARY]),
@@ -154,6 +166,7 @@ impl Pool {
             providers,
             host_label,
             default_backend,
+            mut backends,
             storage_failed,
             ..
         } = welcome
@@ -167,10 +180,15 @@ impl Pool {
             return Err(other("Duplicate session UUID"));
         }
         let client = self.clients.get_mut(&id).unwrap();
-        app.remote_default(client.host.as_deref().unwrap(), default_backend);
+        let host = client.host.as_deref().unwrap();
+        backends.extend(default_backend.iter().cloned());
+        backends.extend(providers.iter().map(|p| p.name.clone()));
+        runtime.host_providers(host, backends).map_err(other)?;
+        app.remote_default(host, default_backend);
         for p in providers {
             client.provider(runtime, app, p)
         }
+        client.drafts = self.drafts.remove(host).unwrap_or_default();
         for s in sessions {
             self.session_host.insert(s.uuid, id);
             client.summary(app, s);
@@ -224,22 +242,39 @@ impl Pool {
             .filter(|s| s.host.as_ref() == Some(&name))
             .map(|s| s.id)
             .collect::<Vec<_>>();
-        for session in sessions {
-            app.forget(session)
-        }
+
         self.session_host.retain(|_, owner| *owner != id);
         app.remove_providers(&name);
-        if focused {
-            runtime.enqueue(app.focus_recent());
-        }
+
         for pending in client.pending.into_values() {
             match pending {
+                Pending::Submit(run) => app.workspace_mut().withdraw_submission(run),
+                Pending::Steer(run, saved) => {
+                    let ws = app.workspace_mut();
+                    if let Some(item) = saved.map(|p| *p).or_else(|| ws.take_steer(run)) {
+                        ws.resolve_steer(run, item, false)
+                    }
+                }
                 Pending::Discover(token) => queued.push_back(Msg::Discovered(token, vec![])),
                 Pending::Open(token) => {
                     queued.push_back(Msg::Resolved(token, Err(format!("{name} disconnected"))))
                 }
                 _ => {}
             }
+        }
+        let mut drafts = client.drafts;
+        for session in sessions {
+            let s = &app.sessions()[session.index()];
+            if !s.draft.is_empty() {
+                drafts.insert(s.uuid, s.draft.clone());
+            }
+            app.forget(session);
+        }
+        if !drafts.is_empty() {
+            self.drafts.insert(name.clone(), drafts);
+        }
+        if focused {
+            runtime.enqueue(app.focus_recent());
         }
         if let Some(error) = &reason {
             app.notify(format!("{name} · {error}"))
@@ -303,6 +338,15 @@ impl Pool {
         }
         let client = self.clients.get_mut(&id).unwrap();
         if !client.ids.translate(&mut event, &mut self.terminal) {
+            if let E::Window { token, .. } = event {
+                client.request(
+                    C::WindowResult {
+                        token,
+                        accepted: false,
+                    },
+                    None,
+                )?;
+            }
             return Ok(Msg::Wake);
         }
         client.event(app, runtime, tui, event, bytes)
@@ -528,5 +572,151 @@ mod tests {
         assert!(matches!(pool.primary().pending[&51], Pending::Open(11)));
         assert_eq!(app.current().unwrap().uuid, local);
         assert!(app.session_by_uuid(far).is_none());
+    }
+
+    #[test]
+    fn forwarded_window_targets_the_mapped_primary_terminal() {
+        let mut next = 0;
+        let mut remote = TerminalIds::default();
+        let mut primary = TerminalIds::default();
+        remote.assign(1, &mut next);
+        let local = primary.assign(1, &mut next);
+        let mut event = E::Window {
+            token: 7,
+            message: serde_json::json!({"terminal":1,"window":{"action":"zoom"}}),
+        };
+        assert!(primary.translate(&mut event, &mut next));
+        let E::Window { message, .. } = event else {
+            panic!()
+        };
+        assert_eq!(message["terminal"], local);
+    }
+
+    #[test]
+    fn reconnect_restores_private_drafts_and_unacknowledged_prompts_only_on_the_same_host() {
+        let mut runtime = config::Source::Bundled
+            .load_as(naive_runtime::Role::Client)
+            .unwrap()
+            .runtime;
+        runtime.attach_bridge().unwrap();
+        let mut tui = Tui::new(mpsc::channel(1).1);
+        let mut app = App::default();
+        app.record_workspace_commands(true);
+        let (primary, _rx) = Client::new(mpsc::unbounded_channel().0);
+        let mut pool = Pool::new(primary, &app);
+        let mut daemon = App::default();
+        daemon.open("/one".into());
+        let first = daemon.current().unwrap().uuid;
+        daemon.open("/two".into());
+        let second = daemon.current().unwrap().uuid;
+        let mut queue = VecDeque::new();
+        for (id, host) in [(1, "studio"), (2, "other"), (3, "studio")] {
+            let (mut remote, _remote_rx) = Client::new(mpsc::unbounded_channel().0);
+            remote.host = Some(host.into());
+            pool.names.insert(host.into(), id);
+            pool.clients.insert(id, remote);
+            let welcome = R::Welcome {
+                sessions: daemon
+                    .live_sessions()
+                    .map(|s| SessionSummary::from_session(daemon.workspace(), s))
+                    .collect(),
+                terminals: vec![],
+                providers: vec![],
+                host_label: host.into(),
+                default_backend: None,
+                backends: vec![],
+                storage_failed: false,
+                version: naive_protocol::VERSION,
+                daemon_id: Uuid::now_v7(),
+                capabilities: vec!["remote".into()],
+            };
+            pool.mount(id, welcome, &mut app, &mut runtime, &mut tui)
+                .unwrap();
+            let a = app.session_by_uuid(first).unwrap();
+            let b = app.session_by_uuid(second).unwrap();
+            if id == 1 {
+                app.edit_draft(a, "private".into());
+                let effect = app.submit_shared(b, "pending".into(), None);
+                pool.sync(&mut app, &effect, [None; 2]).unwrap();
+                assert!(
+                    pool.clients[&id]
+                        .pending
+                        .values()
+                        .any(|p| matches!(p, Pending::Submit(_)))
+                );
+                app.edit_draft(b, "next".into());
+            } else {
+                assert_eq!(
+                    app.sessions()[a.index()].draft,
+                    if id == 2 { "" } else { "private" }
+                );
+                assert_eq!(
+                    app.sessions()[b.index()].draft,
+                    if id == 2 { "" } else { "pending\n\nnext" }
+                );
+                assert!(app.take_workspace_commands().is_empty());
+            }
+            pool.detach(id, &mut app, &mut runtime, &mut tui, &mut queue, None)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn failed_attach_can_be_retried_after_hiding_the_window() {
+        let mut runtime = config::Source::Bundled
+            .load_as(naive_runtime::Role::Client)
+            .unwrap()
+            .runtime;
+        let mut tui = Tui::new(mpsc::channel(1).1);
+        let mut app = App::default();
+        app.open("/one".into());
+        let (mut client, mut rx) = Client::new(mpsc::unbounded_channel().0);
+        client.host = Some("studio".into());
+        let id = client.ids.assign(7, &mut 0);
+        app.register_terminal(
+            id,
+            TerminalSpec {
+                host: client.host.clone(),
+                cwd: "/one".into(),
+                argv: vec![],
+            },
+        );
+        let layout = app
+            .mount_group(
+                ResourceId::Terminal(id),
+                "shell".into(),
+                String::new(),
+                None,
+                naive_client::Bounds {
+                    width: 80,
+                    height: 24,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let show = |app: &mut App| app.reconcile_focus(layout.windows.iter().map(|&(id, _)| id));
+        show(&mut app);
+        client.sync_terminals(&app, &mut tui).unwrap();
+        rx.try_recv().unwrap();
+        client
+            .event(
+                &mut app,
+                &mut runtime,
+                &mut tui,
+                E::Reply {
+                    id: client.next,
+                    result: Err("gone".into()),
+                },
+                vec![],
+            )
+            .unwrap();
+        assert!(!client.viewing.contains(&id));
+        client.sync_terminals(&app, &mut tui).unwrap();
+        assert!(rx.is_empty());
+        app.reconcile_focus(std::iter::empty());
+        client.sync_terminals(&app, &mut tui).unwrap();
+        show(&mut app);
+        client.sync_terminals(&app, &mut tui).unwrap();
+        assert_eq!(rx.len(), 1);
     }
 }

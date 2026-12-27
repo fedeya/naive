@@ -576,13 +576,24 @@ function naive.projects.list(done)
 end
 
 ---@param done? fun(paths: string[])
+---@param opts? { host?: string }
 ---@return string[]?
 function naive.projects.scan(done, opts)
-  if opts and opts.host then request("scan_host", opts.host) end
-  if done then return request("discover", done) end
-  return tasks.wait(function(resume) request("discover", resume) end)
+  local function scan(callback)
+    assert(pending, "call this function from an action callback")
+    local host = opts and opts.host
+    pending.discover = pending.discover or {}
+    for _, prior in ipairs(pending.discover) do
+      assert(prior.host ~= host, "duplicate request: discover")
+    end
+    table.insert(pending.discover, { host = host, done = callback })
+  end
+  if done then return scan(done) end
+  return tasks.wait(scan)
 end
+naive.projects.resume = require("naive.projects").resume
 ---@param path string
+---@param opts? { host?: string }
 function naive.projects.open(path, opts)
   request("open", { path = path, host = opts and opts.host })
 end
@@ -963,8 +974,8 @@ function naive.sessions.delete(id)
 end
 
 ---@param name string
-local function check_backend(name)
-  for _, known in ipairs(naive.backends.list()) do
+local function check_backend(name, host)
+  for _, known in ipairs(naive.backends.list(host)) do
     if known == name then return end
   end
   error("unknown backend: " .. tostring(name))
@@ -976,8 +987,10 @@ function naive.sessions.options(backend, overrides, session)
 end
 
 function naive.sessions.connect(name)
-  check_backend(name)
-  request("connect", name)
+  local session = naive.sessions.list({ active = true })[1]
+  local host = session and session.host
+  check_backend(name, host)
+  request("connect", { name = name, host = host })
 end
 
 ---@param opts Naive.CreateSession

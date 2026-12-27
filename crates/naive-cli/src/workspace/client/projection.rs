@@ -21,6 +21,7 @@ impl Client {
             },
         };
         let record = naive_core::Record {
+            draft: self.drafts.remove(&s.uuid).unwrap_or_default(),
             uuid: Some(s.uuid),
             project: s.project.map(|p| p.0),
             pending: matches!(s.status, S::Pending | S::Preparing | S::Queued)

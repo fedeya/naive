@@ -489,3 +489,180 @@ fn lua_creates_a_session_on_the_requested_host_after_resolution() {
         naive_client::WorkspaceCommand::SetTitle{session,..}
     ] if host=="studio" && session==uuid));
 }
+
+#[test]
+fn invalid_pinned_keys_do_not_block_other_hosts() {
+    let mut daemon = Side::new("", Role::Daemon);
+    daemon.lua(r#"fails("wrap in naive.on_client",naive.hosts.list)"#);
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.lua(
+        r#"
+      naive.hosts.connect({name="invalid",command={"pipe"},key=string.char(255)},function(ok,reason)
+        failed = not ok and reason
+      end)
+      naive.hosts.connect({name="studio",command={"pipe"},key="key"})
+    "#,
+    );
+    let requests = side.runtime.host_requests().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].0, "studio");
+    for name in ["studio", "lab"] {
+        side.runtime.host_changed(name, Some(name), None).unwrap();
+    }
+    timers(&mut side);
+    side.lua(
+        r#"
+      assert(failed)
+      local hosts=naive.hosts.list()
+      assert(hosts[2].name=="lab" and hosts[3].name=="studio")
+    "#,
+    );
+}
+
+#[test]
+fn backend_connections_use_the_active_sessions_catalog() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    side.runtime
+        .host_providers("studio", vec!["remote-only".into()])
+        .unwrap();
+    timers(&mut side);
+    let id = side.app.workspace_mut().restore_on_host(
+        Some("studio".into()),
+        "/work".into(),
+        Default::default(),
+    );
+    side.app.dispatch(Command::Focus(id));
+    side.lua(
+        r#"
+      eq({"remote-only"},naive.backends.list("studio"))
+      fails("unknown backend",naive.sessions.connect,"codex")
+      package.loaded.multi = {
+        connect=function()
+          naive.sessions.connect("remote-only")
+          return ""
+        end,
+      }
+    "#,
+    );
+    let effect = side
+        .runtime
+        .run_action(&mut side.app, "multi", "connect", "")
+        .unwrap()
+        .0
+        .effect;
+    assert_eq!(
+        effect,
+        Effect::Connect("remote-only".into(), Some("studio".into()))
+    );
+}
+
+#[test]
+fn simultaneous_project_scans_can_finish_in_reverse_order() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    side.lua(
+        r#"
+      package.loaded.multi = { scans = function()
+        naive.projects.scan(function(paths) here=paths[1] end)
+        naive.projects.scan(function(paths) there=paths[1] end,{host="studio"})
+        return ""
+      end }
+    "#,
+    );
+    let (update, _) = side
+        .runtime
+        .run_action(&mut side.app, "multi", "scans", "")
+        .unwrap();
+    let Effect::Discover(local) = update.effect else {
+        panic!()
+    };
+    assert!(
+        side.runtime
+            .next_timer()
+            .is_some_and(|due| due <= std::time::Instant::now())
+    );
+    let Effect::Discover(remote) = side.runtime.update(&mut side.app, Msg::Timer).effect else {
+        panic!()
+    };
+    assert_eq!(side.app.scan_host(remote), Some("studio"));
+    side.runtime.update(
+        &mut side.app,
+        Msg::Discovered(remote, vec!["/there".into()]),
+    );
+    side.runtime
+        .update(&mut side.app, Msg::Discovered(local, vec!["/here".into()]));
+    side.lua(r#"assert(here=="/here" and there=="/there")"#);
+}
+
+#[test]
+fn lua_resumes_the_mounted_project_after_directory_resolution() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    let id = side.app.workspace_mut().restore_on_host(
+        Some("studio".into()),
+        "/work".into(),
+        Default::default(),
+    );
+    side.app.open("/work".into());
+    side.lua(
+        r#"
+      package.loaded.multi = { project = function()
+        naive.projects.open("work",{host="studio"})
+        return ""
+      end }
+    "#,
+    );
+    let (update, _) = side
+        .runtime
+        .run_action(&mut side.app, "multi", "project", "")
+        .unwrap();
+    let Effect::Open(token, _) = update.effect else {
+        panic!()
+    };
+    side.runtime
+        .update(&mut side.app, Msg::Resolved(token, Ok("/work".into())));
+    side.check();
+    assert_eq!(side.app.current().unwrap().id, id);
+}
+
+#[test]
+fn unhandled_mounted_requests_are_left_for_other_clients() {
+    let mut side = Side::new("", Role::Client);
+    side.runtime.attach_bridge().unwrap();
+    side.runtime
+        .host_changed("studio", Some("Studio"), None)
+        .unwrap();
+    timers(&mut side);
+    side.runtime.drain_plugins();
+    side.runtime
+        .receive_host_plugin(
+            Some("studio"),
+            &PluginMessage::PluginRequest {
+                id: 61,
+                method: "missing".into(),
+                payload: None,
+            },
+        )
+        .unwrap();
+    timers(&mut side);
+    assert!(
+        !side
+            .runtime
+            .drain_plugins()
+            .iter()
+            .any(|m| matches!(m.message, PluginMessage::PluginReply { id: 61, .. }))
+    );
+}
