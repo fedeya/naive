@@ -302,8 +302,15 @@ fn raw_payloads_are_bounded_and_leave_the_next_frame_intact() {
 #[test]
 fn plugins_use_the_same_messages_both_ways() {
     for message in [
+        json!({"PluginEvent":{"topic":"example"}}),
+        json!({"PluginEvent":{"topic":"example","payload":null}}),
         json!({"PluginEvent":{"topic":"example","payload":[1,2]}}),
+        json!({"PluginRequest":{"id":2,"method":"example.list"}}),
+        json!({"PluginRequest":{"id":2,"method":"example.list","payload":null}}),
         json!({"PluginRequest":{"id":2,"method":"example.list","payload":{}}}),
+        json!({"PluginReply":{"id":2,"result":"Empty"}}),
+        json!({"PluginReply":{"id":2,"result":{"Ok":null}}}),
+        json!({"PluginReply":{"id":2,"result":{"Err":"failed"}}}),
         json!({"PluginReply":{"id":2,"result":{"Ok":[{"key":"v"}]}}}),
     ] {
         golden::<ClientFrame>(json!({"Plugin":message}));

@@ -231,22 +231,43 @@ pub struct Importable {
     pub updated_at: i64,
 }
 
+fn present_payload<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(de).map(Some)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum PluginResult {
+    Ok(Value),
+    Empty,
+    Err(String),
+}
+
 /// Either side can initiate an RPC. IDs are scoped to the initiating peer.
 /// Plugins own method names, topics and their JSON schemas.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum PluginMessage {
     PluginEvent {
         topic: String,
-        payload: Value,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_payload"
+        )]
+        payload: Option<Value>,
     },
     PluginRequest {
         id: u64,
         method: String,
-        payload: Value,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_payload"
+        )]
+        payload: Option<Value>,
     },
     PluginReply {
         id: u64,
-        result: Result<Value, String>,
+        result: PluginResult,
     },
 }
 
