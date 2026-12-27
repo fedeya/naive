@@ -59,7 +59,6 @@ local function maps(state)
     end
     local id = ctx.cursor.item
     if state.parents[id] then
-      if ctx.column then ctx.reader:move(ctx.cursor) end
       ctx.reader:fold(id, not ctx.reader:folded(id))
     end
   end, "item")
@@ -84,6 +83,9 @@ local function maps(state)
       end
       local count = ctx.count
       local turn = state.owner[ctx.cursor.item]
+      if not turn or not turn.index then
+        return ctx:no_target()
+      end
       local snapshot = setmetatable({ jobs = {}, searching = true }, { __index = state })
       for n = turn.index, step > 0 and state.total or 1, step do
         local t = state.at[n] or materialize(snapshot, n, false, false)
@@ -120,7 +122,7 @@ local function maps(state)
       end
       local left = ctx.count
       local turn = state.owner[ctx.cursor.item]
-      if turn and not turn.parent and #key > 1 and ctx.mode == "n" then
+      if turn and turn.index and not turn.parent and #key > 1 and ctx.mode == "n" then
         return seek(state, ctx, turn.index + step * left)
       end
       while state.rows[i + step] do
@@ -141,6 +143,10 @@ local function maps(state)
             end
           end
         end
+      end
+      if key == "}" and ctx.mode == "n" and left == ctx.count then
+        ctx.reader:follow(true)
+        return ctx:handled()
       end
       return ctx:no_target()
     end)
@@ -1175,7 +1181,7 @@ local function pages(state, key, from, backward, selection)
     return
   end
   local turn = state.owner[from.item]
-  if not turn then
+  if not turn or not turn.index then
     return
   end
   local start, step = turn.index, backward and -1 or 1
@@ -1213,6 +1219,20 @@ local function pages(state, key, from, backward, selection)
         state.targets[key] = index
       end
   end
+end
+
+--- Return how many turns loaded above the ones on screen since the last sync.
+local function shift(state, total)
+  local last = state.order and state.order[#state.order]
+  if last and last.run then
+    for index = total, last.index + 1, -1 do
+      local turn = naive.sessions.turns(state.session, { last = 1, items = 0, through = index })[1]
+      if turn.run == last.run then
+        return index - last.index
+      end
+    end
+  end
+  return 0
 end
 
 local function sync(state, widths, views, sizes, version)
@@ -1255,6 +1275,7 @@ local function sync(state, widths, views, sizes, version)
   for _, job in pairs(state.jobs) do
     job.live = false
   end
+  local moved = shift(state, total)
   local cache = {}
   local function accept(t)
     at[t.index] = t
@@ -1291,12 +1312,18 @@ local function sync(state, widths, views, sizes, version)
       read = nil
     end
     local function owner(point)
+      local row = point and state.rows[state.index[point.item]]
+      if row and row.deferred then
+        local near = (state.tops[view.key] or total) < row.first and row.first or row.last
+        return math.min(near + moved, total)
+      end
       local t = point and state.owner[point.item]
-      return t and t.index
+      return t and t.index and t.index + moved
     end
     local height = view.height + 6
     local top = read and owner(read.top) or state.saved[view.key]
     view.top = top or total
+    state.tops[view.key] = view.top
     local cursor = read and owner(read.cursor)
     local anchor = read and owner(read.anchor)
     fill(total, -1, height)
@@ -1394,6 +1421,7 @@ local function prepare(state, widths, views)
           not top
           or top.index ~= before.top
           or not read.follow and read.top_index <= view.height + 6 and top.index > 1 and not state.at[top.index - 1]
+          or not read.follow and top.index < state.total and not state.at[top.index + 1]
         then
           dirty = true
           break
@@ -1407,6 +1435,14 @@ local function prepare(state, widths, views)
   sync(state, widths, views, sizes, version)
   state.revision, state.history_revision = revision, history
   state.views = views
+end
+
+---Whether this client just sent its draft as a new turn or into the running one.
+---Schedules, delegated tasks and other clients leave the draft alone.
+local function sent(session, before)
+  return before.has_draft
+    and not session.has_draft
+    and (session.loaded_turns > before.loaded_turns or before.steerable and session.busy and not session.steerable)
 end
 
 return function(area, opts)
@@ -1431,6 +1467,7 @@ return function(area, opts)
       session = area.session.id,
       turns = {},
       targets = {},
+      tops = {},
       saved = {},
       index = {},
       rows = {},
@@ -1529,27 +1566,24 @@ return function(area, opts)
     return folds, parents
   end
   local jump
-  if not (win.state.history_views and win.state.history_views[buffer]) then
-    jump = win.state.history_buffer and { from = win.state.history_buffer }
+  local shown = win.state.history_buffer
+  if shown and shown.resource == buffer.resource and not win.state.history_views[buffer] then
+    jump = { from = shown }
   end
-  local read = ui.document_state(win:key("naive.history"))
-  if
-    area.owns_draft
-    and area.session.busy
-    and not win.state.busy
-    and read
-    and read.buffer == buffer
-    and not read.anchor
-    and read.rows <= read.height
-  then
-    jump = { follow = true }
+  local read = ui.document_state(key)
+  if area.owns_draft and area.session.busy and read and read.buffer == buffer and not read.anchor then
+    local before = win.state.session
+    local known = before and before.id == area.session.id
+    if known and (not before.busy and read.rows <= read.height or sent(area.session, before)) then
+      jump = { follow = true }
+    end
   end
   local function presented()
     local data = win.state
     data.reading, data.set_turn = reading, set_turn
     data.history_views = data.history_views or {}
     data.history_views[buffer] = true
-    data.history_buffer, data.busy = buffer, area.session.busy
+    data.history_buffer, data.session = buffer, area.session
     data.screen_height = area.window.context.height
   end
   local function position(id, byte)
@@ -1615,7 +1649,7 @@ return function(area, opts)
     on_link = api.on_click,
     decorate = decorate,
   })
-  if not opts.footer or not area.session.active or area.session.loaded_turns == 0 then
+  if not opts.footer or area.session.loaded_turns == 0 then
     return doc
   end
   local function footer(turn)
@@ -1635,5 +1669,5 @@ return function(area, opts)
     published = lines and #lines > 0
     return lines, delay
   end
-  return ui.column { doc, ui.text(footer, { context = "turn_footer", height = 1 }) }
+  return ui.column { doc, ui.text(footer, { context = "turn_footer", height = 1, dim_with = key }) }
 end

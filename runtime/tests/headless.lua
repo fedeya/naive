@@ -1443,7 +1443,9 @@ for _, step in ipairs({
   assert(not app:screen():find(" · live", 1, true), app:screen())
   assert(child.bounds[axis] >= parent.bounds[axis] + parent.bounds[axis + 2], app:screen())
   assert(child.id == state.focused and composer.resource.session == 2)
-  assert(main.bounds[1] == parent.bounds[1] and main.bounds[2] == parent.bounds[2] + parent.bounds[4])
+  local footer = 2
+  assert(main.bounds[1] == parent.bounds[1])
+  assert(main.bounds[2] == parent.bounds[2] + parent.bounds[4] + footer, app:screen())
   assert(composer.bounds[2] + composer.bounds[4] == state.size[2] - 1, app:screen())
   assert(not app:screen():find("Subagent ·", 1, true), app:screen())
 end

@@ -8,7 +8,7 @@ Press `Ctrl-k` from the draft to read history. Conversation history uses the [do
 
 Use `v`, `V` or Ctrl-v for text. A mouse drag copies on release. Use `yit` or `yat` to copy a whole turn with its original prompt and assistant Markdown. Both objects cover the same source because the spacing between turns lives outside the text. After `vit` or `vat`, pressing `y` uses the same export unless a covered turn changed, in which case the copy is canceled. Extending the selection switches to ordinary text. Press `i` or `a` to edit the draft.
 
-Press `gg` for the beginning or `G` to follow live output. Click **↓ New messages** to resume following in a paused window. Each window keeps its own position, selection and folds.
+Press `gg` for the beginning or `G` to follow live output. Click **↓ New messages** to resume following in a paused window. Sending a message returns its window to live output too, unless you are selecting text. Scheduled prompts and messages from other sessions leave your position alone. Each window keeps its own position, selection and folds.
 
 ```text
 I'll check how position is restored.

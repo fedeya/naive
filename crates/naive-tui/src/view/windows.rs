@@ -2838,3 +2838,175 @@ fn native_history_expands_searchable_output_once_across_widths() {
     screen.render(120);
     assert!(!screen.render(120).1.join("").contains("Read cache"));
 }
+
+fn paged_screen(turns: usize) -> (Screen, impl Fn(&mut Screen, Option<&str>, usize)) {
+    use naive_client::{ConversationRef, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus};
+    let mut screen = Screen::new();
+    let conversation = ConversationRef {
+        provider: "codex".into(),
+        native_id: "local".into(),
+    };
+    let mut saved = screen.app.saved_state();
+    saved.sessions[0].conversation = Some(conversation.clone());
+    let (app, focus) = App::restore(saved);
+    let keymap = std::mem::replace(&mut screen.app, app).keymap;
+    screen.app.keymap = keymap;
+    screen.app.dispatch(focus);
+    let session = screen.app.current().unwrap().id;
+    let page = move |screen: &mut Screen, older: Option<&str>, turns: usize| {
+        let turn = |i: usize| HistoricalTurn {
+            duration_ms: None,
+            prompt: format!(
+                "{} {i:03}",
+                if older.is_some() { "Question" } else { "Older" }
+            ),
+            items: vec![ItemSnapshot {
+                id: format!("answer-{older:?}-{i}"),
+                info: ItemInfo::message(ItemStatus::Completed),
+                text: Some("Answer\n".repeat(3)),
+            }],
+            outcome: Outcome::Completed,
+        };
+        let event = AgentEvent::History {
+            session,
+            conversation: conversation.clone(),
+            older: older.map(Into::into),
+            result: Ok((1..=turns).map(turn).collect()),
+        };
+        screen.runtime.update(&mut screen.app, Msg::Agent(event));
+    };
+    page(&mut screen, Some("older"), turns);
+    screen.app.dispatch(Command::Normal);
+    screen.render(120);
+    (screen, page)
+}
+
+#[test]
+fn motions_and_searches_stay_put_while_a_conversation_loads() {
+    let mut screen = Screen::new();
+    let mut saved = screen.app.saved_state();
+    saved.sessions[0].conversation = Some(naive_client::ConversationRef {
+        provider: "codex".into(),
+        native_id: "local".into(),
+    });
+    let (app, focus) = App::restore(saved);
+    let keymap = std::mem::replace(&mut screen.app, app).keymap;
+    screen.app.keymap = keymap;
+    screen.app.dispatch(focus);
+    screen.app.dispatch(Command::Normal);
+    let before = screen.render(120).1;
+    assert!(before.join("\n").contains("loading"), "{before:#?}");
+    for keys in [
+        "[i", "]i", "[t", "]t", "{", "}", "yit", "/x<CR>", "n", "gg", "G",
+    ] {
+        screen.keys(keys);
+        assert_eq!(screen.app.notice(), None, "{keys}");
+        screen.render(120);
+    }
+}
+
+fn fling(screen: &mut Screen, up: bool, steps: usize) {
+    let (hits, _) = screen.render(120);
+    let panel = screen.app.panel();
+    let scroll = &hits.scrolls.iter().find(|(id, _)| *id == panel).unwrap().1;
+    let steps = vec![
+        if up {
+            &scroll.wheel_up
+        } else {
+            &scroll.wheel_down
+        }
+        .last();
+        steps
+    ];
+    for command in steps.into_iter().flatten() {
+        let command = Msg::Command(command.clone());
+        screen.runtime.update(&mut screen.app, command);
+    }
+}
+
+#[test]
+fn flings_cross_every_deferred_page_in_both_directions() {
+    let (mut screen, _) = paged_screen(60);
+    let question = |screen: &mut Screen| {
+        let text = screen.render(120).1.join("\n");
+        let numbers = text.split("› Question ").skip(1);
+        let numbers: Vec<usize> = numbers.map(|s| s[..3].parse().unwrap()).collect();
+        numbers
+    };
+    for steps in [1, 6, 12] {
+        for up in [true, false] {
+            let end = if up { 1 } else { 60 };
+            let mut before = question(&mut screen);
+            for _ in 0..200 {
+                fling(&mut screen, up, steps);
+                let after = question(&mut screen);
+                if let (Some(a), Some(b)) = (before.first(), after.first()) {
+                    assert!(
+                        if up { b <= a } else { b >= a },
+                        "{steps} {before:?} {after:?}"
+                    );
+                }
+                before = after;
+                if before.contains(&end) {
+                    break;
+                }
+            }
+            assert!(before.contains(&end), "{steps} {up} stalls at {before:?}");
+        }
+    }
+}
+
+#[test]
+fn every_way_to_the_first_turn_asks_for_older_ones() {
+    for keys in ["gg", "k", "gk", "[t", "{", "u", "b", "wheel"] {
+        let (mut screen, page) = paged_screen(12);
+        assert!(screen.render(120).0.fill_history.is_none());
+        for _ in 0..200 {
+            match keys {
+                "wheel" => fling(&mut screen, true, 1),
+                "u" | "b" => {
+                    let (hits, _) = screen.render(120);
+                    let key = KeyEvent::new(
+                        KeyCode::Char(keys.chars().next().unwrap()),
+                        KeyModifiers::CONTROL,
+                    );
+                    screen.event(&hits, Event::Key(key));
+                }
+                _ => screen.keys(keys),
+            }
+            if screen.render(120).0.fill_history.is_some() {
+                break;
+            }
+        }
+        let (hits, lines) = screen.render(120);
+        let text = lines.join("\n");
+        assert!(
+            lines[1].contains("› Question 001"),
+            "{keys}: the top row is cut\n{text}"
+        );
+        let Some(command @ Command::FillHistory { .. }) = hits.fill_history else {
+            panic!("{keys}: no request\n{text}");
+        };
+        let update = screen
+            .runtime
+            .update(&mut screen.app, Msg::Command(command));
+        assert!(
+            matches!(update.effect, Effect::Agent(Action::LoadHistory { .. })),
+            "{keys}"
+        );
+        page(&mut screen, None, 5);
+        let (hits, after) = screen.render(120);
+        assert!(hits.fill_history.is_none());
+        let pane = |lines: &[String]| -> Vec<String> {
+            let rows = lines[..12].iter();
+            rows.map(|line| line.chars().skip(31).collect()).collect()
+        };
+        assert_eq!(
+            pane(&after),
+            pane(&lines),
+            "{keys}: older turns move the text"
+        );
+        screen.keys("gg");
+        assert!(screen.render(120).1[1].contains("› Older 001"));
+    }
+}

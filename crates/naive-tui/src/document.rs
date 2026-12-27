@@ -79,8 +79,8 @@ fn navigation(
     generation: i64,
 ) {
     let select = |key: &ItemId| Command::SelectItem(panel, key.clone());
-    let enter = Command::ListKey(panel, "<CR>".into(), Some(generation));
-    hits.enter.push((panel, enter));
+    let key = |keys: &str| Command::ListKey(panel, keys.into(), Some(generation));
+    hits.enter.push((panel, key("<CR>")));
     for (binding, target) in [
         (Binding::Up, &nav.up),
         (Binding::Down, &nav.down),
@@ -94,8 +94,7 @@ fn navigation(
         (Binding::PageUp, "<C-b>"),
         (Binding::PageDown, "<C-f>"),
     ] {
-        let command = Command::ListKey(panel, keys.into(), Some(generation));
-        hits.bindings.push((panel, binding, command));
+        hits.bindings.push((panel, binding, key(keys)));
     }
     let wheel = |direction: isize| {
         let height = area.height;
@@ -108,8 +107,8 @@ fn navigation(
         panel,
         Scroll {
             area,
-            up: select(&nav.up),
-            down: select(&nav.down),
+            up: key("<Up>"),
+            down: key("<Down>"),
             wheel_up: wheel(-1),
             wheel_down: wheel(1),
             end: select(&nav.last),

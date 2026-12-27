@@ -12,9 +12,19 @@ local function spans(line)
   return line, cells
 end
 
+---The session that the footer belongs to.
 ---@param ctx Naive.TranscriptFooterContext
-local function interrupt_label(ctx)
+local function owner(ctx)
+  for _, session in ipairs(ctx.sessions or {}) do
+    if session.id == ctx.session then return session end
+  end
+end
+
+---@param ctx Naive.TranscriptFooterContext
+---@param current boolean Shortcuts stop the current session only.
+local function interrupt_label(ctx, current)
   local label = ctx.width < 40 and "stop" or "interrupt"
+  if not current then return label end
   local hint = naive.keymap.hint(interrupt)
   if hint and hint:match("^Ctrl%-%a ") and ctx.width >= 40 then return hint .. " " .. label end
   hint = naive.keymap.hint("turn.interrupt")
@@ -56,18 +66,12 @@ local function activity(ctx)
   local config = naive.transcript
   local spinner = not ctx.waiting and config.spinner
   local key = ctx.progress or ctx.activity
-  if ctx.status == "sending" and ctx.sessions then
-    for _, session in ipairs(ctx.sessions) do
-      if session.id == ctx.session then
-        if conversation.switching(session) then key = "handoff" end
-        break
-      end
-    end
-  end
+  local session = owner(ctx)
+  if ctx.status == "sending" and session and conversation.switching(session) then key = "handoff" end
   local progress = config.progress[key]
   if not (spinner or progress or ctx.interrupt) then return end
 
-  local label = ctx.interrupt and interrupt_label(ctx)
+  local label = ctx.interrupt and interrupt_label(ctx, not session or session.active)
   local room = ctx.width - 4 - (label and width(label) or 0)
   local line = { ui.span("  ") }
   local delay

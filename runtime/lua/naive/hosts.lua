@@ -51,23 +51,14 @@ function M.connect(opts, done)
   assert(name ~= primary, primary .. " always names this computer")
   assert(not mounted[name] and not pending[name], "host already attached or connecting")
   assert(not done or type(done) == "function", "expected a callback")
-  assert(
-    type(opts.key) == "string" and type(opts.command) == "table" and #opts.command > 0,
-    "expected a pinned key and command"
-  )
+  assert(type(opts.key) == "string", "expected a pinned key")
   if not utf8.len(opts.key) then
     pending[name] = done or true
     M._changed(name, nil, "Invalid pinned key")
     return
   end
-  local target = { name = name, key = opts.key, command = { table.unpack(opts.command) }, env = {} }
-  for _, arg in ipairs(target.command) do
-    assert(type(arg) == "string" and utf8.len(arg), "expected a UTF-8 command")
-  end
-  for k, v in pairs(opts.env or {}) do
-    assert(type(k) == "string" and type(v) == "string" and utf8.len(k) and utf8.len(v), "expected a UTF-8 environment")
-    target.env[k] = v
-  end
+  local target = require("naive.remote.route")(opts, "host")
+  target.name, target.key = name, opts.key
   pending[name] = done or true
   requests[#requests + 1] = { name = name, target = target }
 end
