@@ -239,8 +239,13 @@ impl Parser<'_> {
                 return Ok(Some(ModalAction::new(Op::Pending(waiting))));
             }
         }
+        let field = if operator.is_some() {
+            "field_operator_motions"
+        } else {
+            "field_motions"
+        };
         if self.scope == Scope::Field
-            && let Some(name) = lookup(self.spec, "field_motions", keys)?
+            && let Some(name) = lookup(self.spec, field, keys)?
         {
             cmd.target = Target::Primitive(name);
             return Ok(Some(cmd));

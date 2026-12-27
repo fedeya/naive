@@ -191,7 +191,7 @@ end
 
 function M.help()
   local lines = {
-    row("j/k · gj/gk", "Move by line · display row"), row("Tab", "Toggle fold"),
+    row("j/k · gj/gk", "Move by display row · line"), row("Tab", "Toggle fold"),
     row("[[ / ]]", "Previous/next tab"), row("Enter", "Open image or toggle fold"),
     row("go", "Open PR on GitHub"), row("gd", "Diff · follow thread to code"),
     row("gc", "Comments · follow code to thread"),

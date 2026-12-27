@@ -61,7 +61,8 @@ text.normal = {
 text.visual = { x = "delete", s = "change", I = "block_insert", A = "block_append" }
 text.operators = { d = "delete", c = "change" }
 require("naive.text_keys")(text)
-text.field_motions = { j = "down", k = "up", gj = "row_down", gk = "row_up" }
+text.field_motions = { j = "row_down", k = "row_up", gj = "down", gk = "up" }
+text.field_operator_motions = { j = "down", k = "up", gj = "row_down", gk = "row_up" }
 text.arguments.r = "replace_char"
 text.normal["."], text.visual["."] = "repeat", "ignore"
 
