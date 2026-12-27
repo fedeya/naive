@@ -651,6 +651,7 @@ impl Vim {
                 goal: self.goal,
                 find: self.find,
                 layout: self.layout.as_deref(),
+                page: None,
             };
             let range = s.resolve(&mut cursor, cmd);
             self.find = cursor.find;
@@ -1091,6 +1092,17 @@ mod tests {
         assert_eq!(editor.text(), "23");
         editor.keys("u");
         assert_eq!(editor.text(), "cde123");
+    }
+
+    #[test]
+    fn repeating_a_visual_change_takes_every_display_row_step() {
+        let mut editor = Editor::new();
+        editor.keys("aaaabbbbccccddddeeeeffffgggghhhh\x1b0");
+        editor.hits.panels[0].1.width = 5;
+        editor.keys("vjjd");
+        assert_eq!(editor.text(), "cccddddeeeeffffgggghhhh");
+        editor.keys(".");
+        assert_eq!(editor.text(), "eeffffgggghhhh");
     }
 
     #[test]

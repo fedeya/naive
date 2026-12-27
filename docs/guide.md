@@ -160,7 +160,7 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `[s` / `]s` | Move to the previous or next session row of the [sidebar](projects.md#the-sidebar), skipping what is folded. |
 | `[p` / `]p` | Unfold the previous or next project in the sidebar without leaving the session. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline when the completion menu is closed and `Esc` keeps focus in the prompt in normal mode. |
-| `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft or session list, move by line or session. |
+| `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft, move by display row. In the session list, move by session. |
 | `Ctrl-u` / `Ctrl-d` | Move up or down a quarter page in the transcript or half a page in the session list. |
 | `Ctrl-b` / `Ctrl-f` | Move up or down a full page in the transcript or session list. |
 | `↑` / `↓` | Scroll the transcript one row at a time. The mouse wheel works over the transcript while editing too. |
@@ -242,7 +242,16 @@ naive.keymap.del("t", "<C-h>")
 naive.keymap.set("t", "<C-b>", "panels.left")
 ```
 
-In a draft or [document](ui.md#text-mappings), move by wrapped row with `naive.keymap.set("n", "j", "gj")`. Strings in normal, visual and operator-pending mappings now mean keys. Wrap old command names in `<Cmd>…<CR>`, for example `"<Cmd>panels.left<CR>"`, or pass a Lua function.
+In a draft or [document](ui.md#text-mappings), `j` and `k` move by display row and `gj` and `gk` by logical line. An image that fits in the pane counts as one row. Operators such as `dj` and `yj` still take whole logical lines. To use logical lines everywhere, swap the keys in normal and visual mode.
+
+```lua
+naive.keymap.set({ "n", "x" }, "j", "gj")
+naive.keymap.set({ "n", "x" }, "k", "gk")
+naive.keymap.set({ "n", "x" }, "gj", "j")
+naive.keymap.set({ "n", "x" }, "gk", "k")
+```
+
+You can pass `naive.motions.down` or `naive.motions.row_down` instead of a string. If you had mapped `j` to `gj` to move by display row, remove that mapping. Strings in normal, visual and operator-pending mappings now mean keys. Wrap old command names in `<Cmd>…<CR>`, for example `"<Cmd>panels.left<CR>"`, or pass a Lua function.
 
 To leave insert mode in the [Vim draft editor](ui.md#draft-inputs) by typing `jk` quickly, add this mapping to your own `init.lua`.
 

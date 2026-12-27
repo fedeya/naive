@@ -30,6 +30,24 @@ impl DraftLayout {
         self.projected.as_deref().unwrap_or(source)
     }
 
+    /// Where a source byte appears, also after the cursor left `at`.
+    pub(crate) fn shown_byte(&self, source: &str, byte: usize) -> usize {
+        let index = self
+            .replacements
+            .partition_point(|(_, original)| original.start <= byte);
+        let Some((shown, original)) = self.replacements[..index].last() else {
+            return byte;
+        };
+        if byte >= original.end {
+            return shown.end + (byte - original.end);
+        }
+        shown.start
+            + matching_byte(
+                &source[original.start..byte],
+                &self.text(source)[shown.clone()],
+            )
+    }
+
     pub(crate) fn source_byte(&self, source: &str, byte: usize) -> usize {
         let index = self
             .replacements
@@ -143,6 +161,22 @@ mod tests {
         assert_eq!(text, "aé🍊!");
         assert_eq!(&text[..at], "aé");
         assert_eq!(DraftCursor::Selecting(6).display(source, &spans).0, source);
+    }
+
+    #[test]
+    fn a_moved_cursor_maps_through_the_labels_of_an_earlier_layout() {
+        let source = "a [one] b [two] c";
+        let spans = [(2..7, "一"), (10..15, "二")].map(|(range, text)| Conceal {
+            range,
+            keep: true,
+            text: text.into(),
+        });
+        let layout = DraftCursor::At(0).layout(source, &spans, 80);
+        assert_eq!(layout.text(source), "a 一 b 二 c");
+        for at in 0..=source.len() {
+            let moved = DraftCursor::At(at).layout(source, &spans, 80);
+            assert_eq!(layout.shown_byte(source, at), moved.at, "{at}");
+        }
     }
 
     #[test]

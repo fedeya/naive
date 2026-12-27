@@ -1514,7 +1514,7 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - `naive.windows.open(buffer, opts)` queues a new window. Its provider receives `win.primary`. Change the primary document with `naive.windows.set_resource(id, buffer)`. Switching between projections of the same resource keeps the window and restores each reader on return.
 - Use `naive.windows.place(id, opts)` to move a live window. Choose one of `float = true`, `maximized = true`, `split = "right"` or `split = "down"`. Maximizing fills the group. Docking uses the parent divider and needs a sibling. A float needs an existing window in the group and cannot open with `tab` or `replace`.
 - One float overlays its group and keeps a place in its split tree. Changing focus leaves it floating. Its border and contents shield the background from clicks and scrolling. Ordinary dialogs still take input priority. Closing a float restores the previous zoom. If the last sibling goes away the float fills the group. Placing another window or splitting the float itself docks it.
-- Click a row to focus it or use panel navigation. Plain `j` and `k` step by logical line. `za` folds an item to its first line in one reader. Wrapped rows carry item, line and zero-based source byte offsets. Reflow resolves cursor, anchor and viewport separately. A missing endpoint cancels selection. The wheel moves the viewport, keeping both visual endpoints even offscreen. In normal mode it brings the cursor into the visible range.
+- Click a row to focus it or use panel navigation. `j` and `k` step by display row and `gj` and `gk` by logical line. `za` folds an item to its first line in one reader. Wrapped rows carry item, line and zero-based source byte offsets. Reflow resolves cursor, anchor and viewport separately. A missing endpoint cancels selection. The wheel moves the viewport, keeping both visual endpoints even offscreen. In normal mode it brings the cursor into the visible range.
 - Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>` or `<Tab>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
 
@@ -1558,7 +1558,7 @@ results:replace {
 ```
 
 - Mount with `ui.document { key = "results", buffer = results }`. Each reader lays out the same item at its own width. Rust uses the Markdown formatter's cell intervals for drawing, motions and mouse hits. Replacing an unchanged table or updating a sibling reuses its layout.
-- Each table row is a logical line. Its ID is a decimal string starting at `"1"` for the header. The alignment rule has no line. `j` and `k` move between logical rows. `h` and `l` skip the separators between cells.
+- Each table row is a logical line. Its ID is a decimal string starting at `"1"` for the header. The alignment rule has no line. `gj` and `gk` move between table rows. `j` and `k` also stop at each wrapped row of a cell and skip borders. `h` and `l` skip the separators between cells.
 - `byte` indexes the clean UTF-8 line used by slices and yanks. Tabs separate cells, including empty ones. A newline separates rows. On a cell character, `source_byte` gives the zero-based byte of that character in the original Markdown block. It stays stable through reflow. The list layout reserves a blank row for the hidden header and retains a header cursor there without painting it over a repeated label.
 - Dragging and characterwise visual selection use the same logical endpoints. Borders, padding, repeated labels and appended link addresses have no source intervals. Dragging entirely on those decorations leaves the clipboard unchanged.
 
@@ -1595,7 +1595,7 @@ return ui.document { key = "body", buffer = inbox, navigate = win.state.jump }
 - Use `decorate(position, width, cell)` on the document for visible-row decoration. It can return a table with `background`, `pixels`, `graphics` or a `suffix` span. The suffix appears after the last wrap if space permits and stays outside the source. Use it for a running clock or live job status.
 - Use `export_lines(lines)` on the document to format a linewise yank, for example a patch or tab-separated table. Each entry gives the logical `item`, `line` and `text`. Return a string or nil to cancel. Character and block copies use source bytes. Set a buffer line's `version` when export metadata can change independently of those bytes. A changed version within a selection invalidates it on refresh. An object can supply [its own export](#structured-exports), which takes priority.
 
-**Media lines.** Use one line for each chart, image or thumbnail. A media line has a single position at byte zero. `j` and `k` cross it in one step each way. `gj`, `gk` and the wheel traverse its visual rows. Logical jumps reveal the whole image up to the viewport height. Clicking any strip targets the same line. The optional single-line UTF-8 `alt` defaults to an empty string. Yanks, selection copies and `export_lines` receive it once. Byte operations such as `slice` see an empty source line.
+**Media lines.** Use one line for each chart, image or thumbnail. A media line has a single position at byte zero. `j` and `k` cross a block that fits in the viewport in one step each way and reveal all of it. In a taller block, each step reveals the next viewport of rows before leaving it, so a 22-row image in a 10-row pane takes three stops. `gj`, `gk` and operators such as `dgj` always treat the block as a single line. The wheel scrolls through its rows. Logical jumps reveal the image up to the viewport height. Clicking any strip targets the same line. The optional single-line UTF-8 `alt` defaults to an empty string. Yanks, selection copies and `export_lines` receive it once. Byte operations such as `slice` see an empty source line.
 
 ```lua
 local media = { width_px = photo.width, height_px = photo.height, max_columns = 48, max_rows = 10, alt = "Valley at sunset" }
@@ -1629,7 +1629,7 @@ naive.keymap.set("x", "Q", function(ctx)
 end, { buffer = tests })
 ```
 
-- Use `h l`, `w b e`, `W B E`, `0 ^ $`, `f F t T`, `; ,` and `gg G`. Counts address logical lines with `G` or `gg`. Use `j k` for logical lines and `gj gk` for wrapped rows. Vertical movement remembers a display column across short lines. In a draft, row motions use the displayed labels and map their destinations back to source bytes. A failed find still sets the target for `;` and `,`.
+- Use `h l`, `w b e`, `W B E`, `0 ^ $`, `f F t T`, `; ,` and `gg G`. Counts address logical lines with `G` or `gg`. Use `j k` for display rows and `gj gk` for logical lines, also while selecting. After an operator the keys keep their Vim meaning, so `dj` and `yj` take whole logical lines and `dgj` and `ygj` work by display row. A count such as `5j` takes that many stops. Vertical movement remembers a display column across short lines. In a draft, row motions use the displayed labels and map their destinations back to source bytes. A failed find still sets the target for `;` and `,`.
 - Use `v`, `V` or Ctrl-V to select characters, logical lines or a rectangle. Swap ends with `o`. Escape cancels pending keys or exits selection. Try `viw`, `va(`, `yi"`, `y$`, `yy` or `"a2y3w`. Counts multiply up to 9,999. Logical vertical yanks include whole lines. Display row yanks exclude the destination. Folded children are outside the current projection.
 - A refresh invalidates a pending operator. A valid continuation such as `iw` after `y` is discarded as a unit. Press Escape first to start an independent motion that could also complete the old operator.
 - `y` copies the selection to the unnamed register. A character selection on a blank line includes its newline if one exists. A named yank also updates that register and skips the clipboard. Focus the draft and use `p` or `"ap` to preserve the shape. In a reader, `p` and `P` do nothing unless a plugin [handles them](#registers). Edits and dot replay belong to the draft.
@@ -1694,10 +1694,11 @@ Drafts and `ui.document` resolve the current mode in this order. Buffer-local bi
 
 ```lua
 local map = naive.keymap.set
-map({"n", "x"}, "j", "gj") -- dj still deletes logical lines
+map({"n", "x"}, "j", "gj") -- logical lines, as in Vim
 map({"n", "x"}, "k", function(ctx)
-  return ctx.count_given and "k" or "gk"
+  return ctx.count_given and "gk" or "k" -- 5k counts logical lines
 end, {expr = true})
+map("o", "j", naive.motions.row_down) -- dj now stops at the next display row
 map("n", "<leader>h", "<Cmd>panels.left<CR>")
 map("n", "Z", "ciwNEW<Esc>w")
 ```
@@ -2176,7 +2177,7 @@ Type `@` after a space or newline, or at the start of the draft, to complete an 
 | `Enter` in insert mode | Submit through the input callback. |
 | `Ctrl-n` in insert mode | Insert a newline when the completion menu is closed. Alt-Enter and Shift-Enter work when the terminal reports the modifier. Pasted newlines never submit. |
 | `o` / `O` | Open a line below or above and start typing. |
-| `h j k l`, `w b e` | Move by character, logical line or word. Try `2w`. Use `W B E` to treat punctuation as part of the word. |
+| `h j k l`, `w b e` | Move by character, display row or word. Use `gj` and `gk` for logical lines. Try `2w`. Use `W B E` to treat punctuation as part of the word. |
 | `0 ^ $`, `gg` / `G` | Move to line start, first nonblank or line end, or jump to the first or last line. |
 | `f F t T`, `;` / `,` | Find a character on the current line, land just before it, or repeat the search forward or backward relative to the previous search. Try `dt,`. |
 | `d c y` | Delete, change or yank. Try `dw`, `ciw`, `d$`, `yy` or `2dd`. Counts multiply in `2d3w`. |
@@ -2184,7 +2185,7 @@ Type `@` after a space or newline, or at the start of the draft, to complete an 
 | `X`, `~`, `J` | Delete backwards, toggle case or join the next line. |
 | `x s D C` | Delete or change one character or the rest of the line. |
 | `v` / `V` | Select characters or whole lines. Swap ends with `o`, use `x`, `d`, `c`, `y`, `r` or `p`, or cancel with `Esc`. |
-| `Ctrl-v` | Select a rectangle by display column across logical lines. Try `Ctrl-v`, `jj`, `I`, type a prefix and press `Esc`. `A` appends on the right edge and `c` replaces the block. A motion leaves multi-line typing. |
+| `Ctrl-v` | Select a rectangle by display column across logical lines. Try `Ctrl-v`, `2gj`, `I`, type a prefix and press `Esc`. `A` appends on the right edge and `c` replaces the block. A motion leaves multi-line typing. |
 | `.` | Repeat the last local draft edit. Replay stays in the editor and cannot submit a prompt or dispatch a workspace operator. |
 | `iw` / `aw`, `i(` / `a(`, `i"` / `a"` | Select inside or around a word, balanced pair or quote. Try `viw`, `da[`, `ci{` or `yi"`. |
 | `p` / `P`, `u` / `Ctrl-r` | Put after or before the cursor, undo or redo. |

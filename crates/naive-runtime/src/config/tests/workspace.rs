@@ -2270,7 +2270,7 @@ fn media_viewport(keys: &str, height: u16, first: bool) -> Vec<Option<usize>> {
 
 #[test]
 fn media_logical_jumps_reset_the_strip() {
-    let last = "gjgjgjgjgj";
+    let last = "j";
     assert_eq!(media_viewport(last, 4, true), [3, 4, 5, 6].map(Some));
     let jumps = ["gg", "1G"].map(|jump| media_viewport(&format!("{last}{jump}"), 4, true));
     assert_eq!(jumps, [[1, 2, 3, 4].map(Some); 2]);
@@ -2278,7 +2278,7 @@ fn media_logical_jumps_reset_the_strip() {
 
 #[test]
 fn media_logical_moves_reveal_the_block_within_the_viewport() {
-    for key in ["j", "G"] {
+    for key in ["j", "gj", "G"] {
         for height in [4, 6] {
             assert_eq!(
                 media_viewport(key, height, false),
@@ -2286,10 +2286,80 @@ fn media_logical_moves_reveal_the_block_within_the_viewport() {
             );
         }
     }
-    assert_eq!(
-        media_viewport("gj", 4, false),
-        [None, Some(1), Some(2), Some(3)]
-    );
+}
+
+#[test]
+fn row_motions_cross_media_that_fits_and_page_through_taller_blocks() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create { render=function() end }, "gallery")
+        b:replace {
+          { id="title", lines={{id="body",text="Title"}} },
+          { id="image", lines={{id="photo",media={width_px=1,height_px=1,max_rows=10,alt="ALT"}}} },
+          { id="caption", lines={{id="body",text=("x"):rep(60)}} },
+          { id="after", lines={{id="body",text="After"}} },
+        }
+        naive.keymap.set({"n","x"}, "X", function(ctx)
+          local c, a = ctx.cursor, ctx.anchor
+          snapshot = table.concat({c.item, c.byte, a and a.item or "-"}, "/")
+        end, {buffer=b})
+        ui.root(function() return ui.document { key="photos", buffer=b } end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let panel = runtime.compose(&mut app, 40, 12)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    let mut check = |height, keys: &str, expected: &str| {
+        runtime.compose(&mut app, 40, height);
+        let mut pending = PendingKeys::default();
+        for key in keys.chars() {
+            if let Some(cmd) = pending.push_for(&app, key, |_| panic!("unexpected binding")) {
+                run(&mut runtime, &mut app, cmd);
+                runtime.compose(&mut app, 40, height);
+            }
+        }
+        if let Some(name) = keys.strip_suffix('y') {
+            let copied: String = runtime
+                .lua
+                .load("naive.registers.get().text")
+                .eval()
+                .unwrap();
+            assert_eq!(copied, expected, "{name}");
+        } else {
+            let mut at: String = runtime.lua.globals().get("snapshot").unwrap();
+            if at.starts_with("image/") {
+                let rows = &runtime.compose(&mut app, 40, height)[0].document;
+                let strips = rows.as_ref().unwrap().rows.iter();
+                let shown: Vec<_> = strips.filter_map(|r| r.geometry.row_index).collect();
+                at = format!("image/{}..{}", shown[0], shown[shown.len() - 1]);
+            }
+            assert_eq!(at, expected, "{keys} at {height}");
+        }
+    };
+    for height in [10, 12] {
+        check(height, "ggjX", "image/1..10");
+        check(height, "jX", "caption/0/-");
+        check(height, "jX", "caption/40/-");
+        check(height, "kkX", "image/1..10");
+        check(height, "kX", "title/0/-");
+        check(height, "2jX", "caption/0/-");
+        check(height, "gjX", "after/0/-");
+        check(height, "3kX", "image/1..10");
+        check(height, "99jX", "after/0/-");
+        check(height, "99kX", "title/0/-");
+        check(height, "vjjX", "caption/0/title");
+        check(height, "y", "Title\nALT\nx");
+    }
+    check(4, "ggjX", "image/1..4");
+    check(4, "jX", "image/5..8");
+    check(4, "jX", "image/7..10");
+    check(4, "jX", "caption/0/-");
+    check(4, "kX", "image/8..10");
+    check(4, "3kX", "title/0/-");
+    check(4, "4jX", "caption/0/-");
+    check(4, "gkX", "image/1..4");
+    check(4, "gjX", "caption/0/-");
 }
 
 #[test]
@@ -2439,11 +2509,11 @@ fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
         .exec()
         .unwrap();
     check(a, None, "ggjX", "a/false/chart/chart/plot/0/-");
-    check(a, None, "yyjX", "a/false/chart/1/body/0/-");
+    check(a, None, "yygjX", "a/false/chart/1/body/0/-");
     lua.load("assert(require('naive.objects').get().text == 'Café 界')")
         .exec()
         .unwrap();
-    check(a, None, "k9gjX", "a/false/chart/chart/plot/0/-");
+    check(a, None, "gkX", "a/false/chart/chart/plot/0/-");
     check(a, Some((10, 24)), "X", "a/false/chart/chart/plot/0/-");
     check(a, Some((10, 24)), "gjX", "a/false/chart/1/body/0/-");
     check(a, Some((10, 24)), "gkvyX", "a/false/chart/chart/plot/0/-");

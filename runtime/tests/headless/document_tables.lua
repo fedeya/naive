@@ -135,7 +135,7 @@ for _, width in ipairs { 90, 52, 34, 24 } do
     "alpha\ttexto  界 é\tsuper_long_identifier_1234567890\nbeta\ta|b * \\\t\nomega\tdone\tEND"
   )
   compare("vwe", "alpha", "texto", "alpha\ttexto")
-  compare("wvj0e", "texto", "beta", "texto  界 é\tsuper_long_identifier_1234567890\nbeta")
+  compare("wvgj0e", "texto", "beta", "texto  界 é\tsuper_long_identifier_1234567890\nbeta")
   app:feed("<Esc>ggj0viwy")
   eq("alpha", copied())
   local function empty(label)
