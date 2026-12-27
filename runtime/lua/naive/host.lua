@@ -2,7 +2,8 @@ local bridge = naive.bridge
 
 ---@class Naive.HostServices
 ---@field remote boolean Whether the sessions run on another computer than this Lua state. The connection sets it.
-local M = { remote = false }
+local M = { remote = naive.remote_host == true }
+naive.remote_host = nil
 
 local options = { cwd = true, env = true, stdin = true, timeout = true, binary = true }
 

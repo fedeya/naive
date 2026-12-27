@@ -28,7 +28,7 @@ fn ok() -> Answer {
     Ok((R::Ok, vec![]))
 }
 pub enum Input {
-    Join(u64, u64, Outbox),
+    Join(u64, u64, Outbox, bool),
     Left(u64),
     Title(u64, String),
     Frame(u64, ClientFrame, Vec<u8>),
@@ -61,6 +61,7 @@ impl Input {
     }
 }
 struct Peer {
+    remote: bool,
     out: Outbox,
     failed: bool,
     sessions: HashMap<Uuid, usize>,
@@ -420,8 +421,9 @@ impl Hub {
                 let _ = out.send(&E::Reply { id, result }, &[]);
                 return stop;
             }
-            Input::Join(peer, id, out) => {
+            Input::Join(peer, id, out, remote) => {
                 let mut p = Peer {
+                    remote,
                     out,
                     failed: false,
                     sessions: Default::default(),
@@ -436,11 +438,15 @@ impl Hub {
                             version: naive_protocol::VERSION,
                             daemon_id: self.id,
                             storage_failed: app.storage_failed(),
-                            host_label: "local".into(),
-                            capabilities: control
-                                .map(|p| format!("control:{}", p.display()))
-                                .into_iter()
-                                .collect(),
+                            host_label: if remote { "remote" } else { "local" }.into(),
+                            capabilities: if remote {
+                                vec!["remote".into()]
+                            } else {
+                                control
+                                    .map(|p| format!("control:{}", p.display()))
+                                    .into_iter()
+                                    .collect()
+                            },
                             providers: app
                                 .providers()
                                 .map(|(name, capabilities, options)| Provider {
@@ -464,7 +470,7 @@ impl Hub {
                     p.send(&E::ReadOnly(uuid, true), &[]);
                 }
                 self.peers.insert(peer, p);
-                if runtime.connect_peer(peer).is_err() {
+                if runtime.connect_scoped_peer(peer, remote).is_err() {
                     self.disconnect(peer, runtime);
                 }
             }
@@ -493,7 +499,15 @@ impl Hub {
                     }
                     return false;
                 };
+                let remote = self.peers[&peer].remote;
+                let control = if remote { None } else { control };
                 match request {
+                    C::Stop { .. } | C::Restart { .. } | C::WindowResult { .. } if remote => {
+                        self.peers.get_mut(&peer).unwrap().reply(
+                            id,
+                            Err("Local workspace control is unavailable remotely".into()),
+                        );
+                    }
                     C::Detach => {
                         let message = work
                             .map_or_else(String::new, |w| format!("Detached · {w} still running"));
@@ -952,6 +966,7 @@ mod tests {
 
         let (out, _wake) = Outbox::new();
         let peer = Peer {
+            remote: false,
             out,
             failed: false,
             sessions: HashMap::from([(uuid, 1)]),

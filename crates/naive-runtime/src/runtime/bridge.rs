@@ -124,7 +124,11 @@ impl Runtime {
     /// Drain broadcasts before accepting another client. Allocate a fresh ID
     /// per connection so delayed input cannot impersonate a replacement.
     pub fn connect_peer(&mut self, peer_id: u64) -> Result<()> {
-        self.bridge_hook("_peer")?.call((peer_id.to_string(), true))
+        self.connect_scoped_peer(peer_id, false)
+    }
+    pub fn connect_scoped_peer(&mut self, peer_id: u64, remote: bool) -> Result<()> {
+        self.bridge_hook("_peer")?
+            .call((peer_id.to_string(), true, remote))
     }
 
     pub fn disconnect_peer(&mut self, peer_id: u64) -> Result<()> {

@@ -61,7 +61,8 @@ EDGES = {
     "ui": {"client"},
     "runtime": {"backend", "client", "protocol", "ui"},
     "tui": {"client", "pty", "ui"},
-    "cli": {"protocol", "pty", "backend", "client", "core", "mcp", "runtime", "store", "tui"},
+    "remote": set(),
+    "cli": {"remote", "protocol", "pty", "backend", "client", "core", "mcp", "runtime", "store", "tui"},
 }
 
 

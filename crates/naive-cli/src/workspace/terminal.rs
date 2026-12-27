@@ -137,6 +137,7 @@ impl Hub {
         self.windows.retain(|_, r| r.pending());
         if let Some(shell) = self.shells.get(&request.terminal())
             && let Some(p) = self.peers.get_mut(&shell.controller)
+            && !p.remote
             && let Ok(message) = request.message()
         {
             self.next_window += 1;
@@ -391,6 +392,7 @@ mod tests {
             hub.peers.insert(
                 peer,
                 Peer {
+                    remote: false,
                     out,
                     failed: false,
                     sessions: Default::default(),

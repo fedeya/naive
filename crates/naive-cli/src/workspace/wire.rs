@@ -218,6 +218,7 @@ pub async fn serve(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     peer: u64,
     tx: mpsc::Sender<Input>,
+    remote: bool,
 ) -> io::Result<()> {
     let (mut input, mut output) = tokio::io::split(stream);
     let ClientFrame::Request { id, request } =
@@ -230,9 +231,9 @@ pub async fn serve(
     let send = |event| async { tx.send(event).await.map_err(|_| io::ErrorKind::BrokenPipe) };
     match request {
         C::Hello(version) if naive_protocol::compatible(version) => {
-            send(Input::Join(peer, id, out)).await?
+            send(Input::Join(peer, id, out, remote)).await?
         }
-        C::Stop { force } => {
+        C::Stop { force } if !remote => {
             send(Input::Stop(id, force, out)).await?;
             return drain(output, queue, rx).await;
         }
@@ -241,7 +242,12 @@ pub async fn serve(
                 .write_all(&encode(
                     &E::Reply {
                         id,
-                        result: Err("Incompatible Naive workspace".into()),
+                        result: Err(if remote {
+                            "Local workspace control is unavailable remotely"
+                        } else {
+                            "Incompatible Naive workspace"
+                        }
+                        .into()),
                     },
                     &[],
                 )?)

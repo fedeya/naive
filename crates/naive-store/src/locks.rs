@@ -25,14 +25,13 @@ pub struct Locks(Arc<Mutex<Inner>>);
 
 struct Inner {
     dir: PathBuf,
-    keys: Vec<Option<i64>>,
-    by_key: HashMap<i64, usize>,
+    keys: HashMap<Uuid, i64>,
     held: HashMap<i64, File>,
 }
 
 impl Inner {
-    fn key(&self, session: usize) -> Option<i64> {
-        self.keys.get(session).copied().flatten()
+    fn key(&self, session: Uuid) -> Option<i64> {
+        self.keys.get(&session).copied()
     }
 
     fn file(&self, key: i64) -> io::Result<File> {
@@ -61,8 +60,7 @@ impl Locks {
         crate::private_dir(&dir)?;
         Ok(Self(Arc::new(Mutex::new(Inner {
             dir,
-            keys: Vec::new(),
-            by_key: HashMap::new(),
+            keys: HashMap::new(),
             held: HashMap::new(),
         }))))
     }
@@ -71,18 +69,11 @@ impl Locks {
         self.0.lock().unwrap()
     }
 
-    pub(crate) fn reset(&self, keys: Vec<Option<i64>>) {
-        let mut inner = self.inner();
-        inner.by_key.clear();
-        for (index, key) in keys.iter().enumerate() {
-            if let Some(key) = key {
-                inner.by_key.insert(*key, index);
-            }
-        }
-        inner.keys = keys;
+    pub(crate) fn reset(&self, keys: impl IntoIterator<Item = (Uuid, i64)>) {
+        self.inner().keys = keys.into_iter().collect();
     }
 
-    pub(crate) fn key(&self, session: usize) -> Option<i64> {
+    pub(crate) fn key(&self, session: Uuid) -> Option<i64> {
         self.inner().key(session)
     }
 
@@ -100,21 +91,21 @@ impl SessionLocks for Locks {
         }
     }
 
-    fn acquire(&self, session: usize) -> bool {
+    fn acquire(&self, session: Uuid) -> bool {
         let mut inner = self.inner();
         inner
             .key(session)
             .is_none_or(|key| inner.acquire(key).unwrap_or(false))
     }
 
-    fn owned(&self, session: usize) -> bool {
+    fn owned(&self, session: Uuid) -> bool {
         let inner = self.inner();
         inner
             .key(session)
             .is_none_or(|key| inner.held.contains_key(&key))
     }
 
-    fn busy(&self, session: usize) -> bool {
+    fn busy(&self, session: Uuid) -> bool {
         let inner = self.inner();
         inner.key(session).is_some_and(|key| {
             if inner.held.contains_key(&key) {
@@ -129,19 +120,7 @@ impl SessionLocks for Locks {
         })
     }
 
-    fn find(&self, key: i64) -> Option<usize> {
-        self.inner().by_key.get(&key).copied()
-    }
-
-    fn bind(&self, session: usize, key: i64) {
-        let mut inner = self.inner();
-        if inner.keys.len() <= session {
-            inner.keys.resize(session + 1, None);
-        }
-        if let Some(old) = inner.keys[session] {
-            inner.by_key.remove(&old);
-        }
-        inner.keys[session] = Some(key);
-        inner.by_key.insert(key, session);
+    fn bind(&self, session: Uuid, key: i64) {
+        self.inner().keys.insert(session, key);
     }
 }

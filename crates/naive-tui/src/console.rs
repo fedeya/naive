@@ -73,6 +73,19 @@ impl Console {
         Ok((console, Events(EventStream::new())))
     }
 
+    /// Leave the alternate screen and reset input reporting after a foreground program dies.
+    pub fn restore() {
+        let _ = execute!(
+            stdout(),
+            DisableFocusChange,
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            SetCursorStyle::DefaultUserShape,
+            Show
+        );
+        ratatui::restore();
+    }
+
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         let mut out = stdout().lock();
         out.write_all(bytes)?;
@@ -106,14 +119,6 @@ pub fn copy(text: &str) -> Vec<u8> {
 impl Drop for Console {
     fn drop(&mut self) {
         let _ = self.terminal_keys(false);
-        let _ = execute!(
-            stdout(),
-            DisableFocusChange,
-            DisableBracketedPaste,
-            DisableMouseCapture,
-            SetCursorStyle::DefaultUserShape,
-            Show
-        );
-        ratatui::restore();
+        Self::restore();
     }
 }

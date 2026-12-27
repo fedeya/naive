@@ -1,5 +1,6 @@
 use super::*;
 use naive_client::{Bounds, Change, ItemStatus, Outcome, SessionLocks, TerminalSplit};
+use naive_runtime::Role;
 
 struct Viewer {
     app: App,
@@ -262,7 +263,7 @@ impl Host {
     }
     async fn join(&mut self, app: &mut App, peer: u64) -> mpsc::Receiver<()> {
         let (out, rx) = Outbox::new();
-        self.input(app, Input::Join(peer, 0, out)).await;
+        self.input(app, Input::Join(peer, 0, out, false)).await;
         self.hub.peers[&peer].out.events();
         rx
     }
@@ -280,15 +281,16 @@ async fn external_row_lock_acquisition_and_release_reach_an_attached_viewer() {
     daemon.open("/a".into());
     let store = naive_store::Store::open(host.dir.path()).await.unwrap();
     let locks = store.locks();
-    locks.bind(0, 42);
+    let uuid = daemon.sessions()[0].uuid;
+    locks.bind(uuid, 42);
     daemon.locks = Some(Box::new(locks));
     let mut viewer = Viewer::new();
     let id = viewer.summary(&daemon);
     let _rx = host.join(&mut daemon, 1).await;
     let other = naive_store::Store::open(host.dir.path()).await.unwrap();
     let external = other.locks();
-    external.bind(0, 42);
-    assert!(external.acquire(0));
+    external.bind(uuid, 42);
+    assert!(external.acquire(uuid));
     host.hub.refresh_ownership(&daemon);
     host.deliver(1, &mut viewer);
     assert!(viewer.app.read_only(id));

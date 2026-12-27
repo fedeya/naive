@@ -540,6 +540,8 @@
 ---@field setup fun(id: string, options: table<string, string|boolean>) Session choice defaults and boolean connection flags. The ID "*" covers every backend.
 
 ---@class Naive.ProcessOptions
+---@field foreground? boolean Give the local terminal to this command until it exits.
+---@field service? boolean Keep the daemon alive without blocking stop or restart.
 ---@field cwd? string Defaults to the current project.
 ---@field env? table<string, string> Added to the inherited environment.
 ---@field stdin_path? string Regular file relative to cwd or absolute. Mutually exclusive with stdin.
@@ -868,6 +870,9 @@
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
 ---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript
+---@field remote Naive.Remote
+---@field config_args string[] Flags selecting the local configuration.
+---@field socket? string Workspace socket in a running daemon.
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field keeps_agents boolean Whether running turns continue through naive.restart. Set after init.lua.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.
