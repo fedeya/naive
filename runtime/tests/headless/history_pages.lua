@@ -39,6 +39,34 @@ local function fixture(count, height)
   return app, copy, lines
 end
 
+check("jump and search across a deferred series of agent reports", function()
+  local chat = naive.headless.new { width = 84, height = 16 }
+  chat:open("/work/demo")
+  chat:lua([[
+  naive.g.hide_sidebar=true
+  naive.transcript.render=naive.transcript.views.summary
+  function report(i)
+    local p = require("naive.reports").message(naive.sessions.list({id=1})[1], "Detail "..i, false)
+    naive.sessions.follow_up(1,p.text,{origin=p.origin})
+  end
+]])
+  chat:submit("Begin")
+  chat:notify("reply", { session = 1, text = "Starting." })
+  for i = 1, 24 do
+    chat:lua("report(" .. i .. ")")
+    chat:notify("reply", { session = 1, text = "Response " .. i })
+  end
+  assert(chat:screen():find("24 agent updates"), chat:screen())
+  chat:feed("<Esc><C-k>gg]t]t")
+  chat:lua("assert(naive.windows.current().anchor_turn==25, naive.windows.current().anchor_turn)")
+  chat:feed("i")
+  chat:submit("Next")
+  chat:notify("reply", { session = 1, text = ("Long reply\n"):rep(50) })
+  chat:feed("<Esc><C-k>G?Detail 17<CR>")
+  assert(chat:screen():find("Detail 17"), chat:screen())
+  chat:lua("assert(naive.windows.current().anchor_turn==18, naive.windows.current().anchor_turn)")
+end)
+
 local short, copy = fixture(20, 30)
 copy("ggyG", 1, 620)
 copy("ggVGy", 1, 620)

@@ -84,13 +84,17 @@ In normal mode, type `:set verbosity=` to see the available views. A dot marks t
 |---|---|
 | `:set verbosity=full` | Show every item. This is the default. |
 | `:set verbosity=compact` | Fold the commands, tools, edits and thinking between two messages into one row. Press `za` to expand it. |
-| `:set verbosity=summary` | After a successful turn, fold completed work and intermediate messages under `Worked`. Keep the last assistant message visible. |
+| `:set verbosity=summary` | Fold work, intermediate messages and consecutive agent updates under `Worked`. Keep the last reply visible. |
 | `:set verbosity=minimal` | Keep prompts, messages, running items and unsuccessful items. |
 | `:set verbosity=custom` | Restore your own projection. Available when you have supplied one. |
 
 In compact mode, each call joins its group as soon as it starts, including a single call. While the agent works, the last group also shows its latest call. Failed, declined and interrupted calls stay inside and are counted in the header, such as `5 tool calls · 1 edit · 1 failed`. An edit waiting for approval stays below its group so you can review the diff.
 
-Summary mode uses compact mode while the agent is working. After completion, a row like `Worked for 2m 34s · 12 tool calls · 3 edits` shows the turn duration and counts the calls and edits inside that group. Click it or press `za` to read the steps in order. Only the first group shows the duration. Narrow windows drop counts first. Follow-up prompts, unsuccessful calls and custom items stay visible and separate groups. Failed and interrupted turns show all items. To start in summary mode, set `naive.transcript.render = naive.transcript.views.summary` in `init.lua`.
+Summary mode uses compact mode while the agent is working. After a successful turn, a row like `Worked for 2m 34s · 12 tool calls · 3 edits · 2 errors` counts the work inside that group. Failed commands, tool calls and edits before the final reply count toward both their activity total and the error count. Click the row or press `za` to see each attempt in order. Only the first group shows the duration. Narrow windows keep the error count ahead of other counts and duration.
+
+Failures without a completed reply or after the reply stay visible. Follow-up prompts, declined or interrupted calls and custom items separate groups. Failed and interrupted turns show all items. To start in summary mode, set `naive.transcript.render = naive.transcript.views.summary` in `init.lua`.
+
+Consecutive successful agent reports and messages share one row, such as `Worked for 1m 5s · 2 agent updates · 3 tool calls · 1 delegation`. Each automatic turn counts once, even if several agents reported together. The duration adds up the individual turns when all their durations are known. The reply to your own prompt stays visible, along with the last reply in the series. Your next prompt, a scheduled wake-up, a provider change, or a failed report starts a separate turn in the view. A review or decision request ends the group and stays visible.
 
 The change takes effect immediately across sessions in this client. Windows with their own `render` keep it. The setting lasts until exit and leaves the agent's output and saved history unchanged.
 
@@ -147,6 +151,30 @@ Return an array in display order. Leaving out a source hides it. An empty array 
 - `ui.text("Review complete", { key = "note" })` adds wrapped text. `format` accepts `"markdown"`, `"diff"`, `"shell"`, `"search"`, `"code"` (with a `language`) or `"plain"` (also called `"text"`), the default. `guide = "muted"` draws a line of that color on its left, like the one beside the output of a tool.
 - `ui.text({ { ui.span("Tests ", "muted"), ui.span("passed", "accent") } }, { key = "result" })` adds preformatted lines. Pass a nonempty array of strings or span arrays. Each line occupies one row and clips at the transcript gutters. Use this for colored separators or status summaries. These lines support a background and omit links and click actions. Leave `format` and `guide` unset.
 - `ui.fold { key = "activity", summary = "Activity", children = blocks }` adds a collapsed header. The summary accepts a string or a line of spans. Children can include folds, up to 32 levels deep. Click the header or press `za` to toggle it. Use `[i` and `]i` to jump between visible folds and expandable items.
+
+To fold consecutive turns together, return a `ui.fold` as the first block of each participating turn. Give it the same `key` and the same `series` function. The document reader calls `series(turns, view)` for the shared header. It nests each turn’s children and any following blocks under that header, leaving the blocks after the last turn’s fold visible. A different first block ends the series. Set `series_end = true` to end it after this fold and keep any following blocks visible. Each item still belongs to its original turn for navigation and copying.
+
+For example, a plugin can group successful scheduled checks and keep the latest reply visible.
+
+```lua
+local ui = naive.ui
+local function checks(turns)
+  return { ui.span(("Checks · %d"):format(#turns), "muted") }
+end
+
+naive.transcript.render = function(turn, view)
+  local origin = turn.prompt.data and turn.prompt.data.origin
+  local reply = turn.items[1]
+  if origin and origin.kind == "ci.check" and turn.status == "done"
+      and #turn.items == 1 and reply.kind == "message" then
+    return {
+      ui.fold { key = "checks", summary = "Check", series = checks, children = { ui.item(turn.prompt) } },
+      ui.item(reply),
+    }
+  end
+  return naive.transcript.views.full(turn, view)
+end
+```
 
 Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, invalid row, duplicate key or invalid item reference shows a diagnostic and the original turn. Summaries and preformatted spans replace line breaks with spaces and omit click actions. If a lazy body fails to render, its warning appears inside the fold.
 

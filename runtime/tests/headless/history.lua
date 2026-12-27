@@ -144,6 +144,72 @@ custom:lua([[assert(destination=="prompt#42",tostring(destination))]])
 custom:notify("append", { text = " now" })
 issue(2)
 custom:lua([[assert(destination=="message#43",tostring(destination))]])
+
+do
+  local chat = naive.headless.new { width = 100, height = 32 }
+  chat:open("/work/demo")
+  chat:lua([[
+    naive.g.hide_sidebar = true
+    local reports = require("naive.reports")
+    function report(i)
+      local child = naive.sessions.list()[2 + i % 2]
+      local p = reports.results { { title = "Check " .. i, agent = "codex", session = child.uuid,
+        status = "completed", text = "Finding " .. i } }
+      naive.sessions.follow_up(1, p.text, { origin = p.origin })
+    end
+  ]])
+  chat:feed("<Esc>:set verbosity=summary<CR>i")
+  chat:submit("Check both clients")
+  chat:notify("reply", { session = 1, text = "Checking now." })
+  for i = 1, 2 do
+    chat:lua(([[naive.sessions.create { parent = 1, background = true, prompt = "Work", title = "Check %d",
+      links = { ["naive:subagent"] = "spawn" } }]]):format(i))
+  end
+  for i = 1, 12 do
+    chat:lua("report(" .. i .. ")")
+    if i == 2 then
+      chat:notify("task", { session = 1, id = 2, text = "Check again" })
+    end
+    chat:notify("reply", { session = 1, text = i == 12 and "All clear." or "Waiting " .. i })
+  end
+  local screen = chat:screen()
+  assert(screen:find("12 agent updates") and screen:find("1 delegation"), screen)
+  assert(select(2, screen:gsub("Worked", "")) == 1 and not screen:find("Waiting"), screen)
+  assert(screen:find("Checking now.") and screen:find("All clear."), screen)
+  chat:feed("<Esc><C-k>gg")
+  chat:lua("naive.windows.set_turn(13)")
+  chat:lua("assert(naive.windows.current().anchor_turn == 13)")
+  chat:feed("yia")
+  chat:lua([[assert(naive.registers.get().text=="All clear.", naive.registers.get().text)]])
+  chat:feed("gg]iza")
+  assert(chat:screen():find("Waiting 1"), chat:screen())
+  chat:lua([[
+    local p = require("naive.reports").message(naive.sessions.list()[2], "One more detail", false)
+    naive.sessions.follow_up(1, p.text, { origin = p.origin })
+  ]])
+  chat:notify("reply", { session = 1, text = "Sync verified." })
+  chat:feed("gg")
+  screen = chat:screen()
+  assert(screen:find("▾ Worked") and screen:find("13 agent updates") and screen:find("Waiting 1"), screen)
+  chat:feed("]iza")
+  screen = chat:screen()
+  assert(screen:find("Sync verified.") and not screen:find("All clear."), screen)
+  chat:submit("And the history?")
+  chat:notify("reply", { session = 1, text = "It stays available." })
+  chat:lua("report(14)")
+  chat:notify("reply", { session = 1, text = "Checked again." })
+  screen = chat:screen()
+  assert(select(2, screen:gsub("Worked", "")) == 2, screen)
+  assert(
+    screen:find("Sync verified.") and screen:find("And the history?") and screen:find("It stays available."),
+    screen
+  )
+  chat:feed("<Esc><C-k>gg/Finding 7<CR>")
+  assert(chat:screen():find("Finding 7"), chat:screen())
+  chat:feed("<CR>")
+  assert(chat:inspect().session == 3, chat:screen())
+end
+
 local boxes = naive.headless.new { width = 70, height = 24 }
 boxes:open("/work/boxes")
 boxes:lua("naive.g.hide_sidebar = true")
