@@ -101,7 +101,16 @@ for _, name in ipairs({ "first", "second" }) do
   })
   zoom:notify("reply", { session = 1, text = "Done" })
 end
+zoom:lua([[
+  local ui = require("naive.ui")
+  local image = ui.image
+  ui.image = function(node)
+    last_scale = node.zoom or "fit"
+    return image(node)
+  end
+]])
 zoom:feed(":images<CR>")
+assert(zoom:lua("=last_scale") == '"fit"')
 local function status(text)
   assert(zoom:screen():find(text, 1, true), zoom:screen())
 end
@@ -114,6 +123,7 @@ zoom:scroll(40, 15, "down")
 status("1×1 · 43636%")
 zoom:feed("1")
 status("1×1 · 100%")
+assert(zoom:lua("=last_scale") == "1")
 zoom:feed("+")
 status("1×1 · 150%")
 zoom:feed("2")
@@ -122,11 +132,13 @@ zoom:feed("=")
 status("1×1 · 300%")
 zoom:feed("h")
 status("Image 1/2")
+assert(zoom:lua("=last_scale") == '"fit"')
 status("1×2 · 24000%")
 zoom:scroll(40, 15, "up")
 status("1×2 · 26400%")
 status("drag hjkl move")
 zoom:feed("0")
+assert(zoom:lua("=last_scale") == '"fit"')
 zoom:resize(40, 20)
 status("1×2 · 14400%")
 status("browse   Esc close")

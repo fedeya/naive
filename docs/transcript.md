@@ -288,12 +288,14 @@ Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code,
 
 Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to start at the last distinct image in the loaded conversation. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position. The [viewer](../runtime/lua/naive/images.lua) shows identical images only once.
 
-Opening or browsing to an image fits the whole image to the window, enlarging small images as needed. Resize the window and the image follows it. On text terminals the viewer always fits the image.
+Opening or browsing to an image fits the whole image to the window, enlarging small images as needed. Resize the window and the image follows it. When a text terminal controls the layout the viewer always fits the image.
 
 With native graphics the viewer requests the original pixels and shows the scale in the title. Enlarging a tiny icon can make individual pixels visible.
 
+Attached terminals share the grid, current image, title and controls. The fit percentage describes the terminal that last sent input. Each graphics client fits the whole image independently inside the visible part of the view. Manual zoom and the center point are shared, so a terminal with fewer pixels may show less of the image. A smaller grid can still clip the surrounding dialog. Text clients see the shared half-block fallback. Returning from a text terminal restores the manual zoom and center for the same image.
+
 - Press `1` for 100% (one terminal pixel per source pixel) or `2` for 200%. Manual zoom stays at the chosen scale across resizes, even when there is room to enlarge the image.
-- Scroll to zoom toward the pointer. `+` and `-` step through preset scales and use the wheel factor beyond either end of the list. Zooming out stops when the longer side reaches one pixel or the renderer reaches its minimum scale.
+- Scroll to zoom toward the pointer. `+` and `-` step through preset scales and use the wheel factor beyond either end of the list. If fit already reaches or exceeds the manual limit, zooming in leaves fit active. Zooming out stops when the longer side reaches one pixel or the renderer reaches its minimum scale.
 - Press `0` to center the image and resume automatic fitting.
 - When the image is larger than the view, drag it or use `h`, `j`, `k`, `l` or the arrows to move. Press `0` to browse again.
 

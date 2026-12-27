@@ -794,11 +794,33 @@ end
 - `ui.image_rows(thumbnail, columns, rows)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or `ui.list`. Each has a `width` in cells and opaque `pixels` drawn after the text spans. Subtract any prefix width before fitting.
   - To put several images on one line, reserve spaces in its text and set `line.graphics = { { column = 0, pixels = left[i].pixels }, { column = 24, pixels = right[i].pixels } }`. These strips draw over the text at zero-based columns. A file browser can show adjacent thumbnails and use the click column to open one.
 - `ui.image { thumbnail = image, on_click = callback }` centers a [thumbnail](transcript.md#image-previews) in the available space, preserving its aspect ratio. A plugin can use it in a full-screen viewer or next to text in a report dialog. The optional callback receives the one-based image row.
+  - Omit `zoom` to fit the whole image. Each graphics client uses its own cell dimensions and the original file's proportions, including while it displays a lower-resolution preview. Replace the preview with the result of `naive.image.original` to keep the same fit at higher resolution. The layout and Unicode fallback are shared. The terminal that last sent input sets `ctx.cell` and the grid size. With no measured cells the layout uses a 1∶2 aspect ratio.
   - Set `zoom` to choose the scale in terminal pixels per pixel of the original file. `zoom = 1` shows the actual size. `x` and `y` choose the image point at the center, from 0 to 1. The view stops at the edges of the image and centers a side that fits. Without `ctx.cell` there are no pixels to measure, so the image fits the view.
   - A small scaled image may need less than one terminal cell. For example, `ui.image { thumbnail = icon, zoom = 0.75 }` draws a 16×16 icon at 12×12 pixels. For a fully visible image that needs fractional cells, the native painter can resample the thumbnail colors and place the result at pixel offsets. It limits each extra raster to 10,240 pixels (the thumbnail sample budget). Larger scaled placements use whole cells and reuse the transmitted graphic. The original at 100% uses its own pixels directly.
   - `on_scroll(step, at)` works as in `ui.text`, also on the margins. `on_drag(columns, rows)` reports the cells moved since the last call with the left button down and continues outside the view. The plugin decides what each gesture does.
 - `ui.field { placeholder = ... }` places the text field. A dialog can have one.
 - `ui.rule()` draws a line that joins the frame around it.
+
+A plugin can switch between fit and actual size with the same image node. A numeric scale computed from `ctx.cell` would lock every client to that scale.
+
+```lua
+local function inspect_image(image)
+  local ui, zoom = naive.ui, nil
+  ui.float {
+    mode = "normal",
+    keys = { n = {
+      ["0"] = function() zoom = nil end,
+      ["1"] = function() zoom = 1 end,
+    } },
+    render = function(ctx)
+      return {
+        width = ctx.width, height = ctx.height,
+        view = ui.image { thumbnail = image, zoom = zoom },
+      }
+    end,
+  }
+end
+```
 
 `keys.i` and `keys.n` map sequences such as `gg`, `<C-n>`, `<CR>` or `<S-Tab>` in each mode. They take priority over Vim, except while it waits for a motion. `on_change(text)` runs after an edit. A dialog stays open until a callback calls `naive.ui.close()`, opens another one or moves to a session. `Esc` closes it if you leave that key unmapped, and `on_close` reports it. An error in `render` also closes it. While it is open, clicks and scrolling cannot reach a covered panel.
 

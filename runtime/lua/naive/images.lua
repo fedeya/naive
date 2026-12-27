@@ -114,7 +114,7 @@ function M.show(images, index)
 
   local function fit()
     local image = images[index]
-    return supported(math.min(columns * cell.width / image.width, rows * cell.height / image.height))
+    return math.min(columns * cell.width / image.width, rows * cell.height / image.height)
   end
 
   local function clamp(at, size, room)
@@ -131,7 +131,9 @@ function M.show(images, index)
   local function set_zoom(value, from_x, from_y)
     if not cell then return end
     local image, old = images[index], zoom or fit()
-    zoom = supported(math.max(value, 1 / math.max(image.width, image.height)))
+    local target = supported(math.max(value, 1 / math.max(image.width, image.height)))
+    if value > old and target <= old then return end
+    zoom = target
     local shift = 1 / old - 1 / zoom
     move(x + (from_x or 0) * shift / image.width, y + (from_y or 0) * shift / image.height)
   end
@@ -159,13 +161,13 @@ function M.show(images, index)
   end
 
   local function pan(by_columns, by_rows)
-    if not zoom then return end
+    if not cell or not zoom then return end
     local image = images[index]
     move(x + by_columns * cell.width / (zoom * image.width), y + by_rows * cell.height / (zoom * image.height))
   end
 
   local function overflows()
-    return zoom and zoom > fit() and not same_scale(zoom, fit())
+    return cell and zoom and zoom > fit() and not same_scale(zoom, fit())
   end
 
   local function release()
@@ -239,7 +241,9 @@ function M.show(images, index)
       q = close, ["<Esc>"] = close,
       h = left, ["<Left>"] = left, l = right, ["<Right>"] = right,
       k = up, ["<Up>"] = up, j = down, ["<Down>"] = down,
-      ["0"] = function() zoom = nil end,
+      ["0"] = function()
+        if cell then zoom, x, y = nil, 0.5, 0.5 end
+      end,
       ["1"] = function() set_zoom(1) end,
       ["2"] = function() set_zoom(2) end,
       ["+"] = step(1), ["="] = step(1), ["-"] = step(-1),
@@ -247,8 +251,7 @@ function M.show(images, index)
     render = function(ctx)
       local image = images[index]
       columns, rows, cell = math.max(1, ctx.width - 2), math.max(1, ctx.height - 2), ctx.cell
-      if not cell then zoom = nil end
-      if zoom then move(x, y) else x, y = 0.5, 0.5 end
+      if cell and zoom then move(x, y) end
       local scale = cell and (zoom or fit())
       local size = ("%d×%d"):format(image.width, image.height)
       if scale then
@@ -270,7 +273,7 @@ function M.show(images, index)
         view = ui.frame {
           ui.image {
             thumbnail = original_index == index and original or image,
-            zoom = scale, x = x, y = y,
+            zoom = cell and zoom, x = cell and x, y = cell and y,
             on_scroll = function(steps, at)
               if not cell then return end
               local now = zoom or fit()
