@@ -284,12 +284,14 @@
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false
 
+---@alias Naive.CellSize {width: integer, height: integer} Cell dimensions in pixels, each from 1 to 65535.
+
 ---@class Naive.FloatContext
 ---@field width integer Screen size.
 ---@field height integer
 ---@field text string Contents of the text field.
 ---@field mode "insert"|"normal"
----@field cell? {width: integer, height: integer} Pixels per cell of the terminal in use, if it draws images.
+---@field cell? Naive.CellSize Pixels per cell of the terminal in use, if it draws images.
 
 ---@class Naive.FloatView: Naive.Rect
 ---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right" Offsets count inward from this corner.
@@ -432,7 +434,7 @@
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
 ---@field text fun(text: Naive.Lines|Naive.TextRenderer|Naive.TranscriptFooter, opts?: Naive.TextOptions): Naive.Node
----@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer): Naive.StyledLine[] Sized image for workspace text and lists.
+---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer, cell?: Naive.CellSize): Naive.StyledLine[] Fit to the reader's cell size. Omit cell for the 1:2 text aspect.
 ---@field html fun(html: string, width: integer): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
 ---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean}): Naive.StyledLine[]

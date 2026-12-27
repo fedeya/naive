@@ -184,7 +184,7 @@ function M.delegate(ctx, args) return start(ctx, args, args.task, true) end
 function M.create(ctx, args) return start(ctx, args, args.prompt, false) end
 
 local failures = {}
-local group = naive.group("delegation", { clear = true })
+local group = naive.group("delegation", { clear = true, role = "daemon" })
 
 group:on("session.before_prepare", function(event)
   local from, id = event.session.links[isolation], event.session.id

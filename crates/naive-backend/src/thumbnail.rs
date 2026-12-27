@@ -30,7 +30,7 @@ fn open(path: &Path) -> Option<File> {
     File::open(path).ok()
 }
 
-fn read(file: File) -> Option<Vec<u8>> {
+fn read(file: &File) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     Some(bytes)
@@ -121,7 +121,7 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         if let Some(color) = source.get::<Option<[u8; 4]>>("placeholder")? {
             return placeholder(lua, &path, file, color);
         }
-        read(file)
+        read(&file)
     } else if let Some(data) = source.get::<Option<mlua::LuaString>>("bytes")? {
         let bytes = data.as_bytes();
         (bytes.len() <= MAX_BYTES as usize).then(|| bytes.to_vec())
@@ -199,6 +199,15 @@ fn enqueue<I: Send + 'static, T: Send + 'static>(
 
 pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
     if let Value::Table(source) = source {
+        if let Value::String(graphic) = source.get("graphic")? {
+            let key = graphic.to_string_lossy();
+            return enqueue(
+                lua,
+                move || key,
+                |key| preview(&self::source(&key)?),
+                |lua, entry| preview_table(lua, &entry),
+            );
+        }
         let path = source.get::<std::path::PathBuf>("path")?;
         let key = source.get::<String>("key")?;
         return enqueue(
@@ -209,7 +218,9 @@ pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
                 if file_key(&file)? != key {
                     return None;
                 }
-                preview(&read(file)?)
+                let bytes = read(&file)?;
+                (file_key(&file)? == key).then_some(())?;
+                preview(&bytes)
             },
             |lua, entry| preview_table(lua, &entry),
         );
@@ -411,6 +422,18 @@ pub fn graphic(key: &str) -> Option<Graphic> {
     cache.iter().find(|entry| entry.key == key)?.graphic.clone()
 }
 
+/// A layout probe must neither read a file nor promote the entire transcript
+/// in the LRU. Only check for compressed bytes on a preview miss.
+pub fn image_cached(key: &str) -> (bool, bool) {
+    if graphic(key).is_some() {
+        return (true, false);
+    }
+    let retained = SOURCES
+        .lock()
+        .is_ok_and(|sources| sources.iter().any(|(id, _)| id == key));
+    (false, retained)
+}
+
 /// Refresh both LRU entries on a hit. A scaled preview alone cannot
 /// satisfy a subsequent request for the original.
 pub fn reuse_image(key: &str) -> bool {
@@ -461,6 +484,14 @@ pub fn export_image(key: &str) -> Option<ImageTransfer> {
     })
 }
 
+fn is_base64_alphabet(bytes: &[u8]) -> bool {
+    bytes.chunks(4096).all(|block| {
+        block.iter().fold(true, |valid, &b| {
+            valid & (b.is_ascii_alphanumeric() | (b == b'+') | (b == b'/') | (b == b'='))
+        })
+    })
+}
+
 impl ImageHeader {
     pub async fn receive(
         self,
@@ -496,10 +527,7 @@ impl ImageHeader {
     fn install(self, png: &[u8], source: &[u8]) -> std::io::Result<()> {
         use std::io::ErrorKind::InvalidData;
         let png = std::str::from_utf8(png).map_err(|_| InvalidData)?;
-        if !png
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-        {
+        if !is_base64_alphabet(png.as_bytes()) {
             return Err(InvalidData.into());
         }
         if !source.is_empty() {
@@ -749,6 +777,86 @@ mod tests {
         assert_ne!(key, replace("second.png"));
     }
 
+    fn evict(key: &str) {
+        CACHE.lock().unwrap().retain(|entry| entry.key != key);
+        assert!(graphic(key).is_none());
+    }
+
+    fn run_decode(lua: &Lua, input: Table) -> Result<Option<Table>> {
+        let (send, mut jobs) = mpsc::channel::<Job>(1);
+        lua.set_app_data(send);
+        let poll = decode_image(lua, Value::Table(input))?;
+        assert!(!poll.call::<bool>(())?);
+        jobs.try_recv().unwrap()();
+        let (done, image) = poll.call::<(bool, Option<Table>)>(())?;
+        assert!(done);
+        Ok(image)
+    }
+
+    #[test]
+    fn measured_file_recovers_only_the_same_version_after_eviction() -> Result<()> {
+        let lua = Lua::new();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("first.png");
+        let pixels = image::RgbImage::new(139, 27);
+        pixels.save(&path).unwrap();
+        let input = lua.create_table()?;
+        input.set("path", path.as_path())?;
+        input.set("placeholder", [0u8; 4])?;
+        let measured = thumbnail(&lua, input)?.unwrap().get::<Table>("source")?;
+        let live = run_decode(&lua, measured.clone())?.unwrap();
+        let key = live.get::<String>("graphic")?;
+        let png = graphic(&key).unwrap().png;
+        evict(&key);
+        assert_eq!(image_cached(&key), (false, false));
+        let restored = run_decode(&lua, measured.clone())?.unwrap();
+        assert_eq!(restored.get::<String>("graphic")?, key);
+        assert_eq!(graphic(&live.get::<String>("graphic")?).unwrap().png, png);
+
+        evict(&key);
+        let replacement = dir.path().join("second.png");
+        pixels.save(&replacement).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert!(run_decode(&lua, measured.clone())?.is_none());
+        std::fs::remove_file(&path).unwrap();
+        assert!(run_decode(&lua, measured)?.is_none());
+        assert!(graphic(&key).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn agent_preview_recovers_only_with_transferred_bytes() -> Result<()> {
+        let lua = Lua::new();
+        for width in [83, 1603] {
+            let png = encode(&DynamicImage::new_rgb8(width, 19)).unwrap();
+            let entry = preview(&STANDARD.decode(&*png.png).unwrap()).unwrap();
+            let key = &entry.key;
+            let live = preview_table(&lua, &entry)?;
+            let transfer = export_image(key).unwrap();
+            let mut wire = transfer.png.as_bytes().to_vec();
+            if let Some(bytes) = transfer.source {
+                wire.extend_from_slice(&bytes);
+            }
+            evict(key);
+            SOURCES.lock().unwrap().retain(|(id, _)| id != key);
+            transfer.header.receive(&mut wire.as_slice()).await.unwrap();
+            assert!(image_cached(key).0);
+            evict(key);
+            let scaled = width > GRAPHIC_SIZE.0;
+            assert_eq!(image_cached(key), (false, scaled));
+            let restored = run_decode(&lua, live.clone())?;
+            assert_eq!(restored.is_some(), scaled);
+            assert_eq!(reuse_image(key), scaled);
+            if scaled {
+                assert_eq!(graphic(key).unwrap().png, transfer.png);
+                evict(key);
+                SOURCES.lock().unwrap().retain(|(id, _)| id != key);
+                assert!(run_decode(&lua, live)?.is_none());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn cache_answers_require_both_preview_and_zoom_pixels() {
         let make = |w| {
@@ -768,12 +876,55 @@ mod tests {
         assert!(!reuse_image(&other.key));
     }
 
+    #[test]
+    fn base64_alphabet_matches_the_previous_check_for_every_byte() {
+        for byte in 0..=u8::MAX {
+            let expected = byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=');
+            assert_eq!(is_base64_alphabet(&[byte]), expected, "byte {byte}");
+        }
+    }
+
+    #[test]
+    fn base64_alphabet_checks_every_block_and_tail() {
+        for len in [1, 15, 16, 17, 4095, 4096, 4097, 8192, 8193] {
+            let mut png = vec![b'='; len];
+            assert!(is_base64_alphabet(&png));
+            for i in [0, len / 2, len - 1, 4095, 4096, 4097] {
+                if i < len {
+                    png[i] = b'\x1b';
+                    assert!(!is_base64_alphabet(&png), "index {i} of {len}");
+                    png[i] = b'=';
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn reject_oversized_truncated_or_unsafe_image_transfers() {
         use std::io::ErrorKind::{InvalidData, UnexpectedEof};
         let image = encode(&DynamicImage::new_rgb8(11, 7)).unwrap();
         let entry = preview(&STANDARD.decode(&*image.png).unwrap()).unwrap();
         let header = || export_image(&entry.key).unwrap().header;
+        for len in [0, CACHE_BYTES + 1] {
+            let mut invalid = header();
+            invalid.png = len;
+            assert_eq!(
+                invalid.receive(&mut &[][..]).await.unwrap_err().kind(),
+                InvalidData
+            );
+        }
+        let mut mismatched = header();
+        mismatched.source = 1;
+        let mut payload = image.png.as_bytes().to_vec();
+        payload.push(0);
+        assert_eq!(
+            mismatched
+                .receive(&mut payload.as_slice())
+                .await
+                .unwrap_err()
+                .kind(),
+            InvalidData
+        );
         let mut oversized = header();
         oversized.source = MAX_BYTES as usize + 1;
         assert_eq!(
@@ -834,6 +985,10 @@ mod tests {
         let bytes = STANDARD.decode(&*image.png).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!(decoded.as_bytes(), pixels.as_bytes());
+
+        SOURCES.lock().unwrap().retain(|(key, _)| key != &entry.key);
+        assert!(original(&entry.key).is_none());
+        assert_eq!(graphic(&entry.key).unwrap().width, 1440);
 
         let (small, _) = png(30, 20);
         let entry = preview(&small).unwrap();

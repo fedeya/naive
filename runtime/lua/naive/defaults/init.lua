@@ -1,13 +1,16 @@
+if naive.role == "daemon" then return { setup = function() end } end
+
 local ui = require("naive.ui")
 local layout = require("naive.defaults.layout")
 local M = {}
 local remove_hints
+naive.on_daemon(function() require("naive.defaults.daemon") end)
 require("naive.handoff")
-require("naive.idle")
 require("naive.moves")
-require("naive.opencode_moves")
-require("naive.titles")
 require("naive.recap")
+require("naive.suggestions")
+require("naive.reports")
+require("naive.scheduled_prompts")
 require("naive.notifications")
 require("naive.clipboard")
 

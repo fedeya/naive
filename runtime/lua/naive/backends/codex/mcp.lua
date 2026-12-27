@@ -1,4 +1,5 @@
 local worker = naive --[[@as Naive.Worker]]
+local images = require("naive.backends.images")
 local session = require("naive.backends.session")
 
 ---@type table<string, Naive.ItemStatus>
@@ -15,14 +16,13 @@ local function output(item, data)
   if type(result) ~= "table" then return nil end
   local parts = {}
   if worker.json.is_array(result.content) then
-    for _, block in ipairs(result.content) do
+    local add = images.tool()
+    for index, block in ipairs(result.content) do
       if type(block) == "table" then
         if block.type == "text" and type(block.text) == "string" then
           parts[#parts + 1] = block.text
         elseif block.type == "image" then
-          if not data.thumbnail and type(block.data) == "string" then
-            data.thumbnail = worker.thumbnail { base64 = block.data }
-          end
+          add(data, index, block.data)
           parts[#parts + 1] = "[Image]"
         end
       end
