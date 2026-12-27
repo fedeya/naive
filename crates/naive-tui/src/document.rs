@@ -20,6 +20,10 @@ pub fn draw(
         Command::ListKey(panel, "za".into(), Some(view.generation)),
     ));
     crate::list::navigation(hits, panel, nav, area, 1, Some(view.generation));
+    if let Some((_, scroll)) = hits.scrolls.last_mut() {
+        let key = |keys: &str| Command::ListKey(panel, keys.into(), Some(view.generation));
+        (scroll.up, scroll.down) = (key("<Up>"), key("<Down>"));
+    }
     let area = area.inner(ratatui::layout::Margin::new(view.margin, 0));
     let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {

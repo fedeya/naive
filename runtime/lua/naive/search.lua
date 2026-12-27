@@ -156,7 +156,7 @@ local function again(ctx, reverse)
   local backward = previous.backward ~= reverse
   local match = ctx.document:find(previous.query, { backward = backward, count = ctx.count })
   if ctx.mode == "o" then
-    return match and ctx:motion(match, "character", "exclusive") or ctx:no_target()
+    return match and not match.open and ctx:motion(match, "character", "exclusive") or ctx:no_target()
   end
   if match then
     land(ctx, previous.query, match, ctx.mode == "x")

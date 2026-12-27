@@ -45,9 +45,9 @@ return function(ctx, components, win, visible, status, split)
   function area.activity(opts)
     opts = opts or {}
     local render = opts.render or naive.transcript.footer
-    if not render or not session.active then return end
+    if not render then return end
     if not opts.render and not session.busy then return end
-    return ui.text(render, { context = "turn", height = opts.height or 1 })
+    return ui.text(render, { context = "turn", height = opts.height or 1, dim_with = win:key("naive.history") })
   end
 
   if components.conversation then return components.conversation(area, parts) end

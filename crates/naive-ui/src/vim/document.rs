@@ -355,6 +355,12 @@ impl Document {
         row
     }
 
+    /// Whether no display row below this one can hold the cursor. `size` is the
+    /// viewport height, which a motion uses to page through media.
+    pub fn last_stop(&self, row: usize, size: usize) -> bool {
+        self.row_stop(row, 1, true, size) == row
+    }
+
     pub(super) fn separator(&self, line: &Located<'_>, at: usize) -> bool {
         if line.text.as_bytes().get(at - line.base) != Some(&b'\t') {
             return false;

@@ -224,3 +224,31 @@ check("code inset", function()
   assert(code == 3, tostring(code))
 end)
 assert(#failures == 0, table.concat(failures, "\n"))
+
+do
+  local app = naive.headless.new { width = 90, height = 20, backend = "history" }
+  app:open("/work/operator")
+  for i = 1, 120 do
+    app:submit(("Question %03d"):format(i))
+    if i == 20 then
+      app:notify("tool", { id = "read", title = "Read  cache.rs", text = "hidden gem" })
+    end
+    app:notify("append", { text = "Answer " .. i })
+    app:notify("finish", {})
+  end
+  app:feed("<Esc><C-k>gg/gem<CR>")
+  app:wait(20)
+  assert(app:screen():find("hidden gem", 1, true), app:screen())
+  app:feed("kza")
+  assert(not app:screen():find("hidden gem", 1, true), app:screen())
+  app:feed("gg")
+  app:lua([[naive.registers.set { text = "kept", kind = "character" }]])
+  for _, keys in ipairs { "yn", "yN" } do
+    app:feed(keys)
+    app:wait(20)
+    local screen = app:screen()
+    assert(screen:find("› Question 001", 1, true) and not screen:find("Lua ·", 1, true), keys .. "\n" .. screen)
+    local text = app:lua("=naive.registers.get().text")
+    assert(text == '"kept"', keys .. " copies " .. text)
+  end
+end

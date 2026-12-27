@@ -364,3 +364,35 @@ for y = 0, 8 do
   assert(idle[y][60] ~= active, "no line without the focus on row " .. y)
 end
 assert(idle[1][60] == idle[0][60] and idle[1][1] == idle[0][1], "the prompt box returns")
+
+local rules = naive.headless.new { width = 50, height = 24, backend = "history" }
+rules:open("/work/rules")
+rules:lua("naive.g.hide_sidebar = true")
+rules:submit("Rules")
+rules:notify("append", { text = "Before\n\n---\n\n> Quoted\n>\n> ---\n>\n> More\n\n- Item\n\n  ***\n\nAfter" })
+for _, width in ipairs { 50, 34 } do
+  rules:resize(width, 24)
+  local color = rules:lua("=naive.ui.highlight.get('muted').fg"):match("#%x+")
+  local bars = {}
+  for x, y, symbol, fg in rules:cells() do
+    if symbol == "─" then
+      assert(fg == color, tostring(fg))
+      local bar = bars[#bars]
+      if not bar or bar.y ~= y then
+        bar = { y = y, first = x, count = 0 }
+        bars[#bars + 1] = bar
+      end
+      bar.count, bar.last = bar.count + 1, x
+    end
+  end
+  assert(#bars == 3, rules:screen())
+  for _, bar in ipairs(bars) do
+    assert(bar.last == width - 3 and bar.count == bar.last - bar.first + 1, rules:screen())
+  end
+  assert(bars[1].first == 2 and bars[2].first == 4 and bars[3].first == 4, rules:screen())
+end
+rules:feed("<Esc><C-k>ggVGy")
+rules:lua([[
+  local text = naive.registers.get().text
+  assert(text:find("Before", 1, true) and text:find("After", 1, true) and not text:find("─", 1, true), text)
+]])
