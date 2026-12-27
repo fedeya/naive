@@ -1595,6 +1595,15 @@ impl Runtime {
                 };
                 self.call(app, callback, value.as_ref())
             }
+            UiEvent::SelectDocument(panel, range) => {
+                let Some(doc) = self.scene.document(panel) else {
+                    return Ok(Effect::None);
+                };
+                let Some((callback, motion)) = doc.drag(&self.lua, &range)? else {
+                    return Ok(Effect::None);
+                };
+                self.list_action(app, panel, callback, motion)
+            }
             UiEvent::ReaderAction(id) => {
                 let run = self.modal.take_action(id)?;
                 self.call(app, run, ())

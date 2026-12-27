@@ -205,6 +205,46 @@ pub(crate) struct Mount {
     pub frame: Table,
 }
 impl Mount {
+    pub fn drag(
+        &self,
+        lua: &Lua,
+        range: &naive_client::DocumentSelection,
+    ) -> Result<Option<(Function, Table)>> {
+        if self.frame.get::<i64>("generation")? != range.generation
+            || !self.frame.get::<Function>("valid")?.call::<bool>(())?
+        {
+            return Ok(None);
+        }
+        let native = self.frame.get::<AnyUserData>("native")?;
+        let reader = native.borrow::<Reader>()?;
+        let layout = &reader.layout;
+        if layout.revision != range.revision {
+            return Ok(None);
+        }
+        let resolve = |p: &naive_client::DocumentPoint| {
+            let strip = p.row_index.unwrap_or(1).checked_sub(1)?;
+            let point = layout.locate(&p.item, &p.line, p.byte, strip)?;
+            if point.byte != p.byte || layout.row(point.row).1.row_index != p.row_index {
+                return None;
+            }
+            let offset = layout.source.checked_offset(point.row, point.byte)?;
+            Some((point, offset))
+        };
+        let (Some((anchor, a)), Some((cursor, b))) =
+            (resolve(&range.anchor), resolve(&range.cursor))
+        else {
+            return Ok(None);
+        };
+        let selection = layout.source.visual(a, b, Shape::Character);
+        let motion = lua.create_table()?;
+        motion.set("anchor", layout.point(lua, &anchor)?)?;
+        motion.set("cursor", layout.point(lua, &cursor)?)?;
+        motion.set("shape", name(selection.shape))?;
+        motion.set("text", layout.source.copy(&selection))?;
+        motion.set("selected", layout.key(cursor.row))?;
+        Ok(Some((self.frame.get("drag")?, motion)))
+    }
+
     pub fn action(&self, key: &ItemId, keys: Option<&str>) -> Option<(Function, Option<Table>)> {
         let ItemId::Integer(id) = key else {
             return None;
@@ -345,6 +385,9 @@ impl Mount {
             let x = |n: usize| (n + r.indent).min(bounds.width as usize) as u16;
             let shift = |range: std::ops::Range<usize>| x(range.start)..x(range.end);
             let mut cells = doc.cells(i);
+            if cells.is_empty() && r.row_index.is_none() {
+                cells.push((0..1, r.byte..r.byte));
+            }
             for (cols, _) in &mut cells {
                 *cols = x(cols.start) as usize..x(cols.end) as usize
             }

@@ -15,6 +15,28 @@ app:lua([[
   end
   check(first, "d7", "title")
 ]])
+local function check_drag()
+  local frame = app:inspect()
+  local x, y
+  for _, window in ipairs(frame.windows) do
+    if window.id == frame.focused then x, y = table.unpack(window.bounds) end
+  end
+  app:feed("0lv$y")
+  app:wait(20)
+  local title = app:inspect().clipboard
+  assert(title == "Keep the export?")
+  for _, pair in ipairs({ { x + 1, x + #title }, { x + #title, x + 1 } }) do
+    app:feed("j0yiw")
+    app:wait(20)
+    assert(app:inspect().clipboard ~= title)
+    app:drag(pair[1], y, pair[2], y)
+    app:wait(20)
+    assert(app:inspect().clipboard == title)
+    app:lua([[check(first, "d7", "title", "title")]])
+    app:feed("<Esc>0")
+  end
+end
+check_drag()
 app:feed("jjvjs")
 app:resize(90, 21)
 app:lua([[
@@ -372,6 +394,15 @@ for _, at in ipairs { {x,y-2}, {x,y-1}, {x,y+h}, {x,y+h+1}, {x-1,y}, {x+w,y} } d
     assert(naive.ui.selection("@window:"..lower..":body").cursor==1)
   ]])
 end
+layers:drag(x,y+1,x+4,y+1)
+layers:wait(20)
+assert(layers:inspect().clipboard == "Event")
+layers:lua([[
+  local s = naive.ui.selection()
+  assert(s.anchor and s.text(s.items) == "Event")
+  assert(not naive.ui.selection("@window:"..lower..":body").anchor)
+]])
+layers:feed("<Esc>")
 layers:lua([[upper = naive.windows.current().id; naive.windows.focus(lower)]])
 layers:lua([[
   assert(naive.windows.get(upper).floating)
