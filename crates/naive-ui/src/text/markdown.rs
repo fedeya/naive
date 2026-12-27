@@ -1,14 +1,14 @@
 //! Markdown for a terminal. Incomplete text renders too, because replies are
 //! painted while they arrive. The HTML formatter lays out its blocks here too.
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
 
 use super::{
-    Cells, Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, cell_text, glyphs, joined,
-    tabs, wrap,
+    Cells, Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, cell_runs, cell_source,
+    cell_text, glyphs, joined, tabs, wrap,
 };
 
 const MARKER: TextStyle = TextStyle::tone("accent");
@@ -41,8 +41,10 @@ struct Table<'a> {
 #[derive(Default)]
 struct Renderer<'a> {
     actions: &'a [TextAction],
-    /// Show where a link leads when its label does not.
-    urls: bool,
+    /// The whole message, if the events come from Markdown. Their ranges are bytes
+    /// of it, a link shows where it leads when its label does not, and a fence at
+    /// its end can still grow.
+    source: Option<&'a str>,
     logical: bool,
     writer: Writer,
     /// Where the current event starts in the source.
@@ -68,9 +70,6 @@ struct Renderer<'a> {
     /// Depth of open block-level tags, used to record safe streaming checkpoints.
     depth: usize,
     checkpoints: Vec<Checkpoint>,
-    /// The whole message, to tell whether a fence at its end can still grow.
-    /// Without it, code never ends at a checkpoint.
-    source: &'a str,
     /// Whether the last block that opened is HTML or code. They keep their line
     /// breaks, so one that arrives later can add a row to the end of a quote.
     literal: bool,
@@ -117,16 +116,29 @@ fn parse_events<'a>(text: &'a str) -> impl Iterator<Item = (Event<'a>, Range<usi
     Parser::new_ext(text, markdown_options())
         .into_offset_iter()
         .map(move |(event, range)| {
-            let range = if let Event::Code(code) = &event
-                && let Some(offset) = text[range.clone()].find(code.as_ref())
-            {
-                let start = range.start + offset;
-                start..start + code.len()
-            } else {
-                range
+            let range = match &event {
+                Event::Code(code) => code_source(text, code, range),
+                _ => range,
             };
             (event, range)
         })
+}
+
+/// The source of inline code without its delimiters. It has a backslash before
+/// every pipe that a table escapes. Code on several lines keeps its delimiters.
+fn code_source(text: &str, code: &str, range: Range<usize>) -> Range<usize> {
+    let span = &text[range.clone()];
+    let fence = span.len() - span.trim_start_matches('`').len();
+    let inside = |margin: usize| {
+        let part = margin..span.len().saturating_sub(margin);
+        let shown = span.get(part.clone())?;
+        let escaped = || shown.split("\\|").eq(code.split('|'));
+        let same = shown == code || (shown.len() > code.len() && escaped());
+        same.then(|| range.start + part.start..range.start + part.end)
+    };
+    inside(fence)
+        .or_else(|| inside(fence + 1))
+        .unwrap_or(range.clone())
 }
 
 /// Whether the last line of a top-level code block closes its fence, by the
@@ -163,17 +175,17 @@ pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<Text
 }
 
 pub(super) fn logical_lines(text: &str) -> Vec<TextRow> {
-    logical_layout(parse_events(text), &[], true)
+    logical_layout(parse_events(text), &[], Some(text))
 }
 
 pub(super) fn logical_layout<'a>(
     events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
     actions: &'a [TextAction],
-    urls: bool,
+    source: Option<&'a str>,
 ) -> Vec<TextRow> {
     let mut renderer = Renderer {
         actions,
-        urls,
+        source,
         logical: true,
         width: usize::MAX,
         ..Default::default()
@@ -240,7 +252,6 @@ fn rows_shared(
             let suffix = &text[cut..];
             let mut renderer = Renderer {
                 actions,
-                urls: true,
                 width,
                 gap: cp.gap,
                 has_prior_rows: !prefix_rows.is_empty(),
@@ -248,7 +259,7 @@ fn rows_shared(
                     rows: Vec::new(),
                     above: prefix_rows.last().cloned(),
                 },
-                source: text,
+                source: Some(text),
                 ..Default::default()
             };
             for (event, range) in parse_events(suffix) {
@@ -290,9 +301,8 @@ fn rows_shared(
 
         let mut renderer = Renderer {
             actions,
-            urls: true,
             width,
-            source: text,
+            source: Some(text),
             ..Default::default()
         };
         for (event, range) in parse_events(text) {
@@ -321,7 +331,7 @@ fn rows_shared(
         return slice_tail(rows);
     }
 
-    let rows: Vec<Rc<TextRow>> = layout(parse_events(text), width, actions, true)
+    let rows: Vec<Rc<TextRow>> = layout(parse_events(text), width, actions, Some(text))
         .into_iter()
         .map(Rc::new)
         .collect();
@@ -335,11 +345,11 @@ pub(super) fn layout<'a>(
     events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
     width: usize,
     actions: &'a [TextAction],
-    urls: bool,
+    source: Option<&'a str>,
 ) -> Vec<TextRow> {
     let mut renderer = Renderer {
         actions,
-        urls,
+        source,
         width,
         ..Default::default()
     };
@@ -374,9 +384,8 @@ impl<'a> Renderer<'a> {
                     && match tag {
                         TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Table => true,
                         TagEnd::BlockQuote(_) => !self.literal,
-                        TagEnd::CodeBlock => {
-                            self.source.get(range.clone()).is_some_and(closed_fence)
-                        }
+                        TagEnd::CodeBlock => (self.source.and_then(|text| text.get(range.clone())))
+                            .is_some_and(closed_fence),
                         _ => false,
                     };
                 self.end(tag, range.clone());
@@ -396,6 +405,7 @@ impl<'a> Renderer<'a> {
                     source: range,
                     style,
                     added: false,
+                    single: false,
                 };
                 match &mut self.code {
                     Some(code) => code.runs.push(run),
@@ -407,12 +417,7 @@ impl<'a> Renderer<'a> {
                     tone: CODE.tone,
                     ..self.style()
                 };
-                self.runs.push(Run {
-                    text: text.into(),
-                    source: range,
-                    style,
-                    added: false,
-                });
+                self.code(text.into(), range, style);
             }
             Event::Html(text) | Event::InlineHtml(text) => {
                 let tag = text.trim_end_matches([' ', '/', '>']);
@@ -427,6 +432,7 @@ impl<'a> Renderer<'a> {
                     source: range,
                     style,
                     added: false,
+                    single: false,
                 });
             }
             Event::SoftBreak | Event::HardBreak => self.runs.push(Run {
@@ -434,6 +440,7 @@ impl<'a> Renderer<'a> {
                 source: range,
                 style: TextStyle::default(),
                 added: false,
+                single: false,
             }),
             Event::Rule => {
                 self.separate();
@@ -448,6 +455,33 @@ impl<'a> Renderer<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A table removes the backslash of every pipe in its code, so each pipe
+    /// starts another run.
+    fn code(&mut self, text: Cow<'a, str>, source: Range<usize>, style: TextStyle) {
+        let run = |text, source| Run {
+            text,
+            source,
+            style,
+            added: false,
+            single: false,
+        };
+        let pipes = text.matches('|').count();
+        if self.table.is_none() || pipes == 0 || text.len() + pipes != source.len() {
+            return self.runs.push(run(text, source));
+        }
+        let (mut from, mut at) = (0, source.start);
+        let ends = text.match_indices('|').map(|(pipe, _)| pipe);
+        for end in ends.chain([text.len()]) {
+            let source = at..at + end - from;
+            at = source.end + 1;
+            if !source.is_empty() {
+                self.runs
+                    .push(run(text[from..end].to_owned().into(), source));
+            }
+            from = end;
         }
     }
 
@@ -585,7 +619,10 @@ impl<'a> Renderer<'a> {
                 self.containers.pop();
             }
             TagEnd::TableCell => {
-                let cell = std::mem::take(&mut self.runs);
+                let mut cell = std::mem::take(&mut self.runs);
+                if let Some(source) = self.source {
+                    cell = cell_runs(source, cell);
+                }
                 if let Some(row) = self.table.as_mut().and_then(|t| t.rows.last_mut()) {
                     row.push(cell);
                 }
@@ -603,7 +640,7 @@ impl<'a> Renderer<'a> {
                 let Some((url, first)) = self.links.pop() else {
                     return;
                 };
-                if !self.urls {
+                if self.source.is_none() {
                     return;
                 }
                 let label: String = self.runs[first..].iter().map(|r| &*r.text).collect();
@@ -615,18 +652,21 @@ impl<'a> Renderer<'a> {
                             source: at..at,
                             style: MUTED,
                             added: true,
+                            single: false,
                         },
                         Run {
                             text: url.into(),
                             source: at..range.end,
                             style: MUTED,
                             added: true,
+                            single: false,
                         },
                         Run {
                             text: ")".into(),
                             source: at..at,
                             style: MUTED,
                             added: true,
+                            single: false,
                         },
                     ]);
                 }
@@ -776,14 +816,7 @@ impl<'a> Renderer<'a> {
             self.push(
                 at,
                 prefix,
-                padding.chain(line.iter().map(|g| {
-                    let text = if logical && g.text == super::TAB {
-                        "\t"
-                    } else {
-                        g.text
-                    };
-                    (text, g.style)
-                })),
+                padding.chain(line.iter().map(|g| (g.shown(logical), g.style))),
                 code.map(|_| diff.unwrap_or("code")),
             );
             let row = self.writer.rows.last_mut().unwrap();
@@ -798,10 +831,17 @@ impl<'a> Renderer<'a> {
             row.map_actions(self.actions, line, prefix_cells + margin);
             if let Some((number, column)) = self.cell {
                 let mut text = Vec::with_capacity(1);
-                cell_text(&mut text, column, &glyphs, range, prefix_cells);
+                cell_text(&mut text, column, &glyphs, range.clone(), prefix_cells);
+                let mut sources = Vec::new();
+                if self.source.is_some() {
+                    let start = prefix.iter().map(|(text, _)| text.len()).sum();
+                    let cells = prefix_cells;
+                    cell_source(&mut sources, column, &glyphs, range, cells, start, logical);
+                }
                 row.cells = Some(Box::new(Cells {
                     row: number,
                     text,
+                    sources: sources.into(),
                     ..Default::default()
                 }));
             }
@@ -914,16 +954,21 @@ impl<'a> Renderer<'a> {
         let max_pad = widths.iter().copied().max().unwrap_or(0);
         let spaces = " ".repeat(max_pad);
         let mut parts: Vec<(&str, TextStyle)> = Vec::new();
+        let mut sources = Vec::new();
+        let prefix_bytes: usize = rest.iter().map(|(text, _)| text.len()).sum();
         for (index, (row, wrapped)) in rows.iter().zip(&lines).enumerate() {
             let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
             for line in 0..height {
                 parts.clear();
                 parts.push(("│ ", MUTED));
+                let mut bytes = prefix_bytes + "│ ".len();
+                sources.clear();
                 let mut at = None;
                 let mut targets = Vec::new();
                 let (mut found, mut breaks) = (Vec::with_capacity(widths.len()), Vec::new());
                 for (column, width) in widths.iter().enumerate() {
                     let range = wrapped.get(column).and_then(|c| c.get(line)).cloned();
+                    let drawn = range.is_some();
                     let part = range.unwrap_or_default();
                     let cell = row.get(column).map_or(&[][..], |cell| cell);
                     let text = &cell[part.clone()];
@@ -937,6 +982,11 @@ impl<'a> Renderer<'a> {
                     let start = columns[column].start + left;
                     if !self.actions.is_empty() {
                         targets.push((start, text));
+                    }
+                    bytes += left;
+                    if self.source.is_some() && drawn {
+                        let part = part.clone();
+                        bytes = cell_source(&mut sources, column, cell, part, start, bytes, false);
                     }
                     if !text.is_empty() {
                         cell_text(&mut found, column, cell, part, start);
@@ -955,6 +1005,7 @@ impl<'a> Renderer<'a> {
                     } else {
                         " │"
                     };
+                    bytes += right + border.len();
                     parts.push((border, MUTED));
                 }
                 self.push(at.unwrap_or(source), &rest, parts.iter().copied(), None);
@@ -967,6 +1018,7 @@ impl<'a> Renderer<'a> {
                     row: index,
                     columns: columns.clone(),
                     text: found,
+                    sources: sources.as_slice().into(),
                 }));
             }
             if index + 1 < rows.len() && (tall || (index == 0 && table.header)) {
@@ -1009,6 +1061,7 @@ impl<'a> Renderer<'a> {
                         ..run.style
                     },
                     added: true,
+                    single: run.single,
                 });
                 let mut runs: Vec<Run> = label.collect();
                 if !runs.is_empty() {
@@ -1018,6 +1071,7 @@ impl<'a> Renderer<'a> {
                         source: at..at,
                         style: MUTED,
                         added: true,
+                        single: false,
                     });
                 }
                 runs.extend(cell.iter().cloned());
@@ -1052,15 +1106,497 @@ fn cells(parts: &[Part]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        CellText, TextFormat,
+        CellText, TAB, TextFormat,
         tests::{ordered, texts},
     };
     use super::*;
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
 
     fn render(text: &str, width: usize) -> Vec<TextRow> {
         let rows = TextFormat::Markdown.rows(text, width);
         ordered(&rows);
+        mapped(text, &rows);
         rows
+    }
+
+    /// Every column that has a source leads back to itself.
+    fn mapped(text: &str, rows: &[TextRow]) {
+        for row in rows {
+            let width = row.text.replace('\t', TAB).width();
+            let mut column = 0;
+            while column < width + 2 {
+                let Some(found) = row.cell_at_column(column) else {
+                    column += 1;
+                    continue;
+                };
+                assert_eq!(found.columns.start, column, "{:?}", row.text);
+                assert!(found.columns.end <= width, "{:?}", row.text);
+                assert!(text.get(found.source.clone()).is_some());
+                for byte in found.source.clone() {
+                    let back = row.cell_at_source(byte).unwrap();
+                    assert_eq!(back, found, "{:?}", row.text);
+                }
+                column = found.columns.end;
+            }
+            let positions: Vec<_> = row.cell_positions().collect();
+            let drawn = positions.iter().filter(|found| !found.columns.is_empty());
+            let columns = (0..width).filter_map(|column| row.cell_at_column(column));
+            let mut columns: Vec<_> = columns.collect();
+            columns.dedup();
+            assert!(columns.iter().eq(drawn), "{:?}", row.text);
+            for found in positions {
+                let back = row.cell_at_source(found.source.start);
+                assert_eq!(back, Some(found), "{:?}", row.text);
+            }
+        }
+    }
+
+    /// Part of the source of a cell.
+    enum Piece {
+        /// Each character shows as it is.
+        Text(&'static str),
+        /// All of it shows as one character.
+        Entity(&'static str, &'static str),
+        /// Escapes, marks and addresses.
+        Markup(&'static str),
+    }
+    use Piece::{Entity, Markup, Text};
+
+    /// A character of a table, without looking at any layout.
+    struct Character {
+        cell: (usize, usize),
+        source: Range<usize>,
+        shown: String,
+    }
+
+    /// Write a table and list the characters of its cells.
+    fn table(prefix: &str, rows: &[Vec<Vec<Piece>>]) -> (String, Vec<Character>, Vec<usize>) {
+        let rest = if prefix == "- " { "  " } else { prefix };
+        let mut text = format!("Before.\n\n{prefix}");
+        let (mut characters, mut hidden) = (vec![], vec![]);
+        for (row, cells) in rows.iter().enumerate() {
+            if row > 0 {
+                text.push_str(rest);
+            }
+            for (column, cell) in cells.iter().enumerate() {
+                text.push_str("| ");
+                for piece in cell {
+                    let start = text.len();
+                    let mut show = |source, shown: &str| {
+                        characters.push(Character {
+                            cell: (row, column),
+                            source,
+                            shown: shown.into(),
+                        });
+                    };
+                    match piece {
+                        Text(part) => {
+                            for (at, glyph) in part.grapheme_indices(true) {
+                                show(start + at..start + at + glyph.len(), glyph);
+                            }
+                            text.push_str(part);
+                        }
+                        Entity(source, shown) => {
+                            show(start..start + source.len(), shown);
+                            text.push_str(source);
+                        }
+                        Markup(source) => {
+                            hidden.extend(start..start + source.len());
+                            text.push_str(source);
+                        }
+                    }
+                }
+                text.push(' ');
+            }
+            text.push_str("|\n");
+            if row == 0 {
+                text.push_str(&format!("{rest}|---|:-:|--:|\n"));
+            }
+        }
+        text.push_str("\nAfter.");
+        (text, characters, hidden)
+    }
+
+    fn pieces() -> Vec<Vec<Vec<Piece>>> {
+        vec![
+            vec![
+                vec![Text("Name")],
+                vec![Markup("**"), Text("Not"), Markup("**"), Text("es")],
+                vec![Text("#")],
+            ],
+            vec![
+                vec![Text("日本 語e\u{301}ñ 👩🏽‍💻")],
+                vec![
+                    Text("see "),
+                    Markup("["),
+                    Text("the "),
+                    Markup("**"),
+                    Text("d"),
+                    Markup("\\"),
+                    Text("]o"),
+                    Markup("\\"),
+                    Text("|cs"),
+                    Markup("**"),
+                    Text(" "),
+                    Markup("`"),
+                    Text("c d"),
+                    Markup("`](https://example.com/a\\|b)"),
+                    Text("  and   more"),
+                ],
+                vec![Entity("<br>", "\n"), Entity("&amp;", "&"), Text(" 1")],
+            ],
+            vec![
+                vec![],
+                vec![
+                    Markup("\\"),
+                    Text("| "),
+                    Markup("\\"),
+                    Text("* "),
+                    Markup("\\"),
+                    Text("\\ "),
+                    Markup("\\"),
+                    Text("[ "),
+                    Markup("*"),
+                    Text("it"),
+                    Markup("*"),
+                    Text(" "),
+                    Markup("~~"),
+                    Text("old"),
+                    Markup("~~"),
+                ],
+                vec![],
+            ],
+            vec![
+                vec![Text("a_very_long_identifier_that_never_fits_one_line")],
+                vec![
+                    Markup("`"),
+                    Text("x"),
+                    Markup("\\"),
+                    Text("|"),
+                    Markup("\\"),
+                    Text("|界 y"),
+                    Markup("`"),
+                    Text(" "),
+                    Markup("`` "),
+                    Text("`q`"),
+                    Markup(" ``"),
+                ],
+                vec![Text("tab\tend"), Entity("<br>", "\n"), Text("next")],
+            ],
+        ]
+    }
+
+    /// Characters that several events make, and entities that show several.
+    fn split_pieces() -> Vec<Vec<Vec<Piece>>> {
+        vec![
+            vec![vec![Text("A")], vec![Text("B")], vec![Text("C")]],
+            vec![
+                vec![Entity("👩&zwj;💻", "👩‍💻"), Text("z")],
+                vec![Text("*️⃣ x")],
+                vec![Text("abcdefg"), Entity("&fjlig;", "fj")],
+            ],
+            vec![
+                vec![Entity("&#9;", "\t"), Text("x")],
+                vec![Entity("e**\u{301}", "e\u{301}"), Text("b"), Markup("**")],
+                vec![
+                    Entity("&nGg;", "⋙\u{338}"),
+                    Text("界"),
+                    Entity("&#x1f1e6;🇷", "🇦🇷"),
+                ],
+            ],
+            vec![
+                vec![Entity("&fjlig;\u{301}", "fj\u{301}"), Text("🇧🇷")],
+                vec![],
+                vec![
+                    Text("#️⃣#️⃣"),
+                    Entity("&ThickSpace;", "\u{205f}\u{200a}"),
+                    Text("y"),
+                ],
+            ],
+        ]
+    }
+
+    /// The symbol that a row shows on these columns.
+    fn symbol(row: &TextRow, columns: Range<usize>) -> String {
+        let mut at = 0;
+        let mut text = String::new();
+        for glyph in row.text.graphemes(true) {
+            if columns.contains(&at) {
+                text.push_str(glyph);
+            }
+            at += glyph.width();
+        }
+        text
+    }
+
+    /// Every row of a box ends at the same column, as a terminal draws it.
+    fn aligned(rows: &[TextRow]) {
+        let width = |text: &str| -> usize { text.graphemes(true).map(|g| g.width()).sum() };
+        let rows = rows.iter().filter(|row| row.cells.is_some());
+        let widths: std::collections::BTreeSet<_> = rows
+            .flat_map(|row| {
+                let spans = row.spans().map(|(text, _)| width(text)).sum();
+                [width(&row.text), spans]
+            })
+            .collect();
+        assert_eq!(widths.len(), 1, "{widths:?}");
+    }
+
+    #[test]
+    fn a_byte_of_a_cell_is_the_same_character_at_any_width() {
+        let (mut boxes, mut lists) = (0, 0);
+        for (prefix, pieces) in ["", "> ", "- "]
+            .into_iter()
+            .flat_map(|prefix| [(prefix, pieces()), (prefix, split_pieces())])
+        {
+            let (text, characters, hidden) = table(prefix, &pieces);
+            let mut carried: Vec<_> = characters.iter().map(|c| c.source.start).collect();
+            for width in [90, 34, 52, 90, 24].into_iter().chain(1..100) {
+                let rows = render(&text, width);
+                let list = !rows.iter().any(|row| row.text.contains('┌'));
+                (boxes, lists) = (boxes + usize::from(!list), lists + usize::from(list));
+                if !list {
+                    aligned(&rows);
+                }
+                let mut drawn = 0;
+                for (character, carried) in characters.iter().zip(&mut carried) {
+                    let found = TextRow::find_cell_source(&rows, *carried);
+                    if list && character.cell.0 == 0 {
+                        assert_eq!(found, None, "{width}");
+                        continue;
+                    }
+                    let (index, found) = found.unwrap_or_else(|| {
+                        panic!(
+                            "{prefix}{width}: {:?} {:?}",
+                            character.shown, character.source
+                        )
+                    });
+                    let holds = |row: &&TextRow| row.cell_at_source(*carried).is_some();
+                    assert_eq!(rows.iter().filter(holds).count(), 1);
+                    let cells = rows[index].cells.as_ref().unwrap();
+                    assert_eq!((cells.row, found.column), character.cell);
+                    assert_eq!(found.source, character.source);
+                    if found.columns.is_empty() {
+                        assert!(matches!(&*character.shown, " " | "\n"));
+                        assert_eq!(rows[index + 1].cells.as_ref().unwrap().row, cells.row);
+                        continue;
+                    }
+                    let shown = symbol(&rows[index], found.columns.clone());
+                    assert_eq!(shown, character.shown.replace('\t', TAB), "{prefix}{width}");
+                    for column in found.columns.clone() {
+                        let back = rows[index].cell_at_column(column);
+                        assert_eq!(back.as_ref(), Some(&found));
+                    }
+                    drawn += found.columns.len();
+                    *carried = found.source.start;
+                }
+                let columns = rows.iter().flat_map(|row| {
+                    (0..row.text.width()).filter(|column| row.cell_at_column(*column).is_some())
+                });
+                assert_eq!(columns.count(), drawn, "{prefix}{width}");
+                for byte in &hidden {
+                    assert_eq!(TextRow::find_cell_source(&rows, *byte), None);
+                }
+            }
+            let last = characters.iter().map(|character| character.source.start);
+            assert!(last.eq(carried));
+        }
+        assert!(boxes > 60 && lists > 60, "{boxes} {lists}");
+    }
+
+    /// Replace the columns without a source.
+    fn masked(row: &TextRow) -> String {
+        let mut at = 0;
+        let glyph = |glyph: &str| {
+            let width = glyph.width();
+            let found = row.cell_at_column(at);
+            at += width;
+            match found {
+                Some(_) => glyph.replace(' ', "_"),
+                None => "·".repeat(width),
+            }
+        };
+        row.text.graphemes(true).map(glyph).collect()
+    }
+
+    #[test]
+    fn what_the_layout_adds_to_a_table_has_no_source() {
+        let text = "| Name | Notes |\n|:-:|--:|\n\
+            | 日本 | a [l\\|k](https://example.com/x) b |\n| | `c` |";
+        let show = |width| -> Vec<_> {
+            let rows = render(text, width);
+            let rows = rows.iter().map(|row| (row.text.clone(), masked(row)));
+            rows.collect()
+        };
+        let boxed = [
+            (
+                "┌──────┬─────────────────────────────────┐",
+                "··········································",
+            ),
+            (
+                "│ Name │                           Notes │",
+                "··Name·····························Notes··",
+            ),
+            (
+                "├──────┼─────────────────────────────────┤",
+                "··········································",
+            ),
+            (
+                "│ 日本 │ a l|k (https://example.com/x) b │",
+                "··日本···a_l|k························_b··",
+            ),
+            (
+                "│      │                               c │",
+                "·······································c··",
+            ),
+            (
+                "└──────┴─────────────────────────────────┘",
+                "··········································",
+            ),
+        ];
+        let list = [
+            ("Name: 日本", "······日本"),
+            ("Notes: a l|k ", "·······a_l|k·"),
+            ("(https://examp", "··············"),
+            ("le.com/x) b", "·········_b"),
+            ("──────────────", "··············"),
+            ("Name:", "·····"),
+            ("Notes: c", "·······c"),
+        ];
+        let owned = |(text, mask): &(&str, &str)| ((*text).into(), (*mask).into());
+        assert_eq!(show(52), boxed.iter().map(owned).collect::<Vec<_>>());
+        assert_eq!(show(14), list.iter().map(owned).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn marks_and_entities_keep_their_columns_across_styles() {
+        for cell in [
+            "a_\u{301}b",
+            "*\u{fe0f}\u{20e3} x",
+            "e**\u{301}**b",
+            "&fjlig;x",
+            "🇦**🇷** y",
+            "\u{301}a",
+            "a\u{200b} b \u{1b}c \u{85}d",
+            "`` ` `` ` a\\|` `\\\\|` \\`x\\|y`",
+            "<br>a<br><br>b",
+        ] {
+            let text = format!("| {cell} | x |\n|---|---|\n| | {cell} |\n| y | |");
+            for width in 1..40 {
+                render(&text, width);
+            }
+        }
+    }
+
+    #[test]
+    fn pipes_in_the_code_of_a_table_point_to_the_pipe() {
+        let text = "| `` ` `` | `a\\|b` | `\\\\|` |\n|---|---|---|";
+        let row = &render(text, 40)[1];
+        assert_eq!(row.text, "│ ` │ a|b │ \\| │");
+        let sources = [2, 6, 7, 8, 12, 13].map(|column| {
+            let source = row.cell_at_column(column).unwrap().source;
+            (source.start, &text[source])
+        });
+        let expected = [
+            (5, "`"),
+            (13, "a"),
+            (15, "|"),
+            (16, "b"),
+            (22, "\\"),
+            (24, "|"),
+        ];
+        assert_eq!(sources, expected);
+    }
+
+    #[test]
+    fn a_character_of_several_events_keeps_the_borders_in_place() {
+        for (cell, source, columns) in [
+            ("👩&zwj;💻z", "👩&zwj;💻", 2..4),
+            ("*️⃣ x", "*️⃣", 2..4),
+            ("&fjlig;z", "&fjlig;", 2..4),
+            ("&#9;x", "&#9;", 2..6),
+        ] {
+            let text = format!("| {cell} | X |\n|---|---|");
+            let row = &render(&text, 40)[1];
+            let found = row.cell_at_column(2).unwrap();
+            assert_eq!((&text[found.source], found.columns), (source, columns));
+            let border = symbol_at(row, "│", 1);
+            assert_eq!(row.cell_at_column(border), None, "{cell}");
+            let x = row.cell_at_column(border + 2).unwrap();
+            assert_eq!(&text[x.source], "X", "{cell}");
+            assert_eq!(row.cell_at_column(symbol_at(row, "│", 2)), None);
+        }
+    }
+
+    /// The column of a repeated symbol, as a terminal draws the row.
+    fn symbol_at(row: &TextRow, symbol: &str, index: usize) -> usize {
+        let mut at = 0;
+        let columns = row.text.graphemes(true).filter_map(|glyph| {
+            let start = at;
+            at += glyph.width();
+            (glyph == symbol).then_some(start)
+        });
+        columns.collect::<Vec<_>>()[index]
+    }
+
+    #[test]
+    fn an_entity_with_several_characters_stays_on_one_row() {
+        let text = "| abcdefg&fjlig; | X |\n|---|---|\n| abcdefg&fjlig; | Y |";
+        let entity = text.rfind("&fjlig;").unwrap();
+        for width in 1..30 {
+            let rows = render(text, width);
+            let holds = |row: &&TextRow| row.cell_at_source(entity).is_some();
+            let rows: Vec<_> = rows.iter().filter(holds).collect();
+            assert_eq!(rows.len(), 1, "{width}");
+            let found = rows[0].cell_at_source(entity).unwrap();
+            assert_eq!(symbol(rows[0], found.columns), "fj", "{width}");
+        }
+    }
+
+    #[test]
+    fn a_tab_from_an_entity_is_one_character_without_a_width() {
+        let text = "| A | B |\n|---|---|\n| &#9;x | y |";
+        let rows = logical_lines(text);
+        mapped(text, &rows);
+        assert_eq!(rows[0].text, "A: \tx");
+        let found: Vec<_> = (rows[0].cell_positions())
+            .map(|found| (&text[found.source], found.columns))
+            .collect();
+        assert_eq!(found, [("&#9;", 3..7), ("x", 7..8)]);
+    }
+
+    #[test]
+    fn a_reader_without_a_width_finds_cells_too() {
+        let text = "> | A | B |\n> |---|---|\n> | x\ty | **z** |";
+        let rows = logical_lines(text);
+        mapped(text, &rows);
+        assert_eq!(rows[0].text, "▎ A: x\ty");
+        let y = text.find('y').unwrap();
+        let (index, found) = TextRow::find_cell_source(&rows, y).unwrap();
+        assert_eq!((index, found.columns), (0, 10..11));
+        let (index, found) = TextRow::find_cell_source(&rows, text.find('z').unwrap()).unwrap();
+        assert_eq!((index, found.columns), (1, 5..6));
+        assert_eq!(rows[0].cell_at_column(0), None);
+    }
+
+    #[test]
+    fn only_table_cells_have_a_source_map() {
+        let text = "one **two**\n\n- three\n\n```\nfour\n```\n\n| a |\n|---|\n\nfive";
+        let rows = render(text, 40);
+        for (word, found) in [
+            ("two", false),
+            ("four", false),
+            ("a |", true),
+            ("five", false),
+        ] {
+            let at = text.find(word).unwrap();
+            assert_eq!(
+                TextRow::find_cell_source(&rows, at).is_some(),
+                found,
+                "{word}"
+            );
+        }
     }
 
     #[test]
@@ -1427,13 +1963,13 @@ mod tests {
     /// Compare every field of the rows with a layout that reuses nothing. The
     /// tail has no actions, so it starts from other cached rows.
     fn assert_fresh(text: &str, width: usize, actions: &[TextAction]) {
-        let fresh = layout(parse_events(text), width, actions, true);
+        let fresh = layout(parse_events(text), width, actions, Some(text));
         assert_eq!(
             format!("{:#?}", rows(text, width, actions)),
             format!("{fresh:#?}"),
             "{text:?}"
         );
-        let plain = layout(parse_events(text), width, &[], true);
+        let plain = layout(parse_events(text), width, &[], Some(text));
         let last = &plain[plain.len().saturating_sub(5)..];
         assert_eq!(
             format!("{:#?}", rows_tail(text, width, Some(5))),
@@ -1654,7 +2190,7 @@ mod tests {
         for _ in 0..4 {
             growing.push_str(block);
             let cached = rows(&growing, 60, &[]);
-            let fresh = layout(parse_events(&growing), 60, &[], true);
+            let fresh = layout(parse_events(&growing), 60, &[], Some(&growing));
             assert_eq!(cached.len(), fresh.len());
             for (a, b) in cached.iter().zip(&fresh) {
                 assert_eq!((a.offset, a.filler), (b.offset, b.filler));
