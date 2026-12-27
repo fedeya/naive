@@ -398,6 +398,39 @@ t.describe("Projects", function()
     t.eq(nil, created)
   end)
 
+  t.it("starts an agent for its options only once the computer is clear", function(app)
+    app:mount("studio")
+    app:mount("studio-2")
+    local loaded, asked = {}, {}
+    naive.sessions.options = function(_, _, _, opts)
+      local choices = { { id = "fast", label = "Fast" } }
+      return loaded[opts.host] and { { id = "model", name = "Model", value = "fast", choices = choices } } or {}
+    end
+    local connect = naive.sessions.connect
+    naive.sessions.connect = function(name, opts)
+      asked[#asked + 1] = opts.host or "local"
+      return connect(name, opts)
+    end
+    capture()
+    app:feed(":")
+    app:filter("new agent=codex model=fast project=/tmp host=")
+    for _, label in ipairs { "local", "studio", "studio-2", "has not listed its options yet" } do
+      assert(rows(app):find(label, 1, true), rows(app))
+    end
+    app:filter("new agent=codex model=fast project=/tmp host=stu")
+    t.eq({}, asked)
+    app:filter("new agent=codex model=fast project=/tmp host=lo")
+    t.eq({ "local" }, asked)
+    app:filter("new agent=codex model=fast project=/tmp host=studio")
+    t.eq({ "local", "studio" }, asked)
+    loaded.studio = true
+    app:filter("new agent=codex model=fast project=/tmp host=studi")
+    app:filter("new agent=codex model=fast project=/tmp host=studio")
+    app:feed("<CR>")
+    t.eq({ "studio", { model = "fast" } }, { created.host, created.options })
+    t.eq({ "local", "studio" }, asked)
+  end)
+
   t.it("takes local for this computer whatever the others are called", function(app)
     app:mount("local")
     capture()

@@ -147,12 +147,20 @@ local function jump(position)
   return ("call cursor(%d, %d) | normal! zvzz"):format(position.line, position.column or 1)
 end
 
+---The project of the active session, or the directory of a file on another computer.
+---@param path string
+---@param host? string
+---@return string
+local function workdir(path, host)
+  return active_host() == host and naive.projects.current() or path:match("^(.+)/") or "/"
+end
+
 ---@param command string
 ---@param path string
 ---@param position Naive.FilePosition
 ---@param host? string
 local function neovim(command, path, position, host)
-  local cwd = active_host() == host and naive.projects.current() or path:match("^(.*)/") or "/"
+  local cwd = workdir(path, host)
   local term = running(cwd, host)
   if not term then
     local args = { path }
@@ -214,7 +222,7 @@ function M.open(path, position, on)
   end
   local arguments = position.line and M.arguments[name]
   naive.terminals.open({
-    host = host or false, split = "right",
+    host = host or false, cwd = workdir(path, host), split = "right",
     command = launch(command, arguments and arguments(path, position.line, position.column) or { path }),
   })
   return true

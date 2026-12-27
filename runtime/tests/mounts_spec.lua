@@ -218,6 +218,24 @@ t.describe("Links", function()
     t.eq({ { "local:/work/main.lua" }, { "local:/work/main.lua" } }, { inspected, opened })
   end)
 
+  t.it("starts any editor in a directory of the computer that has the file", function()
+    local cwd
+    local function open(from, path, to)
+      host = from
+      prepare()
+      require("naive.editor").command = "vim"
+      naive.terminals.open = function(opts)
+        cwd = { opts.host, opts.cwd }
+      end
+      links.open(path, { host = to })
+      return cwd
+    end
+    t.eq({ "studio", "/srv/app" }, open(nil, "/srv/app/main.lua", "studio"))
+    t.eq({ false, "/notes" }, open("studio", "/notes/plan.md", false))
+    t.eq({ "studio", "/" }, open(nil, "/main.lua", "studio"))
+    t.eq({ "studio", "/work" }, open("studio", "/work/src/main.lua", "studio"))
+  end)
+
   t.it("keeps the links of a picker on the computer that they came from", function()
     local choose
     local function pick()

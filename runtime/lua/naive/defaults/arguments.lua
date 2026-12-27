@@ -62,13 +62,14 @@ naive.on("backend.options", function(event)
 end, { desc = "Refresh command arguments" })
 
 ---@param host string|false
-local function catalog(ctx, backend, values, session, host)
+---@param load boolean Start the agent if it has not listed its options. An action can only start one.
+local function catalog(ctx, backend, values, session, host, load)
   waiting[backend] = ctx.refresh
   local options = naive.sessions.options(backend, values, session, { host = host })
   local cache = ctx.cache
   cache.requested = cache.requested or {}
   cache.requested[host] = cache.requested[host] or {}
-  if #options == 0 and not cache.requested[host][backend] then
+  if load and #options == 0 and not cache.requested[host][backend] then
     cache.requested[host][backend] = true
     naive.sessions.connect(backend, { host = host })
   end
@@ -102,9 +103,10 @@ local function complete(name, tail, ctx)
 
   ---Check the other arguments against the computer that will run the session.
   ---@param on string|false
+  ---@param load boolean
   ---@return {agents: string[], path?: string, options: Naive.SessionOption[], by_id: table<string, Naive.SessionOption>}?
   ---@return string? reason
-  local function resolve(on)
+  local function resolve(on, load)
     local agents = naive.backends.list(on or nil)
     if backend then
       local known = false
@@ -136,7 +138,7 @@ local function complete(name, tail, ctx)
     if not backend and not key and not next(values) then
       options = on and {} or naive.sessions.options(naive.g.backend, nil, nil, { host = false })
     elseif next(values) or key ~= "agent" and key ~= "project" and key ~= "host" then
-      options = catalog(ctx, backend or naive.g.backend, values, session, on)
+      options = catalog(ctx, backend or naive.g.backend, values, session, on, load)
       if #options == 0 and next(values) then return nil, "The agent has not listed its options yet" end
     end
     local by_id = {}
@@ -168,21 +170,27 @@ local function complete(name, tail, ctx)
   end
 
   if key == "host" and mounted then
+    local candidates, exact = {}, false
     for _, entry in ipairs(hosts) do
-      local id, on = entry.name or entry.label, entry.name or false
+      local id = entry.name or entry.label
       if id:sub(1, #query) == query then
-        local found, reason = resolve(on)
-        if not found and id == query then return {}, reason end
-        offer(id, reason or entry.name and "Mounted" or "This computer", quote(id), found and function()
-          host, chosen = on, id
-          apply(backend, found.path, values)
-        end)
+        candidates[#candidates + 1] = { id = id, on = entry.name or false }
+        exact = exact or id == query
       end
+    end
+    for _, candidate in ipairs(candidates) do
+      local id, on = candidate.id, candidate.on
+      local found, reason = resolve(on, id == query or not exact and #candidates == 1)
+      if not found and id == query then return {}, reason end
+      offer(id, reason or on and "Mounted" or "This computer", quote(id), found and function()
+        host, chosen = on, id
+        apply(backend, found.path, values)
+      end)
     end
     return items, "Unknown computer"
   end
 
-  local found, reason = resolve(host)
+  local found, reason = resolve(host, true)
   if not found then
     if mounted and not chosen and not key then offer("host", "Choose computer", "host=") end
     return items, reason
