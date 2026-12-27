@@ -30,18 +30,26 @@ async fn exercise() {
     let (tools, instructions) = runtime.agent_config(&app, session).unwrap();
     assert!(instructions.unwrap().contains("link_pull_request"));
     let config = server.configuration(session, tools.clone()).unwrap();
+    assert!(!config.changed);
+    let repeat = server.configuration(session, tools.clone()).unwrap();
+    assert!(!repeat.changed);
+    assert_eq!(
+        config.server["env"]["NAIVE_MCP_TOKEN"],
+        repeat.server["env"]["NAIVE_MCP_TOKEN"]
+    );
     app.open("/work/two".into());
     let other = app.current().unwrap().id;
-    let second = server.configuration(other, tools).unwrap();
+    let second = server.configuration(other, tools.clone()).unwrap();
+    assert!(!second.changed);
     assert_ne!(
-        config["env"]["NAIVE_MCP_TOKEN"],
-        second["env"]["NAIVE_MCP_TOKEN"]
+        config.server["env"]["NAIVE_MCP_TOKEN"],
+        second.server["env"]["NAIVE_MCP_TOKEN"]
     );
 
     let mut child = Process::new(env!("CARGO_BIN_EXE_naive"))
         .arg("mcp")
         .envs(
-            config["env"]
+            config.server["env"]
                 .as_object()
                 .unwrap()
                 .iter()
@@ -87,9 +95,11 @@ async fn exercise() {
     let info = request(1,"initialize",json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}})).await;
     assert_eq!(info["serverInfo"]["name"], "naive");
     let list = request(2, "tools/list", json!({})).await;
-    let tools = list["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
-    let delegate = tools.iter().find(|tool| tool["name"] == "delegate_task");
+    let listed_tools = list["tools"].as_array().unwrap();
+    assert_eq!(listed_tools.len(), 20);
+    let delegate = listed_tools
+        .iter()
+        .find(|tool| tool["name"] == "delegate_task");
     assert_eq!(
         delegate.unwrap()["inputSchema"]["required"],
         json!(["task"])
@@ -144,6 +154,21 @@ async fn exercise() {
     assert_eq!(
         search["structuredContent"]["sessions"][0]["root"],
         "/work/two"
+    );
+    let mut expanded = tools;
+    expanded.push(json!({
+        "name": "custom_plugin_tool",
+        "description": "Added between turns",
+        "inputSchema": {"type": "object", "properties": {}}
+    }));
+    let updated = server.configuration(session, expanded).unwrap();
+    assert!(updated.changed);
+    let refreshed_list = request(12, "tools/list", json!({})).await;
+    let refreshed_tools = refreshed_list["tools"].as_array().unwrap();
+    assert!(
+        refreshed_tools
+            .iter()
+            .any(|tool| tool["name"] == "custom_plugin_tool")
     );
     assert_eq!(app.sessions()[0].links[url], "linked");
     assert!(app.current().unwrap().links.is_empty());

@@ -96,12 +96,35 @@ local function open(ctx, backward)
     end)
   end
 
-  local query = ui.input("Search", nil, { on_change = preview, view = bar(id, backward, state) })
+  local operator = ctx.mode == "o"
+  local query =
+    ui.input("Search", nil, { on_change = not operator and preview or nil, view = bar(id, backward, state) })
   if query == "" then
     query = previous and previous.query
     if not query then
       naive.notify("No previous search")
     end
+  end
+  if operator then
+    local motion
+    if query then
+      ui.document_action(id, function(now)
+        if now.revision ~= ctx.revision then
+          return
+        end
+        now.mode = "o"
+        local match = now.document:find(query, { backward = backward, count = count })
+        if match and not match.open then
+          searches[now.buffer] = searches[now.buffer] or {}
+          searches[now.buffer][now.key] = { query = query, backward = backward }
+          ctx.revision = now.buffer.revision
+          local line = now.cursor.byte == 0 and match.byte == 0
+          motion = now:motion(match, line and "line" or "character", "exclusive")
+        end
+        report(query, match, backward)
+      end)
+    end
+    return motion or ctx:no_target()
   end
   act(id, state, function(now)
     local from = now.reader:restore(origin)
@@ -144,14 +167,14 @@ end
 ---Ask for text and move to its next match in the document.
 function M.forward(ctx)
   if reader(ctx) then
-    open(ctx, false)
+    return open(ctx, false)
   end
 end
 
 ---Ask for text and move to its previous match in the document.
 function M.backward(ctx)
   if reader(ctx) then
-    open(ctx, true)
+    return open(ctx, true)
   end
 end
 

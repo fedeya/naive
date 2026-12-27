@@ -2,6 +2,7 @@ local dispatcher = require("naive.rpc")
 local worker = naive --[[@as Naive.Worker]]
 local transcript = require("naive.backends.acp.transcript")
 local empty = worker.json.decode("[]")
+local IDLE_LIMIT = 4
 local suggestion_prompt = "Predict what the user would type next in their language and style. "
   .. "Return only their message in fewer than 20 words, or nothing if there is no clear next step. "
   .. "Ignore automated messages. Do not use tools."
@@ -13,9 +14,11 @@ end
 
 local function servers(server)
   if not server then return empty end
-  local env = worker.json.decode("[]")
-  for name, value in pairs(server.env) do
-    table.insert(env, { name = name, value = value })
+  local names, env = {}, worker.json.decode("[]")
+  for name in pairs(server.env) do names[#names + 1] = name end
+  table.sort(names)
+  for _, name in ipairs(names) do
+    table.insert(env, { name = name, value = server.env[name] })
   end
   return { { name = "naive", command = server.command, args = server.args, env = env } }
 end
@@ -62,84 +65,50 @@ local function lowest_reasoning(config, key)
   return nil
 end
 
-local function clean_fork(state, cleanup)
-  local fork_id = state.fork_cleanup
-  if not fork_id then return end
-  state.fork_cleanup = nil
-  if cleanup then cleanup(fork_id) end
-end
-
-local function close(state, cleanup)
-  if not state.closed then
-    state.closed = true
-    state.process:close()
+local function usage_tokens(usage)
+  if type(usage) ~= "table" then return nil end
+  local input = type(usage.inputTokens) == "number" and usage.inputTokens or 0
+  local output = type(usage.outputTokens) == "number" and usage.outputTokens or 0
+  local cached_read = type(usage.cachedReadTokens) == "number" and usage.cachedReadTokens or 0
+  local cached_write = type(usage.cachedWriteTokens) == "number" and usage.cachedWriteTokens or 0
+  local total = type(usage.totalTokens) == "number" and usage.totalTokens or 0
+  local tokens
+  if total > 0 and total >= cached_read then
+    tokens = total - cached_read
+  elseif input + output + cached_write > 0 then
+    tokens = input + cached_write + output
   end
-  clean_fork(state, cleanup)
+  return tokens and tokens > 0 and tokens or nil
 end
 
-local function maybe_close(state, cleanup)
-  if state.closed or not state.finished or state.suggesting then return end
-  local remaining = state.title_deadline and state.title_deadline - os.time()
-  if not remaining or remaining <= 0 then close(state, cleanup) end
-end
-
-local function suggest_title(state, title, cleanup)
-  if not state.title_deadline or os.time() > state.title_deadline then return end
-  if type(title) ~= "string" or not title:find("%S") then return end
-  if not state.started then
-    state.early_title = title
+local function clean_fork(conv, cleanup, fork_id)
+  local forks = conv.forks
+  if not forks then return end
+  if fork_id then
+    if not forks[fork_id] then return end
+    forks[fork_id] = nil
+    if cleanup then cleanup(fork_id) end
     return
   end
-  state.run:title(title)
-  if not state.run.wants_title then
-    state.title_deadline = nil
-    maybe_close(state, cleanup)
-  end
+  conv.forks = nil
+  if not cleanup then return end
+  for id in pairs(forks) do cleanup(id) end
 end
 
-local function accepted(state, confirm_delivery, cleanup)
-  if state.delivery and confirm_delivery ~= false then
-    local done = state.delivery
-    state.delivery, state.delivery_seq = nil, nil
-    done()
+local function close_conv(conv, cleanup, kill)
+  conv.suggestion = nil
+  if not conv.closed then
+    conv.closed = true
+    if conv.process then
+      if kill then conv.process:kill() else conv.process:close() end
+      conv.process = nil
+    end
   end
-  if state.sent and not state.started then
-    state.started = true
-    state.run:started(state.id)
-    if state.early_title then suggest_title(state, state.early_title, cleanup) end
-  end
+  clean_fork(conv, cleanup)
 end
 
 local function cancel_request(rpc, id)
   rpc:reply(id, { outcome = { outcome = "cancelled" } })
-end
-
-local function permission(state, params, id, name, cleanup)
-  if not state.sent or state.cancelled or state.id ~= params.sessionId then
-    return cancel_request(state.rpc, id)
-  end
-  accepted(state, state.inflight == 1, cleanup)
-  local request = "permission-" .. id
-  local actions, values = {}, {}
-  local shortcuts = { allow_once = "approve", reject_once = "decline" }
-  for _, option in ipairs(params.options) do
-    if state.allow_once and option.kind == "allow_once" and type(option.optionId) == "string" then
-      return state.rpc:reply(id, { outcome = { outcome = "selected", optionId = option.optionId } })
-    end
-    local action = shortcuts[option.kind] or ("choice-" .. option.optionId)
-    if values[action] then action = "choice-" .. option.optionId end
-    values[action] = option.optionId
-    table.insert(actions, { id = action, label = option.name })
-  end
-  if #actions == 0 then return cancel_request(state.rpc, id) end
-  state.requests[request] = { id = id, values = values }
-  local tool = params.toolCall
-  state.run:request({
-    id = request, kind = "approval", title = type(tool.title) == "string" and tool.title:find("%S") and tool.title or name .. " permission",
-    description = type(tool.rawInput) == "table" and worker.json.encode(tool.rawInput) or nil,
-    actions = actions,
-    data = type(tool.toolCallId) == "string" and { item = "tool-" .. tool.toolCallId } or nil,
-  })
 end
 
 local function connect(agent, flags)
@@ -148,8 +117,102 @@ local function connect(agent, flags)
   local cleanup = agent.cleanup
   local keys = { mode = "mode", model = "model", [agent.reasoning] = "reasoning" }
   local order = { "mode", "model", agent.reasoning }
-  local api, runs = {}, {}
-  local publish, described
+  local api, conversations, runs, clock = {}, {}, {}, 0
+  local publish, described, cancel_suggestion
+
+  local function retire(limit)
+    local now = os.time()
+    local idle = {}
+    for session, conv in pairs(conversations) do
+      if not conv.turn and (conv.closed or not conv.process) then
+        conversations[session] = nil
+      elseif conv.process and not conv.closed and not conv.turn then
+        if limit ~= 0 and conv.suggestion and conv.suggestion.deadline <= now then
+          cancel_suggestion(conv, true)
+        end
+        idle[#idle + 1] = conv
+      end
+    end
+    table.sort(idle, function(a, b) return a.used > b.used end)
+    for i = (limit or IDLE_LIMIT) + 1, #idle do
+      local conv = idle[i]
+      local title_rem = limit ~= 0 and conv.title_deadline and conv.title_deadline - now or 0
+      local fork_rem = limit ~= 0 and conv.suggestion and conv.suggestion.deadline - now or 0
+      local remaining = math.max(title_rem, fork_rem)
+      if remaining > 0 then
+        if not conv.closing_after then
+          conv.closing_after = true
+          conv.process:close_after(remaining * 1000)
+        end
+      else
+        close_conv(conv, cleanup)
+      end
+    end
+  end
+
+  local function suggest_title(conv, title)
+    if not conv.title_run or not conv.title_deadline or os.time() > conv.title_deadline then return end
+    if type(title) ~= "string" or not title:find("%S") then return end
+    if not conv.title_started then
+      conv.early_title = title
+      return
+    end
+    conv.title_run:title(title)
+    if not conv.title_run.wants_title then
+      conv.title_deadline, conv.title_run = nil, nil
+      retire()
+    end
+  end
+
+  local function accepted(turn, confirm_delivery)
+    if turn.delivery and confirm_delivery ~= false then
+      local done = turn.delivery
+      turn.delivery, turn.delivery_seq = nil, nil
+      done()
+    end
+    if turn.sent and not turn.started then
+      turn.started = true
+      local conv = turn.conv
+      turn.run:started(conv.id)
+      if conv.title_run == turn.run then
+        conv.title_started = true
+        if conv.early_title then
+          local title = conv.early_title
+          conv.early_title = nil
+          suggest_title(conv, title)
+        end
+      end
+    end
+  end
+
+  local function permission(conv, params, id)
+    local turn = conv.turn
+    if not turn or not turn.sent or turn.cancelled or turn.finished or conv.id ~= params.sessionId then
+      return cancel_request(conv.rpc, id)
+    end
+    accepted(turn, turn.inflight == 1)
+    local request = "permission-" .. id
+    local actions, values = {}, {}
+    local shortcuts = { allow_once = "approve", reject_once = "decline" }
+    for _, option in ipairs(params.options) do
+      if turn.allow_once and option.kind == "allow_once" and type(option.optionId) == "string" then
+        return conv.rpc:reply(id, { outcome = { outcome = "selected", optionId = option.optionId } })
+      end
+      local action = shortcuts[option.kind] or ("choice-" .. option.optionId)
+      if values[action] then action = "choice-" .. option.optionId end
+      values[action] = option.optionId
+      table.insert(actions, { id = action, label = option.name })
+    end
+    if #actions == 0 then return cancel_request(conv.rpc, id) end
+    turn.requests[request] = { id = id, values = values }
+    local tool = params.toolCall
+    turn.run:request({
+      id = request, kind = "approval", title = type(tool.title) == "string" and tool.title:find("%S") and tool.title or name .. " permission",
+      description = type(tool.rawInput) == "table" and worker.json.encode(tool.rawInput) or nil,
+      actions = actions,
+      data = type(tool.toolCallId) == "string" and { item = "tool-" .. tool.toolCallId } or nil,
+    })
+  end
 
   function api.options(callback)
     publish = callback
@@ -158,89 +221,201 @@ local function connect(agent, flags)
     end)
   end
 
-  local function configure(state, config)
-    state.settings = {}
-    for _, option in ipairs(config or {}) do state.settings[option.id] = option.currentValue end
+  function api.retire()
+    retire(0)
+  end
+
+  local function configure(conv, config)
+    conv.settings = {}
+    for _, option in ipairs(config or {}) do conv.settings[option.id] = option.currentValue end
     if publish and config then
       described = true
       publish(options(config, keys, agent))
     end
   end
 
-  local function start(state, cwd, native_id, server, ready, fail)
-    state.program = agent.program
-    local rpc, receive = dispatcher(function(message) state.process:send(message) end)
-    rpc.jsonrpc, state.rpc = "2.0", rpc
+  local function close_fork(conv, fork_id, quiet)
+    if fork_id and conv.can_close and not conv.closed then
+      conv.rpc:request("session/close", { sessionId = fork_id }, function()
+        clean_fork(conv, cleanup, fork_id)
+        retire()
+      end)
+    else
+      clean_fork(conv, cleanup, fork_id)
+      if not quiet then retire() end
+    end
+  end
+
+  cancel_suggestion = function(conv, quiet)
+    local suggestion = conv.suggestion
+    if not suggestion then return end
+    conv.suggestion = nil
+    local fork_id = suggestion.fork_id
+    suggestion.fork_id = nil
+    if fork_id and not conv.closed then
+      if not suggestion.aborted then
+        suggestion.aborted = true
+        conv.rpc:notify("session/cancel", { sessionId = fork_id })
+      end
+      close_fork(conv, fork_id, quiet)
+    end
+  end
+
+  local function start_suggestion(conv, run)
+    local suggestion = { run = run, parts = {}, aborted = false, deadline = os.time() + 20 }
+    conv.suggestion = suggestion
+    local function done(text)
+      if conv.suggestion ~= suggestion then return end
+      conv.suggestion = nil
+      if not conv.turn and type(text) == "string" and text:find("%S") then
+        suggestion.run:signal { kind = "prompt_suggestion", text = text }
+      end
+      local fork_id = suggestion.fork_id
+      suggestion.fork_id = nil
+      close_fork(conv, fork_id)
+    end
+    conv.rpc:request("session/fork", {
+      cwd = conv.directory, sessionId = conv.id, mcpServers = empty,
+    }, function(response, err)
+      if err or conv.closed or type(response) ~= "table" or type(response.sessionId) ~= "string" then
+        return done()
+      end
+      local fork_id = response.sessionId
+      conv.forks = conv.forks or {}
+      conv.forks[fork_id] = true
+      if conv.suggestion ~= suggestion then
+        return close_fork(conv, fork_id)
+      end
+      suggestion.fork_id = fork_id
+      local function ask()
+        conv.rpc:request("session/prompt", {
+          sessionId = fork_id, prompt = { { type = "text", text = suggestion_prompt } },
+        }, function(result, failure)
+          if conv.suggestion ~= suggestion then return end
+          if failure or suggestion.aborted or type(result) ~= "table" or result.stopReason ~= "end_turn" then
+            return done()
+          end
+          done(table.concat(suggestion.parts))
+        end)
+      end
+      local level = lowest_reasoning(response.configOptions, agent.reasoning)
+      if level then
+        conv.rpc:request("session/set_config_option", {
+          sessionId = fork_id, configId = agent.reasoning, value = level,
+        }, function()
+          if not conv.closed and conv.suggestion == suggestion then ask() end
+        end)
+      else
+        ask()
+      end
+    end)
+  end
+
+  local function start(conv, cwd, native_id, server, instructions, ready, fail)
+    conv.program = agent.program
+    local rpc, receive = dispatcher(function(message)
+      if conv.process then conv.process:send(message) end
+    end)
+    rpc.jsonrpc, conv.rpc = "2.0", rpc
     local argv = { agent.program, "acp" }
-    if state.full and agent.full_flag then argv[#argv + 1] = agent.full_flag end
-    state.process = worker.spawn(argv, {
+    if conv.full and agent.full_flag then argv[#argv + 1] = agent.full_flag end
+    conv.process = worker.spawn(argv, {
       cwd = cwd,
       on_message = function(message)
-        if not state.closed then receive(message) end
+        if not conv.closed then receive(message) end
       end,
       on_exit = function(exit)
-        clean_fork(state, cleanup)
-        if not state.closed and not state.finished then fail(exit.error or name .. " closed the connection") end
+        clean_fork(conv, cleanup)
+        if conv.closed then return end
+        conv.closed = true
+        conv.process = nil
+        conv.suggestion = nil
+        if conv.turns then
+          fail(exit.error or name .. " closed the connection")
+        elseif conv.turn and not conv.turn.finished then
+          conv.turn.finish("failed", exit.error or name .. " closed the connection")
+        end
       end,
     })
 
-    rpc:on("session/request_permission", function(params, id) permission(state, params, id, name, cleanup) end)
+    rpc:on("session/request_permission", function(params, id) permission(conv, params, id) end)
     rpc:on("session/update", function(params)
-      if state.fork_id and params.sessionId == state.fork_id then
+      local suggestion = conv.suggestion
+      if suggestion and suggestion.fork_id and params.sessionId == suggestion.fork_id then
         local update = params.update
         local event = update.sessionUpdate
         if event == "agent_message_chunk" then
           local block = update.content
           if type(block) == "table" and block.type == "text" and type(block.text) == "string" then
-            state.suggestion_parts[#state.suggestion_parts + 1] = block.text
+            suggestion.parts[#suggestion.parts + 1] = block.text
           end
-        elseif event == "tool_call" and not state.fork_aborted then
-          state.fork_aborted = true
-          state.rpc:notify("session/cancel", { sessionId = state.fork_id })
+        elseif event == "tool_call" and not suggestion.aborted then
+          suggestion.aborted = true
+          conv.rpc:notify("session/cancel", { sessionId = suggestion.fork_id })
         end
         return
       end
-      if params.sessionId ~= state.id then return end
+      if params.sessionId ~= conv.id then return end
       local update = params.update
       local event = update.sessionUpdate
       if event == "session_info_update" then
-        suggest_title(state, update.title, cleanup)
+        suggest_title(conv, update.title)
       elseif event == "usage_update" then
-        local used, limit = update.used, update.size
-        if state.run and type(used) == "number" and type(limit) == "number" and limit > 0 then
-          state.run:context(used, limit)
+        local turn = conv.turn
+        if turn and not turn.finished then
+          local used, limit = update.used, update.size
+          if type(used) == "number" and type(limit) == "number" and limit > 0 then
+            turn.run:context(used, limit)
+          end
+          local meta = type(update._meta) == "table" and update._meta.antigravity or nil
+          local turn_usage = type(meta) == "table" and meta.turnUsage or nil
+          local tokens = usage_tokens(turn_usage)
+          if tokens then turn.last_usage = tokens end
         end
-      elseif state.finished then
-        return
       elseif event == "config_option_update" then
-        configure(state, update.configOptions)
-      elseif state.turns or state.sent then
+        configure(conv, update.configOptions)
+      elseif conv.turns then
+        transcript.update(conv, update)
+      elseif conv.turn and not conv.turn.finished and conv.turn.sent then
+        local turn = conv.turn
         if event == "agent_message_chunk" or event == "agent_thought_chunk" or event == "tool_call" then
-          accepted(state, state.inflight == 1, cleanup)
+          accepted(turn, turn.inflight == 1)
         end
-        transcript.update(state, update)
+        transcript.update(turn, update)
       end
     end)
 
     rpc:request("initialize", {
       protocolVersion = 1, clientCapabilities = {}, clientInfo = { name = "naive", version = worker.version },
     }, function(result, err)
+      if conv.closed then return end
       if err then return fail(problem(name, err)) end
       if result.protocolVersion ~= 1 then return fail(name .. " requires ACP version 1") end
       local meta = result._meta or {}
-      state.can_steer = meta.steering and meta.steering.supported
-      local capabilities = result.agentCapabilities.sessionCapabilities or {}
-      state.can_fork = capabilities.fork ~= nil
-      state.can_close = capabilities.close ~= nil
+      conv.can_steer = meta.steering and meta.steering.supported
+      local agent_caps = type(result.agentCapabilities) == "table" and result.agentCapabilities or {}
+      local capabilities = agent_caps.sessionCapabilities or {}
+      conv.can_fork = capabilities.fork ~= nil
+      conv.can_close = capabilities.close ~= nil
+      local agent_meta = type(agent_caps._meta) == "table" and agent_caps._meta or {}
+      local antigravity_meta = type(agent_meta.antigravity) == "table" and agent_meta.antigravity or {}
+      local system_prompt = type(antigravity_meta.systemPrompt) == "table" and antigravity_meta.systemPrompt or {}
+      conv.can_system_prompt = system_prompt.append == true
       local method = "session/new"
       if native_id then
-        if not state.turns then state.run:progress("resuming") end
-        method = not state.turns and capabilities.resume and "session/resume" or "session/load"
+        if not conv.turns and conv.turn then conv.turn.run:progress("resuming") end
+        method = not conv.turns and capabilities.resume and "session/resume" or "session/load"
       end
       local function open(directory, retried)
-        rpc:request(method, {
+        if conv.closed then return end
+        local params = {
           cwd = directory, sessionId = native_id, mcpServers = servers(server),
-        }, function(response, failure)
+        }
+        if not conv.turns and conv.can_system_prompt and type(instructions) == "string" then
+          params._meta = { antigravity = { systemPrompt = { append = instructions } } }
+        end
+        rpc:request(method, params, function(response, failure)
+          if conv.closed then return end
           if failure then
             local moved = agent.locate and native_id and type(failure.data) == "table" and failure.data.directory
             if not retried and type(moved) == "string" and moved ~= directory then return open(moved, true) end
@@ -250,9 +425,10 @@ local function connect(agent, flags)
           if type(id) ~= "string" or id == "" or (native_id and native_id ~= id) then
             return fail(name .. " returned an invalid session ID")
           end
-          state.id, state.directory = id, directory
-          if retried and state.run then state.run:directory(directory) end
-          configure(state, response.configOptions)
+          conv.id, conv.directory = id, directory
+          if not conv.turns and conv.can_system_prompt then conv.instructions = instructions end
+          if retried and conv.turn then conv.turn.run:directory(directory) end
+          configure(conv, response.configOptions)
           ready()
         end)
       end
@@ -260,75 +436,23 @@ local function connect(agent, flags)
     end)
   end
 
-  local function start_suggestion(state)
-    state.suggesting = true
-    state.suggestion_parts = {}
-    local function done(text)
-      if not state.suggesting then return end
-      state.suggesting = false
-      if type(text) == "string" and text:find("%S") then
-        state.run:signal { kind = "prompt_suggestion", text = text }
-      end
-      local fork_id = state.fork_id
-      state.fork_id = nil
-      if fork_id and state.can_close and not state.closed then
-        state.rpc:request("session/close", { sessionId = fork_id }, function()
-          maybe_close(state, cleanup)
-          clean_fork(state, cleanup)
-        end)
-      else
-        maybe_close(state, cleanup)
-        clean_fork(state, cleanup)
-      end
-    end
-    state.rpc:request("session/fork", {
-      cwd = state.directory, sessionId = state.id, mcpServers = empty,
-    }, function(response, err)
-      if err or state.closed or type(response) ~= "table" or type(response.sessionId) ~= "string" then
-        return done()
-      end
-      local fork_id = response.sessionId
-      state.fork_id, state.fork_cleanup = fork_id, fork_id
-      local function ask()
-        state.rpc:request("session/prompt", {
-          sessionId = fork_id, prompt = { { type = "text", text = suggestion_prompt } },
-        }, function(result, failure)
-          if failure or state.fork_aborted or type(result) ~= "table" or result.stopReason ~= "end_turn" then
-            return done()
-          end
-          done(table.concat(state.suggestion_parts))
-        end)
-      end
-      local level = lowest_reasoning(response.configOptions, agent.reasoning)
-      if level then
-        state.rpc:request("session/set_config_option", {
-          sessionId = fork_id, configId = agent.reasoning, value = level,
-        }, function()
-          if not state.closed then ask() end
-        end)
-      else
-        ask()
-      end
-    end)
-  end
-
   function api.respond(run, request, action)
-    local state = runs[run]
-    local pending = state and state.requests[request]
+    local turn = runs[run]
+    local pending = turn and turn.requests[request]
     if not pending then return end
-    state.requests[request] = nil
-    state.rpc:reply(pending.id, { outcome = { outcome = "selected", optionId = pending.values[action] } })
+    turn.requests[request] = nil
+    turn.conv.rpc:reply(pending.id, { outcome = { outcome = "selected", optionId = pending.values[action] } })
     run:resolved(request)
   end
 
   local function replay(id, done, cwd)
     local state = { id = id, turns = {}, is_instructions = agent.is_instructions }
-    start(state, cwd, id, nil, function()
-      close(state, cleanup)
+    start(state, cwd, id, nil, nil, function()
+      close_conv(state, cleanup)
       transcript.flush(state)
       done(state.turns)
     end, function(reason)
-      close(state, cleanup)
+      close_conv(state, cleanup)
       done(nil, reason)
     end)
   end
@@ -340,170 +464,248 @@ local function connect(agent, flags)
   end
 
   function api.steer(run, text, done)
-    local state = runs[run]
-    if not state or not state.started or state.cancelled or state.pending or state.delivery then
+    local turn = runs[run]
+    if not turn or not turn.started or turn.cancelled or turn.pending or turn.delivery then
       return done(name .. " cannot accept input right now")
     end
     if agent.steering == "prompt" then
-      transcript.flush(state)
-      state.prompt(text, done, false)
+      transcript.flush(turn)
+      turn.prompt(text, done, false)
       return
     end
-    local pending = { text = text, done = done, waiting = state.can_steer }
-    state.pending = pending
-    if not state.can_steer then return end
-    state.rpc:request("_session/steering", {
-      sessionId = state.id, prompt = { { type = "text", text = text } },
+    local conv = turn.conv
+    local pending = { text = text, done = done, waiting = conv.can_steer }
+    turn.pending = pending
+    if not conv.can_steer then return end
+    conv.rpc:request("_session/steering", {
+      sessionId = conv.id, prompt = { { type = "text", text = text } },
     }, function(result, err)
-      if state.cancelled then return end
+      if turn.cancelled or turn.finished then return end
       pending.waiting = false
       if err or result.outcome ~= "promptRequired" then
-        state.pending = nil
+        turn.pending = nil
         if err then
           done(problem(name, err))
         elseif result.outcome == "injected" then
-          transcript.flush(state)
+          transcript.flush(turn)
           done()
         else
           done(name .. " did not confirm delivery")
         end
       end
-      if state.ended then state.ended() end
+      if turn.ended then turn.ended() end
     end)
   end
 
   function api.interrupt(run)
-    local state = runs[run]
-    if not state or state.cancelled then return end
-    state.cancelled = true
-    if state.sent and not state.ended then
-      state.rpc:notify("session/cancel", { sessionId = state.id })
-      for request, pending in pairs(state.requests) do
-        cancel_request(state.rpc, pending.id)
-        state.requests[request] = nil
+    local turn = runs[run]
+    if not turn or turn.cancelled then return end
+    turn.cancelled = true
+    local conv = turn.conv
+    if turn.sent and not turn.ended then
+      conv.rpc:notify("session/cancel", { sessionId = conv.id })
+      for request, pending in pairs(turn.requests) do
+        cancel_request(conv.rpc, pending.id)
+        turn.requests[request] = nil
         run:resolved(request)
       end
     else
-      state.process:kill()
-      state.finish("interrupted")
+      close_conv(conv, cleanup, true)
+      turn.finish("interrupted")
     end
   end
 
   function api.submit(run, text, cwd, native_id, chosen, integration)
+    chosen = chosen or {}
     local level = chosen.permissions or "default"
     if level ~= "default" and level ~= "full" then
       return run:finish("failed", name .. " cannot enforce this permissions setting · " .. chosen.permissions)
     end
-    local state = {
-      run = run, requests = {}, tools = {}, serial = 0, prompt_seq = 0, inflight = 0,
-      full = level == "full", allow_once = level == "full" and not agent.full_flag,
-    }
-    runs[run] = state
-
-    local function finish(status, reason)
-      if state.finished then return end
-      runs[run] = nil
-      for _, pending in pairs(state.requests) do cancel_request(state.rpc, pending.id) end
-      state.finished, state.sent = true, false
-      transcript.flush(state)
-      run:finish(status, reason)
-      if status == "completed" and flags.prompt_suggestions == true and run.from_draft
-          and state.can_fork and state.id and not state.cancelled then
-        start_suggestion(state)
-      end
-      local remaining = state.title_deadline and state.title_deadline - os.time() or 0
-      if state.suggesting then remaining = math.max(remaining, 20) end
-      if status == "completed" and remaining > 0 then
-        state.process:close_after(remaining * 1000)
-      else
-        close(state, cleanup)
-      end
-      if agent.locate then agent.locate(state) end
+    local full = level == "full"
+    local instructions = integration and integration.instructions or nil
+    local server = integration and integration.server or nil
+    local server_key = worker.json.encode(servers(server))
+    local conv = conversations[run.session]
+    local reusable = conv
+      and conv.process
+      and not conv.closed
+      and not conv.closing_after
+      and not conv.turn
+      and native_id ~= nil
+      and conv.id == native_id
+      and conv.directory == cwd
+      and conv.server_key == server_key
+      and not (integration and integration.refresh)
+      and (not agent.full_flag or conv.full == full)
+      and (not conv.can_system_prompt or conv.instructions == instructions)
+    if reusable then
+      cancel_suggestion(conv, true)
+    else
+      if conv then close_conv(conv, cleanup) end
+      conv = { full = full, server_key = server_key, settings = {} }
+      conversations[run.session] = conv
+    end
+    clock = clock + 1
+    conv.used = clock
+    if not native_id and run.wants_title then
+      conv.title_run, conv.title_deadline, conv.title_started, conv.early_title = run, os.time() + 45, false, nil
     end
 
-    state.finish = finish
+    local turn = {
+      conv = conv, run = run, program = agent.program,
+      requests = {}, tools = {}, serial = 0, prompt_seq = 0, inflight = 0, tokens = 0,
+      allow_once = full and not agent.full_flag,
+    }
+    conv.turn = turn
+    runs[run] = turn
+
+    local function finish(status, reason)
+      if turn.finished then return end
+      turn.finished = true
+      if conv.turn == turn then conv.turn = nil end
+      runs[run] = nil
+      for _, pending in pairs(turn.requests) do cancel_request(conv.rpc, pending.id) end
+      turn.requests = {}
+      transcript.flush(turn)
+      local total_tokens = (turn.tokens or 0) + (turn.last_usage or 0)
+      if total_tokens > 0 then
+        run:signal { kind = "token_usage", tokens = total_tokens }
+      end
+      run:finish(status, reason)
+      if status == "failed" or turn.inflight > 0 or (turn.pending and turn.pending.waiting) then
+        close_conv(conv, cleanup)
+        return
+      end
+      if status == "completed" and flags.prompt_suggestions == true and run.from_draft
+          and conv.can_fork and conv.id and not turn.cancelled and not conv.closed then
+        start_suggestion(conv, run)
+      end
+      retire()
+      if agent.locate then
+        agent.locate({ started = turn.started, id = conv.id, directory = conv.directory, run = run })
+      end
+    end
+
+    turn.finish = finish
     local function prompt(message, delivery, with_instructions)
-      if not state.sent and not native_id and run.wants_title then state.title_deadline = os.time() + 45 end
-      state.sent = true
-      state.prompt_seq = state.prompt_seq + 1
-      local seq = state.prompt_seq
-      state.inflight = state.inflight + 1
+      if conv.closed or turn.cancelled or turn.finished then return end
+      turn.sent = true
+      turn.prompt_seq = turn.prompt_seq + 1
+      local seq = turn.prompt_seq
+      turn.inflight = turn.inflight + 1
       if delivery then
-        state.delivery, state.delivery_seq = delivery, seq
+        turn.delivery, turn.delivery_seq = delivery, seq
       end
       local blocks = { { type = "text", text = message } }
-      if with_instructions and integration and integration.instructions then
-        local instructions = integration.instructions
-        if agent.format_instructions then instructions = agent.format_instructions(instructions) end
+      if with_instructions and instructions and not conv.can_system_prompt and conv.instructions ~= instructions then
+        local text_rules = instructions
+        if agent.format_instructions then text_rules = agent.format_instructions(text_rules) end
         table.insert(blocks, {
-          type = "text", text = instructions, annotations = { audience = { "assistant" } },
+          type = "text", text = text_rules, annotations = { audience = { "assistant" } },
         })
+        conv.instructions = instructions
       end
-      state.rpc:request("session/prompt", { sessionId = state.id, prompt = blocks }, function(result, err)
-        state.inflight = state.inflight - 1
-        if state.finished then return end
-        if state.cancelled then return finish("interrupted") end
-        if seq < state.prompt_seq then
-          if not err and result.stopReason == "end_turn" then
-            transcript.flush(state)
-            if state.delivery and state.delivery_seq == state.prompt_seq and not result.usage then
-              accepted(state, true, cleanup)
+      conv.rpc:request("session/prompt", { sessionId = conv.id, prompt = blocks }, function(result, err)
+        turn.inflight = turn.inflight - 1
+        if turn.finished then return end
+        if turn.cancelled then
+          if not err and type(result) == "table" then
+            local tokens = usage_tokens(result.usage)
+            if tokens then
+              turn.tokens = turn.tokens + tokens
+              turn.last_usage = nil
             end
+          end
+          return finish("interrupted")
+        end
+        if seq < turn.prompt_seq then
+          if err then
+            turn.superseded_error = turn.superseded_error or problem(name, err)
+          elseif result.stopReason == "end_turn" then
+            turn.superseded_error = nil
+            transcript.flush(turn)
+            local tokens = usage_tokens(result.usage)
+            if tokens then
+              turn.tokens = turn.tokens + tokens
+              turn.last_usage = nil
+            end
+            if turn.delivery and turn.delivery_seq == turn.prompt_seq and not result.usage then
+              accepted(turn, true)
+            end
+          elseif result.stopReason ~= "cancelled" then
+            turn.superseded_error = turn.superseded_error or (name .. " stopped · " .. result.stopReason)
           end
           return
         end
         if err then
-          if state.delivery and state.delivery_seq == seq then
-            local done = state.delivery
-            state.delivery, state.delivery_seq = nil, nil
+          if turn.delivery and turn.delivery_seq == seq then
+            local done = turn.delivery
+            turn.delivery, turn.delivery_seq = nil, nil
             done(problem(name, err))
-            if state.inflight > 0 then
-              state.prompt_seq = seq - 1
+            if turn.inflight > 0 then
+              turn.prompt_seq = seq - 1
               return
+            end
+            if turn.superseded_error then
+              return finish("failed", turn.superseded_error)
             end
             return finish("completed")
           end
           return finish("failed", problem(name, err))
         end
+        local tokens = usage_tokens(result.usage)
+        if tokens then
+          turn.tokens = turn.tokens + tokens
+          turn.last_usage = nil
+        end
         if result.stopReason == "cancelled" then return finish("interrupted") end
-        accepted(state, true, cleanup)
+        accepted(turn, true)
         if result.stopReason ~= "end_turn" then return finish("failed", name .. " stopped · " .. result.stopReason) end
         local function advance()
-          state.ended = nil
-          if not state.pending then return finish("completed") end
-          local pending = state.pending
-          state.pending = nil
-          transcript.flush(state)
-          prompt(pending.text, pending.done, true)
+          turn.ended = nil
+          if not turn.pending then return finish("completed") end
+          local pending = turn.pending
+          turn.pending = nil
+          transcript.flush(turn)
+          prompt(pending.text, pending.done, false)
         end
-        if state.pending and state.pending.waiting then state.ended = advance else advance() end
+        if turn.pending and turn.pending.waiting then turn.ended = advance else advance() end
       end)
-      run:progress("working")
+      if delivery then
+        run:progress("working")
+      else
+        accepted(turn, false)
+      end
     end
-    state.prompt = prompt
+    turn.prompt = prompt
 
     local function apply(index)
+      if conv.closed or turn.cancelled or turn.finished then return end
       local key = order[index]
       if not key then return prompt(text, nil, true) end
       local wanted = chosen[keys[key]]
-      if key == agent.reasoning and not state.settings[key] then return apply(index + 1) end
-      if not wanted or wanted == "current" or state.settings[key] == wanted then
+      if key == agent.reasoning and not conv.settings[key] then return apply(index + 1) end
+      if not wanted or wanted == "current" or conv.settings[key] == wanted then
         return apply(index + 1)
       end
-      state.rpc:request("session/set_config_option", {
-        sessionId = state.id, configId = key, value = wanted,
+      conv.rpc:request("session/set_config_option", {
+        sessionId = conv.id, configId = key, value = wanted,
       }, function(result, err)
+        if conv.closed or turn.cancelled or turn.finished then return end
         if err then return finish("failed", problem(name, err)) end
-        configure(state, result.configOptions)
-        if state.settings[key] ~= wanted then
+        configure(conv, result.configOptions)
+        if conv.settings[key] ~= wanted then
           return finish("failed", name .. " did not accept " .. key .. " · " .. wanted)
         end
         apply(index + 1)
       end)
     end
 
+    if reusable then
+      return apply(1)
+    end
     run:progress("connecting")
-    start(state, cwd, native_id, integration and integration.server,
+    start(conv, cwd, native_id, integration and integration.server, instructions,
       function() apply(1) end, function(reason) finish("failed", reason) end)
   end
 

@@ -204,6 +204,7 @@ headless!(
     "runtime/tests/headless/document_search_edges.lua"
 );
 headless!(conversation_history, "runtime/tests/headless/history.lua");
+headless!(history_pages, "runtime/tests/headless/history_pages.lua");
 headless!(history_review, "runtime/tests/headless/history_review.lua");
 headless!(links, "runtime/tests/headless/links.lua");
 headless!(mounts, "runtime/tests/headless/mounts.lua");
@@ -218,6 +219,40 @@ headless!(document_lists, "runtime/tests/headless/document_lists.lua");
 headless!(rows, "runtime/tests/headless/rows.lua");
 headless!(worktrunk, "runtime/tests/headless/worktrunk.lua");
 headless!(example, "examples/headless.lua");
+
+#[test]
+fn epic_motions_leave_conversation_history_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let config = dir.path().join("epic.lua");
+    fs::write(&config, "naive.pack.add('naive.epic')").unwrap();
+    let output = dev(
+        dir.path(),
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "run",
+            root.join("runtime/tests/headless/epic_latency.lua")
+                .to_str()
+                .unwrap(),
+        ],
+    );
+    for pane in ["epic", "conversation"] {
+        let mut lines = output
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>());
+        let timing = lines.find(|fields| fields.first() == Some(&pane)).unwrap();
+        assert_eq!(timing[3], "50", "{output}");
+        let counts = lines
+            .find(|fields| fields.first().is_some_and(|name| name.ends_with("_counts")))
+            .unwrap();
+        assert_eq!(counts[1], "0", "{output}");
+        if pane == "epic" {
+            assert_eq!(counts[2], "0", "{output}");
+        }
+        assert_eq!(counts[3], "0", "{output}");
+    }
+}
 
 #[test]
 fn epics_follow_their_tasks_and_share_notes() {

@@ -9,7 +9,7 @@ function M.position(win)
   if cursor and start then
     label = ("turns %d–%d"):format(math.min(start, cursor), math.max(start, cursor))
   elseif cursor then
-    label = "reading · turn " .. cursor
+    label = "turn " .. cursor
   elseif win.following == false then
     label = "reading"
   end

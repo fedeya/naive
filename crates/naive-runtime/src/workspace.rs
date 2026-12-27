@@ -50,6 +50,7 @@ fn window_snapshot(
     snapshot.set("resource", Resource::get(lua, app, view.resource)?)?;
     if matches!(view.resource, ResourceId::Conversation(_)) {
         snapshot.set("following", view.anchor.is_none())?;
+        snapshot.set("saved_turn", view.anchor.map(|a| a.turn + 1))?;
     }
     snapshot.set("zoomed", view.zoomed)?;
     snapshot.set("floating", view.floating)?;
@@ -111,8 +112,9 @@ pub(crate) struct Scene {
     panes: Vec<Pane>,
     footers: HashMap<PanelId, naive_ui::StyledText>,
     rows_dirty: bool,
+    reader_dirty: Option<PanelId>,
     data_dirty: bool,
-    observed: Vec<(PanelId, u64, u64)>,
+    observed: Vec<(PanelId, u64, u64, usize)>,
     /// The focused window that the visible separators were drawn for.
     split_focus: Option<PanelId>,
     /// Labels by slot, and the sessions they were computed for.
@@ -178,10 +180,17 @@ impl Scene {
             | Msg::Terminal(_)
             | Msg::Wake
             | Msg::StorageFailed => {}
-            Msg::Command(Command::ReaderAction(..)) => self.rows_dirty = true,
+            Msg::Command(Command::ReaderAction(panel, ..)) => {
+                self.reader_dirty =
+                    (!self.rows_dirty || self.reader_dirty == Some(*panel)).then_some(*panel);
+                self.rows_dirty = true;
+            }
             Msg::Command(
                 Command::SelectItem(..) | Command::ScrollList(..) | Command::FocusPanel(_),
-            ) => self.rows_dirty = true,
+            ) => {
+                self.reader_dirty = None;
+                self.rows_dirty = true;
+            }
             _ => self.size = None,
         }
     }
@@ -703,6 +712,7 @@ impl Scene {
             self.span_actions.insert(source.id, actions);
             self.footers.insert(source.id, text);
             if used != source.bounds.height {
+                self.reader_dirty = None;
                 self.rows_dirty = true;
             }
             self.sources[j].bounds.height = height - used;
@@ -710,16 +720,32 @@ impl Scene {
             self.sources[i].bounds.height = used;
         }
 
-        let mut jobs = Vec::<(Function, Vec<u16>)>::new();
+        let requested = if let Some(panel) = self.reader_dirty {
+            let Some(doc) = self.document(panel) else {
+                return Ok(());
+            };
+            let Some(callback) = doc.node.get::<Option<Function>>("prepare")? else {
+                return Ok(());
+            };
+            Some(callback)
+        } else {
+            None
+        };
+        let mut jobs = Vec::<(Function, Vec<u16>, Vec<Table>)>::new();
         for source in &self.sources {
             if let Some(doc) = &source.document
                 && let Some(f) = doc.node.get::<Option<Function>>("prepare")?
+                && requested.as_ref().is_none_or(|job| job == &f)
             {
                 let width = doc.inner(source.bounds)?.0.width;
-                if let Some((_, widths)) = jobs.iter_mut().find(|(job, _)| job == &f) {
+                let view = lua.create_table()?;
+                view.set("key", doc.key.as_str())?;
+                view.set("height", source.bounds.height)?;
+                if let Some((_, widths, views)) = jobs.iter_mut().find(|(job, _, _)| job == &f) {
                     widths.push(width);
+                    views.push(view);
                 } else {
-                    jobs.push((f, vec![width]));
+                    jobs.push((f, vec![width], vec![view]));
                 }
             }
         }
@@ -730,8 +756,8 @@ impl Scene {
             let render = lua.create_function(|lua, (f, args): (Function, mlua::MultiValue)| {
                 rendering(lua, || f.call::<mlua::MultiValue>(args))
             })?;
-            for (job, widths) in jobs {
-                job.call::<()>((widths, &render))?;
+            for (job, widths, views) in jobs {
+                job.call::<()>((widths, &render, views))?;
             }
             lent.get::<Function>("finish_buffers")?.call::<()>(())
         })
@@ -739,9 +765,22 @@ impl Scene {
 
     fn render(&mut self, lua: &Lua, app: &mut App) -> Result<()> {
         app.reconcile_focus(self.sources.iter().map(|s| s.id));
-        if self.data_dirty && !self.rows_dirty && self.panes.len() == self.sources.len() {
+        if (self.reader_dirty.is_some() || self.data_dirty && !self.rows_dirty)
+            && self.panes.len() == self.sources.len()
+        {
+            let group = self
+                .reader_dirty
+                .and_then(|id| self.document(id))
+                .map(|d| d.node.get::<Option<Function>>("prepare"))
+                .transpose()?
+                .flatten();
             for (source, pane) in self.sources.iter_mut().zip(&mut self.panes) {
-                if let Some(doc) = &mut source.document {
+                let Some(doc) = &mut source.document else {
+                    continue;
+                };
+                if self.reader_dirty.is_none_or(|id| id == source.id)
+                    || group.is_some() && doc.node.get::<Option<Function>>("prepare")? == group
+                {
                     pane.document = Some(doc.render(lua, app, source.id, source.bounds)?);
                 }
             }
@@ -1137,11 +1176,14 @@ impl Workspace for Runtime {
             scene.terminal_revision = app.terminal_revision();
             scene.size = None;
         }
-        if scene.observed.iter().any(|&(id, revision, history)| {
-            app.window_session(id)
-                .is_some_and(|s| s.revision != revision || s.history_revision != history)
-        }) {
-            scene.data_dirty = true;
+        for &(id, revision, history, turns) in &scene.observed {
+            if let Some(session) = app.window_session(id) {
+                if session.turns.len() != turns {
+                    scene.size = None;
+                }
+                scene.data_dirty |=
+                    session.revision != revision || session.history_revision != history;
+            }
         }
         if scene.size != size
             || ((scene.data_dirty || scene.rows_dirty) && !scene.sources.is_empty())
@@ -1150,6 +1192,12 @@ impl Workspace for Runtime {
             let lua = &self.lua;
             let previous = lua.remove_app_data::<Lists>();
             let result = (|| -> Result<()> {
+                if scene.size != size
+                    || scene.data_dirty
+                    || scene.panes.len() != scene.sources.len()
+                {
+                    scene.reader_dirty = None;
+                }
                 scene.data_dirty &= scene.size == size;
                 let mut layout = (scene.size != size)
                     .then(|| rendering(lua, || scene.rebuild(lua, app, width, height, self.cell)))
@@ -1157,14 +1205,31 @@ impl Workspace for Runtime {
                 scene.prepare(lua, &self.lent, app)?;
                 rendering(lua, || scene.render(lua, app))?;
                 let focused = app.panels.owner(app.panel());
-                if before != app.current().map(|s| s.id)
+                let mut staged = None;
+                for doc in scene.sources.iter().filter_map(|s| s.document.as_ref()) {
+                    if doc.frame.get::<bool>("reflow")? {
+                        let views = match &staged {
+                            Some(views) => views,
+                            None => staged.insert(lua.create_table()?),
+                        };
+                        views.set(doc.key.as_str(), &doc.frame)?;
+                    }
+                }
+                if staged.is_some()
+                    || before != app.current().map(|s| s.id)
                     || scene.split_focus.is_some_and(|seen| seen != focused)
                 {
-                    layout = Some(rendering(lua, || {
-                        scene.rebuild(lua, app, width, height, self.cell)
-                    })?);
-                    scene.prepare(lua, &self.lent, app)?;
-                    rendering(lua, || scene.render(lua, app))?;
+                    scene.reader_dirty = None;
+                    self.lent.set("staged_readers", staged)?;
+                    let next = (|| -> Result<Table> {
+                        let ctx =
+                            rendering(lua, || scene.rebuild(lua, app, width, height, self.cell))?;
+                        scene.prepare(lua, &self.lent, app)?;
+                        rendering(lua, || scene.render(lua, app))?;
+                        Ok(ctx)
+                    })();
+                    self.lent.set("staged_readers", Value::Nil)?;
+                    layout = Some(next?);
                 }
                 let token = lua.create_table()?;
                 if layout.is_some() || scene.sources.iter().any(|s| s.document.is_some()) {
@@ -1192,9 +1257,9 @@ impl Workspace for Runtime {
                         })
                         .collect();
                     lua.set_app_data(Lists { by_key, token });
-                    for source in &scene.sources {
+                    for source in &mut scene.sources {
                         if let Some((session, anchor)) =
-                            source.document.as_ref().and_then(|d| d.reading)
+                            source.document.as_mut().and_then(|d| d.reading.take())
                         {
                             app.read_window(source.id, session, anchor);
                         }
@@ -1204,14 +1269,21 @@ impl Workspace for Runtime {
                 }
                 Ok(())
             })();
+            scene.reader_dirty = None;
             scene.rows_dirty = false;
             scene.observed = scene
                 .sources
                 .iter()
                 .filter(|s| s.document.is_some())
                 .filter_map(|s| {
-                    app.window_session(s.id)
-                        .map(|session| (s.id, session.revision, session.history_revision))
+                    app.window_session(s.id).map(|session| {
+                        (
+                            s.id,
+                            session.revision,
+                            session.history_revision,
+                            session.turns.len(),
+                        )
+                    })
                 })
                 .collect();
             scene.data_dirty = false;
@@ -1918,7 +1990,10 @@ pub(super) fn lend<R>(
         )?;
         lent.set(
             "revision",
-            scope.create_function(|_, id: usize| Ok(session(id)?.revision))?,
+            scope.create_function(|_, id: usize| {
+                let s = session(id)?;
+                Ok((s.revision, s.history_revision))
+            })?,
         )?;
         let result = call();
         lent.set("sessions", Value::Nil)?;

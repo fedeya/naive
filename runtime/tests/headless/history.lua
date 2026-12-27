@@ -144,3 +144,157 @@ custom:lua([[assert(destination=="prompt#42",tostring(destination))]])
 custom:notify("append", { text = " now" })
 issue(2)
 custom:lua([[assert(destination=="message#43",tostring(destination))]])
+local boxes = naive.headless.new { width = 70, height = 24 }
+boxes:open("/work/boxes")
+boxes:lua("naive.g.hide_sidebar = true")
+for _, prompt in ipairs { "First", "Second" } do
+  boxes:submit(prompt)
+  boxes:notify("reply", { session = 1, text = "Answer" })
+end
+local grid, prompts = {}, {}
+for x, y, symbol, _, bg in boxes:cells() do
+  grid[y] = grid[y] or {}
+  grid[y][x] = bg
+  if symbol == "›" then
+    assert(x == 2, boxes:screen())
+    prompts[#prompts + 1] = y
+  end
+end
+assert(#prompts == 2 and prompts[1] == 1, boxes:screen())
+local panel, shade = grid[0][0], grid[1][1]
+assert(panel ~= shade, boxes:screen())
+for _, y in ipairs(prompts) do
+  for row = y - 1, y + 1 do
+    for x = 0, 69 do
+      assert(grid[row][x] == ((x == 0 or x == 69) and panel or shade), x .. "," .. row .. "\n" .. boxes:screen())
+    end
+  end
+  for x = 0, 69 do
+    assert(grid[y + 2][x] == panel)
+    if y > 1 then
+      assert(grid[y - 2][x] == panel)
+    end
+  end
+end
+boxes:feed("<Esc><C-k>ggyy")
+boxes:lua([[assert(naive.registers.get().text == "First", naive.registers.get().text)]])
+boxes:feed("jjyy")
+boxes:lua([[assert(naive.registers.get().text == "Second")]])
+boxes:feed("kVjy")
+boxes:lua([[assert(naive.registers.get().text == "Answer\nSecond", naive.registers.get().text)]])
+local pages = naive.headless.new { width = 80, height = 18 }
+pages:open("/work/pages")
+pages:lua([[
+  naive.g.hide_sidebar = true
+  function page()
+    return naive.ui.document_state("@window:" .. naive.windows.current().id .. ":naive.history")
+  end
+]])
+for i = 1, 16 do
+  pages:submit("Question " .. i)
+  local topic = i % 4 == 0 and "Marker" or "Topic"
+  pages:notify(
+    "reply",
+    { session = 1, text = "## " .. topic .. " " .. i .. "\n\n" .. ("Page " .. i .. " line\n"):rep(38) .. "End " .. i }
+  )
+end
+pages:lua([[
+  calls = 0
+  local blocks = naive.buffers.markdown_blocks
+  naive.buffers.markdown_blocks = function(...)
+    calls = calls + 1
+    return blocks(...)
+  end
+  naive.transcript.render = function(turn, view)
+    return naive.transcript.views.full(turn, view)
+  end
+]])
+pages:resize(78, 19)
+pages:lua([[assert(calls > 0 and calls <= 2, calls)]])
+assert(pages:screen():find("End 16"), pages:screen())
+pages:feed("<Esc><C-k>gg")
+assert(pages:screen():find("Question 1\n"), pages:screen())
+pages:feed("vit")
+pages:resize(64, 18)
+pages:feed("y")
+pages:lua([[assert(naive.registers.get().text:match("^User: Question 1\n\nAssistant: .*End 1$"))]])
+pages:feed("/Marker<CR>")
+pages:lua([[assert(page().cursor.item:match("^4/"),page().cursor.item)]])
+pages:feed("n")
+pages:lua([[assert(page().cursor.item:match("^8/"),page().cursor.item)]])
+pages:feed("N")
+pages:lua([[assert(page().cursor.item:match("^4/"),page().cursor.item)]])
+pages:feed("?Topic 2<CR>yit")
+pages:lua(
+  [[assert(naive.registers.get().text:match("^User: Question 2\n\nAssistant: .*End 2$"),naive.registers.get().text)]]
+)
+pages:feed("yis")
+pages:lua([[
+  local text = naive.registers.get().text
+  for i = 1, 16 do
+    assert(text:find("User: Question " .. i .. "\n", 1, true), i)
+  end
+  assert(text:match("End 16$"))
+]])
+pages:feed("G")
+assert(pages:screen():find("End 16"), pages:screen())
+for _ = 1, 18 do
+  pages:scroll(32, 6, "up")
+end
+assert(pages:screen():find("Page 15 line"), pages:screen())
+
+local app = naive.headless.new { width = 70, height = 24, backend = "history" }
+app:open("/work/cursorline")
+app:lua("naive.g.hide_sidebar=true")
+app:submit("Inspect")
+app:notify("tool", { id = "read", title = "Read  cache.rs", text = "ignored" })
+app:notify("append", { text = "Plain text\n\n```lua\nprint(42)\n```" })
+app:notify("finish", {})
+app:feed("<Esc><C-k>gg")
+local active
+for _, row in ipairs { 1, 4, 6, 8 } do
+  local line, panel, prompt, code
+  for x, y, _, _, bg in app:cells() do
+    if x == 60 then
+      if y == row then
+        line = bg
+      end
+      if y == 3 then
+        panel = bg
+      end
+      if y == 0 then
+        prompt = bg
+      end
+      if y == 8 then
+        code = bg
+      end
+    end
+  end
+  active = active or line
+  assert(active and line == active and line ~= panel and line ~= prompt and (row == 8 or line ~= code))
+  local screen = app:screen()
+  for _, value in ipairs { "› Inspect", "▸ Read", "Plain text", "print(42)" } do
+    assert(screen:find(value, 1, true), screen)
+  end
+  app:feed("j")
+end
+
+local function backgrounds()
+  local rows = {}
+  for x, y, _, _, bg in app:cells() do
+    rows[y] = rows[y] or {}
+    rows[y][x] = bg
+  end
+  return rows
+end
+app:feed("gg")
+local focused = backgrounds()
+app:feed("<C-j>")
+app:lua("assert(not naive.ui.document_state('@window:' .. naive.windows.current().id .. ':naive.history').focused)")
+local idle = backgrounds()
+assert(focused[1][1] == active and focused[1][68] == active, "the line covers the prompt box and its margins")
+assert(focused[1][0] == idle[1][0] and focused[1][69] == idle[1][69], "the line stays inside the prompt box")
+for y = 0, 8 do
+  assert(idle[y][60] ~= active, "no line without the focus on row " .. y)
+end
+assert(idle[1][60] == idle[0][60] and idle[1][1] == idle[0][1], "the prompt box returns")

@@ -130,18 +130,24 @@ impl Layout {
     fn restore_top(&self, old: &Self, point: &Point) -> Option<Point> {
         let (part, start, _) = old.source.segment(point.row);
         let item = &old.parts[part].item;
-        if point.row == start
-            && item.gap > 0
-            && let Some(&i) = self.ids.get(&item.id)
-            && self.parts[i].item.gap > 0
-        {
-            return Some(self.start(self.source.segment_start(i).0));
+        if let Some(&i) = self.ids.get(&item.id) {
+            let row = point.row - start;
+            let base = self.source.segment_start(i).0;
+            if row < old.parts[part].source.first_row(0) && row < self.parts[i].source.first_row(0)
+            {
+                return Some(self.start(base + row));
+            }
+            let remaining = old.parts[part].rows.len() - row;
+            if remaining <= usize::from(item.padding_bottom.min(self.parts[i].item.padding_bottom))
+            {
+                return Some(self.start(base + self.parts[i].rows.len() - remaining));
+            }
         }
         self.restore(old, point)
     }
     fn first(&self, id: &str) -> Option<Point> {
         let i = *self.ids.get(id)?;
-        Some(self.start(self.source.segment_start(i).0 + usize::from(self.parts[i].item.gap)))
+        Some(self.start(self.source.segment_start(i).0 + self.parts[i].source.first_row(0)))
     }
 }
 
@@ -296,10 +302,11 @@ pub(super) struct Pending {
     reveal_line: bool,
     folds: HashMap<String, bool>,
     follow: Option<bool>,
-    destination: Option<(String, String, usize)>,
+    destination: Option<(String, Option<String>, usize)>,
 }
 
 pub(super) struct Reader {
+    explicit: bool,
     pub(super) layout: Rc<Layout>,
     pub(super) state: Motion,
     pub(super) top: Option<Point>,
@@ -424,9 +431,12 @@ impl Reader {
                 moved = true
             }
         }
-        let destination = pending
-            .and_then(|p| p.destination.as_ref())
-            .and_then(|(item, line, byte)| layout.locate(item, line, *byte, 0));
+        let destination = pending.and_then(|p| p.destination.as_ref()).and_then(
+            |(item, line, byte)| match line {
+                Some(line) => layout.locate(item, line, *byte, 0),
+                None => layout.first(item),
+            },
+        );
         moved |= destination.is_some();
         let mut target = destination.or(jump
             .map(|j| j.get::<Option<String>>("item"))
@@ -494,10 +504,17 @@ impl Reader {
             {
                 mark = None
             }
+            let tail = || {
+                let padding = layout
+                    .parts
+                    .last()
+                    .map_or(0, |p| usize::from(p.item.padding_bottom));
+                layout.start(count - 1 - padding)
+            };
             let mut pos = if follow {
                 mark = None;
                 start = last;
-                layout.start(count - 1)
+                tail()
             } else if let Some(t) = target {
                 if top_offset.is_some() {
                     start = t.row.min(last);
@@ -531,7 +548,10 @@ impl Reader {
             }
             let before_wheel = start;
             start = start.saturating_add_signed(wheel).min(last);
-            if start != before_wheel {
+            if wheel > 0 && start == last && initial == Some(true) && mark.is_none() {
+                follow = true;
+                pos = tail();
+            } else if start != before_wheel {
                 follow = false;
             }
             if reveal.is_some() || mark.is_some() && (scrolling || !moved && scrolled) {
@@ -595,6 +615,7 @@ impl Reader {
             height,
             follow,
             initial,
+            explicit: !follow && (moved || wheel == 0 && old.is_some_and(|r| r.explicit)),
             scrolled: scrolling,
             folds,
             navigation,
@@ -624,6 +645,7 @@ impl Reader {
         )?;
         t.set("shape", self.state.shape.map(name))?;
         t.set("find", self.state.find.map(|(d, c)| format!("{d}{c}")))?;
+        t.set("explicit", self.explicit)?;
         t.set("moved", self.moved)?;
         t.set("follow", self.follow)?;
         t.set("rows", self.layout.source.rows())?;
@@ -752,7 +774,11 @@ impl UserData for Reader {
                 r.pending.motion = Some(motion)
             }
             if let Some(p) = t.get::<Option<Table>>("destination")? {
-                r.pending.destination = Some((p.get("item")?, p.get("line")?, p.get("byte")?));
+                r.pending.destination = Some((
+                    p.get("item")?,
+                    p.get("line")?,
+                    p.get::<Option<usize>>("byte")?.unwrap_or_default(),
+                ));
                 r.pending.center = true;
             }
             match t.get::<Value>("highlight")? {

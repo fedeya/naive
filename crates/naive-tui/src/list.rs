@@ -45,7 +45,7 @@ pub fn draw(
         nav,
         Rect::new(area.x, top.y, area.width, area.bottom() - top.y),
         list.row_height,
-        activate(&nav.selected),
+        None,
     );
     for (i, row) in list.rows.iter().enumerate() {
         let area = Rect::new(
@@ -111,20 +111,32 @@ pub(crate) fn navigation(
     nav: &naive_ui::Navigation,
     area: Rect,
     row_height: u16,
-    enter: Command,
+    document: Option<i64>,
 ) {
     let select = |key: &ItemId| Command::SelectItem(panel, key.clone());
+    let enter = match document {
+        Some(_) => Command::ListKey(panel, "<CR>".into(), document),
+        None => Command::Activate(panel, Some(nav.selected.clone())),
+    };
     hits.enter.push((panel, enter));
     for (binding, target) in [
         (Binding::Up, &nav.up),
         (Binding::Down, &nav.down),
         (Binding::FirstBlock, &nav.first),
-        (Binding::ScrollUp, &nav.half_page_up),
-        (Binding::ScrollDown, &nav.half_page_down),
-        (Binding::PageUp, &nav.page_up),
-        (Binding::PageDown, &nav.page_down),
     ] {
         hits.bindings.push((panel, binding, select(target)));
+    }
+    for (binding, target, keys) in [
+        (Binding::ScrollUp, &nav.half_page_up, "<C-u>"),
+        (Binding::ScrollDown, &nav.half_page_down, "<C-d>"),
+        (Binding::PageUp, &nav.page_up, "<C-b>"),
+        (Binding::PageDown, &nav.page_down, "<C-f>"),
+    ] {
+        let command = match document {
+            Some(_) => Command::ListKey(panel, keys.into(), document),
+            None => select(target),
+        };
+        hits.bindings.push((panel, binding, command));
     }
     let wheel = |direction: isize| {
         let height = area.height;

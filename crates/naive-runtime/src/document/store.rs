@@ -83,7 +83,10 @@ pub(super) struct Item {
     pub has_media: bool,
     pub folded: bool,
     pub foldable: bool,
+    pub deferred: usize,
     pub gap: u8,
+    pub padding_top: u8,
+    pub padding_bottom: u8,
     pub code: bool,
     pub end_byte: usize,
     pub expanded: Option<Box<SourceLine>>,
@@ -95,7 +98,7 @@ pub(super) struct Item {
 }
 
 impl Item {
-    /// Compare everything but the lines.
+    /// Compare content settings independently of decorative spacing.
     pub fn same_settings(&self, other: &Self) -> bool {
         let Self {
             id,
@@ -107,7 +110,10 @@ impl Item {
             has_media: _,
             folded,
             foldable,
-            gap,
+            deferred,
+            gap: _,
+            padding_top: _,
+            padding_bottom: _,
             code,
             expanded,
             words,
@@ -117,11 +123,11 @@ impl Item {
             leaf,
         } = self;
         *id == other.id
+            && *deferred == other.deferred
             && *parent == other.parent
             && *table == other.table
             && *folded == other.folded
             && *foldable == other.foldable
-            && *gap == other.gap
             && *code == other.code
             && *expanded == other.expanded
             && *words == other.words
@@ -183,6 +189,7 @@ pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
     t.set("parent", item.parent.as_deref())?;
     t.set("code", item.code)?;
     t.set("end_byte", item.end_byte)?;
+    t.set("line_count", item.lines.len())?;
     t.set("block", Block(item))?;
     Ok(t)
 }
@@ -202,6 +209,23 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         }
         return Ok(Rc::clone(&block.0));
     }
+    if let Some(count) = t.get::<Option<usize>>("deferred")? {
+        if count == 0 || t.contains_key("lines")? || t.contains_key("parent")? {
+            return Err(Error::runtime("expected a nonempty deferred page range"));
+        }
+        return Ok(Rc::new(Item {
+            id: id(&t)?.into(),
+            deferred: count,
+            lines: vec![SourceLine {
+                id: "1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+    }
+    let gap = t.get::<Option<u8>>("gap")?.unwrap_or_default();
+    let padding_top = t.get::<Option<u8>>("padding_top")?.unwrap_or_default();
+    let padding_bottom = t.get::<Option<u8>>("padding_bottom")?.unwrap_or_default();
     if let Some(markdown) = t.get::<Option<mlua::LuaString>>("markdown_table")? {
         if t.contains_key("lines")?
             || t.contains_key("gutter")?
@@ -218,6 +242,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         {
             let old = &store.items[i];
             if old.parent == parent
+                && (old.gap, old.padding_top, old.padding_bottom)
+                    == (gap, padding_top, padding_bottom)
                 && old
                     .table
                     .as_ref()
@@ -229,7 +255,10 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         let (block, lines) = super::table::TableBlock::parse(&text)?;
         return Ok(Rc::new(Item {
             ready: None,
-            gap: 0,
+            deferred: 0,
+            gap,
+            padding_top,
+            padding_bottom,
             code: false,
             end_byte: 0,
             expanded: None,
@@ -368,9 +397,12 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
     Ok(Rc::new(Item {
         ready: None,
         code: false,
+        deferred: 0,
         end_byte: 0,
         expanded,
-        gap: t.get::<Option<u8>>("gap")?.unwrap_or_default(),
+        gap,
+        padding_top,
+        padding_bottom,
         id: id(&t)?.into(),
         table: None,
         lines,
@@ -572,6 +604,12 @@ impl Store {
 }
 impl UserData for Store {
     fn add_methods<M: mlua::UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("deferred", |_, s, ()| {
+            s.items.iter().try_fold(0usize, |sum, item| {
+                sum.checked_add(item.deferred)
+                    .ok_or_else(|| Error::runtime("too many deferred pages"))
+            })
+        });
         m.add_method_mut("replace", |_, s, items: Table| {
             s.commit(
                 items
@@ -589,6 +627,21 @@ impl UserData for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_ranges_keep_one_marker_until_loaded() -> Result<()> {
+        let lua = Lua::new();
+        let input: Table = lua.load(r#"return {id="logs", deferred=100000}"#).eval()?;
+        let page = parse(input.clone(), None)?;
+        assert_eq!(page.deferred, 100000);
+        assert_eq!(page.lines.len(), 1);
+        input.set("deferred", 0)?;
+        assert!(parse(input.clone(), None).is_err());
+        input.set("deferred", 1)?;
+        input.set("lines", lua.create_table()?)?;
+        assert!(parse(input, None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn prepared_items_validate_once_and_keep_their_identity() -> Result<()> {

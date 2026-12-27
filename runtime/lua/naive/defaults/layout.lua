@@ -53,8 +53,10 @@ return function(ctx, components, window)
     local read = ui.document_state("@window:" .. win.id .. ":naive.history")
     if read and read.buffer.resource == win.resource then
       local state = naive.resources.states(win.resource)[win.id]
+      if state and state.reading then state.reading(win) end
       local growth = math.max(0, ctx.height - (state and state.screen_height or ctx.height))
       win.following = read.follow or read.rows <= read.height + growth
+      if win.following then win.cursor, win.selection_start = nil, nil end
     end
   end
   status = components.statusline and components.statusline(ctx, workspace and "workspace" or nil)
