@@ -185,11 +185,13 @@ pub enum TerminalExit {
 }
 
 /// Queue PTY events before taking this snapshot. Output, resize and exit
-/// share one increasing sequence per terminal. Apply the VT checkpoint once,
+/// share one increasing sequence per terminal. Apply the Ghostty snapshot once,
 /// then skip queued events below next_seq.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TerminalSnapshot {
     pub terminal: Terminal,
+    /// Raw ghostty-vt snapshot bytes following TerminalOpened or TerminalReset.
+    /// Zero starts a blank grid when the renderable state cannot be sent.
     #[serde(deserialize_with = "TerminalSnapshot::checked")]
     pub len: u32,
     pub next_seq: u64,
@@ -204,7 +206,7 @@ impl TerminalSnapshot {
     fn checked<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
         let len = u32::deserialize(input)?;
         if len > Self::MAX_REPLAY {
-            return Err(serde::de::Error::custom("invalid terminal replay length"));
+            return Err(serde::de::Error::custom("invalid terminal snapshot length"));
         }
         Ok(len)
     }

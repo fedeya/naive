@@ -149,6 +149,10 @@ fn invalid_arguments_fail_before_entering_the_workspace() {
 #[cfg(unix)]
 mod attached {
     use super::*;
+    use ghostty_vt::{
+        TerminalOptions,
+        fmt::{Formatter, FormatterOptions},
+    };
     use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
     use std::{
         io::{Read, Write},
@@ -745,6 +749,62 @@ exec /bin/sh -c "$4"
         healthy.wait("begin-");
     }
 
+    fn screen() -> ghostty_vt::Terminal {
+        ghostty_vt::Terminal::new(TerminalOptions {
+            cols: 100,
+            rows: 24,
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    fn wait_visible(client: &Terminal, screen: &mut ghostty_vt::Terminal, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let bytes = Formatter::new(screen, FormatterOptions::new().with_trim(true))
+                .unwrap()
+                .format_alloc()
+                .unwrap();
+            let visible = String::from_utf8_lossy(&bytes);
+            if visible.contains(text) {
+                return;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(output) = client.output.recv_timeout(left) else {
+                panic!("{text:?} not visible in {visible}");
+            };
+            screen.vt_write(&output);
+        }
+    }
+
+    #[test]
+    fn hiding_an_alternate_screen_preserves_shell_output_and_scrollback() {
+        let agent = Agent::new();
+        let mut viewer = agent.open();
+        let mut grid = screen();
+        wait_visible(&viewer, &mut grid, "alpha");
+        viewer.send("\r");
+        wait_visible(&viewer, &mut grid, "Write a message");
+        viewer.send("\x1b");
+        wait_visible(&viewer, &mut grid, "NORMAL");
+        viewer.send(" t");
+        wait_visible(&viewer, &mut grid, "TERMINAL");
+        viewer.send("python3 -c 'for i in range(40): print(\"history-%02d\" % i)'\r");
+        wait_visible(&viewer, &mut grid, "history-39");
+        viewer.send(
+            "printf '\\033[?1049h\\033[Heditor-%s' active; read -r line; printf '\\033[?1049l'\r",
+        );
+        wait_visible(&viewer, &mut grid, "editor-active");
+        viewer.send("\x1b[24~");
+        wait_visible(&viewer, &mut grid, "NORMAL");
+        viewer.send(" t");
+        wait_visible(&viewer, &mut grid, "editor-active");
+        viewer.send("\r");
+        wait_visible(&viewer, &mut grid, "history-39");
+        viewer.send(&"\x1b[<64;60;10M".repeat(8));
+        wait_visible(&viewer, &mut grid, "history-10");
+    }
+
     #[test]
     fn shell_flood_keeps_viewer_and_unattached_client_responsive() {
         let agent = Agent::new();
@@ -809,39 +869,6 @@ exec /bin/sh -c "$4"
 
     #[test]
     fn storage_failure_warns_current_and_late_clients() {
-        use ghostty_vt::{
-            TerminalOptions,
-            fmt::{Formatter, FormatterOptions},
-        };
-
-        fn screen() -> ghostty_vt::Terminal {
-            ghostty_vt::Terminal::new(TerminalOptions {
-                cols: 100,
-                rows: 24,
-                ..Default::default()
-            })
-            .unwrap()
-        }
-
-        fn wait_visible(client: &Terminal, screen: &mut ghostty_vt::Terminal, text: &str) {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            loop {
-                let bytes = Formatter::new(screen, FormatterOptions::new().with_trim(true))
-                    .unwrap()
-                    .format_alloc()
-                    .unwrap();
-                let visible = String::from_utf8_lossy(&bytes);
-                if visible.contains(text) {
-                    return;
-                }
-                let left = deadline.saturating_duration_since(Instant::now());
-                let Ok(output) = client.output.recv_timeout(left) else {
-                    panic!("{text:?} not visible in {visible}");
-                };
-                screen.vt_write(&output);
-            }
-        }
-
         let agent = Agent::new();
         let mut first = agent.open();
         let mut grid = screen();

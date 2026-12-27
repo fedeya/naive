@@ -66,7 +66,13 @@ Detach as usual or close the SSH connection. Run the same command to reconnect. 
 
 Each client lays out its own panes and renders at its own size. An embedded shell or editor has one PTY grid. The last client to focus, resize or type into the pane controls its size and default colors. When it leaves, another visible pane reclaims the grid. A smaller pane clips the shared grid. Changing the grid leaves the surrounding layouts alone.
 
-Only clients showing the terminal subscribe to its output. On attach or when more than 2 MiB of output accumulates for that terminal, the daemon sends the active screen, cursor, VT modes and scrollback from its emulator. It drops older scrollback rows as needed to fit the 64 MiB frame limit. The daemon answers queries once and forwards bells and notifications to clients with hidden terminals. Restoring the screen does not repeat them.
+Only clients showing the terminal subscribe to its output. On attach the daemon sends a `TerminalOpened` reply. When more than 2 MiB of output queues for a viewer, a `TerminalReset` event replaces that backlog. Both carry a `TerminalSnapshot` header followed by `len` raw bytes in the native `ghostty-vt` 0.9.0 snapshot format. Clients decode the snapshot once and resume live VT output at `next_seq`. Use matching daemon and client builds.
+
+The snapshot preserves the primary and alternate screens, scrollback, cursor, modes, unfinished input and inline Kitty graphics. If the snapshot exceeds 64 MiB, the daemon sends the renderable state without older history pages or image pixels. If even that cannot fit or the unfinished input exceeds the 64 MiB tracking limit, a zero length tells the viewer to start with a blank grid and continue receiving output. The process and the daemon's grid survive.
+
+The pinned Rust decoder restores up to 10,000,000 bytes of Kitty images per screen. Larger images can disappear and newer images can evict older ones during restore. The decoder applies this limit before it exposes the terminal. Live output uses the usual 64 MiB per screen.
+
+The daemon answers queries once and forwards bells and notifications to clients with hidden terminals. Restoring the screen does not repeat them.
 
 ## Which workspace you get
 

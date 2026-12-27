@@ -235,7 +235,13 @@ fn terminal_attachment_orders_output_resize_and_exit() {
         panic!()
     };
     let mut header = serde_json::to_value(&snapshot).unwrap();
+    for len in [0, frame::LIMIT] {
+        header["len"] = json!(len);
+        golden::<DaemonReply>(json!({"TerminalOpened":header}));
+        golden::<DaemonEvent>(json!({"TerminalReset":header}));
+    }
     header["len"] = json!(TerminalSnapshot::MAX_REPLAY + 1);
+    assert!(serde_json::from_value::<DaemonEvent>(json!({"TerminalReset":header})).is_err());
     assert!(serde_json::from_value::<DaemonReply>(json!({"TerminalOpened":header})).is_err());
     for (event, included) in [
         (json!({"TerminalOutput":{"id":1,"seq":40,"len":2}}), true),
