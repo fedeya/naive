@@ -158,6 +158,7 @@ function lent.key_action(run, ctx, valid, finish)
     if not ctx.window then return end
   end
   local result, last = naive.commands._invoke_key(run, ctx)
+  if valid then naive.ui.redraw() end
   if not valid or valid() then
     local apply = finish(ctx.reader and ctx.reader.result or result, last)
     if apply then apply() end
@@ -170,6 +171,7 @@ function lent.key_operator(run, ctx, value)
   if not value.count then value.count, value.count_given = ctx.count, ctx.count_given end
   value.source, value.buffer, value.revision = value.text, ctx.buffer, ctx.revision
   run(value)
+  if ctx.reader then naive.ui.redraw() end
 end
 
 function lent.run_command(text)

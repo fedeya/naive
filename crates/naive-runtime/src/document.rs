@@ -1,17 +1,23 @@
-//! Private bridge from an immutable Lua layout to the shared text engine.
 use crate::modal::Grammar;
-use mlua::{AnyUserData, Lua, Result, Table, UserData};
+use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData, Value};
 use naive_client::modal::{Mode, Op, Shape};
+use naive_client::{App, ItemId, PanelId};
 use naive_ui::vim::{Cursor, Selection, Source, document::Document};
+use naive_ui::{Bounds, DocumentRow, DocumentView, Line, Navigation, SourceRow};
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use naive_ui::Span;
+use std::collections::HashMap;
+pub(crate) mod layout;
+mod reader;
+mod store;
+use reader::Reader;
+use store::Store;
+
 pub(crate) struct Resolved(pub naive_client::ModalAction);
 impl UserData for Resolved {}
-
-struct Index(Document);
-impl UserData for Index {}
 
 pub(crate) fn name(shape: Shape) -> &'static str {
     match shape {
@@ -21,37 +27,13 @@ pub(crate) fn name(shape: Shape) -> &'static str {
     }
 }
 
-fn endpoint(doc: &Document, t: &Table, key: &str) -> Result<Option<usize>> {
-    let Some(pos) = t.get::<Option<Table>>(key)? else {
+fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<Option<Table>> {
+    let doc = &reader.layout.source;
+    let Some(at) = reader.cursor() else {
         return Ok(None);
     };
-    Ok(doc.offset(
-        pos.get::<usize>("index")?.saturating_sub(1),
-        pos.get("byte")?,
-    ))
-}
-
-fn selection(doc: &Document, t: &Table, at: usize) -> Result<Option<Selection>> {
-    let shape = match t.get::<Option<String>>("shape")?.as_deref() {
-        Some("line") => Shape::Line,
-        Some("block") => Shape::Block,
-        _ => Shape::Character,
-    };
-    Ok(endpoint(doc, t, "anchor")?.map(|a| doc.visual(a, at, shape)))
-}
-
-fn input(
-    lua: &Lua,
-    grammar: &Grammar,
-    doc: &Document,
-    state: Table,
-    keys: mlua::Value,
-) -> Result<Option<Table>> {
-    let Some(at) = endpoint(doc, &state, "cursor")? else {
-        return Ok(None);
-    };
-    let mut anchor = endpoint(doc, &state, "anchor")?;
-    let mut shape = selection(doc, &state, at)?.map(|s| s.shape);
+    let mut anchor = reader.anchor();
+    let mut shape = reader.selection(at).map(|s| s.shape);
     let mode = shape.map_or(Mode::Normal, Mode::Visual);
     let cmd = match keys {
         mlua::Value::UserData(data) => data.take::<Resolved>()?.0,
@@ -66,13 +48,8 @@ fn input(
     let mut c = Cursor {
         at,
         layout: None,
-        goal: state
-            .get::<Option<usize>>("goal")?
-            .map(|g| (state.get::<bool>("display").unwrap_or(false), g)),
-        find: state.get::<Option<String>>("find")?.and_then(|s| {
-            let mut chars = s.chars();
-            Some((chars.next()?, chars.next()?))
-        }),
+        goal: reader.state.goal,
+        find: reader.state.find,
     };
     let out = lua.create_table()?;
     out.set("register", cmd.register.map(|ch| ch.to_string()))?;
@@ -101,7 +78,7 @@ fn input(
         }
         Op::Move | Op::Select | Op::Yank | Op::Operator => {
             let range = if cmd.action == Op::Yank && shape.is_some() {
-                selection(doc, &state, at)?
+                reader.selection(at)
             } else {
                 doc.resolve(&mut c, &cmd)
             };
@@ -164,122 +141,200 @@ fn input(
 pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
     lent.set("reader_keys", grammar.reader_keys())?;
     let grammar = Rc::downgrade(&grammar);
+
     lent.set(
-        "source",
-        lua.create_function(|_, ()| Ok(Index(Document::default())))?,
+        "document_store",
+        lua.create_function(|_, ()| Ok(Store::default()))?,
     )?;
+    let serial = std::cell::Cell::new(1i64);
     lent.set(
-        "wrap_source",
+        "mount_reader",
         lua.create_function(
-            |lua, (text, width, index, words): (String, usize, AnyUserData, Option<bool>)| {
-                let rows = lua.create_table()?;
-                for (offset, row) in index.borrow_mut::<Index>()?.0.append_wrapped(
-                    text,
-                    width,
-                    words.unwrap_or(false),
-                ) {
-                    let part = lua.create_table()?;
-                    part.set("byte", offset)?;
-                    part.set("text", row)?;
-                    rows.raw_push(part)?;
+            move |_, (store, old, opts): (AnyUserData, Option<AnyUserData>, Table)| {
+                let old = old.as_ref().map(|o| o.borrow::<Reader>()).transpose()?;
+                let store = store.borrow::<Store>()?;
+                let next = Reader::mount(&store, old.as_deref(), opts, serial.get())?;
+                if next.layout.token == serial.get() {
+                    serial.set(serial.get() + 1 + next.layout.source.rows() as i64)
                 }
-                Ok(rows)
+                Ok(next)
             },
         )?,
-    )?;
-    lent.set(
-        "reuse_source",
-        lua.create_function(|_, (to, from, number): (AnyUserData, AnyUserData, usize)| {
-            let source = from.borrow::<Index>()?;
-            let mut target = to.borrow_mut::<Index>()?;
-            number
-                .checked_sub(1)
-                .and_then(|i| target.0.append_indexed(&source.0, i))
-                .ok_or_else(|| mlua::Error::runtime("invalid source line"))
-        })?,
-    )?;
-    lent.set(
-        "display_byte",
-        lua.create_function(
-            |_, (index, row, byte, text): (AnyUserData, usize, usize, mlua::BorrowedStr)| {
-                let source = index.borrow::<Index>()?;
-                let Some(mut cells) = source.0.row_column(row - 1, byte) else {
-                    return Ok(None);
-                };
-                for (offset, glyph) in text.grapheme_indices(true) {
-                    if cells == 0 {
-                        return Ok(Some(offset));
-                    }
-                    cells = cells.saturating_sub(glyph.width());
-                }
-                Ok(Some(text.len()))
-            },
-        )?,
-    )?;
-    lent.set(
-        "source_byte",
-        lua.create_function(|_, (index, row, byte): (AnyUserData, usize, usize)| {
-            let source = index.borrow::<Index>()?;
-            let doc = &source.0;
-            Ok(doc.offset(row - 1, byte).map(|p| doc.position(p).1))
-        })?,
-    )?;
-    lent.set(
-        "source_offset",
-        lua.create_function(|_, (index, row, byte): (AnyUserData, usize, usize)| {
-            let source = index.borrow::<Index>()?;
-            source
-                .0
-                .checked_offset(row - 1, byte)
-                .ok_or_else(|| mlua::Error::runtime("invalid grapheme position"))
-        })?,
     )?;
     lent.set(
         "source_input",
-        lua.create_function(
-            move |lua, (index, state, keys): (AnyUserData, Table, mlua::Value)| {
-                let Some(grammar) = grammar.upgrade() else {
-                    return Ok(None);
-                };
-                input(lua, &grammar, &index.borrow::<Index>()?.0, state, keys)
-            },
-        )?,
-    )?;
-    lent.set(
-        "source_copy",
-        lua.create_function(|_, (index, state): (AnyUserData, Table)| {
-            let source = index.borrow::<Index>()?;
-            let doc = &source.0;
-            let Some(at) = endpoint(doc, &state, "cursor")? else {
+        lua.create_function(move |lua, (r, keys): (AnyUserData, Value)| {
+            let Some(grammar) = grammar.upgrade() else {
                 return Ok(None);
             };
-            Ok(selection(doc, &state, at)?.map(|s| doc.copy(&s)))
+            let reader = r.borrow::<Reader>()?;
+            input(lua, &grammar, &reader, keys)
         })?,
     )?;
-    lent.set(
-        "source_paint",
-        lua.create_function(
-            |lua, (index, state, row, focused): (AnyUserData, Table, usize, bool)| {
-                let source = index.borrow::<Index>()?;
-                let doc = &source.0;
-                let Some(at) = endpoint(doc, &state, "cursor")? else {
-                    return Ok(None);
-                };
-                let sel = selection(doc, &state, at)?;
-                let show = focused && (state.get::<bool>("column")? || sel.is_some());
-                let (cursor, marked) = doc.paint(row - 1, show.then_some(at), sel.as_ref());
-                let t = lua.create_table()?;
-                if let Some(c) = cursor {
-                    t.set("cursor", c.start)?;
-                    t.set("cursor_end", c.end)?
-                }
-                if let Some(m) = marked {
-                    t.set("start", m.start)?;
-                    t.set("end", m.end)?
-                }
-                Ok(Some(t))
-            },
-        )?,
-    )?;
     Ok(())
+}
+
+pub(crate) struct Mount {
+    pub key: String,
+    pub node: Table,
+    pub owner: Option<PanelId>,
+    pub cell: Option<(u16, u16)>,
+    pub spec: Table,
+    pub frame: Table,
+}
+impl Mount {
+    pub fn action(&self, key: &ItemId, keys: Option<&str>) -> Option<(Function, Option<Table>)> {
+        let ItemId::Integer(id) = key else {
+            return None;
+        };
+        let native = self.frame.get::<AnyUserData>("native").ok()?;
+        let index = native.borrow::<Reader>().ok()?.layout.index(*id)?;
+        let row = self
+            .frame
+            .get::<Function>("row")
+            .ok()?
+            .call::<Table>(index + 1)
+            .ok()?;
+        let callback = match keys {
+            None | Some("<CR>") => self.frame.get("activate").ok()?,
+            Some(keys) => self
+                .frame
+                .get::<Function>("input")
+                .ok()?
+                .bind(keys.to_owned())
+                .ok()?,
+        };
+        Some((callback, Some(row)))
+    }
+
+    pub fn render(
+        &mut self,
+        lua: &Lua,
+        app: &mut App,
+        id: PanelId,
+        bounds: Bounds,
+    ) -> Result<DocumentView> {
+        let opts = lua.create_table()?;
+        opts.set("width", bounds.width)?;
+        opts.set("height", bounds.height)?;
+        if let Some(state) = app.panels.get(id).and_then(|p| p.list.as_ref()) {
+            if let Some(ItemId::Integer(i)) = state.cursor {
+                opts.set("cursor", i)?
+            }
+            if let Some(ItemId::Integer(i)) = state.anchor {
+                opts.set("anchor", i)?
+            }
+            opts.set("wheel", state.wheel)?;
+        }
+        let cell = if let Some((w, h)) = self.cell {
+            let t = lua.create_table()?;
+            t.set("width", w)?;
+            t.set("height", h)?;
+            Some(t)
+        } else {
+            None
+        };
+        opts.set("cell", cell.as_ref())?;
+        self.spec = self.node.get::<Function>("_mount")?.call((
+            &self.node,
+            self.owner.map(PanelId::get),
+            self.key.as_str(),
+            opts,
+        ))?;
+        self.frame = self.spec.get("document")?;
+        let native = self.frame.get::<AnyUserData>("native")?;
+        let reader = native.borrow::<Reader>()?;
+        let layout = &reader.layout;
+        let doc = &layout.source;
+        let generation = self.frame.get("generation")?;
+        app.panels.document(
+            id,
+            generation,
+            vec![],
+            reader
+                .state
+                .cursor
+                .as_ref()
+                .map(|p| ItemId::Integer(layout.key(p.row))),
+            reader
+                .state
+                .anchor
+                .as_ref()
+                .map(|p| ItemId::Integer(layout.key(p.row))),
+        );
+        let mut view = DocumentView {
+            generation,
+            navigation: None,
+            rows: vec![],
+        };
+        let Some(at) = reader.cursor() else {
+            return Ok(view);
+        };
+        let top = reader.top.as_ref().map_or(0, |p| p.row);
+        let current = doc.position(at).0;
+        let height = bounds.height as usize;
+        let key = |i: usize| ItemId::Integer(layout.key(i.min(doc.rows() - 1)));
+        let half = (height / 2).max(1);
+        app.panels
+            .place_cursor(id, key(current), current, current.saturating_sub(top));
+        view.navigation = Some(Navigation {
+            selected: key(current),
+            first: key(0),
+            last: key(doc.rows() - 1),
+            up: key(current.saturating_sub(1)),
+            down: key(current + 1),
+            half_page_up: key(current.saturating_sub(half)),
+            half_page_down: key(current + half),
+            page_up: key(current.saturating_sub(height)),
+            page_down: key(current + height),
+        });
+        let sel = reader.selection(at);
+        let show = app.panel() == id && (reader.state.column || sel.is_some());
+        let decorate = self.node.get::<Option<Function>>("decorate")?;
+        for i in top..(top + height).min(doc.rows()) {
+            let (p, r) = layout.row(i);
+            let mut line = Line {
+                spans: r.spans.clone(),
+                graphics: vec![],
+                background: None,
+            };
+            if let Some(f) = &decorate
+                && let Some(style) = f.call::<Option<Table>>((
+                    layout.point(lua, &layout.start(i))?,
+                    bounds.width,
+                    cell.as_ref(),
+                ))?
+            {
+                if (i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i))
+                    && let Some(s) = style.get::<Option<Table>>("suffix")?
+                {
+                    line.spans.push(store::span(s)?)
+                }
+                crate::workspace::placements(&style, &mut line)?;
+            }
+            let (cursor, marked) = doc.paint(i, show.then_some(at), sel.as_ref());
+            let x = |n: usize| (n + r.indent).min(bounds.width as usize) as u16;
+            let shift = |range: std::ops::Range<usize>| x(range.start)..x(range.end);
+            let mut cells = doc.cells(i);
+            for (cols, _) in &mut cells {
+                *cols = x(cols.start) as usize..x(cols.end) as usize
+            }
+            let geometry = SourceRow {
+                generation,
+                revision: layout.revision,
+                item: Rc::clone(&p.item.id),
+                line: p.item.lines[r.line].id.clone(),
+                byte: r.byte,
+                cells: cells.into(),
+            };
+            view.rows.push(DocumentRow {
+                key: key(i),
+                line,
+                geometry,
+                cursor: cursor.map(shift),
+                selection: marked.map(shift),
+            });
+        }
+        Ok(view)
+    }
 }

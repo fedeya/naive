@@ -240,6 +240,7 @@ pub struct Pane {
     pub id: PanelId,
     pub bounds: Bounds,
     pub list: Option<List>,
+    pub document: Option<DocumentView>,
     pub input: Option<InputView>,
 }
 
@@ -293,8 +294,6 @@ impl InputView {
 
 #[derive(Clone)]
 pub struct List {
-    /// Published document target for Enter, including the selection mode.
-    pub document: Option<i64>,
     pub heading: Option<String>,
     pub button: Option<String>,
     pub row_height: u16,
@@ -314,7 +313,34 @@ pub struct Row {
     pub cursor: Option<std::ops::Range<u16>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
+pub struct DocumentView {
+    pub generation: i64,
+    pub navigation: Option<Navigation>,
+    pub rows: Vec<DocumentRow>,
+}
+
+#[derive(Clone)]
+pub struct DocumentRow {
+    pub key: ItemId,
+    pub line: Line,
+    pub selection: Option<std::ops::Range<u16>>,
+    pub cursor: Option<std::ops::Range<u16>>,
+    pub geometry: SourceRow,
+}
+
+#[derive(Clone)]
+pub struct SourceRow {
+    pub generation: i64,
+    pub revision: u64,
+    pub item: Rc<str>,
+    pub line: String,
+    pub byte: usize,
+    /// Row-relative screen columns and half-open UTF-8 source intervals.
+    pub cells: Rc<[(std::ops::Range<usize>, std::ops::Range<usize>)]>,
+}
+
+#[derive(Clone, Default, PartialEq)]
 pub struct Span {
     pub text: String,
     pub style: String,

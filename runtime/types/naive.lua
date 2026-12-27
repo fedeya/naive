@@ -341,7 +341,14 @@
 ---@field gutter? {open: Naive.Span, closed?: Naive.Span, leaf?: Naive.Span}
 ---@field preview? Naive.Span Suffix on a folded one-row preview.
 
+---@class Naive.DocumentPatch
+---@field updated? Naive.DocumentItem[]
+---@field removed? string[]
+---@field moved? {id: string, index?: integer}[]
+---@field inserted? {item: Naive.DocumentItem, index?: integer}[]
+
 ---@class Naive.Document
+---@field patch fun(self: Naive.Document, base_rev: integer, ops: Naive.DocumentPatch): integer?
 ---@field key string
 ---@field resource Naive.WindowResource
 ---@field revision integer
@@ -362,6 +369,7 @@
 ---@field advance_bytes fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, bytes: integer): Naive.DocumentPosition?
 
 ---@class Naive.ReaderActions
+---@field follow fun(self: Naive.ReaderActions, enabled?: boolean): boolean
 ---@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition)
 ---@field select fun(self: Naive.ReaderActions, range: table)
 ---@field reveal fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition)
