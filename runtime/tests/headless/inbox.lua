@@ -632,3 +632,79 @@ local wrapped = draft_with(links .. ("x"):rep(80))
 local first = assert(wrapped:screen():match("@Plan end(x+)"))
 check_draft(wrapped, "gjrQ", links .. first .. "Q" .. ("x"):rep(79 - #first))
 check_draft(wrapped, "ugg0dgj", ("x"):rep(80 - #first))
+
+local paired = { "(界 (é)", "", "👩‍💻 end)", [=["one\"two"]=], "(missing" }
+local source = table.concat(paired, "\n")
+vim:lua(([[
+  local lines = {}
+  for text in (%q):gmatch("([^\n]*)\n") do
+    lines[#lines + 1] = { id = tostring(#lines + 1), text = text }
+  end
+  words:replace { { id = "pairs", lines = lines } }
+]]):format(source .. "\n"))
+local edited = draft_with(source)
+for _, client in ipairs { edited, vim } do
+  local function yank(keys, expected)
+    client:feed(keys)
+    client:lua(("local r = require('naive.objects').get(); assert(r.text == %q, r.text)"):format(expected))
+  end
+  yank("gg0f(vi(y", "é")
+  yank("gg0f)ya(", "(é)")
+  yank("2G0yi(", "界 (é)\n\n👩‍💻 end")
+  yank("3G$va(y", table.concat(paired, "\n", 1, 3))
+  yank('4G0yi"', [=[one\"two]=])
+  yank("5G0yi(", [=[one\"two]=])
+end
+check_draft(edited, "2G0di(", '()\n' .. paired[4] .. '\n(missing')
+check_draft(edited, "u", source)
+
+local function block_from_document(text, mark)
+  local draft = draft_with(text)
+  draft:lua(([[
+    local resource = naive.resources.create {
+      render = function(win) return naive.ui.document { key = "body", buffer = win.primary } end,
+    }
+    local buf = naive.buffers.get_or_create(resource, "sample")
+    buf:replace { { id = "sample", lines = { { id = "mark", text = %q .. " other" } } } }
+    naive.windows.open(buf, { split = "right" })
+    naive.keymap.set("n", "q", function(ctx) naive.windows.close(ctx.window.id) end, { buffer = buf })
+  ]]):format(mark))
+  draft:feed("gg0<C-v>yq<Esc>i<Esc>gg0")
+  return draft
+end
+
+local function check_register(client, text, kind)
+  client:lua(([[
+    local r = require("naive.objects").get()
+    assert(r.text == %q and r.kind == %q, r.kind .. " " .. r.text)
+  ]]):format(text, kind))
+end
+
+local accent = utf8.char(0x301)
+local joined = "(" .. accent .. "keep)"
+for _, put in ipairs { "p", "lP" } do
+  local draft = block_from_document("(keep)", accent)
+  check_register(draft, accent, "block")
+  check_draft(draft, put, joined)
+  for _, keys in ipairs { "di(", "yi(", "vi(<Esc>" } do
+    check_draft(draft, keys, joined)
+    check_register(draft, accent, "block")
+  end
+  check_draft(draft, "u", "(keep)")
+  check_draft(draft, "<C-r>di(", joined)
+  check_register(draft, accent, "block")
+  check_draft(draft, "vi(y", joined)
+  check_register(draft, "(" .. accent, "character")
+  check_draft(draft, "x", "keep)")
+end
+
+local emoji = block_from_document("👩💻!", utf8.char(0x200d))
+check_draft(emoji, "pvy", "👩‍💻!")
+check_register(emoji, "👩‍💻", "character")
+check_draft(emoji, "x", "!")
+
+local replace = block_from_document("(xkeep)", accent)
+check_draft(replace, "l<C-v>pdi(", joined)
+check_register(replace, accent, "block")
+check_draft(replace, "vy", joined)
+check_register(replace, "(" .. accent, "character")

@@ -2322,6 +2322,7 @@ dependencies = [
  "image",
  "limn-hl",
  "markup5ever_rcdom",
+ "memchr",
  "naive-client",
  "pulldown-cmark",
  "taffy",

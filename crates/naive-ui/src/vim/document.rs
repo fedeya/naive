@@ -93,12 +93,32 @@ impl Source for Document {
             _ => return None,
         })
     }
+    fn chunks(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = (usize, &str)> {
+        let lines = if range.is_empty() {
+            &[][..]
+        } else {
+            &self.lines[self.number(range.start)..=self.number(range.end - 1)]
+        };
+        lines.iter().map(move |line| {
+            #[cfg(test)]
+            self.reads.set(self.reads.get() + 1);
+            let start = range.start.max(line.base);
+            let end = range.end.min(line.end());
+            (start, &line.text[start - line.base..end - line.base])
+        })
+    }
     fn size(&self) -> usize {
         self.lines.last().map_or(0, Line::end)
     }
+    fn floor_boundary(&self, i: usize) -> usize {
+        if i >= self.size() {
+            return self.size();
+        }
+        let line = self.line(i);
+        line.stops[line.index(i)].0
+    }
     fn before(&self, i: usize) -> usize {
-        let l = self.line(i.saturating_sub(1));
-        l.stops[l.index(i.saturating_sub(1))].0
+        self.floor_boundary(i.saturating_sub(1))
     }
     fn after(&self, i: usize) -> usize {
         let l = self.line(i);
@@ -484,6 +504,96 @@ mod tests {
         let range = doc.resolve(&mut c, &command("row_down")).unwrap();
         assert_eq!(doc.copy(&range), "界ab");
         assert_eq!(doc.position(c.at), (1, 5));
+    }
+
+    #[test]
+    fn pair_search_stops_at_local_delimiters_and_borrows_distant_lines_once() {
+        let mut doc = Document::default();
+        doc.append("(".into(), 5);
+        for _ in 0..20_000 {
+            doc.append("x (界)".into(), 3);
+        }
+        doc.append(")".into(), 5);
+        let at = doc.lines[10_000].base;
+        assert_eq!(object(&doc, at + 3, false, '(', 1), Some((at + 3, at + 6)));
+        assert!(doc.reads.get() <= 3);
+        doc.reads.set(0);
+        assert_eq!(object(&doc, at, true, 'b', 1), Some((0, doc.size())));
+        assert!(doc.reads.get() <= doc.lines.len() + 2);
+    }
+
+    #[test]
+    fn objects_reject_cursors_inside_a_grapheme_before_slicing() {
+        for text in ["(\u{301}keep)", "(👩‍💻)", "(🇦🇷)", "(\u{600}(keep))"] {
+            let mut doc = Document::default();
+            doc.append(text.into(), 2);
+            for (start, glyph) in text.grapheme_indices(true) {
+                for at in start..start + glyph.len() {
+                    assert_eq!(text.floor_boundary(at), start);
+                    assert_eq!(doc.floor_boundary(at), start);
+                    if at != start {
+                        for around in [true, false] {
+                            assert_eq!(object(text, at, around, '(', 1), None);
+                            assert_eq!(object(&doc, at, around, '(', 1), None);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paired_objects_keep_byte_ranges_at_graphemes_and_virtual_newlines() {
+        for (marked, key, expected) in [
+            ("(a |(界) c)", '(', Some("(界)")),
+            ("(a (界|) c)", ')', Some("(界)")),
+            ("(a (界) |c)", 'b', Some("(a (界) c)")),
+            ("[(a)\n|\n👩‍💻]", ']', Some("[(a)\n\n👩‍💻]")),
+            ("{a|\n{}b}", 'B', Some("{a\n{}b}")),
+            ("<|>", '<', Some("<>")),
+            (
+                "(a (\u{301} |e\u{301} )\u{301} z)",
+                '(',
+                Some("(a (\u{301} e\u{301} )\u{301} z)"),
+            ),
+            ("(x \u{600}(|a)", '(', Some("(x \u{600}(a)")),
+            ("(x|\u{600})z)", '(', Some("(x\u{600})z)")),
+            ("(x |(y)", '(', Some("(y)")),
+            ("(before |(no end", '(', None),
+            ("(a) |(b)", '(', Some("(b)")),
+            ("(a)| (b)", '(', None),
+            ("|a)", '(', None),
+            ("(a)|", '(', None),
+            ("|", '(', None),
+            (r#""x" "a\"|b""#, '"', Some(r#""a\"b""#)),
+            (r#"'a|\\' x"#, '\'', Some(r#"'a\\'"#)),
+            ("'|a\\\nend'", '\'', None),
+            ("'a\n|end'", '\'', None),
+            ("'x' |'y'", '\'', Some("'y'")),
+            ("'x|' 'y'", '\'', Some("'x'")),
+            ("'x'| 'y'", '\'', None),
+            ("'|a'\u{301}b'", '\'', Some("'a'\u{301}b'")),
+        ] {
+            let at = marked.find('|').unwrap();
+            let text = marked.replace('|', "");
+            let mut doc = Document::default();
+            for line in text.split('\n') {
+                doc.append(line.into(), 2);
+            }
+            for around in [true, false] {
+                let want = expected.map(|pair| {
+                    let left = text.find(pair).unwrap();
+                    let trim = usize::from(!around);
+                    (left + trim, left + pair.len() - trim)
+                });
+                assert_eq!(
+                    object(text.as_str(), at, around, key, 1),
+                    want,
+                    "{marked:?}"
+                );
+                assert_eq!(object(&doc, at, around, key, 1), want, "{marked:?}");
+            }
+        }
     }
 
     #[test]
