@@ -207,6 +207,23 @@ t.it("offers paired computers before the others on the network", function()
   t.eq({ "mine tailscale · offline", "work not paired" }, rows)
 end)
 
+t.it("copies the transport even when the recipient uses a different default", function()
+  local sender = fixture()
+  sender.remote.share()
+  local copied
+  naive.clipboard.write = function(text)
+    copied = text
+  end
+  sender.dialog.keys.n.c()
+  t.eq(":connect tailscale:home.example.ts.net", copied)
+
+  local receiver = fixture()
+  receiver.remote.setup { transport = "iroh" }
+  receiver.code = "aaaa bbbb"
+  receiver.remote.connect(copied:match("^:connect (.+)$"))
+  t.eq("tailscale", receiver.remote.computers()[1].transport)
+end)
+
 t.it("shares through the chosen transport and comes back after a restart", function()
   local app = fixture()
   app.remote.share()

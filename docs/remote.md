@@ -73,7 +73,7 @@ require("naive.remote").register("name", {
 
 They run in an [action](ui.md#async-actions), so they can call `naive.system` to prepare the way. Raise an error with a reason when something fails. `connect` returns the program instead of starting it because Naive joins it to your terminal without passing every key and frame through Lua. Put secrets in `env`, since other users of a computer can read the arguments of its programs.
 
-For addresses of a transport other than Tailscale, put its name first, as in `:connect iroh:<address>`. `:share` shows the complete command.
+`:share` always includes the transport in the command, for example `:connect tailscale:desk.example.ts.net` or `:connect iroh:<address>`. If you type an address without a prefix, Naive uses your configured default transport.
 
 ### Example with iroh
 

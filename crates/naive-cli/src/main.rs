@@ -57,11 +57,7 @@ fn require_terminal() -> io::Result<()> {
 async fn shared(source: config::Source, restart: Option<String>) -> io::Result<()> {
     require_terminal()?;
     let executable = std::env::current_exe()?;
-    let shutdown = signals()?;
-    let farewell = tokio::select! {
-        farewell = daemon::attach(&source, restart.as_deref()) => farewell?,
-        result = shutdown => return result,
-    };
+    let farewell = daemon::attach(&source, restart.as_deref()).await?;
     finish(&executable, farewell)
 }
 

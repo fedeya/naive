@@ -798,6 +798,55 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn stopped_foreground_job_resumes_and_returns_the_terminal() {
+        let agent = Agent::new();
+        agent.configure(r#"
+            naive.on_client(function()
+              naive.commands.add("pausejob",function()
+                naive.system({"sh","-c","echo before-stop; read line; kill -TSTP $$; echo after-stop; read line; exit 7"},
+                  {foreground=true,timeout=5000})
+              end,"Stop a foreground job")
+            end)
+        "#);
+        let mut client = agent.open();
+        client.open_project();
+        client.send("\x03");
+        client.wait("NORMAL");
+        client.send(":pausejob\r");
+        client.wait("before-stop");
+        client.send("\r");
+        client.wait("after-stop");
+        client.send("\r");
+        client.wait("NORMAL");
+        client.send("i");
+        client.wait("INSERT");
+    }
+
+    #[test]
+    fn successful_foreground_job_leaves_background_children_running() {
+        let agent = Agent::new();
+        agent.configure(
+            r#"
+            naive.on_client(function()
+              naive.commands.add("background",function()
+                naive.system({"sh","-c","sleep 20 </dev/null >/dev/null 2>&1 & echo spawned-$!"},
+                  {foreground=true})
+              end,"Start a background process")
+            end)
+        "#,
+        );
+        let mut client = agent.open();
+        client.open_project();
+        client.send("\x03");
+        client.wait("NORMAL");
+        client.send(":background\r");
+        let pid = Agent::pid(&client, "spawned-");
+        client.wait("NORMAL");
+        assert!(Agent::alive(&pid));
+        assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    }
+
+    #[test]
     fn cancelling_foreground_jobs_ends_descendants() {
         let agent = Agent::new();
         agent.configure(
@@ -824,6 +873,19 @@ exec /bin/sh -c "$4"
             client.wait("NORMAL");
             Agent::ends(&pid);
         }
+    }
+
+    fn restored(mut nested: Terminal) {
+        assert!(nested.child.wait().unwrap().success());
+        use nix::sys::termios::LocalFlags;
+        let flags = nested._master.get_termios().unwrap().local_flags;
+        assert!(
+            flags.contains(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG),
+            "{flags:?}"
+        );
+        let cleanup: Vec<_> = nested.output.iter().flatten().collect();
+        let cleanup = String::from_utf8_lossy(&cleanup);
+        assert!(cleanup.contains("\x1b[?1049l") && cleanup.contains("\x1b[?1000l"));
     }
 
     #[test]
@@ -919,6 +981,15 @@ exec /bin/sh -c "$4"
             &mut remote_grid,
             "Restart is only available on the local computer",
         );
+        fs::write(
+            host.dir().join("bin/zoxide"),
+            "#!/bin/sh\necho /work/host-project\n",
+        )
+        .unwrap();
+        remote.send(":new\r");
+        wait_visible(&remote, &mut remote_grid, "host-project");
+        remote.send("\x03");
+        wait_visible(&remote, &mut remote_grid, "NORMAL");
         remote.send(":second\r");
         wait_visible(&remote, &mut remote_grid, "INSERT");
         remote.paste("privatedraft");
@@ -985,17 +1056,13 @@ exec /bin/sh -c "$4"
         control.send(":restart\r");
         back(&mut nested);
         enter(&mut nested);
+        control.wait("NORMAL");
+        enter(&mut control);
+        let pid = nix::unistd::Pid::from_raw(control.child.process_id().unwrap() as i32);
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+        restored(control);
         laptop.stop(true);
-        assert!(nested.child.wait().unwrap().success());
-        use nix::sys::termios::LocalFlags;
-        let flags = nested._master.get_termios().unwrap().local_flags;
-        assert!(
-            flags.contains(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG),
-            "{flags:?}"
-        );
-        let cleanup: Vec<_> = nested.output.iter().flatten().collect();
-        let cleanup = String::from_utf8_lossy(&cleanup);
-        assert!(cleanup.contains("\x1b[?1049l") && cleanup.contains("\x1b[?1000l"));
+        restored(nested);
         local.send(":revoke\r");
         wait_visible(&local, &mut grid, "Removed laptop");
         again.wait("Disconnected from Office");

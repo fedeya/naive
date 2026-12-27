@@ -40,14 +40,14 @@ function M.scratch(backend, options)
   naive.sessions.create({ cwd = path, backend = backend, options = options })
 end
 
----Use a program that prints one path per line. Its absence is not an error.
+---Run a program on the workspace host that prints one path per line. Its absence is not an error.
 ---@param command string[]
----@param opts? Naive.ProcessOptions
+---@param opts? {cwd?: string, env?: table<string, string>, stdin?: string, timeout?: integer}
 ---@return Naive.ProjectSource
 function M.command(command, opts)
   opts = opts or { cwd = "/", timeout = 2000 }
   return function(done)
-    naive.system(command, opts, function(result)
+    naive.host.system(command, opts, function(result)
       ---@type string[]
       local paths = {}
       for path in result.stdout:gmatch("[^\r\n]+") do paths[#paths + 1] = path end

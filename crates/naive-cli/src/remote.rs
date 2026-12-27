@@ -101,12 +101,12 @@ pub async fn connect(source: Source, host: String) -> io::Result<()> {
     let mut config = source.load_scoped(Role::Client, true)?;
     let target = resolve(&mut config.runtime, host).await?;
     let stream = naive_remote::connect(&data, &target).await?;
-    tokio::select! {
-        result = crate::signals()? => result,
-        result = crate::workspace::client::attach(stream, || Ok(config), None, None) => match result {
-            Ok(Some(naive_tui::Farewell::Bye(_))) => Ok(()),
-            Ok(_) => Err(io::Error::other("Remote workspace disconnected")),
-            Err(error) => Err(io::Error::other(format!("Disconnected from {} · {error}", target.name))),
-        }
+    match crate::workspace::client::attach(stream, || Ok(config), None, None).await {
+        Ok(Some(naive_tui::Farewell::Bye(_))) => Ok(()),
+        Ok(_) => Err(io::Error::other("Remote workspace disconnected")),
+        Err(error) => Err(io::Error::other(format!(
+            "Disconnected from {} · {error}",
+            target.name
+        ))),
     }
 }

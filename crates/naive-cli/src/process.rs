@@ -46,6 +46,7 @@ pub struct Job {
 struct Terminal {
     owner: nix::unistd::Pid,
     modes: nix::sys::termios::Termios,
+    changes: tokio::signal::unix::Signal,
 }
 
 #[cfg(unix)]
@@ -54,15 +55,61 @@ impl Terminal {
         Ok(Self {
             owner: nix::unistd::tcgetpgrp(io::stdin())?,
             modes: nix::sys::termios::tcgetattr(io::stdin())?,
+            changes: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?,
         })
     }
 
     fn give_to(&self, group: &Group) -> io::Result<()> {
-        let pid = group
-            .0
-            .ok_or_else(|| io::Error::other("Missing child PID"))?;
-        nix::unistd::tcsetpgrp(io::stdin(), nix::unistd::Pid::from_raw(pid as i32))?;
+        let pid = nix::unistd::Pid::from_raw(group.pid()?.as_raw_pid());
+        nix::unistd::tcsetpgrp(io::stdin(), pid)?;
         group.signal(rustix::process::Signal::CONT);
+        Ok(())
+    }
+
+    fn reclaim(&self) -> io::Result<()> {
+        use nix::sys::{
+            signal::{SigSet, SigmaskHow, Signal},
+            termios::{SetArg, tcsetattr},
+        };
+        let mut mask = SigSet::empty();
+        mask.add(Signal::SIGTTOU);
+        let old = mask.thread_swap_mask(SigmaskHow::SIG_BLOCK)?;
+        let result = nix::unistd::tcsetpgrp(io::stdin(), self.owner)
+            .and_then(|()| tcsetattr(io::stdin(), SetArg::TCSANOW, &self.modes));
+        old.thread_set_mask()?;
+        Ok(result?)
+    }
+
+    async fn wait(&mut self, child: &mut Child, group: &Group) -> io::Result<ExitStatus> {
+        loop {
+            tokio::select! {
+                status = child.wait() => return status,
+                Some(()) = self.changes.recv() => self.resume_stopped(group)?,
+            }
+        }
+    }
+
+    fn resume_stopped(&self, group: &Group) -> io::Result<()> {
+        use nix::sys::{
+            signal::{Signal, raise},
+            termios::{SetArg, tcgetattr, tcsetattr},
+        };
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+        let opts = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG;
+        let status = match waitid(WaitId::Pid(group.pid()?), opts) {
+            Ok(Some(status)) if status.stopped() => status,
+            Ok(_) | Err(rustix::io::Errno::CHILD) => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        if status.stopping_signal() == Some(Signal::SIGTSTP as i32) {
+            let modes = tcgetattr(io::stdin())?;
+            self.reclaim()?;
+            raise(Signal::SIGTSTP)?;
+            tcsetattr(io::stdin(), SetArg::TCSANOW, &modes)?;
+            self.give_to(group)?;
+        } else {
+            group.signal(rustix::process::Signal::CONT);
+        }
         Ok(())
     }
 }
@@ -70,17 +117,7 @@ impl Terminal {
 #[cfg(unix)]
 impl Drop for Terminal {
     fn drop(&mut self) {
-        use nix::sys::{
-            signal::{SigSet, SigmaskHow, Signal},
-            termios::{SetArg, tcsetattr},
-        };
-        let mut mask = SigSet::empty();
-        mask.add(Signal::SIGTTOU);
-        if let Ok(old) = mask.thread_swap_mask(SigmaskHow::SIG_BLOCK) {
-            let _ = nix::unistd::tcsetpgrp(io::stdin(), self.owner);
-            let _ = tcsetattr(io::stdin(), SetArg::TCSANOW, &self.modes);
-            let _ = old.thread_set_mask();
-        }
+        let _ = self.reclaim();
     }
 }
 
@@ -104,11 +141,11 @@ impl Job {
         cancel: oneshot::Receiver<()>,
     ) -> io::Result<ExitStatus> {
         #[cfg(unix)]
-        let terminal = Terminal::save()?;
+        let mut terminal = Terminal::save()?;
         if report.is_some() {
             command.stderr(Stdio::piped());
         }
-        let (group, mut child) = spawn_group(command).await?;
+        let (mut group, mut child) = spawn_group(command).await?;
         #[cfg(unix)]
         terminal.give_to(&group)?;
         let pipe = child.stderr.take();
@@ -118,11 +155,22 @@ impl Job {
             }
             io::Result::Ok(())
         };
-        let wait = async move {
+        let wait = async {
+            #[cfg(unix)]
+            let exit = terminal.wait(&mut child, &group);
+            #[cfg(not(unix))]
+            let exit = child.wait();
             tokio::select! {
-                status = child.wait() => return status,
+                biased;
                 _ = cancel => {}
                 _ = done.closed() => {}
+                status = exit => {
+                    let status = status?;
+                    if status.code().is_some() {
+                        group.0 = None;
+                    }
+                    return Ok(status);
+                }
             }
             group.terminate();
             match timeout(GRACE, child.wait()).await {
@@ -265,9 +313,16 @@ struct Group(Option<u32>);
 
 impl Group {
     #[cfg(unix)]
+    fn pid(&self) -> io::Result<rustix::process::Pid> {
+        self.0
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw)
+            .ok_or_else(|| io::Error::other("Missing child PID"))
+    }
+
+    #[cfg(unix)]
     fn signal(&self, signal: rustix::process::Signal) {
-        let id = self.0.and_then(|id| i32::try_from(id).ok());
-        if let Some(id) = id.and_then(rustix::process::Pid::from_raw) {
+        if let Ok(id) = self.pid() {
             let _ = rustix::process::kill_process_group(id, signal);
         }
     }

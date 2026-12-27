@@ -502,7 +502,7 @@ local function share(name, port)
   if type(result) ~= "string" then
     error("transport " .. name .. " returned no address", 0)
   end
-  address = (name == "tailscale" and "" or name .. ":") .. result .. (port == default_port and "" or ":" .. port)
+  address = name .. ":" .. result .. (port == default_port and "" or ":" .. port)
 end
 
 local function issue()

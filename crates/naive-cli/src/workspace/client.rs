@@ -243,10 +243,12 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             };
         }
     };
+    let shutdown = crate::signals()?;
     crate::attach::attach(console, jobs, async {
         tokio::select! {
             biased;
             result = ui => result,
+            result = shutdown => { result?; Ok(Some(Farewell::Bye(String::new()))) }
             result = connection => { result?; Err(other("Naive stopped unexpectedly")) }
         }
     })
