@@ -1,7 +1,9 @@
 //! Literal search over an indexed projection. Matches start and end at grapheme
 //! boundaries and never cross a line or a table cell.
+use super::Source;
 use super::document::{Document, Located};
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pattern {
@@ -65,6 +67,19 @@ impl Pattern {
         (wanted.as_slice().is_empty() && !text.is_empty()).then_some(text.len())
     }
 
+    /// Whether the label of a media line has a match between graphemes.
+    fn labels(&self, alt: &str) -> bool {
+        let edges: Vec<usize> = alt
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain([alt.len()])
+            .collect();
+        let edge = |i: usize| edges.binary_search(&i).is_ok();
+        self.within(alt, 0..alt.len())
+            .filter(|&i| edge(i))
+            .any(|i| self.length(&alt[i..]).is_some_and(|n| edge(i + n)))
+    }
+
     /// A source character supplies at least one folded character.
     fn reach(&self) -> usize {
         self.chars.len() * 4
@@ -83,11 +98,7 @@ impl Document {
         let base = line.start();
         let label = line
             .label()
-            .is_some_and(|alt| {
-                pattern
-                    .within(alt, 0..alt.len())
-                    .any(|i| pattern.length(&alt[i..]).is_some())
-            })
+            .is_some_and(|alt| pattern.labels(alt))
             .then_some(base..base);
         let text = line.source();
         let limit = |p: usize| p.clamp(base, base + text.len()) - base;
@@ -99,20 +110,33 @@ impl Document {
                 let end = start + pattern.length(&text[start..])?;
                 (line.boundary(base + start)
                     && line.boundary(base + end)
-                    && !(start..end).any(|at| self.separator(&line, base + at)))
+                    && !(start..end).any(|at| self.separator(&line, base + at))
+                    && (start..end).any(|at| self.visible(base, base + at)))
                 .then_some(base + start..base + end)
             }))
     }
 
-    fn step(&self, at: usize, pattern: &Pattern, backward: bool) -> Option<Range<usize>> {
-        let here = self.number(at);
+    /// Whether a byte of the line at `base` has columns. Compact tables omit
+    /// the header row and any row can lose cells that do not fit.
+    fn visible(&self, base: usize, at: usize) -> bool {
+        self.mapped_cells(self.row(at)).is_none_or(|cells| {
+            cells
+                .iter()
+                .any(|(cols, bytes)| !cols.is_empty() && bytes.contains(&(at - base)))
+        })
+    }
+
+    /// The nearest match that starts at or after `from`, or before it when
+    /// searching backward. Continue past an end of the document.
+    fn step(&self, from: usize, pattern: &Pattern, backward: bool) -> Option<Range<usize>> {
+        let here = self.number(from.min(self.size()));
         let whole = 0..usize::MAX;
         if backward {
             let scan = |n, within| {
                 self.line_matches(self.logical(n), within, pattern)
                     .next_back()
             };
-            scan(here, 0..at)
+            scan(here, 0..from)
                 .or_else(|| (0..here).rev().find_map(|n| scan(n, whole.clone())))
                 .or_else(|| {
                     (here..self.lines())
@@ -121,7 +145,7 @@ impl Document {
                 })
         } else {
             let scan = |n, within| self.line_matches(self.logical(n), within, pattern).next();
-            scan(here, at + 1..usize::MAX)
+            scan(here, from..usize::MAX)
                 .or_else(|| (here + 1..self.lines()).find_map(|n| scan(n, whole.clone())))
                 .or_else(|| (0..=here).find_map(|n| scan(n, whole.clone())))
         }
@@ -136,9 +160,22 @@ impl Document {
         backward: bool,
         count: usize,
     ) -> Option<(Range<usize>, bool)> {
-        let mut seen = vec![self.step(at, pattern, backward)?];
+        self.find_from(at + usize::from(!backward), pattern, backward, count)
+    }
+
+    /// Like `find`, from the boundary before the offset `from`. A match that
+    /// starts there comes first going forward and last going backward.
+    pub fn find_from(
+        &self,
+        from: usize,
+        pattern: &Pattern,
+        backward: bool,
+        count: usize,
+    ) -> Option<(Range<usize>, bool)> {
+        let mut seen = vec![self.step(from, pattern, backward)?];
         while seen.len() < count {
-            let next = self.step(seen.last()?.start, pattern, backward)?;
+            let last = seen.last()?.start;
+            let next = self.step(last + usize::from(!backward), pattern, backward)?;
             if next.start == seen[0].start {
                 return Some((seen.swap_remove((count - 1) % seen.len()), true));
             }
@@ -146,9 +183,9 @@ impl Document {
         }
         let found = seen.pop()?;
         let wrapped = if backward {
-            found.start >= at
+            found.start >= from
         } else {
-            found.start <= at
+            found.start < from
         };
         Some((found, wrapped))
     }
@@ -199,7 +236,6 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vim::Source;
     use std::rc::Rc;
 
     fn document(lines: &[&str], width: usize) -> Document {
@@ -251,6 +287,44 @@ mod tests {
         let dotted = Pattern::new("İX", true);
         let (found, _) = doc.find(0, &dotted, false, 1).unwrap();
         assert_eq!(&doc.text(0)[found], "İx");
+    }
+
+    #[test]
+    fn labels_match_between_graphemes() {
+        let mut doc = Document::default();
+        doc.append_media("\u{1f469}\u{200d}\u{1f4bb} e\u{301}".into(), 2);
+        let found = |query| doc.find(0, &Pattern::new(query, true), false, 1).is_some();
+        for part in ["\u{1f469}", "\u{1f4bb}", "e", "\u{301}", " e"] {
+            assert!(!found(part), "{part:?}");
+        }
+        for whole in ["\u{1f469}\u{200d}\u{1f4bb}", "e\u{301}", " E\u{301}"] {
+            assert!(found(whole), "{whole:?}");
+        }
+    }
+
+    #[test]
+    fn cells_without_columns_do_not_match() {
+        let mut doc = Document::default();
+        doc.append_mapped("name".into(), vec![vec![]], 0);
+        let shown = (0..4).map(|i| (i..i + 1, i..i + 1)).collect();
+        doc.append_mapped("name".into(), vec![shown], 0);
+        let clipped = (0..4).map(|i| (4..4, i..i + 1)).collect();
+        doc.append_mapped("name".into(), vec![clipped], 0);
+        let name = Pattern::new("name", true);
+        assert_eq!(doc.find(0, &name, false, 1), Some((5..9, false)));
+        assert_eq!(doc.find(5, &name, false, 1), Some((5..9, true)));
+        assert_eq!(doc.find(0, &name, true, 1), Some((5..9, true)));
+    }
+
+    #[test]
+    fn a_boundary_keeps_the_match_that_follows_it() {
+        let doc = document(&["one", "two", "one"], 80);
+        let one = Pattern::new("one", false);
+        assert_eq!(doc.find_from(8, &one, false, 1), Some((8..11, false)));
+        assert_eq!(doc.find_from(8, &one, true, 1), Some((0..3, false)));
+        assert_eq!(doc.find_from(0, &one, true, 1), Some((8..11, true)));
+        assert_eq!(doc.find_from(12, &one, false, 1), Some((0..3, true)));
+        assert_eq!(doc.find_from(12, &one, true, 1), Some((8..11, false)));
     }
 
     #[test]

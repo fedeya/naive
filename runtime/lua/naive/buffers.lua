@@ -158,7 +158,8 @@ return function(lent, entry_for)
     if not change then return end
     updates[ctx] = nil
     local reader = change.reader
-    if change.cursor and (change.live or reader:valid()) then
+    local ready = change.live or function() return reader:valid() end
+    if change.cursor and ready() then
       change.motion = {
         cursor = change.cursor, column = true, find = reader:state().find,
         extend = change.extend, center = change.center,
@@ -171,8 +172,15 @@ return function(lent, entry_for)
     reader:commit(change)
   end
 
-  function ui.document_row(key, target)
-    local frame = presented[key]
+  local function find(reader)
+    if type(reader) ~= "table" then return presented[reader] end
+    for _, frame in pairs(presented) do
+      if frame.id == reader then return frame end
+    end
+  end
+
+  function ui.document_row(reader, target)
+    local frame = find(reader)
     if not frame or not frame.reader.top then return end
     local index
     if type(target) == "table" then
@@ -188,24 +196,29 @@ return function(lent, entry_for)
     end
   end
 
-  ---Positions refer to the frame on screen, also while the changes of an
-  ---earlier action wait for the next one.
-  function ui.document_action(key, run)
+  ---Positions refer to the frame on screen, also while cursor changes of an
+  ---earlier action wait for the next one. Content must be current.
+  function ui.document_action(target, run)
     lent.outside_render("naive.ui.document_action")
     assert(lent.pending(), "call this function from an action callback")
     assert(type(run) == "function", "expected a function")
-    local frame = presented[key]
-    local function live()
-      return presented[key] == frame and not models[frame.buffer].entry.disposed
-    end
-    if not frame or not live() then return false end
-    local ctx = frame.context(live)
+    local frame = find(target)
+    if not frame then return false end
+    if not frame.live() then return false, "stale" end
+    local ctx = frame.context(frame.live)
     ctx.mode, ctx.count, ctx.count_given = ctx.anchor and "x" or "n", 1, false
     run(lent.key_context(ctx))
-    if not live() then return false end
+    if not frame.live() then return false, "stale" end
     lent.commit_reader(ctx)
     ui.redraw()
     return true
+  end
+
+  ---A reader keeps its identity until its slot is released.
+  local function retain(slot, frame)
+    local buffer = frame.buffer
+    slot.ids[buffer] = slot.ids[buffer] or {}
+    slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
   end
 
   function mount(node, host, key, opts)
@@ -235,17 +248,20 @@ return function(lent, entry_for)
       x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
     function frame.publish()
-      slots[key].readers[buffer], presented[key] = view, frame
+      retain(slots[key], frame)
+      presented[key] = frame
     end
     frame.native = view
     function frame.row(i) return view:row(i) end
     local spec = setmetatable({ document = frame }, {
       __index = function(_, k) if k == "items" then return view:rows() end end,
     })
-    local function valid()
-      return view:valid() and presented[key] == frame and frame.revision == data.revision
+    local function current()
+      return presented[key] == frame and frame.revision == data.revision
         and frame.map_revision == data.map_revision and not data.entry.disposed
     end
+    local function valid() return view:valid() and current() end
+    function frame.live() return view:settled() and current() end
     local function covered(a, b)
       local lines = {}
       for n = math.min(a, b), math.max(a, b) do
@@ -318,10 +334,10 @@ return function(lent, entry_for)
       local ctx = { buffer = buffer, host = host or "root", window = win, mount = node.key,
         key = key, revision = frame.revision, document = doc, target = target, shape = reader.shape,
         cursor = position(reader.cursor), anchor = position(reader.anchor), top = position(reader.top) }
-      local access = {}
+      local access = { id = frame.id }
       local function writable()
         assert(valid() and lent.pending(), "expected an active reader action")
-        if not updates[ctx] then updates[ctx] = { reader = view, live = live ~= nil } end
+        if not updates[ctx] then updates[ctx] = { reader = view, live = live } end
         return updates[ctx]
       end
       function access:move(pos, opts)
@@ -333,13 +349,16 @@ return function(lent, entry_for)
       end
       function access:save()
         assert(valid(), "stale document")
-        return { buffer = buffer, native = view:save(), policy = policies[view] }
+        return { reader = frame.id, native = view:save(), policy = policies[view] }
       end
       function access:restore(saved)
         local change = writable()
-        assert(type(saved) == "table" and saved.buffer == buffer and saved.native, "expected a saved view of this document")
+        assert(type(saved) == "table" and saved.native and saved.reader == frame.id, "expected a saved view of this reader")
         change.saved, change.cursor, change.highlight, access.result = saved, nil, nil, nil
-        return position(view:saved_cursor(saved.native))
+        local at, gap = view:saved_cursor(saved.native)
+        local origin = position(at)
+        if origin then origin.gap = gap end
+        return origin
       end
       function access:highlight(query, opts)
         local change = writable()
@@ -526,8 +545,10 @@ return function(lent, entry_for)
     for _, frame in ipairs(frames) do
       local key, host = frame.key, frame.host
       local slot = slots[key]
-      if not slot or slot.resource ~= live[host] then slot = { host = host, resource = live[host], readers = {} } end
-      slot.readers[frame.buffer] = frame.native
+      if not slot or slot.resource ~= live[host] then
+        slot = { host = host, resource = live[host], readers = {}, ids = {} }
+      end
+      retain(slot, frame)
       slots[key], presented[key] = slot, frame
       visible[frame.buffer.resource] = true
     end

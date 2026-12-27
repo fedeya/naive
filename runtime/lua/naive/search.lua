@@ -13,8 +13,9 @@ end
 
 ---@param ctx Naive.DocumentAction
 ---@param match Naive.DocumentMatch
-local function land(ctx, query, match)
-  ctx.reader:move(match, { extend = ctx.mode == "x", center = true })
+---@param extend boolean Keep the selection that the reader has or restores.
+local function land(ctx, query, match, extend)
+  ctx.reader:move(match, { extend = extend, center = true })
   ctx.reader:highlight(query)
 end
 
@@ -28,10 +29,10 @@ end
 
 ---A bar at the bottom of the screen, as wide as the reader. It moves above a
 ---match that it would cover.
-local function bar(key, backward, state)
+local function bar(id, backward, state)
   local place = { x = 0 }
   return function(ctx, field)
-    local row = ui.document_row(key, state.match or state.top)
+    local row = ui.document_row(id, state.match or state.top)
     if row then
       place = row
     end
@@ -64,20 +65,35 @@ local function bar(key, backward, state)
   end
 end
 
+---Act on the reader of a prompt. If its document just changed, wait for the
+---next frame unless a later action replaces this one.
+local function act(id, state, run)
+  local turn, tries = (state.turn or 0) + 1, 0
+  state.turn = turn
+  local function try()
+    if state.turn ~= turn then
+      return
+    end
+    local _, stale = ui.document_action(id, run)
+    if stale and tries < 60 then
+      tries = tries + 1
+      naive.defer(16, try)
+    end
+  end
+  try()
+end
+
 ---@param ctx Naive.DocumentAction
 ---@param backward boolean
 local function open(ctx, backward)
-  local key, buffer, count = ctx.key, ctx.buffer, ctx.count
+  local id, count, extend = ctx.reader.id, ctx.count, ctx.mode == "x"
   local origin = ctx.reader:save()
   local previous = last(ctx)
   local state = { top = ctx.top }
 
   local function preview(query)
     state.match, state.missing = nil, false
-    ui.document_action(key, function(now)
-      if now.buffer ~= buffer then
-        return
-      end
+    act(id, state, function(now)
       local from = now.reader:restore(origin)
       if query == "" then
         return
@@ -85,31 +101,28 @@ local function open(ctx, backward)
       state.match = now.document:find(query, { from = from, backward = backward, count = count })
       state.missing = not state.match
       if state.match then
-        land(now, query, state.match)
+        land(now, query, state.match, extend)
       end
     end)
   end
 
-  local query = ui.input("Search", nil, { on_change = preview, view = bar(key, backward, state) })
+  local query = ui.input("Search", nil, { on_change = preview, view = bar(id, backward, state) })
   if query == "" then
     query = previous and previous.query
     if not query then
       naive.notify("No previous search")
     end
   end
-  ui.document_action(key, function(now)
-    if now.buffer ~= buffer then
-      return
-    end
+  act(id, state, function(now)
     local from = now.reader:restore(origin)
     if not query then
       return
     end
-    searches[buffer] = searches[buffer] or {}
-    searches[buffer][key] = { query = query, backward = backward }
+    searches[now.buffer] = searches[now.buffer] or {}
+    searches[now.buffer][now.key] = { query = query, backward = backward }
     local match = now.document:find(query, { from = from, backward = backward, count = count })
     if match then
-      land(now, query, match)
+      land(now, query, match, extend)
     end
     report(query, match, backward)
   end)
@@ -133,7 +146,7 @@ local function again(ctx, reverse)
     return match and ctx:motion(match, "character", "exclusive") or ctx:no_target()
   end
   if match then
-    land(ctx, previous.query, match)
+    land(ctx, previous.query, match, ctx.mode == "x")
   end
   report(previous.query, match, backward)
 end

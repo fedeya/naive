@@ -567,7 +567,7 @@ impl Document {
     pub(super) fn line(&self, p: usize) -> Located<'_> {
         self.logical(self.number(p))
     }
-    fn row(&self, p: usize) -> usize {
+    pub(super) fn row(&self, p: usize) -> usize {
         if !self.segments.is_empty() {
             let s = &self.segments[self.segments.partition_point(|s| s.byte <= p) - 1];
             return s.row + s.index.row(p - s.byte);

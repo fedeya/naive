@@ -1,0 +1,240 @@
+local failures = {}
+
+local function case(name, run)
+  local app = naive.headless.new { width = 60, height = 24 }
+  app:open("/work/edges")
+  app:feed("<Esc>")
+  app:lua([[
+    ui = naive.ui
+    local res = naive.resources.create { render = function() end }
+    doc = naive.buffers.get_or_create(res, "report")
+    other = naive.buffers.get_or_create(res, "other")
+    other:replace { { id = "text", lines = { { id = "1", text = "Nothing here" } } } }
+    lines = {}
+    for i = 1, 60 do lines[i] = { id = tostring(i), text = "row " .. i } end
+    lines[10].text, lines[30].text, lines[50].text = "Needle one", "Needle two", "Needle three"
+    items = {
+      { id = "text", lines = lines },
+      { id = "grid", markdown_table = "| Name | Link |\n|---|---|\n| first | Zebra |" },
+    }
+    doc:replace(items)
+    naive.keymap.set({ "n", "x" }, "X", function(ctx) at = ctx end, { buffer = doc })
+    function where() return at.mode .. ":" .. at.cursor.item .. "/" .. at.cursor.line .. "/" .. at.cursor.byte end
+    shown = true
+    ui.root(function()
+      if columns then
+        return ui.row { ui.document { key = "root", buffer = doc, width = columns }, ui.text({ "beside" }) }
+      end
+      if shown then return ui.document { key = "root", buffer = doc } end
+      return ui.document { key = "other", buffer = other }
+    end)
+  ]])
+  local function press(keys)
+    app:feed(keys)
+    app:wait(20)
+  end
+  local function at(expected)
+    press("X")
+    local got = app:lua("=where()")
+    assert(got:find(expected, 1, true), got .. " instead of " .. expected)
+  end
+  local function find(text)
+    local y = 0
+    for line in (app:screen() .. "\n"):gmatch("(.-)\n") do
+      local x = line:find(text, 1, true)
+      if x then
+        return utf8.len(line:sub(1, x - 1)), y
+      end
+      y = y + 1
+    end
+    error(text .. " is not on screen\n" .. app:screen())
+  end
+  local function cell(x, y)
+    for col, row, _, fg, bg in app:cells() do
+      if col == x and row == y then
+        return fg, bg
+      end
+    end
+  end
+  local ok, err = pcall(run, app, press, at, find, cell)
+  if not ok then
+    failures[#failures + 1] = name .. ": " .. tostring(err):sub(1, 400)
+  end
+end
+
+for _, change in ipairs {
+  'doc:patch(doc.revision, { removed = { "grid" } })',
+  "doc:replace(items)",
+  'naive.keymap.set("n", "Z", function() end, { buffer = doc })',
+} do
+  case("an action rejects a frame that is out of date after " .. change, function(app, press, at)
+    app:lua(([[
+      %s
+      called = false
+      result, why = ui.document_action("root", function(ctx) called = ctx.document:find("Zebra") end)
+      assert(result == false and why == "stale" and called == false, tostring(result))
+    ]]):format(change))
+    app:wait(20)
+    app:lua([[assert(ui.document_action("root", function(ctx) called = true end) and called)]])
+  end)
+end
+
+case("an action accepts navigation that is waiting for a frame", function(app, press, at)
+  app:lua([[
+    for _, query in ipairs { "one", "two" } do
+      assert(ui.document_action("root", function(ctx) ctx.reader:move(ctx.document:find(query)) end))
+    end
+  ]])
+  app:wait(20)
+  at("n:text/30/7")
+end)
+
+for _, keys in ipairs { "<Esc>", "<CR>", "o<Esc>" } do
+  case("a prompt cannot reach the reader that replaced its own after " .. keys, function(app, press, at)
+    press("gg20j/Needle")
+    app:lua("shown = false; ui.redraw()")
+    app:wait(20)
+    app:lua("shown = true; ui.redraw()")
+    app:wait(20)
+    press(keys)
+    app:lua([[assert(ui.document_action("root", function(ctx) at = ctx end))]])
+    local got = app:lua("=where()")
+    assert(got:find("n:text/1/0", 1, true), got)
+    press("<Esc>")
+    press("n")
+    assert(app:screen():find("No previous search", 1, true), app:screen())
+  end)
+end
+
+for keys, line in pairs { ["<Esc>"] = 1, ["<CR>"] = 10 } do
+  case(keys .. " waits for a document that just changed", function(app, press, at)
+    press("gg/Needle")
+    app:lua([[
+      act, calls = ui.document_action, 0
+      ui.document_action = function(...)
+        calls = calls + 1
+        if calls == 1 then doc:replace(items) end
+        return act(...)
+      end
+    ]])
+    press(keys)
+    app:wait(60)
+    app:lua("ui.document_action = act; assert(calls == 2, calls)")
+    at("n:text/" .. line .. "/0")
+  end)
+end
+
+for name, remove in pairs {
+  removed = "table.remove(lines, 5); doc:replace(items)",
+  replaced = 'for i = 1, 9 do lines[i].id = "new" .. i end; doc:replace(items)',
+} do
+  case("Enter keeps the previewed match when the origin was " .. name, function(app, press, at)
+    press("gg4j/Needle")
+    app:lua(remove)
+    app:wait(20)
+    press("<CR>")
+    at("n:text/10/0")
+  end)
+  case("backward search keeps its match when the origin was " .. name, function(app, press, at)
+    press("gg4j?Needle")
+    app:lua(remove)
+    app:wait(20)
+    press("<CR>")
+    at("n:text/50/0")
+  end)
+end
+
+case("Enter keeps the previewed match when the origin was folded", function(app, press, at)
+  app:lua([[
+    items = {
+      { id = "group", lines = { { id = "1", text = "Group" } } },
+      { id = "child", parent = "group", lines = { { id = "1", text = "inside" } } },
+      { id = "after", lines = { { id = "1", text = "Needle one" }, { id = "2", text = "Needle two" } } },
+    }
+    doc:replace(items)
+  ]])
+  press("ggj/Needle")
+  app:lua([[ui.document_action("root", function(ctx) ctx.reader:fold("group", true) end)]])
+  app:wait(20)
+  assert(not app:screen():find("inside", 1, true), app:screen())
+  press("<CR>")
+  at("n:after/1/0")
+  press("gg/two<Esc>")
+  at("n:group/1/0")
+end)
+
+case("a selection survives an update inside the previewed range", function(app, press, at)
+  press("ggv/Needle")
+  app:lua([[lines[2].text = "changed"; doc:replace(items)]])
+  app:wait(20)
+  press("<CR>")
+  at("x:text/10/0")
+  app:lua([[assert(at.anchor.line == "1" and at.shape == "character")]])
+  press("<Esc>ggv/Needle")
+  app:lua([[lines[1].text = "changed"; doc:replace(items)]])
+  app:wait(20)
+  press("<CR>")
+  at("n:text/10/0")
+end)
+
+case("a table without a visible header has no match there", function(app, press, at)
+  press("gg/Name<CR>")
+  at("n:grid/1/0")
+  app:lua("columns = 12; ui.redraw()")
+  app:wait(20)
+  assert(app:screen():find("Name: first", 1, true), app:screen())
+  press("gg/Name<CR>")
+  at("n:text/1/0")
+  press("gg/Zebra<CR>")
+  at("n:grid/2/6")
+end)
+
+case("an image label matches whole graphemes", function(app, press, at)
+  app:lua([[
+    items[2] = { id = "photo", lines = { { id = "p", media = { width_px = 8, height_px = 8, max_rows = 2, alt = "👩‍💻 e\u{301}" } } } }
+    doc:replace(items)
+  ]])
+  app:wait(20)
+  app:lua([[
+    ui.document_action("root", function(ctx)
+      for _, query in ipairs { "👩", "💻", "e", "\u{301}" } do
+        assert(ctx.document:find(query) == nil or ctx.document:find(query).item ~= "photo", query)
+      end
+      for _, query in ipairs { "👩‍💻", "e\u{301}" } do
+        assert(ctx.document:find(query).item == "photo", query)
+      end
+    end)
+  ]])
+end)
+
+case("wheel scrolling that moves the cursor clears the matches", function(app, press, at, find, cell)
+  press("gg/Needle<CR>")
+  local _, plain = cell(20, 9)
+  local x, y = find("Needle one")
+  app:scroll(5, 5, "down")
+  app:wait(20)
+  x, y = find("Needle one")
+  local _, mark = cell(x + 1, y)
+  assert(mark ~= select(2, cell(x + 8, y)), "the cursor is still in view")
+  for _ = 1, 6 do
+    app:scroll(5, 5, "down")
+    app:wait(20)
+  end
+  x, y = find("Needle two")
+  _, mark = cell(x + 1, y)
+  assert(mark == select(2, cell(x + 8, y)), "the cursor moved")
+end)
+
+case("a selection keeps its text color over the current match", function(app, press, at, find, cell)
+  press("ggV/Needle<CR>")
+  local x, y = find("Needle one")
+  at("x:text/10/0")
+  local fg, bg = cell(x + 2, y)
+  local text, shade = cell(x + 7, y)
+  assert(
+    fg == text and bg == shade,
+    tostring(fg) .. " on " .. tostring(bg) .. " instead of " .. text .. " on " .. shade
+  )
+end)
+
+assert(#failures == 0, "\n" .. table.concat(failures, "\n"))

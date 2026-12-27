@@ -380,7 +380,7 @@
 ---@field find fun(self: Naive.DocumentReader, query: string, opts?: Naive.FindOptions): Naive.DocumentMatch? Search visible content without moving.
 
 ---@class Naive.FindOptions
----@field from? Naive.DocumentPosition Defaults to the cursor. A match there comes last.
+---@field from? Naive.DocumentPosition|Naive.RestoredPosition Defaults to the cursor. A match there comes last.
 ---@field backward? boolean
 ---@field count? integer Take the nth match.
 ---@field wrap? boolean Continue past the ends. Defaults to true.
@@ -397,12 +397,18 @@
 
 ---@class Naive.SavedView Opaque.
 
+---@class Naive.RestoredPosition: Naive.DocumentPosition
+---@field gap? "before"|"after" The saved line is gone. It was before or after this one.
+
+---@class Naive.ReaderId Opaque. Unique to a reader until its mount goes away.
+
 ---@class Naive.ReaderActions
+---@field id Naive.ReaderId
 ---@field follow fun(self: Naive.ReaderActions, enabled?: boolean): boolean
 ---@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition, opts?: {extend?: boolean, center?: boolean}) Extend keeps the selection. Center applies when the row is offscreen.
 ---@field highlight fun(self: Naive.ReaderActions, query?: string, opts?: Naive.HighlightOptions) Mark the matches of a query, or nil to clear them.
 ---@field save fun(self: Naive.ReaderActions): Naive.SavedView
----@field restore fun(self: Naive.ReaderActions, saved: Naive.SavedView): Naive.DocumentPosition? Return the saved cursor, or nil if its line is gone.
+---@field restore fun(self: Naive.ReaderActions, saved: Naive.SavedView): Naive.RestoredPosition? Return the saved cursor, or the line next to it if its own is gone.
 ---@field select fun(self: Naive.ReaderActions, range: table)
 ---@field reveal fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition)
 ---@field folded fun(self: Naive.ReaderActions, item: string): boolean

@@ -39,8 +39,16 @@ pub fn draw(
         };
         frame.render_widget(Block::new().bg(bg), rect);
         frame.render_widget(palette.line(&row.line.spans).bg(bg), rect);
-        for (range, style) in &row.matches {
-            for x in range.start..range.end.min(rect.width) {
+        let covered = |x: u16| {
+            row.selection.as_ref().is_some_and(|r| r.contains(&x))
+                || row.selected_bytes.as_ref().is_some_and(|bytes| {
+                    row.geometry.cells.iter().any(|(cols, source)| {
+                        cols.contains(&usize::from(x)) && bytes.contains(&source.start)
+                    })
+                })
+        };
+        for (range, style) in row.matches.iter().filter(|_| !dragging) {
+            for x in (range.start..range.end.min(rect.width)).filter(|&x| !covered(x)) {
                 palette.mark(&mut frame.buffer_mut()[(rect.x + x, rect.y)], style);
             }
         }

@@ -99,6 +99,34 @@ impl Layout {
             r.row_index.unwrap_or(1) - 1,
         )
     }
+    /// Where a position of `old` belongs here. If its line is gone, return the
+    /// start of the line that follows the gap, or of the last line, and which
+    /// side of that line the gap is on.
+    fn origin(&self, old: &Self, point: &Point) -> Option<(Point, Option<&'static str>)> {
+        if let Some(p) = self.restore(old, point) {
+            return Some((p, None));
+        }
+        let mut known: Option<(usize, HashMap<&str, usize>)> = None;
+        for n in old.source.line_number(point.row)..old.source.lines() {
+            let (item, line, _) = old.logical(n);
+            let Some(&i) = self.ids.get(&item.id) else {
+                continue;
+            };
+            let part = &self.parts[i];
+            if known.as_ref().is_none_or(|k| k.0 != i) {
+                let lines = part.item.lines.iter().enumerate();
+                known = Some((i, lines.map(|(at, l)| (l.id.as_str(), at)).collect()));
+            }
+            let at = known.as_ref()?.1.get(item.lines[line].id.as_str());
+            if let Some(&at) = at.filter(|&&at| at < part.source.lines()) {
+                let first = self.source.segment_start(i).1;
+                let row = self.source.first_row(first + at);
+                return Some((self.start(row), Some("before")));
+            }
+        }
+        let last = self.source.lines().checked_sub(1)?;
+        Some((self.start(self.source.first_row(last)), Some("after")))
+    }
     fn first(&self, id: &str) -> Option<Point> {
         Some(self.start(self.source.segment_start(*self.ids.get(id)?).0))
     }
@@ -213,6 +241,7 @@ impl Saved {
         let mut state = self.state.clone();
         state.cursor = place(&self.state.cursor);
         state.anchor = place(&self.state.anchor);
+        let lost = state.cursor.is_none();
         if let (Some(c), Some(a), Some(x), Some(y)) = (
             &state.cursor,
             &state.anchor,
@@ -222,9 +251,15 @@ impl Saved {
         {
             state.anchor = None;
         }
-        if state.cursor.is_none() || state.anchor.is_none() {
+        if lost || state.anchor.is_none() {
             state.anchor = None;
             state.shape = None;
+        }
+        if lost && let Some(p) = &self.state.cursor {
+            let folded = layout.hidden.get(&self.layout.row(p.row).0.item.id);
+            state.cursor = folded
+                .and_then(|id| layout.first(id))
+                .or_else(|| Some(layout.origin(&self.layout, p)?.0));
         }
         Self {
             layout: Rc::clone(layout),
@@ -358,6 +393,7 @@ impl Reader {
             .cloned()
             .unwrap_or_default();
         let mut moved = motion.is_some();
+        let explicit = pending.and_then(|p| p.highlight.as_ref());
         if motion.is_none()
             && saved.is_none()
             && let Some(l) = prior
@@ -387,16 +423,6 @@ impl Reader {
             .map(|s| s.scrolled)
             .or_else(|| old.map(|o| o.scrolled))
             .unwrap_or(false);
-        let highlight = match pending.and_then(|p| p.highlight.as_ref()) {
-            Some(change) => change.clone(),
-            None => saved
-                .map_or_else(
-                    || old.and_then(|r| r.highlight.as_ref()),
-                    |s| s.highlight.as_ref(),
-                )
-                .filter(|h| h.keep || !moved)
-                .cloned(),
-        };
         if moved || target.is_some() || pending.is_some_and(|p| p.reveal.is_some()) {
             follow = false
         }
@@ -407,6 +433,7 @@ impl Reader {
         let last = count.saturating_sub(height);
         let mut scrolling = wheel != 0;
         let mut top = None;
+        let mut still = !moved;
         if count > 0 {
             let restore = |p: &Point| layout.restore(prior?, p);
             let previous = saved
@@ -414,6 +441,7 @@ impl Reader {
                 .and_then(restore);
             let mut start = previous.as_ref().map_or(0, |p| p.row.min(last));
             let current = state.cursor.as_ref().and_then(restore);
+            let held = current.clone();
             let mut mark = state.anchor.as_ref().and_then(restore);
             if let (Some(c), Some(a), Some(before), Some(x), Some(y)) =
                 (&current, &mark, prior, &state.cursor, &state.anchor)
@@ -489,12 +517,22 @@ impl Reader {
                     .filter(|p| p.row == start)
                     .unwrap_or_else(|| layout.start(start)),
             );
+            still &= held.as_ref() == Some(&pos);
             state.cursor = Some(pos);
             state.anchor = mark;
         } else {
             state.cursor = None;
             state.anchor = None
         }
+        let highlight = explicit.cloned().unwrap_or_else(|| {
+            saved
+                .map_or_else(
+                    || old.and_then(|r| r.highlight.as_ref()),
+                    |s| s.highlight.as_ref(),
+                )
+                .filter(|h| h.keep || still)
+                .cloned()
+        });
         if state.anchor.is_none() {
             state.shape = None;
             scrolling = false
@@ -638,6 +676,9 @@ impl UserData for Reader {
                 && r.pending.folds.is_empty()
                 && r.pending.follow.is_none())
         });
+        m.add_method("settled", |_, r, ()| {
+            Ok(r.pending.folds.is_empty() && r.pending.follow.is_none())
+        });
         m.add_method_mut("commit", |_, r, t: Table| {
             if let Some(saved) = t.get::<Option<AnyUserData>>("saved")? {
                 let mut saved = saved.borrow::<Saved>()?.onto(&r.layout);
@@ -691,13 +732,11 @@ impl UserData for Reader {
         });
         m.add_method("saved_cursor", |lua, r, saved: AnyUserData| {
             let saved = saved.borrow::<Saved>()?;
-            saved
-                .state
-                .cursor
-                .as_ref()
-                .and_then(|p| r.layout.restore(&saved.layout, p))
-                .map(|p| r.layout.point(lua, &p))
-                .transpose()
+            let cursor = saved.state.cursor.as_ref();
+            let Some((p, gap)) = cursor.and_then(|p| r.layout.origin(&saved.layout, p)) else {
+                return Ok((None, None));
+            };
+            Ok((Some(r.layout.point(lua, &p)?), gap))
         });
         m.add_method(
             "search",
@@ -709,18 +748,26 @@ impl UserData for Reader {
                 };
                 let pattern = pattern(&query, &opts)?;
                 let doc = &r.layout.source;
-                let at = if let Some(p) = from {
+                let backward: bool = opts.get("backward")?;
+                let start = if let Some(p) = from {
                     let (row, _, byte) = r.layout.address(&p)?;
-                    doc.checked_offset(row, byte)
-                        .ok_or_else(|| Error::runtime("invalid grapheme position"))?
+                    let at = doc
+                        .checked_offset(row, byte)
+                        .ok_or_else(|| Error::runtime("invalid grapheme position"))?;
+                    match p.get::<Option<String>>("gap")?.as_deref() {
+                        None => at + usize::from(!backward),
+                        Some("before") => doc.line_start(at),
+                        Some("after") => doc.line_end(at) + 1,
+                        Some(_) => return Err(Error::runtime("expected before or after")),
+                    }
                 } else if let Some(at) = r.cursor() {
-                    at
+                    at + usize::from(!backward)
                 } else {
                     return Ok(None);
                 };
                 let wrap = opts.get::<Option<bool>>("wrap")?.unwrap_or(true);
                 let Some((found, wrapped)) = doc
-                    .find(at, &pattern, opts.get("backward")?, count)
+                    .find_from(start, &pattern, backward, count)
                     .filter(|m| wrap || !m.1)
                 else {
                     return Ok(None);
