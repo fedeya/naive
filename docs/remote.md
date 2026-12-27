@@ -85,7 +85,11 @@ A transport only has to carry bytes between two computers. Code pairing works ov
 require("naive.remote").register("name", {
   share = function(port) return "address" end,
   connect = function(address, port)
-    return { command = { "program", address, tostring(port) }, env = { TOKEN = "secret" } }
+    return {
+      tcp = address .. ":" .. port,
+      command = { "program", address, tostring(port) },
+      env = { TOKEN = "secret" },
+    }
   end,
   unshare = function(port) end, -- Optional.
   hosts = function() return { { address = "address", name = "work", online = true } } end, -- Optional.
@@ -97,13 +101,20 @@ require("naive.remote").register("name", {
 | `bind(port)` | Where Naive is shared | Optionally return a local IP. If unavailable or binding fails, Naive uses loopback and disables approvals. |
 | `authorize(peer)` | Where Naive is shared | Optional. Return exactly true to approve the verified key on this TCP connection. The peer is the socket address including the port. Never trust a proxy address as the original peer. |
 | `share(port, bound)` | Where Naive is shared | Makes the listener reachable. The second argument is the successfully bound IP or nil for default loopback. Returns the address that `connect` needs, or `{ address = name, forwarded = true }` to record forwarding. Runs when sharing starts and every time Naive starts after that, so keep the address stable. |
-| `connect(address, port, auto)` | On the other computer | Returns a program whose stdin and stdout connect to the port. With `authorize` defined, `:connect` first asks for a route with `auto=true`. Authenticate the destination before returning this route, or return nil to request code pairing.  |
+| `connect(address, port, auto)` | On the other computer | Returns a `Naive.RemoteRoute` (see below). With `authorize` defined, `:connect` first asks for a route with `auto=true`. Authenticate the destination before returning this route, or return nil to request code pairing.  |
 | `unshare(port, forwarded)` | Where Naive is shared | Undoes `share`. The second argument is nil when the transport or an older version saved no forwarding state. |
 | `hosts()` | On the other computer | Lists computers for `:connect`. |
 
 A transport may also set `revoke_hint` to a short reminder about removing lost devices. Naive shows it after revoking a key when automatic pairing is enabled.
 
-Transport functions run in an [action](ui.md#async-actions), so they can call `naive.system` to prepare the way. Raise an error with a reason when something fails. `connect` returns the program instead of starting it because Naive joins it to your terminal without passing every key and frame through Lua. Put secrets in `env`, since other users of a computer can read the arguments of its programs.
+Return a `Naive.RemoteRoute` with at least one of these fields.
+
+- `tcp` is a direct endpoint such as `"desk.example:4281"`, `"127.0.0.1:4281"` or `"[fd7a::1]:4281"`. Naive enables `TCP_NODELAY` and starts no relay process.
+- `command` is an argument list for a program whose stdin and stdout carry the connection. Put secrets in its optional `env` table, since other users can read program arguments.
+
+With both fields, Naive tries TCP for up to three seconds (20 seconds with TCP alone). It runs the command only if name resolution or connection fails or times out. Once TCP connects, any handshake or pairing error ends that attempt. For automatic pairing, both paths must reach the same authenticated destination. The bundled Tailscale transport uses the verified IPv4 address for both TCP and `tailscale nc` during automatic pairing.
+
+Transport functions run in an [action](ui.md#async-actions), so they can call `naive.system` to prepare the way. Raise an error with a reason when something fails.
 
 `:share` always includes the transport in the command, for example `:connect tailscale:desk.example.ts.net` or `:connect iroh:<address>`. If you type an address without a prefix, Naive uses your configured default transport.
 
