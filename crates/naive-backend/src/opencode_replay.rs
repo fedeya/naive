@@ -2191,3 +2191,44 @@ fn acp_bounds_idle_processes_with_stalled_prompt_suggestions_using_close_after()
             if spec.argv == ["agy", "conversations", "clean", "-y", "fork-0"]
     )));
 }
+
+#[test]
+fn antigravity_early_steer_preserves_initial_prompt_failure() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "first".into());
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    let first = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    assert!(ws.get(id).unwrap().steerable());
+    ws.set_draft(id, "follow-up".into());
+    let steer_action = ws.steer(id, None, None).unwrap();
+    let steer = send(&mut ws, p.command(steer_action).unwrap());
+
+    assert!(
+        apply(
+            &mut ws,
+            p.receive(json!({"id":first["id"],"error":{"code":-32000,"message":"Sign in"}}))
+                .unwrap(),
+        )
+        .is_empty()
+    );
+    assert!(
+        apply(
+            &mut ws,
+            p.receive(json!({"id":steer["id"],"error":{"code":-32000,"message":"Sign in"}}))
+                .unwrap(),
+        )
+        .is_empty()
+    );
+    let session = ws.get(id).unwrap();
+    assert_eq!(session.draft, "follow-up");
+    assert_eq!(
+        session.latest().unwrap().status,
+        Status::Finished(Outcome::Failed("Sign in".into()))
+    );
+}

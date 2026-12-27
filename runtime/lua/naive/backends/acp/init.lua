@@ -619,7 +619,10 @@ local function connect(agent, flags)
           return finish("interrupted")
         end
         if seq < turn.prompt_seq then
-          if not err and result.stopReason == "end_turn" then
+          if err then
+            turn.superseded_error = turn.superseded_error or problem(name, err)
+          elseif result.stopReason == "end_turn" then
+            turn.superseded_error = nil
             transcript.flush(turn)
             local tokens = usage_tokens(result.usage)
             if tokens then
@@ -629,6 +632,8 @@ local function connect(agent, flags)
             if turn.delivery and turn.delivery_seq == turn.prompt_seq and not result.usage then
               accepted(turn, true)
             end
+          elseif result.stopReason ~= "cancelled" then
+            turn.superseded_error = turn.superseded_error or (name .. " stopped · " .. result.stopReason)
           end
           return
         end
@@ -640,6 +645,9 @@ local function connect(agent, flags)
             if turn.inflight > 0 then
               turn.prompt_seq = seq - 1
               return
+            end
+            if turn.superseded_error then
+              return finish("failed", turn.superseded_error)
             end
             return finish("completed")
           end
