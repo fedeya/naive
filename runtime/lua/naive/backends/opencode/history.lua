@@ -10,8 +10,12 @@ local function tool(part)
   local state = part.state
   local input, metadata = state.input or {}, state.metadata or {}
   local content = {}
-  for _, block in ipairs(state.content or {}) do
-    if block.type == "text" then content[#content + 1] = { type = "content", content = block } end
+  for index, block in ipairs(state.content or {}) do
+    if type(block) == "table" and block.type == "file" and type(block.uri) == "string" then
+      local data = block.uri:match("^data:image/[^,]+;base64,(.*)$")
+      if data then block = { type = "image", data = data } end
+    end
+    content[index] = { type = "content", content = block }
   end
   if type(state.error) == "table" then
     content[#content + 1] = { type = "content", content = { type = "text", text = state.error.message } }

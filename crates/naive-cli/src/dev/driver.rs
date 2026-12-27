@@ -35,6 +35,7 @@ pub(super) struct Preview {
     painter: Painter,
     started: std::time::Instant,
     cell: Option<(u16, u16)>,
+    size: Size,
     scratch: Option<tempfile::TempDir>,
     backend_time: Duration,
 }
@@ -118,6 +119,7 @@ impl Preview {
             backend,
             clipboard,
             copied: None,
+            size,
             cell,
             scratch,
             backend_time: Duration::ZERO,
@@ -292,7 +294,7 @@ impl Preview {
     }
 
     async fn pointer(&mut self, x: u16, y: u16, kind: MouseEventKind) -> Result<()> {
-        if !self.picture().buffer().area.contains((x, y).into()) {
+        if x >= self.size.width || y >= self.size.height {
             return Err(Error::runtime("Outside the preview"));
         }
         self.event(Event::Mouse(MouseEvent {
@@ -306,7 +308,7 @@ impl Preview {
 
     async fn event(&mut self, event: Event) -> Result<()> {
         if let Event::Resize(w, h) = event {
-            size(w, h)?;
+            self.size = size(w, h)?;
         }
         self.input
             .try_send(Input::Event(1, event))
@@ -340,7 +342,6 @@ impl Preview {
 
     pub fn inspect(&self) -> Value {
         let pic = self.picture();
-        let area = pic.buffer().area;
         let app = &self.app;
         let windows: Vec<_> = self
             .tui
@@ -367,7 +368,7 @@ impl Preview {
             })
             .collect();
         json!({"turns":app.current().map(|s|s.turns.len()),"older":app.current().is_some_and(|s|s.has_older()),
-            "size":[area.width,area.height], "cursor":pic.cursor().map(|p|[p.x,p.y]),
+            "size":[self.size.width,self.size.height], "cursor":pic.cursor().map(|p|[p.x,p.y]),
             "session":app.current().map(|s|s.id.index()+1), "sessions":app.live_sessions().count(),
             "focused":app.panel().get(), "mode":format!("{:?}",app.float().map_or(app.mode(), |f|f.mode)),
             "clipboard":self.copied, "dialog":app.float().map(|f|&f.text), "windows":windows,"notice":app.notice()})
@@ -501,7 +502,7 @@ impl UserData for Preview {
         m.add_method_mut("end_frame", |_, p, ()| {
             let picture = p.picture();
             let before = p.started.elapsed();
-            let bytes = p.painter.paint(&picture, picture.buffer().area.as_size())?;
+            let bytes = p.painter.paint(&picture, p.size)?;
             let elapsed = p.started.elapsed();
             Ok((
                 elapsed.as_secs_f64() * 1000.,
