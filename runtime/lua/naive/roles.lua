@@ -99,6 +99,7 @@ local function forward_notices()
 end
 
 local function without_client()
+  naive.hosts = unavailable("naive.hosts")
   naive.keymap.set, naive.keymap.del, naive.keymap.hint = nothing, nothing, nothing
   naive.keymap.after_setup = ignored
   naive.commands.add = nothing
@@ -179,7 +180,8 @@ function M.install_backends()
     named[name] = true
   end
   backends.setup = nothing
-  function backends.list()
+  function backends.list(host)
+    if host then return naive.hosts._backends(host) end
     local names, seen = list(), {}
     for _, name in ipairs(names) do
       seen[name] = true

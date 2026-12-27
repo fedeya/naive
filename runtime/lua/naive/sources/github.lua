@@ -6,11 +6,11 @@ local function slug(name)
   return name:match("^github%.com/([%w_.-]+/[%w_.-]+)$") or name:match("^[%w_.-]+/[%w_.-]+$")
 end
 
-local function repository(cwd, done)
-  local override = os.getenv("GH_REPO")
+local function repository(cwd, host, done)
+  local override = not host and os.getenv("GH_REPO")
   if override and override ~= "" then return done(slug(override)) end
   naive.host.system({ "git", "config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$" }, {
-    cwd = cwd, timeout = 15000,
+    host = host, cwd = cwd, timeout = 15000,
   }, function(result)
     if result.error or result.code ~= 0 then return done(nil) end
     local remotes, selected, first = {}
@@ -30,8 +30,9 @@ local function repository(cwd, done)
 end
 
 local function github(kind, detail)
-  local lookup = cache("◌ Loading " .. detail:lower() .. "…", 60000, function(cwd, done)
-    repository(cwd, function(repo)
+  local lookup = cache("◌ Loading " .. detail:lower() .. "…", 60000, function(key, done)
+    local host, cwd = key:match("^(.-)%z(.*)$")
+    repository(cwd, host ~= "" and host or nil, function(repo)
       if not repo then return done(nil, "Expected a github.com repository") end
       api.references(repo, kind, function(rows, err)
         if err then return done(nil, "GitHub lookup failed · " .. err) end
@@ -54,7 +55,7 @@ local function github(kind, detail)
     items = function(session, refresh)
       local cwd = session.ready and session.cwd or session.root
       if not cwd then return {}, "GitHub completion requires a working directory" end
-      return lookup(cwd, refresh)
+      return lookup((session.host or "") .. "\0" .. cwd, refresh)
     end,
   }
 end

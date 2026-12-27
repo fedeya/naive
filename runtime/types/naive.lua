@@ -233,7 +233,7 @@
 ---@field draft fun(id: Naive.SessionId): string
 ---@field set_draft fun(id: Naive.SessionId, text: string, opts?: {undo?: boolean})
 ---@field options fun(backend?: string, overrides?: table<string,string>, session?: Naive.SessionId): Naive.SessionOption[] Preview backend choices or read the active session.
----@field connect fun(name: string) Request the backend catalog without switching sessions.
+---@field connect fun(name: string, opts?: {host?: string|false}) Request a catalog on the active host, a named mount or the primary (false).
 ---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
 
 ---Stable handles shared by the session, window, provider and event APIs.
@@ -582,7 +582,7 @@
 
 ---@class Naive.Backends
 ---@field register fun(id: string, module: string)
----@field list fun(): string[] Registered IDs in alphabetical order.
+---@field list fun(host?: string): string[] Registered IDs in alphabetical order.
 ---@field setup fun(id: string, options: table<string, string|boolean>) Session choice defaults and boolean connection flags. The ID "*" covers every backend.
 
 ---@class Naive.ProcessOptions

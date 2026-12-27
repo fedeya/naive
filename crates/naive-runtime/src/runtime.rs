@@ -122,6 +122,7 @@ pub struct Runtime {
     pub(crate) cell: Option<(u16, u16)>,
     pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
+    discoveries: HashMap<u64, Function>,
     /// Creation callbacks for conversations waiting for their directory.
     launching: HashMap<u64, Function>,
     moving: HashMap<u64, Function>,
@@ -659,6 +660,7 @@ impl Runtime {
             cell: None,
             had_pending_graphics: false,
             discovery: None,
+            discoveries: HashMap::new(),
             launching: HashMap::new(),
             moving: HashMap::new(),
             processes: HashMap::new(),
@@ -713,8 +715,15 @@ impl Runtime {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn expire_next_timer(&self) {
+        if let Some(timer) = self.lua.app_data_mut::<Vec<Timer>>().unwrap().last_mut() {
+            timer.due = timer.due.min(Instant::now());
+        }
+    }
+
     pub fn next_timer(&self) -> Option<Instant> {
-        if self.submissions.iter().any(submission::Pending::ready) {
+        if !self.deferred.is_empty() || self.submissions.iter().any(submission::Pending::ready) {
             return Some(Instant::now());
         }
         let timers = self.lua.app_data_ref::<Vec<Timer>>().unwrap();
@@ -1463,6 +1472,7 @@ impl Runtime {
     fn create_session(&mut self, app: &mut App, open: &Table) -> mlua::Result<Effect> {
         let backend = open.get::<Option<String>>("backend")?;
         let new = naive_client::NewSession {
+            host: open.get("host")?,
             conversation: open.get::<Option<_>>("native_id")?.map(|native_id| {
                 naive_client::ConversationRef {
                     provider: backend.clone().unwrap_or_default(),
@@ -1692,7 +1702,11 @@ impl Runtime {
             }
             UiEvent::Timer if self.wait_due() => Ok(Effect::None),
             UiEvent::Timer => {
-                let timer = self.lua.app_data_mut::<Vec<Timer>>().unwrap().pop();
+                let timer = self
+                    .lua
+                    .app_data_mut::<Vec<Timer>>()
+                    .unwrap()
+                    .pop_if(|timer| timer.due <= Instant::now());
                 match timer {
                     Some(timer) => self.call(app, timer.callback, ()),
                     None => Ok(Effect::None),
@@ -1700,6 +1714,22 @@ impl Runtime {
             }
             UiEvent::Process(id, event) => self.process(app, id, event),
             UiEvent::Net(id, event) => self.net(app, id, event),
+            UiEvent::ProjectResolved(host, path) => {
+                let resume = self
+                    .lua
+                    .globals()
+                    .get::<Table>("naive")?
+                    .get::<Table>("projects")?
+                    .get("resume")?;
+                self.call(app, resume, (host, path))
+            }
+            UiEvent::HostDiscovered(id, mut paths) => {
+                let Some(done) = self.discoveries.remove(&id) else {
+                    return Ok(Effect::None);
+                };
+                paths.sort_by_cached_key(|p| project_name(p).to_lowercase());
+                self.call(app, done, paths)
+            }
             UiEvent::Discovered(mut paths) => {
                 let Some(done) = self.discovery.take() else {
                     return Ok(Effect::None);
@@ -1857,7 +1887,7 @@ impl Runtime {
 
     fn apply(&mut self, app: &mut App, pending: Table) -> mlua::Result<Effect> {
         let float = pending.get::<Option<Table>>("float")?;
-        let discover = pending.get::<Option<Function>>("discover")?;
+        let discover = pending.get::<Option<Vec<Table>>>("discover")?;
         let open = pending.get::<Option<Table>>("open")?;
         let focus = pending.get::<Option<usize>>("focus")?;
         let draft = pending.get::<Option<Table>>("draft")?;
@@ -2326,7 +2356,7 @@ impl Runtime {
                 } else {
                     OpenIntent::Resume
                 };
-                app.resolve(open.get("path")?, intent)
+                app.resolve_on_host(open.get("path")?, intent, open.get("host")?)
             }
         } else {
             acted = false;
@@ -2358,18 +2388,27 @@ impl Runtime {
                 Some(session_id(app, id)?)
             });
         }
-        if let Some(name) = pending.get::<Option<String>>("connect")? {
-            self.deferred.push_back(Effect::Connect(name));
+        if let Some(connect) = pending.get::<Option<Table>>("connect")? {
+            self.deferred
+                .push_back(Effect::Connect(connect.get("name")?, connect.get("host")?));
         }
-        let effect = match discover {
-            Some(done) => {
-                self.discovery = Some(done);
-                app.discover()
+        if let Some(scans) = discover {
+            for spec in scans {
+                let done = spec.get("done")?;
+                let scan = if let Some(host) = spec.get::<Option<String>>("host")? {
+                    let (id, effect) = app.discover_on(host);
+                    self.discoveries.insert(id, done);
+                    effect
+                } else {
+                    self.discovery = Some(done);
+                    app.discover()
+                };
+                self.enqueue(scan);
             }
-            None => match load {
-                Some(load) => self.queue_history(app, load, None, effect),
-                None => effect,
-            },
+        }
+        let effect = match load {
+            Some(load) => self.queue_history(app, load, None, effect),
+            None => effect,
         };
         for (request, callbacks) in processes {
             if let ProcessRequest::Start(id, _) = request {

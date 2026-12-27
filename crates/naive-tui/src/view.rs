@@ -1581,7 +1581,7 @@ pub(super) mod tests {
                 });
             if let Some(command) = command {
                 let update = config.runtime.update(app, Msg::Command(command));
-                assert!(matches!(update.effect, Effect::None | Effect::Connect(_)));
+                assert!(matches!(update.effect, Effect::None | Effect::Connect(..)));
             }
             hits.panels.clone()
         };

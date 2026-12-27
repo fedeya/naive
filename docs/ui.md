@@ -145,7 +145,7 @@ Use `naive.json.null` to send an explicit JSON null in an event, call argument o
 
 In a single process the callback of `call` can run before `call` returns. Across a connection it runs later. What a client sends before its first connection waits for it. After that, a call fails with a reason if there is no connection or it ends first, and Naive never sends it again.
 
-On the daemon, event listeners and request handlers receive an opaque peer string as their second argument. A call can target that connection. Without a target, the first reply from the clients connected at send time wins. If all eligible connections close, the call fails. A client receives the local `bridge.disconnect` event when its connection ends. Use it to dismiss persistent UI owned by the daemon.
+On the daemon, event listeners and request handlers receive an opaque peer string as their second argument. A call can target that connection. Without a target, the first handler to reply among clients connected at send time wins. A client without a handler declines the request. When the last eligible client declines or disconnects, the call fails. A targeted decline fails immediately. A client receives the local `bridge.disconnect` event when its connection ends. Use it to dismiss persistent UI owned by the daemon.
 
 ```lua
 naive.on_daemon(function()
@@ -159,11 +159,35 @@ end)
 
 A renderer can read shared state with `get(key)`. The other functions need an action, a lifecycle callback or a [loader](#loading-data-for-renderers).
 
+### Mounting other daemons
+
+In a local client, a plugin can mount paired computers alongside the primary workspace. Resolve the transport and look up the paired public key in Lua. Pass the transport's argument list, optional environment and pinned hexadecimal key to the client.
+
+```lua
+naive.hosts.connect({ name = "studio", command = argv, env = env, key = key }, function(ok, reason)
+  if not ok then return naive.notify(reason) end
+  local opts = { host = "studio" }
+  naive.bridge.on("builds.finished", function(build, host)
+    naive.notify(host .. " finished " .. build.target)
+  end, opts)
+  naive.projects.scan(function(paths)
+    if paths[1] then naive.sessions.create { cwd = paths[1], host = opts.host } end
+  end, opts)
+end)
+```
+
+- `naive.hosts.list()` returns the primary first (nil name), followed by mounted hosts in name order with `name`, `label`, `remote` and `connected`. Use the name for routing. `naive.hosts.disconnect(name)` also cancels a pending connection. Listen for `hosts.changed` with `name`, `connected` and an optional `error`. Disconnecting leaves the daemon running. A new connection to the same name gets fresh handles. The client keeps unsent drafts and unacknowledged prompts in memory by host name and session UUID until remount. It never resends them automatically.
+- Session and terminal snapshots expose `host`. Nil selects the primary, including in a single-host `naive connect` client. Such a client has `naive.host.remote == true` and cannot mount additional daemons. A child inherits its parent's host. Terminal opens inherit the active session's host unless given a name or `host = false` for the primary. While a mounted terminal attaches, keys and pastes wait for that terminal's snapshot. Navigation stays available. A failed attach, detach or disconnect discards that input.
+- Services, project scans, `naive.projects.open(path, opts)`, independent session creation and bridge calls default to the primary regardless of focus. Pass `{ host = session.host }` explicitly for session work. One action can scan several hosts with separate callbacks. A disconnected scan completes with an empty list. After directory resolution, `naive.projects.resume(host, path)` selects the most recently visited matching session or creates one. Override this Lua function to change that behavior. Directory resolution for a mounted host uses that daemon's working directory for relative paths.
+- Client bridge methods accept a final options table on `emit(topic, payload, opts)`, `call(method, payload, done, opts)`, `on(topic, fn, opts)` and `handle(method, fn, opts)`. Pass nil for `done` to wait. Registrations match only that host. The second callback argument on events and requests is the originating host name. Returning from the handler replies on the same connection. Outstanding calls fail on disconnect. Clients without a matching handler decline mounted requests so other clients can answer. Shared mirrors stay on the primary.
+- `naive.backends.list(host)` returns the registered backend names on the mount. Omit the name for the primary catalog. `naive.sessions.connect(name, opts)` defaults to the active session’s host. Use `{ host = "studio" }` for a named mount or `{ host = false }` for the primary without changing focus.
+- For example, use `naive.host.system({ "git", "status" }, { cwd = session.cwd, host = session.host })` in an action. Use `naive.host.read(path, opts)` for files, `naive.host.list_files(path, { host = session.host, query = "main", limit = 20 })` for a search and `naive.host.index(path, opts)` for repeated searches.
+
 #### Connecting a runtime
 
-Call `Runtime::attach_bridge` once on the daemon and on each new client connection. The daemon assigns a fresh `u64` per connection and calls `connect_peer` before delivering client messages. Client attach requests all shared snapshots automatically. Preserve FIFO order in each direction.
+Call `Runtime::attach_bridge` once on the daemon and once for the primary client connection. The daemon assigns a fresh `u64` per connection and calls `connect_peer` before delivering client messages. Client attach requests all shared snapshots automatically. Preserve FIFO order in each direction.
 
-- Pass each `PluginMessage` to `receive_plugin` with the authenticated peer ID on the daemon and `None` on the client. Dispatch due timers with `Runtime::update` and `Msg::Timer` as for other Lua actions.
+- Pass each `PluginMessage` to `receive_plugin` with the authenticated peer ID on the daemon and `None` on a single-host client. For additional mounts use `host_changed`, `receive_host_plugin` and the outbound message’s `host`. Dispatch due timers with `Runtime::update` and `Msg::Timer` as for other Lua actions.
 - Take `drain_plugins()` after actions and before changing membership. Wrap messages in `ClientFrame::Plugin` or `DaemonEvent::Plugin`. A daemon sends `Some(peer_id)` to that client only and broadcasts `None` to current clients.
 - Apply `ClientRequest::SetFocus` with `set_peer_focus`, including `None` when focus clears. On loss call `disconnect_peer` on the daemon and `detach_bridge` on the client. Continue dispatching timers for cleanup.
 - For changes applied outside `Runtime::update`, resolve the session UUID to its local slot and call `emit_session` with the corresponding `SessionEvent` after updating the local session. Use the viewed daemon summary's `mark_read()` to acknowledge its exact completion timestamp.
@@ -177,7 +201,7 @@ Call `Runtime::attach_bridge` once on the daemon and on each new client connecti
 | `naive.host.system(command, opts, done)` | Run a program. Takes `cwd`, `env`, `stdin`, `timeout` and `binary`. |
 | `naive.host.read(path)` | Read a file, or return nil and a reason. |
 | `naive.host.index(path)` | Search files like `naive.fs.index`. |
-| `naive.host.remote` | Whether the sessions run on another computer. |
+| `naive.host.remote` | Whether the primary daemon runs on another computer. |
 
 In a daemon and in a single process these are the local functions.
 

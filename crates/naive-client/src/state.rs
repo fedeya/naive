@@ -204,7 +204,7 @@ impl App {
                     .workspace
                     .get(id)
                     .is_some_and(|s| s.outdated())
-                    && !self.projection.offline.contains_key(self.backend(id))
+                    && !self.catalog_for(id).offline.contains_key(self.backend(id))
             })
             .and_then(|id| self.projection.workspace.load_history(id))
             .map_or(Effect::None, Effect::Agent)
