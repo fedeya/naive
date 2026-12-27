@@ -119,6 +119,22 @@ app:lua([[
   end
   assert(not pcall(naive.registers.set, { text = "x" }, "ab"))
 ]])
+for _, keys in ipairs { [["bp]], [["bP]], "p", "3P", [["zp]], "vp<Esc>" } do
+  press(app, keys)
+  app:lua([[assert(naive.sessions.draft(1) == "", naive.sessions.draft(1))]])
+end
+assert(not app:screen():find("Empty register", 1, true), app:screen())
+app:lua([[
+  naive.group("put", { clear = true }):on("put", function(event)
+    if not event.value then
+      naive.notify("Empty register")
+    end
+    local put = require("naive.defaults.registers").put
+    if not event.value or not put(event.value, event.before, event.count) then
+      event.cancelled = true
+    end
+  end)
+]])
 press(app, [["bp]])
 app:lua([[assert(naive.sessions.draft(1) == "from plugin")]])
 press(app, [["c2P]])
@@ -144,6 +160,10 @@ press(app, "ggyie")
 app:lua([[yanked(1, "2:ask 10\nanswer 10")]])
 press(app, "ggyic")
 app:lua([[yanked(2, "2:ask 10\nanswer 10\n")]])
+press(app, "ggvit/answer 11<Esc>y")
+app:lua([[yanked(3, turn("10"))]])
+press(app, "ggvit/answer 11<CR>y")
+app:lua([[yanked(4, "ask 10\nanswer 10\nask 11\nanswer 11")]])
 
 local draft = naive.headless.new { width = 90, height = 20 }
 draft:open("/work/draft")

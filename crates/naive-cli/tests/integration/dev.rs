@@ -195,6 +195,10 @@ headless!(
     document_tables,
     "runtime/tests/headless/document_tables.lua"
 );
+headless!(
+    document_search,
+    "runtime/tests/headless/document_search.lua"
+);
 headless!(links, "runtime/tests/headless/links.lua");
 headless!(mounts, "runtime/tests/headless/mounts.lua");
 headless!(footer, "runtime/tests/headless/footer.lua");

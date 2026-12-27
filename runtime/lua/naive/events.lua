@@ -157,6 +157,10 @@ function M.local_events()
   }
 end
 
+---@param name string
+---@return boolean
+function M.listening(name) return by_name[name] ~= nil end
+
 ---Run listeners in the caller's task, sharing changes and waiting across yields.
 ---@param name string
 ---@param event? table

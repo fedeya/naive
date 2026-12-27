@@ -870,14 +870,20 @@ end)
 - The `yank` event runs as a later action, after the register changes. Use the fields of the event, since another yank can replace the register first. `register` is nil for the unnamed one. `partial` is true if a folded preview hid part of the text. `buffer` is the document, and is absent in a draft. A conversation adds the fields of its [snapshot](#extending-the-modal-editor), such as `uuid`, `first` and `last`. Assigning `copied` in a legacy `naive.modal` spec replaces the event for that surface.
 - Emit the event yourself after `set` if a custom action should count as a yank. It takes the same fields.
 
-In a document, `p` and `P` dispatch a `put` event. The [bundled listener](../runtime/lua/naive/defaults/registers.lua) appends or prepends the text to the draft. Clear its group to replace it everywhere, or map `p` with `{ buffer = buf }` for one document. Set `event.cancelled = true` when nothing was put. That skips the remaining listeners and the rest of a mapping such as `yypj`.
+A document is read-only, so `p` and `P` do nothing there by default. They leave the draft and the registers alone and discard the rest of a mapping such as `yypj`. Use `<leader>yp` or `<leader>yP` to send the unnamed register to the draft from any pane. **This changed before the first release.** Earlier builds pasted into the draft.
+
+Both keys dispatch a `put` event for plugins that want an action. This listener brings back pasting into the draft. Map `p` with `{ buffer = buf }` to change a single document instead.
 
 ```lua
 naive.group("put", { clear = true }):on("put", function(event)
-  if not event.value then event.cancelled = true return end
-  notes.insert(event.value.text:rep(event.count), event.before)
+  local put = require("naive.defaults.registers").put
+  if not event.value or not put(event.value, event.before, event.count) then
+    event.cancelled = true
+  end
 end)
 ```
+
+Set `event.cancelled = true` when nothing was put. That skips the remaining listeners and the rest of the mapping. Otherwise the mapping continues after the listeners return.
 
 #### Ordered events
 
@@ -888,7 +894,7 @@ Use `naive.dispatch(name, event)` when you need the result before continuing. It
 | `session.before_backend_change` | `remember`, `cancelled` | Before changing from `event.from` to `event.to`. Set `remember` to save and restore options by provider. |
 | `session.agent_label` | `label` | While rendering a pending switch. The label defaults to the selected agent’s name. Keep this callback synchronous and free of side effects. |
 | `session.before_prepare` | `source` | Before choosing the directory of a session. Replace the [checkout source](projects.md#where-new-sessions-run) for that session only. |
-| `put` | `cancelled` | `p` or `P` in a [document](#registers). `value` is the register or nil, with `register`, `before`, `count`, `session` and `buffer`. |
+| `put` | `cancelled` | `p` or `P` in a [document](#registers). Nothing listens by default. `value` is the register or nil, with `register`, `before`, `count`, `session` and `buffer`. |
 | `session.before_submit` | `text`, `context`, `resume`, `cancelled` | Before sending a new turn, including background follow-ups. A cancelled or failed listener stops delivery and preserves an untouched draft. |
 
 Each `session` event includes a snapshot in `event.session`. Use its ID across waits because focus can change. See [switching agents](backends.md#switching-agents) for an example.
@@ -1009,7 +1015,7 @@ naive.keymap.set("n", "<leader>gs", function()
 end, { desc = "git status" })
 ```
 
-- `naive.ui.input("Name")` asks for a line of text. Supply a second string to prefill it, for example `naive.ui.input("Rename", current)`. Enter returns the text, including an empty string. Esc or Ctrl-c returns `nil`. Passing a table still builds an [input node](#text-panels-available-today).
+- `naive.ui.input("Name")` asks for a line of text. Supply a second string to prefill it, for example `naive.ui.input("Rename", current)`. Enter returns the text, including an empty string. Esc or Ctrl-c returns `nil`. A third argument takes `on_change(text)`, which runs after each edit, and `view(ctx, field)`, which returns a [float view](#build-your-own-dialog) containing the given `field`. Document search uses both to preview matches from a bar. Passing a table still builds an [input node](#text-panels-available-today).
 - `naive.ui.select(items, opts)` returns the chosen value or `nil` on dismissal. Use the callback form for repeated choices with `keep_open`.
 - `naive.sleep(ms)` pauses the action and keeps the workspace alive until the timer fires or the task is cancelled.
 - `naive.projects.list()` and `naive.projects.scan()` return their arrays. `naive.sessions.load(id)` waits for the history request to finish. All three also accept a final callback.
@@ -1521,7 +1527,7 @@ tests:replace {
 - Give a child the ID of an earlier item as `parent`. Closing a parent hides descendants and preserves each child's fold. `folded` supplies a default until that reader sets a value. With `preview`, closing an item shows only its first display row and adds the supplied suffix if content is hidden. Commands see only the visible prefix. Open the item before copying its entire text. A linewise yank that includes a preview reports that limitation. Use `foldable = false` for multiline text without a fold action.
 - `wrap_words` lets the shared grapheme index prefer spaces without losing their bytes. For prose in Epic, Review comments or Inbox details, `ui.markdown(text, nil, { logical = true })` returns styled source lines without wrapping or code margins. This mode ignores width. The Markdown parser supplies the strings `prefix` and `continuation` for quotes and lists, and marks horizontal rules with `rule = true`. Tables use labeled records at every width to keep cell order stable.
 - A document line can supply a `prefix` span, an equal-width `continuation` span (spaces by default) and, for an empty line, a one-cell `fill` span repeated to the reader's width. Epic turns the Markdown strings into muted spans and uses `ui.span("─", "muted")` for rule fills. Only source text goes into the register.
-- Use `ui.document_row(win:key("body"), item)` to anchor a float to a document item, for example a reply or a review comment. It returns the zero-based screen coordinates `x` and `y` of the first row and the document’s `width` in cells. It returns nil when that row is offscreen, folded away or absent from the presented layout. Capture the qualified key in the window renderer and look up the row in the float renderer so wrapping and resizing move the float with its item.
+- Use `ui.document_row(win:key("body"), target)` to anchor a float to a document item or [position](#text-mappings), for example a reply or a review comment. It returns the zero-based screen coordinates `x` and `y` of the first row of an item or the row of a position and the document’s `width` in cells. It returns nil when that row is offscreen, folded away or absent from the presented layout. Capture the qualified key in the window renderer and look up the row in the float renderer so wrapping and resizing move the float with its item.
 - Set `activate_on_click = true` on `ui.document` to invoke a normal `<CR>` function mapped with `target = "item"` when clicking a row in normal mode. The callback receives the clicked item and the byte at the start of that row. A click also supplies the panel column as `ctx.column`. Use `ctx.reader:fold(id, not ctx.reader:folded(id))` to toggle a group.
 
 A plugin can move to a hidden item in a different document. For example, an Inbox can open a folded group and select a decision when the user follows a link. Store the request on the destination window and pass the same table on subsequent frames. Each new table applies once when that reader is published. The optional `folds` map uses true for closed. Add `reset = true` to clear previous fold overrides. Omitting `item` applies the folds without requesting a cursor move. A missing item or one still hidden after applying the folds consumes the request silently. Open its ancestors and issue a fresh request to retry.
@@ -1575,7 +1581,7 @@ end, { buffer = tests })
 - Use `h l`, `w b e`, `W B E`, `0 ^ $`, `f F t T`, `; ,` and `gg G`. Counts address logical lines with `G` or `gg`. Use `j k` for logical lines and `gj gk` for wrapped rows. Vertical movement remembers a display column across short lines. In a draft, row motions use the displayed labels and map their destinations back to source bytes. A failed find still sets the target for `;` and `,`.
 - Use `v`, `V` or Ctrl-V to select characters, logical lines or a rectangle. Swap ends with `o`. Escape cancels pending keys or exits selection. Try `viw`, `va(`, `yi"`, `y$`, `yy` or `"a2y3w`. Counts multiply up to 9,999. Logical vertical yanks include whole lines. Display row yanks exclude the destination. Folded children are outside the current projection.
 - A refresh invalidates a pending operator. A valid continuation such as `iw` after `y` is discarded as a unit. Press Escape first to start an independent motion that could also complete the old operator.
-- `y` copies the selection to the unnamed register. A character selection on a blank line includes its newline if one exists. A named yank also updates that register and skips the clipboard. Put in the draft with `p` or `"ap` to preserve the shape. In a reader, `p` appends and `P` prepends to an available draft with undo, unless a plugin [replaces them](#registers). Neither submits. Edits and dot replay belong to the draft.
+- `y` copies the selection to the unnamed register. A character selection on a blank line includes its newline if one exists. A named yank also updates that register and skips the clipboard. Focus the draft and use `p` or `"ap` to preserve the shape. In a reader, `p` and `P` do nothing unless a plugin [handles them](#registers). Edits and dot replay belong to the draft.
 - Positions use source bytes at grapheme boundaries. Tabs advance to four-column stops. Copies retain tabs and omit soft wraps. A rectangle includes each grapheme it touches. Replacing a snapshot preserves a selection only if all covered lines have the same identity, order and text. Callbacks receive `ctx.shape` during selection.
 
 **Incremental updates.** Capture the revision when requesting a page or stream update. A plugin can prepend a page and update the tail in one publication.
@@ -1604,6 +1610,31 @@ Use `ui.document { key = "live", buffer = log, follow = true }` to start at the 
 Lua owns projections, default keys, actions and clipboard policy. Inbox and Review both need source positions after wrapping, even with gutters, tabs and wide text. Rust supplies a native document view with cell intervals for those positions.
 
 **Mouse selection.** Drag with the left mouse button to select source characters. Releasing copies the same text as a characterwise visual yank to the unnamed register and clipboard. The reader clears any previous Visual selection and returns to Normal mode with the cursor at the end of the drag. You can move with `j` or `k` or click an item immediately. A drag skips gutters, prefixes, fills and suffixes and includes an image label once across all its rows. Dragging entirely in empty space leaves the selection and registers unchanged. A new drag temporarily hides the previous highlight in that reader. A successful drag focuses the document before emitting [`yank`](#registers) and bypasses `selection.finish`. Escape or loss of focus during a drag restores the previous selection without copying. If the presented reader or buffer revision changes, the drag expires.
+
+**Search.** Type `/` in any document to search forward or `?` to search backward. The reader jumps to the first match while you type. Enter stays there and Esc returns to the original cursor, selection and scroll position. `n` repeats the last search and `N` reverses it. Counts work as in `3n`, and `yn` copies up to the next match. A selection extends to the match.
+
+- Search ignores case unless the text has an uppercase letter. It wraps around the ends and says so. Enter with an empty field repeats the last search. Without a match the cursor stays in place.
+- It covers what the reader shows. That includes wrapped lines, table cells and image labels, and leaves out borders, gutters, link addresses that Naive adds and the contents of closed folds. A match has to fit in one logical line and one table cell.
+- Every reader keeps its own last search and highlighted matches, even when two readers share a buffer. Any other cursor movement clears the highlights and `n` brings them back. The highlight groups are `search` and `search.current`.
+- In a document `n` never answers a request. Use `<leader>an` there. Outside documents `n` still declines.
+
+[`naive.search`](../runtime/lua/naive/search.lua) is a plugin over the following calls. Replace a key globally with `naive.keymap.set`, or bind `require("naive.search").forward`, `backward`, `next` or `previous` elsewhere.
+
+```lua
+naive.keymap.set("n", "<leader>e", function(ctx)
+  if not ctx.document then return end
+  local match = ctx.document:find("error", { count = ctx.count })
+  if not match then return naive.notify("No errors") end
+  ctx.reader:move(match, { center = true })
+  ctx.reader:highlight("error", { style = "warning" })
+end, { desc = "Next error" })
+```
+
+- `ctx.document:find(query, opts?)` returns the position of a literal match, also when it is offscreen, or nil. The result adds an exclusive `end_byte` and `wrapped`. An image label matches at byte zero with an equal `end_byte`. Pass `from`, `backward`, `count`, `wrap = false` or `case` (`"smart"`, `"ignore"` or `"match"`). Matches start and end at grapheme boundaries. An empty or multiline query raises an error.
+- `ctx.reader:highlight(query, opts?)` marks every match on screen as rows change. Pass nil to clear them. `style` names a highlight group and the match at the cursor uses the same name with `.current`. Set `keep = true` to leave them on when the cursor moves.
+- `ctx.reader:move(pos, opts?)` accepts `extend = true` to keep the current selection and `center = true` to center a row that was offscreen.
+- `ctx.reader:save()` returns the cursor, selection, scroll position, follow state and highlights of that reader. `ctx.reader:restore(saved)` puts them back, resolving lines by ID if the document changed, and returns the saved cursor or nil if its line is gone. A `move` or `highlight` later in the same action applies on top.
+- `ui.document_action(key, run)` calls `run(ctx)` for the reader on screen with that qualified key, such as `ctx.key` or `win:key("body")`. Use it from a dialog or a timer, where a saved `ctx` has expired. It returns false if that reader is not on screen. Compare `ctx.buffer` if the mount can switch documents. Returned motions and `ctx.reader:select` only work in mappings.
 
 ### Text mappings
 

@@ -468,8 +468,13 @@ vim:lua([[expect_register("the export?", "character")]])
 vim:feed('0^v3ly"ap')
 vim:lua([[
   expect_register("Keep", "character")
-  assert(naive.sessions.draft(1) == "Keep")
+  assert(naive.sessions.draft(1) == "", naive.sessions.draft(1))
+  naive.group("put", { clear = true }):on("put", function(event)
+    naive.sessions.set_draft(event.session, event.value.text, { undo = true })
+  end)
 ]])
+vim:feed('"ap')
+vim:lua([[assert(naive.sessions.draft(1) == "Keep")]])
 vim:feed("q")
 vim:lua([[
   local resource = naive.resources.create {

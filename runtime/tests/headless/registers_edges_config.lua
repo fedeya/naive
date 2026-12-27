@@ -51,3 +51,13 @@ map("n", "W", '"zpj', { buffer = edges })
 naive.group("edges", { clear = true }):on("yank", function(event)
   yanks[#yanks + 1] = event
 end)
+
+function put_in_draft()
+  naive.group("put", { clear = true }):on("put", function(event)
+    if event.value then
+      naive.sessions.set_draft(1, event.value.text, { undo = true })
+    else
+      event.cancelled = true
+    end
+  end)
+end

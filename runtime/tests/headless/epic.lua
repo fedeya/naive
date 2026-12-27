@@ -593,6 +593,13 @@ do
   assert(screen:find("Needs your decision  2",1,true),screen)
   assert(screen:find("Recommended  After the audit",1,true),screen)
   assert(screen:find("Keep the old endpoint?",1,true),screen)
+  client:feed("gg/recommended<CR>")
+  assert(client:screen():find("Recommended", 1, true), client:screen())
+  client:lua([[
+    local row = naive.ui.cursor()
+    local rows = naive.ui.selection()
+    assert(rows.items[1].text:find("Recommended", 1, true), rows.items[1].text)
+  ]])
   client:feed("Gr")
   client:type("Keep it")
   client:feed("<CR>")

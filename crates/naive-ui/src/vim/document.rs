@@ -7,7 +7,7 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-struct Line {
+pub(super) struct Line {
     base: usize,
     text: Arc<String>,
     media: Option<Arc<str>>,
@@ -40,7 +40,7 @@ struct Segment {
     index: std::rc::Rc<Document>,
 }
 
-struct Located<'a> {
+pub(super) struct Located<'a> {
     line: &'a Line,
     base: usize,
     shift: usize,
@@ -53,14 +53,26 @@ impl std::ops::Deref for Located<'_> {
     }
 }
 
-impl Located<'_> {
+impl<'a> Located<'a> {
+    pub(super) fn start(&self) -> usize {
+        self.base
+    }
+    pub(super) fn source(&self) -> &'a str {
+        &self.line.text
+    }
+    pub(super) fn label(&self) -> Option<&'a str> {
+        self.line.media.as_deref()
+    }
+    pub(super) fn boundary(&self, p: usize) -> bool {
+        self.line.stops[self.index(p)].0 + self.shift == p
+    }
     fn end(&self) -> usize {
         self.base + self.text.len()
     }
     fn index(&self, p: usize) -> usize {
         self.line.index(p - self.shift)
     }
-    fn col(&self, p: usize) -> usize {
+    pub(super) fn col(&self, p: usize) -> usize {
         self.line.col(p - self.shift)
     }
     fn at(&self, x: usize) -> usize {
@@ -274,7 +286,7 @@ impl Source for Document {
 }
 
 impl Document {
-    fn separator(&self, line: &Located<'_>, at: usize) -> bool {
+    pub(super) fn separator(&self, line: &Located<'_>, at: usize) -> bool {
         if line.text.as_bytes().get(at - line.base) != Some(&b'\t') {
             return false;
         }
@@ -509,7 +521,7 @@ impl Document {
         let s = &self.segments[i];
         (s.row, s.line)
     }
-    fn logical(&self, n: usize) -> Located<'_> {
+    pub(super) fn logical(&self, n: usize) -> Located<'_> {
         let (line, shift) = if self.segments.is_empty() {
             (&self.lines[n], 0)
         } else {
@@ -522,7 +534,7 @@ impl Document {
             shift,
         }
     }
-    fn range(&self, n: usize) -> Range<usize> {
+    pub(super) fn range(&self, n: usize) -> Range<usize> {
         if self.segments.is_empty() {
             return self.rows[n].clone();
         }
@@ -545,14 +557,14 @@ impl Document {
         }
         cells
     }
-    fn number(&self, p: usize) -> usize {
+    pub(super) fn number(&self, p: usize) -> usize {
         if !self.segments.is_empty() {
             let s = &self.segments[self.segments.partition_point(|s| s.byte <= p) - 1];
             return s.line + s.index.number(p - s.byte);
         }
         self.lines.partition_point(|l| l.base <= p) - 1
     }
-    fn line(&self, p: usize) -> Located<'_> {
+    pub(super) fn line(&self, p: usize) -> Located<'_> {
         self.logical(self.number(p))
     }
     fn row(&self, p: usize) -> usize {

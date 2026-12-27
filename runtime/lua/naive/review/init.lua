@@ -676,7 +676,7 @@ bind = function(model, buffer, key)
   map("<Tab>", "Toggle fold", toggle)
   if key == "Comments" then map("za", "Toggle thread, comment or review", toggle) end
   map("<CR>", "Open or toggle fold", activate)
-  map("?", "Review keys", dialogs.help)
+  map("g?", "Review keys", dialogs.help)
   map("R", "Refresh review", model.reload)
   map("q", "Close review", close)
   local function request(action)
@@ -780,9 +780,9 @@ local function footer(pr, width)
   elseif pr.waiting then merge = "Cancel merge"
   elseif pr.stack and pr.stack.number and pr.data.state == "OPEN" then merge = "Merge stack…"
   elseif mergeable(pr) and type(pr.data.stack) ~= "table" and not conflicting(pr) then merge = "Merge…" end
-  local gap = math.max(1, width - naive.str.width(hint .. "? keys" .. action .. merge) - 5)
+  local gap = math.max(1, width - naive.str.width(hint .. "g? keys" .. action .. merge) - 5)
   local line = {
-    ui.span(hint, "muted"), link("? keys", "info", dialogs.help), ui.span(string.rep(" ", gap)),
+    ui.span(hint, "muted"), link("g? keys", "info", dialogs.help), ui.span(string.rep(" ", gap)),
     link(action, "muted", pr.reload), background = "prompt",
   }
   if merge ~= "" then

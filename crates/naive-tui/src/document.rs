@@ -39,6 +39,11 @@ pub fn draw(
         };
         frame.render_widget(Block::new().bg(bg), rect);
         frame.render_widget(palette.line(&row.line.spans).bg(bg), rect);
+        for (range, style) in &row.matches {
+            for x in range.start..range.end.min(rect.width) {
+                palette.mark(&mut frame.buffer_mut()[(rect.x + x, rect.y)], style);
+            }
+        }
         if !dragging && let Some(range) = &row.selection {
             for x in range.start..range.end.min(rect.width) {
                 palette.select(&mut frame.buffer_mut()[(rect.x + x, rect.y)]);

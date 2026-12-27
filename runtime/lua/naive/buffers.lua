@@ -1,5 +1,6 @@
 return function(lent, entry_for)
   local api, ui = {}, naive.ui
+  local events = require("naive.events")
   local keys = lent.reader_keys
   require("naive.text_keys")(keys)
   keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
@@ -157,21 +158,54 @@ return function(lent, entry_for)
     if not change then return end
     updates[ctx] = nil
     local reader = change.reader
-    if change.cursor and reader:valid() then
-      change.motion = { cursor = change.cursor, column = true, find = reader:state().find }
+    if change.cursor and (change.live or reader:valid()) then
+      change.motion = {
+        cursor = change.cursor, column = true, find = reader:state().find,
+        extend = change.extend, center = change.center,
+      }
     end
+    if change.saved then
+      policies[reader], change.saved = change.saved.policy, change.saved.native
+    end
+    if change.motion then policies[reader] = nil end
     reader:commit(change)
   end
 
-  function ui.document_row(key, item)
+  function ui.document_row(key, target)
     local frame = presented[key]
     if not frame or not frame.reader.top then return end
-    local first = frame.native:bounds(item, 1)
-    if not first then return end
-    local offset = frame.native:locate(first) - frame.reader.top.index
+    local index
+    if type(target) == "table" then
+      index = frame.native:row_of(target)
+    else
+      local first = frame.native:bounds(target, 1)
+      index = first and frame.native:locate(first)
+    end
+    if not index then return end
+    local offset = index - frame.reader.top.index
     if offset >= 0 and offset < frame.height then
       return { x = frame.x, y = frame.y + offset, width = frame.width }
     end
+  end
+
+  ---Positions refer to the frame on screen, also while the changes of an
+  ---earlier action wait for the next one.
+  function ui.document_action(key, run)
+    lent.outside_render("naive.ui.document_action")
+    assert(lent.pending(), "call this function from an action callback")
+    assert(type(run) == "function", "expected a function")
+    local frame = presented[key]
+    local function live()
+      return presented[key] == frame and not models[frame.buffer].entry.disposed
+    end
+    if not frame or not live() then return false end
+    local ctx = frame.context(live)
+    ctx.mode, ctx.count, ctx.count_given = ctx.anchor and "x" or "n", 1, false
+    run(lent.key_context(ctx))
+    if not live() then return false end
+    lent.commit_reader(ctx)
+    ui.redraw()
+    return true
   end
 
   function mount(node, host, key, opts)
@@ -250,7 +284,8 @@ return function(lent, entry_for)
       return copy(view, selected)
     end
     frame.valid, frame.maps = valid, data.maps
-    function frame.context()
+    function frame.context(live)
+      local valid = live or valid
       local target = position(reader.cursor)
       if target then target.revision = frame.revision end
       local win = host and lent.windows and naive.windows.get(host)
@@ -272,26 +307,50 @@ return function(lent, entry_for)
         assert(math.type(bytes) == "integer", "invalid offset")
         return view:advance(p, bytes)
       end
+      function doc:find(query, opts)
+        assert(valid(), "stale document")
+        return view:search(query, opts or {}, opts and opts.from)
+      end
       local function offset(p)
         assert(valid(), "stale document")
         return view:offset(p)
       end
       local ctx = { buffer = buffer, host = host or "root", window = win, mount = node.key,
-        revision = frame.revision, document = doc, target = target, shape = reader.shape,
+        key = key, revision = frame.revision, document = doc, target = target, shape = reader.shape,
         cursor = position(reader.cursor), anchor = position(reader.anchor), top = position(reader.top) }
       local access = {}
       local function writable()
         assert(valid() and lent.pending(), "expected an active reader action")
-        if not updates[ctx] then updates[ctx] = { reader = view } end
+        if not updates[ctx] then updates[ctx] = { reader = view, live = live ~= nil } end
         return updates[ctx]
       end
-      function access:move(pos)
+      function access:move(pos, opts)
         local change = writable()
         offset(pos)
         change.cursor, access.result = position(pos), nil
+        change.extend, change.center = opts and opts.extend, opts and opts.center
         change.cursor.index = view:locate(pos)
       end
+      function access:save()
+        assert(valid(), "stale document")
+        return { buffer = buffer, native = view:save(), policy = policies[view] }
+      end
+      function access:restore(saved)
+        local change = writable()
+        assert(type(saved) == "table" and saved.buffer == buffer and saved.native, "expected a saved view of this document")
+        change.saved, change.cursor, change.highlight, access.result = saved, nil, nil, nil
+        return position(view:saved_cursor(saved.native))
+      end
+      function access:highlight(query, opts)
+        local change = writable()
+        change.highlight = false
+        if query ~= nil then
+          view:check_highlight(query, opts or {})
+          change.highlight = { query = query, case = opts and opts.case, style = opts and opts.style, keep = opts and opts.keep }
+        end
+      end
       function access:select(range)
+        assert(not live, "select a range from a key mapping")
         local change = writable()
         assert(range.kind == "range", "expected ctx:range")
         change.cursor, access.result = nil, range
@@ -377,6 +436,7 @@ return function(lent, entry_for)
 
     function apply(result, operator, resume, range)
       if result.put then
+        if not events.listening("put") then return end
         local event = naive.dispatch("put", {
           value = naive.registers.get(result.register), register = result.register,
           before = result.before, count = result.put, session = naive.windows.session(), buffer = buffer,

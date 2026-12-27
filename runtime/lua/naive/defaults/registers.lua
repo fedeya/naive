@@ -29,13 +29,4 @@ function M.put(value, before, count)
   return true
 end
 
-naive.group("put", { clear = true, role = "client" }):on("put", function(event)
-  if not event.value then
-    naive.notify("Empty register")
-  end
-  if not event.value or not M.put(event.value, event.before, event.count) then
-    event.cancelled = true
-  end
-end, { desc = "Put a register into the draft from a document" })
-
 return M

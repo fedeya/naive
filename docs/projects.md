@@ -308,11 +308,12 @@ Each tab uses a [shared document](ui.md#shared-read-only-documents). Use `j` and
 
 Use `v`, `V` or `Ctrl-v` for character, line or block selection and `y` to copy. In a patch, `viwy` copies a word without its sign. In Diff and Commits, any linewise selection containing a patch line or hunk header exports **only the selected visible patch lines**, in display order. This applies even if the range starts or ends on prose or crosses files. Copies keep the original signs and control bytes between LF separators. They skip file titles, statistics, discussions, line numbers and soft breaks. Review never adds missing headers or expands folded content, so the result can be a patch fragment. Without patch lines, a linewise selection copies the selected text. On an expanded hunk, `vih` selects it and `yih` copies its header and patch. Character and block selections use the safe display text without gutters.
 
-The following shortcuts apply while the review document has focus. Press `?` for a reminder.
+The following shortcuts apply while the review document has focus. Press `g?` for a reminder.
 
 | Key | Action |
 | --- | --- |
 | `[[` / `]]` | Previous or next review tab, wrapping at the ends. |
+| `/` / `?` / `n` / `N` | [Search](ui.md#shared-read-only-documents) the current tab. |
 | `gd` | Switch to Diff. From a thread, reveal its line or file. Outdated threads stay in Comments. |
 | `gc` | Switch to Comments. From a commented line or inline reply, open the corresponding thread. When several threads share a line, return to the one used for `gd`. |
 | `go` | Open the current PR in the browser from any review tab. |
@@ -571,7 +572,8 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `x` | `turn.interrupt` | Interrupt the active turn. |
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
 | `<leader>ay` | `naive.requests.approve` | Approve the first request if it offers that action. |
-| `n` or `<leader>an` | `naive.requests.decline` | Decline the first request if it offers that action. |
+| `n` or `<leader>an` | `naive.requests.decline` | Decline the first request if it offers that action. In a document, `n` repeats the [last search](ui.md#shared-read-only-documents) instead. |
+| `/` / `?` | `naive.search.forward` / `naive.search.backward` | Search the focused document. `n` and `N` move between matches. |
 | `<leader>ag` | `pickers.agent` | Choose the agent for a session without a conversation. |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | `pickers.options(id)` | Choose the model, reasoning or permissions for the current session. |
 | `<leader>aa` | `pickers.options()` | Choose an option, then its value. |
