@@ -102,7 +102,7 @@ local function markdown(block, text)
       background = spans.background,
       padding = spans.background ~= nil,
       wrap_words = not spans.background,
-      continuation = spans.continuation and ui.span(spans.continuation, "muted"),
+      continuation = spans.continuation_span,
       fill = spans.rule and ui.span("─", "muted"),
     }
   end

@@ -2658,7 +2658,33 @@ fn native_history_latency() {
             );
         }),
     );
-    let mut worst = std::time::Duration::ZERO;
+    let mut s = new();
+    let run = s.start("Review");
+    s.confirm(run);
+    s.change(
+        run,
+        Change::Item(ItemSnapshot {
+            id: "patch".into(),
+            info: ItemInfo {
+                kind: "edit".into(),
+                status: ItemStatus::Running,
+                title: "Edit  main.go".into(),
+                data: Default::default(),
+            },
+            text: Some(format!(
+                "@@ -0,0 +1,10000 @@\n{}",
+                "+1234567890123456789012345678\n".repeat(10_000)
+            )),
+        }),
+    );
+    assert!(s.render(120).1.join("").contains("9985 more lines"));
+    let mut worst = measure(
+        "reply delta with 300 KB running edit",
+        Box::new(|i| {
+            s.delta(run, "answer", "x");
+            assert!(s.render(120).1.join("").contains(&"x".repeat(i + 1)));
+        }),
+    );
     for bytes in [500_000, 2_000_000] {
         let mut s = new();
         let run = s.start("Inspect");

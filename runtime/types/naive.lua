@@ -354,7 +354,7 @@
 ---@field text? string Supply text, spans or media.
 ---@field spans? Naive.DocumentSpan[] Concatenated source with inline styles.
 ---@field prefix? Naive.Span|Naive.Span[] Decoration before the first display row.
----@field continuation? Naive.Span Equal-width decoration for subsequent rows.
+---@field continuation? Naive.Span|Naive.Span[] Equal-width decoration for subsequent rows.
 ---@field fill? Naive.Span One cell repeated across an empty line.
 ---@field style? Naive.Style
 

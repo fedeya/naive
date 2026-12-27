@@ -466,8 +466,12 @@ local function prepend(line, first, rest)
   local prefix = line.prefix or {}
   table.insert(prefix, 1, first)
   line.prefix = prefix
-  local continuation = line.continuation
-  line.continuation = ui.span(rest.text .. (continuation and continuation.text or ""), rest.style)
+  local continuation = line.continuation or {}
+  if continuation.text then
+    continuation = { continuation }
+  end
+  table.insert(continuation, 1, rest)
+  line.continuation = continuation
 end
 
 local function guided(line, style, last)
@@ -480,7 +484,7 @@ local function formatted(key, parent, body, style, guide, format, language, clip
   if format == "diff" then
     body = ui.diff(body, nil, { logical = true })
   elseif format == "search" then
-    body = naive.syntax.search((body:gsub("\r?\n$", "")))
+    body = naive.syntax.search(body)
   elseif format == "code" then
     assert(language == nil or type(language) == "string", "Expected a language name")
     body = naive.syntax.highlight(body, language or "")
@@ -496,9 +500,9 @@ local function formatted(key, parent, body, style, guide, format, language, clip
     end
     local source = {
       id = tostring(n),
-      spans = line,
+      spans = line.body and line.body:find("\t", 1, true) and { ui.span(line.body) } or line,
       prefix = line.prefix_spans,
-      continuation = line.continuation and ui.span(line.continuation, "muted"),
+      continuation = line.continuation_span or (line.continuation and ui.span(line.continuation, "muted")),
       fill = line.rule and ui.span("─", "muted"),
       background = line.background or (code and "code" or nil),
       padding = format == "markdown" and line.background ~= nil,
@@ -512,14 +516,14 @@ local function formatted(key, parent, body, style, guide, format, language, clip
         sign = line.gutter
       end
       if sign ~= "" then
-        table.insert(line, 1, ui.span(sign, line.background))
+        table.insert(source.spans, 1, ui.span(sign, line.background))
       end
     end
     if guide then
       guided(source, guide, n == #content)
     end
     if clip then
-      source.spans = single_line(line, math.max(1, clip - (guide and 3 or 0)))
+      source.spans = single_line(source.spans, math.max(1, clip - (guide and 3 or 0)))
     end
     row.lines[n] = source
   end
@@ -529,27 +533,7 @@ local function formatted(key, parent, body, style, guide, format, language, clip
   return row
 end
 
-local function preview(header, item, width, format, language)
-  if item.bytes == 0 then
-    return
-  end
-  if format == "diff" and item.status == "running" then
-    local diff = ui.diff(table.concat(item.chunks), width)
-    for i = 1, math.min(16, #diff) do
-      local line = diff[i]
-      header.lines[#header.lines + 1] = {
-        id = "preview" .. i,
-        spans = line,
-        background = line.background or "code",
-        wrap_words = false,
-      }
-    end
-    if #diff > 16 then
-      header.lines[#header.lines + 1] =
-        { id = "more", text = ("… %d more line%s"):format(#diff - 16, #diff == 17 and "" or "s"), style = "muted" }
-    end
-    return
-  end
+local function preview_tail(item)
   local chunks = item.chunks
   local tail = ""
   for i = #chunks, 1, -1 do
@@ -558,7 +542,98 @@ local function preview(header, item, width, format, language)
       break
     end
   end
-  tail = tail:gsub("^[\128-\191]+", ""):gsub("%s+$", "")
+  return tail:gsub("^[\128-\191]+", ""):gsub("%s+$", "")
+end
+
+local preview_lines = 16
+local patches = setmetatable({}, { __mode = "k" })
+
+local function patch_head(chunks, width)
+  local limit = math.max(1024, width * preview_lines * 4)
+  local parts, lines = {}, 0
+  for i, chunk in ipairs(chunks) do
+    local at = 1
+    while true do
+      local stop = chunk:find("\n", at, true)
+      if not stop or stop > limit then
+        break
+      end
+      lines, at = lines + 1, stop + 1
+      if lines == preview_lines then
+        parts[i] = chunk:sub(1, stop)
+        return table.concat(parts)
+      end
+    end
+    if #chunk > limit then
+      parts[i] = chunk:sub(1, utf8.offset(chunk, 0, limit + 1) - 1)
+      break
+    end
+    parts[i] = chunk
+    limit = limit - #chunk
+  end
+  return table.concat(parts)
+end
+
+local function patch_preview(item, width, sizes)
+  local chunks = item.chunks
+  local cache = patches[chunks]
+  if not cache then
+    cache = { count = 0, breaks = 0 }
+    patches[chunks] = cache
+  end
+  if
+    cache.revision ~= item.revision
+    or cache.sizes ~= sizes
+    or cache.status ~= item.status
+    or cache.count ~= #chunks
+  then
+    for i = cache.count + 1, #chunks do
+      for _ in chunks[i]:gmatch("\n") do
+        cache.breaks = cache.breaks + 1
+      end
+    end
+    cache.count, cache.revision, cache.status, cache.sizes = #chunks, item.revision, item.status, sizes
+    cache.rows = {}
+  end
+  if cache.rows[width] then
+    return cache.rows[width]
+  end
+  local running = item.status == "running"
+  local diff = ui.diff(running and patch_head(chunks, width) or preview_tail(item), width)
+  local rows = {}
+  local first = running and 1 or math.max(1, #diff - 1)
+  local last = running and math.min(preview_lines, #diff) or #diff
+  for i = first, last do
+    local line = diff[i]
+    rows[#rows + 1] = {
+      id = "preview" .. i,
+      spans = line,
+      background = line.background or "code",
+      wrap_words = false,
+    }
+  end
+  if running and diff[last] then
+    local total = cache.breaks + (chunks[#chunks]:sub(-1) == "\n" and 0 or 1)
+    local more = total - diff[last].source + (diff[last].last and 0 or 1)
+    if more > 0 then
+      rows[#rows + 1] =
+        { id = "more", text = ("… %d more line%s"):format(more, more == 1 and "" or "s"), style = "muted" }
+    end
+  end
+  cache.rows[width] = rows
+  return rows
+end
+
+local function preview(header, item, width, format, language, sizes)
+  if item.bytes == 0 then
+    return
+  end
+  if format == "diff" then
+    local rows = patch_preview(item, width, sizes)
+    table.move(rows, 1, #rows, #header.lines + 1, header.lines)
+    return
+  end
+  local tail = preview_tail(item)
   if tail == "" then
     return
   end
@@ -644,10 +719,46 @@ local function project(state, t, original, group, order)
     end
     return row
   end
-  local function fold(key, parent, summary, closed)
-    local row = text(key, parent, { single_line(summary, math.max(1, width - 2)) })
-    row.foldable, row.folded = true, closed
-    row.gutter = { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted"), leaf = ui.span("▸ ", "muted") }
+  local function variants(row, render)
+    if t.sensitive and state.width > width then
+      row.by_width = {}
+      for _, columns in ipairs(state.wider) do
+        row.by_width[columns] = naive.buffers.prepare_item(render(columns))
+      end
+    end
+    add(row)
+  end
+  local headings = {}
+  local function collect(nodes, path, result)
+    for _, node in ipairs(nodes) do
+      if node.kind == "fold" then
+        local key = path .. "fold/" .. node.key
+        result[key] = node.summary
+        collect(node.children, key .. "/", result)
+      end
+    end
+  end
+  local function fold(key, parent, node, turns)
+    local function heading(columns)
+      local context = { width = columns + 2 * state.margin, window = view.window, session = view.session }
+      local summary = node.summary
+      if turns and #turns > 1 then
+        summary = state.draw(node.series, turns, context)
+      elseif columns ~= width then
+        if not headings[columns] then
+          headings[columns] = {}
+          collect(blocks(state, t, state.render, context), prefix, headings[columns])
+        end
+        local path = turns and prefix .. "fold/" .. node.key or key
+        summary = headings[columns][path] or summary
+      end
+      local row = formatted(key, parent, { single_line(summary, math.max(1, columns - 2)) })
+      row.foldable, row.folded, row.gap = true, true, gap
+      row.gutter =
+        { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted"), leaf = ui.span("▸ ", "muted") }
+      return row
+    end
+    variants(heading(width), heading)
   end
   local function media(key, parent, entry, body, guide)
     local image = entry.thumbnail
@@ -777,7 +888,7 @@ local function project(state, t, original, group, order)
         if item.status == "running" or item.status == "failed" or item.status == "interrupted" then
           local live = rendered.body or (api.bodies[kind] and state.draw(api.bodies[kind], item, context))
           local spec = type(live) == "table" and live or { format = live }
-          preview(header, item, columns, spec.format or api.formats[kind], spec.language)
+          preview(header, item, columns, spec.format or api.formats[kind], spec.language, state.sizes)
         end
         context.expanded, context.live_preview = true, false
         local expanded = state.draw(renderer, item, context)
@@ -786,13 +897,7 @@ local function project(state, t, original, group, order)
       end
       local header
       header, body = render_header(width)
-      if t.sensitive and state.width > width then
-        header.by_width = {}
-        for _, columns in ipairs(state.wider) do
-          header.by_width[columns] = naive.buffers.prepare_item(render_header(columns))
-        end
-      end
-      add(header)
+      variants(header, render_header)
       if not item.foldable then
         return
       end
@@ -828,13 +933,18 @@ local function project(state, t, original, group, order)
         next_image = next_image + 1
       end
     end
-    if item.bytes > 0 then
+    local empty = item.bytes == 0 or (item.foldable and item.bytes <= 2 and read():match("^\r?\n$"))
+    if not empty then
       if format == "markdown" then
         markdown(state, t, item, key, parent, add, gap, images)
       else
         local guide = parent and format ~= "diff" and "muted" or nil
         local function resolve()
-          return formatted(key, parent, read(), nil, guide, format, body.language)
+          local output = read()
+          if item.foldable then
+            output = output:gsub("\r?\n$", "")
+          end
+          return formatted(key, parent, output, nil, guide, format, body.language)
         end
         if parent then
           local prior = state.rows[state.index[key]]
@@ -894,7 +1004,7 @@ local function project(state, t, original, group, order)
         if not parent then
           gap, after = after, 0
         end
-        fold(key, parent, node.summary, true)
+        fold(key, parent, node)
         visit(node.children, key, key .. "/", composed)
       elseif node.kind == "text" then
         local clip = type(node.text) == "table" and width
@@ -918,8 +1028,7 @@ local function project(state, t, original, group, order)
       for i = group.first, group.last do
         turns[#turns + 1] = turn_spec(state, order[i])
       end
-      local summary = #turns == 1 and t.leading.summary or state.draw(t.leading.series, turns, view)
-      fold(group.id, nil, summary, true)
+      fold(group.id, nil, t.leading, turns)
     else
       ids[group.id] = true
     end

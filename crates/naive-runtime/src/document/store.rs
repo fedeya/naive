@@ -72,7 +72,7 @@ pub(super) struct SourceLine {
     pub spans: Vec<Span>,
     pub version: Option<Version>,
     pub prefix: Vec<Span>,
-    pub continuation: Option<Span>,
+    pub continuation: Vec<Span>,
     pub fill: Option<Span>,
 }
 
@@ -345,11 +345,9 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         {
             return Err(Error::runtime("media prefix exceeds its column"));
         }
-        let continuation = part(&row, "continuation")?;
+        let continuation = decoration(row.get("continuation")?)?;
         let fill = part(&row, "fill")?;
-        if continuation
-            .as_ref()
-            .is_some_and(|c| prefix.is_empty() || c.text.width() != width(&prefix))
+        if !continuation.is_empty() && (prefix.is_empty() || width(&continuation) != width(&prefix))
         {
             return Err(Error::runtime("expected equal prefix widths"));
         }
@@ -689,6 +687,21 @@ mod tests {
         assert!(parse(input.clone(), None).is_err());
         input.set("deferred", 1)?;
         input.set("lines", lua.create_table()?)?;
+        assert!(parse(input, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn continuation_spans_match_the_total_prefix_width() -> Result<()> {
+        let lua = Lua::new();
+        let input: Table = lua.load(r#"return {id="a",lines={{id="b",text="wrap",
+            prefix={text="界"},continuation={{text="│",style="muted"},{text="▎",style="warning"}}}}}"#).eval()?;
+        let item = parse(input.clone(), None)?;
+        let rest = &item.lines[0].continuation;
+        assert_eq!(rest[0].style, "muted");
+        assert_eq!(rest[1].style, "warning");
+        let row: Table = input.get::<Table>("lines")?.get(1)?;
+        row.get::<Table>("prefix")?.set("text", "x")?;
         assert!(parse(input, None).is_err());
         Ok(())
     }

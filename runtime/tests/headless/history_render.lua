@@ -134,3 +134,62 @@ local wide = split:screen()
 assert(wide:find(title, 1, true), wide)
 local _, separators = wide:gsub("Compacted", "")
 assert(separators == 2, wide)
+
+for _, view in ipairs { "summary", "compact" } do
+  local panes = naive.headless.new { width = 155, height = 24, backend = "history" }
+  panes:open("/work/" .. view)
+  panes:lua("naive.g.hide_sidebar=true")
+  panes:feed("<Esc>:set verbosity=" .. view .. "<CR>i")
+  panes:submit("Split")
+  panes:notify("tool", { id = "cmd", title = title, text = "ok", status = "running" })
+  panes:feed("<Esc><C-k><leader>wv")
+  panes:lua([[naive.windows.resize_cells("right",25)]])
+  local headings = panes:screen()
+  local _, folded = headings:gsub("1 tool call  Build", "")
+  check(folded == 2 and headings:find("1 tool call  " .. title:gsub("  ", " "), 1, true), view .. " split heading")
+end
+
+local rows = naive.headless.new { width = 62, height = 32, backend = "history" }
+rows:open("/work/guides")
+rows:lua([[
+  naive.g.hide_sidebar=true
+  naive.transcript.items.report = function()
+    return {naive.ui.text("> [!WARNING]\n> "..("wrapped words "):rep(7),{key="alert",format="markdown",guide="muted"})}
+  end
+]])
+rows:submit("Inspect output")
+local function output_item(id, kind, text, status)
+  rows:notify("tool", { id = id, title = id, kind = kind, text = text, status = status })
+end
+output_item("First", "command", "one\ntwo\n")
+output_item("Blank", "command", "\n")
+output_item("Tabs", "edit", "@@ -1 +1 @@\n-\told\n+\tnew\n")
+output_item("Failed", "edit", "@@ -1 +1 @@\n-removed\n+added\n", "failed")
+output_item("Report", "report", "")
+rows:feed("<Esc><C-k>gg]iza]iza]iza")
+screen = rows:screen()
+check(screen:find(" ╰ two", 1, true), "trailing newline")
+check(screen:find(" ╰ No output", 1, true), "newline only")
+colors = {}
+for x, y, s, fg, bg in rows:cells() do
+  colors[y] = colors[y] or {}
+  colors[y][x] = { fg = fg, bg = bg }
+end
+local bars = {}
+for x, y, s, fg in rows:cells() do
+  if s == "▎" then
+    check(colors[y][x - 2].fg ~= fg, "muted outer guide")
+    bars[#bars + 1] = fg
+  end
+end
+check(#bars >= 3 and bars[1] == bars[#bars], "alert continuation")
+check(
+  cell("-removed").bg ~= nil
+    and cell("-removed").bg ~= cell("+added").bg
+    and cell("-removed").bg == cell("old").bg
+    and cell("+added").bg == cell("new").bg,
+  "failed edit colors"
+)
+rows:feed("/new<CR>yy")
+check(rows:lua([[print(naive.registers.get().text=="+\tnew")]]):find("true"), "patch tab")
+assert(#missing == 0, table.concat(missing, ", ") .. "\n" .. screen)

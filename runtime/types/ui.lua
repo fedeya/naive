@@ -24,6 +24,7 @@
 ---@field suffix? Naive.Span|Naive.Span[] Visible after the final wrap when returned by document decoration.
 ---@field prefix? string Structural prefix on a logical Markdown line.
 ---@field prefix_spans? Naive.Span[] Styled parts of the structural prefix.
+---@field continuation_span? Naive.Span Styled prefix after a soft break.
 ---@field continuation? string Equal-width prefix after a soft break.
 ---@field rule? boolean A horizontal line sized by the reader.
 ---@field images? string[] Image source URLs reported by ui.html.

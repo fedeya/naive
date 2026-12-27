@@ -74,7 +74,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         background: row.background.map(String::from),
         words: row.background.map(|_| false),
         padding: row.background.is_some(),
-        continuation,
+        continuation: continuation.into_iter().collect(),
         actions,
         spans,
         ..Default::default()

@@ -198,10 +198,8 @@ impl Part {
                         byte: 0,
                         text: String::new(),
                         indent: 0,
-                        spans: if index > 1
-                            && let Some(rest) = &l.continuation
-                        {
-                            vec![rest.clone()]
+                        spans: if index > 1 && !l.continuation.is_empty() {
+                            l.continuation.clone()
                         } else {
                             l.prefix.clone()
                         },
@@ -291,8 +289,10 @@ impl Part {
                 if inset > 0 {
                     if byte == 0 {
                         spans.extend_from_slice(&l.prefix)
+                    } else if l.continuation.is_empty() {
+                        spans.push(blank(inset))
                     } else {
-                        spans.push(l.continuation.clone().unwrap_or_else(|| blank(inset)))
+                        spans.extend_from_slice(&l.continuation)
                     }
                 }
                 if padding > 0 {
