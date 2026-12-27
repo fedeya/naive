@@ -22,7 +22,10 @@ local function relays(refused)
         return false, "The relay is closed"
       end
       changed.on_result, changed.on_close = self.spec.on_result, self.spec.on_close
-      self.spec, self.generation = changed, self.generation + 1
+      if not pcall(t.eq, self.spec, changed) then
+        self.generation = self.generation + 1
+      end
+      self.spec = changed
       return true
     end
     function relay.close(self)
@@ -722,6 +725,73 @@ t.describe("MCP servers", function()
     end)
   end
 
+  signing("retries a hung initialization after an overlapping turn", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    local function revision()
+      return naive.mcp.prepare(ctx).docs.revision
+    end
+    local first = revision()
+    local relay = opened[1]
+    local sent = relay.generation
+    t.eq(first, revision())
+    world.act(function()
+      relay.spec.on_result {
+        method = "POST",
+        generation = sent,
+        cancelled = true,
+        error = "The caller disconnected",
+      }
+    end)
+    world.advance(29)
+    t.eq(first, revision())
+    world.advance(1)
+    local retry = revision()
+    assert(retry ~= first)
+    t.eq(sent, relay.generation)
+    world.act(function()
+      relay.spec.on_result { method = "GET", generation = sent, cancelled = true, error = "The caller disconnected" }
+    end)
+    world.advance(60)
+    t.eq(retry, revision())
+    answer(world, relay, 200)
+    local healthy = naive.mcp.status(ctx.session)
+    t.eq(true, healthy.docs.ok)
+    for _, method in ipairs { "POST", "GET" } do
+      world.act(function()
+        relay.spec.on_result { method = method, generation = sent, cancelled = true, error = "The caller disconnected" }
+      end)
+      t.eq(healthy, naive.mcp.status(ctx.session))
+    end
+    world.advance(900)
+    t.eq(retry, revision())
+  end)
+
+  signing("keeps late server failures across header changes", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    local first = naive.mcp.prepare(ctx).docs.revision
+    local relay = opened[1]
+    local sent = relay.generation
+    naive.mcp.add("docs", { url = world.server, oauth = true, headers = { Team = "new" } })
+    t.eq(first, naive.mcp.prepare(ctx).docs.revision)
+    assert(sent ~= relay.generation)
+    answer(world, relay, 503, nil, sent)
+    t.eq("server failed (503)", naive.mcp.status(ctx.session).docs.problem)
+    answer(world, relay, 403, 'Bearer error="insufficient_scope"', sent)
+    t.eq("server failed (503)", naive.mcp.status(ctx.session).docs.problem)
+    world.advance(30)
+    assert(first ~= naive.mcp.prepare(ctx).docs.revision)
+  end)
+
   signing("retries an abandoned initialization and clears its deadline on renewal", function(world, app, opened)
     naive.mcp.add("docs", { url = world.server, oauth = true })
     local ctx = context(app, "/work/shop")
@@ -734,7 +804,7 @@ t.describe("MCP servers", function()
     end
     local function abandon()
       world.act(function()
-        opened[1].spec.on_result { method = "POST", error = "The caller disconnected" }
+        opened[1].spec.on_result { method = "POST", cancelled = true, error = "The caller disconnected" }
       end)
     end
     local first = revision()

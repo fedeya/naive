@@ -379,37 +379,47 @@ local function connect(name, spec, ctx)
   ---@type Naive.McpRoute
   local route = { url = spec.url }
   local options = request(name, spec, ctx.session)
+  local function backoff()
+    if route.usable and not route.retry_at then
+      route.retry_delay = route.retry_delay and math.min(route.retry_delay * 2, 600) or 30
+      route.retry_at = oauth.now() + route.retry_delay
+    end
+  end
   options.on_result = function(result)
+    local refused = result.status == 401 or result.status == 403
+    if route.relay.closed or (refused and result.generation and result.generation ~= route.relay.generation) then
+      return
+    end
+    local account = route.account
+    local initializing = account and result.method == "POST" and not route.connected
     if result.cancelled then
+      if initializing then
+        backoff()
+      end
       return
     end
     if result.missed then
       route.last = nil
     end
-    if route.relay.closed or result.generation and result.generation ~= route.relay.generation then
-      return
-    end
-    local account = route.account
     local ok, problem, hint = M.judge(result)
     local asked = account and result.headers and result.headers["www-authenticate"]
     local step_up = result.status == 403 and asked and oauth.challenge(asked).error == "insufficient_scope"
     if step_up then
       route.step_up, route.challenge = true, asked
-    elseif asked and not route.step_up and (result.status == 401 or result.status == 403) then
+    elseif asked and not route.step_up and refused then
       route.challenge = asked
     end
     if account and result.status == 401 then
       route.retry_at = nil
     end
-    if account and result.method == "POST" and ok == false and not route.connected then
+    if initializing and ok == false then
       if result.status == 401 then
         route.usable = false
-      elseif route.usable and not route.retry_at then
-        route.retry_delay = route.retry_delay and math.min(route.retry_delay * 2, 600) or 30
-        route.retry_at = oauth.now() + route.retry_delay
+      else
+        backoff()
       end
     end
-    if account and (result.status == 401 or result.status == 403) then
+    if account and refused then
       ok, problem, hint = M.refused(account, result)
     elseif account and ok and signed[account] then
       if result.method == "POST" then

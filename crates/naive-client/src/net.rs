@@ -157,7 +157,7 @@ pub struct RelayEntry {
 /// address or a query, and only the header values that its owner asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayResult {
-    /// Number of successful updates when the request took its target.
+    /// Forwarding configuration generation when the request started.
     pub generation: u64,
     /// The caller disconnected before the upstream sent response headers.
     pub cancelled: bool,
@@ -179,6 +179,7 @@ pub trait Relay {
     fn open(&self, id: u64, spec: RelaySpec, session: Option<usize>) -> Result<RelayEntry, String>;
     /// Replace what an open relay forwards. Its address, credential and session
     /// stay. Another `url` forgets the values that the earlier one issued.
-    fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String>;
+    /// Return the current generation, unchanged for identical settings.
+    fn set(&self, id: u64, spec: RelaySpec) -> Result<u64, String>;
     fn close(&self, id: u64);
 }

@@ -586,7 +586,7 @@ end
 function Relay.set(self, spec)
   if self.closed then return false, "The relay is closed" end
   local entry, reason = relay_call("set", self.id, spec, self.session)
-  if entry then self.generation = self.generation + 1 end
+  if entry then self.generation = entry.generation end
   return entry ~= nil, reason
 end
 

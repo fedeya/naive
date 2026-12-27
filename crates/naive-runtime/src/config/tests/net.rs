@@ -301,7 +301,10 @@ fn a_plugin_relays_http_and_hears_each_result() {
           end,
           function()
             note(tostring(relay:set({ url = "https://example.com/v2" })))
+            assert(relay.generation == 1)
             assert(relay:set({ url = "https://example.com/v2", session = 3 }))
+            assert(relay.generation == 1)
+            assert(relay:set({ url = "https://example.com/v2", headers = { Key = "rotated" } }))
             note(table.concat({ relay:set({ url = "file:///etc/passwd" }) }, " ", 2))
             assert(relay.generation == 2)
             relay:close()
@@ -411,6 +414,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
         [
             "open 1 https://example.com/api",
             "open 2 https://example.com/ended",
+            "set 1 https://example.com/v2",
             "set 1 https://example.com/v2",
             "set 1 https://example.com/v2",
             "close 1 https://example.com/api"

@@ -2400,7 +2400,11 @@ fn relay(
     };
     let entry = lua.create_table()?;
     let result = if action == "set" {
-        host.set(id, spec)
+        host.set(id, spec).and_then(|generation| {
+            entry
+                .set("generation", generation)
+                .map_err(|error| error.to_string())
+        })
     } else {
         host.open(id, spec, session).and_then(|opened| {
             let fields = entry
@@ -2468,11 +2472,19 @@ impl Relay for RecordedRelay {
         })
     }
 
-    fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String> {
+    fn set(&self, id: u64, spec: RelaySpec) -> Result<u64, String> {
         if !self.is_open(id) {
             return Err("The relay is closed".into());
         }
-        self.record("set", id, spec)
+        self.record("set", id, spec)?;
+        let calls = self.0.borrow();
+        let mut settings: Vec<_> = calls
+            .iter()
+            .filter(|call| call.1 == id)
+            .map(|call| &call.2)
+            .collect();
+        settings.dedup();
+        Ok(settings.len() as u64 - 1)
     }
 
     fn close(&self, id: u64) {

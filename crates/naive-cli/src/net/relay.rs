@@ -58,6 +58,7 @@ const NEVER: [&str; 10] = [
     "trailer",
 ];
 
+#[derive(PartialEq)]
 struct Target {
     generation: u64,
     url: Url,
@@ -73,7 +74,8 @@ struct Target {
 }
 
 impl Target {
-    fn parse(spec: RelaySpec) -> Result<Self, String> {
+    fn parse(mut spec: RelaySpec) -> Result<Self, String> {
+        spec.replace.sort_by_key(|answer| answer.status);
         let url = Url::parse(&spec.url).map_err(|_| "Invalid address".to_owned())?;
         if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
             return Err("The address must start with http:// or https://".into());
@@ -305,16 +307,20 @@ impl Relay for Relays {
         })
     }
 
-    fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String> {
+    fn set(&self, id: u64, spec: RelaySpec) -> Result<u64, String> {
         let mut target = Target::parse(spec)?;
         let mut routes = self.0.routes.lock().unwrap();
         let route = routes.get_mut(&id).ok_or("The relay is closed")?;
+        target.generation = route.target.generation;
+        if *route.target == target {
+            return Ok(target.generation);
+        }
         if route.target.url != target.url {
             route.claimed = Arc::default();
         }
-        target.generation = route.target.generation + 1;
+        target.generation += 1;
         route.target = Arc::new(target);
-        Ok(())
+        Ok(route.target.generation)
     }
 
     fn close(&self, id: u64) {

@@ -1056,6 +1056,26 @@ async fn an_answer_without_changes_is_no_redirect() {
 }
 
 #[tokio::test]
+async fn setting_the_same_target_keeps_the_generation() {
+    let (upstream, mut requests) = stub().await;
+    let mut net = Net::new();
+    let relays = net.relays();
+    let entry = relays.open(1, spec(&upstream), None).unwrap();
+    for generation in [0, 1, 1] {
+        let mut target = spec(&upstream);
+        if generation == 1 {
+            target.headers[0].1 = "Bearer changed".into();
+        }
+        target.headers.reverse();
+        relays.set(1, target).unwrap();
+        let sent = tokio::spawn(agent().post(&entry.url).bearer_auth(&entry.token).send());
+        next(&mut requests).await.answer(200, &[], "ok").await;
+        sent.await.unwrap().unwrap();
+        assert_eq!(result(&mut net).await.1.generation, generation);
+    }
+}
+
+#[tokio::test]
 async fn a_late_result_reports_the_generation_that_sent_the_request() {
     let (upstream, mut requests) = stub().await;
     let mut net = Net::new();
@@ -1064,7 +1084,9 @@ async fn a_late_result_reports_the_generation_that_sent_the_request() {
     let call = || tokio::spawn(agent().post(&entry.url).bearer_auth(&entry.token).send());
     let first = call();
     let delayed = next(&mut requests).await;
-    relays.set(1, spec(&upstream)).unwrap();
+    let mut updated = spec(&upstream);
+    updated.headers[0].1 = "Bearer rotated".into();
+    relays.set(1, updated).unwrap();
     let second = call();
     next(&mut requests).await.answer(200, &[], "ok").await;
     second.await.unwrap().unwrap();
@@ -1082,12 +1104,15 @@ async fn an_abandoned_post_reports_the_original_generation() {
     let entry = relays.open(7, spec(&upstream), None).unwrap();
     let waiting = tokio::spawn(agent().post(&entry.url).bearer_auth(&entry.token).send());
     let mut seen = next(&mut requests).await;
-    relays.set(7, spec(&upstream)).unwrap();
+    let mut updated = spec(&upstream);
+    updated.headers.clear();
+    assert_eq!(relays.set(7, updated).unwrap(), 1);
     waiting.abort();
     assert!(seen.hung_up().await);
     let (id, failure) = result(&mut net).await;
     assert_eq!(id, 7);
     assert_eq!(failure.method, "POST");
+    assert!(failure.cancelled);
     assert_eq!(failure.generation, 0);
     assert_eq!(failure.status, None);
     assert_eq!(failure.error.as_deref(), Some("The caller disconnected"));

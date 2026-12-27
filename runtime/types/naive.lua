@@ -564,7 +564,7 @@
 ---@field missed? integer How many results of this relay were dropped just before this one. Nil when none were.
 
 ---@class Naive.Relay
----@field generation integer Starts at zero and increases after every successful set.
+---@field generation integer Starts at zero and increases when set changes the forwarding configuration.
 ---@field url string A local address. Give it to the program that calls the upstream.
 ---@field token string Its credential, sent as `Authorization: Bearer <token>`.
 ---@field session? integer
