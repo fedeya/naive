@@ -1,6 +1,6 @@
 //! One text input stream per focused reader or draft. Keep the parsed
 //! register/count/operator separate from keys still eligible for mapping.
-use super::{Grammar, checked_range};
+use super::{Grammar, Scope, checked_range};
 use mlua::{Error, Value};
 use mlua::{Function, Result, Table};
 use naive_client::modal::{ModalAction, Mode, Op, Surface, Target};
@@ -51,6 +51,16 @@ impl Grammar {
                             .replace("<CR>", "\r"),
                         &entry,
                     );
+                }
+            } else if matches!(mode, "x" | "o")
+                && let Some(local) = self
+                    .bindings
+                    .maps
+                    .borrow()
+                    .get(&(Scope::Draft, mode == "o"))
+            {
+                for (key, entry) in local {
+                    offer(key, entry);
                 }
             }
         } else {
@@ -356,11 +366,7 @@ impl Stream {
             Some((_, shape)) => ("x", Mode::Visual(shape)),
             None => ("o", Mode::OperatorPending),
         };
-        let maps = self.grammar.layers.borrow();
-        let Some(entry) = [false, true]
-            .iter()
-            .find_map(|d| maps.get(&(*d, name.into(), key.clone())))
-        else {
+        let Match::Complete(_, entry) = self.grammar.lookup(None, name, key, true)? else {
             return Ok(None);
         };
         if entry.get::<u64>("version")? != *id {
@@ -455,6 +461,7 @@ impl Stream {
                 },
                 keys,
                 mode,
+                false,
             ),
         }
     }
@@ -624,6 +631,13 @@ impl Stream {
                     }
                     claimed = true;
                     self.queue.drain(..lhs.chars().count());
+                    if frame.is_none() && entry.get::<bool>("scope")? {
+                        self.base.push_str(&lhs);
+                        let Some(cmd) = g.parser(Scope::Draft).resolve(&self.base, mode)? else {
+                            return Ok(Step::Action(ModalAction::new(Op::Ignore)));
+                        };
+                        return self.finish(None, cmd);
+                    }
                     let mut rhs = entry.get::<Value>(2)?;
                     let recursive = entry.get::<bool>("remap")?;
                     if let Some(motion) = entry.get::<Option<String>>("motion")? {
@@ -729,7 +743,8 @@ impl TextStream for Stream {
         let result = self.resolve(view, mode, ch);
         if !matches!(result, Ok(Step::Pending(_))) {
             self.more = !self.queue.is_empty()
-                && matches!(&result, Ok(Step::Action(cmd)) if cmd.callback.is_none() && cmd.action!=Op::Ignore);
+                && matches!(&result, Ok(Step::Action(cmd)) if cmd.callback.is_none()
+                    && !matches!(cmd.action, Op::Ignore | Op::Callback | Op::Operator));
             if !self.more {
                 self.queue.clear();
                 if !matches!(&result, Ok(Step::Action(cmd)) if cmd.callback.is_some()) {
