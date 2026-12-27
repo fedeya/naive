@@ -2,10 +2,12 @@ use super::*;
 use store::{Item, Store};
 
 #[cfg(test)]
-thread_local! {pub(crate) static WRAPS: std::cell::RefCell<Vec<(Rc<str>,usize,usize)>>=const{std::cell::RefCell::new(Vec::new())};}
+thread_local! {pub(crate) static WRAPS: std::cell::RefCell<Vec<(Arc<str>,usize,usize)>>=const{std::cell::RefCell::new(Vec::new())};}
 
 #[derive(Clone)]
 pub(super) struct Row {
+    pub actions: Vec<TextAction>,
+    pub fallback_column: usize,
     pub row_index: Option<usize>,
     pub line: usize,
     pub byte: usize,
@@ -16,8 +18,8 @@ pub(super) struct Row {
 }
 pub(super) struct Part {
     pub item: Rc<Item>,
-    pub rows: Vec<Row>,
-    pub source: Rc<Document>,
+    pub rows: Arc<[Row]>,
+    pub source: Arc<Document>,
     pub folded: bool,
     pub foldable: bool,
     children: bool,
@@ -28,7 +30,30 @@ fn blank(n: usize) -> Span {
         ..Default::default()
     }
 }
+pub(super) struct Ready {
+    width: usize,
+    source: Arc<Document>,
+    rows: Arc<[Row]>,
+}
+impl PartialEq for Ready {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+    }
+}
+
 impl Part {
+    pub fn prepare(item: Item, width: usize) -> Result<Item> {
+        let item = Rc::new(item);
+        let Self { rows, source, .. } = Self::build(&item, width, false, false, None, None)?;
+        let mut item = Rc::into_inner(item).ok_or_else(|| Error::runtime("shared pending item"))?;
+        item.ready = Some(Ready {
+            width,
+            source,
+            rows,
+        });
+        Ok(item)
+    }
+
     fn build(
         item: &Rc<Item>,
         width: usize,
@@ -37,14 +62,26 @@ impl Part {
         cell: Option<(u16, u16)>,
         reuse: Option<&Self>,
     ) -> Result<Self> {
+        if let Some(ready) = &item.ready
+            && ready.width == width
+        {
+            return Ok(Self {
+                item: Rc::clone(item),
+                rows: Arc::clone(&ready.rows),
+                source: Arc::clone(&ready.source),
+                folded,
+                foldable: false,
+                children,
+            });
+        }
         if let Some(block) = &item.table {
             let (source, rows) = block.layout(&item.lines, width)?;
             #[cfg(test)]
-            WRAPS.with_borrow_mut(|w| w.push((Rc::clone(&item.id), item.lines.len(), 0)));
+            WRAPS.with_borrow_mut(|w| w.push((Arc::clone(&item.id), item.lines.len(), 0)));
             return Ok(Self {
                 item: Rc::clone(item),
-                rows,
-                source: Rc::new(source),
+                rows: rows.into(),
+                source: Arc::new(source),
                 folded,
                 foldable: false,
                 children,
@@ -65,7 +102,7 @@ impl Part {
                 let room = width
                     .saturating_sub(media.column)
                     .clamp(1, media.max_columns.into());
-                let (_, height) = naive_ui::Thumbnail::fit_cells(
+                let (columns, height) = naive_ui::Thumbnail::fit_cells(
                     media.size,
                     (room as u16, media.max_rows),
                     cell.unwrap_or((1, 2)),
@@ -73,6 +110,16 @@ impl Part {
                 source.append_media(std::sync::Arc::clone(&media.alt), height.into());
                 for index in 1..=height {
                     rows.push(Row {
+                        fallback_column: 0,
+                        actions: media
+                            .action
+                            .iter()
+                            .map(|value| TextAction {
+                                range: media.column..media.column.saturating_add(columns.into()),
+                                value: value.as_str().into(),
+                                underline: false,
+                            })
+                            .collect(),
                         line,
                         byte: 0,
                         text: String::new(),
@@ -208,6 +255,8 @@ impl Part {
                     spans.push(s.clone())
                 }
                 rows.push(Row {
+                    fallback_column: 0,
+                    actions: vec![],
                     line,
                     byte,
                     text: display,
@@ -219,11 +268,11 @@ impl Part {
             }
         }
         #[cfg(test)]
-        WRAPS.with_borrow_mut(|w| w.push((Rc::clone(&item.id), count, text_wraps)));
+        WRAPS.with_borrow_mut(|w| w.push((Arc::clone(&item.id), count, text_wraps)));
         Ok(Self {
             item: Rc::clone(item),
-            rows,
-            source: Rc::new(source),
+            rows: rows.into(),
+            source: Arc::new(source),
             folded,
             foldable: item.foldable && can_fold,
             children,
@@ -234,8 +283,8 @@ impl Part {
 pub(super) struct Layout {
     pub parts: Vec<Rc<Part>>,
     pub source: Document,
-    pub ids: Rc<HashMap<Rc<str>, usize>>,
-    pub hidden: HashMap<Rc<str>, Rc<str>>,
+    pub ids: Rc<HashMap<Arc<str>, usize>>,
+    pub hidden: HashMap<Arc<str>, Arc<str>>,
     pub revision: u64,
     pub width: usize,
     pub cell: Option<(u16, u16)>,
@@ -260,16 +309,16 @@ impl Layout {
         let mut parts: Vec<Rc<Part>> = Vec::with_capacity(store.items.len());
         let mut hidden = HashMap::new();
         let plain = filter.is_none() && store.parents.is_empty();
-        let mut ids: HashMap<Rc<str>, usize> = HashMap::new();
+        let mut ids: HashMap<Arc<str>, usize> = HashMap::new();
         let same_order = prior.is_some_and(|p| Rc::ptr_eq(&p.ids, &store.ids));
         for (i, item) in store.items.iter().enumerate() {
             if let Some(parent) = &item.parent {
                 if let Some(root) = hidden.get(parent.as_str()) {
-                    hidden.insert(Rc::clone(&item.id), Rc::clone(root));
+                    hidden.insert(Arc::clone(&item.id), Arc::clone(root));
                     continue;
                 }
                 if parts[ids[parent.as_str()]].folded {
-                    hidden.insert(Rc::clone(&item.id), Rc::from(parent.as_str()));
+                    hidden.insert(Arc::clone(&item.id), Arc::from(parent.as_str()));
                     continue;
                 }
             }
@@ -277,10 +326,10 @@ impl Layout {
                 && !f.call::<bool>(&*item.id)?
             {
                 hidden.insert(
-                    Rc::clone(&item.id),
+                    Arc::clone(&item.id),
                     item.parent
                         .as_deref()
-                        .map_or_else(|| Rc::clone(&item.id), Rc::from),
+                        .map_or_else(|| Arc::clone(&item.id), Arc::from),
                 );
                 continue;
             }
@@ -295,7 +344,7 @@ impl Layout {
                     .then_some(old)
             });
             if !plain {
-                ids.insert(Rc::clone(&item.id), parts.len());
+                ids.insert(Arc::clone(&item.id), parts.len());
             }
             parts.push(match cached {
                 Some(old) if !item.has_media || prior.is_some_and(|p| p.cell == cell) => {
@@ -311,7 +360,7 @@ impl Layout {
                 )?),
             });
         }
-        let source = Document::joined(parts.iter().map(|part| Rc::clone(&part.source)));
+        let source = Document::joined(parts.iter().map(|part| Arc::clone(&part.source)));
         Ok(Self {
             ids: if plain {
                 Rc::clone(&store.ids)

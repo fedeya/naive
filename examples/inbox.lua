@@ -9,7 +9,7 @@ local inbox = naive.resources.create {
     if win.width < #hint then hint = " q close" end
     return ui.column {
       ui.text({ { ui.span(list and " DECISIONS" or " DECISION DETAIL", "info", true) } }, { height = 1 }),
-      ui.document { key = "body", buffer = win.primary },
+      ui.document { key = "body", buffer = win.primary, cursorline = list },
       ui.text({ { ui.span(hint, "muted") } }, { height = 1 }),
     }
   end,

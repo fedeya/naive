@@ -8,11 +8,13 @@ use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use naive_ui::Span;
+use naive_ui::{Span, TextAction};
 use std::collections::HashMap;
+use std::sync::Arc;
 pub(crate) mod layout;
 mod reader;
 mod store;
+mod stream;
 mod table;
 use reader::Reader;
 use store::Store;
@@ -162,6 +164,7 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
 }
 
 pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
+    stream::install(lua, lent)?;
     lent.set("reader_keys", grammar.reader_keys())?;
     let grammar = Rc::downgrade(&grammar);
 
@@ -326,7 +329,10 @@ impl Mount {
                 .as_ref()
                 .map(|p| ItemId::Integer(layout.key(p.row))),
         );
+        let drag_id = self.frame.get("drag_id")?;
         let mut view = DocumentView {
+            cursorline: self.node.get("cursorline")?,
+            drag_id,
             generation,
             navigation: None,
             rows: vec![],
@@ -353,7 +359,7 @@ impl Mount {
             page_down: key(current + height),
         });
         let sel = reader.selection(at);
-        let show = app.panel() == id && (reader.state.column || sel.is_some());
+        let show = app.panel() == id;
         let decorate = self.node.get::<Option<Function>>("decorate")?;
         for i in top..(top + height).min(doc.rows()) {
             let (segment, base, first_line) = doc.segment(i);
@@ -380,15 +386,16 @@ impl Mount {
             }
             let intervals = p.source.mapped_cells(i - base);
             let (cursor, marked, selected_bytes) = if let Some(cells) = intervals {
-                let cursor = (app.panel() == id && current == i)
-                    .then(|| {
-                        let byte = at - doc.line_start(at);
-                        cells
-                            .iter()
-                            .find(|(cols, b)| !cols.is_empty() && b.contains(&byte))
-                            .map(|(cols, _)| cols.clone())
-                    })
-                    .flatten();
+                let cursor = (show && current == i).then(|| {
+                    let byte = at - doc.line_start(at);
+                    cells
+                        .iter()
+                        .find(|(cols, b)| !cols.is_empty() && b.contains(&byte))
+                        .map_or_else(
+                            || r.fallback_column..r.fallback_column + 1,
+                            |(cols, _)| cols.clone(),
+                        )
+                });
                 (
                     cursor,
                     None,
@@ -406,7 +413,7 @@ impl Mount {
             let x = |n: usize| (n + r.indent).min(bounds.width as usize) as u16;
             let shift = |range: std::ops::Range<usize>| x(range.start)..x(range.end);
             let cells = if let Some(cells) = intervals {
-                Rc::clone(cells)
+                Arc::clone(cells)
             } else {
                 let mut cells = p.source.cells(i - base);
                 if cells.is_empty() && r.row_index.is_none() {
@@ -418,11 +425,12 @@ impl Mount {
                 cells.into()
             };
             let geometry = SourceRow {
+                drag_id,
                 number: first_line + r.line,
                 mapped: intervals.is_some(),
                 generation,
                 revision: layout.revision,
-                item: Rc::clone(&p.item.id),
+                item: Arc::clone(&p.item.id),
                 line: p.item.lines[r.line].id.clone(),
                 byte: r.byte,
                 row_index: r.row_index,

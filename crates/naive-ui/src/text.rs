@@ -17,7 +17,7 @@ mod markdown;
 mod syntax;
 mod thumbnail;
 mod tool;
-pub use blocks::{BlockDelta, BlockKind, MarkdownBlock, MarkdownBlocks};
+pub use blocks::{BlockDelta, BlockKind, MarkdownBlock, MarkdownBlocks, ResolvedBlock};
 pub use diff::{DiffLine, parse_diff};
 pub use html::{HtmlRows, html_lines, html_rows};
 pub use syntax::highlight_rows;

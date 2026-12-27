@@ -37,7 +37,7 @@ struct Segment {
     byte: usize,
     line: usize,
     row: usize,
-    index: std::rc::Rc<Document>,
+    index: Arc<Document>,
 }
 
 struct Located<'a> {
@@ -76,7 +76,7 @@ pub type CellInterval = (Range<usize>, Range<usize>);
 
 #[derive(Default)]
 struct Mapping {
-    rows: Vec<std::rc::Rc<[CellInterval]>>,
+    rows: Vec<Arc<[CellInterval]>>,
     positions: Vec<Option<usize>>,
     first: Vec<usize>,
     fallback: Vec<usize>,
@@ -93,7 +93,7 @@ pub struct Document {
     lines: Vec<Line>,
     rows: Vec<Range<usize>>,
     #[cfg(test)]
-    reads: std::cell::Cell<usize>,
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Source for Document {
@@ -231,7 +231,8 @@ impl Source for Document {
         lines.map(move |n| {
             let line = self.logical(n);
             #[cfg(test)]
-            self.reads.set(self.reads.get() + 1);
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let start = range.start.max(line.base);
             let end = range.end.min(line.end());
             (start, &line.line.text[start - line.base..end - line.base])
@@ -258,7 +259,8 @@ impl Source for Document {
     }
     fn glyph(&self, i: usize) -> &str {
         #[cfg(test)]
-        self.reads.set(self.reads.get() + 1);
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let l = self.line(i);
         if i == l.end() {
             return if i == self.size() { "" } else { "\n" };
@@ -391,7 +393,7 @@ impl Document {
         self.row_count = self.rows.len();
     }
 
-    pub fn mapped_cells(&self, row: usize) -> Option<&std::rc::Rc<[CellInterval]>> {
+    pub fn mapped_cells(&self, row: usize) -> Option<&Arc<[CellInterval]>> {
         if !self.has_mapping {
             return None;
         }
@@ -457,7 +459,7 @@ impl Document {
         Some(())
     }
 
-    pub fn joined(items: impl Iterator<Item = std::rc::Rc<Self>>) -> Self {
+    pub fn joined(items: impl Iterator<Item = Arc<Self>>) -> Self {
         let mut doc = Self::default();
         doc.segments.reserve(items.size_hint().0);
         for index in items {
@@ -705,7 +707,7 @@ mod tests {
                 flat.append(line.into(), 5);
                 part.append(line.into(), 5);
             }
-            segments.push(std::rc::Rc::new(part));
+            segments.push(Arc::new(part));
         }
         let joined = Document::joined(segments.into_iter());
         assert_eq!(joined.size(), flat.size());
@@ -750,7 +752,7 @@ mod tests {
         );
         let mut intro = Document::default();
         intro.append("x".into(), 10);
-        let doc = Document::joined([intro, block].into_iter().map(std::rc::Rc::new));
+        let doc = Document::joined([intro, block].into_iter().map(Arc::new));
         assert_eq!(doc.first_row(1), 1);
         assert_eq!(doc.position(5), (2, 3));
         assert_eq!(doc.position(3), (3, 1));
@@ -804,11 +806,11 @@ mod tests {
         }
         let mut c = Cursor::default();
         doc.resolve(&mut c, &command("last")).unwrap();
-        assert_eq!(doc.reads.get(), 0);
+        assert_eq!(doc.reads.load(std::sync::atomic::Ordering::Relaxed), 0);
         doc.resolve(&mut c, &command("word")).unwrap();
         let range = doc.resolve(&mut c, &command("inner:w")).unwrap();
         assert_eq!(doc.copy(&range), "result");
-        assert!(doc.reads.get() < 32);
+        assert!(doc.reads.load(std::sync::atomic::Ordering::Relaxed) < 32);
     }
 
     #[test]
@@ -954,10 +956,10 @@ mod tests {
         doc.append(")".into(), 5);
         let at = doc.lines[10_000].base;
         assert_eq!(object(&doc, at + 3, false, '(', 1), Some((at + 3, at + 6)));
-        assert!(doc.reads.get() <= 3);
-        doc.reads.set(0);
+        assert!(doc.reads.load(std::sync::atomic::Ordering::Relaxed) <= 3);
+        doc.reads.store(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(object(&doc, at, true, 'b', 1), Some((0, doc.size())));
-        assert!(doc.reads.get() <= doc.lines.len() + 2);
+        assert!(doc.reads.load(std::sync::atomic::Ordering::Relaxed) <= doc.lines.len() + 2);
     }
 
     #[test]

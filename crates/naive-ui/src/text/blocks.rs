@@ -140,6 +140,64 @@ pub struct MarkdownBlocks {
     next: u64,
 }
 
+/// A standalone block retaining reference resolution from its parent message.
+/// Positions in rendered cells are relative to the source slice at `base`.
+#[derive(PartialEq)]
+pub struct ResolvedBlock {
+    pub base: usize,
+    source: String,
+    events: Vec<Placed>,
+    actions: Vec<TextAction>,
+}
+
+impl ResolvedBlock {
+    pub fn lines(&self) -> Vec<TextRow> {
+        self.render(None)
+    }
+
+    pub fn rows(&self, width: usize) -> Vec<TextRow> {
+        self.render(Some(width.max(1)))
+    }
+
+    fn render(&self, width: Option<usize>) -> Vec<TextRow> {
+        block_layout(
+            self.events.iter().cloned(),
+            width,
+            Above::Nothing,
+            None,
+            &self.actions,
+            &self.source,
+        )
+    }
+
+    pub fn table_header(&self) -> Option<(usize, bool, Vec<TextRow>)> {
+        let (Event::Start(Tag::Table(columns)), _) = self.events.first()? else {
+            return None;
+        };
+        let body = self
+            .events
+            .iter()
+            .position(|(e, _)| matches!(e, Event::Start(Tag::TableRow)));
+        let last = self.events.last()?;
+        let header = self.events[..body.unwrap_or(self.events.len() - 1)]
+            .iter()
+            .chain([last])
+            .cloned();
+        Some((
+            columns.len(),
+            body.is_some(),
+            block_layout(
+                header,
+                None,
+                Above::Nothing,
+                None,
+                &self.actions,
+                &self.source,
+            ),
+        ))
+    }
+}
+
 impl MarkdownBlocks {
     pub fn new(text: &str) -> Self {
         let mut blocks = Self::default();
@@ -216,19 +274,70 @@ impl MarkdownBlocks {
         } else {
             Above::Gap
         };
+        self.with_events(block, |events| {
+            block_layout(events, width, place, above, actions, &self.text)
+        })
+    }
+
+    /// Detach one block for a document that can outlive or resize independently of the stream.
+    pub fn resolved(&self, index: usize) -> ResolvedBlock {
+        let block = &self.blocks[index];
+        let base = block.from;
+        let mut actions = Vec::new();
+        let mut destinations = Vec::new();
+        let events = self.with_events(block, |events| {
+            events
+                .map(|(event, range)| {
+                    let range = range.start - base..range.end - base;
+                    match &event {
+                        Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+                            destinations.push(Arc::<str>::from(dest_url.as_ref()))
+                        }
+                        Event::End(
+                            pulldown_cmark::TagEnd::Link | pulldown_cmark::TagEnd::Image,
+                        ) => {
+                            destinations.pop();
+                        }
+                        Event::Text(_) | Event::Code(_) => {
+                            if let Some(value) = destinations.last() {
+                                actions.push(TextAction {
+                                    range: range.clone(),
+                                    value: Arc::clone(value),
+                                    underline: false,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                    (event.into_static(), range)
+                })
+                .collect()
+        });
+        ResolvedBlock {
+            base,
+            source: self.source(block).into(),
+            events,
+            actions,
+        }
+    }
+
+    fn with_events<'a, T>(
+        &'a self,
+        block: &'a MarkdownBlock,
+        run: impl FnOnce(&mut dyn Iterator<Item = (Event<'a>, Range<usize>)>) -> T,
+    ) -> T {
         let links = block.links.as_ref();
         if let Some(events) = links.and_then(|links| links.events.as_ref()) {
-            let events = events.iter().cloned();
-            return block_layout(events, width, place, above, actions, &self.text);
+            return run(&mut events.iter().cloned());
         }
         let text = self.source(block);
         let links = links
             .map(|links| |link: BrokenLink| target(links.found.get(&*link.reference)?.as_deref()?));
-        let events = numbered(events(text, parser(text, links)))
+        let mut events = numbered(events(text, parser(text, links)))
             .skip_while(|(number, ..)| *number < block.skip)
             .take_while(|(number, ..)| *number == block.skip)
             .map(|(_, event, range)| (event, range.start + block.from..range.end + block.from));
-        block_layout(events, width, place, above, actions, &self.text)
+        run(&mut events)
     }
 
     /// This has the indentation, because the lines below are relative to it.

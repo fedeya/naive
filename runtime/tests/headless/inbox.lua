@@ -571,14 +571,15 @@ for name in schemes:gmatch("[%w%-]+") do
   ]]):format(name))
   local panel, line, selection, cursor, accent = colors:match("(#%x+),(#%x+),(#%x+),(#%x+),(#%x+)")
   themes:feed("<leader>D")
-  assert(title_cells()[1][3] == line, name)
+  local initial = title_cells()
+  assert(initial[0][3] == cursor and initial[1][3] == line, name)
   themes:feed("^w")
   local row = title_cells()
-  assert(row[1][3] == panel and row[6][3] == cursor and row[7][3] == panel, name)
+  assert(row[1][3] == line and row[6][3] == cursor and row[7][3] == line, name)
   themes:feed("viw")
   row = title_cells()
   for _, x in ipairs { 1, 5, 9, 10 } do
-    assert(row[x][3] == panel and row[x][2] == accent, name)
+    assert(row[x][3] == line and row[x][2] == accent, name)
   end
   assert(row[6][3] == selection and row[7][3] == selection, name)
   assert(row[8][3] == cursor and row[8][2] == panel, name)

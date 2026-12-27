@@ -103,7 +103,6 @@ pub(super) struct Motion {
     shape: Option<Shape>,
     pub find: Option<(char, char)>,
     pub goal: Option<(bool, usize)>,
-    pub column: bool,
 }
 fn find(value: Option<String>) -> Option<(char, char)> {
     let s = value?;
@@ -131,7 +130,6 @@ impl Motion {
             goal: t
                 .get::<Option<usize>>("goal")?
                 .map(|g| (t.get::<bool>("display").unwrap_or(false), g)),
-            column: t.get("column")?,
         })
     }
 }
@@ -419,7 +417,6 @@ impl Reader {
             self.state.anchor.as_ref().map(|p| self.layout.key(p.row)),
         )?;
         t.set("shape", self.state.shape.map(name))?;
-        t.set("column", self.state.column)?;
         t.set("find", self.state.find.map(|(d, c)| format!("{d}{c}")))?;
         t.set("moved", self.moved)?;
         t.set("follow", self.follow)?;
@@ -549,6 +546,31 @@ impl UserData for Reader {
                     (p.folded, p.foldable)
                 })
                 .unzip())
+        });
+        m.add_method("link", |lua, r, (key, column): (i64, usize)| {
+            let Some(row) = r.layout.index(key) else {
+                return Ok(None);
+            };
+            let (part, line) = r.layout.row(row);
+            let actions = &part.item.lines[line.line].actions;
+            let action = if actions.is_empty() {
+                line.actions.iter().find(|a| a.range.contains(&column))
+            } else if let Some(x) = column.checked_sub(line.indent) {
+                r.layout
+                    .source
+                    .cells(row)
+                    .into_iter()
+                    .find(|(cols, _)| cols.contains(&x))
+                    .and_then(|(_, bytes)| {
+                        let j = actions.partition_point(|a| a.range.end <= bytes.start);
+                        actions.get(j).filter(|a| a.range.contains(&bytes.start))
+                    })
+            } else {
+                None
+            };
+            action
+                .map(|a| lua.create_string(a.value.as_bytes()))
+                .transpose()
         });
         m.add_method("row", |lua, r, i: usize| r.row_table(lua, i));
         m.add_method("rows", |lua, r, ()| {
