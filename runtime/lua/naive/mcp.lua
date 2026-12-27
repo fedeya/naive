@@ -343,6 +343,50 @@ local function names(values)
   end
 end
 
+local function inspect(ctx)
+  local order, servers, _, wrong = read(ctx)
+  if wrong then
+    error(wrong, 0)
+  end
+  local status, open, items = M.status(ctx.session), routes[ctx.session] or {}, {}
+  for _, name in ipairs(order) do
+    local spec = servers[name]
+    if spec then
+      local target = spec.url or table.concat({ spec.command, table.unpack(spec.args or {}) }, " ")
+      local private = names(spec.url and spec.headers or spec.env)
+      items[#items + 1] = {
+        name = name,
+        target = target,
+        http = spec.url ~= nil,
+        private = private,
+        relay = spec.relay,
+        last = open[name] and open[name].url == spec.url and status[name] or nil,
+      }
+    end
+  end
+  return items
+end
+
+local function context(uuid)
+  if type(uuid) == "string" then
+    return naive.tools.inspect(naive.sessions.list({ uuid = uuid })[1])
+  end
+end
+
+naive.on_daemon(function()
+  naive.bridge.handle("mcp.inspect", function(uuid)
+    local ctx = context(uuid)
+    if not ctx then
+      return nil, "Session closed"
+    end
+    local ok, items = pcall(inspect, ctx)
+    if not ok then
+      return nil, "Could not resolve MCP servers"
+    end
+    return items
+  end)
+end)
+
 ---@param seconds integer
 local function ago(seconds)
   if seconds < 60 then
@@ -355,50 +399,43 @@ local function ago(seconds)
 end
 
 function M.show()
-  local ctx = naive.tools.active()
-  if not ctx then
+  local session = naive.sessions.list({ active = true })[1]
+  if not session then
     return naive.notify("Open a session first")
   end
-  local icons = require("naive.conversation").icons
-  local order, servers, _, wrong = read(ctx)
-  if wrong then
-    error(wrong, 0)
+  local items, reason = naive.bridge.call("mcp.inspect", session.uuid)
+  if not items then
+    return naive.notify(reason)
   end
-  local status, open, items = M.status(ctx.session), routes[ctx.session] or {}, {}
-  for _, name in ipairs(order) do
-    local spec = servers[name]
-    if spec then
-      local target = spec.url or table.concat({ spec.command, table.unpack(spec.args or {}) }, " ")
-      local private = names(spec.url and spec.headers or spec.env)
-      local detail = { target, "" }
-      if private then
-        detail[#detail + 1] = ("%s · %s"):format(spec.url and "Headers" or "Environment", private)
-      end
-      local item = { name = name, target = target }
-      if spec.relay then
-        local last = open[name] and open[name].url == spec.url and status[name]
-        detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the headers"
-        if not last then
-          item.state = "not used yet"
-          detail[#detail + 1] = "Not used yet · this session has to start a conversation first"
-        elseif last.ok == nil then
-          item.state = "no answer yet"
-          detail[#detail + 1] = "No answer yet · Naive has not seen one that says how it is"
-        elseif last.ok then
-          item.state, item.icon = "reachable", icons.done
-          detail[#detail + 1] = "Reachable · answered " .. ago(os.time() - last.at)
-        else
-          item.state, item.icon = last.problem, icons.error
-          local problem = last.problem:gsub("^%l", string.upper) .. (last.hint and " · " .. last.hint or "")
-          detail[#detail + 1] = ("%s · %s"):format(problem, ago(os.time() - last.at))
-        end
-      elseif spec.url then
-        detail[#detail + 1] = private and "Direct · the agent receives the headers"
-          or "Direct · the agent connects by itself"
-      end
-      item.detail = table.concat(detail, "\n")
-      items[#items + 1] = item
+  local icons = require("naive.conversation").icons
+  for _, item in ipairs(items) do
+    local private = item.private
+    local detail = { item.target, "" }
+    if private then
+      detail[#detail + 1] = ("%s · %s"):format(item.http and "Headers" or "Environment", private)
     end
+    if item.relay then
+      local last = item.last
+      detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the headers"
+      if not last then
+        item.state = "not used yet"
+        detail[#detail + 1] = "Not used yet · this session has to start a conversation first"
+      elseif last.ok == nil then
+        item.state = "no answer yet"
+        detail[#detail + 1] = "No answer yet · Naive has not seen one that says how it is"
+      elseif last.ok then
+        item.state, item.icon = "reachable", icons.done
+        detail[#detail + 1] = "Reachable · answered " .. ago(os.time() - last.at)
+      else
+        item.state, item.icon = last.problem, icons.error
+        local problem = last.problem:gsub("^%l", string.upper) .. (last.hint and " · " .. last.hint or "")
+        detail[#detail + 1] = ("%s · %s"):format(problem, ago(os.time() - last.at))
+      end
+    elseif item.http then
+      detail[#detail + 1] = private and "Direct · the agent receives the headers"
+        or "Direct · the agent connects by itself"
+    end
+    item.detail = table.concat(detail, "\n")
   end
   naive.ui.select(items, {
     header = "MCP servers for this session",
