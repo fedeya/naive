@@ -70,6 +70,7 @@ assert(app:screen():find("Drop /v1[^\n]*\n[^\n]*│ *\n[^\n]*▾ Tasks"), app:sc
 app:feed("ggza")
 assert(app:screen():find("▸ Needs your decision[^\n]*\n[^\n]*▾ Tasks"), app:screen())
 app:feed("zajVjjy")
+app:wait(20)
 assert(app:inspect().clipboard:find("keeping it\n\nTasks", 1, true), app:inspect().clipboard)
 hides("last")
 hides("Opaque tokens")
