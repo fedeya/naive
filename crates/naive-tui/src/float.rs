@@ -109,7 +109,8 @@ pub fn draw(
                     ),
                     None => (Block::new(), area.inner(Margin::new(1, 0))),
                 };
-                let room = area.width - if line.is_some() { 2 } else { 0 };
+                let edges = if line.is_some() { 2 } else { 0 };
+                let room = area.width.saturating_sub(edges);
                 frame.render_widget(labelled(block, room, labels, palette), area);
             }
             FloatNode::Rule => rule(frame, area, palette),
@@ -605,55 +606,7 @@ mod tests {
 
     #[test]
     fn every_border_keeps_the_labels_in_the_same_cells() {
-        let rows = |border| {
-            let bounds = Bounds {
-                x: 0,
-                y: 0,
-                width: 12,
-                height: 3,
-            };
-            let label = |text: &str| {
-                vec![Span {
-                    text: text.into(),
-                    ..Default::default()
-                }]
-            };
-            let frame = FloatNode::Frame {
-                title: label("Name"),
-                status: label("1/2"),
-                footer: label("Esc"),
-                style: "accent".into(),
-                border,
-            };
-            let rule = Bounds {
-                x: 1,
-                y: 1,
-                width: 10,
-                height: 1,
-            };
-            let view = FloatView {
-                bounds,
-                dim: true,
-                background: "float".into(),
-                views: vec![(bounds, frame), (rule, FloatNode::Rule)],
-            };
-            let float = Float::new(Mode::Normal, String::new(), vec![]);
-            let mut terminal = Terminal::new(TestBackend::new(12, 3)).unwrap();
-            terminal
-                .draw(|frame| {
-                    draw(
-                        frame,
-                        Layer::Active(&float),
-                        &view,
-                        &mut Editors::default(),
-                        &Palette(Default::default()),
-                    );
-                })
-                .unwrap();
-            let cells = terminal.backend().buffer().content();
-            let text = |row: &[ratatui::buffer::Cell]| row.iter().map(|c| c.symbol()).collect();
-            cells.chunks(12).map(text).collect::<Vec<String>>()
-        };
+        let rows = |border| framed(border, 12);
         assert_eq!(
             rows(Border::Single),
             ["┌Name───1/2┐", "├──────────┤", "└───────Esc┘"]
@@ -670,6 +623,76 @@ mod tests {
             rows(Border::None),
             [" Name   1/2 ", " ────────── ", "        Esc "]
         );
+    }
+
+    #[test]
+    fn frames_narrower_than_their_border_still_draw() {
+        for border in [
+            Border::None,
+            Border::Single,
+            Border::Rounded,
+            Border::Double,
+        ] {
+            for width in 1..=3 {
+                let rows = framed(border, width);
+                assert_eq!(rows.len(), 3);
+                assert!(
+                    rows.iter()
+                        .all(|row| row.chars().count() == usize::from(width))
+                );
+            }
+        }
+    }
+
+    /// Paint a labelled frame of 3 rows around a rule.
+    fn framed(border: Border, width: u16) -> Vec<String> {
+        let bounds = Bounds {
+            x: 0,
+            y: 0,
+            width,
+            height: 3,
+        };
+        let label = |text: &str| {
+            vec![Span {
+                text: text.into(),
+                ..Default::default()
+            }]
+        };
+        let frame = FloatNode::Frame {
+            title: label("Name"),
+            status: label("1/2"),
+            footer: label("Esc"),
+            style: "accent".into(),
+            border,
+        };
+        let rule = Bounds {
+            x: 1,
+            y: 1,
+            width: width.saturating_sub(2),
+            height: 1,
+        };
+        let view = FloatView {
+            bounds,
+            dim: true,
+            background: "float".into(),
+            views: vec![(bounds, frame), (rule, FloatNode::Rule)],
+        };
+        let float = Float::new(Mode::Normal, String::new(), vec![]);
+        let mut terminal = Terminal::new(TestBackend::new(width, 3)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(
+                    frame,
+                    Layer::Active(&float),
+                    &view,
+                    &mut Editors::default(),
+                    &Palette(Default::default()),
+                );
+            })
+            .unwrap();
+        let cells = terminal.backend().buffer().content();
+        let text = |row: &[ratatui::buffer::Cell]| row.iter().map(|c| c.symbol()).collect();
+        cells.chunks(width.into()).map(text).collect()
     }
 
     /// Paint wrapped text in a view of 6 columns and 2 rows.

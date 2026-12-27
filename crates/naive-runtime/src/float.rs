@@ -219,12 +219,20 @@ fn layout(
         }
         views.push((area, node));
     }
-    let dim = !passive && spec.get::<Option<bool>>("dim")?.unwrap_or(true);
-    let background = spec.get::<Option<String>>("background")?;
+    let dim = match spec.get("dim")? {
+        Value::Nil => true,
+        Value::Boolean(dim) => dim,
+        other => return Err(expected("Float dim", "a boolean", &other)),
+    };
+    let background = match spec.get("background")? {
+        Value::Nil => "float".into(),
+        Value::String(name) => name.to_str()?.to_owned(),
+        other => return Err(expected("Float background", "a highlight group", &other)),
+    };
     Ok(FloatView {
         bounds,
-        dim,
-        background: background.unwrap_or_else(|| "float".into()),
+        dim: dim && !passive,
+        background,
         views,
     })
 }
@@ -238,11 +246,21 @@ fn label(node: &Table, key: &str) -> Result<Vec<Span>> {
     }
 }
 
+fn expected(field: &str, kind: &str, value: &Value) -> Error {
+    Error::runtime(format!("{field} must be {kind}, got {}", value.type_name()))
+}
+
 fn border(value: Value) -> Result<Border> {
     let name = match &value {
         Value::Nil => return Ok(Border::default()),
         Value::String(name) => name.to_string_lossy(),
-        other => other.to_string()?,
+        other => {
+            return Err(expected(
+                "Frame border",
+                "\"none\", \"single\", \"rounded\" or \"double\"",
+                other,
+            ));
+        }
     };
     match name.as_str() {
         "none" => Ok(Border::None),

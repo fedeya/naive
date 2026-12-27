@@ -244,7 +244,7 @@ return function()
         rows = rows + math.max(1, math.ceil(length / math.max(1, width - 2)))
       end
       local view = ui.card.float(ctx, {
-        width = width, rows = rows, title = "Agent usage", margin = 3,
+        width = width, rows = rows, title = "Agent usage", margin = 3, scroll = true,
         hints = rows + 2 > ctx.height and { { "r", "refresh" }, { "j/k", "scroll" }, { "Esc", "close" } }
           or { { "r", "refresh" }, { "Esc", "close" } },
         ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = move }),

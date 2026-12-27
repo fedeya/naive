@@ -10,9 +10,9 @@ local function frame(width, text)
   end
   local view = render(ctx).view
   for _, name in ipairs({ "status", "footer" }) do
-    local text = ""
-    for _, span in ipairs(view[name]) do text = text .. span.text end
-    view[name] = text
+    local label = ""
+    for _, span in ipairs(view[name]) do label = label .. span.text end
+    view[name] = label
   end
   return view
 end

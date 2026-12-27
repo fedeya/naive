@@ -147,10 +147,12 @@ function M.presets.dropdown(ctx)
   local pad, chrome = spacing(ctx)
   local y = ctx.height // 6
   local rows = ctx.loading and 14 or math.max(1, math.min(14, ctx.total))
+  local room = fit_height(ctx, ctx.height, ctx.height - y - 1)
+  local below = ctx.preview and room - chrome - 7 >= math.min(rows, 8)
   return {
     y = y, width = fit_width(ctx, math.min(70, ui.cells(0.84, ctx.width))),
-    height = fit_height(ctx, rows + chrome, ctx.height - y - 1),
-    pad = pad,
+    height = math.max(5, math.min(rows + chrome + (below and 7 or 0), room)),
+    preview = below and "below" or nil, preview_size = below and 7 + pad or nil, pad = pad,
   }
 end
 
@@ -172,10 +174,11 @@ end
 
 function M.presets.ivy(ctx)
   local pad, chrome = spacing(ctx)
-  local side = ctx.preview and ctx.width >= 100
-  local height = math.max(math.min(chrome + 3, ctx.height - 2), ui.cells(0.4, ctx.height))
+  local columns = math.max(3, math.min(ctx.width, ctx.max_width or ctx.width))
+  local side = ctx.preview and ctx.width >= 100 and columns >= 88
   return {
-    anchor = "bottom-left", x = 0, y = 1, width = ctx.width, height = height,
+    anchor = "bottom-left", x = 0, y = 1, width = columns,
+    height = fit_height(ctx, math.max(chrome + 3, ui.cells(0.4, ctx.height)), ctx.height),
     preview = side and "right" or nil, preview_size = side and 0.6 or nil, pad = pad,
   }
 end
@@ -438,7 +441,8 @@ function Picker:render(ctx)
   local prompt = opts.prompt or "Select"
   local count = self.loading and "…" or ("%d/%d"):format(#self.matches, #self.items)
   local subtitle = opts.header and opts.header ~= prompt and prompt or nil
-  local heading_width = width(opts.header or prompt) + (subtitle and width(subtitle) + 3 or 0) + width(count) + 6
+  local counter = self.loading and count or ("%d/%d"):format(#self.items, #self.items)
+  local heading_width = width(opts.header or prompt) + (subtitle and width(subtitle) + 3 or 0) + width(counter) + 6
   local row_width = self.label_width + (ctx.details and self.detail_width + 2 or 0) + 6
   ctx.content_width = math.max(heading_width, row_width)
   local bounds = M.layout(ctx)
@@ -448,12 +452,16 @@ function Picker:render(ctx)
   local side, below = bounds.preview == "right", bounds.preview == "below"
   local size = ui.cells(bounds.preview_size or 0, side and dialog_width or dialog_height)
   local pad = math.min(bounds.pad or 0, (dialog_height - 3) // 2)
-  local height = dialog_height - 2 * pad
   local columns = dialog_width - (side and size or 0) - 2
-  local gap = pad > 0 and 1 or 0
-  local available = height - (below and size or gap) - 4
   local stacked = bounds.stacked
   if stacked == nil then stacked = ctx.expanded end
+  local function results(space)
+    return dialog_height - 2 * space - (below and size or math.min(space, 1)) - 4
+  end
+  local wanted = (self.loading and 3 or math.max(1, math.min(3, #self.items))) * (stacked and 2 or 1)
+  if results(pad) < wanted then pad = 0 end
+  local height, available = dialog_height - 2 * pad, results(pad)
+  local gap = pad > 0 and 1 or 0
   stacked = stacked and available >= 2
   local row_height = stacked and 2 or 1
   self.page = math.max(1, available // row_height)
@@ -504,6 +512,7 @@ function Picker:render(ctx)
       ui.text("", { height = below and 0 or gap }),
     },
   }
+  ---@type Naive.Node
   local view = list
   if side or below then
     local item = self:current()

@@ -326,6 +326,11 @@
 ---@field style? Naive.Style Color of the border.
 ---@field border? Naive.Border Defaults to `none`, which keeps the labels and leaves the border cells blank.
 
+---@class Naive.FrameNode: Naive.Node
+---@field status? Naive.Line
+---@field footer? Naive.Line
+---@field border? Naive.Border
+
 ---@alias Naive.CardHint [string, string] A key and what it does.
 
 ---@class Naive.CardLabels
@@ -346,6 +351,7 @@
 
 ---@class Naive.CardFloat: Naive.CardLabels
 ---@field rows integer Rows of the contents.
+---@field scroll? boolean The contents scroll, so keep the blank rows when they overflow.
 ---@field width Naive.Extent
 ---@field max_height? Naive.Extent
 ---@field x? integer
@@ -356,11 +362,12 @@
 
 ---@class Naive.CardFloatView: Naive.FloatView
 ---@field rows integer Rows left for the contents.
+---@field view Naive.FrameNode
 
 ---@class Naive.CardBuilder
 ---@field border Naive.Border Default for every card. Starts as `none`.
 ---@field float fun(ctx: {width: integer, height: integer}, spec: Naive.CardFloat): Naive.CardFloatView Fit a card to its rows.
----@overload fun(spec: Naive.Card): Naive.Node
+---@overload fun(spec: Naive.Card): Naive.FrameNode A frame, or a column around it when padded.
 
 ---@class Naive.Field: Naive.Size
 ---@field placeholder? string
@@ -520,7 +527,7 @@
 ---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.
 ---@field close fun() Close the dialog.
 ---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.
----@field frame fun(spec: Naive.Frame): Naive.Node
+---@field frame fun(spec: Naive.Frame): Naive.FrameNode
 ---@field card Naive.CardBuilder A borderless surface, as a node or a sized float.
 ---@field image fun(spec: Naive.Image): Naive.Node Float only.
 ---@field rule fun(): Naive.Node

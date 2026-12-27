@@ -545,35 +545,69 @@ local function invite()
       naive.notify("Copied")
     end
   end
+  local offset, last = 0, 0
+  local function scroll(step)
+    offset = math.max(0, math.min(last, offset + step))
+  end
+  local function down()
+    scroll(1)
+  end
+  local function up()
+    scroll(-1)
+  end
   dialog = {
     mode = "normal",
-    keys = { n = { ["<Esc>"] = ui.close, q = ui.close, y = copy(code), c = copy(":connect " .. address) } },
+    keys = {
+      n = {
+        ["<Esc>"] = ui.close,
+        q = ui.close,
+        y = copy(code),
+        c = copy(":connect " .. address),
+        j = down,
+        k = up,
+        ["<Down>"] = down,
+        ["<Up>"] = up,
+      },
+    },
     render = function(ctx)
       local command = "  :connect " .. address
       local width = math.min(ctx.width, math.max(64, naive.str.width(command) + 4))
       local columns = math.max(1, width - 4)
-      local lines, rows = {}, 0
-      local function add(text, style, bold)
-        lines[#lines + 1] = { ui.span(text, style, bold) }
-        rows = rows + math.max(1, #ui.markdown(text, columns), math.ceil(naive.str.width(text) / columns))
+      local function contents(spaced)
+        local lines, rows = {}, 0
+        for _, line in ipairs {
+          { "On the other computer, run" },
+          { command, "accent" },
+          { "and type this code. It works once, for 10 minutes." },
+          { "  " .. code, "accent", true },
+          { "That computer will be able to do everything you can do here.", "muted" },
+        } do
+          if spaced and rows > 0 then
+            lines[#lines + 1], rows = "", rows + 1
+          end
+          lines[#lines + 1] = { ui.span(table.unpack(line)) }
+          rows = rows + math.max(1, #ui.markdown(line[1], columns), math.ceil(naive.str.width(line[1]) / columns))
+        end
+        return lines, rows
       end
-      add("On the other computer, run")
-      add("")
-      add(command, "accent")
-      add("")
-      add("and type this code. It works once, for 10 minutes.")
-      add("")
-      add("  " .. code, "accent", true)
-      add("")
-      add("That computer will be able to do everything you can do here.", "muted")
-      return ui.card.float(ctx, {
-        ui.text(lines, { wrap = true }),
+      local lines, rows = contents(true)
+      if rows + 2 > ctx.height then
+        lines, rows = contents(false)
+      end
+      local hints = { { "y", "copy code" }, { "c", "copy command" }, { "Esc", "close" } }
+      if rows + 2 > ctx.height then
+        table.insert(hints, 1, { "j/k", "scroll" })
+      end
+      local view = ui.card.float(ctx, {
+        ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = scroll }),
         width = width,
         rows = rows,
         inset = true,
         title = "Connect a computer",
-        hints = { { "y", "copy code" }, { "c", "copy command" }, { "Esc", "close" } },
+        hints = hints,
       })
+      last = math.max(0, rows - view.rows)
+      return view
     end,
   }
   ui.float(dialog)

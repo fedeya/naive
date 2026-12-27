@@ -67,9 +67,12 @@ local function ends(left, right, room)
 end
 
 ---@param spec Naive.Card
----@return Naive.Node
+---@return Naive.FrameNode
 local function card(spec)
-  local margin, border = spec.margin or 2, spec.border or M.border
+  local margin, border = spec.margin or 2, spec.border
+  if border == nil then
+    border = M.border
+  end
   local pad = spec.pad or 0
   if type(pad) == "number" then
     pad = { pad, pad }
@@ -146,13 +149,15 @@ local function card(spec)
     frame.width, frame.height = spec.width, spec.height
     return frame
   end
-  return ui.column {
+  local column = ui.column {
     ui.text("", { height = top }),
     frame,
     ui.text("", { height = bottom }),
     width = spec.width,
     height = spec.height,
   }
+  ---@cast column Naive.FrameNode
+  return column
 end
 
 ---@param ctx {width: integer, height: integer}
@@ -161,8 +166,8 @@ end
 function M.float(ctx, spec)
   local columns = math.max(3, math.min(ctx.width, ui.cells(spec.width, ctx.width)))
   local limit = math.max(3, math.min(ctx.height, ui.cells(spec.max_height or ctx.height, ctx.height)))
-  local scrolls = spec.rows + 2 > limit
-  local space = (spec.rows + 6 <= limit or scrolls and limit >= 16) and 1 or 0
+  local overflows = spec.rows + 2 > limit
+  local space = (spec.rows + 6 <= limit or spec.scroll and overflows and limit >= 16) and 1 or 0
   local height = math.max(3, math.min(limit, spec.rows + 2 + 4 * space))
   return {
     x = spec.x,

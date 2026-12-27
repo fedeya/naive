@@ -1,6 +1,14 @@
 local t = require("test")
 
-local card
+local card, float
+naive.keymap.set("n", "X", function()
+  naive.ui.float {
+    mode = "normal",
+    render = function()
+      return float
+    end,
+  }
+end)
 naive.keymap.set("n", "Z", function()
   naive.ui.float {
     mode = "normal",
@@ -28,7 +36,7 @@ t.describe("Card", function()
       naive.ui.text({ "one", "two" }, { on_click = function() end }),
     }
     app:feed("Z")
-    local dialog = app:dialog()
+    local dialog = assert(app:dialog())
     t.eq("Jump to", dialog.title:match("^%s*(.-)%s*$"))
     t.eq({ "one", "two" }, dialog.rows)
     local node = naive.ui.card(card)
@@ -70,7 +78,8 @@ t.describe("Card", function()
   end)
 
   t.it("sizes a float to its rows and drops the blank ones when space is short", function()
-    local spec = { rows = 5, width = 40, title = "Name", dim = false, background = "code", naive.ui.text("body") }
+    local spec =
+      { rows = 5, width = 40, title = "Name", dim = false, background = "code", naive.ui.text("body"), scroll = true }
     local view = naive.ui.card.float({ width = 100, height = 40 }, spec)
     t.eq({ 40, 11, 5, false, "code" }, { view.width, view.height, view.rows, view.dim, view.background })
     view = naive.ui.card.float({ width = 30, height = 9 }, spec)
@@ -99,13 +108,46 @@ t.describe("Card", function()
     ui.card.border = "none"
   end)
 
-  t.it("rejects unknown borders and names the valid ones", function(app)
-    for _, border in ipairs { "thick", true } do
-      card = { width = 20, border = border, naive.ui.text("") }
-      app:feed("Z")
+  t.it("rejects surfaces and borders of the wrong type or name", function(app)
+    local named = setmetatable({}, {
+      __tostring = function()
+        return "rounded"
+      end,
+    })
+    local names = '"none", "single", "rounded" or "double"'
+    local function fails(view, reason)
+      float = view
+      app:feed("X")
       local ok, err = pcall(app.dialog, app)
-      assert(not ok and tostring(err):find("Unknown frame border: " .. tostring(border), 1, true), err)
-      assert(tostring(err):find('"none", "single", "rounded" or "double"', 1, true), err)
+      float = nil
+      assert(not ok and tostring(err):find(reason, 1, true), err)
     end
+    local function view(spec)
+      spec.width, spec.height, spec.view = 20, 6, spec.view or naive.ui.text("")
+      return spec
+    end
+    ---@param border any
+    ---@param reason string
+    local function rejects(border, reason)
+      fails(view { view = naive.ui.frame { border = border, naive.ui.text("") } }, reason)
+      fails(view { view = naive.ui.card { width = 20, border = border, naive.ui.text("") } }, reason)
+    end
+    for _, border in ipairs { false, true, 1, named } do
+      rejects(border, "Frame border must be " .. names .. ", got ")
+    end
+    rejects("thick", "Unknown frame border: thick. Use " .. names)
+    for _, dim in ipairs { "false", 0, {} } do
+      fails(view { dim = dim }, "Float dim must be a boolean")
+    end
+    for _, background in ipairs { false, 1, named } do
+      fails(view { background = background }, "Float background must be a highlight group")
+    end
+  end)
+
+  t.it("only spaces overflowing contents that can scroll", function()
+    local spec = { rows = 20, width = 52, naive.ui.text("") }
+    t.eq(16, naive.ui.card.float({ width = 60, height = 18 }, spec).rows)
+    spec.scroll = true
+    t.eq(12, naive.ui.card.float({ width = 60, height = 18 }, spec).rows)
   end)
 end)

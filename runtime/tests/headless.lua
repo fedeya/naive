@@ -2558,13 +2558,13 @@ do
     end
     return table.concat(seen, " ")
   end
-  local before = backgrounds()
+  local undimmed = backgrounds()
   app:feed(":colorscheme<CR>")
-  assert(app:screen():find("Colorscheme") and backgrounds() == before)
+  assert(app:screen():find("Colorscheme") and backgrounds() == undimmed)
   app:feed("<C-c>:projects<CR>")
-  assert(app:screen():find("Switch project") and backgrounds() ~= before)
+  assert(app:screen():find("Switch project") and backgrounds() ~= undimmed)
   app:feed("<C-c>")
-  assert(backgrounds() == before)
+  assert(backgrounds() == undimmed)
 end
 
 do
@@ -2626,7 +2626,7 @@ do
 end
 
 do
-  local function screen(border, keys, width, height)
+  local function bordered(border, keys, width, height)
     local app = naive.headless.new({ width = width or 100, height = height or 30 })
     app:open("/work/borders")
     app:submit("hello")
@@ -2650,18 +2650,18 @@ do
     rounded = { "╭Name──────╮", "│body      │", "╰──────────╯" },
     double = { "╔Name══════╗", "║body      ║", "╚══════════╝" },
   }) do
-    local text = screen(border, "Z")
+    local text = bordered(border, "Z")
     for _, row in ipairs(corners) do assert(text:find(row, 1, true), text) end
   end
   for _, border in ipairs({ "none", "default" }) do
-    local text = screen(border, "Z")
+    local text = bordered(border, "Z")
     assert(text:find(" Name", 1, true) and text:find(" body", 1, true), text)
     for _, line in ipairs({ "┌", "╭", "╔" }) do assert(not text:find(line, 1, true), text) end
   end
   for _, size in ipairs({ { 120, 32 }, { 90, 30 }, { 48, 14 } }) do
     for _, keys in ipairs({ ":", " s", " n", ":colorscheme<CR>", ":plugins<CR>", " ,", " " }) do
-      local plain = screen("default", keys, size[1], size[2])
-      local boxed = screen("rounded", keys, size[1], size[2])
+      local plain = bordered("default", keys, size[1], size[2])
+      local boxed = bordered("rounded", keys, size[1], size[2])
       assert(not plain:find("╭", 1, true), plain)
       local _, opened = boxed:gsub("╭", "")
       local _, closed = boxed:gsub("╯", "")
@@ -2674,4 +2674,30 @@ do
       end
     end
   end
+end
+
+do
+  local app = naive.headless.new({ width = 40, height = 14 })
+  app:lua([[
+    local call = naive.bridge.call
+    naive.bridge.call = function(name, args)
+      if name ~= "naive.remote.share" then return call(name, args) end
+      return args.action == "invite" and { code = "ABCD-1234", address = "work.example.ts.net:8443" } or false
+    end
+    naive.keymap.set("n", "Z", function() require("naive.remote").share() end)
+    naive.keymap.set("n", "X", function() require("naive.review.dialogs").help() end)
+  ]])
+  app:open("/work/dialogs")
+  app:feed("<Esc>Z")
+  local function words() return (app:screen():gsub("%s+", " ")) end
+  assert(words():find("That computer will be able to do everything you can do here.", 1, true), app:screen())
+  assert(words():find("ABCD-1234", 1, true) and words():find("work.example.ts.net:8443", 1, true), app:screen())
+  app:resize(40, 8)
+  assert(not words():find("you can do here.", 1, true), app:screen())
+  app:feed("jjjjjj")
+  assert(words():find("you can do here.", 1, true), app:screen())
+  app:feed("<Esc>")
+  app:resize(60, 18)
+  app:feed("X")
+  assert(app:screen():find("Patch hunk", 1, true), app:screen())
 end

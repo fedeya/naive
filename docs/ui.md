@@ -475,7 +475,7 @@ Pass `preset` to choose where and how large a picker opens.
 | Preset | Layout | Bundled examples |
 |---|---|---|
 | `select` | Centered, 44 to 54 columns and as tall as its choices. Long details move below their labels. | `:agent`, delete a session |
-| `dropdown` | 70 columns near the top, with up to 14 results. | Projects, new session, links |
+| `dropdown` | 70 columns near the top, with up to 14 results. A preview takes five rows below them when eight results still fit, or all of a shorter list. | Projects, new session, links |
 | `wide` | About 90% of the width and 80% of the height, up to 180×48. The preview takes 60% beside the list, or the space below it on narrow screens. | Sessions, skills, worktrees |
 | `ivy` | A full-width drawer above the statusline, 40% of the height. | None |
 | `corner` | 34 to 40 columns at the top right. The workspace keeps its colors. | `:colorscheme` |
@@ -503,7 +503,7 @@ picker.layout = function(ctx)
 end
 ```
 
-Without a preset, a picker fits within 64 columns and 12 results. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. `expanded = true` uses `wide`. Screens with at least 20 rows add a blank row at each end and above the hints. All layouts shrink on smaller screens and keep their size while filtering.
+Without a preset, a picker fits within 64 columns and 12 results. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. `expanded = true` uses `wide`. Screens with at least 20 rows add a blank row at each end and above the hints, unless a height limit would then hide results. All layouts shrink on smaller screens and keep their size while filtering.
 
 A layout can also set `anchor` with `x` and `y` offsets from that corner, `dim = false` to leave the workspace undimmed, `background` to choose the [surface](#passive-floats), `stacked` to put details below labels, and `details` to keep them beside the labels in lists narrower than 46 columns. The context adds `content_width`, the columns that show every row in full, and `details`, whether any row has one.
 
@@ -973,7 +973,7 @@ end
     naive.ui.card.border = "rounded"
     ```
 
-  - `ui.card.float(ctx, { child, rows = #lines, width = 64, title = ..., hints = ... })` returns a complete float view around a card. It adds blank rows where the screen allows them, so contents need no spacing of their own. It accepts the labels of a card, `max_height` and the position, `dim` and `background` of a float. Read `view.rows` for the rows left for the contents, which is the page size when scrolling.
+  - `ui.card.float(ctx, { child, rows = #lines, width = 64, title = ..., hints = ... })` returns a complete float view around a card. It adds blank rows where the screen allows them, so contents need no spacing of their own. It accepts the labels of a card, `max_height` and the position, `dim` and `background` of a float. Contents that overflow use every row unless you set `scroll = true`, which keeps the blank rows for contents with an `offset`. Read `view.rows` for the rows left for the contents, which is the page size when scrolling.
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` reserves one cell around a child for its labels and border. Set `border` to `"none"`, `"single"`, `"rounded"` or `"double"`. It defaults to `"none"`, which leaves those cells blank. Labels and contents stay in place with every border. `style` colors the line. An unknown name is an error.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step, at)` receive the mouse. `at` has the pointer position `x`, `y` and the view's `width`, `height`, all in cells.
 - `ui.markdown(text, width, opts)` wraps Markdown for `ui.text`. Set `bold = true` or map highlight groups with `styles = { ["markdown.code"] = "info" }`. For custom presentation, `naive.markdown.layout(text, width)` returns the same underlying layout used by messages and previews. Every row of a heading has its level in `line.heading`, so a plugin can restyle sections, list them or jump between them. GitHub alerts such as `> [!WARNING]` use the groups `markdown.note`, `markdown.tip`, `markdown.important`, `markdown.warning` and `markdown.caution`.
@@ -1943,6 +1943,15 @@ Run `:colorscheme` to preview a scheme as you move with the arrow keys or filter
 The short names `rose-pine`, `catppuccin` and `tokyonight` select Main, Mocha and Night respectively. `dawn` selects `rose-pine-dawn`. The picker and `naive.colorscheme()` use the full names.
 
 The three ports use the resolved highlights from Neovim 0.12.6 with default plugin settings. The base, panel, surface and selection use the backgrounds of `Normal`, `StatusLine`, `CursorLine` and `Visual`, except that Rosé Pine takes its panel from the palette's darker `_nc` background so the sidebar stays distinct after dimming. Dialogs use the `float` highlight, lifted from the base toward the text in dark schemes and toward white in light ones. Diffs use `DiffAdd` and `DiffDelete`. Syntax uses Tree-sitter groups such as `@keyword` and `@string`. Naive maps its own controls and accents to the palettes. The colors ship with Naive and require no Neovim installation.
+
+**Breaking change for custom schemes.** `float` used to link to `panel`. It is now derived from `base` and `text`, so a scheme that only sets `panel` no longer colors its dialogs. Link the group again to keep the previous look. Link `popover` too if the scheme is light.
+
+```lua
+return {
+  colors = { panel = "#1b1a24" },
+  highlights = { float = { link = "panel" } },
+}
+```
 
 A live choice lasts for the workspace. To set your startup scheme, put this in `init.lua`:
 

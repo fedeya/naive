@@ -22,7 +22,7 @@ function M.output(text, failed, back)
         if rows >= ctx.height then break end
       end
       return ui.card.float(ctx, {
-        width = columns, rows = rows, max_height = 0.9, inset = true,
+        width = columns, rows = rows, max_height = 0.9, inset = true, scroll = true,
         title = failed and { ui.span("Lua error", "removed", true) } or "Lua output",
         hints = { { "j/k", "scroll" }, { "Esc", back and "back" or "close" } },
         ui.text(text, { wrap = true, offset = offset, on_scroll = move, on_click = close }),
