@@ -759,7 +759,22 @@ function naive.windows.resize_cells(direction, cells)
   request("window", { action = "resize_cells", direction = direction, amount = cells })
 end
 
-for _, action in ipairs({ "swap", "zoom", "previous_turn", "next_turn", "select_turn" }) do
+for action, step in pairs({ previous_turn = -1, next_turn = 1, select_turn = 0 }) do
+  naive.windows[action] = function()
+    local win = naive.windows.current()
+    if win and win.state and win.state.set_turn then
+      local current, selection = win.anchor_turn, win.selection_start
+      if not current then return end
+      if step == 0 then
+        if selection then selection = nil else selection = current end
+      end
+      return win.state.set_turn(math.max(1, current + step), selection)
+    end
+    request("window", { action = action })
+  end
+end
+
+for _, action in ipairs({ "swap", "zoom" }) do
   naive.windows[action] = function() request("window", { action = action }) end
 end
 

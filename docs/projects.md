@@ -206,7 +206,7 @@ Press `Enter` on a heading or click it to fold or unfold it. Folds last until yo
 | Key | Result |
 |---|---|
 | `[p` / `]p` | Unfold the previous or next project and fold the rest. You stay in the same session. |
-| `.` in Sessions | Show only the project under the cursor. Its name moves to the top, and the other projects share the row **‹ Projects** with their counts. |
+| `.` in Sessions | Show only the project under the cursor. Its name moves to the top, the cursor stays on its row or takes the first one from the heading, and the other projects share the row **‹ Projects** with their counts. |
 | `-` in Sessions | Go back to every project. `Enter` on **‹ Projects** does the same. |
 | `/` or `?` in Sessions | Search the titles and headings of the list, except what is folded. `n` and `N` repeat the search. |
 | `yy`, or `V` and `y`, in Sessions | Copy the titles of sessions, projects and computers, one per line, without marks or counts. |
@@ -302,7 +302,7 @@ For [native GitHub stacks](https://docs.github.com/en/pull-requests/get-started/
 
 For other PRs, the [review API](../runtime/lua/naive/review/api.lua) follows base and head branches to show a **PR chain** for navigation. It stops at the default branch and excludes unrelated heads from forks. A long-lived branch such as `develop` can appear at the bottom. The walk costs about one GitHub request per level, or one for a standalone PR. Naive repeats it on a revision change, every two minutes while Overview is visible and when you press `R`. It lists up to 12 PRs and points to GitHub for the rest.
 
-The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. It looks like the Markdown in agent replies, with highlighted code, colored diffs and alerts. Tables use labeled records. Before and After images appear below their respective captions and fit each window independently. Details appear expanded and checklists retain their state. A band marks the main sections. Change its color with the highlight group `review.heading`, and the background of code blocks with `review.code`. If HTML is unavailable, the panel uses the original Markdown. Open GitHub for complex layouts.
+The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. It looks like the Markdown in agent replies, with highlighted code, colored diffs and alerts. Tables use labeled records. Before and After images appear below their respective captions and fit each window independently. Details appear expanded and checklists retain their state. A band marks the main sections. Change its color with the highlight group `review.heading`, the background of code blocks with `review.code` and the open tab with `review.tab`. If HTML is unavailable, the panel uses the original Markdown. Open GitHub for complex layouts.
 
 The [image loader](../runtime/lua/naive/review/images.lua) uses [`naive.net.request`](ui.md#send-http-requests) to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
 
@@ -589,8 +589,8 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `k` / `j` | `transcript.up` / `transcript.down` | Move between transcript blocks or move the cursor in Sessions. |
 | `Ctrl-u` / `Ctrl-d` | `transcript.scroll_up` / `transcript.scroll_down` | Move a quarter page in the transcript or half a page in a list. |
 | `Ctrl-b` / `Ctrl-f` | `transcript.page_up` / `transcript.page_down` | Move a full page in the transcript or a list. |
-| `gg` | `transcript.first` | Jump to the first transcript block or list item. |
-| `G` | `transcript.follow` | Follow new output or jump to the last list item. |
+| `gg` or `Home` | `transcript.first` | Jump to the start of the transcript or the first list item. |
+| `G` or `End` | `transcript.follow` | Follow new output or jump to the last list item. |
 | `x` | `turn.interrupt` | Interrupt the active turn. |
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
 | `<leader>ay` | `naive.requests.approve` | Approve the first request if it offers that action. |
@@ -606,7 +606,7 @@ Use `<prefix>d` from any mode or run `:quit` or `:qa` in normal mode to [detach 
 
 ### Panel focus
 
-Use `F12` to switch to the [previous tab](terminal.md#work-in-tabs) in this session. Moving focus preserves the open session. In **Sessions**, the cursor starts on that session. Use `j` and `k` or the arrow keys to browse. `Enter` opens the highlighted session. `Esc` returns to the current transcript without switching. Clicking a session opens it directly.
+Use `F12` to switch to the [previous tab](terminal.md#work-in-tabs) in this session. Moving focus preserves the open session. In **Sessions**, the cursor starts on that session. Use `j` and `k` or the arrow keys to browse. `Enter` opens the highlighted session. `Esc` returns to the current transcript without switching. While the matches of a [search](ui.md#shared-read-only-documents) are marked, the first `Esc` clears them and the focus stays. In a window of its own, such as a review, an epic or a terminal, `Esc` never moves the focus. Clicking a session opens it directly.
 
 Panel shortcuts work while editing. Moving away from the prompt returns to normal mode and preserves the draft and cursor. A direction with no visible neighbor leaves focus and mode unchanged. If the sidebar disappears on resize, its focus returns to the transcript. The project picker keeps focus until dismissed or confirmed. Inside it, `Ctrl-j` and `Ctrl-k` also move the selection.
 

@@ -422,6 +422,7 @@ local function review(uri)
       if not view.model then
         setmetatable(view, { __index = model })
         view.model, view.id, view.navigation = model, win.id, {}
+        view.reader = win:key("review")
         view.tab = view.tab or model.tab
         view.reports = {}
       end
@@ -712,8 +713,8 @@ local function link(label, style, action)
   return part
 end
 
-local function bar(line, key)
-  return ui.text({ line }, { key = "review-" .. key, height = 1 })
+local function bar(pr, line, key)
+  return ui.text({ line }, { key = "review-" .. key, height = 1, dim_with = pr.reader })
 end
 
 local function header(pr, width)
@@ -723,7 +724,7 @@ local function header(pr, width)
   local style = ({ OPEN = "accent", MERGED = "special", CLOSED = "removed", CONFLICTS = "removed" })[state] or "muted"
   local room = math.max(0, width - #state - #pr.number - 16)
   local repo = naive.str.truncate(pr.repo, room)
-  return bar({
+  return bar(pr, {
     ui.span("  #" .. pr.number .. "  ", "text", true),
     link(repo .. " ↗", "muted", function() browser(pr) end),
     ui.span(string.rep(" ", room - naive.str.width(repo) + 2)),
@@ -754,7 +755,7 @@ local function tab_bar(pr, width)
     remaining = remaining - extra
     local selected = tab.name == pr.tab
     local click = function() select_tab(pr, tab.name) end
-    local line = { background = selected and "selected" or "prompt" }
+    local line = { background = selected and "review.tab" or "prompt" }
     local size = 0
     local function append(part)
       part.on_click = click
@@ -765,7 +766,7 @@ local function tab_bar(pr, width)
     local badge = badges[tab.name]
     if badge then append(ui.span(badge.text, badge.style)) end
     append(ui.span(string.rep(" ", extra - extra // 2)))
-    buttons[i] = ui.text({ line }, { key = "review-tab-" .. tab.name, width = size })
+    buttons[i] = ui.text({ line }, { key = "review-tab-" .. tab.name, width = size, dim_with = pr.reader })
   end
   return ui.row(buttons)
 end
@@ -791,7 +792,7 @@ local function footer(pr, width)
       if document.same_revision(pr, reviewed) then write(pr, "merge") end
     end)
   end
-  return bar(line, "footer")
+  return bar(pr, line, "footer")
 end
 
 function M.view(pr, width, height)
@@ -810,7 +811,7 @@ function M.view(pr, width, height)
   message = message or pr.message
   if message and height >= 5 then
     local text = naive.str.truncate(" " .. message:gsub("%c", " "), width)
-    panel[#panel + 1] = ui.text({ { ui.span(text, style or "warning") } }, { key = "review-status", height = 1 })
+    panel[#panel + 1] = bar(pr, { ui.span(text, style or "warning") }, "status")
   end
   panel[#panel + 1] = footer(pr, width)
   return ui.column(panel)

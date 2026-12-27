@@ -119,24 +119,20 @@ pub(crate) fn navigation(
         None => Command::Activate(panel, Some(nav.selected.clone())),
     };
     hits.enter.push((panel, enter));
-    for (binding, target) in [
-        (Binding::Up, &nav.up),
-        (Binding::Down, &nav.down),
-        (Binding::FirstBlock, &nav.first),
-    ] {
-        hits.bindings.push((panel, binding, select(target)));
-    }
+    let go = |target, keys: &str| match document {
+        Some(_) => Command::ListKey(panel, keys.into(), document),
+        None => select(target),
+    };
     for (binding, target, keys) in [
+        (Binding::Up, &nav.up, "k"),
+        (Binding::Down, &nav.down, "j"),
+        (Binding::FirstBlock, &nav.first, "gg"),
         (Binding::ScrollUp, &nav.half_page_up, "<C-u>"),
         (Binding::ScrollDown, &nav.half_page_down, "<C-d>"),
         (Binding::PageUp, &nav.page_up, "<C-b>"),
         (Binding::PageDown, &nav.page_down, "<C-f>"),
     ] {
-        let command = match document {
-            Some(_) => Command::ListKey(panel, keys.into(), document),
-            None => select(target),
-        };
-        hits.bindings.push((panel, binding, command));
+        hits.bindings.push((panel, binding, go(target, keys)));
     }
     let wheel = |direction: isize| {
         let height = area.height;
@@ -149,11 +145,38 @@ pub(crate) fn navigation(
         panel,
         Scroll {
             area,
-            up: select(&nav.up),
-            down: select(&nav.down),
+            up: go(&nav.up, "k"),
+            down: go(&nav.down, "j"),
             wheel_up: wheel(-1),
             wheel_down: wheel(1),
-            end: select(&nav.last),
+            end: go(&nav.last, "G"),
         },
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use naive_ui::Navigation;
+
+    #[test]
+    fn documents_move_through_their_grammar_and_lists_by_item() {
+        let panel = naive_client::App::default().panels.prompt();
+        let keys: Vec<_> = (0..9).map(ItemId::Integer).collect();
+        let (nav, _) = Navigation::window(&keys, 4, 3, None).unwrap();
+        let moves = |document| {
+            let mut hits = Hits::default();
+            navigation(&mut hits, panel, &nav, Rect::default(), 1, document);
+            let (_, scroll) = hits.scrolls.remove(0);
+            [scroll.up, scroll.down, scroll.end]
+        };
+        assert_eq!(
+            moves(Some(7)),
+            ["k", "j", "G"].map(|keys| Command::ListKey(panel, keys.into(), Some(7)))
+        );
+        assert_eq!(
+            moves(None),
+            [3, 5, 8].map(|id| Command::SelectItem(panel, ItemId::Integer(id)))
+        );
+    }
 }

@@ -340,12 +340,15 @@ pub struct DocumentView {
     pub following: bool,
     pub drag_id: i64,
     pub generation: i64,
+    /// Matches of a search stay marked until the next motion.
+    pub searching: bool,
     pub navigation: Option<Navigation>,
     pub rows: Vec<DocumentRow>,
 }
 
 #[derive(Clone)]
 pub struct DocumentRow {
+    pub underlines: Vec<std::ops::Range<u16>>,
     pub extend: u16,
     pub key: ItemId,
     pub line: Line,

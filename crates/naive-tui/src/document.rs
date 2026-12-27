@@ -19,6 +19,12 @@ pub fn draw(
         naive_client::Binding::ToggleFold,
         Command::ListKey(panel, "za".into(), Some(view.generation)),
     ));
+    if view.searching {
+        hits.escape.push((
+            panel,
+            Command::ListKey(panel, "<Esc>".into(), Some(view.generation)),
+        ));
+    }
     crate::list::navigation(hits, panel, nav, area, 1, Some(view.generation));
     if let Some((_, scroll)) = hits.scrolls.last_mut() {
         let key = |keys: &str| Command::ListKey(panel, keys.into(), Some(view.generation));
@@ -31,6 +37,41 @@ pub fn draw(
         let band = Rect::new(rect.x - row.extend, rect.y, rect.width + row.extend * 2, 1);
         frame.render_widget(Block::new().bg(bg), band);
         frame.render_widget(palette.line(&row.line.spans).bg(bg), rect);
+        let indicator = if view.margin > 0
+            && row.geometry.row_index.is_some()
+            && row
+                .line
+                .graphics
+                .iter()
+                .any(|(column, pixels)| *column == 0 && pixels.graphic.is_some())
+        {
+            rect.x - 1
+        } else {
+            rect.x
+        };
+        crate::graphics::draw_line_with_overlays(
+            frame,
+            &mut hits.graphics,
+            rect,
+            &row.line,
+            palette,
+            |cols| {
+                !dragging
+                    && indicator == rect.x
+                    && row
+                        .cursor
+                        .iter()
+                        .chain(&row.selection)
+                        .any(|range| range.start < cols.end && range.end > cols.start)
+            },
+        );
+        for range in &row.underlines {
+            for x in range.start..range.end.min(rect.width) {
+                frame.buffer_mut()[(rect.x + x, rect.y)]
+                    .modifier
+                    .insert(ratatui::style::Modifier::UNDERLINED);
+            }
+        }
         let covered = |x: u16| {
             row.selection.as_ref().is_some_and(|r| r.contains(&x))
                 || row.selected_bytes.as_ref().is_some_and(|bytes| {
@@ -46,7 +87,7 @@ pub fn draw(
         }
         if !dragging && let Some(range) = &row.selection {
             for x in range.start..range.end.min(rect.width) {
-                palette.select(&mut frame.buffer_mut()[(rect.x + x, rect.y)]);
+                palette.select(&mut frame.buffer_mut()[(indicator + x, rect.y)]);
             }
         }
         if !dragging && let Some(bytes) = &row.selected_bytes {
@@ -60,12 +101,11 @@ pub fn draw(
         }
         if !dragging && let Some(range) = &row.cursor {
             for x in range.start..range.end.min(rect.width) {
-                frame.buffer_mut()[(rect.x + x, rect.y)]
+                frame.buffer_mut()[(indicator + x, rect.y)]
                     .set_bg(palette.fg("visual"))
                     .set_fg(palette.bg("panel"));
             }
         }
-        crate::graphics::draw_line(frame, &mut hits.graphics, rect, &row.line, palette);
         hits.targets
             .push((rect, Command::Activate(panel, Some(row.key.clone()))));
         hits.documents.push((panel, rect, row.geometry.clone()));

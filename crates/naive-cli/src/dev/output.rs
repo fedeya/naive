@@ -60,6 +60,7 @@ pub fn iter(lua: &Lua, pic: Arc<Picture>) -> mlua::Result<Function> {
             color(cell.bg),
             cell.modifier.contains(Modifier::BOLD),
             cell.modifier.contains(Modifier::ITALIC),
+            cell.modifier.contains(Modifier::UNDERLINED),
         )
             .into_lua_multi(lua)
     })

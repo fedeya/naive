@@ -458,30 +458,41 @@ impl Runtime {
                 )
             })?,
         )?;
+        syntax.set(
+            "search",
+            lua.create_function(|lua, text: mlua::BorrowedStr| {
+                crate::workspace::project_rows(
+                    lua,
+                    naive_ui::ToolBody::Search.rows(&text, usize::MAX),
+                    None,
+                )
+            })?,
+        )?;
         api.set("syntax", syntax)?;
+        type MarkdownArgs = (
+            mlua::BorrowedStr,
+            Option<usize>,
+            Option<usize>,
+            Option<bool>,
+            Option<Vec<Table>>,
+        );
         let markdown = lua.create_table()?;
         markdown.set(
             "layout",
-            lua.create_function(
-                |lua,
-                 (text, width, tail, logical): (
-                    mlua::BorrowedStr,
-                    Option<usize>,
-                    Option<usize>,
-                    Option<bool>,
-                )| {
-                    if logical.unwrap_or(false) {
-                        let lines = TextFormat::markdown_lines(&text);
-                        let start = lines.len().saturating_sub(tail.unwrap_or(usize::MAX));
-                        crate::workspace::project_rows(lua, &lines[start..], None)
-                    } else {
-                        let width = width
-                            .ok_or_else(|| mlua::Error::runtime("expected a Markdown width"))?;
-                        let rows = TextFormat::markdown_tail(&text, width, tail);
-                        styled_rows(lua, &rows, width)
-                    }
-                },
-            )?,
+            lua.create_function(|lua, (text, width, tail, logical, actions): MarkdownArgs| {
+                if logical.unwrap_or(false) {
+                    let actions =
+                        crate::document::stream::read_actions(actions, 0)?.unwrap_or_default();
+                    let lines = TextFormat::markdown_lines_with_actions(&text, &actions);
+                    let start = lines.len().saturating_sub(tail.unwrap_or(usize::MAX));
+                    crate::workspace::project_rows(lua, &lines[start..], None)
+                } else {
+                    let width =
+                        width.ok_or_else(|| mlua::Error::runtime("expected a Markdown width"))?;
+                    let rows = TextFormat::markdown_tail(&text, width, tail);
+                    styled_rows(lua, &rows, width)
+                }
+            })?,
         )?;
         api.set("markdown", markdown)?;
         ui.set(
@@ -1657,6 +1668,17 @@ impl Runtime {
                 self.list_action(app, panel, callback, item)
             }
             UiEvent::Activate(panel, key, column) => {
+                let window = app.panels.home_window(panel);
+                if column.is_some()
+                    && app.panels.window(window).is_some()
+                    && window != app.panels.home_window(app.panel())
+                    && self
+                        .scene
+                        .document(panel)
+                        .is_some_and(|doc| doc.takes_clicks())
+                {
+                    app.dispatch(Command::FocusPanel(panel));
+                }
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);
                 };

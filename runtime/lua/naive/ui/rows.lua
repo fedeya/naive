@@ -87,11 +87,32 @@ local function snapshot(rows)
   return result
 end
 
+---Give up indentation before marks. The last span separates them from the text.
+---@param spans Naive.Span[]
+---@param room integer
+---@return Naive.Span[]
+local function squeeze(spans, room)
+  for i = #spans - 1, 1, -1 do
+    local excess = width(spans) - room
+    if excess <= 0 then
+      break
+    end
+    local blanks = #spans[i].text:match("^ *")
+    spans[i].text = spans[i].text:sub(math.min(blanks, excess) + 1)
+  end
+  return clip(spans, room)
+end
+
 ---@param row Naive.RowsRow
 ---@param columns integer
 local function fit(row, columns)
-  local prefix, trail, right = clean(row.prefix), clean(row.trail), clean(row.right)
+  local content, trail, right = clean(row.text), clean(row.trail), clean(row.right)
+  local least = math.min(width(content), 4)
+  local prefix = squeeze(clean(row.prefix), math.max(0, columns - math.max(1, least) - 1))
   local room = columns - width(prefix) - width(trail) - 1
+  if room < least then
+    room, trail = room + width(trail), {}
+  end
   local edge = width(right)
   while #right > 0 and room - edge - 1 < 8 do
     edge = edge - cells(table.remove(right).text)
@@ -99,7 +120,7 @@ local function fit(row, columns)
   if #right > 0 then
     room = room - edge - 1
   end
-  local text = clip(clean(row.text), math.max(1, room))
+  local text = clip(content, math.max(1, room))
   local used = width(prefix) + width(text) + width(trail) + edge
   return prefix, text, { trail = trail, right = right, used = used, background = row.background }
 end

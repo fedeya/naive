@@ -62,6 +62,9 @@ impl Media {
 
 #[derive(Default, PartialEq)]
 pub(super) struct SourceLine {
+    pub background: Option<String>,
+    pub words: Option<bool>,
+    pub padding: bool,
     pub actions: Vec<TextAction>,
     pub media: Option<Box<Media>>,
     pub id: String,
@@ -69,7 +72,7 @@ pub(super) struct SourceLine {
     pub spans: Vec<Span>,
     pub version: Option<Version>,
     pub prefix: Vec<Span>,
-    pub continuation: Option<Span>,
+    pub continuation: Vec<Span>,
     pub fill: Option<Span>,
 }
 
@@ -198,7 +201,12 @@ pub(super) fn prepare_item(lua: &Lua, t: Table) -> Result<Table> {
     if t.contains_key("resolve")? {
         return Err(Error::runtime("expected a resolved document item"));
     }
-    prepared(lua, parse(t, None)?)
+    let variants = t.get::<Option<Table>>("by_width")?;
+    let item = prepared(lua, parse(t, None)?)?;
+    if let Some(variants) = variants {
+        item.set("by_width", variants)?;
+    }
+    Ok(item)
 }
 
 fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
@@ -292,7 +300,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         let mut actions = Vec::new();
         let mut at = 0;
         let spans = if media.is_some() {
-            for field in ["text", "spans", "fill", "prefix", "continuation"] {
+            for field in ["text", "spans", "fill"] {
                 if row.contains_key(field)? {
                     return Err(Error::runtime("supply media or text content"));
                 }
@@ -307,13 +315,14 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
                 .map(|s| {
                     let s = s?;
                     let action = s.get::<Option<String>>("action")?;
+                    let underline = s.get("underline")?;
                     let run = span(s)?;
                     let end = at + run.text.len();
                     if let Some(value) = action {
                         actions.push(TextAction {
                             range: at..end,
                             value: value.into(),
-                            underline: false,
+                            underline,
                         });
                     }
                     at = end;
@@ -331,11 +340,14 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             _ => return Err(Error::runtime("expected a string or integer version")),
         };
         let prefix = decoration(row.get("prefix")?)?;
-        let continuation = part(&row, "continuation")?;
+        if let Some(spec) = &media
+            && width(&prefix) > spec.column
+        {
+            return Err(Error::runtime("media prefix exceeds its column"));
+        }
+        let continuation = decoration(row.get("continuation")?)?;
         let fill = part(&row, "fill")?;
-        if continuation
-            .as_ref()
-            .is_some_and(|c| prefix.is_empty() || c.text.width() != width(&prefix))
+        if !continuation.is_empty() && (prefix.is_empty() || width(&continuation) != width(&prefix))
         {
             return Err(Error::runtime("expected equal prefix widths"));
         }
@@ -346,6 +358,9 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             return Err(Error::runtime("expected a one-cell fill on an empty line"));
         }
         lines.push(SourceLine {
+            background: row.get("background")?,
+            words: row.get("wrap_words")?,
+            padding: row.get("padding")?,
             actions,
             id: name,
             media,
@@ -427,6 +442,7 @@ struct Deferred {
 pub(super) struct Entry {
     base: Rc<Item>,
     lazy: Option<Rc<Deferred>>,
+    variants: Option<Rc<HashMap<usize, Rc<Item>>>>,
 }
 
 impl std::ops::Deref for Entry {
@@ -444,6 +460,7 @@ impl Entry {
                 content: Default::default(),
             })
         });
+        let variants = t.get::<Option<Table>>("by_width")?;
         let base = if lazy.is_some() {
             Rc::new(Item {
                 id: id(&t)?.into(),
@@ -453,9 +470,38 @@ impl Entry {
         } else {
             parse(t, Some(store))?
         };
-        Ok(Self { base, lazy })
+        let variants = variants
+            .map(|table| {
+                let mut items = HashMap::new();
+                for pair in table.pairs::<usize, Table>() {
+                    let (width, variant) = pair?;
+                    let item = parse(variant, None)?;
+                    if width == 0
+                        || lazy.is_some()
+                        || item.id != base.id
+                        || item.parent != base.parent
+                        || item.deferred != 0
+                        || base.deferred != 0
+                    {
+                        return Err(Error::runtime(
+                            "expected a width variant with the same identity and parent",
+                        ));
+                    }
+                    items.insert(width, item);
+                }
+                Ok(Rc::new(items))
+            })
+            .transpose()?;
+        Ok(Self {
+            base,
+            lazy,
+            variants,
+        })
     }
-    pub fn resolve(&self) -> Result<&Rc<Item>> {
+    pub fn resolve(&self, width: usize) -> Result<&Rc<Item>> {
+        if let Some(item) = self.variants.as_ref().and_then(|v| v.get(&width)) {
+            return Ok(item);
+        }
         let Some(lazy) = &self.lazy else {
             return Ok(&self.base);
         };
@@ -496,6 +542,7 @@ impl Store {
                 && !Rc::ptr_eq(&self.items[j], item)
                 && self.items[j].lazy.is_none()
                 && item.lazy.is_none()
+                && self.items[j].variants == item.variants
                 && self.items[j].base == item.base
             {
                 *item = self.items[j].clone()
@@ -546,6 +593,7 @@ impl Store {
             structural |= self.items[i].parent != item.parent;
             if self.items[i].lazy.is_some()
                 || item.lazy.is_some()
+                || self.items[i].variants != item.variants
                 || self.items[i].base != item.base
             {
                 updates.push((i, item))
@@ -639,6 +687,21 @@ mod tests {
         assert!(parse(input.clone(), None).is_err());
         input.set("deferred", 1)?;
         input.set("lines", lua.create_table()?)?;
+        assert!(parse(input, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn continuation_spans_match_the_total_prefix_width() -> Result<()> {
+        let lua = Lua::new();
+        let input: Table = lua.load(r#"return {id="a",lines={{id="b",text="wrap",
+            prefix={text="界"},continuation={{text="│",style="muted"},{text="▎",style="warning"}}}}}"#).eval()?;
+        let item = parse(input.clone(), None)?;
+        let rest = &item.lines[0].continuation;
+        assert_eq!(rest[0].style, "muted");
+        assert_eq!(rest[1].style, "warning");
+        let row: Table = input.get::<Table>("lines")?.get(1)?;
+        row.get::<Table>("prefix")?.set("text", "x")?;
         assert!(parse(input, None).is_err());
         Ok(())
     }

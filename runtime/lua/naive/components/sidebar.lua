@@ -39,6 +39,13 @@ local function marks(projects)
   return spans
 end
 
+---@param project Naive.ProjectGroup
+---@param group {section: Naive.SessionSection}
+---@return string
+local function section_id(project, group)
+  return ("section:%s:%s"):format(project.key, group.section.name)
+end
+
 ---@param list Naive.SessionRow[]
 ---@param project Naive.ProjectGroup
 ---@param closed boolean
@@ -52,7 +59,7 @@ local function append(list, project, closed, indent, sessions)
       for _, session in ipairs(group.sessions) do
         if session.section == group.section then count = count + 1 end
       end
-      local row = rows.heading(("section:%s:%s"):format(project.key, group.section.name), group.section,
+      local row = rows.heading(section_id(project, group), group.section,
         ui.span(group.section.name, "muted"), count, { indent = indent })
       row.project = project.key
       list[#list + 1] = row
@@ -110,6 +117,7 @@ local function everything(ctx, outline)
         local row = rows.heading("project:" .. project.key, project, ui.span(project.label, "text", true),
           #project.sessions, { right = marks({ project }), copy = project.label })
         row.project = project.key
+        row.first = project.groups[1] and section_id(project, project.groups[1])
         list[#list + 1] = row
       end
       append(list, project, hidden or organize.folded(project), "  ", ctx.sessions)

@@ -2021,3 +2021,46 @@ fn a_full_cache_of_running_sessions_still_serves_a_history_reader() {
         ));
     }
 }
+
+#[test]
+fn failed_conversation_retries_on_enter() {
+    let (mut runtime, mut app, _) = restored(2);
+    let session = app.sessions()[0].id;
+    assert_eq!(
+        loading(run(&mut runtime, &mut app, Command::Focus(session))),
+        1
+    );
+    runtime.update(
+        &mut app,
+        Msg::Agent(AgentEvent::History {
+            session,
+            conversation: conversation(1),
+            older: None,
+            result: Err("missing\nthread".into()),
+        }),
+    );
+    let panes = runtime.compose(&mut app, 120, 28);
+    let (panel, view) = panes
+        .iter()
+        .find_map(|pane| {
+            let view = pane.document.as_ref()?;
+            row_of(view, "status").map(|_| (pane.id, view))
+        })
+        .unwrap();
+    let rows: Vec<String> = view
+        .rows
+        .iter()
+        .map(|row| row.line.spans.iter().map(|s| s.text.as_str()).collect())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "Could not load history. Press Enter to retry.",
+            "missing thread"
+        ]
+    );
+    let generation = view.generation;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    let key = Command::ListKey(panel, "<CR>".into(), Some(generation));
+    assert_eq!(loading(run(&mut runtime, &mut app, key)), 1);
+}
