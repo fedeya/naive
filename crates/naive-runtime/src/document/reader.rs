@@ -302,6 +302,7 @@ pub(super) struct Reader {
     pub(super) layout: Rc<Layout>,
     pub(super) state: Motion,
     pub(super) top: Option<Point>,
+    pub(super) height: usize,
     scrolled: bool,
     follow: bool,
     initial: Option<bool>,
@@ -515,7 +516,7 @@ impl Reader {
                 }
                 start = show(start, pos.row);
                 if pending.is_some_and(|p| p.reveal_line)
-                    && layout.row(pos.row).1.row_index == Some(1)
+                    && layout.row(pos.row).1.row_index.is_some()
                 {
                     let next = layout.source.line_number(pos.row) + 1;
                     let end = if next < layout.source.lines() {
@@ -559,6 +560,7 @@ impl Reader {
             layout,
             state,
             top,
+            height,
             follow,
             initial,
             scrolled: scrolling,

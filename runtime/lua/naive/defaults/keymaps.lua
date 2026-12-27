@@ -13,8 +13,11 @@ naive.keymap.set({ "n", "x", "o" }, "N", search.previous, { desc = "Previous mat
 naive.keymap.set({ "n", "x" }, "/", search.forward, { desc = "Search document", default = true })
 naive.keymap.set({ "n", "x" }, "?", search.backward, { desc = "Search document backward", default = true })
 
+for key, motion in pairs({ j = "row_down", k = "row_up", gj = "down", gk = "up" }) do
+  naive.keymap.set({"n", "x"}, key, naive.motions[motion], {default = true})
+end
 for key, motion in pairs({ j = "down", k = "up", gj = "row_down", gk = "row_up" }) do
-  naive.keymap.set({"n", "x", "o"}, key, naive.motions[motion], {default = true})
+  naive.keymap.set("o", key, naive.motions[motion], {default = true})
 end
 
 local function shared(keys, action, opts)

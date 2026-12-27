@@ -245,8 +245,7 @@ draft:lua([[check("aed green blue\nnext\nend")]])
 local wrapped = naive.headless.new { width = 58, height = 19 }
 wrapped:open("/work/wrap")
 wrapped:lua([[
-  naive.keymap.set("n","j","gj")
-  naive.keymap.set("n","Z",function(ctx)
+  naive.keymap.set({"n","x"},"Z",function(ctx)
     byte=ctx.cursor
   end)
 ]])
@@ -254,12 +253,48 @@ wrapped:feed("i" .. ("x"):rep(120) .. "<C-n>short<C-n>last<Esc>gg0jZ")
 wrapped:lua([[assert(byte>1 and byte<120); row=byte]])
 wrapped:feed("gg02jZ")
 wrapped:lua([[assert(byte==2*row-1)]])
+wrapped:feed("kZ")
+wrapped:lua([[assert(byte==row)]])
+wrapped:feed("gg0gjZ")
+wrapped:lua([[assert(byte==122)]])
+wrapped:feed("gkZ")
+wrapped:lua([[assert(byte==1)]])
+wrapped:feed("vjZ")
+wrapped:lua([[assert(byte==row)]])
+wrapped:feed("0gjZ")
+wrapped:lua([[assert(byte==122)]])
+wrapped:feed("<Esc>gg0yj")
+wrapped:lua([[
+  local copied = naive.registers.get()
+  assert(copied.kind=="line" and copied.text==("x"):rep(120).."\nshort")
+]])
+wrapped:feed("gg0ygj")
+wrapped:lua([[
+  local copied = naive.registers.get()
+  assert(copied.kind=="character" and copied.text==("x"):rep(row-1))
+]])
 wrapped:feed("gg0dj")
 wrapped:lua([[assert(naive.sessions.draft(1)=="last")]])
+wrapped:feed("ugg0cjnew<Esc>")
+wrapped:lua([[assert(naive.sessions.draft(1)=="new\nlast")]])
+wrapped:feed("ugg0dgj")
+wrapped:lua([[assert(naive.sessions.draft(1)==("x"):rep(121-row).."\nshort\nlast")]])
+wrapped:feed("ugg0vjjd")
+wrapped:lua([[rest=#naive.sessions.draft(1); cut=120+11-rest; assert(cut==2*row-1)]])
 wrapped:feed("u")
 wrapped:lua([[
+  naive.keymap.set({"n","x"},"j","gj")
+  naive.keymap.set({"n","x"},"k",naive.motions.up)
+]])
+wrapped:feed("gg0jZ")
+wrapped:lua([[assert(byte==122)]])
+wrapped:feed("kZ")
+wrapped:lua([[assert(byte==1)]])
+wrapped:feed("vjZ<Esc>")
+wrapped:lua([[assert(byte==122)]])
+wrapped:lua([[
   naive.keymap.set({"n","x"},"j",function(ctx)
-    return ctx.count_given and "j" or "gj"
+    return ctx.count_given and "gj" or "j"
   end,{expr=true})
 ]])
 wrapped:feed("gg0jZ")
@@ -749,3 +784,21 @@ reader:feed("jvy")
 reader:wait(20)
 assert(reader:inspect().clipboard == "ALT")
 assert(yank_before_photo("vjy") == "abcdef\nALT")
+
+local field = naive.headless.new { width = 60, height = 20 }
+field:open("/work/field")
+field:feed("<Esc>")
+field:lua([[
+  naive.ui.float {
+    mode = "insert", multiline = true,
+    keys = { n = {}, i = {} },
+    on_change = function(text) typed = text end,
+    render = function() return { width = 20, height = 8, view = naive.ui.field {} } end,
+  }
+]])
+field:feed(("x"):rep(30) .. "<C-n>short<C-n>last<Esc>gg0jx")
+field:lua([[assert(typed == ("x"):rep(29) .. "\nshort\nlast", typed)]])
+field:feed("ugg0gjx")
+field:lua([[assert(typed == ("x"):rep(30) .. "\nhort\nlast", typed)]])
+field:feed("ugg0dj")
+field:lua([[assert(typed == "last", typed)]])

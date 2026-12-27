@@ -14,6 +14,9 @@ pub struct Cursor<'a> {
     pub display_row: Option<usize>,
     pub layout: Option<&'a crate::DraftLayout>,
     pub goal: Option<(bool, usize)>,
+    /// Rows on screen. A display-row motion stops once per page in a media
+    /// block taller than this. Without it, every block is a single stop.
+    pub page: Option<usize>,
     pub find: Option<(char, char)>,
 }
 
@@ -219,7 +222,8 @@ impl Source for str {
         let (text, caret, origin, dest) = if display {
             let layout = c.layout?;
             let rows = &layout.rows;
-            let index = rows.partition_point(|row| row.start <= layout.at) - 1;
+            let caret = layout.shown_byte(self, i);
+            let index = rows.partition_point(|row| row.start <= caret) - 1;
             let next = if down {
                 (index + count).min(rows.len() - 1)
             } else {
@@ -227,7 +231,7 @@ impl Source for str {
             };
             (
                 layout.text(self),
-                layout.at,
+                caret,
                 rows[index].start,
                 rows[next].clone(),
             )
