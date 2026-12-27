@@ -8,9 +8,6 @@ use naive_ui::{BlockKind, MarkdownBlocks, TextRow};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
-pub(super) struct Block(pub Rc<Item>);
-impl UserData for Block {}
-
 struct Patch {
     inserted: Vec<(usize, Item)>,
     updated: Vec<Item>,
@@ -172,14 +169,7 @@ fn project(
 impl Patch {
     fn lua(self, lua: &Lua, index: usize) -> Result<Table> {
         let ops = lua.create_table()?;
-        let wrap = |item: Item| -> Result<Table> {
-            let t = lua.create_table()?;
-            t.set("id", &*item.id)?;
-            t.set("code", item.code)?;
-            t.set("end_byte", item.end_byte)?;
-            t.set("block", Block(Rc::new(item)))?;
-            Ok(t)
-        };
+        let wrap = |item: Item| store::prepared(lua, Rc::new(item));
         if !self.removed.is_empty() {
             ops.set("removed", self.removed)?;
         }

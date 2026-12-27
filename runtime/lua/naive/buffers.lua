@@ -1,6 +1,7 @@
 return function(lent, entry_for)
   local api, ui = {}, naive.ui
   local events = require("naive.events")
+  api.prepare_item = lent.prepare_item
   api.markdown_blocks = lent.markdown_blocks
   function api.markdown(opts)
     lent.outside_render("naive.buffers.markdown")

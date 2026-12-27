@@ -38,6 +38,95 @@ check("duplicate", function()
   end
   assert(not s:find("hellohello", 1, true))
 end)
+local function check_history(app, labels, warning)
+  local screen = app:screen()
+  for _, label in ipairs(labels) do
+    assert(screen:find(label, 1, true), label .. "\n" .. screen)
+  end
+  local _, count = screen:gsub("Lua ·", "")
+  assert(count == (warning and 1 or 0), screen)
+end
+for _, kind in ipairs { "deploy", "thinking", "compaction" } do
+  check(kind .. " title", function()
+    local app = start([[T.register("deploy",function(item) return {summary=item.title} end)]])
+    app:notify("tool", { kind = kind, id = "one", title = "Deploy\nweb", text = "details" })
+    app:notify("append", { text = "response" })
+    check_history(app, { "Review", "Deploy web", "response" })
+    if kind ~= "compaction" then
+      app:feed("<Esc><C-k>gg]iza")
+      check_history(app, { "Deploy web", "details", "response" })
+    end
+  end)
+end
+check("single line spans", function()
+  local app = start([[
+    T.render=function(turn) return {ui.item(turn.prompt),
+      ui.text({{ui.span("one\ntwo")}, "three\rfour"}, {key="text"}),
+      ui.fold{key="tasks",summary={ui.span("Build\nresults")},children={ui.text("ok",{key="result"})}}
+    } end
+  ]])
+  check_history(app, { "Review", "one two", "three four", "Build results" })
+end)
+check("summary action", function()
+  local app = start([[
+    T.register("deploy",function() return {summary={{text="Run",action="link"}}} end)
+  ]])
+  app:notify("tool", { kind = "deploy", id = "one", title = "Deploy", text = "output" })
+  app:feed("<Esc><C-k>gg]iza")
+  check_history(app, { "Review", "Run", "output" })
+end)
+for name, block in pairs {
+  ["empty key"] = [[ui.text("extra",{key=""})]],
+  ["empty fold key"] = [[ui.fold{key="",summary="extra",children={}}]],
+  ["empty lines"] = [[ui.text({},{key="empty"})]],
+  ["invalid bytes"] = [[ui.fold{key="tasks",summary={ui.span("\255")},children={}}]],
+  ["invalid style"] = [[ui.fold{key="tasks",summary={ui.span("Build",{})},children={}}]],
+} do
+  check(name, function()
+    local app = start(([[
+      T.render=function(turn)
+        if turn.index~=2 then return T.views.full(turn) end
+        local nodes=T.views.full(turn)
+        nodes[#nodes+1]=%s
+        return nodes
+      end
+    ]]):format(block))
+    app:notify("finish", {})
+    app:submit("Second")
+    app:notify("append", { text = "middle" })
+    app:notify("append", { text = " reply" })
+    app:notify("finish", {})
+    app:submit("Third")
+    app:notify("append", { text = "afterwards" })
+    check_history(app, { "Review", "Second", "middle reply", "Third", "afterwards" }, true)
+    assert(not app:screen():find("middlemiddle"))
+  end)
+end
+check("invalid renderer update", function()
+  local app = start([[
+    T.register("deploy",function(item)
+      return {summary={ui.span(item.title, item.status=="completed" and {} or "info")}}
+    end)
+  ]])
+  app:notify("tool", { kind = "deploy", id = "one", title = "Started", status = "running", text = "log" })
+  check_history(app, { "Started" })
+  app:notify("tool", { kind = "deploy", id = "one", title = "Finished", text = "log" })
+  app:notify("append", { text = "later" })
+  check_history(app, { "Review", "Finished", "later" }, true)
+end)
+check("invalid folded body", function()
+  local app = start([[
+    T.register("deploy", function(item)
+      return {summary=item.title,body={format="code",language={}}}
+    end)
+  ]])
+  app:notify("tool", { kind = "deploy", id = "one", title = "Deploy", text = "tool output" })
+  app:notify("tool", { id = "two", title = "Other", text = "sibling output" })
+  check_history(app, { "Review", "Deploy", "Other" })
+  app:feed("<Esc><C-k>gg]iza]iza")
+  app:notify("append", { text = "later" })
+  check_history(app, { "Review", "Deploy", "Other", "sibling output", "later" }, true)
+end)
 local patch = "@@ -10,2 +10,2 @@\n ctx\n-old line\n+new line"
 for _, status in ipairs { "failed", "running", "interrupted" } do
   check(status .. " preview", function()

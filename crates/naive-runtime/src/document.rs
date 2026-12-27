@@ -171,6 +171,7 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
 
 pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
     stream::install(lua, lent)?;
+    lent.set("prepare_item", lua.create_function(store::prepare_item)?)?;
     lent.set("reader_keys", grammar.reader_keys())?;
     let grammar = Rc::downgrade(&grammar);
 

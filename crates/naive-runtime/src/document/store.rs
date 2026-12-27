@@ -161,11 +161,32 @@ pub(super) fn span(t: Table) -> Result<Span> {
 fn part(t: &Table, k: &str) -> Result<Option<Span>> {
     t.get::<Option<Table>>(k)?.map(span).transpose()
 }
-fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
+
+struct Block(Rc<Item>);
+impl UserData for Block {}
+
+pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set("id", &*item.id)?;
+    t.set("parent", item.parent.as_deref())?;
+    t.set("code", item.code)?;
+    t.set("end_byte", item.end_byte)?;
+    t.set("block", Block(item))?;
+    Ok(t)
+}
+
+pub(super) fn prepare_item(lua: &Lua, t: Table) -> Result<Table> {
+    if t.contains_key("resolve")? {
+        return Err(Error::runtime("expected a resolved document item"));
+    }
+    prepared(lua, parse(t, None)?)
+}
+
+fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
     if let Some(data) = t.raw_get::<Option<AnyUserData>>("block")? {
-        let block = data.borrow::<stream::Block>()?;
-        if *block.0.id != id(&t)? {
-            return Err(Error::runtime("changed Markdown block ID"));
+        let block = data.borrow::<Block>()?;
+        if *block.0.id != id(&t)? || block.0.parent != t.get("parent")? {
+            return Err(Error::runtime("changed prepared item ID or parent"));
         }
         return Ok(Rc::clone(&block.0));
     }
@@ -180,7 +201,9 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
         let id = id(&t)?;
         let parent = t.get("parent")?;
         let text = markdown.to_str()?;
-        if let Some(&i) = store.ids.get(id.as_str()) {
+        if let Some(store) = store
+            && let Some(&i) = store.ids.get(id.as_str())
+        {
             let old = &store.items[i];
             if old.parent == parent
                 && old
@@ -384,7 +407,7 @@ impl Entry {
                 ..Default::default()
             })
         } else {
-            parse(t, store)?
+            parse(t, Some(store))?
         };
         Ok(Self { base, lazy })
     }
@@ -396,7 +419,7 @@ impl Entry {
             return Ok(content);
         }
         let t = lazy.load.call::<Table>(())?;
-        let item = parse(t, &Store::default())?;
+        let item = parse(t, None)?;
         if item.id != self.id || item.parent != self.parent {
             return Err(Error::runtime("resolved item changed identity or parent"));
         }
@@ -548,5 +571,31 @@ impl UserData for Store {
         m.add_method_mut("patch", |_, s, (base, ops): (u64, Table)| {
             s.patch(base, ops)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepared_items_validate_once_and_keep_their_identity() -> Result<()> {
+        let lua = Lua::new();
+        let input: Table = lua
+            .load(r#"return {id="log", parent="build", lines={{id="1",text="done"}}}"#)
+            .eval()?;
+        let row: Table = input.get::<Table>("lines")?.get(1)?;
+        let ready = prepare_item(&lua, input.clone())?;
+        row.set("text", "bad\nline")?;
+        assert!(prepare_item(&lua, input).is_err());
+        let first = parse(ready.clone(), None)?;
+        assert_eq!(first.lines[0].text, "done");
+        assert!(Rc::ptr_eq(&first, &parse(ready.clone(), None)?));
+        ready.set("parent", "other")?;
+        assert!(parse(ready.clone(), None).is_err());
+        ready.set("parent", "build")?;
+        ready.set("id", "replacement")?;
+        assert!(parse(ready, None).is_err());
+        Ok(())
     }
 }

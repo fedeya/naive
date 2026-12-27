@@ -224,7 +224,7 @@ local function markdown(state, t, item, key, parent, add, gap, images)
       close(state, job)
     end
     job = {
-      rows = job and job.rows or {},
+      rows = job and job.parent == parent and job.rows or {},
       sent = 0,
       chunks = item.chunks,
       parent = parent,
@@ -234,7 +234,6 @@ local function markdown(state, t, item, key, parent, add, gap, images)
     state.jobs[key] = job
   end
   t.jobs[#t.jobs + 1] = key
-  job.live = true
   local snapshot = not job.bytes or job.bytes == item.bytes
   if job.stream or item.bytes > 8192 or (not snapshot and item.bytes > 1024) then
     t.sensitive = true
@@ -363,6 +362,38 @@ local function search(text)
   return rows
 end
 
+local function single_line(line, clip, marker)
+  if type(line) == "string" then
+    line = { ui.span(line) }
+  end
+  local spans = {}
+  for i, span in ipairs(line) do
+    local value = span.text:gsub("%c", " ")
+    if marker and i == 1 and value:sub(1, #marker) == marker then
+      value = value:sub(#marker + 1)
+    end
+    local part = { text = value, style = span.style, bold = span.bold, italic = span.italic }
+    spans[i] = part
+    if clip then
+      part.text = naive.str.truncate(value, clip)
+      clip = clip - naive.str.width(part.text)
+      if clip <= 0 or part.text ~= value then
+        break
+      end
+    end
+  end
+  return spans
+end
+
+local function diagnostic(err)
+  local ok, reason = pcall(tostring, err)
+  local message = ok and reason:match("^[^\r\n]*"):gsub("^.-:%d+: ", "")
+  if not message or message == "" or not utf8.len(message) then
+    message = "Invalid transcript item"
+  end
+  return { id = "error", text = "Lua · " .. message, style = "warning" }
+end
+
 local function formatted(key, parent, body, style, guide, format, language, clip)
   local row = { id = key, parent = parent, foldable = false, lines = {}, wrap_words = true }
   if format == "diff" then
@@ -370,6 +401,7 @@ local function formatted(key, parent, body, style, guide, format, language, clip
   elseif format == "search" then
     body = search(body)
   elseif format == "code" then
+    assert(language == nil or type(language) == "string", "Expected a language name")
     body = naive.syntax.highlight(body, language or "")
   elseif format == "shell" then
     body = naive.syntax.shell(body)
@@ -393,19 +425,7 @@ local function formatted(key, parent, body, style, guide, format, language, clip
       end
     end
     if clip then
-      local room, copy = clip, {}
-      for _, span in ipairs(line) do
-        if room <= 0 then
-          break
-        end
-        local value = naive.str.truncate(span.text, room)
-        copy[#copy + 1] = ui.span(value, span.style, span.bold)
-        room = room - naive.str.width(value)
-        if value ~= span.text then
-          break
-        end
-      end
-      line = copy
+      line = single_line(line, clip)
     end
     row.lines[n] = { id = tostring(n), spans = line, prefix = prefix }
   end
@@ -449,6 +469,7 @@ local function project(state, t, original)
   local ids = {}
   local function add(row)
     assert(not ids[row.id], "Duplicate transcript item " .. row.id)
+    assert(not row.parent or ids[row.parent], "Expected a preceding transcript parent")
     ids[row.id] = true
     if not row.block then
       row.gap = gap
@@ -469,8 +490,8 @@ local function project(state, t, original)
     end
     return row
   end
-  local function fold(key, parent, summary, closed)
-    local row = text(key, parent, { summary })
+  local function fold(key, parent, summary, closed, marker)
+    local row = text(key, parent, { single_line(summary, nil, marker) })
     row.foldable, row.folded = true, closed
     row.gutter = { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted"), leaf = ui.span("▸ ", "muted") }
   end
@@ -543,7 +564,7 @@ local function project(state, t, original)
     end
     local body
     if kind ~= "message" then
-      local renderer = api.renderers[kind] or api.renderers.tool
+      local renderer = original and api._tool or api.renderers[kind] or api.renderers.tool
       if
         renderer ~= api._tool
         or item.status ~= "completed"
@@ -557,13 +578,6 @@ local function project(state, t, original)
         t.sensitive = true
       end
       local rendered = state.draw(renderer, item, v)
-      local summary = rendered.summary
-      if type(summary) == "string" then
-        summary = { ui.span(summary) }
-      end
-      if summary[1] and summary[1].text:sub(1, 4) == "▸ " then
-        summary[1] = ui.span(summary[1].text:sub(5), summary[1].style)
-      end
       local closed = not (
         t.status == "working"
         and t.items[#t.items] == item
@@ -575,19 +589,12 @@ local function project(state, t, original)
           closed = false
         end
       end
-      fold(key, parent, summary, closed)
+      fold(key, parent, rendered.summary, closed, "▸ ")
       parent = key
       v.expanded = true
       local expanded = state.draw(renderer, item, v)
-      local open = expanded.summary
-      if type(open) == "string" then
-        open = { ui.span(open) }
-      end
-      if open[1] and open[1].text:sub(1, 4) == "▾ " then
-        open[1] = ui.span(open[1].text:sub(5), open[1].style)
-      end
       local header = t.rows[#t.rows]
-      header.expanded = open
+      header.expanded = single_line(expanded.summary, nil, "▾ ")
       if
         (kind == "command" or kind == "tool" or kind == "edit")
         and (item.status == "running" or item.status == "failed" or item.status == "interrupted")
@@ -640,7 +647,15 @@ local function project(state, t, original)
             add {
               id = key,
               parent = parent,
-              resolve = resolve,
+              resolve = function()
+                local ok, result = pcall(function()
+                  return naive.buffers.prepare_item(resolve())
+                end)
+                if ok then
+                  return result
+                end
+                return { id = key, parent = parent, lines = { diagnostic(result) } }
+              end,
               chunks = item.chunks,
               bytes = item.bytes,
               format = format,
@@ -661,6 +676,9 @@ local function project(state, t, original)
         current = nil
       end
       anchor = node.key
+      if node.kind ~= "item" then
+        assert(type(anchor) == "string" and anchor ~= "", "Expected a nonempty block key")
+      end
       if node.kind == "item" then
         source(node.source, parent, composed)
       elseif node.kind == "fold" then
@@ -672,6 +690,9 @@ local function project(state, t, original)
         visit(node.children, key, key .. "/", composed)
       elseif node.kind == "text" then
         local clip = type(node.text) == "table" and width
+        if clip then
+          assert(#node.text > 0, "Expected one or more transcript text lines")
+        end
         local guide = node.guide and ui.span("│ ", node.guide)
         add(formatted(path .. "text/" .. node.key, parent, node.text, nil, guide, node.format, node.language, clip))
       else
@@ -691,6 +712,19 @@ local function project(state, t, original)
   end
   if t.error then
     text(prefix .. "error", nil, t.error, "removed")
+  end
+  for i, row in ipairs(t.rows) do
+    if not row.block and not row.resolve then
+      local ready = naive.buffers.prepare_item(row)
+      if row.background then
+        assert(type(row.background) == "string" and utf8.len(row.background), "Expected a highlight name")
+      end
+      ready.foldable, ready.background = row.foldable, row.background
+      if row.image then
+        ready.image, ready.media = row.image, row.lines[1].media
+      end
+      t.rows[i] = ready
+    end
   end
 end
 
@@ -855,17 +889,7 @@ local function sync(state, widths)
       structural = true
     end
     local reflow = not dirty and resized and (t.sensitive or state.columns < (t.minwidth or 0))
-    if
-      not dirty
-      and not t.pending
-      and not changed
-      and not reflow
-      and (old.index == index or state.render == api.views.full)
-    then
-      for _, key in ipairs(t.jobs) do
-        state.jobs[key].live = true
-      end
-    else
+    if dirty or t.pending or changed or reflow or (old.index ~= index and state.render ~= api.views.full) then
       if not dirty then
         local copy = {}
         for k, v in pairs(old) do
@@ -878,21 +902,10 @@ local function sync(state, widths)
       t.sensitive = state.render ~= api.views.full or t.prompt_item.data ~= nil
       local ok, err = pcall(project, state, t)
       if not ok then
-        t.rows = {
-          {
-            id = t.run .. "/warning",
-            lines = {
-              {
-                id = "error",
-                text = "Lua · " .. tostring(err):match("[^\n]+"):gsub("^.-:%d+: ", ""),
-                style = "warning",
-              },
-            },
-          },
-        }
-        local warning = t.rows[1]
+        local warning = { id = t.run .. "/warning", lines = { diagnostic(err) } }
+        t.rows, t.jobs, t.pending = { warning }, {}, nil
         if not pcall(project, state, t, true) then
-          t.rows = { warning }
+          t.rows, t.jobs, t.pending, t.sources = { warning }, {}, nil, {}
           local function fallback(id, body)
             local row = { id = t.run .. "/raw/" .. id, lines = {} }
             for i, line in ipairs(lines(body)) do
@@ -902,6 +915,9 @@ local function sync(state, widths)
           end
           fallback("prompt", "› " .. t.prompt)
           for i, item in ipairs(t.items) do
+            if item.kind ~= "message" then
+              fallback(i .. "/title", item.title)
+            end
             fallback(i, table.concat(item.chunks))
           end
         end
@@ -911,6 +927,9 @@ local function sync(state, widths)
       end
       t.identity = not dirty and old.identity or {}
       changes[#changes + 1] = t
+    end
+    for _, key in ipairs(t.jobs) do
+      state.jobs[key].live = true
     end
     t.index = #order + 1
     order[t.index], by_run[t.run], offsets[t.run] = t, t, sizes
@@ -971,7 +990,7 @@ return function(area, opts)
       return
     end
     if row.image then
-      local spec = row.lines[1].media
+      local spec = row.media
       if picture ~= row or previous + 1 ~= pos.row_index then
         picture = row
         strips = ui.image_rows(row.image, math.min(width, spec.max_columns), spec.max_rows, cell)
