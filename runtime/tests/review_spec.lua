@@ -124,6 +124,33 @@ t.it("falls back to Markdown when HTML is missing", function()
   t.eq(expected, conversation(data))
 end)
 
+t.it("shows PR opening and latest activity even in a narrow overview", function()
+  local now = os.time()
+  local function date(minutes) return os.date("!%Y-%m-%dT%H:%M:%SZ", now - minutes * 60 - 10) end
+  local data = {
+    title = "Search", headRefName = "feature", baseRefName = "main", headRefOid = "abc",
+    additions = 1, deletions = 0, changedFiles = 1, author = { login = "maya" },
+    state = "OPEN", createdAt = date(3000), updatedAt = date(8),
+  }
+  local function read(columns)
+    local lines = {}
+    for _, row in ipairs(rows({ data = data, tab = "Overview" }, columns)) do
+      local line = ""
+      for _, part in ipairs(row.line) do line = line .. part.text end
+      lines[#lines + 1] = line
+    end
+    return table.concat(lines, "\n")
+  end
+  assert(read(70):find("@maya opened 2d ago +Updated 8m ago"))
+  assert(read(30):find("@maya opened 2d ago\n Updated 8m ago"))
+  data.updatedAt = data.createdAt
+  assert(not read(70):find("Updated"))
+  data.state, data.closedAt = "CLOSED", date(80)
+  assert(read(70):find("Closed 1h ago"))
+  data.state, data.mergedAt = "MERGED", date(10)
+  assert(read(70):find("Merged 10m ago") and not read(70):find("Closed"))
+end)
+
 t.it("marks the sections of a description and the background of its code", function()
   local data = {
     title = "Example", headRefName = "feature", baseRefName = "main", headRefOid = "abc",
@@ -842,7 +869,7 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
     { number = 3, title = "Example", current = true }, { number = 4, title = naive.json.null },
   } }
   local screen, found = read()
-  assert(screen:find(" Example\n\n @ghost  three → two", 1, true), screen)
+  assert(screen:find(" Example\n\n @ghost\n three → two", 1, true), screen)
   assert(screen:find("✗ Conflicts with two", 1, true), screen)
   assert(screen:find("PR chain on main%s+3 of 4\n"), screen)
   assert(screen:find("   #1 First step with a title to…%s+Draft\n"), screen)

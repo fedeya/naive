@@ -83,6 +83,25 @@ local function ago(at)
   return seconds // 31536000 .. "y ago"
 end
 
+local function byline(data, add, cells)
+  local created = timestamp(data.createdAt)
+  local name = author(data.author)
+  local opened = created and " opened " .. ago(created) or ""
+  local line = { span(truncate(name, math.max(1, cells - width(opened))), "special", true), span(opened, "muted") }
+  local label, at = "Updated", timestamp(data.updatedAt)
+  if data.state == "MERGED" then label, at = "Merged", timestamp(data.mergedAt)
+  elseif data.state == "CLOSED" then label, at = "Closed", timestamp(data.closedAt)
+  elseif at == created then at = nil end
+  if not at then return add(line) end
+  local event = label .. " " .. ago(at)
+  if width(name .. opened .. event) + 2 <= cells then
+    add(aligned(cells, line, { span(event, "muted") }))
+  else
+    add(line)
+    add(event, "muted")
+  end
+end
+
 local function heading(cells, marker, title, label, age, detail, side)
   local room = cells - width(marker .. age) - 1
   if label and room - width(label.text) < 6 then label = nil end
@@ -434,8 +453,9 @@ return function(pr, columns)
       add(line, nil, nil, index == 1 and "Overview" or nil)
     end
     add("")
+    byline(data, add, cells)
     add(aligned(cells, {
-      span(author(data.author) .. "  ", "muted"), span(data.headRefName, "special"),
+      span(data.headRefName, "special"),
       span(" → ", "muted"), span(data.baseRefName, "info"),
     }, { span(data.headRefOid:sub(1, 7), "muted") }))
     local changes = stats(data)
