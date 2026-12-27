@@ -86,6 +86,13 @@ impl Agent {
         run
     }
 
+    fn submit_with(&mut self, text: &str, integration: Value) {
+        self.workspace.set_draft(self.session, text.into());
+        let mut submission = self.workspace.submit(self.session).unwrap();
+        submission.integration = Some(Box::new(integration));
+        self.act(Action::Submit(submission));
+    }
+
     fn receive(&mut self, mut message: Value) {
         message["session_id"] = CONVERSATION.into();
         let event = Event::Message(message);
@@ -976,6 +983,205 @@ fn claude_mcp_credentials_stay_out_of_the_command_line() {
     assert_eq!(launch.env["NAIVE_MCP_TOKEN"], "secret-token");
     assert!(!launch.argv.join(" ").contains("secret-token"));
     assert!(pair(launch, "--strict-mcp-config").is_none());
+}
+
+#[test]
+fn claude_receives_shared_servers_without_their_private_values_in_the_command_line() {
+    let mut a = Agent::new();
+    a.workspace.set_draft(a.session, "work".into()).unwrap();
+    let mut submission = a.workspace.submit(a.session).unwrap();
+    submission.integration = Some(Box::new(json!({"servers":{
+        "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer header-secret"}},
+        "db":{"command":"db-mcp","args":["--read-only"],"env":{"USER":"app","DATABASE_URL":"env-secret"}},
+        "bare":{"command":"server"},
+    }})));
+    a.act(Action::Submit(submission));
+    let launch = &a.started[0];
+    let config: Value = serde_json::from_str(pair(launch, "--mcp-config").unwrap()).unwrap();
+    assert_eq!(
+        config,
+        json!({"mcpServers":{
+            "bare":{"command":"server"},
+            "db":{"command":"db-mcp","args":["--read-only"],
+                "env":{"DATABASE_URL":"${NAIVE_MCP_VALUE_1}","USER":"${NAIVE_MCP_VALUE_2}"}},
+            "docs":{"type":"http","url":"https://example.com/mcp",
+                "headers":{"Authorization":"${NAIVE_MCP_VALUE_3}"}},
+        }})
+    );
+    assert_eq!(launch.env["NAIVE_MCP_VALUE_1"], "env-secret");
+    assert_eq!(launch.env["NAIVE_MCP_VALUE_2"], "app");
+    assert_eq!(launch.env["NAIVE_MCP_VALUE_3"], "Bearer header-secret");
+    assert!(!launch.argv.join(" ").contains("secret"));
+    assert!(pair(launch, "--append-system-prompt").is_none());
+}
+
+/// The servers and private values that a process of Claude started with.
+fn servers(spec: &Spec) -> (Value, Vec<&str>) {
+    let mut config: Value = serde_json::from_str(pair(spec, "--mcp-config").unwrap()).unwrap();
+    let values = spec.env.values().map(String::as_str).collect();
+    (config["mcpServers"].take(), values)
+}
+
+#[test]
+fn every_restart_of_claude_uses_the_latest_servers() {
+    let docs = |version: &str| {
+        json!({"servers":{"docs":{"url":format!("https://example.com/{version}"),
+            "headers":{"Authorization":format!("Bearer {version}")}}}})
+    };
+    let expected = |version: &str| {
+        json!({"docs":{"type":"http","url":format!("https://example.com/{version}"),
+            "headers":{"Authorization":"${NAIVE_MCP_VALUE_1}"}}})
+    };
+    let mut agent = Agent::new();
+    let session = agent.session;
+    let mut first = docs("v1");
+    first["servers"]["removed"] = json!({"command":"old","env":{"KEY":"old-key"}});
+    agent.submit_with("one", first);
+    agent.begin();
+    agent.finish();
+
+    agent.submit_with("two", docs("v2"));
+    assert_eq!((agent.started.len(), agent.killed.len()), (1, 0));
+    agent.begin();
+    agent.finish();
+
+    agent
+        .workspace
+        .set_option(session, "model".into(), "haiku".into());
+    agent.submit_with("three", docs("v3"));
+    agent.exit(Exit::default());
+    assert_eq!(
+        servers(&agent.started[1]),
+        (expected("v3"), vec!["Bearer v3"])
+    );
+    agent.begin();
+    agent.finish();
+
+    agent.workspace.relocate(session, "/trees/own".into());
+    agent.submit_with("four", docs("v4"));
+    agent.exit(Exit::default());
+    assert_eq!(
+        servers(&agent.started[2]),
+        (expected("v4"), vec!["Bearer v4"])
+    );
+    agent.begin();
+    agent.finish();
+
+    agent.exit(Exit::default());
+    agent.submit_with("five", docs("v5"));
+    assert_eq!(
+        servers(&agent.started[3]),
+        (expected("v5"), vec!["Bearer v5"])
+    );
+    agent.begin();
+    agent.finish();
+
+    agent.exit(Exit::default());
+    agent.submit("six");
+    assert!(pair(&agent.started[4], "--mcp-config").is_none());
+    assert!(agent.started[4].env.is_empty());
+}
+
+#[test]
+fn claude_diagnostics_hide_the_private_values_of_the_servers() {
+    let mut agent = Agent::new();
+    let integration = |key: &str| {
+        json!({
+            "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":"naive-token"}},
+            "servers":{
+                "docs":{"url":"https://example.com/mcp","headers":{"Authorization":format!("Bearer {key}")}},
+                "db":{"command":"db-mcp","env":{"DATABASE_URL":"postgres://app:pw@db","PORT":"80"}},
+            },
+        })
+    };
+    agent.submit_with("one", integration("first-key"));
+    agent.exit(Exit {
+        code: Some(1),
+        stderr:
+            "docs refused Bearer first-key (first-key) · naive-token · postgres://app:pw@db · 80\n"
+                .into(),
+        error: None,
+    });
+    assert_eq!(
+        agent.outcome(),
+        &Outcome::Failed("docs refused [private] ([private]) · [private] · [private] · 80".into())
+    );
+
+    agent.submit_with("two", integration("first-key"));
+    agent.begin();
+    agent.finish();
+    agent.submit_with("three", integration("second-key"));
+    agent.begin();
+    let uuid = agent.prompt();
+    agent.receive(
+        json!({"type":"result","subtype":"success","is_error":true,
+            "result":"401 for first-key and second-key","terminal_reason":"api_error","user_message_uuid":uuid}),
+    );
+    assert_eq!(
+        agent.outcome(),
+        &Outcome::Failed("401 for [private] and [private]".into())
+    );
+}
+
+/// What a failed start shows when its error repeats `message`.
+fn shown(values: &[&str], message: &str) -> String {
+    let mut agent = Agent::new();
+    let env: serde_json::Map<_, _> = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| (format!("VALUE_{i}"), json!(value)))
+        .collect();
+    agent.submit_with("one", json!({"servers":{"db":{"command":"db","env":env}}}));
+    agent.exit(Exit {
+        code: Some(1),
+        stderr: message.into(),
+        error: None,
+    });
+    let Outcome::Failed(reason) = agent.outcome() else {
+        panic!("expected a failure")
+    };
+    reason.clone()
+}
+
+#[test]
+fn private_values_are_hidden_in_the_forms_that_errors_use() {
+    for (value, quoted) in [
+        (r"C:\docs\key", r#"{"env":"C:\\docs\\key"}"#),
+        ("a\"bcdefgh", r#"{"env":"a\"bcdefgh"}"#),
+        ("line\nbreak-key", r#"{"env":"line\nbreak-key"}"#),
+    ] {
+        assert_eq!(
+            shown(&[value], &format!("bad {value} end")),
+            "bad [private] end"
+        );
+        assert_eq!(shown(&[value], quoted), r#"{"env":"[private]"}"#);
+    }
+    for text in ["a+b/c=def", "a%2Bb%2Fc%3Ddef", "a%2bb%2fc%3ddef"] {
+        assert_eq!(shown(&["a+b/c=def"], text), "[private]");
+    }
+    let nested = ["synthetic-key", "https://synthetic-key@example.com"];
+    assert_eq!(
+        shown(
+            &nested,
+            "https://synthetic-key@example.com and synthetic-key"
+        ),
+        "[private] and [private]"
+    );
+}
+
+#[test]
+fn hiding_leaves_ordinary_text_alone() {
+    let text = "latest testing of production_v2 and reproductions at 8080 in contraseñas";
+    assert_eq!(
+        shown(&["test", "8080", "production", "contraseña"], text),
+        text
+    );
+    assert_eq!(
+        shown(&["production"], "production, (production) production"),
+        "[private], ([private]) [private]"
+    );
+    assert_eq!(shown(&["1234567"], "1234567"), "1234567");
+    assert_eq!(shown(&["12345678"], "=12345678;"), "=[private];");
 }
 
 #[test]

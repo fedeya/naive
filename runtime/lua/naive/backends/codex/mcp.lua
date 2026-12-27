@@ -1,4 +1,5 @@
 local worker = naive --[[@as Naive.Worker]]
+local private = require("naive.backends.private")
 local images = require("naive.backends.images")
 local session = require("naive.backends.session")
 
@@ -10,7 +11,7 @@ local statuses = { inProgress = "running", completed = "completed", failed = "fa
 ---@return string?
 local function output(item, data)
   if type(item.error) == "table" and type(item.error.message) == "string" then
-    return item.error.message
+    return private.hide(item.error.message)
   end
   local result = item.result
   if type(result) ~= "table" then return nil end

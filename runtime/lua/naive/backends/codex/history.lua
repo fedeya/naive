@@ -5,6 +5,7 @@ local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
 local image = require("naive.backends.codex.image")
 local mcp = require("naive.backends.codex.mcp")
+local private = require("naive.backends.private")
 local edit = require("naive.backends.codex.edit")
 ---@param turn Naive.CodexTurn
 ---@param cwd string?
@@ -56,7 +57,7 @@ local function decode(turn, cwd, live)
   if status ~= "completed" and status ~= "failed" then status = "interrupted" end
   return {
     prompt = prompt or "", items = items, status = status,
-    error = type(turn.error) == "table" and turn.error.message or nil,
+    error = type(turn.error) == "table" and private.hide(turn.error.message) or nil,
   }
 end
 
@@ -75,7 +76,7 @@ local function load(rpc, thread, done, before, limit, cwd)
       threadId = thread, sortDirection = "desc", itemsView = "full",
       limit = limit == 0 and 50 or math.min(50, limit - #turns), cursor = cursor or worker.json.null,
     }, function(result, err)
-      if err then return done(nil, err.message) end
+      if err then return done(nil, private.hide(err.message)) end
       if type(result) ~= "table" or not worker.json.is_array(result.data) then
         return done(nil, "Invalid history response")
       end

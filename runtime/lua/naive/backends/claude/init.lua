@@ -110,6 +110,8 @@
 local worker = naive --[[@as Naive.Worker]]
 local activity = require("naive.backends.activity")
 local compaction = require("naive.backends.compaction")
+local ordered = require("naive.backends.servers")
+local private = require("naive.backends.private")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
@@ -215,7 +217,7 @@ local function connect(_, flags)
     end
     conversation.suggest = conversation.suggest and status == "completed"
     if turn.tokens then turn.run:signal { kind = "token_usage", tokens = turn.tokens } end
-    turn.run:finish(status, reason)
+    turn.run:finish(status, reason and private.hide(reason))
     retire()
   end
 
@@ -607,6 +609,39 @@ local function connect(_, flags)
     end
   end
 
+  ---@param integration? Naive.AgentIntegration
+  ---@return table<string, table>? servers, table<string, string>? env
+  local function mcp_servers(integration)
+    if not integration then return nil end
+    local servers, env, count = {}, {}, 0
+    ---@param values? table<string, string>
+    local function references(values)
+      local names
+      for key, value in ordered(values) do
+        count = count + 1
+        local name = "NAIVE_MCP_VALUE_" .. count
+        names = names or {}
+        env[name], names[key] = value, "${" .. name .. "}"
+      end
+      return names
+    end
+    for name, spec in ordered(integration.servers) do
+      if spec.url then
+        servers[name] = { type = "http", url = spec.url, headers = references(spec.headers) }
+      else
+        servers[name] = { command = spec.command, args = spec.args, env = references(spec.env) }
+      end
+    end
+    local server = integration.server
+    if server then
+      for key, value in pairs(server.env) do env[key] = value end
+      servers.naive = { command = server.command, args = server.args, env = {
+        NAIVE_MCP_SOCKET = "${NAIVE_MCP_SOCKET}", NAIVE_MCP_TOKEN = "${NAIVE_MCP_TOKEN}",
+      } }
+    end
+    if next(servers) then return servers, env end
+  end
+
   ---@param conversation Naive.ClaudeConversation
   ---@param launch Naive.ClaudeLaunch
   local function start(conversation, launch)
@@ -615,15 +650,10 @@ local function connect(_, flags)
       "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio",
     }
     local integration = conversation.integration
-    local env
-    if integration and integration.server then
-      local server = integration.server
-      env = server.env
-      local entry = { command = server.command, args = server.args, env = {
-        NAIVE_MCP_SOCKET = "${NAIVE_MCP_SOCKET}", NAIVE_MCP_TOKEN = "${NAIVE_MCP_TOKEN}",
-      } }
+    local servers, env = mcp_servers(integration)
+    if servers then
       table.insert(command, "--mcp-config")
-      table.insert(command, worker.json.encode({ mcpServers = { naive = entry } }))
+      table.insert(command, worker.json.encode({ mcpServers = servers }))
     end
     if integration and integration.instructions then
       table.insert(command, "--append-system-prompt")
@@ -717,9 +747,10 @@ local function connect(_, flags)
     if not conversation or conversation.id ~= native_id or (integration and integration.refresh) then
       if conversation and conversation.process then conversation.process:kill() end
       conversation = { id = native_id, cwd = cwd, tasks = {}, used = 0, controls = {} }
-      conversation.integration = integration
       conversations[run.session] = conversation
     end
+    conversation.integration = integration
+    private.learn(integration)
     local moved = cwd ~= conversation.cwd and cwd ~= conversation.located
     if moved then conversation.located = nil end
     conversation.cwd = cwd

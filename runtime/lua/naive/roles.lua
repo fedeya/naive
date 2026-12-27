@@ -87,6 +87,7 @@ end
 
 local function without_client()
   naive.keymap.set, naive.keymap.del, naive.keymap.hint = nothing, nothing, nothing
+  guard(naive.mcp, "naive.mcp", { "show" })
   naive.commands.add = nothing
   naive.commands.open = wrong("naive.commands.open")
   naive.colorscheme = nothing
@@ -127,6 +128,8 @@ local function without_client()
 end
 
 local function without_daemon()
+  naive.mcp.add, naive.mcp.remove, naive.mcp.clear = nothing, nothing, nothing
+  guard(naive.mcp, "naive.mcp", { "list", "resolve" })
   naive.tools.register, naive.tools.remove = nothing, nothing
   guard(naive.tools, "naive.tools", { "call", "describe", "wait" })
   naive.instructions.add, naive.instructions.remove, naive.instructions.clear = nothing, nothing, nothing

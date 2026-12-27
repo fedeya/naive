@@ -1203,3 +1203,39 @@ fn a_daemon_controls_its_notices_of_any_kind() {
     pair.settle();
     assert_eq!(shown(&pair), None);
 }
+
+#[test]
+fn mcp_inspects_the_daemon_session_without_sending_private_values() {
+    let mut pair = Pair::with_sessions(
+        r#"
+        naive.mcp.add("docs", function(ctx)
+          eq("daemon", naive.role)
+          eq(1, ctx.session)
+          eq("fast", ctx.model)
+          return { url = "https://example.test", headers = { Key = "private-value" } }
+        end)
+        "#,
+    );
+    pair.daemon.lua(
+        r#"
+        sessions[1].options = { { id = "model", value = "fast" } }
+        fails("only available in a client", naive.mcp.show)
+        eq("docs", naive.mcp.list()[1])
+        "#,
+    );
+    pair.client.lua(
+        r#"
+        fails("only available in the daemon", naive.mcp.resolve, {})
+        naive.ui.select = function(items) rows = items end
+        naive.defer(0, naive.mcp.show)
+        "#,
+    );
+    pair.settle();
+    pair.client.lua(
+        r#"
+        eq("docs", rows[1].name)
+        assert(rows[1].detail:find("Headers · Key", 1, true))
+        assert(not naive.json.encode(rows):find("private-value", 1, true))
+        "#,
+    );
+}

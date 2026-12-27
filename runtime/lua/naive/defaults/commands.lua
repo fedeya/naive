@@ -65,6 +65,7 @@ add("update!", function() update(true) end, "Force update · interrupt agents an
 add("plugins", naive.pack.show, "Browse and enable optional plugins")
 add("tools", naive.tools.show, "Inspect Naive MCP tools")
 add("instructions", naive.tools.show_instructions, "Inspect Naive agent instructions")
+add("mcp", naive.mcp.show, "Inspect the MCP servers Naive shares with agents")
 add("skills", naive.skills.show, "Inspect the skills Naive shares with agents")
 
 local tabs = require("naive.tabs")

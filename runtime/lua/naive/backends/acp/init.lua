@@ -6,18 +6,39 @@ local suggestion_prompt = "Predict what the user would type next in their langua
   .. "Return only their message in fewer than 20 words, or nothing if there is no clear next step. "
   .. "Ignore automated messages. Do not use tools."
 
+local ordered = require("naive.backends.servers")
+local private = require("naive.backends.private")
+
 local function problem(name, err)
-  if type(err.data) == "table" and type(err.data.message) == "string" then return err.data.message end
-  return err.message or name .. " request failed"
+  local reason = type(err.data) == "table" and type(err.data.message) == "string" and err.data.message
+  return private.hide(reason or err.message or name .. " request failed")
 end
 
-local function servers(server)
-  if not server then return empty end
-  local env = worker.json.decode("[]")
-  for name, value in pairs(server.env) do
-    table.insert(env, { name = name, value = value })
+---@param values? table<string, string>
+local function named(values)
+  local list = worker.json.decode("[]")
+  for name, value in ordered(values) do
+    table.insert(list, { name = name, value = value })
   end
-  return { { name = "naive", command = server.command, args = server.args, env = env } }
+  return list
+end
+
+---@param integration? Naive.AgentIntegration
+local function servers(integration, shared)
+  if not integration then return empty end
+  local list = worker.json.decode("[]")
+  local server = integration.server
+  if server then
+    table.insert(list, { name = "naive", command = server.command, args = server.args, env = named(server.env) })
+  end
+  for name, spec in ordered(shared) do
+    if spec.url then
+      table.insert(list, { type = "http", name = name, url = spec.url, headers = named(spec.headers) })
+    else
+      table.insert(list, { name = name, command = spec.command, args = spec.args or empty, env = named(spec.env) })
+    end
+  end
+  return list
 end
 
 local function options(config, keys, agent)
@@ -167,7 +188,7 @@ local function connect(agent, flags)
     end
   end
 
-  local function start(state, cwd, native_id, server, ready, fail)
+  local function start(state, cwd, native_id, integration, ready, fail)
     state.program = agent.program
     local rpc, receive = dispatcher(function(message) state.process:send(message) end)
     rpc.jsonrpc, state.rpc = "2.0", rpc
@@ -239,7 +260,7 @@ local function connect(agent, flags)
       end
       local function open(directory, retried)
         rpc:request(method, {
-          cwd = directory, sessionId = native_id, mcpServers = servers(server),
+          cwd = directory, sessionId = native_id, mcpServers = servers(integration, state.servers),
         }, function(response, failure)
           if failure then
             local moved = agent.locate and native_id and type(failure.data) == "table" and failure.data.directory
@@ -394,8 +415,10 @@ local function connect(agent, flags)
     if level ~= "default" and level ~= "full" then
       return run:finish("failed", name .. " cannot enforce this permissions setting · " .. chosen.permissions)
     end
+    local shared = agent.servers and agent.servers(integration)
+    private.learn({ server = integration and integration.server, servers = shared })
     local state = {
-      run = run, requests = {}, tools = {}, serial = 0, prompt_seq = 0, inflight = 0,
+      servers = shared, run = run, requests = {}, tools = {}, serial = 0, prompt_seq = 0, inflight = 0,
       full = level == "full", allow_once = level == "full" and not agent.full_flag,
     }
     runs[run] = state
@@ -503,7 +526,7 @@ local function connect(agent, flags)
     end
 
     run:progress("connecting")
-    start(state, cwd, native_id, integration and integration.server,
+    start(state, cwd, native_id, integration,
       function() apply(1) end, function(reason) finish("failed", reason) end)
   end
 

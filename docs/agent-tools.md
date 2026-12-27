@@ -4,7 +4,7 @@ On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code, OpenC
 
 - Type `:tools` to inspect the tools Naive offers.
 - Type `:instructions` to preview the instructions Naive would add for the current session. The provider can have additional instructions of its own.
-- Type `:skills` to see the [skills](#share-skills) that you configured once for every agent.
+- Type `:mcp` and `:skills` to see the [MCP servers](#share-mcp-servers) and [skills](#share-skills) that you configured once for every agent.
 - To try the connection without changing anything, ask the agent to list this session's links with `list_links`.
 
 ## Session history
@@ -207,6 +207,52 @@ The sidebar shows `linked` immediately. Naive then checks its state through the 
 
 If the agent skips the call, Naive can still discover PRs in separate worktrees. Automatic discovery respects an explicit unlink. Run `:pr` to link open PRs for the current branch again.
 
+## Share MCP servers
+
+Codex, Claude Code and OpenCode each keep their own list of MCP servers. Add a server in `init.lua` instead and these three agents receive it in their own format. The servers you configured in a provider stay as they are.
+
+```lua
+naive.mcp.add("playwright", { command = "npx", args = { "@playwright/mcp@latest" } })
+
+naive.mcp.add("docs", function()
+  local token = os.getenv("DOCS_TOKEN")
+  if token then
+    return {
+      url = "https://mcp.example.com/mcp",
+      headers = { Authorization = "Bearer " .. token },
+    }
+  end
+end)
+```
+
+| Field | Meaning |
+| --- | --- |
+| `command` | A local program that speaks MCP over stdio. The provider finds it in its `PATH` and starts it. |
+| `args` | Optional list of arguments. |
+| `env` | Optional variables added to the environment of the program. |
+| `url` | A remote server over streamable HTTP, instead of `command`. |
+| `headers` | Optional headers sent with each HTTP request. |
+
+Both [roles](ui.md#daemon-and-client) load the same `init.lua`. Register a server once. The client ignores registrations and the daemon resolves them with its own session, tools and model. The function reads `DOCS_TOKEN` only when the daemon resolves the server, so a client without the variable can still load `init.lua`. The client asks for `:mcp` rows by session UUID. Keep secrets out of URLs and command arguments because those appear in the inspector.
+
+A name has letters, digits, `_` or `-`. It cannot start or end with `_` or contain `__`, which separates a server from its tools. `naive` and names that start with `naive_` belong to the [built-in server](#transport). Adding an existing name replaces it in place. Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
+
+Pass a function to decide per session. It receives the same context as an [instruction callback](#configure-the-agent-in-lua). Return nil to leave the server out.
+
+```lua
+naive.mcp.add("database", function(ctx)
+  if ctx.project == "shop" and ctx.backend ~= "opencode" then
+    return { command = "postgres-mcp", env = { DATABASE_URL = os.getenv("SHOP_DATABASE_URL") } }
+  end
+end)
+```
+
+- **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
+- **Secrets.** Put credentials in `env` or `headers`, never in `args` or the URL. Naive keeps those values out of command lines, but the provider and the server receive them. Read them from the environment so they stay out of `init.lua`.
+- **Sign-in.** A server that needs an OAuth sign-in in the browser is not supported yet. Use a token in `headers`, or add that server in the provider.
+- **Failures.** Each provider starts the servers and reports the ones that fail in its own way. The bundled adapters try to hide the values of `env` and `headers` in the errors that they show, also in restored history, and put `[private]` in their place. This is a best effort and no guarantee. It covers a value as you wrote it, inside a JSON string, URL-encoded or without the scheme of a header such as `Bearer`. It skips values under eight characters, values that have changed since an error was saved, and everything that is not an error, such as the output of a tool. The adapter of a provider only learns the values from the turns that it starts. Until its first turn after Naive starts, restored history shows provider errors as the provider stored them. A wrong field stops the turn with the name of the server and the field.
+- **Name clashes.** Choose a name that no provider already uses for another server. Codex replaces its own entry for that conversation, and the other providers decide by their own rules.
+
 ## Share skills
 
 A [skill](https://agentskills.io) is a folder with a `SKILL.md` that teaches an agent one kind of task. Its front matter has a `name` and a `description` that says when to use it. Put the folder in `skills/` beside `init.lua` and every agent can use it. A [plugin directory](ui.md#plugin-directories) can bring skills the same way. Their descriptions become part of the instructions, so add only plugins you trust.
@@ -377,4 +423,4 @@ Return an array of literal argument strings. The host runs the program asynchron
 
 The [server](../crates/naive-mcp/src/lib.rs) uses the Rust MCP SDK. Each provider launches the current executable as `naive mcp` over stdio. This process authenticates with a temporary per-session credential and forwards the stream to a Unix socket in a private directory of the [process that hosts the agent](server.md#how-it-works). Naive routes calls to the session that owns the connection, even when another session is focused. The bridge never starts a workspace or opens SQLite. A credential lasts as long as that process, so it stays valid for a turn that continues through a restart.
 
-The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) passes a thread-specific MCP override to the shared app-server. The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) supplies an additional MCP configuration and appends the instructions. The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) starts a private `opencode acp` process for each turn because OpenCode shares MCP servers between sessions in the same directory within one process. It passes the bridge configuration over stdio when creating or resuming the session. It sends instructions as a separate text block for the assistant. The [Antigravity adapter](../runtime/lua/naive/backends/antigravity/init.lua) uses the same ACP flow with `agy acp`. The adapters leave Naive tools out of title generation and history reads.
+The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) passes a thread-specific MCP override to the shared app-server. The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) supplies an additional MCP configuration and appends the instructions. The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) starts a private `opencode acp` process for each turn because OpenCode shares MCP servers between sessions in the same directory within one process. It passes the bridge configuration over stdio when creating or resuming the session. It sends instructions as a separate text block for the assistant. The [Antigravity adapter](../runtime/lua/naive/backends/antigravity/init.lua) uses the same ACP flow with `agy acp`. Codex, Claude Code and OpenCode also translate the [shared servers](#share-mcp-servers). Codex gets one `mcp_servers` override per server, Claude Code gets them in the same MCP configuration with private values passed through the environment of the process, and OpenCode gets them in the ACP session. Antigravity receives only the built-in bridge. The adapters leave Naive tools and shared servers out of title generation and history reads.

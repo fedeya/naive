@@ -100,6 +100,7 @@
 ---@class Naive.AgentIntegration
 ---@field refresh? boolean Reapply the integration after a workspace restart.
 ---@field server? { command: string, args: string[], env: table<string,string> } Private to the provider process.
+---@field servers? table<string, Naive.McpServer> Other MCP servers for this session, by name. Keep env and headers private too.
 ---@field instructions? string
 
 ---@class Naive.Handlers
@@ -107,7 +108,7 @@
 ---@field retire? fun() Release idle resources while outstanding turns finish on a retiring host.
 ---@field submit fun(run: Naive.Run, text: string, cwd: string, native_id: string?, options: table<string, string>, integration?: Naive.AgentIntegration)
 ---@field options? fun(publish: fun(options: Naive.OptionSpec[])) Called once when the connection is ready.
----@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer, cwd: string?, follow: boolean)
+---@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer, cwd: string?, follow: boolean) Without an integration, so it receives no shared servers.
 ---@field steer? fun(run: Naive.Run, text: string, done: fun(error?: string))
 ---@field interrupt? fun(run: Naive.Run)
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string, text?: string)

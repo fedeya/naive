@@ -1076,6 +1076,11 @@ fn same_directory_uses_separate_mcp_bridges_and_assistant_only_instructions() {
         let token = format!("private-{name}");
         submission.integration = Some(Box::new(json!({
             "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":token}},
+            "servers":{
+                "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer key"}},
+                "db":{"command":"db-mcp","env":{"USER":"app","DATABASE_URL":"postgres://app"}},
+                "browser":{"command":"npx","args":["-y","browser-mcp"]},
+            },
             "instructions":format!("instructions-{name}")
         })));
         let new = p.begin(Action::Submit(submission), true, &mut ws);
@@ -1083,10 +1088,15 @@ fn same_directory_uses_separate_mcp_bridges_and_assistant_only_instructions() {
         processes.push(p.process);
         assert_eq!(
             new["params"]["mcpServers"],
-            json!([{
-                "name":"naive","command":"/bin/naive","args":["mcp"],
-                "env":[{"name":"NAIVE_MCP_TOKEN","value":token}]
-            }])
+            json!([
+                {"name":"naive","command":"/bin/naive","args":["mcp"],
+                    "env":[{"name":"NAIVE_MCP_TOKEN","value":token}]},
+                {"name":"browser","command":"npx","args":["-y","browser-mcp"],"env":[]},
+                {"name":"db","command":"db-mcp","args":[],"env":[
+                    {"name":"DATABASE_URL","value":"postgres://app"},{"name":"USER","value":"app"}]},
+                {"type":"http","name":"docs","url":"https://example.com/mcp",
+                    "headers":[{"name":"Authorization","value":"Bearer key"}]},
+            ])
         );
         let prompt = send(
             &mut ws,
@@ -1101,6 +1111,73 @@ fn same_directory_uses_separate_mcp_bridges_and_assistant_only_instructions() {
             ]})
         );
     }
+}
+
+#[test]
+fn opencode_diagnostics_hide_the_private_values_of_the_servers() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "work".into());
+    let mut submission = ws.submit(id).unwrap();
+    submission.integration = Some(Box::new(json!({
+        "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":"naive-token"}},
+        "servers":{
+            "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer header-key"}},
+            "db":{"command":"db-mcp","env":{"DATABASE_URL":"postgres://app:pw@db"}},
+        },
+    })));
+    let new = p.begin(Action::Submit(submission), true, &mut ws);
+    let output = p
+        .receive(
+            json!({"id":new["id"],"error":{"message":"Internal error","data":{"message":
+            "docs refused Bearer header-key, header-key, naive-token and postgres://app:pw@db"}}}),
+        )
+        .unwrap();
+    apply(&mut ws, output);
+    assert_eq!(
+        ws.get(id).unwrap().latest().unwrap().status,
+        Status::Finished(Outcome::Failed(
+            "docs refused [private], [private], [private] and [private]".into()
+        ))
+    );
+}
+
+#[test]
+fn restored_opencode_errors_hide_the_private_values_of_an_earlier_turn() {
+    let (mut ws, id) = saved_session();
+    let mut p = connect();
+    let other = ws.create("/app".into());
+    ws.set_draft(other, "work".into());
+    let mut submission = ws.submit(other).unwrap();
+    submission.integration = Some(Box::new(json!({"servers":{
+        "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer header-key"}},
+    }})));
+    p.command(Action::Submit(submission)).unwrap();
+    let load = ws.load_history(id).unwrap();
+    let request = page_request(&p.command(load).unwrap(), "order=desc&limit=3");
+    let output = page(
+        &mut p,
+        request,
+        json!([
+            {"id":"fail","type":"idle","outcome":"failed","error":{"message":"refused header-key"}},
+            {"id":"answer","type":"assistant","content":[
+                {"type":"text","text":"I read header-key"},
+                {"type":"tool","name":"bash","id":"a","state":{"status":"completed","input":{"command":"cat key"},
+                "metadata":{"exit":0},"content":[{"type":"text","text":"header-key"}]}}
+            ]},
+            {"id":"u1","type":"user","text":"first"}
+        ]),
+        Value::Null,
+    );
+    apply(&mut ws, output);
+    let turn = &ws.get(id).unwrap().turns[0];
+    assert_eq!(
+        turn.status,
+        Status::Finished(Outcome::Failed("refused [private]".into()))
+    );
+    assert_eq!(turn.items[0].text, "I read header-key");
+    assert_eq!(turn.items[1].text, "header-key");
 }
 
 #[test]
@@ -1182,6 +1259,25 @@ fn check_permissions(specs: &[naive_core::OptionSpec]) {
             .map(|c| c.id.as_str())
             .collect::<Vec<_>>(),
         ["default", "full"]
+    );
+}
+
+#[test]
+fn antigravity_keeps_only_its_builtin_bridge_on_the_shared_acp_client() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "first".into());
+    let mut submission = ws.submit(id).unwrap();
+    submission.integration = Some(Box::new(json!({
+        "server":{"command":"naive","args":["mcp"],"env":{"TOKEN":"bridge"}},
+        "servers":{"docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer secret"}}}
+    })));
+    let new = p.begin(Action::Submit(submission), false, &mut ws);
+    assert_eq!(
+        new["params"]["mcpServers"],
+        json!([{"name":"naive","command":"naive","args":["mcp"],
+            "env":[{"name":"TOKEN","value":"bridge"}]}])
     );
 }
 

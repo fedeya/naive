@@ -40,6 +40,7 @@ return acp {
   full_detail = "Allow each request once when offered",
   reasoning = "effort",
   discover = discover,
+  servers = function(integration) return integration and integration.servers end,
   history = require("naive.backends.opencode.history"),
   locate = locate,
 }

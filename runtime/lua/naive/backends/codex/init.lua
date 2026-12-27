@@ -97,6 +97,7 @@ local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
 local image = require("naive.backends.codex.image")
 local mcp = require("naive.backends.codex.mcp")
+local private = require("naive.backends.private")
 local edit = require("naive.backends.codex.edit")
 local agents = require("naive.backends.codex.agents")
 local history = require("naive.backends.codex.history")
@@ -170,7 +171,7 @@ end
 ---@param fallback string
 ---@return string
 local function error_message(err, fallback)
-  return type(err) == "table" and type(err.message) == "string" and err.message or fallback
+  return type(err) == "table" and type(err.message) == "string" and private.hide(err.message) or fallback
 end
 
 ---@param rpc Naive.Rpc
@@ -508,6 +509,7 @@ local function connect(rpc, flags)
     chosen = chosen or {}
     local problem = options.problem(chosen)
     if problem then return run:finish("failed", problem) end
+    private.learn(integration)
     local session = run.session
     if native_id and active[native_id] and active[native_id].run.session ~= session then
       return run:finish("failed", "Codex thread is already active in another session")
@@ -521,6 +523,10 @@ local function connect(rpc, flags)
     params.config = {}
     if config.questions ~= false then params.config["features.default_mode_request_user_input"] = true end
     if integration then
+      for name, spec in pairs(integration.servers or {}) do
+        params.config["mcp_servers." .. name] = spec.url and { url = spec.url, http_headers = spec.headers }
+          or { command = spec.command, args = spec.args, env = spec.env }
+      end
       if integration.server then params.config["mcp_servers.naive"] = integration.server end
       if integration.instructions then
         params.developerInstructions = (config.developer and config.developer .. "\n\n" or "")

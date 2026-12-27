@@ -207,6 +207,7 @@ guard(naive.bridge, "naive.bridge", { "emit", "on", "handle", "call", "shared" }
 naive.host = require("naive.host")
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
+naive.mcp = require("naive.mcp")
 naive.skills = require("naive.skills")
 naive.pack = require("naive.pack")(lent.optional)
 local options = require("naive.options")

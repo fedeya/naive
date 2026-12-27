@@ -951,6 +951,42 @@ fn adapters_can_report_their_own_progress_keys() {
 }
 
 #[test]
+fn a_history_request_carries_no_servers() {
+    let (mut protocol, ..) = local_adapter(
+        r#"
+        return { capabilities = { history = true }, connect = function() return {
+          submit = function() end,
+          history = function(...)
+            local kinds, done = {}, select(2, ...)
+            for i = 1, select('#', ...) do kinds[i] = type((select(i, ...))) end
+            done(nil, table.concat(kinds, " "))
+          end,
+        } end }
+        "#,
+    );
+    let mut ws = Workspace::default();
+    let conversation = Some(ConversationRef {
+        provider: "example".into(),
+        native_id: "native".into(),
+    });
+    let session = ws.restore(
+        "/a".into(),
+        Record {
+            conversation,
+            ..Default::default()
+        },
+    );
+    let output = protocol.command(ws.load_history(session).unwrap());
+    let [Output::Event(AgentEvent::History { result, .. })] = &output[..] else {
+        panic!("{output:?}")
+    };
+    assert_eq!(
+        result.as_ref().unwrap_err(),
+        "string function nil number string boolean"
+    );
+}
+
+#[test]
 fn malformed_actions_do_not_reserve_ids_and_resolved_ids_cannot_be_reused() {
     let (mut protocol, run, output) = local_adapter(
         r#"
@@ -1461,9 +1497,14 @@ fn codex_injects_the_session_server_on_start_and_resume() {
         }
         let server =
             json!({"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":i.to_string()}});
-        submission.integration = Some(Box::new(
-            json!({"server":server,"instructions":"Session rules"}),
-        ));
+        submission.integration = Some(Box::new(json!({
+            "server":server,"instructions":"Session rules",
+            "servers":{
+                "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer key"}},
+                "my-db":{"command":"db-mcp","args":["--read-only"],"env":{"DATABASE_URL":"postgres://app"}},
+                "bare":{"command":"server"},
+            },
+        })));
         let output = p.command(Action::Submit(submission));
         let [Output::Send(req)] = &output[..] else {
             panic!()
@@ -1471,11 +1512,120 @@ fn codex_injects_the_session_server_on_start_and_resume() {
         assert_eq!(req["method"], method);
         assert_eq!(req["params"]["config"]["mcp_servers.naive"], server);
         assert_eq!(
+            req["params"]["config"]["mcp_servers.docs"],
+            json!({"url":"https://example.com/mcp","http_headers":{"Authorization":"Bearer key"}})
+        );
+        assert_eq!(
+            req["params"]["config"]["mcp_servers.my-db"],
+            json!({"command":"db-mcp","args":["--read-only"],"env":{"DATABASE_URL":"postgres://app"}})
+        );
+        assert_eq!(
+            req["params"]["config"]["mcp_servers.bare"],
+            json!({"command":"server"})
+        );
+        assert_eq!(
             req["params"]["config"]["features.default_mode_request_user_input"],
             true
         );
         assert_eq!(req["params"]["developerInstructions"], "Session rules");
     }
+}
+
+#[test]
+fn codex_diagnostics_hide_the_private_values_of_the_servers() {
+    let failed = |output: Vec<Output>| {
+        let [
+            Output::Event(AgentEvent::Turn {
+                change: Change::Finished(Outcome::Failed(reason)),
+                ..
+            }),
+        ] = &output[..]
+        else {
+            panic!("{output:?}")
+        };
+        reason.clone()
+    };
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let first = ws.open("/a".into());
+    ws.set_draft(first, "test".into()).unwrap();
+    let mut submission = ws.submit(first).unwrap();
+    submission.integration = Some(Box::new(json!({
+        "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":"naive-token"}},
+        "servers":{
+            "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer header-key"}},
+            "db":{"command":"db-mcp","env":{"DATABASE_URL":"postgres://app:pw@db"}},
+        },
+    })));
+    p.command(Action::Submit(submission));
+    let refused = p.receive(json!({"id":1,"error":{"message":
+        "docs refused Bearer header-key, header-key, naive-token and postgres://app:pw@db"}}));
+    assert_eq!(
+        failed(refused),
+        "docs refused [private], [private], [private] and [private]"
+    );
+
+    let second = ws.open("/b".into());
+    submit(&mut ws, second, &mut p);
+    p.receive(json!({"id":2,"result":{"thread":{"id":"a"}}}));
+    p.receive(json!({"id":3,"result":{"turn":{"id":"current"}}}));
+    let notice = p.receive(
+        json!({"method":"error","params":{"threadId":"a","turnId":"current",
+        "willRetry":false,"error":{"message":"retry with header-key"}}}),
+    );
+    assert!(
+        matches!(&notice[..], [Output::Event(AgentEvent::Turn { change: Change::Notice(text), .. })]
+            if text == "retry with [private]"),
+        "{notice:?}"
+    );
+    let tool = p.receive(item_event(
+        "item/completed",
+        &json!({"type":"mcpToolCall","id":"x","server":"docs","tool":"search","status":"failed",
+            "error":{"message":"sent header-key"},"result":null}),
+    ));
+    assert!(format!("{tool:?}").contains("sent [private]"), "{tool:?}");
+    let ended = p.receive(
+        json!({"method":"turn/completed","params":{"threadId":"a","turn":{
+        "id":"current","status":"failed","error":{"message":"stopped by naive-token"}}}}),
+    );
+    assert_eq!(failed(ended), "stopped by [private]");
+}
+
+#[test]
+fn restored_codex_errors_hide_the_private_values_of_an_earlier_turn() {
+    let mut ws = Workspace::default();
+    let conversation = Some(ConversationRef {
+        provider: "codex".into(),
+        native_id: "native".into(),
+    });
+    let session = ws.restore(
+        "/app".into(),
+        Record {
+            conversation,
+            ..Default::default()
+        },
+    );
+    let mut p = Protocol::default();
+    let other = ws.open("/b".into());
+    ws.set_draft(other, "test".into()).unwrap();
+    let mut submission = ws.submit(other).unwrap();
+    submission.integration = Some(Box::new(json!({"servers":{
+        "db":{"command":"db-mcp","env":{"DATABASE_URL":"postgres://app:pw@db"}},
+    }})));
+    p.command(Action::Submit(submission));
+    p.command(ws.load_history(session).unwrap());
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"data":[{"status":"failed",
+            "error":{"message":"no route to postgres://app:pw@db"},
+            "items":[{"type":"agentMessage","id":"m","text":"It is postgres://app:pw@db"}]}]}})),
+    );
+    let turn = &ws.get(session).unwrap().turns[0];
+    assert_eq!(
+        turn.status,
+        Status::Finished(Outcome::Failed("no route to [private]".into()))
+    );
+    assert_eq!(turn.items[0].text, "It is postgres://app:pw@db");
 }
 
 #[test]
