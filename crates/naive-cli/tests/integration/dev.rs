@@ -210,6 +210,11 @@ headless!(history_pages, "runtime/tests/headless/history_pages.lua");
 headless!(history_review, "runtime/tests/headless/history_review.lua");
 headless!(links, "runtime/tests/headless/links.lua");
 headless!(mounts, "runtime/tests/headless/mounts.lua");
+headless!(
+    document_follow,
+    "runtime/tests/headless/document_follow.lua"
+);
+headless!(split_footers, "runtime/tests/headless/split_footers.lua");
 headless!(footer, "runtime/tests/headless/footer.lua");
 headless!(preview, "runtime/tests/headless/preview.lua");
 headless!(review, "runtime/tests/headless/review.lua");

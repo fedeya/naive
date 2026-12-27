@@ -77,6 +77,11 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         continuation: continuation.into_iter().collect(),
         actions,
         spans,
+        fill: row.rule.then(|| Span {
+            text: "─".into(),
+            style: "muted".into(),
+            ..Default::default()
+        }),
         ..Default::default()
     }
 }
