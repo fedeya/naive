@@ -11,7 +11,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-const TERMINAL_WINDOW: usize = 64;
+const REQUEST_WINDOW: usize = 64;
 
 struct Client {
     tx: mpsc::UnboundedSender<Vec<u8>>,
@@ -21,7 +21,8 @@ struct Client {
     runs: HashMap<Uuid, usize>,
     pending: HashMap<u64, Pending>,
     viewing: HashSet<u64>,
-    terminal_requests: HashSet<u64>,
+    in_flight: HashSet<u64>,
+    backlog: VecDeque<(u64, Vec<u8>)>,
     colors: Option<[Option<[u8; 3]>; 2]>,
     terminals: mpsc::UnboundedSender<TerminalCommand>,
 }
@@ -228,7 +229,7 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                     (id, event) = processes.next() => break Msg::Process(id, event),
                     (id, event) = sockets.next() => break Msg::Net(id, event),
-                    1.. = input.recv_many(&mut batch, TERMINAL_WINDOW - client.terminal_requests.len()) => client.terminal_batch(&mut batch)?,
+                    1.. = input.recv_many(&mut batch, REQUEST_WINDOW) => client.terminal_batch(&mut batch)?,
                     Some((event, bytes)) = events.recv() => match event {
                         E::Bye(text) => return Ok(Some(Farewell::Bye(text))),
                         E::Window { .. } if remote => continue,
@@ -285,16 +286,36 @@ impl Client {
             runs: HashMap::new(),
             pending: HashMap::new(),
             viewing: Default::default(),
-            terminal_requests: HashSet::new(),
+            in_flight: HashSet::new(),
+            backlog: VecDeque::new(),
             colors: None,
             terminals: commands,
         };
         (client, rx)
     }
 
-    fn send(&self, frame: ClientFrame, data: &[u8]) -> io::Result<()> {
-        self.tx.send(wire::encode(&frame, data)?).map_err(other)
+    fn send(&mut self, frame: ClientFrame, data: &[u8]) -> io::Result<()> {
+        let bytes = wire::encode(&frame, data)?;
+        if let ClientFrame::Request { id, .. } = frame {
+            if self.in_flight.len() == REQUEST_WINDOW {
+                self.backlog.push_back((id, bytes));
+                return Ok(());
+            }
+            self.in_flight.insert(id);
+        }
+        self.tx.send(bytes).map_err(other)
     }
+
+    fn acknowledge(&mut self, id: u64) -> io::Result<()> {
+        if self.in_flight.remove(&id)
+            && let Some((next, bytes)) = self.backlog.pop_front()
+        {
+            self.in_flight.insert(next);
+            self.tx.send(bytes).map_err(other)?;
+        }
+        Ok(())
+    }
+
     fn binary(&mut self, request: C, data: &[u8], pending: Option<Pending>) -> io::Result<()> {
         self.next += 1;
         if let Some(pending) = pending {
@@ -347,7 +368,6 @@ impl Client {
                     )?;
                 }
             }
-            self.terminal_requests.insert(self.next);
         }
         Ok(())
     }
@@ -688,7 +708,7 @@ impl Client {
                 self.replay(app, tui, snapshot.terminal, &bytes, None)?;
             }
             E::Reply { id, result } => {
-                self.terminal_requests.remove(&id);
+                self.acknowledge(id)?;
                 let pending = self.pending.remove(&id);
                 let prefetch = match pending {
                     Some(Pending::Prefetch { session, .. }) => Some(session),

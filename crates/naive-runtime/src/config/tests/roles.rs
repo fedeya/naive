@@ -1013,6 +1013,7 @@ fn only_the_daemon_prepares_the_directory_of_a_session() {
                 ),
                 role,
             );
+            side.app.record_workspace_commands(role == Role::Client);
             let new = naive_client::NewSession {
                 prompt: Some("fix it".into()),
                 prepare: true,
@@ -1032,13 +1033,18 @@ fn only_the_daemon_prepares_the_directory_of_a_session() {
                 _ => r#"eq({ "hook", "/work" }, ran)"#,
             });
             if role == Role::Client {
+                side.app.take_workspace_commands();
                 side.lua(
                     r#"
                     fails("wrap in naive.on_daemon", naive.sessions.prepare, 1)
-                    fails("wrap in naive.on_daemon", naive.sessions.place, 1, { cwd = "/work" })
+                    fails("wrap in naive.on_daemon", naive.sessions.place, 1, { cwd = "/elsewhere" })
                     eq({}, ran)
                     "#,
                 );
+                let session = side.app.current().unwrap();
+                assert_eq!(session.directory, std::path::Path::new("/work"));
+                assert!(session.queued());
+                assert!(side.app.take_workspace_commands().is_empty());
             }
         }
     }

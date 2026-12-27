@@ -124,12 +124,20 @@ impl App {
         }
     }
 
-    pub(super) fn prepare_checkout(&mut self, id: SessionId) {
-        if self.commands.is_some() && self.begin_setup(id) {
+    pub(super) fn prepare_terminal(&mut self, id: SessionId) -> bool {
+        let s = &self.sessions()[id.index()];
+        if self.commands.is_none() || s.setup.is_none() {
+            return true;
+        }
+        if s.queued() || !s.draft.trim().is_empty() || matches!(s.setup, Some(Setup::Failed(_))) {
+            return false;
+        }
+        if self.begin_setup(id) {
             self.record(id, |s| WorkspaceCommand::PrepareCheckout {
                 session: s.uuid,
             });
         }
+        true
     }
 
     pub(super) fn queue_prompt(&mut self, id: SessionId, origin: Option<Origin>) -> bool {
@@ -144,6 +152,9 @@ impl App {
                 text,
                 origin,
             });
+            if self.awaiting_terminal(id) {
+                self.view.pending_terminal = None;
+            }
         }
         if notify {
             self.setup_events.push(SetupEvent::Submitted(id));

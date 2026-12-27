@@ -209,6 +209,7 @@ fn terminal_checkout_and_a_prompt_during_setup_each_emit_once() {
     app.edit_draft(id, "queued".into());
     app.dispatch(Command::SubmitDraft(id));
     app.dispatch(Command::SubmitDraft(id));
+    assert!(!app.awaiting_terminal(id));
     let run = app.current().unwrap().latest().unwrap().id;
     assert_eq!(
         app.take_workspace_commands(),
@@ -350,4 +351,62 @@ fn follow_up_keeps_the_origin_and_leaves_the_draft_local() {
         }]
     );
     assert_eq!(app.sessions()[id.index()].draft, "local");
+}
+
+#[test]
+fn an_initial_prompt_owns_checkout_even_when_enter_starts_a_terminal() {
+    let mut app = client();
+    app.on_enter = Some(Box::new(|_| Ok(SessionStart::Terminal(vec![]))));
+    let (id, effect) = app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                prepare: true,
+                prompt: Some("fix the parser".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(effect, Effect::None);
+    let session = app.current().unwrap();
+    assert!(session.queued());
+    assert!(matches!(session.setup, Some(Setup::Deferred)));
+    assert!(!app.awaiting_terminal(id));
+    assert!(matches!(
+        app.take_workspace_commands().as_slice(),
+        [CreateSession { uuid, prepare: true, .. }, Submit { session, text, .. }]
+            if uuid == session && text == "fix the parser"
+    ));
+    app.dispatch(Command::Focus(id));
+    assert!(!app.awaiting_terminal(id));
+    app.fail_setup(id, "failed".into());
+    app.edit_draft(id, String::new());
+    app.dispatch(Command::Focus(id));
+    assert!(matches!(
+        app.current().unwrap().setup,
+        Some(Setup::Failed(_))
+    ));
+    assert!(!app.awaiting_terminal(id));
+    assert!(app.take_workspace_commands().is_empty());
+}
+
+#[test]
+fn attached_clients_cannot_place_a_checkout_locally() {
+    let mut app = client();
+    let (id, _) = app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                prepare: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    app.take_workspace_commands();
+    assert_eq!(app.place(id, "/elsewhere".into(), None), Effect::None);
+    assert!(app.notice().unwrap().contains("wrap in naive.on_daemon"));
+    assert_eq!(app.current().unwrap().directory, PathBuf::from("/work"));
+    assert!(app.take_workspace_commands().is_empty());
 }

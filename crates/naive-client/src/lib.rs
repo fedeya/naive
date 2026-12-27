@@ -1666,6 +1666,10 @@ impl App {
 
     /// Give a session the directory it waits for. Late results change nothing.
     pub fn place(&mut self, id: SessionId, path: PathBuf, project: Option<PathBuf>) -> Effect {
+        if self.commands.is_some() {
+            self.notify("naive.sessions.place is only available in the daemon (current role: client); wrap in naive.on_daemon(...)".into());
+            return Effect::None;
+        }
         if self
             .projection
             .workspace
@@ -2020,8 +2024,10 @@ impl App {
         self.view.pending_terminal = None;
         match start {
             Some(Ok(SessionStart::Terminal(argv))) => {
+                if !self.prepare_terminal(id) {
+                    return Effect::None;
+                }
                 self.view.pending_terminal = Some((id, argv));
-                self.prepare_checkout(id);
                 self.focus_panel(self.panels.prompt());
                 self.view.mode = Mode::Insert;
                 self.start_terminal(id)

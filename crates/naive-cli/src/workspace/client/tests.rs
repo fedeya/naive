@@ -513,6 +513,7 @@ async fn terminal_burst_survives_a_stalled_writer() {
         assert!(matches!(wire::read(&mut reader).await.unwrap(),
             ClientFrame::Request { id, request: C::TerminalInput { id: 4, len: 1 } } if id == i as u64 + 1));
         assert_eq!(wire::payload(&mut reader, 1).await.unwrap(), [key]);
+        client.acknowledge(i as u64 + 1).unwrap();
     }
     client.request(C::Detach, None).unwrap();
     assert!(matches!(
@@ -627,4 +628,82 @@ fn a_focused_completion_acknowledges_the_daemon_timestamp_once() {
     viewer.sync();
     assert!(matches!(viewer.request(), C::MarkRead {session:uuid,through:123456} if uuid==session));
     assert!(viewer.requests.is_empty());
+}
+
+#[test]
+fn edits_and_terminal_batches_share_one_request_window() {
+    use TerminalCommand::{Resize, Write};
+    let mut viewer = Viewer::new();
+    let id = viewer.app.workspace_mut().create("/work".into());
+    let uuid = viewer.app.sessions()[id.index()].uuid;
+    for i in 0..200 {
+        assert!(
+            viewer
+                .app
+                .set_link(id, format!("link-{i}"), Some("open".into()))
+        );
+    }
+    viewer.sync();
+    let size = naive_pty::PtySize {
+        cols: 90,
+        rows: 30,
+        ..Default::default()
+    };
+    let mut batch = vec![
+        Write(4, vec![b'a']),
+        Write(4, vec![b'b']),
+        Resize(4, size),
+        Write(4, vec![b'c']),
+        Write(5, vec![b'd']),
+    ];
+    viewer.client.terminal_batch(&mut batch).unwrap();
+    assert!(batch.is_empty());
+    assert_eq!(viewer.requests.len(), REQUEST_WINDOW);
+    let reply = |viewer: &mut Viewer, id| {
+        viewer.receive(E::Reply {
+            id,
+            result: Ok(R::Ok),
+        })
+    };
+    reply(&mut viewer, 2);
+    reply(&mut viewer, 2);
+    assert_eq!(viewer.requests.len(), REQUEST_WINDOW + 1);
+    for id in 1..=204 {
+        let bytes = viewer.requests.try_recv().unwrap();
+        let mut payload = bytes.as_slice();
+        let Some(ClientFrame::Request { id: sent, request }) =
+            naive_protocol::frame::decode(&mut payload).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(sent, id);
+        match (id, request) {
+            (
+                1..=200,
+                C::SetLink {
+                    session,
+                    key,
+                    value,
+                },
+            ) => {
+                assert_eq!(session, uuid);
+                assert_eq!(key, format!("link-{}", id - 1));
+                assert_eq!(value.as_deref(), Some("open"));
+            }
+            (201, C::TerminalInput { id: 4, len: 2 }) => assert_eq!(payload, b"ab"),
+            (202, C::TerminalResize { id: 4, size: sent }) => {
+                assert_eq!(sent, terminal::size(size))
+            }
+            (203, C::TerminalInput { id: 4, len: 1 }) => assert_eq!(payload, b"c"),
+            (204, C::TerminalInput { id: 5, len: 1 }) => assert_eq!(payload, b"d"),
+            (_, other) => panic!("unexpected request {id}: {other:?}"),
+        }
+        if id != 2 {
+            reply(&mut viewer, id);
+        }
+        assert!(viewer.client.in_flight.len() <= REQUEST_WINDOW);
+    }
+    assert!(viewer.requests.is_empty());
+    assert!(viewer.client.in_flight.is_empty());
+    assert!(viewer.client.backlog.is_empty());
 }
