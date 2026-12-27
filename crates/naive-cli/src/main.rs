@@ -662,7 +662,7 @@ async fn event_loop(
                 },
                 _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
                 Some(event) = synced.recv() => match event {
-                    storage::SyncEvent::History(load) => match loads.advance(app, &saves,load) {
+                    storage::SyncEvent::History(load) => match loads.advance(app, &saves, load) {
                         storage::Route::Message(msg) => break msg,
                         storage::Route::Provider(action) => if let Err(event) = agents.send(app, action) {
                             break Msg::Agent(*event)

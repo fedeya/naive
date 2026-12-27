@@ -69,6 +69,10 @@ impl Boundary {
         }
     }
 
+    pub fn timestamp_micros(&self) -> i64 {
+        self.at.unwrap_or_else(now) * 1000
+    }
+
     pub fn capture(session: &Session) -> Option<Self> {
         if session.host.is_some() {
             return None;
@@ -589,7 +593,7 @@ impl Store {
         next: i64,
         cursor: Option<HistoryCursor>,
         turns: Vec<Turn>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let _guard = blobs::guard(&self.blobs, false).await?;
         let changes = turns
             .into_iter()
@@ -628,13 +632,15 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?
             else {
-                return tx.rollback().await;
+                tx.rollback().await?;
+                return Ok(false);
             };
             for (i, change) in changes.into_iter().rev().enumerate() {
                 change.insert(&mut tx, id, cid, next - i as i64).await?;
             }
         }
-        tx.commit().await
+        tx.commit().await?;
+        Ok(true)
     }
 }
 
@@ -723,6 +729,7 @@ impl Store {
     pub async fn recover(&mut self, change: Boundary) -> Result<Option<(usize, i64)>> {
         let uuid = change.uuid;
         let key = change.turn.uuid;
+        let at = change.timestamp_micros();
         let _guard = blobs::guard(&self.blobs, false).await?;
         let mut prepared = prepare(&self.blobs, self.media, vec![change]).await?;
         let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
@@ -741,7 +748,6 @@ impl Store {
         if let Some(change) = prepared.pop() {
             change.finish(&mut tx, id).await?;
         }
-        let at = now() * 1000;
         let activity: i64 = sqlx::query_scalar(
             "UPDATE sessions SET activity=activity+1,updated_at=?1,completed_at=?1,
              last_result=(SELECT status FROM turns WHERE id=?2) WHERE uuid=?3 RETURNING activity",

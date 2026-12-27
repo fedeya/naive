@@ -400,6 +400,7 @@ async fn orphan_tail_is_reconciled_once_and_never_consumes_an_unrelated_reply() 
         Ok(vec![past("lost")]),
         Ok(vec![past("other")]),
         Err("offline".into()),
+        Err("disconnected".into()),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut local = open(dir.path()).await.unwrap();
@@ -421,11 +422,22 @@ async fn orphan_tail_is_reconciled_once_and_never_consumes_an_unrelated_reply() 
             })
         ));
         let found = result.as_ref().is_ok_and(|turns| turns[0].prompt == "lost");
-        assert!(matches!(
-            reply(&mut local, &mut loads, id, result),
-            Msg::Wake
-        ));
-        deliver(&mut local, &mut loads, &[]).await;
+        if result.as_ref().is_err_and(|e| e == "disconnected") {
+            let Route::Message(msg) = loads.provider(
+                &mut local.app,
+                &local.saves,
+                Msg::Disconnected("codex".into(), "offline".into()),
+            ) else {
+                panic!()
+            };
+            local.app.update(msg);
+        } else {
+            assert!(matches!(
+                reply(&mut local, &mut loads, id, result),
+                Msg::Wake
+            ));
+            deliver(&mut local, &mut loads, &[]).await;
+        }
         assert_eq!(local.app.current().unwrap().activity, 1);
         close(local).await;
         let mut local = open(dir.path()).await.unwrap();

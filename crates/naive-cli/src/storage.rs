@@ -46,7 +46,14 @@ enum Job {
     ),
     Recover(Box<Boundary>, Option<Read>),
     Read(Read),
-    Backfill(Uuid, ConversationRef, i64, Option<HistoryCursor>, Vec<Turn>),
+    Backfill {
+        uuid: Uuid,
+        conversation: ConversationRef,
+        next: i64,
+        cursor: Option<HistoryCursor>,
+        turns: Vec<Turn>,
+        reload: Option<Box<Load>>,
+    },
 }
 
 type Queue = Mutex<Vec<Job>>;
@@ -214,14 +221,14 @@ impl Loads {
             && let Some(conversation) = backfill.cursor.conversation(s)
         {
             let (turns, cursor) = s.backfill_page(backfill.cursor, history, older);
-            saves.push(Job::Backfill(
-                s.uuid,
-                conversation.clone(),
-                backfill.next,
+            saves.push(Job::Backfill {
+                uuid: s.uuid,
+                conversation: conversation.clone(),
+                next: backfill.next,
                 cursor,
                 turns,
-            ));
-            saves.push(Job::Read(load.read));
+                reload: Some(load),
+            });
             return Route::Message(Msg::Wake);
         }
         let mut action = None;
@@ -287,10 +294,11 @@ impl Loads {
                 if let Some((_, mut load)) = self.pending.remove(&id) {
                     if let Some(orphan) = load.orphan.take() {
                         load.page.turns.push(orphan.turn.clone());
-                        saves.push(Job::Recover(
-                            Box::new(orphan.reconcile(load.read.uuid, vec![])),
-                            None,
-                        ));
+                        let change = orphan.reconcile(load.read.uuid, vec![]);
+                        if let Some(s) = app.workspace().get(id) {
+                            load.page.recovered = Some((s.activity + 1, change.timestamp_micros()));
+                        }
+                        saves.push(Job::Recover(Box::new(change), None));
                     } else {
                         load.page.failed = Some(reason.clone());
                     }
@@ -407,13 +415,14 @@ impl Load {
                 .as_ref()
                 .map(|_| backfill.next - turns.len() as i64 + 1);
             local.splice(..0, turns.iter().cloned());
-            saves.push(Job::Backfill(
-                s.uuid,
+            saves.push(Job::Backfill {
+                uuid: s.uuid,
                 conversation,
-                backfill.next,
+                next: backfill.next,
                 cursor,
                 turns,
-            ));
+                reload: None,
+            });
         }
     }
 }
@@ -525,10 +534,28 @@ async fn write(
                     }
                     let _ = tx.send(SyncEvent::Committed(revision));
                 }
-                Job::Backfill(uuid, thread, next, cursor, turns) => store
-                    .backfill(uuid, thread, next, cursor, turns)
-                    .await
-                    .map_err(io::Error::other)?,
+                Job::Backfill {
+                    uuid,
+                    conversation,
+                    next,
+                    cursor,
+                    turns,
+                    reload,
+                } => {
+                    let available = store
+                        .backfill(uuid, conversation, next, cursor, turns)
+                        .await
+                        .map_err(io::Error::other)?;
+                    if let Some(mut load) = reload {
+                        if available {
+                            send_page(&mut store, &tx, load.read).await?;
+                        } else {
+                            load.page.failed =
+                                Some("The history conversation is no longer available".into());
+                            let _ = tx.send(SyncEvent::History(load));
+                        }
+                    }
+                }
                 Job::Align(mut load, thread, mut history, older) => {
                     match store
                         .trim_native(load.read.uuid, &thread, &mut history)
