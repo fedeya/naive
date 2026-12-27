@@ -632,7 +632,7 @@ For a dynamic view, pass `render(ctx)` in place of the position, size and view. 
 
 Two independent settings control how a float stands out.
 
-- `background` names the highlight group that paints its surface. It defaults to `float`, which is tuned for a dimmed workspace. The bundled key preview, notifications, document search, `:colorscheme` and `:resize` use `popover`, which stays distinct from an undimmed conversation in light themes. Any group with a background works, including your own.
+- `background` names the highlight group that paints its surface. It defaults to `float`, which is tuned for a dimmed workspace. The bundled key preview, notifications, `:colorscheme` and `:resize` use `popover`, which stays distinct from an undimmed conversation in light themes. Any group with a background works, including your own.
 - `dim` darkens the workspace behind a dialog and defaults to true. Passive floats never dim it.
 
 Both kinds of floats accept `anchor` values `"top-left"`, `"top-right"`, `"bottom-left"` and `"bottom-right"`. Offsets count inward from that corner and default to zero. Without an anchor, coordinates start at the top left and each omitted coordinate centers that axis.

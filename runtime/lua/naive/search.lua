@@ -48,8 +48,6 @@ local function bar(id, backward, state)
       width = columns,
       rows = 1,
       max_height = 3,
-      dim = false,
-      background = "popover",
       inset = true,
       title = backward and "Search backward" or "Search",
       status = state.missing and { ui.span("No matches", "warning") } or nil,
