@@ -465,13 +465,13 @@ impl Store {
             }
         }
         tx.commit().await?;
+        for (uuid, id) in created {
+            self.locks.bind(uuid, id);
+        }
         if let Some(guard) = guard
             && !orphaned.is_empty()
         {
-            super::blobs::remove(&self.blobs, orphaned, guard).await?;
-        }
-        for (uuid, id) in created {
-            self.locks.bind(uuid, id);
+            super::blobs::remove(&self.blobs, orphaned, guard).await;
         }
         Ok(())
     }

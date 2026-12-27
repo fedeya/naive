@@ -1452,10 +1452,20 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
             .turns
             .is_empty()
     );
+    let blocked = db
+        .blobs
+        .join(blake3::hash(prefix.as_bytes()).to_hex().as_str());
+    fs::remove_file(&blocked).unwrap();
+    fs::create_dir(&blocked).unwrap();
     let mut deleted = db.load().await.unwrap();
     deleted.sessions[0].deleted = true;
+    let new_session = two_projects().sessions.pop().unwrap();
+    let new_uuid = new_session.uuid;
+    deleted.sessions.push(new_session);
     assert!(db.locks.acquire_key(0).unwrap());
     db.save(&before, &deleted).await.unwrap();
+    assert!(db.locks.key(new_uuid).is_some());
+    assert!(blocked.is_dir());
     assert!(!path.exists());
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM blobs")

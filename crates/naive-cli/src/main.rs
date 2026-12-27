@@ -555,11 +555,18 @@ async fn event_loop(
                         }
                     }
                 }
-                if !saves.read(app, &action)
-                    && let Err(event) = agents.send(app, action)
-                {
-                    msg = Msg::Agent(*event);
-                    continue;
+                match saves.read(app, &action) {
+                    storage::ReadRoute::Queued => {}
+                    storage::ReadRoute::Failed(page) => {
+                        msg = Msg::Stored(*page);
+                        continue;
+                    }
+                    storage::ReadRoute::Provider => {
+                        if let Err(event) = agents.send(app, action) {
+                            msg = Msg::Agent(*event);
+                            continue;
+                        }
+                    }
                 }
             }
             Effect::Ui(_) => unreachable!("Lua effects run synchronously"),

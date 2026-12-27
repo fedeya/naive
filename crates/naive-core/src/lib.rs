@@ -70,7 +70,7 @@ pub enum Setup {
 #[derive(Debug, Default)]
 pub struct SessionLocal {
     committed: Option<Uuid>,
-    join_index: Option<usize>,
+    joined: Option<(usize, usize)>,
     pub draft: String,
     draft_revision: u64,
     pub send_failed: bool,
@@ -270,6 +270,25 @@ impl Session {
     /// Track edits made by action callbacks without cloning or comparing draft text.
     pub fn draft_revision(&self) -> u64 {
         self.local.draft_revision
+    }
+
+    /// A followed provider numbers the live turn after its own history window.
+    pub fn local_run(&self, mut run: RunId) -> RunId {
+        if let Some((provider, local)) = self.local.joined
+            && run.index == provider
+        {
+            run.index = local;
+        }
+        run
+    }
+
+    pub fn provider_run(&self, mut run: RunId) -> RunId {
+        if let Some((provider, local)) = self.local.joined
+            && run.index == local
+        {
+            run.index = provider;
+        }
+        run
     }
 
     pub fn stored_before(&self) -> Option<i64> {
@@ -1102,7 +1121,13 @@ impl Workspace {
         if s.deleted || (!s.loading_older && s.history != History::Loading) {
             return false;
         }
-        s.local.join_index = page.join_index;
+        if !s.loading_older && s.active_turn().is_none() {
+            let local = page.turns.len();
+            s.local.joined = page
+                .join_index
+                .filter(|index| *index != local)
+                .map(|provider| (provider, local));
+        }
         if let Some((activity, at)) = page.recovered
             && s.activity < activity
             && let Some(Status::Finished(outcome)) = page.turns.last().map(|t| &t.status)
@@ -1155,6 +1180,7 @@ impl Workspace {
                 native_turn_id,
                 joined_uuid,
             } => self.sessions.get_mut(run.session.0).is_some_and(|s| {
+                let run = s.local_run(run);
                 let applied = s.apply(run, change, duration_ms);
                 if applied
                     && (native_turn_id.is_some() || joined_uuid.is_some())

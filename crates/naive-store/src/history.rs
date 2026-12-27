@@ -613,6 +613,10 @@ impl Store {
         let id: Option<i64> = sqlx::query_scalar(
             "UPDATE sessions SET backfill_next_seq=?,backfill_cursor=?,history_complete=?
                  WHERE uuid=? AND NOT deleted AND NOT history_complete AND backfill_next_seq=?
+                 AND (backfill_next_seq<0 OR NOT EXISTS (
+                     SELECT 1 FROM turns WHERE session_id=sessions.id
+                     AND superseded_at IS NULL AND status='running'
+                 ))
                  RETURNING id",
         )
         .bind(next - changes.len() as i64)
@@ -761,38 +765,59 @@ impl Store {
         Ok(Some((activity as usize, at)))
     }
 
+    /// Match a contiguous provider suffix against the accepted turns at response time.
+    /// A running tail makes the returned page provisional even for other clients.
     pub async fn trim_native(
         &mut self,
         uuid: Uuid,
-        conversation: &ConversationRef,
+        head: Option<&ConversationRef>,
         page: &mut Vec<HistoricalTurn>,
-    ) -> Result<()> {
-        let keys = sqlx::query_as::<_, (Option<String>, String, Option<String>)>(
-            "SELECT t.native_turn_id,t.prompt,t.origin_json FROM turns t
+    ) -> Result<bool> {
+        let mut tx = self.connection.begin().await?;
+        let running: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM turns t JOIN sessions s ON s.id=t.session_id
+             WHERE s.uuid=? AND t.superseded_at IS NULL AND t.status='running')",
+        )
+        .bind(uuid)
+        .fetch_one(&mut *tx)
+        .await?;
+        let Some(conversation) = head else {
+            tx.commit().await?;
+            return Ok(running);
+        };
+        let keys = sqlx::query_as::<_, (Option<String>, String, Option<String>, bool)>(
+            "SELECT t.native_turn_id,t.prompt,t.origin_json,t.status='running' FROM turns t
              JOIN sessions s ON s.id=t.session_id JOIN conversations c ON c.id=t.conversation_id
              WHERE s.uuid=? AND c.provider=? AND c.native_id=? AND t.seq>0
-             AND t.superseded_at IS NULL AND t.status!='running' ORDER BY t.seq DESC",
+             AND t.superseded_at IS NULL ORDER BY t.seq DESC LIMIT ?",
         )
         .bind(uuid)
         .bind(&conversation.provider)
         .bind(&conversation.native_id)
-        .fetch_all(&mut self.connection)
+        .bind(page.len() as i64 + 1)
+        .fetch_all(&mut *tx)
         .await?;
-        for (native, prompt, origin) in keys {
+        tx.commit().await?;
+        let mut live = None;
+        for (native, prompt, origin, active) in keys {
             let origin = origin
                 .map(|raw| serde_json::from_str(&raw).map(Origin))
                 .transpose()
                 .map_err(decode)?;
-            if let Some(i) = page
-                .iter()
-                .rposition(|h| h.matches_prompt(native.as_deref(), &prompt, origin.as_ref()))
-            {
-                page.truncate(i);
-            }
-            if page.is_empty() {
+            let matched = page
+                .last()
+                .is_some_and(|h| h.matches_prompt(native.as_deref(), &prompt, origin.as_ref()));
+            if active {
+                if matched {
+                    live = page.pop();
+                }
+            } else if matched {
+                page.pop();
+            } else {
                 break;
             }
         }
-        Ok(())
+        page.extend(live);
+        Ok(running)
     }
 }

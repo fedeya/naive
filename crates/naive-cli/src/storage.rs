@@ -40,7 +40,7 @@ enum Job {
     Save(Snapshot),
     Align(
         Box<Load>,
-        ConversationRef,
+        Option<ConversationRef>,
         Vec<HistoricalTurn>,
         Option<String>,
     ),
@@ -57,6 +57,12 @@ enum Job {
 }
 
 type Queue = Mutex<Vec<Job>>;
+pub enum ReadRoute {
+    Provider,
+    Queued,
+    Failed(Box<StoredPage>),
+}
+
 pub struct Saves {
     jobs: watch::Sender<Queue>,
     revision: std::cell::Cell<u64>,
@@ -117,7 +123,7 @@ impl Saves {
         self.save(app, changes)
     }
 
-    pub fn read(&self, app: &App, action: &Action) -> bool {
+    pub fn read(&self, app: &App, action: &Action) -> ReadRoute {
         let Action::LoadHistory {
             session,
             limit,
@@ -125,11 +131,24 @@ impl Saves {
             ..
         } = action
         else {
-            return false;
+            return ReadRoute::Provider;
         };
         let s = &app.sessions()[session.index()];
-        if s.host.is_some() || app.storage_failed() {
-            return false;
+        if s.host.is_some() {
+            return ReadRoute::Provider;
+        }
+        if app.storage_failed() {
+            if let Some(before) = s.stored_before() {
+                return ReadRoute::Failed(Box::new(StoredPage {
+                    session: *session,
+                    turns: vec![],
+                    before: Some(before),
+                    join_index: None,
+                    recovered: None,
+                    failed: Some("Local history storage is unavailable".into()),
+                }));
+            }
+            return ReadRoute::Provider;
         }
         let limit = if *follow {
             0
@@ -148,7 +167,7 @@ impl Saves {
             limit,
             follow: *follow,
         }));
-        true
+        ReadRoute::Queued
     }
 
     pub async fn closed(&self) {
@@ -162,17 +181,18 @@ pub fn boundaries(app: &App, msg: &Msg) -> Vec<RunId> {
             let Some(s) = app.workspace().get(run.session) else {
                 return vec![];
             };
+            let run = s.local_run(*run);
             let accepted = match change {
                 Change::Started(_) => s
                     .active_turn()
-                    .is_some_and(|t| t.id == *run && t.status == Status::Sending),
+                    .is_some_and(|t| t.id == run && t.status == Status::Sending),
                 Change::Joined(..) => !s.busy(),
                 Change::Finished(_) => s
                     .active_turn()
-                    .is_some_and(|t| t.id == *run && t.status == Status::Running),
+                    .is_some_and(|t| t.id == run && t.status == Status::Running),
                 _ => false,
             };
-            if accepted { vec![*run] } else { vec![] }
+            if accepted { vec![run] } else { vec![] }
         }
         Msg::Disconnected(provider, _) => app
             .sessions()
@@ -193,12 +213,14 @@ pub struct Load {
     page: StoredPage,
     backfill: Option<Backfill>,
     orphan: Option<Orphan>,
+    transient: bool,
     aligned: Option<(Vec<HistoricalTurn>, Option<String>)>,
 }
 
 #[derive(Default)]
 pub struct Loads {
     pending: HashMap<SessionId, (ConversationRef, Box<Load>)>,
+    previews: HashMap<SessionId, Backfill>,
 }
 
 pub enum Route {
@@ -216,20 +238,42 @@ impl Loads {
         else {
             return Route::Message(Msg::Wake);
         };
-        if let Some((history, older)) = load.aligned.take()
+        if load.aligned.is_none()
+            && let Some(preview) = self.previews.remove(&id)
+            && s.loading_older
+            && load.read.before == preview.next + 1
+        {
+            load.transient = true;
+            load.backfill = Some(preview);
+            load.page.turns.clear();
+        }
+        if let Some((mut history, older)) = load.aligned.take()
             && let Some(backfill) = load.backfill.take()
             && let Some(conversation) = backfill.cursor.conversation(s)
         {
+            s.drop_live(&backfill.cursor, &mut history);
             let (turns, cursor) = s.backfill_page(backfill.cursor, history, older);
-            saves.push(Job::Backfill {
-                uuid: s.uuid,
-                conversation: conversation.clone(),
-                next: backfill.next,
-                cursor,
-                turns,
-                reload: Some(load),
-            });
-            return Route::Message(Msg::Wake);
+            if !load.transient {
+                saves.push(Job::Backfill {
+                    uuid: s.uuid,
+                    conversation: conversation.clone(),
+                    next: backfill.next,
+                    cursor,
+                    turns,
+                    reload: Some(load),
+                });
+                return Route::Message(Msg::Wake);
+            }
+            load.page.turns.splice(..0, turns);
+            load.page.before = cursor.as_ref().map(|_| backfill.next + 1);
+            if let Some(cursor) = cursor {
+                let preview = Backfill { cursor, ..backfill };
+                if load.read.limit > 0 && load.page.turns.len() >= load.read.limit {
+                    self.previews.insert(id, preview);
+                } else {
+                    load.backfill = Some(preview);
+                }
+            }
         }
         let mut action = None;
         if let Some(orphan) = &load.orphan
@@ -282,6 +326,16 @@ impl Loads {
         Route::Message(Msg::Stored(load.page))
     }
 
+    fn failed(&mut self, load: &mut Load, reason: String) {
+        if load.transient
+            && let Some(preview) = load.backfill.take()
+        {
+            load.page.before = Some(preview.next + 1);
+            self.previews.insert(load.read.session, preview);
+        }
+        load.page.failed = Some(reason);
+    }
+
     pub fn provider(&mut self, app: &mut App, saves: &Saves, msg: Msg) -> Route {
         if let Msg::Disconnected(provider, reason) = &msg {
             let failed: Vec<_> = self
@@ -300,7 +354,7 @@ impl Loads {
                         }
                         saves.push(Job::Recover(Box::new(change), None));
                     } else {
-                        load.page.failed = Some(reason.clone());
+                        self.failed(&mut load, reason.clone());
                     }
                     app.update(Msg::Stored(load.page));
                 }
@@ -345,18 +399,23 @@ impl Loads {
             return Route::Message(Msg::Wake);
         }
         match result {
-            Err(reason) => load.page.failed = Some(reason),
+            Err(reason) => self.failed(&mut load, reason),
             Ok(history) if load.read.follow => {
                 load.follow(app, saves, conversation, history, older)
             }
-            Ok(mut history) => {
+            Ok(history) => {
                 if let Some(backfill) = &load.backfill {
-                    s.drop_live(&backfill.cursor, &mut history);
-                    if matches!(
+                    let head = matches!(
                         s.backfill_request(&backfill.cursor, 0),
                         Some(Action::LoadHistory { cursor: None, .. })
-                    ) {
-                        saves.push(Job::Align(load, conversation, history, older));
+                    );
+                    if head || (backfill.next == 0 && !load.transient) {
+                        saves.push(Job::Align(
+                            load,
+                            head.then_some(conversation),
+                            history,
+                            older,
+                        ));
                         return Route::Message(Msg::Wake);
                     }
                     load.aligned = Some((history, older));
@@ -558,10 +617,13 @@ async fn write(
                 }
                 Job::Align(mut load, thread, mut history, older) => {
                     match store
-                        .trim_native(load.read.uuid, &thread, &mut history)
+                        .trim_native(load.read.uuid, thread.as_ref(), &mut history)
                         .await
                     {
-                        Ok(()) => load.aligned = Some((history, older)),
+                        Ok(running) => {
+                            load.transient |= running;
+                            load.aligned = Some((history, older));
+                        }
                         Err(e) => {
                             load.backfill = None;
                             load.page.failed = Some(e.to_string());
@@ -617,6 +679,7 @@ async fn send_page(
         page,
         backfill,
         orphan,
+        transient: false,
         aligned: None,
     })));
     Ok(())

@@ -70,7 +70,10 @@ async fn page(
     action: Action,
     expected: &[(&str, Option<&str>, &str, Option<&str>)],
 ) {
-    assert!(local.saves.read(&local.app, &action));
+    assert!(matches!(
+        local.saves.read(&local.app, &action),
+        ReadRoute::Queued
+    ));
     deliver(local, loads, expected).await;
 }
 
@@ -411,7 +414,10 @@ async fn orphan_tail_is_reconciled_once_and_never_consumes_an_unrelated_reply() 
         let mut local = open(dir.path()).await.unwrap();
         let mut loads = Loads::default();
         let action = local.app.workspace_mut().load_history(id).unwrap();
-        assert!(local.saves.read(&local.app, &action));
+        assert!(matches!(
+            local.saves.read(&local.app, &action),
+            ReadRoute::Queued
+        ));
         assert!(matches!(
             next(&mut local, &mut loads).await,
             Route::Provider(Action::LoadHistory {
@@ -494,7 +500,10 @@ async fn follow_refreshes_stored_rows_and_an_acknowledgement_lost_after_join_is_
         let Effect::Agent(action) = local.app.follow_history(id) else {
             panic!()
         };
-        assert!(local.saves.read(&local.app, &action));
+        assert!(matches!(
+            local.saves.read(&local.app, &action),
+            ReadRoute::Queued
+        ));
         assert!(matches!(
             next(&mut local, &mut loads).await,
             Route::Provider(Action::LoadHistory {
@@ -515,9 +524,19 @@ async fn follow_refreshes_stored_rows_and_an_acknowledgement_lost_after_join_is_
         assert_eq!(s.turns[0].items[0].text, "reply");
         assert_eq!(s.turns[1].prompt, "new");
     }
+    let Effect::Agent(action) = local.app.follow_history(id) else {
+        panic!()
+    };
+    page(
+        &mut local,
+        &mut loads,
+        action,
+        &[("codex", None, "new", None)],
+    )
+    .await;
     let run = RunId {
         session: id,
-        index: 2,
+        index: 1,
     };
     let mut live = LiveTurn::joined(run, thread("codex"), "joined".into());
     step(
@@ -525,7 +544,13 @@ async fn follow_refreshes_stored_rows_and_an_acknowledgement_lost_after_join_is_
         run,
         Change::Joined(thread("codex"), "joined".into()),
     );
-    let uuid = local.app.current().unwrap().latest().unwrap().uuid;
+    let s = local.app.current().unwrap();
+    assert_eq!(
+        s.turns.iter().map(|turn| turn.id.index).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert_eq!(s.provider_run(s.latest().unwrap().id), run);
+    let uuid = s.latest().unwrap().uuid;
     live.identify(Some(uuid), None);
     finish(&mut local, run);
     live.apply(Change::Finished(Outcome::Completed));
@@ -569,7 +594,10 @@ async fn a_live_finish_while_the_provider_is_reading_is_not_imported_again() {
     local.app.adopt(id, live).unwrap();
     local.saves.adopted(&local.app);
     let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
-    assert!(local.saves.read(&local.app, &request));
+    assert!(matches!(
+        local.saves.read(&local.app, &request),
+        ReadRoute::Queued
+    ));
     let mut loads = Loads::default();
     assert!(matches!(
         next(&mut local, &mut loads).await,
@@ -636,7 +664,10 @@ async fn older_disconnect_across_segments_releases_pending_load_and_sqlite_curso
     let run = start(&mut local, id, "claude", "two").run();
     finish(&mut local, run);
     let action = local.app.workspace_mut().load_older(id).unwrap();
-    assert!(local.saves.read(&local.app, &action));
+    assert!(matches!(
+        local.saves.read(&local.app, &action),
+        ReadRoute::Queued
+    ));
     assert!(
         matches!(next(&mut local,&mut loads).await,Route::Provider(Action::LoadHistory{cursor:Some(c),..}) if c=="native")
     );
@@ -653,7 +684,151 @@ async fn older_disconnect_across_segments_releases_pending_load_and_sqlite_curso
     assert!(!s.loading_older && s.older_failed);
     local.app.update(Msg::StorageFailed);
     let request = local.app.workspace_mut().load_older(id).unwrap();
-    assert!(!local.saves.read(&local.app, &request));
+    let ReadRoute::Failed(failure) = local.saves.read(&local.app, &request) else {
+        panic!("a SQLite cursor cannot be resumed by a provider")
+    };
+    assert!(failure.failed.is_some());
+    local.app.update(Msg::Stored(*failure));
+    let s = &local.app.sessions()[id.index()];
+    assert!(s.older_failed && !s.loading_older && s.has_older());
+    assert_eq!(s.turns.len(), 2);
     assert!(matches!(request, Action::LoadHistory { cursor: None, .. }));
     close(local).await;
+}
+
+#[tokio::test]
+async fn a_second_client_only_previews_provider_pages_until_the_running_turn_is_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = open(dir.path()).await.unwrap();
+    let (id, _) = owner
+        .app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                conversation: Some(thread("codex")),
+                background: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    owner.saves.queue(&owner.app);
+    close(owner).await;
+    let mut owner = open(dir.path()).await.unwrap();
+    let live = LiveTurn::joined(RunId::session(id), thread("codex"), "live".into());
+    let uuid = live.uuid();
+    let run = owner.app.adopt(id, live).unwrap();
+    owner.saves.adopted(&owner.app);
+    assert!(matches!(
+        owner.synced.recv().await,
+        Some(SyncEvent::Committed(_))
+    ));
+    let partial = ItemSnapshot {
+        id: "item".into(),
+        info: ItemInfo::message(ItemStatus::Completed),
+        text: Some("partial".into()),
+    };
+    step(&mut owner, run, Change::Item(partial.clone()));
+    let request = owner.app.workspace_mut().load_recent(id, 0).unwrap();
+    assert!(matches!(
+        owner.saves.read(&owner.app, &request),
+        ReadRoute::Queued
+    ));
+    let mut owner_loads = Loads::default();
+    assert!(matches!(
+        next(&mut owner, &mut owner_loads).await,
+        Route::Provider(_)
+    ));
+    let snapshot = HistoricalTurn {
+        items: vec![partial],
+        ..past("live")
+    };
+    assert!(matches!(
+        reply(
+            &mut owner,
+            &mut owner_loads,
+            id,
+            Ok(vec![past("middle"), snapshot])
+        ),
+        Msg::Wake
+    ));
+    deliver(&mut owner, &mut owner_loads, &[]).await;
+    let s = &owner.app.sessions()[id.index()];
+    assert_eq!(s.turns.len(), 2);
+    assert_eq!(s.active_turn().unwrap().uuid, uuid);
+    let mut reader = open(dir.path()).await.unwrap();
+    let mut loads = Loads::default();
+    let request = reader.app.workspace_mut().load_recent(id, 2).unwrap();
+    page(
+        &mut reader,
+        &mut loads,
+        request,
+        &[("codex", None, "middle|live", Some("previous"))],
+    )
+    .await;
+    let s = &reader.app.sessions()[id.index()];
+    assert_eq!(s.turns.len(), 2);
+    assert_eq!(s.turns[1].prompt, "live");
+    let request = reader.app.workspace_mut().load_older(id).unwrap();
+    assert!(matches!(
+        reader.saves.read(&reader.app, &request),
+        ReadRoute::Queued
+    ));
+    assert!(
+        matches!(next(&mut reader,&mut loads).await,Route::Provider(Action::LoadHistory{cursor:Some(token),..}) if token=="previous")
+    );
+    let failed = reply(&mut reader, &mut loads, id, Err("unavailable".into()));
+    reader.app.update(failed);
+    assert!(reader.app.sessions()[id.index()].older_failed);
+    let request = reader.app.workspace_mut().load_older(id).unwrap();
+    page(
+        &mut reader,
+        &mut loads,
+        request,
+        &[("codex", Some("previous"), "old", None)],
+    )
+    .await;
+    assert_eq!(reader.app.sessions()[id.index()].turns[0].prompt, "old");
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let session = owner.app.sessions()[id.index()].uuid;
+    let (stored, pending) = db.history(session, id, i64::MAX, 0).await.unwrap();
+    assert!(stored.turns.is_empty());
+    assert_eq!(pending.unwrap().next, 0);
+    close(reader).await;
+    finish(&mut owner, run);
+    close(owner).await;
+    let mut reader = open(dir.path()).await.unwrap();
+    let request = reader.app.workspace_mut().load_recent(id, 0).unwrap();
+    page(
+        &mut reader,
+        &mut loads,
+        request,
+        &[("codex", None, "old|middle|live", None)],
+    )
+    .await;
+    let (stored, pending) = db.history(session, id, i64::MAX, 0).await.unwrap();
+    assert!(pending.is_none());
+    assert_eq!(stored.turns.len(), 3);
+    assert_eq!(stored.turns[2].uuid, uuid);
+    close(reader).await;
+}
+
+#[tokio::test]
+async fn overlap_never_jumps_over_an_unrelated_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    let uuid = local.app.current().unwrap().uuid;
+    for prompt in ["same", "recent"] {
+        let run = start(&mut local, id, "codex", prompt).run();
+        finish(&mut local, run);
+    }
+    close(local).await;
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let mut history = vec![past("same"), past("unrelated"), past("recent")];
+    db.trim_native(uuid, Some(&thread("codex")), &mut history)
+        .await
+        .unwrap();
+    assert_eq!(history, vec![past("same"), past("unrelated")]);
 }

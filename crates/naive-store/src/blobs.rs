@@ -55,20 +55,15 @@ pub async fn guard(dir: &Path, deleting: bool) -> sqlx::Result<fs::File> {
     .map_err(|e| sqlx::Error::Protocol(e.to_string()))?
 }
 
-pub async fn remove(dir: &Path, hashes: Vec<String>, guard: fs::File) -> sqlx::Result<()> {
+pub async fn remove(dir: &Path, hashes: Vec<String>, guard: fs::File) {
     let dir = dir.to_owned();
-    tokio::task::spawn_blocking(move || {
+    let _ = tokio::task::spawn_blocking(move || {
         let _guard = guard;
         for hash in hashes {
-            if blake3::Hash::from_hex(&hash).is_ok()
-                && let Err(e) = fs::remove_file(dir.join(hash))
-                && e.kind() != io::ErrorKind::NotFound
-            {
-                return Err(e.into());
+            if blake3::Hash::from_hex(&hash).is_ok() {
+                let _ = fs::remove_file(dir.join(hash));
             }
         }
-        Ok(())
     })
-    .await
-    .map_err(|e| sqlx::Error::Protocol(e.to_string()))?
+    .await;
 }

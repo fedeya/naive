@@ -745,6 +745,7 @@ impl Session {
             .as_ref()
             .filter(|r| r.provider == self.provider_or(""))
             .cloned();
+        self.local.joined = None;
         let turn = self.turns.last_mut()?;
         turn.status = Status::Sending;
         turn.progress = Some("sending".into());
@@ -792,14 +793,13 @@ impl Session {
                 || self.conversation.as_ref() != Some(&reference)
                 || self.busy()
                 || self.queued()
-                || self.local.join_index.take().unwrap_or(self.turns.len()) != run.index
+                || self.turns.len() != run.index
             {
                 return false;
             }
             let (origin, prompt) = Origin::detach(prompt);
             self.push_prompt(Some(prompt));
             let turn = self.turns.last_mut().unwrap();
-            turn.id = run;
             turn.origin = origin;
             turn.status = Status::Running;
             turn.prompt_status = ItemStatus::Completed;

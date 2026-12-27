@@ -278,16 +278,15 @@ impl Session {
             && cursor.segment == self.previous_conversations.len()
             && cursor.segment_read == 0
             && page.last().is_some_and(|last| {
-                let (origin, prompt) = crate::Origin::detach(last.prompt.clone());
                 live.status == Status::Running
-                    && last.outcome == Outcome::Interrupted
-                    && (self.summary.result != Some(crate::LastResult::Interrupted)
-                        || last
-                            .items
-                            .iter()
-                            .any(|item| live.item_index.contains_key(&item.id)))
-                    && origin == live.origin
-                    && original_prompt(&prompt).unwrap_or(&prompt) == live.prompt
+                    && live.matches_history(last)
+                    && ((last.outcome == Outcome::Interrupted
+                        && self.summary.result != Some(crate::LastResult::Interrupted))
+                        || (matches!(last.outcome, Outcome::Completed | Outcome::Interrupted)
+                            && last
+                                .items
+                                .iter()
+                                .any(|item| live.item_index.contains_key(&item.id))))
             })
         {
             page.pop();
@@ -313,6 +312,7 @@ impl Session {
             mut turn,
             ..
         } = live;
+        self.local.joined = None;
         turn.id = run;
         turn.observed = !recover_draft;
         if let Some(before) = live.activity {
@@ -611,6 +611,28 @@ mod tests {
         );
         assert!(ws.adopt(id, live).is_none());
         assert_eq!(ws.get(id).unwrap().activity, 1);
+    }
+
+    #[test]
+    fn completed_history_with_a_shared_live_item_is_only_a_partial_snapshot() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("", Some(reference()));
+        let run = ws.adopt(id, live).unwrap();
+        let mut partial = past("Fix it", Outcome::Completed);
+        partial.items.push(ItemSnapshot {
+            id: "a".into(),
+            info: ItemInfo::message(ItemStatus::Completed),
+            text: Some("Look".into()),
+        });
+        history(
+            &mut ws,
+            id,
+            vec![past("Earlier", Outcome::Completed), partial],
+        );
+        let turns = &ws.get(id).unwrap().turns;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[1].id, run);
+        assert_eq!(turns[1].items[0].text, "Looking");
     }
 
     #[test]
