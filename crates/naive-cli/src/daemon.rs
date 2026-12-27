@@ -56,7 +56,7 @@ pub async fn handshake(
     };
     tokio::select! {
         _=legacy=>Err(incompatible()),
-        result=timeout(Duration::from_secs(5),wire::read(stream))=>match result? {
+        result=timeout(START,wire::read(stream))=>match result? {
             Ok(DaemonEvent::Reply{id:0,result})=>Ok(result),
             _=>Err(incompatible()),
         }
