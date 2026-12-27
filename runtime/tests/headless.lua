@@ -2122,6 +2122,24 @@ review:lua([[
 eventually(review, function() return review:screen():find("Login expired") end)
 assert(review:screen():find("Preview changes") and not review:screen():find("Merge…"), review:screen())
 
+review:lua([[
+  naive.net.request = request
+  pr.comments[1] = {
+    id = "finding", author = { login = "chatgpt-codex-connector" }, createdAt = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+    body = "Check focus\n<details><summary>About Codex in GitHub</summary>More information</details>",
+    bodyHTML = "<p>Check focus</p><details><summary>About Codex in GitHub</summary>More information</details>",
+  }
+]])
+review:feed("Rgcgg")
+eventually(review, function() return review:screen():find("Show full comment") end)
+review:feed("jj<Tab>")
+review:lua('assert(naive.ui.cursor().id == "comment:finding")')
+assert(not review:screen():find("Check focus") and not review:screen():find("Show full comment"), review:screen())
+review:feed("<CR>jj<CR>")
+assert(review:screen():find("Show summary") and review:screen():find("More information"), review:screen())
+review:feed("j<CR>")
+assert(review:screen():find("Show full comment") and not review:screen():find("More information"), review:screen())
+
 local results = naive.headless.new({ width = 110, height = 25 })
 results:open("/work/tests")
 results:lua([[
