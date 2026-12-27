@@ -30,7 +30,10 @@ pub fn draw(
     let area = area.inner(ratatui::layout::Margin::new(view.margin, 0));
     let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
-        let bg = if view.cursorline && nav.selected == row.key {
+        let bg = if view.cursorline
+            && nav.selected == row.key
+            && (focused || row.line.background.is_none())
+        {
             if focused {
                 palette.fg("line")
             } else {
@@ -39,7 +42,8 @@ pub fn draw(
         } else {
             palette.bg(row.line.background.as_deref().unwrap_or("panel"))
         };
-        frame.render_widget(Block::new().bg(bg), rect);
+        let band = Rect::new(rect.x - row.extend, rect.y, rect.width + row.extend * 2, 1);
+        frame.render_widget(Block::new().bg(bg), band);
         frame.render_widget(palette.line(&row.line.spans).bg(bg), rect);
         let covered = |x: u16| {
             row.selection.as_ref().is_some_and(|r| r.contains(&x))

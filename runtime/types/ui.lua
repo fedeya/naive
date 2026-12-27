@@ -20,6 +20,7 @@
 ---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
 
 ---@class Naive.StyledLine
+---@field extend? integer Extend the document row background into each side margin.
 ---@field suffix? Naive.Span Visible after the final wrap when returned by document decoration.
 ---@field prefix? string Structural prefix on a logical Markdown line.
 ---@field continuation? string Equal-width prefix after a soft break.
@@ -493,7 +494,8 @@
 ---@field position? fun(item: string, byte: integer): Naive.ReadingPosition? Translate the top of a conversation document to storage.
 ---@field restore? fun(saved: Naive.ReadingPosition): table?, boolean? Navigate on initial mount or defer with nil, true.
 ---@field margin? integer Symmetric horizontal inset in columns.
----@field prepare? fun(widths: integer[], draw: function) Called once per shared callback before mounting readers.
+---@field prepare? fun(widths: integer[], draw: function, views: {key: string, height: integer, saved?: integer, revision?: integer, history_revision?: integer}[]) Called once per shared callback before mounting readers.
+---@field search_pages? fun(from: Naive.DocumentPosition, backward?: boolean): (fun(): Naive.DocumentItem[]?, boolean, function)? Pages in search order, wrap flag and callback to include a matching page.
 ---@field search_folds? fun(): table<string,boolean>, table<string,string> Fold states to search and parent by item ID.
 ---@field cursorline? boolean Highlight the current display row in addition to the cursor cell. Defaults to false.
 ---@field on_link? fun(destination: string, row: Naive.DocumentRowPosition, column: integer) Handles clicks on inline destinations.
@@ -511,7 +513,7 @@
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
----@field document_state fun(key: string|Naive.ReaderId): {buffer: Naive.Document, follow: boolean, cursor?: Naive.DocumentPosition, anchor?: Naive.DocumentPosition, top?: Naive.DocumentPosition, width: integer, height: integer, rows: integer}?
+---@field document_state fun(key: string|Naive.ReaderId): {buffer: Naive.Document, follow: boolean, explicit: boolean, top_index?: integer, cursor?: Naive.DocumentPosition, anchor?: Naive.DocumentPosition, top?: Naive.DocumentPosition, width: integer, height: integer, rows: integer}?
 ---@field document_row fun(reader: string|Naive.ReaderId, target: string|Naive.DocumentPosition): {x: integer, y: integer, width: integer}?
 ---@field document_action fun(reader: string|Naive.ReaderId, run: fun(ctx: Naive.DocumentAction)): boolean, "stale"? Act on a reader from outside its mappings. False if it is not on screen or, with "stale", if it changed since the last frame.
 ---@field parts fun(entries: table[]): Naive.Parts

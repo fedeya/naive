@@ -84,6 +84,8 @@ pub(super) struct Item {
     pub folded: bool,
     pub foldable: bool,
     pub gap: u8,
+    pub padding_top: u8,
+    pub padding_bottom: u8,
     pub code: bool,
     pub end_byte: usize,
     pub expanded: Option<Box<SourceLine>>,
@@ -95,7 +97,7 @@ pub(super) struct Item {
 }
 
 impl Item {
-    /// Compare everything but the lines.
+    /// Compare content settings independently of decorative spacing.
     pub fn same_settings(&self, other: &Self) -> bool {
         let Self {
             id,
@@ -107,7 +109,9 @@ impl Item {
             has_media: _,
             folded,
             foldable,
-            gap,
+            gap: _,
+            padding_top: _,
+            padding_bottom: _,
             code,
             expanded,
             words,
@@ -121,7 +125,6 @@ impl Item {
             && *table == other.table
             && *folded == other.folded
             && *foldable == other.foldable
-            && *gap == other.gap
             && *code == other.code
             && *expanded == other.expanded
             && *words == other.words
@@ -171,6 +174,7 @@ pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
     t.set("parent", item.parent.as_deref())?;
     t.set("code", item.code)?;
     t.set("end_byte", item.end_byte)?;
+    t.set("line_count", item.lines.len())?;
     t.set("block", Block(item))?;
     Ok(t)
 }
@@ -190,6 +194,9 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         }
         return Ok(Rc::clone(&block.0));
     }
+    let gap = t.get::<Option<u8>>("gap")?.unwrap_or_default();
+    let padding_top = t.get::<Option<u8>>("padding_top")?.unwrap_or_default();
+    let padding_bottom = t.get::<Option<u8>>("padding_bottom")?.unwrap_or_default();
     if let Some(markdown) = t.get::<Option<mlua::LuaString>>("markdown_table")? {
         if t.contains_key("lines")?
             || t.contains_key("gutter")?
@@ -206,6 +213,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         {
             let old = &store.items[i];
             if old.parent == parent
+                && (old.gap, old.padding_top, old.padding_bottom)
+                    == (gap, padding_top, padding_bottom)
                 && old
                     .table
                     .as_ref()
@@ -217,7 +226,9 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         let (block, lines) = super::table::TableBlock::parse(&text)?;
         return Ok(Rc::new(Item {
             ready: None,
-            gap: 0,
+            gap,
+            padding_top,
+            padding_bottom,
             code: false,
             end_byte: 0,
             expanded: None,
@@ -358,7 +369,9 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         code: false,
         end_byte: 0,
         expanded,
-        gap: t.get::<Option<u8>>("gap")?.unwrap_or_default(),
+        gap,
+        padding_top,
+        padding_bottom,
         id: id(&t)?.into(),
         table: None,
         lines,

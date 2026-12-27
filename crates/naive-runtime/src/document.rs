@@ -429,7 +429,9 @@ impl Mount {
                 graphics: vec![],
                 background: None,
             };
-            if let Some(f) = &decorate
+            let mut extend = 0;
+            if i - base >= usize::from(p.item.gap)
+                && let Some(f) = &decorate
                 && let Some(style) = f.call::<Option<Table>>((
                     layout.point(lua, &layout.start(i))?,
                     bounds.width,
@@ -441,6 +443,10 @@ impl Mount {
                 {
                     line.spans.push(store::span(s)?)
                 }
+                extend = style
+                    .get::<Option<u16>>("extend")?
+                    .unwrap_or_default()
+                    .min(margin);
                 crate::workspace::placements(&style, &mut line)?;
             }
             let matches = reader
@@ -513,6 +519,7 @@ impl Mount {
                 cells,
             };
             view.rows.push(DocumentRow {
+                extend,
                 key: key(i),
                 line,
                 geometry,

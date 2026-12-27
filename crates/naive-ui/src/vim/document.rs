@@ -99,6 +99,7 @@ pub struct Document {
     mapping: Option<Box<Mapping>>,
     leading: Option<Arc<[CellInterval]>>,
     padding: usize,
+    trailing: usize,
     has_mapping: bool,
     segments: Vec<Segment>,
     line_count: usize,
@@ -469,13 +470,23 @@ impl Document {
         }
     }
 
+    /// Add an unmapped row below a finished leaf without changing its logical end.
+    pub fn append_filler(&mut self) {
+        assert!(self.segments.is_empty() && !self.rows.is_empty());
+        self.rows.push(self.bytes..self.bytes);
+        self.row_count += 1;
+        self.has_mapping = true;
+        self.leading.get_or_insert_with(Default::default);
+        self.trailing += 1;
+    }
+
     pub fn mapped_cells(&self, row: usize) -> Option<&Arc<[CellInterval]>> {
         if !self.has_mapping {
             return None;
         }
         if self.segments.is_empty() {
             let row = if self.leading.is_some() {
-                if row < self.padding {
+                if row < self.padding || row >= self.row_count - self.trailing {
                     return self.leading.as_ref();
                 }
                 row - self.padding
@@ -521,7 +532,9 @@ impl Document {
             return None;
         }
         let first = other.row(line.base);
-        let last = other.rows.partition_point(|r| r.start <= line.end()) - 1;
+        let last = other.rows[..other.row_count - other.trailing]
+            .partition_point(|r| r.start <= line.end())
+            - 1;
         self.rows.extend(
             other.rows[first..=last]
                 .iter()
@@ -649,7 +662,8 @@ impl Document {
         if let Some(m) = &self.mapping {
             return m.positions[p].unwrap_or_else(|| m.fallback[self.number(p)]);
         }
-        let last = self.rows.partition_point(|r| r.start <= p) - 1;
+        let last =
+            self.rows[..self.row_count - self.trailing].partition_point(|r| r.start <= p) - 1;
         if self.rows[last].is_empty() && last > self.padding && self.rows[last - 1].start == p {
             self.rows.partition_point(|r| r.start < p)
         } else {
@@ -820,6 +834,23 @@ mod tests {
             target: Target::Primitive(name.into()),
             ..ModalAction::new(Op::Move)
         }
+    }
+
+    #[test]
+    fn padding_stays_outside_wrapped_text_and_reused_lines() {
+        let mut doc = Document::default();
+        doc.append("abcd".into(), 2);
+        doc.prepend_filler();
+        doc.append_filler();
+        assert_eq!(doc.rows(), 4);
+        assert_eq!(doc.position(0), (1, 0));
+        assert_eq!(doc.position(4), (2, 4));
+        assert_eq!(doc.row_stop(2, 1, true, usize::MAX), 2);
+        assert_eq!(doc.row_stop(1, 1, false, usize::MAX), 1);
+        let mut next = Document::default();
+        next.append_indexed(&doc, 0).unwrap();
+        assert_eq!(next.rows(), 2);
+        assert_eq!(next.text(0), "abcd");
     }
 
     #[test]

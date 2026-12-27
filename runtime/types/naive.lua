@@ -355,6 +355,9 @@
 
 ---@class Naive.DocumentItem
 ---@field gap? integer Empty display rows above the item.
+---@field padding_top? integer Decorated rows before the first line.
+---@field padding_bottom? integer Decorated rows after the last line.
+---@field line_count? integer Number of logical lines in a prepared item.
 ---@field expanded? Naive.Span[] Open header replacing the closed header and its preview lines.
 ---@field resolve? fun(): Naive.DocumentItem Supply the item lazily with the same ID and parent.
 ---@field end_byte? integer Exclusive source byte after a prepared Markdown block.
@@ -424,6 +427,7 @@
 ---@class Naive.ReaderActions
 ---@field id Naive.ReaderId
 ---@field follow fun(self: Naive.ReaderActions, enabled?: boolean): boolean
+---@field jump fun(self: Naive.ReaderActions, item: string) Move to the start of an item on the next mount.
 ---@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition, opts?: {extend?: boolean, center?: boolean}) Extend keeps the selection. Center applies when the row is offscreen.
 ---@field highlight fun(self: Naive.ReaderActions, query?: string, opts?: Naive.HighlightOptions) Mark the matches of a query, or nil to clear them.
 ---@field save fun(self: Naive.ReaderActions): Naive.SavedView

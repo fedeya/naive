@@ -344,6 +344,7 @@ pub struct DocumentView {
 
 #[derive(Clone)]
 pub struct DocumentRow {
+    pub extend: u16,
     pub key: ItemId,
     pub line: Line,
     pub selection: Option<std::ops::Range<u16>>,

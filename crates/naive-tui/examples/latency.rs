@@ -25,6 +25,33 @@ const PROSE: &str = "## Findings\n\nThe **renderer** shares finished rows betwee
 | Step | Cost |\n|---|---|\n| wrap | linear |\n| paint | constant |\n\n\
 ```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n";
 
+fn rich_history(session: usize) -> Vec<HistoricalTurn> {
+    (0..100)
+        .map(|n| HistoricalTurn {
+            duration_ms: None,
+            prompt: format!("Session {session}, question {n}"),
+            items: vec![
+                ItemSnapshot {
+                    id: format!("shell-{n}"),
+                    info: ItemInfo {
+                        kind: "command".into(),
+                        status: ItemStatus::Completed,
+                        title: "Shell   cargo test".into(),
+                        data: serde_json::json!({"command": "cargo test"}).into(),
+                    },
+                    text: Some("test passed\n".repeat(30)),
+                },
+                ItemSnapshot {
+                    id: format!("reply-{n}"),
+                    info: ItemInfo::message(ItemStatus::Completed),
+                    text: Some(format!("{}End of {session}/{n}", PROSE.repeat(10 + n % 19))),
+                },
+            ],
+            outcome: Outcome::Completed,
+        })
+        .collect()
+}
+
 fn history(session: usize) -> Vec<HistoricalTurn> {
     let tool = |id: String, kind: &str, text: String| ItemSnapshot {
         id,
@@ -139,6 +166,10 @@ impl Bench {
     }
 
     fn load(&mut self, n: usize) {
+        self.install(n, history(n));
+    }
+
+    fn install(&mut self, n: usize, turns: Vec<HistoricalTurn>) {
         let session = self.app.sessions()[n].id;
         self.app.load_history(session);
         let event = AgentEvent::History {
@@ -148,7 +179,7 @@ impl Bench {
                 provider: "claude".into(),
                 native_id: n.to_string(),
             },
-            result: Ok(history(n)),
+            result: Ok(turns),
         };
         self.runtime.update(&mut self.app, Msg::Agent(event));
     }
@@ -156,7 +187,9 @@ impl Bench {
     fn frame(&mut self) {
         self.tui.draw(&mut self.app, &mut self.runtime);
         let picture = self.tui.pictures().borrow().clone();
-        self.painter.paint(&picture, SIZE).unwrap();
+        self.painter
+            .paint(&picture, picture.buffer().area.as_size())
+            .unwrap();
     }
 
     /// Handle everything already queued, like the host does.
@@ -259,9 +292,62 @@ macro_rules! measure {
     }};
 }
 
+async fn rich() {
+    let mut samples = [vec![], vec![], vec![], vec![]];
+    for _ in 0..7 {
+        let mut b = Bench::new(2);
+        b.settle().await;
+        b.install(0, rich_history(0));
+        let start = Instant::now();
+        b.frame();
+        samples[0].push(start.elapsed());
+        let screen = |b: &Bench| {
+            b.tui
+                .pictures()
+                .borrow()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+        };
+        let first = screen(&b);
+        b.install(1, rich_history(1));
+        let id = b.app.sessions()[1].id;
+        let start = Instant::now();
+        b.runtime
+            .update(&mut b.app, Msg::Command(Command::Focus(id)));
+        b.frame();
+        samples[1].push(start.elapsed());
+        let second = screen(&b);
+        assert!(
+            first.contains("End of 0/99") && second.contains("End of 1/99"),
+            "{second}"
+        );
+        let start = Instant::now();
+        b.wheel(MouseEventKind::ScrollUp).await;
+        samples[2].push(start.elapsed());
+        assert!(!screen(&b).contains("End of 1/99"));
+        let start = Instant::now();
+        b.event(Event::Resize(120, 40)).await;
+        samples[3].push(start.elapsed());
+        assert_eq!(b.tui.pictures().borrow().buffer().area.width, 120);
+    }
+    for (label, mut times) in ["open", "switch", "wheel", "resize"]
+        .into_iter()
+        .zip(samples)
+    {
+        times.sort();
+        println!("{label} median {:?} samples {times:?}", times[3]);
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     if let Some(count) = std::env::args().nth(1) {
+        if count == "rich" {
+            return rich().await;
+        }
         let mut b = Bench::new(count.parse().unwrap());
         b.settle().await;
         let choices = (0..24)

@@ -212,7 +212,7 @@ return function(lent, entry_for)
     local frame = find(key)
     if frame then
       local reader = frame.reader
-      return { buffer = frame.buffer, follow = reader.follow, top = position(reader.top),
+      return { buffer = frame.buffer, explicit = reader.explicit, top_index = reader.top and reader.top.index, follow = reader.follow, top = position(reader.top),
         cursor = position(reader.cursor), anchor = position(reader.anchor), rows = reader.rows, width = frame.width, height = frame.height }
     end
   end
@@ -258,6 +258,58 @@ return function(lent, entry_for)
     slot.restoring = frame.restoring and buffer or nil
     slot.ids[buffer] = slot.ids[buffer] or {}
     slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
+  end
+
+  local function search_pages(next_page, view, opts, query, from, frame, cell)
+    local left = opts.count or 1
+    local search = { backward = opts.backward, case = opts.case, wrap = false }
+    local seen = {}
+    for items, wrapped, select_page in next_page do
+      if wrapped and opts.wrap == false then break end
+      if #items > 0 then
+        local store, folds, parents = lent.document_store(), {}, {}
+        store:replace(items)
+        for _, item in ipairs(items) do
+          if item.parent then folds[item.parent], parents[item.id] = false, item.parent end
+        end
+        local page = lent.mount_reader(store, nil, { width = frame.width, height = frame.height,
+          cell = cell, navigate = { folds = folds } })
+        if not from then
+          local a, z = page:bounds(items[1].id, 0)
+          from = opts.backward and z or a
+          from.gap = opts.backward and "after" or "before"
+        end
+        while true do
+          local match = page:search(query, search, from)
+          if not match then break end
+          if wrapped and seen[1] and same(match, seen[1].match) then
+            local result = seen[(left - 1) % #seen + 1]
+            result.match.wrapped = true
+            result.select()
+            return result.match
+          end
+          match.wrapped = wrapped
+          if not view:first(match.item) then
+            match.open = {}
+            local id = parents[match.item]
+            while id do match.open[id], id = false, parents[id] end
+          end
+          if left == 1 then
+            select_page()
+            return match
+          end
+          seen[#seen + 1] = { match = match, select = select_page }
+          left, from = left - 1, match
+        end
+        from = nil
+      end
+    end
+    if #seen > 0 and opts.wrap ~= false then
+      local result = seen[(left - 1) % #seen + 1]
+      result.match.wrapped = true
+      result.select()
+      return result.match
+    end
   end
 
   function mount(node, host, key, opts)
@@ -374,6 +426,11 @@ return function(lent, entry_for)
       end
       function doc:find(query, opts)
         assert(valid(), "stale document")
+        if node.search_pages and ctx.mode ~= "o" then
+          local from = opts and opts.from or reader.cursor
+          local pages = node.search_pages(from, opts and opts.backward)
+          if pages then return search_pages(pages, view, opts or {}, query, from, frame, opts_cell) end
+        end
         if node.search_folds and ctx.mode ~= "o" then
           local folds, parents = node.search_folds()
           if next(folds) then
@@ -402,6 +459,9 @@ return function(lent, entry_for)
         assert(valid() and lent.pending(), "expected an active reader action")
         if not updates[ctx] then updates[ctx] = { reader = view, live = live } end
         return updates[ctx]
+      end
+      function access:jump(item)
+        writable().destination = { item = id(item) }
       end
       function access:move(pos, opts)
         local change = writable()
