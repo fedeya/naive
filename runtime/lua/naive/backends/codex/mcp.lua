@@ -7,8 +7,9 @@ local statuses = { inProgress = "running", completed = "completed", failed = "fa
 
 ---@param item Naive.CodexItem
 ---@param data table
+---@param thumbnail? Naive.MakeThumbnail
 ---@return string?
-local function output(item, data)
+local function output(item, data, thumbnail)
   if type(item.error) == "table" and type(item.error.message) == "string" then
     return item.error.message
   end
@@ -16,7 +17,7 @@ local function output(item, data)
   if type(result) ~= "table" then return nil end
   local parts = {}
   if worker.json.is_array(result.content) then
-    local add = images.tool()
+    local add = images.tool(thumbnail)
     for index, block in ipairs(result.content) do
       if type(block) == "table" then
         if block.type == "text" and type(block.text) == "string" then
@@ -35,8 +36,9 @@ local function output(item, data)
 end
 
 ---@param item Naive.CodexItem
+---@param thumbnail? Naive.MakeThumbnail
 ---@return Naive.ItemSnapshot?
-return function(item)
+return function(item, thumbnail)
   if type(item.id) ~= "string" or not item.id:find("%S") then return nil end
   if type(item.server) ~= "string" or type(item.tool) ~= "string" then return nil end
   local status = statuses[item.status]
@@ -44,7 +46,7 @@ return function(item)
   local data = { server = item.server, tool = item.tool, input = item.arguments, duration_ms = item.durationMs }
   local snapshot = {
     id = item.id, kind = "tool", status = status, title = item.server .. " · " .. item.tool,
-    text = output(item, data), data = data,
+    text = output(item, data, thumbnail), data = data,
   }
   return item.server == "naive" and session(snapshot, item.arguments) or snapshot
 end

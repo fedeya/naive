@@ -73,10 +73,10 @@ return {
   connect = function()
     local files, logs = {}, {}
     local images = require("naive.backends.images")
-    worker.message_data = function(text, cwd) return images.message(text, cwd, false) end
+    worker.message_data = function(text, cwd, _, thumbnail) return images.message(text, cwd, false, thumbnail) end
     return {
       submit = function() error("Local session previews cannot submit") end,
-      history = function(id, done, cursor, limit, cwd)
+      history = function(id, done, cursor, limit, cwd, _, thumbnail)
         local provider = worker.threads[id]
         if not provider then return done(nil, "Only the selected session has history") end
         assert(id:match("^[%w-]+$"), "Invalid thread ID")
@@ -84,7 +84,7 @@ return {
           local root = home("CLAUDE_CONFIG_DIR", "/.claude")
           files[id] = files[id] or locate(root .. "/projects", 1, id .. ".jsonl")
           assert(files[id], "Local Claude Code transcript not found")
-          return done(require("naive.backends.claude.history").read(files[id], cursor, limit))
+          return done(require("naive.backends.claude.history").read(files[id], cursor, limit, thumbnail))
         end
         assert(provider == "codex", "No offline reader for " .. provider)
         if not logs[id] then
@@ -97,7 +97,7 @@ return {
         local stop = tonumber(cursor) or #log
         local first = limit == 0 and 1 or math.max(1, stop - limit + 1)
         local decode = require("naive.backends.codex.history").decode
-        for i = first, stop do page[#page + 1] = assert(decode(log[i], cwd)) end
+        for i = first, stop do page[#page + 1] = assert(decode(log[i], cwd, nil, thumbnail)) end
         done(page, nil, first > 1 and tostring(first - 1) or nil)
       end,
     }

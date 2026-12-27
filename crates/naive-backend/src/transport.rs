@@ -19,7 +19,7 @@ use tokio::{
 };
 
 use crate::{
-    Provider, Registry,
+    ImageProofs, Provider, Registry,
     process::Processes,
     protocol::{Output, Protocol},
     runtimepath::Sources,
@@ -34,13 +34,47 @@ pub enum Event {
     Disconnected(String, String),
 }
 
+#[derive(Clone)]
+enum Events {
+    Local(mpsc::Sender<Event>),
+    Agent(mpsc::Sender<(Event, ImageProofs)>),
+}
+
+impl Events {
+    async fn send(&self, event: Event, images: ImageProofs) -> Result<(), ()> {
+        match self {
+            Self::Local(out) => out.send(event).await.map_err(|_| ()),
+            Self::Agent(out) => out.send((event, images)).await.map_err(|_| ()),
+        }
+    }
+
+    async fn closed(&self) {
+        match self {
+            Self::Local(out) => out.closed().await,
+            Self::Agent(out) => out.closed().await,
+        }
+    }
+
+    fn disconnected(&self, name: String, reason: String) {
+        let event = Event::Disconnected(name, reason);
+        match self {
+            Self::Local(out) => {
+                let _ = out.blocking_send(event);
+            }
+            Self::Agent(out) => {
+                let _ = out.blocking_send((event, ImageProofs::default()));
+            }
+        }
+    }
+}
+
 pub struct Host {
     pub registry: Registry,
     sources: Sources,
     workers: HashMap<String, mpsc::Sender<Action>>,
     retiring: watch::Sender<bool>,
     shutdown: Vec<oneshot::Receiver<()>>,
-    events: mpsc::Sender<Event>,
+    events: Events,
 }
 
 /// Report an action that could not reach its agent.
@@ -72,17 +106,23 @@ pub fn failure(action: Action, reason: String) -> Box<AgentEvent> {
 impl Host {
     pub fn new(registry: Registry) -> (Self, mpsc::Receiver<Event>) {
         let (events, rx) = mpsc::channel(256);
-        (
-            Self {
-                registry,
-                sources: Sources::default(),
-                workers: HashMap::new(),
-                retiring: watch::Sender::new(false),
-                shutdown: vec![],
-                events,
-            },
-            rx,
-        )
+        (Self::start(registry, Events::Local(events)), rx)
+    }
+
+    pub fn with_images(registry: Registry) -> (Self, mpsc::Receiver<(Event, ImageProofs)>) {
+        let (events, rx) = mpsc::channel(256);
+        (Self::start(registry, Events::Agent(events)), rx)
+    }
+
+    fn start(registry: Registry, events: Events) -> Self {
+        Self {
+            registry,
+            sources: Sources::default(),
+            workers: HashMap::new(),
+            retiring: watch::Sender::new(false),
+            shutdown: vec![],
+            events,
+        }
     }
 
     pub fn send(&mut self, name: &str, action: Action) -> Result<(), Box<AgentEvent>> {
@@ -146,7 +186,7 @@ impl Host {
                         .and_then(|rt| rt.block_on(run(&provider, inbox, &events, sources)));
                     if let Err(error) = result {
                         let reason = format!("{} · {error} · Restart Naive", provider.name);
-                        let _ = events.blocking_send(Event::Disconnected(provider.name, reason));
+                        events.disconnected(provider.name, reason);
                     }
                     let _ = done.send(());
                 });
@@ -182,15 +222,16 @@ struct Inbox {
 async fn run(
     provider: &Provider,
     inbox: Inbox,
-    events: &mpsc::Sender<Event>,
+    events: &Events,
     sources: Sources,
 ) -> io::Result<()> {
-    let mut protocol = Protocol::tracked(provider, sources).map_err(lua_error)?;
+    let mut protocol = Protocol::tracked(provider, sources, matches!(events, Events::Agent(_)))
+        .map_err(lua_error)?;
     if events
-        .send(Event::Capabilities(
-            provider.name.clone(),
-            protocol.capabilities,
-        ))
+        .send(
+            Event::Capabilities(provider.name.clone(), protocol.capabilities),
+            ImageProofs::default(),
+        )
         .await
         .is_err()
     {
@@ -242,7 +283,7 @@ async fn communicate(
     mut pipes: Option<Pipes>,
     processes: &mut Processes,
     mut inbox: Inbox,
-    events: &mpsc::Sender<Event>,
+    events: &Events,
 ) -> io::Result<()> {
     let mut pending = BTreeMap::new();
     let mut output = protocol.drain();
@@ -255,14 +296,23 @@ async fn communicate(
         }
         for item in output {
             match item {
+                Output::Illustrated(event, images) => {
+                    if events.send(Event::Agent(event), images).await.is_err() {
+                        return Ok(());
+                    }
+                }
                 Output::Event(event) => {
-                    if events.send(Event::Agent(event)).await.is_err() {
+                    if events
+                        .send(Event::Agent(event), ImageProofs::default())
+                        .await
+                        .is_err()
+                    {
                         return Ok(());
                     }
                 }
                 Output::Options(options) => {
                     let event = Event::Options(name.to_owned(), options);
-                    if events.send(event).await.is_err() {
+                    if events.send(event, ImageProofs::default()).await.is_err() {
                         return Ok(());
                     }
                 }

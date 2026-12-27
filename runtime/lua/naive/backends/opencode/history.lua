@@ -33,8 +33,8 @@ local function tool(part)
   }
 end
 
-local function decode(messages)
-  local state = { turns = {}, program = "opencode" }
+local function decode(messages, thumbnail)
+  local state = { turns = {}, program = "opencode", thumbnail = thumbnail }
   for i = #messages, 1, -1 do
     local message = messages[i]
     if message.type == "user" then
@@ -74,7 +74,7 @@ local function decode(messages)
   return state.turns
 end
 
-return function(id, done, before, limit, cwd, fallback)
+return function(id, done, before, limit, cwd, fallback, thumbnail)
   local boundary = before and json.decode(before) or {}
   local skip = boundary.after
   local messages, seen, prompts = {}, {}, 0
@@ -82,7 +82,7 @@ return function(id, done, before, limit, cwd, fallback)
 
   local function finish(older)
     if skip then return done(nil, "OpenCode history changed while paging") end
-    local ok, turns = pcall(decode, messages)
+    local ok, turns = pcall(decode, messages, thumbnail)
     if not ok then return done(nil, "Invalid OpenCode message history") end
     done(turns, nil, older and json.encode(older))
   end

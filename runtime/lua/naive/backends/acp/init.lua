@@ -321,8 +321,8 @@ local function connect(agent, flags)
     run:resolved(request)
   end
 
-  local function replay(id, done, cwd)
-    local state = { id = id, turns = {}, is_instructions = agent.is_instructions }
+  local function replay(id, done, cwd, thumbnail)
+    local state = { id = id, turns = {}, thumbnail = thumbnail, is_instructions = agent.is_instructions }
     start(state, cwd, id, nil, function()
       close(state, cleanup)
       transcript.flush(state)
@@ -333,10 +333,10 @@ local function connect(agent, flags)
     end)
   end
 
-  function api.history(id, done, cursor, limit, cwd)
+  function api.history(id, done, cursor, limit, cwd, _, thumbnail)
     if not cwd then return done(nil, name .. " requires a UTF-8 project path") end
-    if not agent.history then return replay(id, done, cwd) end
-    agent.history(id, done, cursor, limit, cwd, function() replay(id, done, cwd) end)
+    if not agent.history then return replay(id, done, cwd, thumbnail) end
+    agent.history(id, done, cursor, limit, cwd, function() replay(id, done, cwd, thumbnail) end, thumbnail)
   end
 
   function api.steer(run, text, done)

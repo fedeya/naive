@@ -88,7 +88,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `retire()` | Optional. Called once when a shared host retires after a crash or replacement. Release idle resources such as thread subscriptions or cached shell processes. Finish outstanding work, including queued actions and approvals. A reused host skips this callback. |
 | `submit(run, text, cwd, native_id, options, integration)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. `options` maps each [session option](#session-options) to its value. |
 | `options(publish)` | Optional. Call `publish(specs)` with the [session options](#session-options). Runs once when the connection is ready. |
-| `history(native_id, done, cursor, limit, cwd, follow)` | `cwd` is the session directory, or nil for a non-UTF-8 path. Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
+| `history(native_id, done, cursor, limit, cwd, follow, thumbnail)` | `cwd` is the session directory, or nil for a non-UTF-8 path. Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
 | `steer(run, text, done)` | Add input to this running turn. Call `done()` once on acceptance or `done(reason)` on rejection. Naive shows the pending message immediately and updates its status in place. |
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id, text)` | Deliver the selected action and optional text to the original request and call `run:resolved(request_id)` when settled. |
@@ -259,6 +259,27 @@ Naive enables `features.default_mode_request_user_input` when starting or resumi
 
 The default `<leader>ay` and `n` shortcuts select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
 
+### Image previews
+
+Use the same function for all callbacks of a turn. Call it with a dot, as in `run.thumbnail(source)`. A plugin can pass the function to a helper without passing the run.
+
+```lua
+local function chart(thumbnail, png)
+  local picture = thumbnail { bytes = png }
+  return { id = "plot", kind = "tool", title = "Plot", status = "completed",
+    data = { chart = picture } }
+end
+
+run:item(chart(run.thumbnail, png))
+```
+
+A source accepts raw `bytes`, a `base64` string or a file `path`. Invalid or unavailable images return `nil`. The same API is available in local and preview hosts. In `history`, use the seventh argument until calling `done`. A live turn joined from history gets its own function. Build its items inside the join callback. The optional `naive.message_data(text, cwd, restored, thumbnail)` hook gets the matching function for final messages and restored messages.
+
+Keep the returned table intact in item, request or signal data. It can be nested or used more than once. The agent host checks the table and its fields against the creating operation on every emission. A key, a JSON copy and a replayed turn cannot authorize a transfer. The function returns `nil` after `run:finish` or `done`. Closing stops new image offers while already queued events can still send their verified images. Older plugins can continue using `naive.thumbnail(source)` with the original table while the preview stays hot. The original legacy table can be shared across callbacks and operations in the same worker. This function has no turn identity and cannot reserve or regenerate an evicted image.
+
+The host keeps up to 128 recent creation records per operation and 128 for the legacy function per worker. Each event can offer up to 64 distinct images at a time. Complete PNGs share the 32 MiB preview cache (128 entries) and can survive eviction in a separate 16 MiB reserve (128 entries per process). Reduced previews can be rebuilt on a client cache miss from the 64 MiB source cache. Offers can pin at most 48 MiB of sources, leaving space for another input. Under pressure a preview may fall back to color samples. No image payloads or creation records are added to history.
+When a workspace reconnects, the same host can resend hot images from a live turn, including items emitted with no client attached. It keeps at most 128 weak references to hot previews for current items and pending requests across turns. Replacement, resolution or forgetting a turn invalidates the corresponding reference. Each image is sent once on adoption without a cache query or regeneration. A new process cannot reconstruct those references from saved JSON. Older hosts keep their original behavior. Workspace eviction and the network protocol are unchanged.
+
 ### Processes
 
 Some agents need one process per conversation. Leave out `command` and start them from any handler or callback with `naive.spawn(command, opts)`.
@@ -281,7 +302,7 @@ For example, a plugin can read a PNG from Git without writing a temporary file.
 ```lua
 local result = naive.system({ "git", "-C", cwd, "show", "HEAD:logo.png" })
 if result.code == 0 then
-  return naive.thumbnail { bytes = result.stdout }
+  return run.thumbnail { bytes = result.stdout }
 end
 ```
 

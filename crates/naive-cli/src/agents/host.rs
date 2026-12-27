@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use naive_backend::{Event, Host, Registry};
+use naive_backend::{Event, Host, ImageProofs, Registry};
 use naive_client::{
     Action, AgentEvent, Capabilities, Change, LiveTurn, OptionSpec, Outcome, RunId, Uuid,
 };
@@ -51,7 +51,7 @@ async fn host(
         .prefix("naive-")
         .tempdir_in("/tmp")?;
     let (mcp, calls) = naive_mcp::Server::start(dir.path())?;
-    let (host, events) = Host::new(Registry::from(Vec::new()));
+    let (host, events) = Host::with_images(Registry::from(Vec::new()));
     let mut agents = Agents::new(host, mcp, data);
     let result = tokio::select! {
         result = shutdown => result,
@@ -73,6 +73,13 @@ struct Client {
     /// Encoded replies.
     out: mpsc::Sender<Encoded>,
     requests: mpsc::Receiver<Request>,
+    writer: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.writer.abort();
+    }
 }
 
 #[derive(PartialEq)]
@@ -90,6 +97,7 @@ struct Agents {
     data: PathBuf,
     reservations: HashMap<RunId, std::fs::File>,
     live: HashMap<RunId, LiveTurn>,
+    images: naive_backend::TurnImages,
     capabilities: HashMap<String, Capabilities>,
     options: HashMap<String, Vec<OptionSpec>>,
     client: Option<Client>,
@@ -114,6 +122,7 @@ impl Agents {
             data,
             reservations: HashMap::new(),
             live: HashMap::new(),
+            images: Default::default(),
             capabilities: HashMap::new(),
             options: HashMap::new(),
             client: None,
@@ -130,7 +139,7 @@ impl Agents {
     async fn run(
         &mut self,
         listener: &UnixListener,
-        mut events: mpsc::Receiver<Event>,
+        mut events: mpsc::Receiver<(Event, ImageProofs)>,
         mut calls: mpsc::Receiver<Call>,
     ) {
         let mut incoming = std::pin::pin!(hello(listener));
@@ -163,7 +172,7 @@ impl Agents {
                     Some(request) => self.request(request).await,
                     None => self.detach(),
                 },
-                Some(event) = events.recv() => self.event(event).await,
+                Some((event, images)) = events.recv() => self.event(event, images).await,
                 Some(call) = calls.recv() => self.call(call).await,
                 () = sleep_until(self.waiting), if !attached && !busy => return,
             }
@@ -175,9 +184,13 @@ impl Agents {
         let (out, replies) = mpsc::channel(256);
         let (tx, requests) = mpsc::channel(64);
         let (answers, cached) = mpsc::channel(1);
-        tokio::spawn(write(output, replies, cached));
+        let writer = tokio::spawn(write(output, replies, cached));
         tokio::spawn(read(input, tx, answers));
-        self.client = Some(Client { out, requests });
+        self.client = Some(Client {
+            out,
+            requests,
+            writer,
+        });
         match self.role {
             Role::Starting => self.role = Role::Current,
             Role::Parked => {
@@ -199,8 +212,9 @@ impl Agents {
         }
         let mut sent = HashSet::new();
         for (run, turn) in std::mem::take(&mut self.live) {
+            let proofs = self.images.for_turn(&turn);
             let reply = Reply::Turn(self.slots.uuid(run.session), Box::new(turn));
-            let mut encoded = encode(&reply);
+            let mut encoded = encode_with(&reply, proofs);
             encoded.images.retain(|key| sent.insert(key.clone()));
             self.write(encoded).await;
             if let Reply::Turn(_, turn) = reply {
@@ -268,6 +282,7 @@ impl Agents {
                 if let Action::Submit(submission) = &action {
                     self.next = self.next.max(index + 1);
                     let turn = LiveTurn::submitted(provider.clone(), submission);
+                    self.images.forget(run);
                     self.live.insert(run, turn);
                     match naive_store::reserve_turn(&self.data, self.slots.uuid(session)) {
                         Ok(file) => {
@@ -298,13 +313,14 @@ impl Agents {
             Request::Forget(session, index) => {
                 let session = self.slots.id(session);
                 let run = RunId { session, index };
+                self.images.forget(run);
                 self.live.remove(&run);
                 self.reservations.remove(&run);
             }
         }
     }
 
-    async fn event(&mut self, event: Event) {
+    async fn event(&mut self, event: Event, images: ImageProofs) {
         match event {
             Event::Capabilities(name, capabilities) => {
                 self.capabilities.insert(name.clone(), capabilities);
@@ -314,7 +330,7 @@ impl Agents {
                 self.options.insert(name.clone(), options.clone());
                 self.send(Reply::Options(name, options)).await;
             }
-            Event::Agent(event) => self.agent(event).await,
+            Event::Agent(event) => self.publish(event, images).await,
             Event::Disconnected(name, reason) => {
                 let lost: Vec<_> = self
                     .live
@@ -332,8 +348,19 @@ impl Agents {
     }
 
     async fn agent(&mut self, event: AgentEvent) {
+        self.publish(event, ImageProofs::default()).await;
+    }
+
+    async fn publish(&mut self, event: AgentEvent, images: ImageProofs) {
+        if let AgentEvent::Turn { run, change, .. } = &event {
+            if matches!(change, Change::Joined(..)) {
+                self.images.forget(*run);
+            } else if self.live.get(run).is_some_and(|t| t.outcome.is_none()) {
+                self.images.record(*run, change, &images);
+            }
+        }
         let reply = Reply::Agent(self.slots.uuid(event.session()), event);
-        let encoded = self.client.is_some().then(|| encode(&reply));
+        let encoded = self.client.is_some().then(|| encode_with(&reply, images));
         let Reply::Agent(_, event) = reply else {
             unreachable!()
         };
@@ -392,28 +419,33 @@ async fn hello(listener: &UnixListener) -> io::Result<(UnixStream, Request)> {
 }
 
 struct Encoded {
+    proofs: ImageProofs,
     json: Vec<u8>,
     images: Vec<String>,
     session: Option<Uuid>,
 }
 
 fn encode(reply: &Reply) -> Encoded {
-    fn collect(value: &Value, keys: &mut Vec<String>) {
+    encode_with(reply, ImageProofs::default())
+}
+
+fn encode_with(reply: &Reply, proofs: ImageProofs) -> Encoded {
+    fn collect(value: &Value, keys: &mut Vec<String>, proofs: &ImageProofs) {
         match value {
             Value::Object(map) => {
                 if let Some(Value::String(key)) = map.get("graphic")
                     && !keys.contains(key)
-                    && naive_backend::graphic(key).is_some()
+                    && (proofs.contains(key) || naive_backend::can_export_image(key))
                 {
                     keys.push(key.clone());
                 }
                 for child in map.values() {
-                    collect(child, keys);
+                    collect(child, keys, proofs);
                 }
             }
             Value::Array(array) => {
                 for child in array {
-                    collect(child, keys);
+                    collect(child, keys, proofs);
                 }
             }
             _ => {}
@@ -423,28 +455,30 @@ fn encode(reply: &Reply) -> Encoded {
     match reply {
         Reply::Turn(_, turn) => {
             for data in turn.data() {
-                collect(data, &mut images);
+                collect(data, &mut images, &proofs);
             }
+            images.retain(|key| proofs.contains(key));
         }
         Reply::Agent(_, event) => match event {
             AgentEvent::Turn { change, .. } => match change {
-                Change::Item(item) => collect(&item.info.data, &mut images),
-                Change::Requested(request) => collect(&request.data, &mut images),
+                Change::Item(item) => collect(&item.info.data, &mut images, &proofs),
+                Change::Requested(request) => collect(&request.data, &mut images, &proofs),
                 _ => {}
             },
             AgentEvent::History {
                 result: Ok(turns), ..
             } => {
                 for item in turns.iter().flat_map(|turn| &turn.items) {
-                    collect(&item.info.data, &mut images);
+                    collect(&item.info.data, &mut images, &proofs);
                 }
             }
-            AgentEvent::Signal { data, .. } => collect(data, &mut images),
+            AgentEvent::Signal { data, .. } => collect(data, &mut images, &proofs),
             _ => {}
         },
         _ => {}
     }
     Encoded {
+        proofs,
         session: reply.live_session(),
         json: serde_json::to_vec(reply).expect("replies only have string keys"),
         images,
@@ -466,6 +500,24 @@ struct Replies {
 }
 
 impl Queue {
+    async fn wait_for_image<T>(
+        &mut self,
+        out: &mut (impl AsyncWrite + Unpin),
+        session: Uuid,
+        work: impl Future<Output = io::Result<T>>,
+    ) -> io::Result<T> {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut work => return result,
+                Some(event) = self.control(session, true) => {
+                    protocol::send_encoded(out, &event.json).await?;
+                }
+            }
+        }
+    }
+
     async fn next(&mut self) -> Option<Encoded> {
         match self.held.pop_front() {
             Some(reply) => Some(reply),
@@ -545,13 +597,29 @@ impl Replies {
         out: &mut (impl AsyncWrite + Unpin),
         mut reply: Encoded,
     ) -> io::Result<()> {
+        let mut offers = reply.proofs.offers(&reply.images);
+        reply
+            .images
+            .retain(|key| offers.contains(key) || naive_backend::can_export_image(key));
         if let Some(session) = reply.session
             && !reply.images.is_empty()
         {
             self.check(out, session, &mut reply.images).await?;
+            offers.retain(&reply.images);
         }
         for key in reply.images {
-            let Some(image) = naive_backend::export_image(&key) else {
+            let image = if let Some(session) = reply.session
+                && offers.contains(&key)
+            {
+                self.queue
+                    .wait_for_image(out, session, offers.image(&key))
+                    .await?
+            } else if offers.contains(&key) {
+                offers.image(&key).await?
+            } else {
+                naive_backend::export_image(&key)
+            };
+            let Some(image) = image else {
                 continue;
             };
             let data = [
@@ -577,6 +645,7 @@ impl Replies {
                     out.write_all(part).await?;
                 }
             }
+            offers.release(&key);
         }
         protocol::send_encoded(out, &reply.json).await
     }
@@ -901,6 +970,148 @@ mod tests {
         });
         result.unwrap();
         assert_eq!(keys, ["a"]);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_image_allows_other_sessions_to_progress_until_it_is_ready() {
+        let first = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        let (tx, incoming) = mpsc::channel(8);
+        let mut queue = Queue {
+            incoming,
+            held: VecDeque::new(),
+        };
+        let mut slots = Slots::default();
+        for owner in [first, other, other, other] {
+            let id = RunId::session(slots.id(owner));
+            tx.try_send(encode(&Reply::Agent(
+                owner,
+                AgentEvent::turn(id, Change::Notice("notice".into())),
+            )))
+            .unwrap();
+        }
+        let mut bytes = Vec::new();
+        let mut polls = 0;
+        let work = std::future::poll_fn(|_| {
+            polls += 1;
+            if polls == 3 {
+                std::task::Poll::Ready(Ok(()))
+            } else {
+                std::task::Poll::Pending
+            }
+        });
+        queue.wait_for_image(&mut bytes, first, work).await.unwrap();
+        let mut frames = bytes.as_slice();
+        for _ in 0..2 {
+            assert!(
+                matches!(protocol::receive(&mut frames, protocol::AGENTS).await.unwrap(), Some(Reply::Agent(id,_)) if id == other)
+            );
+        }
+        assert!(frames.is_empty());
+        assert_eq!(queue.next().await.unwrap().session, Some(first));
+        assert_eq!(queue.next().await.unwrap().session, Some(other));
+    }
+
+    #[tokio::test]
+    async fn adoption_keeps_images_created_by_the_live_turn_without_a_client() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = temp.path();
+        std::fs::create_dir(dir.join("sessions")).unwrap();
+        for width in 90..93 {
+            image::RgbImage::new(width, 7)
+                .save(dir.join(format!("{width}.png")))
+                .unwrap();
+        }
+        std::fs::write(dir.join("sample.lua"), r#"
+            return { connect = function() return {
+                submit = function(run, _, cwd)
+                    run:started("thread")
+                    local function emit(id, picture)
+                        run:item { id = id, title = "Chart", kind = "tool", status = "running",
+                            data = { chart = picture } }
+                    end
+                    local function create(i) return assert(run.thumbnail {path = cwd .. "/" .. i .. ".png"}) end
+                    local a = create(90)
+                    emit("kept", a)
+                    emit("same", a)
+                    local old = create(91)
+                    emit("replace", old)
+                    emit("copy", naive.json.decode(naive.json.encode(old)))
+                    emit("replace", create(92))
+                    run:notice("ready")
+                end
+            } end }
+        "#).unwrap();
+        let provider = json!({"name":"sample","module":"sample","path":dir.join("?.lua"),"dirs":[],"flags":{}});
+        let (host, mut events) = Host::with_images(Registry::from(vec![
+            serde_json::from_value(provider).unwrap(),
+        ]));
+        let (server, _calls) = naive_mcp::Server::start(dir).unwrap();
+        let mut agents = Agents::new(host, server, dir.into());
+        let mut ws = Workspace::default();
+        let id = ws.create(dir.into());
+        let session = ws.get(id).unwrap().uuid;
+        ws.set_draft(id, "Go".into()).unwrap();
+        let submit = ws.submit(id).unwrap();
+        let index = submit.run.index;
+        agents
+            .request(Request::Action {
+                session,
+                provider: "sample".into(),
+                action: Box::new(Action::Submit(submit)),
+            })
+            .await;
+        loop {
+            let (event, images) = timeout(Duration::from_secs(5), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let ready = matches!(
+                &event,
+                Event::Agent(AgentEvent::Turn {
+                    change: Change::Notice(_),
+                    ..
+                })
+            );
+            if let Event::Disconnected(_, reason) = &event {
+                panic!("{reason}")
+            }
+            agents.event(event, images).await;
+            if ready {
+                break;
+            }
+        }
+        for expected in [2, 0] {
+            let (out, mut client) = UnixStream::pair().unwrap();
+            agents.attach(out).await;
+            let mut widths = vec![];
+            let mut turns = 0;
+            loop {
+                match next(&mut client).await {
+                    Reply::Image(header) => {
+                        let info = serde_json::to_value(header).unwrap();
+                        widths.push(info["original"][0].as_u64().unwrap());
+                        let mut bytes = vec![0; info["png"].as_u64().unwrap() as usize];
+                        tokio::io::AsyncReadExt::read_exact(&mut client, &mut bytes)
+                            .await
+                            .unwrap();
+                    }
+                    Reply::Turn(owner, _) => {
+                        assert_eq!(owner, session);
+                        turns += 1;
+                    }
+                    Reply::Capabilities(..) => {}
+                    Reply::Ready => break,
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            widths.sort();
+            eprintln!("adoption images {widths:?}");
+            assert_eq!(widths, [90, 92][..expected]);
+            assert_eq!(turns, usize::from(expected > 0));
+            agents.request(Request::Forget(session, index)).await;
+            agents.detach();
+        }
     }
 
     #[tokio::test]

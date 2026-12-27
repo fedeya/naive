@@ -5,7 +5,7 @@ local extensions = { png = true, jpg = true, jpeg = true, gif = true, webp = tru
 local video = require("naive.video")
 
 local frames = {}
-local function poster(path, restored)
+local function poster(path, restored, create)
   if not worker.system then return end
   local stat = worker.fs.stat(path)
   if not stat or stat.type ~= "file" then return end
@@ -14,7 +14,7 @@ local function poster(path, restored)
       table.remove(frames, i)
       if frame.size == stat.size and frame.mtime == stat.mtime then
         table.insert(frames, 1, frame)
-        return worker.thumbnail { bytes = frame.bytes }
+        return create { bytes = frame.bytes }
       end
       break
     end
@@ -28,7 +28,7 @@ local function poster(path, restored)
   end
   local bytes = video.frame(path)
   if not bytes then return end
-  local thumbnail = worker.thumbnail { bytes = bytes }
+  local thumbnail = create { bytes = bytes }
   if thumbnail and stat.mtime and #bytes <= 1024 * 1024 then
     table.insert(frames, 1, { path = path, size = stat.size, mtime = stat.mtime, bytes = bytes })
     if #frames > 8 then table.remove(frames) end
@@ -38,12 +38,13 @@ end
 
 local M = {}
 
-function M.tool()
+function M.tool(create)
+  create = create or worker.thumbnail
   local attempts, count = 0, 0
   return function(data, index, encoded)
     if type(encoded) ~= "string" or attempts == 8 or count == 4 then return end
     attempts = attempts + 1
-    local thumbnail = worker.thumbnail { base64 = encoded }
+    local thumbnail = create { base64 = encoded }
     if not thumbnail then return end
     count = count + 1
     if count == 1 then
@@ -55,8 +56,9 @@ function M.tool()
   end
 end
 
-function M.file(path, restored)
-  return worker.thumbnail { path = path, placeholder = restored and { 128, 128, 128, 48 } or nil }
+function M.file(path, restored, create)
+  create = create or worker.thumbnail
+  return create { path = path, placeholder = restored and { 128, 128, 128, 48 } or nil }
 end
 
 local function has_media_ext(text)
@@ -70,7 +72,8 @@ local function has_media_ext(text)
   return false
 end
 
-function M.message(text, cwd, restored)
+function M.message(text, cwd, restored, create)
+  create = create or worker.thumbnail
   if not text:find("[", 1, true) or not has_media_ext(text) then return end
   local images, seen, attempts = {}, {}, 0
   for _, link in ipairs(worker.markdown_links(text)) do
@@ -85,9 +88,9 @@ function M.message(text, cwd, restored)
       attempts = attempts + 1
       local thumbnail
       if is_video then
-        thumbnail = poster(path, restored)
+        thumbnail = poster(path, restored, create)
       else
-        thumbnail = M.file(path, restored)
+        thumbnail = M.file(path, restored, create)
       end
       if thumbnail then
         images[#images + 1] = { offset = link.offset, thumbnail = thumbnail, video = is_video and path }
