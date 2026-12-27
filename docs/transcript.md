@@ -286,7 +286,9 @@ Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code,
 
 ## Image previews
 
-Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to start at the last distinct image in the loaded conversation. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position. The [viewer](../runtime/lua/naive/images.lua) shows identical images only once.
+Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to open the last available image in the loaded conversation, even if it appeared earlier. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position.
+
+The [viewer](../runtime/lua/naive/images.lua) lists each distinct image in order of first appearance. If the conversation shows A, B, then A again, `:images` opens A and `→` moves to B. Clicking B opens B directly. When a restored file finishes loading and matches an earlier image, reopening the viewer can show a smaller count while still opening the same image.
 
 Opening or browsing to an image fits the whole image to the window, enlarging small images as needed. Resize the window and the image follows it. When a text terminal controls the layout the viewer always fits the image.
 
@@ -305,7 +307,7 @@ When an assistant finishes a reply, Naive displays local images below their Mark
 
 For local MP4, M4V, MOV, MKV and WebM links such as `[Demo](demo.mp4)`, Naive shows the first video frame with a play button. Click the frame or link to open the file in the default app on the workspace host. Video previews stay out of `:images`. They require `ffmpeg` with support for the `fd` input protocol on the backend host. If conversion fails or FFmpeg is unavailable, the link still works.
 
-When Codex opens an image, a thumbnail appears under the tool header until the next item arrives or the turn ends. Claude Code, OpenCode and Codex MCP calls use the same behavior for the first decodable image in a result. Click the header to keep the thumbnail and the path or tool output open, or to reopen them in history. Click the thumbnail to see the image full screen.
+When Codex opens an image, a thumbnail appears under the tool header until the next item arrives or the turn ends. Claude Code, OpenCode and Codex MCP calls use the same behavior for the first decodable image in a result. Click the header to keep the thumbnail and the path or tool output open, or to reopen them in history. Click the thumbnail to open that image, then press `→` to browse the other distinct results. They also appear in `:images` when the tool is collapsed.
 
 On Kitty and Ghostty, Naive sends a PNG up to 1440 × 1080 for each preview to the terminal using the [Kitty graphics protocol](terminal.md#images-and-the-kitty-graphics-protocol). Other terminals show a preview with two color samples per cell. Use `NAIVE_GRAPHICS=text naive` to force the fallback or `NAIVE_GRAPHICS=kitty naive` to opt in on another compatible terminal.
 
@@ -330,6 +332,16 @@ end
 ```
 
 A backend plugin can call `naive.thumbnail { path = absolute_path }`, `naive.thumbnail { base64 = encoded_bytes }` or `naive.thumbnail { bytes = raw_bytes }`. Pass `root = cwd` with a relative or absolute path to limit reads to that directory after resolving symlinks. The result is `nil` on failure or a JSON-compatible table with the original `width` and `height`, up to 128 × 80 RGBA samples and a cache handle. Attach it as `data.thumbnail` to a completed `tool` item.
+
+For multi-image tool results, keep the first preview in `thumbnail` and append the rest to `images` in result order. The bundled adapters try up to eight base64 images and keep up to four decodable occurrences, including repeats. The one-based block indices belong to the item in its turn. The gallery shows each graphic once, even across tools and replies.
+
+```lua
+-- The first block failed to decode and the third was text.
+item.data = {
+  thumbnail = first, thumbnail_index = 2,
+  images = { { index = 4, thumbnail = second }, { index = 5, thumbnail = first } },
+}
+```
 
 To reserve space before decoding a file, a worker can supply a placeholder color as four RGBA bytes. The resulting thumbnail has a `source` instead of a `graphic`. The UI can draw it immediately and decode the source from an action.
 
