@@ -198,7 +198,13 @@ impl Part {
                         byte: 0,
                         text: String::new(),
                         indent: 0,
-                        spans: vec![],
+                        spans: if index > 1
+                            && let Some(rest) = &l.continuation
+                        {
+                            vec![rest.clone()]
+                        } else {
+                            l.prefix.clone()
+                        },
                         preview: false,
                         row_index: Some(index.into()),
                     });
@@ -215,10 +221,16 @@ impl Part {
                 can_fold = old.foldable;
                 continue;
             }
+            let gutter = if line > 0 && item.expanded.is_some() {
+                0
+            } else {
+                gutter
+            };
             let inset = Some(store::width(&l.prefix))
                 .filter(|&n| n < width - gutter)
                 .unwrap_or(0);
-            let padding = usize::from(item.code && width - gutter - inset > 2);
+            let words = l.words.unwrap_or(item.words);
+            let padding = usize::from(l.padding && width - gutter - inset > 2);
             let indent = gutter + inset + padding;
             let room = width - indent - padding;
             let mut text = l.text.as_str();
@@ -235,14 +247,14 @@ impl Part {
                 can_fold |= text.width() > room
                     || (text.chars().any(char::is_control)
                         && Document::default()
-                            .append_wrapped(text.into(), room, item.words)
+                            .append_wrapped(text.into(), room, words)
                             .len()
                             > 1);
                 if can_fold {
                     suffix = Some(end);
                     let limit = room.saturating_sub(end.text.width()).max(1);
                     if let Some((cut, _)) = Document::default()
-                        .append_wrapped(text.into(), limit, item.words)
+                        .append_wrapped(text.into(), limit, words)
                         .get(1)
                     {
                         text = &text[..*cut]
@@ -253,7 +265,7 @@ impl Part {
             if !text.is_empty() {
                 text_wraps += 1;
             }
-            let wraps = source.append_wrapped(text.into(), room, item.words);
+            let wraps = source.append_wrapped(text.into(), room, words);
             can_fold |= item.preview.is_some() && wraps.len() > 1;
             let (mut part, mut base) = (0, 0);
             let mut iter = wraps.into_iter().peekable();
@@ -413,7 +425,7 @@ impl Layout {
                 );
                 continue;
             }
-            let item = item.resolve()?;
+            let item = item.resolve(width)?;
             let folded = item.foldable && folds.get(&*item.id).copied().unwrap_or(item.folded);
             let children = store.parents.contains(&item.id);
             let cached = prior.and_then(|p| {

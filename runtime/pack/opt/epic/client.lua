@@ -94,11 +94,14 @@ local function markdown(block, text)
     return block.lines
   end
   local lines = {}
-  for i, spans in ipairs(ui.markdown(text, nil, { logical = true })) do
+  for i, spans in ipairs(ui.markdown(text, nil, { logical = true, actions = require("naive.links").actions("message", text) })) do
     lines[i] = {
       id = tostring(i),
       spans = spans,
-      prefix = spans.prefix and ui.span(spans.prefix, "muted"),
+      prefix = spans.prefix_spans,
+      background = spans.background,
+      padding = spans.background ~= nil,
+      wrap_words = not spans.background,
       continuation = spans.continuation and ui.span(spans.continuation, "muted"),
       fill = spans.rule and ui.span("─", "muted"),
     }
@@ -586,6 +589,7 @@ local resource = {
           ui.document {
             key = "epic",
             title = "Epic",
+            on_link = require("naive.links").open,
             buffer = reply and draft or buffer,
             navigate = reply and reply.navigate,
             cursorline = true,

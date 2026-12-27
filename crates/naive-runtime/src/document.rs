@@ -14,7 +14,7 @@ use std::sync::Arc;
 pub(crate) mod layout;
 mod reader;
 mod store;
-mod stream;
+pub(crate) mod stream;
 mod table;
 use reader::Reader;
 use store::Store;
@@ -492,6 +492,13 @@ impl Mount {
                     .min(margin);
                 crate::workspace::placements(&style, &mut line)?;
             }
+            let source_line = &p.item.lines[r.line];
+            if line.background.is_none()
+                && i - base >= usize::from(p.item.gap) + usize::from(p.item.padding_top)
+                && i - base < p.rows.len() - usize::from(p.item.padding_bottom)
+            {
+                line.background.clone_from(&source_line.background);
+            }
             if i == current && cursorline.is_some() {
                 line.background.clone_from(&cursorline)
             }
@@ -564,7 +571,37 @@ impl Mount {
                 row_index: r.row_index,
                 cells,
             };
+            let mut underlines: Vec<_> = r
+                .actions
+                .iter()
+                .filter(|a| a.underline)
+                .map(|a| {
+                    a.range.start.min(bounds.width as usize) as u16
+                        ..a.range.end.min(bounds.width as usize) as u16
+                })
+                .collect();
+            let actions = &source_line.actions;
+            if !actions.is_empty() {
+                for (cols, bytes) in geometry.cells.iter().filter(|(_, bytes)| !bytes.is_empty()) {
+                    let j = actions.partition_point(|a| a.range.end <= bytes.start);
+                    if actions
+                        .get(j)
+                        .is_some_and(|a| a.underline && a.range.contains(&bytes.start))
+                    {
+                        let start = cols.start as u16;
+                        let end = cols.end as u16;
+                        if let Some(last) = underlines.last_mut()
+                            && last.end == start
+                        {
+                            last.end = end;
+                        } else {
+                            underlines.push(start..end);
+                        }
+                    }
+                }
+            }
             view.rows.push(DocumentRow {
+                underlines,
                 extend,
                 key: key(i),
                 line,

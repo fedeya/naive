@@ -333,6 +333,7 @@
 
 ---@class Naive.DocumentSpan: Naive.Span
 ---@field action? string Destination for on_link.
+---@field underline? boolean Underline the cells covered by the action.
 
 ---@class Naive.DocumentMedia
 ---@field action? string Destination for clicks within the image.
@@ -344,6 +345,9 @@
 ---@field alt? string Single-line UTF-8 label exported once per media line.
 
 ---@class Naive.DocumentLine
+---@field background? Naive.Style Highlight behind all display rows of this line.
+---@field wrap_words? boolean Override the item wrapping preference.
+---@field padding? boolean Reserve one cell on each side of the text when space permits.
 ---@field media? Naive.DocumentMedia One logical stop at byte zero.
 ---@field version? string|integer Include export metadata in selection validation.
 ---@field id string
@@ -355,6 +359,7 @@
 ---@field style? Naive.Style
 
 ---@class Naive.DocumentItem
+---@field by_width? table<integer, Naive.DocumentItem> Alternate presentations keyed by inner reader width.
 ---@field deferred? integer Number of consecutive unloaded pages represented by this item.
 ---@field gap? integer Empty display rows above the item.
 ---@field padding_top? integer Decorated rows before the first line.
@@ -938,7 +943,7 @@
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
----@field syntax {shell: fun(text: string, width?: integer): Naive.StyledLine[], highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
+---@field syntax {search: fun(text: string): Naive.StyledLine[], shell: fun(text: string, width?: integer): Naive.StyledLine[], highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
 ---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript

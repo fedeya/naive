@@ -15,34 +15,37 @@ struct Patch {
 }
 
 fn line(index: usize, row: TextRow) -> SourceLine {
-    let (prefix, continuation) = row
+    let (inset, rest) = row
         .logical_prefix()
-        .map(|(prefix, rest)| {
-            let style = row.spans().next().map_or("muted", |(_, s)| s.tone);
-            let span = |text| Span {
-                text,
-                style: style.into(),
-                ..Default::default()
-            };
-            (Some(span(prefix.into())), Some(span(rest)))
-        })
+        .map(|(s, rest)| (s.len(), Some(rest)))
         .unwrap_or_default();
-    let inset = prefix.as_ref().map_or(0, |s| s.text.len());
+    let mut prefix = Vec::new();
+    let mut spans = Vec::new();
     let mut skip = inset;
-    let spans = row
-        .spans()
-        .filter_map(|(text, s)| {
-            let cut = skip.min(text.len());
-            skip -= cut;
-            (cut < text.len()).then_some((&text[cut..], s))
-        })
-        .map(|(text, s)| Span {
-            text: text.into(),
-            style: s.tone.into(),
-            bold: s.bold,
-            italic: s.italic,
-        })
-        .collect();
+    for (text, style) in row.spans() {
+        let cut = skip.min(text.len());
+        skip -= cut;
+        let span = |s: &str| Span {
+            text: s.into(),
+            style: style.tone.into(),
+            bold: style.bold,
+            italic: style.italic,
+        };
+        if cut > 0 {
+            prefix.push(span(&text[..cut]));
+        }
+        if cut < text.len() {
+            spans.push(span(&text[cut..]));
+        }
+    }
+    let continuation = rest.map(|text| Span {
+        text,
+        style: prefix
+            .iter()
+            .find(|s| s.text.contains('▎'))
+            .map_or_else(String::new, |s| s.style.clone()),
+        ..Default::default()
+    });
     let mut byte = 0;
     let mut column = row.inset;
     let mut text = row.text;
@@ -67,7 +70,10 @@ fn line(index: usize, row: TextRow) -> SourceLine {
     SourceLine {
         id: (index + 1).to_string(),
         text,
-        prefix: prefix.into_iter().collect(),
+        prefix,
+        background: row.background.map(String::from),
+        words: row.background.map(|_| false),
+        padding: row.background.is_some(),
         continuation,
         actions,
         spans,
@@ -116,7 +122,7 @@ fn project(
         } else {
             u8::from(resolved.leading_gap(Some(width)))
         };
-        let (table, lines) = if block.kind == BlockKind::Table {
+        let (table, lines) = if block.kind == BlockKind::Table || resolved.is_nested_table() {
             let (table, lines) = TableBlock::from_source("", Some(resolved))?;
             (Some(Box::new(table)), lines)
         } else {
@@ -139,7 +145,7 @@ fn project(
                 gap,
                 end_byte: block.range.end,
                 code: block.kind == BlockKind::Code,
-                words: true,
+                words: block.kind != BlockKind::Code,
                 table,
                 lines,
                 ..Default::default()
@@ -196,7 +202,10 @@ impl Patch {
     }
 }
 
-fn read_actions(ranges: Option<Vec<Table>>, offset: usize) -> Result<Option<Vec<TextAction>>> {
+pub(crate) fn read_actions(
+    ranges: Option<Vec<Table>>,
+    offset: usize,
+) -> Result<Option<Vec<TextAction>>> {
     let Some(ranges) = ranges else {
         return Ok(None);
     };
@@ -465,6 +474,48 @@ mod tests {
     use super::*;
     use mlua::ObjectLike;
     use std::time::Instant;
+
+    #[test]
+    fn code_wraps_at_cells_and_nested_markers_keep_their_tones() -> Result<()> {
+        let build = |md: &str, width| {
+            let patch = project(
+                &mut MarkdownBlocks::default(),
+                "m",
+                width,
+                md,
+                false,
+                &Options::default(),
+                &Default::default(),
+            )?;
+            let item = Rc::new(patch.inserted.into_iter().next().unwrap().1);
+            Part::build(&item, width, false, false, None, None)
+        };
+        let code = build("```rs\naa bbbbbb\n```", 8)?;
+        assert_eq!(code.rows[0].text, "aa bbb");
+        let list = build("- first\n  - second", 40)?;
+        assert!(
+            list.rows
+                .iter()
+                .flat_map(|r| &r.spans)
+                .any(|s| s.text.contains('◦') && !s.style.is_empty())
+        );
+        for prefix in ["> ", "- "] {
+            let md = format!(
+                "{prefix}| a | b |\n{}|---|---|\n{}| c | d |",
+                prefix.replace('-', " "),
+                prefix.replace('-', " ")
+            );
+            let table = build(&md, 40)?;
+            assert!(
+                table
+                    .rows
+                    .iter()
+                    .flat_map(|r| &r.spans)
+                    .any(|s| s.text.contains('┬'))
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn split_stream_keeps_two_prepared_widths_and_incremental_actions() -> Result<()> {

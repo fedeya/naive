@@ -15,12 +15,15 @@ return function(app, native)
 
   local cells, images
   if native then cells, images = app:native() else cells = app:cells() end
-  for x, y, symbol, fg, bg, bold, italic in cells do
+  for x, y, symbol, fg, bg, bold, italic, underline in cells do
     if x == 0 or bg ~= background then
       if x > 0 then rect(y, x) end
       start, background = x, bg
     end
     if x == width - 1 then rect(y, width) end
+    if underline then
+      text[#text + 1] = string.format('<rect x="%d" y="%d" width="9" height="1" fill="%s"/>', x * 9, y * 18 + 16, fg or "white")
+    end
     if symbol ~= "" and symbol ~= " " then
       local label = symbol:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
       text[#text + 1] = string.format(

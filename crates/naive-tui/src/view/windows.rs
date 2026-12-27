@@ -2807,3 +2807,66 @@ fn native_history_expands_searchable_output_once_across_widths() {
     screen.keys("G");
     assert!(!screen.render(120).1.join("").contains("Read cache"));
 }
+
+#[test]
+fn document_link_cells_keep_underlines_across_wraps() {
+    let mut screen = Screen::new();
+    let run = screen.start("Check");
+    screen.confirm(run);
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::turn(
+            run,
+            Change::Final {
+                item: "reply".into(),
+                text: "See src/main.rs and https://example.com".into(),
+            },
+        )),
+    );
+    for width in [30, 82] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 22)).unwrap();
+        terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    &mut screen.app,
+                    &mut Editors::default(),
+                    &mut screen.transcripts,
+                    Options::default(),
+                    &mut screen.runtime,
+                    &mut Default::default(),
+                );
+            })
+            .unwrap();
+        let links: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .filter(|c| c.modifier.contains(ratatui::style::Modifier::UNDERLINED))
+            .map(|c| c.symbol())
+            .collect();
+        assert_eq!(links, "src/main.rshttps://example.com");
+    }
+}
+
+#[test]
+fn unconfirmed_prompts_keep_the_delivery_label_inside_the_box() {
+    for (outcome, label) in [
+        (Outcome::Interrupted, "Not confirmed"),
+        (Outcome::Failed("offline".into()), "Send failed"),
+    ] {
+        let mut screen = Screen::new();
+        let run = screen.start("Check");
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::turn(run, Change::Finished(outcome))),
+        );
+        let lines = screen.render(70).1;
+        let prompt = lines
+            .iter()
+            .position(|line| line.contains("› Check"))
+            .unwrap();
+        assert_eq!(lines[prompt + 1].trim_end(), format!("    {label}"));
+    }
+}
