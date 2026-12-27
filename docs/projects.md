@@ -16,7 +16,7 @@ The [default Lua sidebar](ui.md#lua-workspace) groups open sessions [by project 
 
 ## Sessions without a project
 
-Choose **No project** in **New session** (`<leader>n`) or run `:scratch`. Naive uses `mktemp -d` to create a fresh, empty folder named `.naive-scratch-XXXXXXXX` in the [data directory](persistence.md#where-the-data-lives). The agent, shell and editor start there. This skips any configured worktree setup. The agent's usual permissions still apply.
+Choose **No project** in **New session** (`<leader>n`) or run `:scratch`. Naive uses `mktemp -d` to create a fresh, empty folder named `.naive-scratch-XXXXXXXX` in the [data directory](persistence.md#where-the-data-lives). The agent, shell and editor start there. `:scratch` creates the folder on the computer of the current session, or on the one in `host=`. With [another computer connected](remote.md), **New session** lists **No project** once for each computer, and the folder is on the one you choose. This skips any configured worktree setup. The agent's usual permissions still apply.
 
 Find the conversation again with `<leader>s` by title or by typing `No project`. These folders stay out of the project picker. Restarting Naive preserves the directory and draft. Deleting the session leaves its files on disk.
 
@@ -124,7 +124,7 @@ Ask the agent to "turn this into an epic" at any point of a conversation. It wri
 The session is now the coordinator. It [delegates independent deliverables](agent-tools.md#delegate-tasks) with acceptance criteria. Each owner handles implementation, tests, fixes and authorized publication through CI. The coordinator checks the evidence and sends follow-ups to the same session with `send_message`. It can look up a PR URL with `search_sessions` to find existing work across epics. These are instructions for agents. Each task uses your provider's quota.
 
 - **Sidebar.** The coordinator has a `◆` and a count of finished tasks such as `1/3`. The count includes tasks that [left the list](#subagents-in-the-sidebar).
-- **`:epics`.** Shows the tasks with their pull requests, models and agents, and the notes, from the coordinator or any of its tasks. Pending decisions and reviews come first, followed by tracked deliverables, pull requests and tasks. The model appears once the agent connects. Finished tasks share one row, decisions start folded and each note takes one line. Click or press `Enter` on a task to open it or on a heading to toggle its fold. Use `za` to fold long notes. Each window keeps its own folds and selection. Use `j` and `k` for logical lines, `gj` and `gk` for wrapped rows and `viwy` to copy a word. Copying a folded note only includes its visible preview. Unfold it first for the full text. Press `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
+- **`:epics`.** Shows the tasks with their pull requests, models and agents, and the notes, from the coordinator or any of its tasks. Pending decisions and reviews come first, followed by tracked deliverables, pull requests and tasks. The model appears once the agent connects. Finished tasks share one row, decisions start folded and each note takes one line. Click or press `Enter` on a task to open it or on a heading to toggle its fold. Use `za` to fold long notes. Each window keeps its own folds and selection. Use `j` and `k` for display rows, `gj` and `gk` for logical lines and `viwy` to copy a word. Copying a folded note only includes its visible preview. Unfold it first for the full text. Press `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
 - **Pull requests.** The header counts PRs by state. Press `gp` to jump to the shared list for the coordinator and all delegated sessions. Each GitHub URL appears once, with its repository, session and latest known state. Conflicts come first, followed by open PRs, links awaiting a status, merged PRs and closed PRs. These states come from the existing GitHub tracker. They do not include CI checks. Click or press `Enter` to open a PR.
 - **Finished.** A task whose turn ended with an open pull request counts as in review. It is done once the pull request merges or closes, or when you settle the session.
 
@@ -211,6 +211,8 @@ Press `Enter` on a heading or click it to fold or unfold it. Folds last until yo
 
 The view follows you when you open a session of another project, and stays where it is while you move within one. `[s` and `]s` go through the session rows on screen, so folding a section or a project takes its sessions out of the rotation.
 
+While [another computer is connected](remote.md#work-with-several-computers), projects sit under a heading for each computer. Fold one to hide its projects.
+
 The [session module](../runtime/lua/naive/sessions.lua) holds these rules. `sections` is the ordered list that a session goes through, and `group` says which sessions share a top-level heading.
 
 ```lua
@@ -226,7 +228,7 @@ sessions.add_section({
 sessions.group = function(session) return session.provider, session.provider end
 ```
 
-A section can set `folded = true` to start folded and `mark` to a [span](ui.md#clickable-text) that counts its sessions on the row of a folded project. Adding a section with the name of an existing one replaces it. `group` returns a key and a label. To build another view on the same rules, call `sessions.outline(naive.sessions.list())` for the projects, their sections and the settled sessions. `sessions.root(key)` shows one project alone and `sessions.root()` goes back.
+A section can set `folded = true` to start folded and `mark` to a [span](ui.md#clickable-text) that counts its sessions on the row of a folded project. Adding a section with the name of an existing one replaces it. `group` returns a key and a label. Each computer has its own groups, so the key does not need its name. `sessions.located(session)` returns the key with the computer included, and `sessions.computers(outline)` returns the groups of each computer, or nil while there is only one. To build another view on the same rules, call `sessions.outline(naive.sessions.list())` for the projects, their sections and the settled sessions. `sessions.root(key)` shows one project alone and `sessions.root()` goes back.
 
 ## Clean up the sidebar
 
@@ -304,7 +306,7 @@ In Comments, recognized Vercel deployment tables and Codex review summaries star
 
 Click the repository name to open GitHub for missing patches. The panel refreshes about every 20 seconds while visible and retries failed lookups after a minute. **Refresh** checks immediately. The file list stays cached until the head or base commit changes. Click **×** or select **Close** from the action menu to dismiss the panel.
 
-Each tab uses a [shared document](ui.md#shared-read-only-documents). Use `j` and `k` for logical lines, `gj` and `gk` for display rows, `h` and `l` for columns and `f` followed by a character to find it. Counts work across tabs. Use `gK` to request a reading order. Conflict resolution starts with `gf` and requires confirmation.
+Each tab uses a [shared document](ui.md#shared-read-only-documents). Use `j` and `k` for display rows, `gj` and `gk` for logical lines, `h` and `l` for columns and `f` followed by a character to find it. Counts work across tabs. Use `gK` to request a reading order. Conflict resolution starts with `gf` and requires confirmation.
 
 Use `v`, `V` or `Ctrl-v` for character, line or block selection and `y` to copy. In a patch, `viwy` copies a word without its sign. In Diff and Commits, any linewise selection containing a patch line or hunk header exports **only the selected visible patch lines**, in display order. This applies even if the range starts or ends on prose or crosses files. Copies keep the original signs and control bytes between LF separators. They skip file titles, statistics, discussions, line numbers and soft breaks. Review never adds missing headers or expands folded content, so the result can be a patch fragment. Without patch lines, a linewise selection copies the selected text. On an expanded hunk, `vih` selects it and `yih` copies its header and patch. Character and block selections use the safe display text without gutters.
 
@@ -387,6 +389,20 @@ table.insert(projects.sources, projects.command {
 projects.sources = { projects.zoxide }
 ```
 
+With computers connected, the **New session** picker also asks each of them, at the same time. Sources from `projects.command` and `projects.roots` run there. Wrap your own with `projects.on_hosts` if it can search another computer. It receives `opts.host` for each one.
+
+```lua
+table.insert(projects.sources, projects.on_hosts(function(done, opts)
+  naive.host.system({ "list-repos" }, { cwd = "/", host = opts.host }, function(result)
+    local paths = {}
+    for path in result.stdout:gmatch("[^\n]+") do paths[#paths + 1] = path end
+    done(paths)
+  end)
+end))
+```
+
+The picker waits up to `projects.timeout` milliseconds, 3000 by default, for a connected computer and then leaves it out.
+
 The picker waits for every source, for up to two seconds each. Pass options for [`naive.system`](ui.md#run-programs) as the second argument to change that. You can filter while they load.
 
 ## Where new sessions run
@@ -399,6 +415,8 @@ checkouts.create = checkouts.git()
 -- Or use Worktrunk, with its own paths and hooks.
 checkouts.create = checkouts.worktrunk()
 ```
+
+The computer that runs the session decides. A session on a [connected computer](remote.md) follows the `checkouts.create` configured there, whatever this one uses.
 
 This applies to **New session**. **Switch project** resumes a session of that project. If there is none, it creates one in the directory itself, which is also how you open an existing worktree.
 

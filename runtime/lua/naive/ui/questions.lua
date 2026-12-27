@@ -57,9 +57,10 @@ end
 
 local function progress(index, count, width)
   if count <= 1 or count * 2 + 24 > width then return end
-  local dots = { ui.span(" ") }
+  local dots = {}
   for i = 1, count do
-    dots[i + 1] = ui.span(i <= index and "● " or "○ ", i <= index and "accent" or "muted")
+    local gap = i > 1 and " " or ""
+    dots[i] = ui.span(gap .. (i <= index and "●" or "○"), i <= index and "accent" or "muted")
   end
   return dots
 end
@@ -92,7 +93,7 @@ local function rows(page, selected, width, available)
       line.option = index
     end
   end
-  append(page.title, "  ")
+  append(page.title, " ")
   if #page.options > 0 and #lines + #page.options < available then lines[#lines + 1] = {} end
   local compact = #lines + #page.options * 2 > available
   for i, option in ipairs(page.options) do
@@ -209,7 +210,8 @@ function M.open(item, choice)
       render = function(ctx)
         local width = math.max(3, math.min(74, ctx.width - 2))
         local inner = width - 2
-        local controls = page.write and 6 or 4
+        local roomy = ctx.height >= 24
+        local controls = (page.write and 6 or 4) + (roomy and 3 or 0)
         local available = math.max(1, ctx.height - controls - (ctx.height >= 14 and 2 or 0))
         local lines = rows(page, entry.selected, inner - 2, available)
         local visible = math.min(#lines, available)
@@ -250,7 +252,7 @@ function M.open(item, choice)
             height = 1,
           }
         end
-        body[#body + 1] = ui.rule()
+        body[#body + 1] = ui.text("", { height = 1 })
         local previous = width >= 46 and "  ← Back  ⇧Tab" or " ← Back"
         local next_label = last and " Submit ↵ " or " Next ↵ "
         if page.approval then next_label = " Confirm ↵ " end
@@ -266,21 +268,20 @@ function M.open(item, choice)
           ui.text("", { width = 1 }),
           height = 1,
         }
-        local title = #questions == 1 and " Question " or (" Question %d of %d "):format(index, #questions)
-        if page.approval then title = " Approval " end
-        local footer = ctx.mode == "insert" and " Esc normal " or " Esc close "
-        if page.approval and width >= 35 then footer = " j/k select  " .. footer end
-        if skip then footer = " Ctrl-s skip  " .. footer end
-        if overflow > 0 then
-          footer = width >= 47 and " Ctrl-b/f scroll  " .. footer or " Ctrl-b/f scroll "
-        end
+        if roomy then body[#body + 1] = ui.text("", { height = 1 }) end
+        local title = #questions == 1 and "Question" or ("Question %d of %d"):format(index, #questions)
+        if page.approval then title = "Approval" end
+        local hints = {}
+        if overflow > 0 then hints[1] = { "Ctrl-b/f", "scroll" } end
+        if skip then hints[#hints + 1] = { "Ctrl-s", "skip" } end
+        if page.approval then hints[#hints + 1] = { "j/k", "select" } end
+        hints[#hints + 1] = { "Esc", ctx.mode == "insert" and "normal" or "close" }
         local height = visible + controls
         local bottom = math.min(ctx.height - 1, (ctx.height + 16) // 2)
         return {
           width = width, height = height, y = #questions > 1 and math.max(0, bottom - height) or nil,
-          view = ui.frame {
-            body, title = { ui.span(title, "accent", true) }, status = progress(index, #questions, width), style = "line",
-            footer = { ui.span(footer, "muted") },
+          view = ui.card {
+            body, width = width, margin = 3, pad = roomy and 1 or 0, title = title, status = progress(index, #questions, width), hints = hints,
           },
         }
       end,

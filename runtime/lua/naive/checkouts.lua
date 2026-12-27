@@ -254,8 +254,9 @@ end
 
 ---@param method string
 ---@param payload unknown
-local function ask(method, payload)
-  local _, reason = bridge.call(method, payload)
+---@param host? string
+local function ask(method, payload, host)
+  local _, reason = bridge.call(method, payload, nil, naive.role == "client" and { host = host } or nil)
   if reason then error(reason, 0) end
 end
 
@@ -265,7 +266,8 @@ local items = setmetatable({}, { __mode = "k" })
 ---@return Naive.CheckoutApproval?
 function M.pending(session)
   local uuid = session and session.status == "preparing" and session.uuid
-  local question = uuid and questions.get(uuid)
+  local host = session and session.host
+  local question = uuid and questions.get(uuid, host)
   if not question then return end
   if items[question] then return items[question] end
   local item = {
@@ -273,11 +275,11 @@ function M.pending(session)
     actions = question.actions, data = question.data,
   }
   local function answer(index)
-    if questions.get(uuid) ~= question or not item.actions[index] then return end
-    ask("checkouts.answer", { session = uuid, approval = question.id, index = index })
+    if questions.get(uuid, host) ~= question or not item.actions[index] then return end
+    ask("checkouts.answer", { session = uuid, approval = question.id, index = index }, host)
   end
   function item.open(index)
-    if questions.get(uuid) ~= question then return end
+    if questions.get(uuid, host) ~= question then return end
     if index then return answer(index) end
     if not question.view then return waiting[uuid].review(answer) end
     local view = assert(M.views[question.view], "Unknown approval view: " .. question.view)
@@ -322,6 +324,7 @@ naive.on_daemon(function()
     local entry = waiting[reply.session]
     if entry and entry.id == reply.approval then entry.answer(reply.index) end
   end)
+  bridge.handle("checkouts.prepares", function() return M.create ~= M.directory end)
   bridge.handle("checkouts.here", function(uuid)
     local session = naive.sessions.list({ uuid = uuid })[1]
     if not session or session.ready then return end
@@ -357,7 +360,7 @@ if naive.role == "client" then M.on_submit, M.created, M.prepare = nil, nil, nil
 ---Stop waiting and use the project itself for the active session.
 function M.here()
   local session = naive.sessions.list({ active = true })[1]
-  if session and not session.ready then return ask("checkouts.here", session.uuid) end
+  if session and not session.ready then return ask("checkouts.here", session.uuid, session.host) end
   naive.notify("This session already has a directory")
 end
 

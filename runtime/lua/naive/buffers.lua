@@ -1,17 +1,19 @@
 return function(lent, entry_for)
   local api, ui = {}, naive.ui
   local events = require("naive.events")
+  api.prepare_item = lent.prepare_item
+  api.markdown_blocks = lent.markdown_blocks
   function api.markdown(opts)
     lent.outside_render("naive.buffers.markdown")
     local worker = lent.markdown_stream(opts)
     return {
-      append = function(_, text)
+      append = function(_, text, actions, offset)
         lent.outside_render("appending Markdown")
-        worker:append(text)
+        worker:append(text, actions, offset)
       end,
-      resize = function(_, width)
+      resize = function(_, width, extra)
         lent.outside_render("resizing Markdown")
-        worker:resize(width)
+        worker:resize(width, extra)
       end,
       poll = function(_, index)
         lent.outside_render("publishing Markdown")
@@ -184,7 +186,7 @@ return function(lent, entry_for)
     if change.cursor and ready() then
       change.motion = {
         cursor = change.cursor, find = reader:state().find,
-        extend = change.extend, center = change.center,
+        extend = change.extend, center = change.center, anchor = change.anchor, shape = change.shape,
       }
     end
     if change.saved then
@@ -192,12 +194,26 @@ return function(lent, entry_for)
     end
     if change.motion then policies[reader] = nil end
     reader:commit(change)
+    if change.follow ~= nil then
+      for _, frame in pairs(presented) do
+        if frame.native == reader then frame.reader.follow = change.follow end
+      end
+    end
   end
 
   local function find(reader)
     if type(reader) ~= "table" then return presented[reader] end
     for _, frame in pairs(presented) do
       if frame.id == reader then return frame end
+    end
+  end
+
+  function ui.document_state(key)
+    local frame = find(key)
+    if frame then
+      local reader = frame.reader
+      return { buffer = frame.buffer, follow = reader.follow, top = position(reader.top),
+        cursor = position(reader.cursor), anchor = position(reader.anchor), rows = reader.rows, width = frame.width, height = frame.height }
     end
   end
 
@@ -239,6 +255,7 @@ return function(lent, entry_for)
   ---A reader keeps its identity until its slot is released.
   local function retain(slot, frame)
     local buffer = frame.buffer
+    slot.restoring = frame.restoring and buffer or nil
     slot.ids[buffer] = slot.ids[buffer] or {}
     slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
   end
@@ -249,6 +266,10 @@ return function(lent, entry_for)
     local slot = slots[key]
     local prior = slot and slot.readers[buffer]
     local jump = node.navigate
+    local restoring
+    if opts.saved and node.restore and not jump and (not prior or slot.restoring == buffer) then
+      jump, restoring = node.restore(opts.saved)
+    end
     if jump and jump.from and slot and (not prior or prior:requested(jump)) and slot.readers[jump.from] then
       prior, opts.transfer = slot.readers[jump.from], true
     end
@@ -271,6 +292,7 @@ return function(lent, entry_for)
       drag_id = drag_id, replaced = data.replaced, filter = node.filter,
       generation = generation, map_revision = data.map_revision, revision = data.revision,
       host = host, key = key, buffer = buffer, reader = reader,
+      on_present = node.on_present, on_hidden = node.on_hidden, restoring = restoring,
       x = opts.x, y = opts.y, width = opts.width, height = opts.height,
     }
     function frame.publish()
@@ -331,7 +353,8 @@ return function(lent, entry_for)
       local target = position(reader.cursor)
       if target then target.revision = frame.revision end
       local win = host and lent.windows and naive.windows.get(host)
-      local doc = {}
+      local doc, opts_cell = {}, opts.cell
+      local ctx
       function doc:next_item(p, count)
         assert(valid(), "stale document")
         return view:next_item(p, count)
@@ -351,13 +374,27 @@ return function(lent, entry_for)
       end
       function doc:find(query, opts)
         assert(valid(), "stale document")
+        if node.search_folds and ctx.mode ~= "o" then
+          local folds, parents = node.search_folds()
+          if next(folds) then
+            local all = lent.mount_reader(data.store, view, { width = frame.width, height = frame.height,
+              cell = opts_cell, filter = node.filter, navigate = { folds = folds } })
+            local match = all:search(query, opts or {}, opts and opts.from or reader.cursor)
+            if match and not view:first(match.item) then
+              match.open = {}
+              local id = parents[match.item]
+              while id do match.open[id], id = false, parents[id] end
+            end
+            return match
+          end
+        end
         return view:search(query, opts or {}, opts and opts.from)
       end
       local function offset(p)
         assert(valid(), "stale document")
         return view:offset(p)
       end
-      local ctx = { buffer = buffer, host = host or "root", window = win, mount = node.key,
+      ctx = { buffer = buffer, host = host or "root", window = win, mount = node.key,
         key = key, revision = frame.revision, document = doc, target = target, shape = reader.shape,
         cursor = position(reader.cursor), anchor = position(reader.anchor), top = position(reader.top) }
       local access = { id = frame.id }
@@ -368,10 +405,19 @@ return function(lent, entry_for)
       end
       function access:move(pos, opts)
         local change = writable()
+        if pos.open then
+          change.folds, change.destination = pos.open, position(pos)
+          return
+        end
         offset(pos)
         change.cursor, access.result = position(pos), nil
         change.extend, change.center = opts and opts.extend, opts and opts.center
         change.cursor.index = view:locate(pos)
+        if opts and opts.anchor then
+          offset(opts.anchor)
+          change.anchor, change.shape = position(opts.anchor), opts.shape or "character"
+          change.anchor.index = view:locate(opts.anchor)
+        end
       end
       function access:save()
         assert(valid(), "stale document")
@@ -570,9 +616,12 @@ return function(lent, entry_for)
     return spec
   end
 
+  local active_buffers = {}
   local function publish(live, drawn, frames, mounted, visible, composed)
+    local shown = {}
     presented = {}
     for _, frame in ipairs(frames) do
+      shown[frame.buffer] = frame.on_hidden or false
       local key, host = frame.key, frame.host
       local slot = slots[key]
       if not slot or slot.resource ~= live[host] then
@@ -581,6 +630,15 @@ return function(lent, entry_for)
       retain(slot, frame)
       slots[key], presented[key] = slot, frame
       visible[frame.buffer.resource] = true
+    end
+    if composed then
+      for buffer, close in pairs(active_buffers) do
+        if close and shown[buffer] == nil then close() end
+      end
+      active_buffers = shown
+      for _, frame in ipairs(frames) do
+        if frame.on_present then frame.on_present() end
+      end
     end
     local pins = {}
     for key, slot in pairs(slots) do
@@ -600,6 +658,7 @@ return function(lent, entry_for)
   local function dispose(entry)
     for _, buffer in pairs(entry.buffers or {}) do
       local data = models[buffer]
+      active_buffers[buffer] = nil
       data.maps, data.store = {}, nil
     end
     entry.buffers = nil

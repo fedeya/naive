@@ -4,6 +4,7 @@ local pickers = require("naive.pickers")
 local github = require("naive.github")
 local schedules = require("naive.schedules")
 local organize = require("naive.sessions")
+local projects = require("naive.projects")
 local rows = require("naive.session_rows")
 
 ---A project and the sessions that are open in it.
@@ -11,6 +12,12 @@ local rows = require("naive.session_rows")
 ---@field id string
 ---@field kind "project"
 ---@field group Naive.ProjectGroup
+
+---A computer with its projects, once another one is mounted.
+---@class Naive.SidebarHost
+---@field id string
+---@field kind "host"
+---@field host Naive.HostGroup
 
 ---A section of a project.
 ---@class Naive.SidebarSection
@@ -61,7 +68,7 @@ end
 
 ---@param rooted boolean
 ---@param sessions Naive.Session[]
----@return fun(item: Naive.Session|Naive.SidebarSection|Naive.SidebarProject|Naive.SidebarUp, state: Naive.RowState): Naive.ListRows
+---@return fun(item: Naive.Session|Naive.SidebarSection|Naive.SidebarProject|Naive.SidebarHost|Naive.SidebarUp, state: Naive.RowState): Naive.ListRows
 local function renderer(rooted, sessions)
   local indent = rooted and "" or "  "
   return function(item, state)
@@ -71,6 +78,12 @@ local function renderer(rooted, sessions)
         background = rows.background(state),
         rows.line({ ui.span("‹ ", style) }, ui.span("Projects  " .. #item.up, style), marks(item.up), state.width),
       }
+    end
+    if item.kind == "host" then
+      local count = 0
+      for _, project in ipairs(item.host.projects) do count = count + #project.sessions end
+      local label = ui.span(item.host.label, state.selected and "accent" or "special", true)
+      return rows.heading(item.host, label, count, state, { right = marks(item.host.projects) })
     end
     if item.kind == "project" then
       local label = ui.span(item.group.label, state.selected and "accent" or "text", true)
@@ -121,16 +134,25 @@ return function(ctx)
     for _, project in ipairs(others) do append(items, project, true) end
     open = root and #root.sessions or 0
   else
-    for _, project in ipairs(outline.projects) do
-      open = open + #project.sessions
-      items[#items + 1] = { id = "project:" .. project.key, kind = "project", group = project }
-      append(items, project, organize.folded(project))
+    for _, host in ipairs(organize.computers(outline) or { { projects = outline.projects } }) do
+      local hidden = false
+      if host.label then
+        items[#items + 1] = { id = "host:" .. (host.computer or ""), kind = "host", host = host }
+        hidden = organize.folded(host)
+      end
+      for _, project in ipairs(host.projects) do
+        open = open + #project.sessions
+        if not hidden then
+          items[#items + 1] = { id = "project:" .. project.key, kind = "project", group = project }
+        end
+        append(items, project, hidden or organize.folded(project))
+      end
     end
   end
   return ui.list {
     key = "sessions",
     title = "Sessions",
-    heading = ("  %s  %d"):format(root and root.label or "Sessions", open),
+    heading = ("  %s  %d"):format(root and projects.on(root.label, root.host) or "Sessions", open),
     button = " + ",
     on_button = pickers.new_session,
     items = items,
@@ -139,8 +161,8 @@ return function(ctx)
     render = renderer(outline.rooted, ctx.sessions),
     keys = {
       ["."] = function(item)
-        if not item or outline.rooted then return end
-        organize.root(item.kind == "project" and item.group.key or item.key or organize.group(item))
+        if not item or outline.rooted or item.kind == "host" then return end
+        organize.root(item.kind == "project" and item.group.key or item.key or (organize.located(item)))
         if item.kind ~= "project" then return item.id end
       end,
       ["-"] = function()
@@ -152,7 +174,9 @@ return function(ctx)
     copy = function(selected)
       local titles = {}
       for _, item in ipairs(selected) do
-        if item.kind == "project" then
+        if item.kind == "host" then
+          titles[#titles + 1] = item.host.label
+        elseif item.kind == "project" then
           titles[#titles + 1] = item.group.label
         elseif not item.kind then
           titles[#titles + 1] = conversation.title(item)
@@ -165,7 +189,7 @@ return function(ctx)
         organize.root()
         return root and "project:" .. root.key or nil
       elseif item.kind then
-        organize.fold(item.group or item.section)
+        organize.fold(item.host or item.group or item.section)
       else
         naive.sessions.focus(item.id)
       end

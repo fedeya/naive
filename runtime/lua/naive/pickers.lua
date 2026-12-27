@@ -8,38 +8,40 @@ local organize = require("naive.sessions")
 ---@field session_order? fun(a: Naive.Session, b: Naive.Session): boolean
 local M = {}
 
----@param query string
----@return Naive.Project[]?
-local function typed_path(_, query)
-  if query:match("^[~.]") or query:find("/", 1, true) then
-    local name = query:match("([^/]+)/?$") or query
-    return { { name = name, path = query } }
-  end
-end
-
 ---@param path string
+---@param host? string
 ---@return string
-local function short(path)
-  local home = os.getenv("HOME")
+local function short(path, host)
+  local home = not host and os.getenv("HOME")
   if home and home ~= "" and (path == home or path:sub(1, #home + 1) == home .. "/") then
     return "~" .. path:sub(#home + 1)
   end
   return path
 end
 
-local standalone = { name = "No project", path = "" }
+---@param host? string
+local function standalone(host) return { name = "No project", path = "", host = host, standalone = true } end
 
 ---@param source fun(done: fun(items: Naive.Project[]))
 ---@param opts Naive.SelectOptions<Naive.Project>
 ---@param choose fun(item: Naive.Project)
-local function directories(source, opts, choose)
-  opts.placeholder = "Name or path…"
+---@param hosts (string|false)[] Where a typed path can be.
+local function directories(source, opts, choose, hosts)
+  opts.preset, opts.placeholder = "dropdown", "Name or path…"
   opts.empty = "No matches. Try ~/ or an absolute path."
   opts.format_item = function(item)
-    if item == standalone then return item.name, "New empty directory" end
-    return item.name, short(item.path), item.open
+    local name = projects.on(item.name, item.host)
+    if item.standalone then return name, "New empty directory" end
+    return name, short(item.path, item.host), item.open
   end
-  opts.filter = typed_path
+  opts.filter = function(_, query)
+    if not query:match("^[~.]") and not query:find("/", 1, true) then return end
+    local typed = {}
+    for _, host in ipairs(hosts) do
+      typed[#typed + 1] = { name = query:match("([^/]+)/?$") or query, path = query, host = host or nil }
+    end
+    return typed
+  end
   opts.keep_open = true
   naive.ui.select(source, opts, function(item)
     if item then choose(item) end
@@ -50,37 +52,59 @@ function M.projects()
   local items = projects.recent()
   if #items == 0 then return naive.notify("No open projects · use :new") end
   naive.ui.select(items, {
-    prompt = "Switch project", action = "switch", search_detail = true,
+    preset = "dropdown", prompt = "Switch project", action = "switch", search_detail = true,
     placeholder = "Search open projects…", empty = "No matching project. Use :new to start one.",
     format_item = function(session)
-      return session.project, short(session.root), session.active
+      return projects.on(session.project, session.host), short(session.root, session.host), session.active
     end,
   }, function(session)
     if session then naive.sessions.focus(session.id) end
   end)
 end
 
-function M.new_session(backend, options, path)
-  local function create(cwd)
-    naive.sessions.create({
-      cwd = cwd, backend = backend, options = options, prepare = checkouts.create ~= checkouts.directory,
-    })
+---Whether new sessions get a directory of their own. The computer that runs them decides.
+---@param host? string
+---@return boolean? prepare, string? reason
+local function prepares(host)
+  if not host and not naive.host.remote then return checkouts.create ~= checkouts.directory end
+  return naive.bridge.call("checkouts.prepares", nil, nil, { host = host })
+end
+
+---@param backend? string
+---@param options? table<string, string>
+---@param path? string
+---@param host? string|false Offer the projects of one computer. Without it, a chosen agent or option means the primary.
+function M.new_session(backend, options, path, host)
+  local asking = false
+  local function create(cwd, on)
+    if asking then return end
+    asking = true
+    local prepare, reason = prepares(on or nil)
+    asking = false
+    if prepare == nil then
+      return naive.notify("Cannot start a session on " .. (on or "the other computer") .. " · " .. tostring(reason))
+    end
+    naive.sessions.create({ cwd = cwd, host = on or nil, backend = backend, options = options, prepare = prepare })
   end
-  if path then return create(path) end
+  if path then return create(path, host) end
+  if host == nil then host = type(backend) ~= "string" and not (type(options) == "table" and next(options)) end
+  local hosts = projects.hosts(host)
   directories(function(done)
     naive.projects.list(function(items)
-      table.insert(items, math.min(2, #items + 1), standalone)
+      for i, name in ipairs(hosts) do
+        table.insert(items, i == 1 and math.min(2, #items + 1) or #items + 1, standalone(name or nil))
+      end
       done(items)
-    end)
+    end, { host = host })
   end, {
     header = "New session", prompt = "Choose project", action = "create",
   }, function(project)
-    if project == standalone then
+    if project.standalone then
       naive.ui.close()
-      return projects.scratch(backend, options)
+      return projects.scratch(backend, options, project.host or false)
     end
-    create(project.path)
-  end)
+    create(project.path, project.host)
+  end, hosts)
 end
 
 function M.sessions()
@@ -104,7 +128,7 @@ function M.choose_session(sessions, header)
     search_detail = true,
     format_item = function(session)
       return conversation.title(session),
-        projects.label(session) .. (session.stage == "settled" and " · settled" or "")
+        projects.on(projects.label(session), session.host) .. (session.stage == "settled" and " · settled" or "")
           .. (session.active and " · current" or ""),
         conversation.icon(session)
     end,
@@ -131,12 +155,13 @@ function M.open()
   if #live == 0 then return naive.notify("No running terminals") end
   local current = naive.terminals.current()
   naive.ui.select(live, {
-    prompt = "Running terminals", action = "resume", search_detail = true,
+    preset = "dropdown", prompt = "Running terminals", action = "resume", search_detail = true,
     placeholder = "Search by program or path…", empty = "No matching terminals.",
     format_item = function(term)
       local program = editor.shared(term) and "nvim" or term.process or term.command[1] or "shell"
       local name = term.cwd:match("([^/]+)$") or term.cwd
-      return name .. " · " .. program .. " #" .. term.id, short(term.cwd), current and current.id == term.id
+      return projects.on(name .. " · " .. program .. " #" .. term.id, term.host), short(term.cwd, term.host),
+        current and current.id == term.id
     end,
   }, function(term)
     if term then naive.terminals.open({ resource = term.resource }) end
@@ -174,7 +199,7 @@ function M.requests()
     end
   end
   naive.ui.select(choices, {
-    header = "Pending requests", prompt = "Choose a response", action = dialogs and "select" or "respond",
+    preset = "wide", header = "Pending requests", prompt = "Choose a response", action = dialogs and "select" or "respond",
     format_item = function(choice)
       local item = choice.request
       if not choice.action then return item.title, item.description end
@@ -194,7 +219,7 @@ end
 ---@param option Naive.SessionOption
 local function choose_value(option)
   naive.ui.select(option.choices, {
-    header = option.name, prompt = "Applies to this session", action = "select",
+    preset = "select", header = option.name, prompt = "Applies to this session", action = "select",
     start_on_marked = true,
     format_item = function(choice)
       return choice.label, choice.detail, choice.id == option.value
@@ -210,8 +235,8 @@ function M.agent(backend, options)
   if not session then return naive.notify("Open a session first") end
   if session.busy then return naive.notify("Wait for the current turn to finish before switching agents") end
   if backend then return naive.sessions.set_backend(backend, options) end
-  naive.ui.select(naive.backends.list(), {
-    header = "Agent", prompt = session.saved and "Share recent chat on next send" or "Answers this session", action = "select",
+  naive.ui.select(naive.backends.list(session.host), {
+    preset = "select", header = "Agent", prompt = session.saved and "Share recent chat on next send" or "Answers this session", action = "select",
     start_on_marked = true,
     format_item = function(name)
       return conversation.agent(name), nil, name == session.provider
@@ -234,7 +259,7 @@ function M.options(id)
     return naive.notify("Not available for this session · " .. id)
   end
   naive.ui.select(options, {
-    header = "Agent", prompt = "Change an option", action = "choose",
+    preset = "select", header = "Agent", prompt = "Change an option", action = "choose",
     format_item = function(option) return option.name, option.label end,
   }, function(option)
     if option then choose_value(option) end

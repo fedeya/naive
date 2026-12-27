@@ -160,7 +160,7 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `[s` / `]s` | Move to the previous or next session row of the [sidebar](projects.md#the-sidebar), skipping what is folded. |
 | `[p` / `]p` | Unfold the previous or next project in the sidebar without leaving the session. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline when the completion menu is closed and `Esc` keeps focus in the prompt in normal mode. |
-| `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft or session list, move by line or session. |
+| `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft, move by display row. In the session list, move by session. |
 | `Ctrl-u` / `Ctrl-d` | Move up or down a quarter page in the transcript or half a page in the session list. |
 | `Ctrl-b` / `Ctrl-f` | Move up or down a full page in the transcript or session list. |
 | `↑` / `↓` | Scroll the transcript one row at a time. The mouse wheel works over the transcript while editing too. |
@@ -208,7 +208,8 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `<leader>wc`, `:q`, `:close` | Close the focused split. The last window stays open. |
 | `[t` / `]t` | Move the turn cursor backward or forward. |
 | `v` / `V` | Select turns. Extend with `j`, `k`, `gg` or `G`, swap ends with `o`, copy with `y` or cancel with `Esc`. |
-| `yy` / `yit`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](ui.md#conversation-objects) and the [clipboard](ui.md#copy-text). |
+| `yy` | Copy the current logical line. |
+| `yit` / `vit` then `y`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](ui.md#conversation-objects) and the [clipboard](ui.md#copy-text). |
 | `p` / `P` | Append or prepend the copy to the draft without sending. Try `"ayia`, switch sessions, then `"ap`. |
 | `G` / `End` | Resume live output in this window. |
 
@@ -242,7 +243,16 @@ naive.keymap.del("t", "<C-h>")
 naive.keymap.set("t", "<C-b>", "panels.left")
 ```
 
-In a draft or [document](ui.md#text-mappings), move by wrapped row with `naive.keymap.set("n", "j", "gj")`. Strings in normal, visual and operator-pending mappings now mean keys. Wrap old command names in `<Cmd>…<CR>`, for example `"<Cmd>panels.left<CR>"`, or pass a Lua function.
+In a draft or [document](ui.md#text-mappings), `j` and `k` move by display row and `gj` and `gk` by logical line. An image that fits in the pane counts as one row. Operators such as `dj` and `yj` still take whole logical lines. To use logical lines everywhere, swap the keys in normal and visual mode.
+
+```lua
+naive.keymap.set({ "n", "x" }, "j", "gj")
+naive.keymap.set({ "n", "x" }, "k", "gk")
+naive.keymap.set({ "n", "x" }, "gj", "j")
+naive.keymap.set({ "n", "x" }, "gk", "k")
+```
+
+You can pass `naive.motions.down` or `naive.motions.row_down` instead of a string. If you had mapped `j` to `gj` to move by display row, remove that mapping. Strings in normal, visual and operator-pending mappings now mean keys. Wrap old command names in `<Cmd>…<CR>`, for example `"<Cmd>panels.left<CR>"`, or pass a Lua function.
 
 To leave insert mode in the [Vim draft editor](ui.md#draft-inputs) by typing `jk` quickly, add this mapping to your own `init.lua`.
 
@@ -309,7 +319,7 @@ Open [`:plugins`](ui.md#optional-plugins) to read the bundled plugin guides. Pre
 
 ### Panel focus
 
-Naive darkens the background of panels without focus, including [Lua panels](ui.md#text-panels-available-today). Text keeps its colors, so you can keep reading a panel without focusing it. The prompt and the current transcript keep their background together when either has focus. In the default layout, the cursor shows when the prompt has focus. Between [split windows](ui.md#conversation-windows), the separator around the focused window uses the accent color.
+Naive darkens the background of panels without focus, including [Lua panels](ui.md#text-panels-available-today). Text keeps its colors, so you can keep reading a panel without focusing it. The prompt and the current transcript keep their background together when either has focus. In the default layout, the cursor shows when the prompt has focus. Between [split windows](ui.md#conversation-windows), the separators around the focused window take a muted accent color.
 
 Set `naive.g.inactive_dim` in `init.lua` to a number from `0` (off) to `1` (strongest). The default is `0.4`. For a subtler effect, try this setting.
 

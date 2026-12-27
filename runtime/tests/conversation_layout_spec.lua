@@ -58,3 +58,22 @@ t.it("keeps the order and size of a row with optional children", function()
   local row = ui.row { nil, ui.text("first"), nil, nil, ui.text("last"), height = 1 }
   t.eq({ "first", "last", 1, 2 }, { row[1].text, row[2].text, row.height, #row })
 end)
+
+t.it("publishes conversation state only after composing the document", function(app)
+  local seen, previous
+  require("naive.defaults").setup {
+    sidebar = false,
+    conversation = function(ctx)
+      local state = ctx.window.state
+      previous = state.reading
+      local node = ctx.history()
+      assert(state.reading == previous, "history mutated the window during layout")
+      seen = state
+      return node
+    end,
+  }
+  app:open("/work")
+  app:turn("Question", "Answer")
+  app:panes(80, 22)
+  assert(seen and type(seen.reading) == "function" and seen.reading ~= previous)
+end)

@@ -16,7 +16,7 @@ impl Pair {
 
     fn with(prompt: &str, config: &str) -> Self {
         let defaults = r#"require("naive.defaults").setup { sidebar = false }"#;
-        let mut screen = projected_screen(&format!("{defaults}\n{config}"));
+        let mut screen = projected_screen(&format!("{defaults}\n{SURFACE}\n{config}"));
         let run = screen.start(prompt);
         let left = screen.app.panel();
         screen.keys(" wv");

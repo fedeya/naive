@@ -82,7 +82,7 @@ return function(session, target, editing, send)
       if sending then
         return
       end
-      if naive.host.remote then
+      if session.host or naive.host.remote then
         return naive.notify("Use a path on the session host")
       end
       local dir, reason = naive.fs.tempdir(nil, "naive-epic-")

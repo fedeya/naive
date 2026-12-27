@@ -35,7 +35,7 @@ local function generate(note)
     note.started = false
     return
   end
-  local recap, reason = naive.bridge.call("recap.generate", { session = note.uuid, agent = note.agent })
+  local recap, reason = naive.bridge.call("recap.generate", { session = note.uuid, agent = note.agent }, nil, { host = note.host })
   if notes[id] ~= note then
     return
   end
@@ -83,7 +83,7 @@ end
 
 local function track(session)
   local id, resource = session.id, session.conversation
-  local note = { id = id, uuid = session.uuid, resource = resource, agent = session.conversation_provider }
+  local note = { id = id, uuid = session.uuid, host = session.host, resource = resource, agent = session.conversation_provider }
   notes[id] = note
   local function changed()
     update(note)

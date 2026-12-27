@@ -98,6 +98,7 @@ struct Mapping {
 pub struct Document {
     mapping: Option<Box<Mapping>>,
     leading: Option<Arc<[CellInterval]>>,
+    padding: usize,
     has_mapping: bool,
     segments: Vec<Segment>,
     line_count: usize,
@@ -181,7 +182,10 @@ impl Source for Document {
                 } else {
                     (line, last, self.line_start(i))
                 };
-                let mut next = if target.ends_with("down") {
+                let down = target.ends_with("down");
+                let next = if display {
+                    self.row_stop(index, n, down, c.page.unwrap_or(usize::MAX))
+                } else if down {
                     (index + n).min(max)
                 } else {
                     index.saturating_sub(n)
@@ -204,26 +208,19 @@ impl Source for Document {
                 );
                 c.goal = Some((display, col));
                 if display {
-                    while let Some(cells) = self.mapped_cells(next) {
-                        if let Some((_, bytes)) = cells
+                    c.display_row = Some(next);
+                    if let Some(cells) = self.mapped_cells(next) {
+                        let nearest = cells
                             .iter()
                             .filter(|(cols, _)| !cols.is_empty())
                             .min_by_key(|(cols, _)| {
                                 cols.start
                                     .saturating_sub(col)
                                     .max((col + 1).saturating_sub(cols.end))
-                            })
-                        {
-                            c.display_row = Some(next);
-                            return self.checked_offset(next, bytes.start);
-                        }
-                        next = if target.ends_with("down") {
-                            (next < max).then_some(next + 1)?
-                        } else {
-                            next.checked_sub(1)?
-                        };
+                            });
+                        let byte = nearest.map_or(0, |(_, bytes)| bytes.start);
+                        return self.checked_offset(next, byte);
                     }
-                    c.display_row = Some(next);
                     let r = self.range(next);
                     let l = self.line(r.start);
                     l.at(l.col(r.start) + col)
@@ -289,6 +286,52 @@ impl Source for Document {
 }
 
 impl Document {
+    /// The rows that a display-row motion crosses together. That is one text
+    /// row, or up to `size` rows of a media block.
+    fn page(&self, row: usize, size: usize) -> Range<usize> {
+        let start = self.range(row).start;
+        if self.mapped_cells(row).is_some() || self.line(start).media.is_none() {
+            return row..row + 1;
+        }
+        let n = self.number(start);
+        let first = self.first_row(n);
+        let end = if n + 1 < self.line_count {
+            self.first_row(n + 1)
+        } else {
+            self.row_count
+        };
+        let size = size.max(1);
+        let start = first + (row - first) / size * size;
+        start..start.saturating_add(size).min(end)
+    }
+
+    /// Walk `count` stops, skipping borders and fillers. A row without
+    /// cells is a stop only if the cursor of its line rests there, as on a
+    /// blank or hidden line. Going up from the middle of the first stop
+    /// returns to its start.
+    fn row_stop(&self, from: usize, count: usize, down: bool, size: usize) -> usize {
+        let stops = |&row: &usize| {
+            self.mapped_cells(row).is_none_or(|cells| {
+                cells.iter().any(|(cols, _)| !cols.is_empty())
+                    || self.row(self.normal(self.range(row).start)) == row
+            })
+        };
+        let mut row = from;
+        for _ in 0..count {
+            let page = self.page(row, size);
+            let next = if down {
+                (page.end..self.row_count).find(stops)
+            } else {
+                (0..page.start).rev().find(stops)
+            };
+            let Some(next) = next else {
+                return if down { row } else { page.start };
+            };
+            row = self.page(next, size).start;
+        }
+        row
+    }
+
     pub(super) fn separator(&self, line: &Located<'_>, at: usize) -> bool {
         if line.text.as_bytes().get(at - line.base) != Some(&b'\t') {
             return false;
@@ -408,11 +451,12 @@ impl Document {
 
     /// Add an unmapped row above a leaf without changing logical lines or byte offsets.
     pub fn prepend_filler(&mut self) {
-        assert!(self.segments.is_empty() && self.leading.is_none() && !self.rows.is_empty());
+        assert!(self.segments.is_empty() && !self.rows.is_empty());
         self.rows.insert(0, 0..0);
         self.row_count += 1;
         self.has_mapping = true;
         self.leading = Some(Arc::default());
+        self.padding += 1;
         if let Some(m) = &mut self.mapping {
             for row in m
                 .first
@@ -431,10 +475,10 @@ impl Document {
         }
         if self.segments.is_empty() {
             let row = if self.leading.is_some() {
-                if row == 0 {
+                if row < self.padding {
                     return self.leading.as_ref();
                 }
-                row - 1
+                row - self.padding
             } else {
                 row
             };
@@ -606,10 +650,7 @@ impl Document {
             return m.positions[p].unwrap_or_else(|| m.fallback[self.number(p)]);
         }
         let last = self.rows.partition_point(|r| r.start <= p) - 1;
-        if self.rows[last].is_empty()
-            && last > usize::from(self.leading.is_some())
-            && self.rows[last - 1].start == p
-        {
+        if self.rows[last].is_empty() && last > self.padding && self.rows[last - 1].start == p {
             self.rows.partition_point(|r| r.start < p)
         } else {
             last

@@ -17,17 +17,9 @@ return function(rects, focused)
     end
   end
   local function highlight(x, y)
-    local f = focused
+    local f = #rects > 1 and focused
     local active = f and x >= f.x - 1 and x <= f.x + f.width
       and y >= f.y - 1 and y <= f.y + f.height
-    if active and #rects == 1 then
-      local r = rects[1]
-      if r.width == 1 then
-        active = (f.x < r.x) == (y - r.y < (r.height + 1) // 2)
-      else
-        active = (f.y < r.y) == (x - r.x < (r.width + 1) // 2)
-      end
-    end
     return active and "window.separator.active" or "window.separator"
   end
 

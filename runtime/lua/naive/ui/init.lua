@@ -87,6 +87,7 @@ ui.split = constructor("split")
 ui.windows = constructor("windows")
 ui.window_separators = require("naive.ui.separators")
 ui.frame = constructor("frame")
+ui.card = require("naive.ui.card")
 ui.field = constructor("field")
 ui.image = constructor("image")
 

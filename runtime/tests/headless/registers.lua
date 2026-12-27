@@ -185,6 +185,11 @@ press(draft, "yir")
 draft:lua([[assert(ok == false and #yanks == 2)]])
 
 local chat = naive.headless.new { width = 100, height = 24 }
+chat:lua([[
+  require("naive.components.conversation"):before("queued", "transcript", function(ctx)
+    return ctx.window:view()
+  end)
+]])
 chat:open("/work/chat")
 chat:submit("Question")
 chat:notify("reply", { session = 1, text = "Answer" })

@@ -1,14 +1,12 @@
 # Tool calls in the transcript
 
-**Available today.** The [transcript](render.md) interleaves messages and commands. The [Lua backend API](backends.md#transcript-items) accepts snapshots and deltas. The native fallback shows a single header for successful commands. Running, failed and interrupted commands can also show up to two wrapped rows from the last 1,024 bytes of output. This bounds preview work. The full body supplied by the backend remains in memory.
+**Available today.** The [transcript](render.md) interleaves messages and commands. The [Lua backend API](backends.md#transcript-items) accepts snapshots and deltas. Conversation history shows a single folded header for successful commands. Opening a fold or searching its contents resolves the full output on demand. Running, failed and interrupted commands can also show up to two wrapped rows from the last 1,024 bytes of output. This bounds preview work. The full body supplied by the backend remains in memory.
 
-Press `Ctrl-k` from the prompt to move toward the transcript. Use `j` and `k` to move between blocks. Each prompt, reply, tool call and thinking block is a separate stop. The focused conversation starts at the latest block while following output and the first visible block after scrolling. If the start of that block is above the screen, `k` brings it back into view.
+Press `Ctrl-k` from the draft to read history. Conversation history uses the [document keymap](ui.md#shared-read-only-documents), including the global mappings for `j`, `k`, `gj` and `gk`. Use `{` and `}` for blocks, `[i` and `]i` for tools and `[t` and `]t` for turns. Search with `/` or `?` and repeat with `n` or `N`. A match inside a closed fold opens its ancestors in this window. Use `za`, Enter or a click to toggle a header.
 
-Use `Ctrl-d` and `Ctrl-u` to scroll down and up a quarter of a page, `Ctrl-f` and `Ctrl-b` for a full page, or the arrow keys for one row. Press `gg` to jump to the first block or `G` to follow new output again.
+Use `v`, `V` or Ctrl-v for text. A mouse drag copies on release. Use `yit` or `yat` to copy a whole turn with its original prompt and assistant Markdown. Both objects cover the same source because the spacing between turns lives outside the text. After `vit` or `vat`, pressing `y` uses the same export unless a covered turn changed, in which case the copy is canceled. Extending the selection switches to ordinary text. Press `i` or `a` to edit the draft.
 
-If a reply arrives or grows while you read earlier messages, the default footer shows **↓ New messages** in that window. Click the notice or scroll to the end to resume following. A window also resumes when folding, resizing or anything else brings the latest row into view. Selecting a block that is already on screen at the end does not stop it. Other splits keep their own positions.
-
-Use `[i` and `]i` to jump between tools and thinking blocks. Press `za` to toggle the highlighted block’s contents.
+Press `gg` for the beginning or `G` to follow live output. Click **↓ New messages** to resume following in a paused window. Each window keeps its own position, selection and folds.
 
 ```text
 I'll check how position is restored.
@@ -22,7 +20,7 @@ I'll check how position is restored.
 The old position now points at a tool call.
 ```
 
-A successful read takes one line. A failure shows a short diagnostic even when the rest is folded. Clicking a header focuses its window and toggles that item. The commands `transcript.toggle_fold`, `transcript.previous_tool` and `transcript.next_tool` are remappable with `naive.keymap.set`. A second split can keep following the agent.
+A successful read starts folded. An image preview can open while the tool is the latest item in a working turn.
 
 ## Open a link
 
@@ -61,7 +59,7 @@ To open files some other way, [register a link handler](ui.md#open-a-resource-fr
 
 Set `naive.transcript.actions(kind, text)` in `init.lua` to mark ranges in the original text of a `message` or `prompt`. Return sorted, non-overlapping ranges with one-based inclusive byte indices, a string value and an optional underline. The layout maps them to visible cells after Markdown formatting and wrapping. A left click calls `naive.transcript.on_click(value)` as a Lua action. Set `actions` to nil to disable the targets.
 
-Naive passes the whole text for each window that shows the message, and again when the text changes. Your function always runs once per window, so it can use what your projection or another callback saw for that window. The bundled function only reads the message, so windows with the same `render` function share one call per frame. That sharing ends if you wrap or replace it. Assigning another function, or nil, replaces the targets of every message in the next frame. Keep the function stable across renders, since each new one lays out the visible messages again. If the function reads something else that changed, call `naive.transcript.invalidate()`.
+Custom action hooks receive the full source when the message changes. The built-in detector can reuse settled lines during streaming. Keep the function stable and call `naive.transcript.invalidate()` when other inputs change. Markdown destinations also come from the parser, including references defined later in the message.
 
 For example, this replaces the link plugin's click behavior with issue references.
 
@@ -146,13 +144,13 @@ end
 Return an array in display order. Leaving out a source hides it. An empty array hides the turn. The conversation and backend history stay intact.
 
 - `ui.item(item)` keeps the original formatting, previews and expansion behavior. Use each reference at most once within its turn, including inside folds.
-- `ui.text("Review complete", { key = "note" })` adds wrapped text. `format` accepts `"markdown"`, `"diff"`, `"shell"`, `"search"`, `"code"` (with a `language`) or `"text"`, the default. `guide = "muted"` draws a line of that color on its left, like the one beside the output of a tool.
+- `ui.text("Review complete", { key = "note" })` adds wrapped text. `format` accepts `"markdown"`, `"diff"`, `"shell"`, `"search"`, `"code"` (with a `language`) or `"plain"` (also called `"text"`), the default. `guide = "muted"` draws a line of that color on its left, like the one beside the output of a tool.
 - `ui.text({ { ui.span("Tests ", "muted"), ui.span("passed", "accent") } }, { key = "result" })` adds preformatted lines. Pass a nonempty array of strings or span arrays. Each line occupies one row and clips at the transcript gutters. Use this for colored separators or status summaries. These lines support a background and omit links and click actions. Leave `format` and `guide` unset.
 - `ui.fold { key = "activity", summary = "Activity", children = blocks }` adds a collapsed header. The summary accepts a string or a line of spans. Children can include folds, up to 32 levels deep. Click the header or press `za` to toggle it. Use `[i` and `]i` to jump between visible folds and expandable items.
 
-Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, duplicate key or invalid item reference shows a diagnostic and the original turn.
+Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, invalid row, duplicate key or invalid item reference shows a diagnostic and the original turn. Summaries and preformatted spans replace line breaks with spaces and omit click actions. If a lazy body fails to render, its warning appears inside the fold.
 
-Keep the function stable across layout renders. Naive only runs it for turns near the screen and caches completed ones per window and width. When switching sessions, Naive keeps one formatted viewport from the previous session for a quick return at the same width. It releases expanded tool output and checks the history and projection versions on return. Streaming updates rerun the callback for the active turn. Opening a fold uses the cached children. Assigning another render function switches projections automatically. If a keybinding changes a value captured by the same function, call `naive.transcript.invalidate()` in the keybinding to refresh cached turns.
+Keep the function stable across layout renders. Each named view uses a separate `history/<view>` buffer on the conversation resource. Readers sharing a projection use the widest available width for shared summaries and wrap at their own widths. Custom render functions get a versioned key. Call `naive.transcript.invalidate()` when changing a captured value. The editable draft keeps its own text store and undo history.
 
 ## What the clients do
 

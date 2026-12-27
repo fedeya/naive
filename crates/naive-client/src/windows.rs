@@ -776,12 +776,7 @@ impl App {
         }
     }
 
-    pub(crate) fn read_window(
-        &mut self,
-        window: WindowId,
-        session: SessionId,
-        anchor: Option<Anchor>,
-    ) {
+    pub fn read_window(&mut self, window: WindowId, session: SessionId, anchor: Option<Anchor>) {
         if window == self.panels.native_transcript() && self.view.active == Some(session) {
             if let Some(position) = anchor {
                 self.view.anchors.insert(session, position);

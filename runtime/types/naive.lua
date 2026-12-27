@@ -106,12 +106,13 @@
 ---@field name string
 ---@field path string
 ---@field open? boolean
+---@field host? string Mounted computer that has it. Nil for the primary.
 
 ---@class Naive.Projects
 ---@field current fun(): string? Where the active session runs.
----@field list (fun(): Naive.Project[])|(fun(done: fun(projects: Naive.Project[]))) Open projects first, then every source in `require("naive.projects")`.
----@field scan (fun(): string[])|(fun(done: fun(paths: string[]))) Directories directly under the search roots.
----@field open fun(path: string)
+---@field list (fun(): Naive.Project[])|(fun(done: fun(projects: Naive.Project[]), opts?: {host?: string|boolean})) Open projects first, then every source in `require("naive.projects")`. The primary by default, a mounted computer by name, or true for all of them.
+---@field scan (fun(): string[])|(fun(done: fun(paths: string[]), opts?: {host?: string})) Directories directly under the search roots.
+---@field open fun(path: string, opts?: {host?: string})
 
 ---@class Naive.Session
 ---@field conversation Naive.Conversation
@@ -121,6 +122,7 @@
 ---@field native_id? string
 ---@field id Naive.SessionId
 ---@field uuid string Stable UUIDv7 across clients and restarts.
+---@field host? string Mounted computer that runs it. Nil for the primary.
 ---@field parent? Naive.SessionId Direct parent in this client.
 ---@field depth? integer Indentation assigned by the bundled session list.
 ---@field waiting? boolean Work continues automatically, assigned by the bundled session list.
@@ -135,6 +137,7 @@
 ---@field conversation_provider? string Agent that accepted the latest prompt.
 ---@field previous_conversations? {provider: string, native_id: string}[] Conversations it used before switching agents. It still owns them.
 ---@field send_failed boolean The last submission failed before acknowledgement.
+---@field loaded_turns integer Number of loaded turns, including the active one.
 ---@field has_older boolean Earlier history is available.
 ---@field older_failed boolean Reading an earlier page failed.
 ---@field unseen_turns? integer Turns missed by the selected thread, or nil for a fresh thread.
@@ -157,6 +160,9 @@
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
 ---@class Naive.Turn
+---@field run integer Stable within this session as older turns are loaded.
+---@field structure integer Changes when output may have been replaced.
+---@field notice? string
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field accepted boolean The provider acknowledged this prompt.
 ---@field index integer
@@ -175,6 +181,8 @@
 ---@field data? any JSON value.
 
 ---@class Naive.TurnItem: Naive.TranscriptItem
+---@field offset? integer Number of source bytes omitted.
+---@field revision? integer
 ---@field text? string Always present for messages.
 
 ---@class Naive.SessionOption
@@ -191,6 +199,7 @@
 ---@field title? string Initial title.
 ---@field links? table<string,string> Initial links.
 ---@field cwd? string Omit with parent to inherit its checkout, agent and options.
+---@field host? string Mounted computer that runs it. A child uses the one of its parent.
 ---@field parent? Naive.SessionId
 ---@field project? string
 ---@field backend? string
@@ -208,7 +217,7 @@
 ---@field list fun(opts?: {writable?: boolean, link_prefix?: string, id?: Naive.SessionId, active?: boolean, uuid?: string}): Naive.Session[] In creation order.
 ---@field on_request fun(callback: fun(id: Naive.SessionId, request: string)): fun() When a new request arrives.
 ---@field on_finish fun(callback: fun(id: Naive.SessionId, outcome: Naive.Outcome)): fun() After an agent finishes a turn.
----@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
+---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean, offsets?: table<integer,table>}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
 ---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
@@ -232,7 +241,7 @@
 ---@field submit fun(id: Naive.SessionId)
 ---@field draft fun(id: Naive.SessionId): string
 ---@field set_draft fun(id: Naive.SessionId, text: string, opts?: {undo?: boolean})
----@field options fun(backend?: string, overrides?: table<string,string>, session?: Naive.SessionId): Naive.SessionOption[] Preview backend choices or read the active session.
+---@field options fun(backend?: string, overrides?: table<string,string>, session?: Naive.SessionId, opts?: {host?: string|false}): Naive.SessionOption[] Preview backend choices, of a mounted computer with host, or read the active session.
 ---@field connect fun(name: string, opts?: {host?: string|false}) Request a catalog on the active host, a named mount or the primary (false).
 ---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
 
@@ -297,6 +306,7 @@
 ---@field tab? boolean Alias for window.
 ---@field fresh? boolean Launch an independent process for a split.
 ---@field cwd? string
+---@field host? string|false Mounted computer that runs it. Defaults to that of the active session. False is the primary.
 ---@field command? string[] Program followed by arguments. Empty starts the shell.
 ---@field split? Naive.Split
 
@@ -344,6 +354,11 @@
 ---@field style? Naive.Style
 
 ---@class Naive.DocumentItem
+---@field gap? integer Empty display rows above the item.
+---@field expanded? Naive.Span[] Open header replacing the closed header and its preview lines.
+---@field resolve? fun(): Naive.DocumentItem Supply the item lazily with the same ID and parent.
+---@field end_byte? integer Exclusive source byte after a prepared Markdown block.
+---@field code? boolean Whether a prepared Markdown block is code.
 ---@field id string
 ---@field lines? Naive.DocumentLine[] Supply lines or markdown_table.
 ---@field markdown_table? string One Markdown table. Row IDs start at "1". Tabs separate cells in each logical line.
@@ -473,13 +488,15 @@
 ---@field top? Naive.DocumentPosition
 
 ---@class Naive.MarkdownStream
----@field resize fun(self: Naive.MarkdownStream, width: integer) Queue reflow at a positive column count.
----@field append fun(self: Naive.MarkdownStream, text: string) Queue a UTF-8 delta.
+---@field resize fun(self: Naive.MarkdownStream, width: integer, extra?: integer[]) Queue reflow at a positive column count.
+---@field append fun(self: Naive.MarkdownStream, text: string, actions?: Naive.TranscriptAction[], offset?: integer) Queue a UTF-8 delta.
 ---@field poll fun(self: Naive.MarkdownStream, index?: integer): Naive.DocumentPatch?, boolean Returns the next patch and whether all queued input has been processed.
 ---@field close fun(self: Naive.MarkdownStream) Discard pending work.
 
 ---@class Naive.Buffers
----@field markdown fun(opts: {prefix: string, width: integer}): Naive.MarkdownStream
+---@field prepare_item fun(item: Naive.DocumentItem): Naive.DocumentItem Validate and snapshot an eager item before publication.
+---@field markdown fun(opts: {prefix: string, width: integer, gap?: integer, parent?: string, defer_layout?: boolean, disable_links?: boolean}): Naive.MarkdownStream
+---@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, gap?: integer, parent?: string, disable_links?: boolean, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch
 ---@field get_or_create fun(resource: Naive.WindowResource, key: string): Naive.Document
 
 ---@class Naive.Placement
@@ -870,6 +887,7 @@
 ---@field on_daemon fun(fn: fun(): ...): ... Run now if this side has the sessions, agents and tools. Otherwise do nothing.
 ---@field on_client fun(fn: fun(): ...): ... Run now if this side has a screen and a keyboard. Otherwise do nothing.
 ---@field bridge Naive.Bridge Messages between the daemon and its clients.
+---@field hosts Naive.Hosts The computers in this workspace. Not available in the daemon.
 ---@field host Naive.HostServices Files and programs of the computer where the sessions run.
 ---@field defaults {setup: fun(opts?: Naive.Components)} The bundled layout. Loaded on first use.
 ---@field checkouts table Where new sessions run. The same table as `require("naive.checkouts")`.
@@ -912,7 +930,7 @@
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
----@field syntax {highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
+---@field syntax {shell: fun(text: string, width?: integer): Naive.StyledLine[], highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
 ---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript
