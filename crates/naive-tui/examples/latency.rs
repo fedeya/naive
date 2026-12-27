@@ -60,6 +60,7 @@ fn history(session: usize) -> Vec<HistoricalTurn> {
             });
         }
         HistoricalTurn {
+            duration_ms: None,
             prompt: format!("Session {session}, question {n}"),
             items,
             outcome: Outcome::Completed,

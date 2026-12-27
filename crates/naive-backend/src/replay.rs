@@ -1326,7 +1326,9 @@ fn commands_keep_their_order_and_identity_across_streaming_and_history() {
         p.receive(json!({"method":"turn/completed","params":{
         "threadId":"a","turn":{"id":"current","status":"completed","items":[reply]}}})),
     );
-    let live = &ws.get(session).unwrap().latest().unwrap().items;
+    let turn = ws.get(session).unwrap().latest().unwrap();
+    assert!(turn.duration_ms.is_some());
+    let live = &turn.items;
     assert_eq!(live.len(), 4);
     assert_eq!(live[0].info.title, "Read    sample.txt");
     assert_eq!(live[0].info.data["cwd"], "/app");
@@ -1345,8 +1347,9 @@ fn commands_keep_their_order_and_identity_across_streaming_and_history() {
     apply(
         &mut other,
         p.receive(json!({"id":1,"result":{"data":[{"status":"completed",
-        "items":[finished, failed, reply, search]}]}})),
+        "durationMs":154000,"items":[finished, failed, reply, search]}]}})),
     );
+    assert_eq!(other.get(id).unwrap().turns[0].duration_ms, Some(154000));
     let saved = &other.get(id).unwrap().turns[0].items;
     assert_eq!(saved.len(), live.len());
     for (a, b) in saved.iter().zip(live) {

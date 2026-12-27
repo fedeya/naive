@@ -535,6 +535,7 @@ function ui.select(items, opts, choose) end
 ---@field children Naive.Node[]
 
 ---@class Naive.TranscriptTurn
+---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field session Naive.SessionId
 ---@field index integer
 ---@field prompt Naive.TranscriptItem
@@ -548,6 +549,7 @@ function ui.select(items, opts, choose) end
 ---@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
 
 ---@class Naive.TranscriptFooterContext
+---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history.
 ---@field window integer
 ---@field session Naive.SessionId

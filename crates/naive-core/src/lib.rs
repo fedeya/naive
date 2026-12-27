@@ -1060,6 +1060,7 @@ mod tests {
             result,
         };
         let turn = |text: &str| HistoricalTurn {
+            duration_ms: None,
             prompt: text.into(),
             items: vec![],
             outcome: Outcome::Completed,
@@ -1121,6 +1122,7 @@ mod tests {
             conversation: current.clone(),
             older,
             result: Ok(vec![HistoricalTurn {
+                duration_ms: None,
                 prompt: prompt.into(),
                 items: vec![],
                 outcome: Outcome::Completed,
@@ -1189,6 +1191,7 @@ mod tests {
                 result: Ok(turns
                     .iter()
                     .map(|text| HistoricalTurn {
+                        duration_ms: None,
                         prompt: text.to_string(),
                         items: vec![],
                         outcome: Outcome::Completed,
@@ -1228,6 +1231,7 @@ mod tests {
                 conversation: conversation.clone(),
                 older: None,
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt,
                     items,
                     outcome: Outcome::Completed,

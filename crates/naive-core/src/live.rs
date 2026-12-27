@@ -143,7 +143,10 @@ impl LiveTurn {
             Change::Steered(result) => {
                 self.turn.settle_steer(result);
             }
-            Change::Finished(outcome) => self.outcome = Some(outcome),
+            Change::Finished(outcome) => {
+                self.turn.stop_timer();
+                self.outcome = Some(outcome);
+            }
             _ => {}
         }
     }
@@ -271,7 +274,9 @@ impl Session {
         if let Some(reference) = conversation {
             let known = self.conversation.as_ref() == Some(&reference);
             let updated_at = self.updated_at;
+            let started = self.turns[run.index].started;
             self.apply(run, Change::Started(reference));
+            self.turns[run.index].started = started;
             if known {
                 self.updated_at = updated_at;
             }
@@ -304,6 +309,7 @@ mod tests {
 
     fn past(prompt: &str, outcome: Outcome) -> HistoricalTurn {
         HistoricalTurn {
+            duration_ms: None,
             prompt: prompt.into(),
             items: vec![],
             outcome,
@@ -370,6 +376,20 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_snapshot_keeps_the_elapsed_time_at_completion() {
+        let (_, mut live) = running();
+        live.turn.started = Some(std::time::Instant::now() - std::time::Duration::from_secs(154));
+        live.apply(Change::Finished(Outcome::Completed));
+        let elapsed = live.turn.duration_ms.unwrap();
+        assert!(elapsed >= 154_000);
+        let shared: SharedLiveTurn =
+            serde_json::from_slice(&serde_json::to_vec(&live).unwrap()).unwrap();
+        let (mut ws, id) = restored("", Some(reference()));
+        shared.adopt(&mut ws, id).unwrap();
+        assert_eq!(ws.get(id).unwrap().turns[0].duration_ms, Some(elapsed));
+    }
+
+    #[test]
     fn an_adopted_turn_keeps_streaming_and_accepts_the_pending_answer() {
         let (_, live) = running();
         let (mut ws, id) = restored("Next idea", Some(reference()));
@@ -409,6 +429,7 @@ mod tests {
         }
         let session = ws.get(id).unwrap();
         assert_eq!(session.turns[1].items[0].text, "Looking again");
+        assert_eq!(session.turns[1].duration_ms, None);
         assert!(session.summary.unread() && !session.outdated());
     }
 

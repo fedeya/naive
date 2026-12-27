@@ -1193,6 +1193,7 @@ mod tests {
             older,
             result: Ok((0..count)
                 .map(|n| HistoricalTurn {
+                    duration_ms: None,
                     prompt: n.to_string(),
                     items: vec![],
                     outcome: Outcome::Completed,
@@ -1243,6 +1244,7 @@ mod tests {
             conversation: conversation.clone(),
             older: Some("more".into()),
             result: Ok(vec![HistoricalTurn {
+                duration_ms: None,
                 prompt: "wrapped ".repeat(500),
                 items: vec![],
                 outcome: Outcome::Completed,
@@ -1327,6 +1329,7 @@ mod tests {
                 conversation,
                 older: None,
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt: "Show the palette".into(),
                     items: vec![ItemSnapshot {
                         id: "palette".into(),
@@ -1455,6 +1458,7 @@ mod tests {
                 conversation,
                 older: Some("older".into()),
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt,
                     items: vec![command],
                     outcome: Outcome::Completed,
@@ -1709,6 +1713,7 @@ mod tests {
             older: None,
             result: Ok((0..count)
                 .map(|_| HistoricalTurn {
+                    duration_ms: None,
                     prompt: prompt.into(),
                     items: vec![item()],
                     outcome: Outcome::Completed,

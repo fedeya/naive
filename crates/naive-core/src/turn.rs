@@ -36,6 +36,8 @@ pub enum History {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoricalTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     pub prompt: String,
     pub items: Vec<ItemSnapshot>,
     pub outcome: Outcome,
@@ -302,6 +304,10 @@ pub struct Turn {
     pub origin: Option<Origin>,
     pub prompt_status: ItemStatus,
     pub status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip)]
+    pub(crate) started: Option<std::time::Instant>,
     pub items: Vec<Item>,
     pub(crate) item_index: HashMap<String, usize>,
     pub requests: Vec<Request>,
@@ -346,6 +352,7 @@ impl Turn {
             }
             turn.snapshot(snapshot);
         }
+        turn.duration_ms = source.duration_ms;
         turn.finish(source.outcome);
         turn
     }
@@ -358,6 +365,8 @@ impl Turn {
             origin: None,
             prompt_status: ItemStatus::Running,
             status: Status::Queued,
+            duration_ms: None,
+            started: None,
             items: Vec::new(),
             item_index: HashMap::new(),
             requests: Vec::new(),
@@ -469,6 +478,9 @@ impl Turn {
     }
 
     pub(crate) fn accept(&mut self) {
+        if self.status == Status::Sending {
+            self.started = Some(std::time::Instant::now());
+        }
         self.status = Status::Running;
         self.progress = None;
         self.prompt_status = ItemStatus::Completed;
@@ -517,7 +529,14 @@ impl Turn {
         Some(steering)
     }
 
+    pub(crate) fn stop_timer(&mut self) {
+        if let Some(started) = self.started.take() {
+            self.duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
+        }
+    }
+
     fn finish(&mut self, outcome: Outcome) {
+        self.stop_timer();
         for item in &mut self.items {
             if item.info.status == ItemStatus::Running {
                 item.info.status = if item.info.kind == "message" && outcome == Outcome::Completed {

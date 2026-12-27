@@ -33,6 +33,7 @@
 ---@field content? {text?: string}[]
 
 ---@class Naive.CodexTurn
+---@field durationMs? integer
 ---@field id string
 ---@field items Naive.CodexItem[]
 ---@field status string

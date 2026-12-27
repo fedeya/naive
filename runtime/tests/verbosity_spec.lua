@@ -174,9 +174,34 @@ t.describe("Transcript summary", function()
     t.eq(3, #blocks)
     t.eq(ui.item(prompt), blocks[1])
     t.eq("fold", blocks[2].kind)
-    t.eq("Worked", text(blocks[2]))
+    t.eq("Worked · 1 tool call · 1 edit", text(blocks[2]))
     t.eq({ ui.item(update), ui.item(thought), ui.item(command), ui.item(edit) }, blocks[2].children)
     t.eq(ui.item(message), blocks[3])
+  end)
+
+  t.it("shows the duration once and counts only calls and edits in each fold", function()
+    local items = { update, thought }
+    for i = 1, 12 do items[#items + 1] = call("call" .. i, "completed") end
+    for i = 1, 3 do items[#items + 1] = call("edit" .. i, "completed", "Edit", "edit") end
+    items[#items + 1] = failed
+    items[#items + 1] = tool
+    items[#items + 1] = message
+    local turn = { prompt = prompt, items = items, status = "done", duration_ms = 154999 }
+    local blocks = views.summary(turn, view)
+    t.eq("Worked for 2m 34s · 12 tool calls · 3 edits", text(blocks[2]))
+    t.eq(ui.item(failed), blocks[3])
+    t.eq("Worked · 1 tool call", text(blocks[4]))
+    t.eq("Worked for 2m 34s", text(views.summary(turn, { window = 1, width = 25 })[2]))
+    t.eq("Worked", text(views.summary(turn, { window = 1, width = 12 })[2]))
+  end)
+
+  t.it("formats short and long turns without inventing counts for commentary", function()
+    local turn = { prompt = prompt, items = { update, message }, status = "done" }
+    t.eq("Worked", text(views.summary(turn, view)[2]))
+    for ms, label in pairs { [0] = "<1s", [5100] = "5s", [60000] = "1m 0s", [3780000] = "1h 3m" } do
+      turn.duration_ms = ms
+      t.eq("Worked for " .. label, text(views.summary(turn, view)[2]))
+    end
   end)
 
   t.it("preserves the last message even with trailing activity and skips empty folds", function()

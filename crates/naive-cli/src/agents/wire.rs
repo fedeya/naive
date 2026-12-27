@@ -198,6 +198,7 @@ mod tests {
                 conversation: conversation(),
                 older: None,
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt: "q".into(),
                     items: vec![item()],
                     outcome: Outcome::Completed,

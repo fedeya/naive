@@ -88,6 +88,7 @@ fn history(runtime: &mut Runtime, app: &mut App, n: usize, prompt: &str, reply: 
         session: app.sessions()[n - 1].id,
         conversation: conversation(n),
         result: Ok(vec![HistoricalTurn {
+            duration_ms: Some(154_000),
             prompt: prompt.into(),
             items: vec![tool, message("reply", reply)],
             outcome: Outcome::Completed,
@@ -346,6 +347,7 @@ fn turns_leave_out_tool_output_unless_requested() {
           local id = naive.sessions.list()[1].id
           local short = naive.sessions.turns(id, { last = 1 })[1]
           local full = naive.sessions.turns(id, { output = true })[1]
+          assert(short.duration_ms == 154000 and full.duration_ms == 154000)
           naive.notify(table.concat({
             #short.items, tostring(short.items[1].text), full.items[1].text, short.items[2].text,
           }, "|"))
@@ -628,6 +630,7 @@ fn prepending_keeps_the_reading_position_and_the_live_run() {
             conversation: conversation(1),
             older: Some(prompt.into()),
             result: Ok(vec![HistoricalTurn {
+                duration_ms: None,
                 prompt: prompt.into(),
                 items: vec![],
                 outcome: Outcome::Completed,
@@ -1529,6 +1532,7 @@ fn update_follows_up_only_on_interrupted_threads_without_touching_drafts_or_focu
         session: first,
         conversation: conversation(1),
         result: Ok(vec![HistoricalTurn {
+            duration_ms: None,
             prompt: "original task".into(),
             items: vec![],
             outcome: Outcome::Interrupted,
@@ -1566,6 +1570,7 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
                 conversation: conversation(1),
                 older: Some("page".into()),
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt: "recent".into(),
                     items: vec![],
                     outcome: Outcome::Completed,
@@ -1759,6 +1764,7 @@ fn a_tool_can_read_cold_and_older_history_without_focusing_the_target() {
             conversation: conversation(1),
             older: Some("page".into()),
             result: Ok(vec![HistoricalTurn {
+                duration_ms: None,
                 prompt: "recent".into(),
                 items: vec![],
                 outcome: Outcome::Completed,

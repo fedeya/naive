@@ -18,6 +18,7 @@
 ---@field lines string[]
 
 ---@class Naive.ClaudeMessage
+---@field durationMs? integer
 ---@field suggestion? string
 ---@field type string
 ---@field subtype? string

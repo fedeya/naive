@@ -1495,7 +1495,7 @@ fn an_item_composed_by_lua_works_in_every_view_until_its_delivery_fails() {
         };
         submission.run
     };
-    for view in ["full", "compact", "minimal"] {
+    for view in ["full", "compact", "summary", "minimal"] {
         let mut screen = projected_screen(&format!(
             "{source}\nnaive.transcript.render = naive.transcript.views.{view}"
         ));
@@ -1636,11 +1636,41 @@ fn example_cycles_projections_while_streaming_and_keeps_source_folds() {
     assert!(text.contains("▸ 3 tool calls") && !text.contains("body-alpha"));
     screen.keys(" v");
     let text = screen.render(120).1.join("");
+    assert!(
+        text.contains("▸ 3 tool calls") && !text.contains("body-alpha"),
+        "{text}"
+    );
+    screen.keys(" v");
+    let text = screen.render(120).1.join("");
     assert!(text.contains("Inspect") && !text.contains("alpha") && !text.contains("tool calls"));
     screen.keys(" v");
     let text = screen.render(120).1.join("");
     assert!(
         text.contains("body-alpha") && text.contains("Read beta"),
+        "{text}"
+    );
+    screen.confirm(run);
+    screen.keys(" v");
+    screen.keys(" v");
+    for change in [
+        Change::Final {
+            item: "answer".into(),
+            text: "Inspection complete".into(),
+        },
+        Change::Finished(naive_client::Outcome::Completed),
+    ] {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn { run, change }),
+        );
+    }
+    let text = screen.render(120).1.join("");
+    assert!(
+        text.contains("▸ Worked for ") && text.contains(" · 3 tool calls"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Inspection complete") && !text.contains("Read alpha"),
         "{text}"
     );
 }
@@ -2455,6 +2485,7 @@ fn another_lua_state_finds_the_targets_again() {
 fn links_follow_their_message_when_older_turns_arrive() {
     use naive_client::{ConversationRef, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus};
     let turn = |id: &str, line: usize| HistoricalTurn {
+        duration_ms: None,
         prompt: "Look".into(),
         items: vec![ItemSnapshot {
             id: id.into(),

@@ -91,6 +91,7 @@
 ---@field context fun(self: Naive.Run, used: integer, limit: integer) Report the tokens in the conversation and in the model's window.
 
 ---@class Naive.HistoricalTurn
+---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field prompt string
 ---@field items? Naive.ItemSnapshot[]
 ---@field messages? {id: string, text: string}[] Legacy message-only history.

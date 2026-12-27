@@ -10,6 +10,11 @@ local function plural(count, noun)
   return ("%d %s%s"):format(count, noun, count == 1 and "" or "s")
 end
 
+local function add_counts(parts, calls, edits)
+  if calls > 0 then parts[#parts + 1] = plural(calls, "tool call") end
+  if edits > 0 then parts[#parts + 1] = plural(edits, "edit") end
+end
+
 ---@param items Naive.TranscriptItem[]
 ---@param live boolean
 ---@param view {window: integer, width: integer}
@@ -28,8 +33,7 @@ local function summary(items, live, view)
   if calls + edits == 0 then return { ui.span(current.title, "thinking") } end
 
   local counts = {}
-  if calls > 0 then counts[#counts + 1] = plural(calls, "tool call") end
-  if edits > 0 then counts[#counts + 1] = plural(edits, "edit") end
+  add_counts(counts, calls, edits)
   local line = { ui.span(table.concat(counts, " · "), "muted") }
   for _, problem in ipairs(problems) do
     local count = statuses[problem[1]]
@@ -87,6 +91,25 @@ local function compact(turn, view)
   return blocks
 end
 
+---@param ms integer
+local function duration(ms)
+  local seconds = ms // 1000
+  if seconds == 0 then return "<1s" end
+  if seconds < 60 then return seconds .. "s" end
+  if seconds < 3600 then return ("%dm %ds"):format(seconds // 60, seconds % 60) end
+  return ("%dh %dm"):format(seconds // 3600, seconds // 60 % 60)
+end
+
+local function worked_line(ms, calls, edits, width)
+  local parts = { ms and "Worked for " .. duration(ms) or "Worked" }
+  add_counts(parts, calls, edits)
+  local room = width - 2 * naive.transcript.gutter - 2
+  while #parts > 1 and naive.str.width(table.concat(parts, " · ")) > room do
+    table.remove(parts)
+  end
+  return { ui.span(#parts[1] > room and "Worked" or table.concat(parts, " · "), "muted") }
+end
+
 ---@type Naive.TranscriptProjection
 local function turn_summary(turn, view)
   if active[turn.status] then return compact(turn, view) end
@@ -101,21 +124,28 @@ local function turn_summary(turn, view)
   end
 
   local blocks = { ui.item(turn.prompt) }
-  local children
+  local ms = turn.duration_ms
+  local children, calls, edits = {}, 0, 0
+  local function flush()
+    if #children == 0 then return end
+    blocks[#blocks + 1] = ui.fold {
+      key = "worked:" .. children[1].source.id,
+      summary = worked_line(ms, calls, edits, view.width),
+      children = children,
+    }
+    children, calls, edits, ms = {}, 0, 0, nil
+  end
   for i, item in ipairs(turn.items) do
     if i ~= answer and item.status == "completed" and (activity[item.kind] or item.kind == "message") then
-      if not children then
-        children = {}
-        blocks[#blocks + 1] = ui.fold {
-          key = "worked:" .. item.id, summary = { ui.span("Worked", "muted") }, children = children,
-        }
-      end
       children[#children + 1] = ui.item(item)
+      if item.kind == "edit" then edits = edits + 1 end
+      if item.kind == "command" or item.kind == "tool" then calls = calls + 1 end
     else
-      children = nil
+      flush()
       blocks[#blocks + 1] = ui.item(item)
     end
   end
+  flush()
   return blocks
 end
 

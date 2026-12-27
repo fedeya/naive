@@ -103,7 +103,7 @@ The bundled subagent picker reads `data.agent = { provider = "codex", id = threa
 
 To open a session that a [Naive tool](agent-tools.md#create-a-child-from-a-tool) returned, use `data.agent = { session = uuid, title = task, spawn = true }` instead. Pass the finished item and its arguments to [`naive.backends.session`](../runtime/lua/naive/backends/session.lua) to add it.
 
-History is an ordered list of `{ prompt, items, status, error }` records. Each entry in `items` is a [snapshot](#transcript-items). Message-only backends can still supply `messages` with `{ id, text }` entries in place of `items`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
+History is an ordered list of `{ prompt, items, status, error, duration_ms }` records. Supply the optional `duration_ms` as a nonnegative integer when the provider recorded the elapsed time of the whole turn. For live turns Naive measures the interval between `run:started` and `run:finish`. Each entry in `items` is a [snapshot](#transcript-items). Message-only backends can still supply `messages` with `{ id, text }` entries in place of `items`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
 
 ### Choosing a backend
 

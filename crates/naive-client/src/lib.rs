@@ -2977,6 +2977,7 @@ mod async_tests {
                 session: app.current().unwrap().id,
                 conversation: conversation.clone(),
                 result: Ok(vec![naive_core::HistoricalTurn {
+                    duration_ms: None,
                     prompt,
                     items: vec![],
                     outcome: Outcome::Completed,
