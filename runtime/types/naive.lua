@@ -218,6 +218,7 @@
 ---@field on_request fun(callback: fun(id: Naive.SessionId, request: string)): fun() When a new request arrives.
 ---@field on_finish fun(callback: fun(id: Naive.SessionId, outcome: Naive.Outcome)): fun() After an agent finishes a turn.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean, offsets?: table<integer,table>}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
+---@field revisions fun(id: Naive.SessionId): integer, integer Current session and history revisions.
 ---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
@@ -354,7 +355,11 @@
 ---@field style? Naive.Style
 
 ---@class Naive.DocumentItem
+---@field deferred? integer Number of consecutive unloaded pages represented by this item.
 ---@field gap? integer Empty display rows above the item.
+---@field padding_top? integer Decorated rows before the first line.
+---@field padding_bottom? integer Decorated rows after the last line.
+---@field line_count? integer Number of logical lines in a prepared item.
 ---@field expanded? Naive.Span[] Open header replacing the closed header and its preview lines.
 ---@field resolve? fun(): Naive.DocumentItem Supply the item lazily with the same ID and parent.
 ---@field end_byte? integer Exclusive source byte after a prepared Markdown block.
@@ -392,6 +397,7 @@
 ---@field revision integer
 
 ---@class Naive.DocumentReader
+---@field load fun(self: Naive.DocumentReader, item: string, offset?: integer, count?: integer) Resolve pages before computing positions for a mapping.
 ---@field next_item fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, count: integer): Naive.DocumentPosition?
 ---@field item_bounds fun(self: Naive.DocumentReader, item: string, count: integer): Naive.DocumentPosition?, Naive.DocumentPosition?
 ---@field slice fun(self: Naive.DocumentReader, first: Naive.DocumentPosition, last: Naive.DocumentPosition): string
@@ -424,6 +430,7 @@
 ---@class Naive.ReaderActions
 ---@field id Naive.ReaderId
 ---@field follow fun(self: Naive.ReaderActions, enabled?: boolean): boolean
+---@field jump fun(self: Naive.ReaderActions, item: string) Move to the start of an item on the next mount.
 ---@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition, opts?: {extend?: boolean, center?: boolean}) Extend keeps the selection. Center applies when the row is offscreen.
 ---@field highlight fun(self: Naive.ReaderActions, query?: string, opts?: Naive.HighlightOptions) Mark the matches of a query, or nil to clear them.
 ---@field save fun(self: Naive.ReaderActions): Naive.SavedView
@@ -551,6 +558,7 @@
 ---@field cursor? integer
 ---@field anchor_item? integer Zero for the prompt, one-based for source items.
 ---@field anchor_key? string Key of the block at the anchor, if a plugin added it.
+---@field saved_turn? integer One-based turn at the top of a saved reading position.
 ---@field anchor_turn? integer
 ---@field selection_start? integer
 

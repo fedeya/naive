@@ -62,7 +62,16 @@ impl PartialEq for Ready {
 }
 
 fn gap(item: &Item, source: &mut Document, rows: &mut Vec<Row>) {
-    for _ in 0..item.gap {
+    for _ in 0..item.padding_bottom {
+        let line = source.lines() - 1;
+        source.append_filler();
+        rows.push(Row {
+            line,
+            byte: source.text(line).len(),
+            ..Row::default()
+        });
+    }
+    for _ in 0..usize::from(item.gap) + usize::from(item.padding_top) {
         source.prepend_filler();
         rows.insert(0, Row::default());
     }
@@ -212,8 +221,9 @@ impl Part {
                 .map(|s| s.text.width())
                 .filter(|&n| n < width - gutter)
                 .unwrap_or(0);
-            let indent = gutter + inset;
-            let room = width - indent;
+            let padding = usize::from(item.code && width - gutter - inset > 2);
+            let indent = gutter + inset + padding;
+            let room = width - indent - padding;
             let mut text = l.text.as_str();
             if line > 0
                 && item.expanded.is_some()
@@ -279,6 +289,9 @@ impl Part {
                         .clone()
                         .unwrap_or_else(|| blank(inset)),
                     )
+                }
+                if padding > 0 {
+                    spans.push(blank(padding));
                 }
                 if let Some(fill) = &l.fill {
                     spans.push(Span {

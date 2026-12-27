@@ -316,7 +316,7 @@ end)
 check("resize pool", function()
   local app = start(counted)
   for i = 1, 60 do
-    app:notify("append", { text = large })
+    app:notify("append", { text = large .. large })
     app:notify("finish", {})
     if i < 60 then
       app:submit("Read " .. i)
@@ -326,7 +326,7 @@ check("resize pool", function()
   app:lua("peak,total=0,0")
   app:resize(60, 25)
   wait_for_workers(app)
-  app:lua("assert(peak<=4,peak) assert(total==60,total) assert(active==0,active)")
+  app:lua("assert(peak<=4,peak) assert(total==1,total) assert(active==0,active)")
 end)
 check("series in a plugin", function()
   local app = start([[

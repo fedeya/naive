@@ -10,8 +10,8 @@ local search = require("naive.search")
 
 naive.keymap.set({ "x", "o" }, "n", search.next, { desc = "Next match", default = true })
 naive.keymap.set({ "n", "x", "o" }, "N", search.previous, { desc = "Previous match", default = true })
-naive.keymap.set({ "n", "x" }, "/", search.forward, { desc = "Search document", default = true })
-naive.keymap.set({ "n", "x" }, "?", search.backward, { desc = "Search document backward", default = true })
+naive.keymap.set({ "n", "x", "o" }, "/", search.forward, { desc = "Search document", default = true })
+naive.keymap.set({ "n", "x", "o" }, "?", search.backward, { desc = "Search document backward", default = true })
 
 for key, motion in pairs({ j = "row_down", k = "row_up", gj = "down", gk = "up" }) do
   naive.keymap.set({"n", "x"}, key, naive.motions[motion], {default = true})
