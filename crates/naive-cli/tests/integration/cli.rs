@@ -228,13 +228,27 @@ mod attached {
             self.send(&format!("\x1b[200~{text}\x1b[201~"));
         }
 
+        fn wait_reopened(&self, text: &str) {
+            self.wait_after("\x1b[?1049h", text);
+        }
+
         fn wait(&self, text: &str) -> String {
+            self.wait_after("", text)
+        }
+
+        fn wait_after(&self, marker: &str, text: &str) -> String {
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut seen = Vec::new();
-            while !String::from_utf8_lossy(&seen).contains(text) {
+            while !String::from_utf8_lossy(&seen)
+                .split_once(marker)
+                .is_some_and(|(_, screen)| screen.contains(text))
+            {
                 let left = deadline.saturating_duration_since(Instant::now());
                 let Ok(bytes) = self.output.recv_timeout(left) else {
-                    panic!("{text:?} not in {}", String::from_utf8_lossy(&seen));
+                    panic!(
+                        "{text:?} missing after {marker:?} in {}",
+                        String::from_utf8_lossy(&seen)
+                    );
                 };
                 seen.extend(bytes);
             }
@@ -382,7 +396,7 @@ exec /bin/sh -c "$4"
         terminal.send(":update\r");
         terminal.wait("force");
         terminal.send(":update!\r");
-        terminal.wait("INSERT");
+        terminal.wait_reopened("INSERT");
         terminal.send("\x03");
         terminal.wait("NORMAL");
         terminal.send(":qa\r");
@@ -681,15 +695,7 @@ exec /bin/sh -c "$4"
         for _ in 0..2 {
             terminal.send(":lua naive.system({'sleep', '0.5'}, {cwd = '/'}, function() end)\r");
             terminal.send(":restart\r");
-            let reopened = terminal.wait("\x1b[?1049h");
-            if !reopened
-                .rsplit_once("\x1b[?1049h")
-                .unwrap()
-                .1
-                .contains("first-reply")
-            {
-                terminal.wait("first-reply");
-            }
+            terminal.wait_reopened("first-reply");
             assert!(Agent::alive(&pid));
         }
         terminal.send(" ay");
@@ -697,7 +703,7 @@ exec /bin/sh -c "$4"
         Agent::ends(&pid);
 
         terminal.send(":restart\r");
-        terminal.wait("first-reply");
+        terminal.wait_reopened("first-reply");
         let next = Agent::follow_up(&mut terminal);
         assert_eq!(Agent::parent(&next), host);
         terminal.send("\x1b");
@@ -991,6 +997,7 @@ exec /bin/sh -c "$4"
         remote.send("\x03");
         wait_visible(&remote, &mut remote_grid, "NORMAL");
         remote.send(":second\r");
+        wait_visible(&remote, &mut remote_grid, "Session Bravo");
         wait_visible(&remote, &mut remote_grid, "INSERT");
         remote.paste("privatedraft");
         wait_visible(&remote, &mut remote_grid, "privatedraft");
@@ -1002,6 +1009,7 @@ exec /bin/sh -c "$4"
         remote.send("\x03");
         wait_visible(&remote, &mut remote_grid, "NORMAL");
         remote.send(":scratch\r");
+        wait_visible(&remote, &mut remote_grid, "No project");
         wait_visible(&remote, &mut remote_grid, "INSERT");
         let scratch = |agent: &Agent| {
             fs::read_dir(agent.dir().join("data"))
@@ -1036,14 +1044,14 @@ exec /bin/sh -c "$4"
         wait_visible(&nested, &mut nested_grid, "NORMAL");
         let enter = |nested: &mut Terminal| {
             nested.send(":connect Office\r");
+            nested.wait_reopened("NORMAL");
             let mut grid = screen();
-            wait_visible(nested, &mut grid, "NORMAL");
             nested.send(":scope\r");
             wait_visible(nested, &mut grid, "scope-true-");
         };
         let back = |nested: &mut Terminal| {
+            nested.wait_reopened("NORMAL");
             let mut grid = screen();
-            wait_visible(nested, &mut grid, "NORMAL");
             nested.send(":scope\r");
             wait_visible(nested, &mut grid, "scope-false-");
         };
@@ -1056,7 +1064,7 @@ exec /bin/sh -c "$4"
         control.send(":restart\r");
         back(&mut nested);
         enter(&mut nested);
-        control.wait("NORMAL");
+        control.wait_reopened("NORMAL");
         enter(&mut control);
         let pid = nix::unistd::Pid::from_raw(control.child.process_id().unwrap() as i32);
         nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
@@ -1179,6 +1187,23 @@ exec /bin/sh -c "$4"
         wait_visible(&viewer, &mut grid, "history-39");
         viewer.send(&"\x1b[<64;60;10M".repeat(8));
         wait_visible(&viewer, &mut grid, "history-10");
+    }
+
+    #[test]
+    fn shell_receives_a_burst_of_two_thousand_keystrokes() {
+        let agent = Agent::new();
+        let mut viewer = agent.open();
+        viewer.open_project();
+        viewer.send("\x1b");
+        viewer.wait("NORMAL");
+        viewer.send(" t");
+        viewer.wait("TERMINAL");
+        viewer.send("stty raw -echo; echo $((880000 + 1)); python3 -c 'import sys; print(880000 + sys.stdin.buffer.read(2000).count(120))'; stty sane\r");
+        viewer.wait("880001");
+        viewer.send(&"x".repeat(2000));
+        viewer.wait("882000");
+        viewer.send("echo $((700000+1))\r");
+        viewer.wait("700001");
     }
 
     #[test]

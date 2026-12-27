@@ -26,7 +26,7 @@ pub fn encode(value: &impl serde::Serialize, data: &[u8]) -> io::Result<Vec<u8>>
 }
 pub async fn write(
     mut output: impl AsyncWrite + Unpin,
-    mut rx: mpsc::Receiver<Vec<u8>>,
+    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
 ) -> io::Result<()> {
     while let Some(data) = rx.recv().await {
         output.write_all(&data).await?;
