@@ -1193,6 +1193,7 @@ mod tests {
             older,
             result: Ok((0..count)
                 .map(|n| HistoricalTurn {
+                    duration_ms: None,
                     prompt: n.to_string(),
                     items: vec![],
                     outcome: Outcome::Completed,
@@ -1243,6 +1244,7 @@ mod tests {
             conversation: conversation.clone(),
             older: Some("more".into()),
             result: Ok(vec![HistoricalTurn {
+                duration_ms: None,
                 prompt: "wrapped ".repeat(500),
                 items: vec![],
                 outcome: Outcome::Completed,
@@ -1327,6 +1329,7 @@ mod tests {
                 conversation,
                 older: None,
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt: "Show the palette".into(),
                     items: vec![ItemSnapshot {
                         id: "palette".into(),
@@ -1455,6 +1458,7 @@ mod tests {
                 conversation,
                 older: Some("older".into()),
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt,
                     items: vec![command],
                     outcome: Outcome::Completed,
@@ -1573,13 +1577,13 @@ mod tests {
             panic!()
         };
         let delta = |text: String| {
-            Msg::Agent(AgentEvent::Turn {
-                run: prompt.run,
-                change: Change::Delta {
+            Msg::Agent(AgentEvent::turn(
+                prompt.run,
+                Change::Delta {
                     item: "i".into(),
                     text,
                 },
-            })
+            ))
         };
         app.update(delta(
             "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight".into(),
@@ -1631,12 +1635,7 @@ mod tests {
         let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
             panic!()
         };
-        let event = |change| {
-            Msg::Agent(AgentEvent::Turn {
-                run: submission.run,
-                change,
-            })
-        };
+        let event = |change| Msg::Agent(AgentEvent::turn(submission.run, change));
         let tool = |status, text| {
             event(Change::Item(ItemSnapshot {
                 id: "call".into(),
@@ -1709,6 +1708,7 @@ mod tests {
             older: None,
             result: Ok((0..count)
                 .map(|_| HistoricalTurn {
+                    duration_ms: None,
                     prompt: prompt.into(),
                     items: vec![item()],
                     outcome: Outcome::Completed,
@@ -1876,10 +1876,7 @@ mod tests {
             (image("b"), Some(2)),
             (Change::Finished(Outcome::Interrupted), None),
         ] {
-            app.update(Msg::Agent(AgentEvent::Turn {
-                run: submission.run,
-                change,
-            }));
+            app.update(Msg::Agent(AgentEvent::turn(submission.run, change)));
             full.refresh(&app, 0, 80, &ui);
             custom.refresh(&app, 0, 80, &ui);
             for layout in [&full, &custom] {
@@ -1908,9 +1905,9 @@ mod tests {
             panic!()
         };
         let thought = |status, title: &str, text: &str| {
-            Msg::Agent(AgentEvent::Turn {
-                run: submission.run,
-                change: Change::Item(ItemSnapshot {
+            Msg::Agent(AgentEvent::turn(
+                submission.run,
+                Change::Item(ItemSnapshot {
                     id: "r".into(),
                     info: ItemInfo {
                         kind: "thinking".into(),
@@ -1920,7 +1917,7 @@ mod tests {
                     },
                     text: Some(text.into()),
                 }),
-            })
+            ))
         };
         let ui = bundled();
         let mut layout = Single::default();
@@ -1981,12 +1978,7 @@ mod tests {
         let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
             panic!()
         };
-        let event = |change| {
-            Msg::Agent(AgentEvent::Turn {
-                run: submission.run,
-                change,
-            })
-        };
+        let event = |change| Msg::Agent(AgentEvent::turn(submission.run, change));
         let added: String = (0..40).map(|n| format!("+line {n}\n")).collect();
         let edit = |status| {
             event(Change::Item(ItemSnapshot {

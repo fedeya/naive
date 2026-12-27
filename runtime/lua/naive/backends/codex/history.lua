@@ -56,6 +56,7 @@ local function decode(turn, cwd, live)
   if status ~= "completed" and status ~= "failed" then status = "interrupted" end
   return {
     prompt = prompt or "", items = items, status = status,
+    duration_ms = math.type(turn.durationMs) == "integer" and turn.durationMs >= 0 and turn.durationMs or nil,
     error = type(turn.error) == "table" and turn.error.message or nil,
   }
 end

@@ -744,7 +744,7 @@ impl App {
                             persist: changed && saved,
                         };
                     }
-                    AgentEvent::Turn { run, change } => (
+                    AgentEvent::Turn { run, change, .. } => (
                         run.session,
                         matches!(
                             change,
@@ -2500,8 +2500,7 @@ mod async_tests {
     }
 
     fn event(app: &mut App, run: RunId, change: Change) -> bool {
-        app.update(Msg::Agent(AgentEvent::Turn { run, change }))
-            .redraw
+        app.update(Msg::Agent(AgentEvent::turn(run, change))).redraw
     }
 
     #[test]
@@ -2812,10 +2811,7 @@ mod async_tests {
             app.dispatch(Command::Submit),
             Effect::Agent(Action::Steer { .. })
         ));
-        let update = app.update(Msg::Agent(AgentEvent::Turn {
-            run,
-            change: Change::Steered(Ok(())),
-        }));
+        let update = app.update(Msg::Agent(AgentEvent::turn(run, Change::Steered(Ok(())))));
         assert!(update.persist);
         assert!(app.current().unwrap().draft.is_empty());
         edit(&mut app, "late");
@@ -2890,10 +2886,10 @@ mod async_tests {
                     respond: true,
                 },
             ));
-            app.update(Msg::Agent(AgentEvent::Turn {
+            app.update(Msg::Agent(AgentEvent::turn(
                 run,
-                change: Change::Started(conversation.clone()),
-            }));
+                Change::Started(conversation.clone()),
+            )));
             event(&mut app, run, Change::Finished(Outcome::Completed));
             app.open("/b".into());
             let suggest = || {
@@ -2940,10 +2936,10 @@ mod async_tests {
             provider: "codex".into(),
             native_id: "thread".into(),
         };
-        let update = app.update(Msg::Agent(AgentEvent::Turn {
+        let update = app.update(Msg::Agent(AgentEvent::turn(
             run,
-            change: Change::Started(conversation.clone()),
-        }));
+            Change::Started(conversation.clone()),
+        )));
         assert!(update.persist);
         assert_eq!(update.effect, Effect::None);
         let saved = app.saved_state();
@@ -2977,6 +2973,7 @@ mod async_tests {
                 session: app.current().unwrap().id,
                 conversation: conversation.clone(),
                 result: Ok(vec![naive_core::HistoricalTurn {
+                    duration_ms: None,
                     prompt,
                     items: vec![],
                     outcome: Outcome::Completed,

@@ -468,8 +468,7 @@ impl Client {
     }
 
     fn agent(&mut self, run: RunId, change: Change) {
-        self.app
-            .update(Msg::Agent(AgentEvent::Turn { run, change }));
+        self.app.update(Msg::Agent(AgentEvent::turn(run, change)));
     }
 }
 
@@ -564,10 +563,10 @@ fn steering_only_probes_the_lock_for_a_running_turn() {
     let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
         panic!("expected a turn");
     };
-    app.update(Msg::Agent(AgentEvent::Turn {
-        run: submission.run,
-        change: Change::Started(reference(&provider, "thread")),
-    }));
+    app.update(Msg::Agent(AgentEvent::turn(
+        submission.run,
+        Change::Started(reference(&provider, "thread")),
+    )));
     assert!(app.steerable(session));
 
     let observer = Locks::new(dir.path()).unwrap();
@@ -819,6 +818,7 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
                 conversation: conversation.clone(),
                 result: Ok((0..turns)
                     .map(|_| HistoricalTurn {
+                        duration_ms: None,
                         prompt: "question".into(),
                         items: vec![],
                         outcome: Outcome::Completed,
@@ -893,6 +893,7 @@ async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
         conversation: thread,
         older: Some("before".into()),
         result: Ok(vec![HistoricalTurn {
+            duration_ms: None,
             prompt: "work".into(),
             items: vec![],
             outcome: Outcome::Completed,
@@ -1079,6 +1080,7 @@ async fn restoring_a_window_across_handovers_reads_each_thread_in_order() {
                 conversation,
                 older: older.map(String::from),
                 result: Ok(vec![HistoricalTurn {
+                    duration_ms: None,
                     prompt: prompt.into(),
                     items: vec![],
                     outcome: Outcome::Completed,

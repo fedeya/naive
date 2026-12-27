@@ -36,6 +36,8 @@ pub enum History {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoricalTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     pub prompt: String,
     pub items: Vec<ItemSnapshot>,
     pub outcome: Outcome,
@@ -161,27 +163,18 @@ pub enum AgentEvent {
     Turn {
         run: RunId,
         change: Change,
+        /// Whole-turn elapsed time supplied with Change::Finished.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     /// Work that outlives the turn that started it, such as a shell command.
-    Background {
-        run: RunId,
-        count: usize,
-    },
+    Background { run: RunId, count: usize },
     /// Ephemeral backend data for plugins. Never part of the transcript.
-    Signal {
-        run: RunId,
-        data: serde_json::Value,
-    },
+    Signal { run: RunId, data: serde_json::Value },
     /// Where the agent of this run works now, as the backend reports it.
-    Directory {
-        run: RunId,
-        path: String,
-    },
+    Directory { run: RunId, path: String },
     /// How much of the model's window the conversation fills, even after its turn.
-    Context {
-        run: RunId,
-        context: ContextWindow,
-    },
+    Context { run: RunId, context: ContextWindow },
     History {
         session: SessionId,
         conversation: ConversationRef,
@@ -302,6 +295,10 @@ pub struct Turn {
     pub origin: Option<Origin>,
     pub prompt_status: ItemStatus,
     pub status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip)]
+    pub(crate) started: Option<std::time::Instant>,
     pub items: Vec<Item>,
     pub(crate) item_index: HashMap<String, usize>,
     pub requests: Vec<Request>,
@@ -346,7 +343,7 @@ impl Turn {
             }
             turn.snapshot(snapshot);
         }
-        turn.finish(source.outcome);
+        turn.finish(source.outcome, source.duration_ms);
         turn
     }
 
@@ -358,6 +355,8 @@ impl Turn {
             origin: None,
             prompt_status: ItemStatus::Running,
             status: Status::Queued,
+            duration_ms: None,
+            started: None,
             items: Vec::new(),
             item_index: HashMap::new(),
             requests: Vec::new(),
@@ -469,6 +468,9 @@ impl Turn {
     }
 
     pub(crate) fn accept(&mut self) {
+        if self.status == Status::Sending {
+            self.started = Some(std::time::Instant::now());
+        }
         self.status = Status::Running;
         self.progress = None;
         self.prompt_status = ItemStatus::Completed;
@@ -517,7 +519,15 @@ impl Turn {
         Some(steering)
     }
 
-    fn finish(&mut self, outcome: Outcome) {
+    pub(crate) fn stop_timer(&mut self, duration_ms: Option<u64>) {
+        let started = self.started.take();
+        self.duration_ms = duration_ms
+            .or(self.duration_ms)
+            .or_else(|| u64::try_from(started?.elapsed().as_millis()).ok());
+    }
+
+    fn finish(&mut self, outcome: Outcome, duration_ms: Option<u64>) {
+        self.stop_timer(duration_ms);
         for item in &mut self.items {
             if item.info.status == ItemStatus::Running {
                 item.info.status = if item.info.kind == "message" && outcome == Outcome::Completed {
@@ -693,7 +703,7 @@ impl Session {
         Some(Action::Steer { run: turn.id, text })
     }
 
-    pub(crate) fn apply(&mut self, run: RunId, change: Change) -> bool {
+    pub(crate) fn apply(&mut self, run: RunId, change: Change, duration_ms: Option<u64>) -> bool {
         if let Change::Joined(reference, prompt) = change {
             if self.history != History::Ready
                 || self.conversation.as_ref() != Some(&reference)
@@ -785,7 +795,7 @@ impl Session {
                 self.updated_at = crate::now_micros();
                 self.summary.result = Some((&outcome).into());
                 self.summary.completed_at = self.updated_at;
-                turn.finish(outcome);
+                turn.finish(outcome, duration_ms);
             }
             _ => return false,
         }

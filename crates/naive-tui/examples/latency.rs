@@ -60,6 +60,7 @@ fn history(session: usize) -> Vec<HistoricalTurn> {
             });
         }
         HistoricalTurn {
+            duration_ms: None,
             prompt: format!("Session {session}, question {n}"),
             items,
             outcome: Outcome::Completed,
@@ -224,7 +225,7 @@ impl Bench {
     }
 
     fn turn(&mut self, run: RunId, change: Change) {
-        let event = AgentEvent::Turn { run, change };
+        let event = AgentEvent::turn(run, change);
         self.runtime.update(&mut self.app, Msg::Agent(event));
         self.frame();
     }

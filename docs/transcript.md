@@ -86,10 +86,13 @@ In normal mode, type `:set verbosity=` to see the available views. A dot marks t
 |---|---|
 | `:set verbosity=full` | Show every item. This is the default. |
 | `:set verbosity=compact` | Fold the commands, tools, edits and thinking between two messages into one row. Press `za` to expand it. |
+| `:set verbosity=summary` | After a successful turn, fold completed work and intermediate messages under `Worked`. Keep the last assistant message visible. |
 | `:set verbosity=minimal` | Keep prompts, messages, running items and unsuccessful items. |
 | `:set verbosity=custom` | Restore your own projection. Available when you have supplied one. |
 
 In compact mode, each call joins its group as soon as it starts, including a single call. While the agent works, the last group also shows its latest call. Failed, declined and interrupted calls stay inside and are counted in the header, such as `5 tool calls · 1 edit · 1 failed`. An edit waiting for approval stays below its group so you can review the diff.
+
+Summary mode uses compact mode while the agent is working. After completion, a row like `Worked for 2m 34s · 12 tool calls · 3 edits` shows the turn duration and counts the calls and edits inside that group. Click it or press `za` to read the steps in order. Only the first group shows the duration. Narrow windows drop counts first. Follow-up prompts, unsuccessful calls and custom items stay visible and separate groups. Failed and interrupted turns show all items. To start in summary mode, set `naive.transcript.render = naive.transcript.views.summary` in `init.lua`.
 
 The change takes effect immediately across sessions in this client. Windows with their own `render` keep it. The setting lasts until exit and leaves the agent's output and saved history unchanged.
 
@@ -123,6 +126,8 @@ naive.transcript.render = messages_first
 For one [conversation window](ui.md#build-a-conversation-from-scratch), use `ctx.history { render = messages_first }` in its Lua layout. To set the projection for an entire window group, pass `projection = messages_first` to `ui.windows`. Each split keeps its own selection, scroll position and open folds.
 
 The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, optional `turn.error`, `turn.requests` while the turn is active (the [pending requests](backends.md#interactive-requests)), the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
+
+The optional `turn.duration_ms` gives elapsed milliseconds for the whole turn in transcript projections and `naive.sessions.turns`. The provider’s duration takes priority, even when it arrives after reconnection. Otherwise Naive measures live turns from acceptance to completion with a monotonic clock. It omits the field if it missed the start and has no provider duration. Saved history uses only recorded turn durations.
 
 While a prompt or follow-up awaits confirmation, `turn.progress` holds the [delivery key](backends.md#turn-events). The same field is available through `naive.sessions.turns`. For example, to show a separate block during reconnection, hide that key in the activity row and wrap the current projection.
 

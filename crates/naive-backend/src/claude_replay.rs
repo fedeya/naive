@@ -197,6 +197,32 @@ fn pair<'a>(spec: &'a Spec, flag: &str) -> Option<&'a str> {
 }
 
 #[test]
+fn claude_uses_the_duration_from_the_matching_result() {
+    let mut agent = Agent::new();
+    agent.submit("Review");
+    agent.begin();
+    agent.receive(json!({"type":"result","user_message_uuid":"other","duration_ms":41}));
+    assert_eq!(agent.turn().status, Status::Running);
+    assert_eq!(agent.turn().duration_ms, None);
+    agent.receive(json!({"type":"result","user_message_uuid":agent.prompt(),
+        "duration_ms":92000,"duration_api_ms":17}));
+    assert_eq!(agent.outcome(), &Outcome::Completed);
+    assert_eq!(agent.turn().duration_ms, Some(92000));
+}
+
+#[test]
+fn invalid_durations_keep_the_live_timer() {
+    for duration in [Value::Null, json!(-1), json!(0.5), json!("90000")] {
+        let mut agent = Agent::new();
+        agent.submit("Review");
+        agent.begin();
+        agent.receive(json!({"type":"result","duration_ms":duration,"duration_api_ms":42_000}));
+        assert_eq!(agent.outcome(), &Outcome::Completed);
+        assert!(agent.turn().duration_ms.is_some_and(|ms| ms < 42_000));
+    }
+}
+
+#[test]
 fn claude_suggestion_follows_the_result_once() {
     let mut agent = Agent::with_suggestions(true);
     let run = agent.submit("Review");
@@ -913,8 +939,11 @@ fn queued_steer_can_start_after_the_first_result() {
     agent.receive(json!({"type":"user","uuid":id,"isReplay":true}));
     agent.receive(json!({"type":"result","user_message_uuid":original,"is_error":false}));
     assert_eq!(agent.turn().status, Status::Running);
-    agent.finish();
+    agent.receive(
+        json!({"type":"result","user_message_uuid":id,"result":"done","duration_ms":92000}),
+    );
     assert_eq!(agent.outcome(), &Outcome::Completed);
+    assert!(agent.turn().duration_ms.is_some_and(|ms| ms != 92000));
     assert_eq!(agent.turn().items[1].text, "two");
     assert_eq!(agent.turn().items[2].text, "done");
 }

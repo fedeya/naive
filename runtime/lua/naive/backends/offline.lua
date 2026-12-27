@@ -56,6 +56,7 @@ local function codex(path)
       turn.items[#turn.items + 1] = normalize(p.item)
     elseif turn and p and p.type == "task_complete" then
       turn.status = "completed"
+      turn.durationMs = p.duration_ms
     end
   end
   assert(completed, "No completed Codex items in this rollout")

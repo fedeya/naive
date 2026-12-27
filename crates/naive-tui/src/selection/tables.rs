@@ -26,13 +26,13 @@ impl Reply {
         let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
             panic!()
         };
-        app.update(Msg::Agent(AgentEvent::Turn {
-            run: submission.run,
-            change: Change::Final {
+        app.update(Msg::Agent(AgentEvent::turn(
+            submission.run,
+            Change::Final {
                 item: "reply".into(),
                 text: text.into(),
             },
-        }));
+        )));
         let source = naive_runtime::config::Source::Bundled;
         let ui = source.load().unwrap().runtime;
         Self { app, ui }
