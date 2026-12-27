@@ -895,6 +895,32 @@ impl Workspace for Runtime {
         self.cell = cell;
     }
 
+    fn resolve_graphics(
+        &mut self,
+        app: &mut App,
+        visible: &mut std::collections::BTreeMap<String, Option<std::sync::Arc<naive_ui::Graphic>>>,
+    ) {
+        if visible.is_empty() && !self.had_pending_graphics {
+            return;
+        }
+        self.had_pending_graphics = !visible.is_empty();
+        let result = rendering(&self.lua, || {
+            let pending = self.lua.create_table_with_capacity(0, visible.len())?;
+            for (key, slot) in visible {
+                if let Some(data) = naive_backend::graphic(key) {
+                    *slot = Some(std::sync::Arc::new(png(key.clone(), data)));
+                }
+                pending.raw_set(key.as_str(), slot.is_none())?;
+            }
+            self.lent
+                .get::<Function>("image_visibility")?
+                .call::<()>(pending)
+        });
+        if let Err(error) = result {
+            app.notify(format!("Lua · {error}"));
+        }
+    }
+
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
         let spec = self.float.as_mut()?;
         rendering(&self.lua, || {
@@ -1253,6 +1279,15 @@ fn thumbnail(
     if let Some(cell) = cell {
         image.cell = cell;
     }
+    if image.graphic.is_none()
+        && let Value::String(key) = source.get("graphic")?
+    {
+        image.graphic = Some(std::sync::Arc::new(naive_ui::Graphic {
+            key: key.to_string_lossy(),
+            pixels: naive_ui::Pixels::Pending,
+            ..Default::default()
+        }));
+    }
     image.action = entry.get::<Option<String>>("value")?.map(Into::into);
     Ok(image)
 }
@@ -1274,6 +1309,11 @@ pub(crate) fn parse_thumbnail(
     if let (Ok(w @ 1..), Ok(h @ 1..)) = (source.get("width"), source.get("height")) {
         image.size = (w, h);
     }
+    image.graphic = thumbnail_graphic(source)?.map(std::sync::Arc::new);
+    Ok(image)
+}
+
+pub(crate) fn thumbnail_graphic(source: &Table) -> Result<Option<naive_ui::Graphic>> {
     let graphic = match source.get("graphic")? {
         Value::String(key) => {
             let key = key.to_string_lossy();
@@ -1282,16 +1322,17 @@ pub(crate) fn parse_thumbnail(
         Value::UserData(data) => data.borrow::<naive_backend::OriginalImage>()?.get(),
         _ => None,
     };
-    if let Some((key, data)) = graphic {
-        image.graphic = Some(std::sync::Arc::new(naive_ui::Graphic {
-            key,
-            width: data.width,
-            height: data.height,
-            pixels: naive_ui::Pixels::Png,
-            data: data.png,
-        }));
+    Ok(graphic.map(|(key, data)| png(key, data)))
+}
+
+fn png(key: String, data: naive_backend::Graphic) -> naive_ui::Graphic {
+    naive_ui::Graphic {
+        key,
+        width: data.width,
+        height: data.height,
+        pixels: naive_ui::Pixels::Png,
+        data: data.png,
     }
-    Ok(image)
 }
 
 fn render_tool(

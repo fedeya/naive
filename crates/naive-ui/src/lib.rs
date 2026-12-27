@@ -107,6 +107,14 @@ pub trait Workspace {
     /// Pixels per cell of the terminal in use, if it draws images.
     fn set_cell(&mut self, _cell: Option<(u16, u16)>) {}
 
+    /// Resolve the missing previews in the visible rows without rebuilding the layout.
+    fn resolve_graphics(
+        &mut self,
+        _app: &mut App,
+        _visible: &mut std::collections::BTreeMap<String, Option<std::sync::Arc<Graphic>>>,
+    ) {
+    }
+
     /// The dialog above the workspace. An invalid one closes itself.
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView>;
 
