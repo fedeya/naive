@@ -2271,6 +2271,7 @@ dependencies = [
  "mlua",
  "naive-backend",
  "naive-client",
+ "naive-protocol",
  "naive-ui",
  "serde_json",
  "tempfile",

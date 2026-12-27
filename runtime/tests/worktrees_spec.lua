@@ -19,9 +19,11 @@ local function fixture()
     notices = {},
     git = tree(root, "main") .. tree(path, "old"),
   }
+  local by_uuid = {}
   function data.add(cwd, days)
     local session = {
       id = #data.sessions + 1,
+      uuid = "session-" .. (#data.sessions + 1),
       cwd = cwd,
       root = root,
       status = "done",
@@ -30,11 +32,15 @@ local function fixture()
       updated_at = (os.time() - day * days) * 1000000,
     }
     table.insert(data.sessions, session)
+    by_uuid[session.uuid] = session
     return session
   end
   data.add(root, 12).active = true
   data.old = data.add(path, 8)
   naive.sessions.list = function(opts)
+    if opts and opts.uuid then
+      return { by_uuid[opts.uuid] }
+    end
     if opts and opts.writable and data.owned_elsewhere then
       return {}
     end

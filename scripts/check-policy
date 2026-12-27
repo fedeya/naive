@@ -59,7 +59,7 @@ EDGES = {
     "protocol": {"core"},
     "store": {"client"},
     "ui": {"client"},
-    "runtime": {"backend", "client", "ui"},
+    "runtime": {"backend", "client", "protocol", "ui"},
     "tui": {"client", "pty", "ui"},
     "cli": {"backend", "client", "core", "mcp", "runtime", "store", "tui"},
 }

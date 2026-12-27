@@ -1145,12 +1145,12 @@ function naive.sessions.on_request(callback)
 end
 
 local fields = {
-  ["session.backend_changed"] = "from", ["session.request"] = "request_id",
+  ["session.start"] = "untitled", ["session.backend_changed"] = "from", ["session.request"] = "request_id",
   ["session.finish"] = "outcome", ["session.directory"] = "cwd", ["session.signal"] = "data",
 }
-return invoke, function(name, session, value)
+return invoke, function(name, session, value, followed)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
-  if name == "session.start" then event.untitled = value == "untitled" end
+  if name == "session.moved" then event.from, event.followed = value, followed end
   naive.emit(name, event)
 end, hooks

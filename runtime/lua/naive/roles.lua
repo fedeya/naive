@@ -128,6 +128,7 @@ local function without_client()
 end
 
 local function without_daemon()
+  guard(naive.bridge, "naive.bridge", { "focused" })
   naive.tools.register, naive.tools.remove = nothing, nothing
   guard(naive.tools, "naive.tools", { "call", "describe", "wait" })
   naive.instructions.add, naive.instructions.remove, naive.instructions.clear = nothing, nothing, nothing

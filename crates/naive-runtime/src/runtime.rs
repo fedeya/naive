@@ -13,13 +13,15 @@ use crate::workspace::{Lists, RequestTarget, Resource, Scene, lend, styled_rows}
 use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
     App, Binding, Command, Direction, Effect, History, HttpHead, HttpSpec, InputBuffer,
-    InsertAction, ItemId, Keymap, LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec,
-    OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Response,
+    InsertAction, ItemId, Keymap, LastResult, LiveTerminal, Msg, NetAddress, NetEvent, NetRequest,
+    NetSpec, OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Response,
     SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit,
     UdpSpec, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
+mod bridge;
+pub use bridge::OutboundPlugin;
 mod submission;
 
 #[derive(Default)]
@@ -98,6 +100,7 @@ pub struct Runtime {
     /// Tells this Lua state from any other of the process.
     pub(crate) id: u64,
     role: Role,
+    bridge: Option<bridge::Bridge>,
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
     pub(crate) expressions: std::rc::Rc<crate::expression::Expressions>,
     pub(crate) started: Instant,
@@ -184,8 +187,27 @@ fn optional_index(lua: &Lua) -> mlua::Result<Table> {
     Ok(index)
 }
 
-fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
-    use naive_client::{AgentEvent, Change, Outcome};
+/// Changes applied to the local session projection outside Runtime::update.
+pub enum SessionEvent<'a> {
+    Create,
+    Enter,
+    Start {
+        untitled: bool,
+    },
+    Finish(LastResult),
+    Request(String),
+    Signal(&'a serde_json::Value),
+    Background,
+    Directory(&'a str),
+    BackendChanged(&'a str),
+    Moved {
+        from: &'a std::path::Path,
+        followed: bool,
+    },
+}
+
+fn turn_event(app: &App, msg: &Msg) -> Option<(SessionId, SessionEvent<'static>)> {
+    use naive_client::{AgentEvent, Change};
     let Msg::Agent(AgentEvent::Turn { run, change, .. }) = msg else {
         return None;
     };
@@ -199,12 +221,7 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
     match change {
         Change::Finished(outcome) => {
             active()?;
-            let status = match outcome {
-                Outcome::Completed => "completed",
-                Outcome::Interrupted => "interrupted",
-                Outcome::Failed(_) => "failed",
-            };
-            Some(("session.finish", index, status.into()))
+            Some((run.session, SessionEvent::Finish(outcome.into())))
         }
         Change::Started(_) => {
             if active()?.status != naive_client::Status::Sending {
@@ -212,14 +229,13 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
             }
             let session = &app.sessions()[index];
             let untitled = session.conversation.is_none() && session.title.is_none();
-            let value = if untitled { "untitled" } else { "" };
-            Some(("session.start", index, value.into()))
+            Some((run.session, SessionEvent::Start { untitled }))
         }
         Change::Requested(request) => {
             if active()?.requests.iter().any(|r| r.id == request.id) {
                 return None;
             }
-            Some(("session.request", index, request.id.clone()))
+            Some((run.session, SessionEvent::Request(request.id.clone())))
         }
         _ => None,
     }
@@ -594,6 +610,7 @@ impl Runtime {
         Ok(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             role,
+            bridge: None,
             modal,
             expressions: expressions.into(),
             started: Instant::now(),
@@ -900,27 +917,51 @@ impl Runtime {
         Ok((update, value))
     }
 
-    fn emit_session(&self, app: &mut App, name: &str, index: usize, value: impl IntoLua) {
-        let session = &app.sessions()[index];
-        let snapshot = crate::workspace::session_item(&self.lua, app, session, &app.label(session));
-        if let Err(error) =
-            snapshot.and_then(|item| self.session_event.call::<()>((name, item, value)))
-        {
+    /// Emit once after resolving a daemon UUID to a local session. Updates
+    /// handled by Runtime::update already emit their own events.
+    pub fn emit_session(&self, app: &mut App, id: SessionId, event: SessionEvent<'_>) {
+        if let Err(error) = self.dispatch_session(app, id, event) {
             app.notify(format!("Lua · {error}"));
         }
     }
 
-    fn emit_move(&self, app: &App, moved: &naive_client::Move) -> mlua::Result<()> {
-        let session = &app.sessions()[moved.session.index()];
-        let event = self.lua.create_table()?;
-        event.set(
-            "session",
-            crate::workspace::session_item(&self.lua, app, session, &app.label(session))?,
-        )?;
-        event.set("from", moved.from.as_path())?;
-        event.set("followed", moved.followed)?;
-        let api: Table = self.lua.globals().get("naive")?;
-        api.get::<Function>("emit")?.call(("session.moved", event))
+    fn dispatch_session(
+        &self,
+        app: &App,
+        id: SessionId,
+        event: SessionEvent<'_>,
+    ) -> mlua::Result<()> {
+        let session = app
+            .sessions()
+            .get(id.index())
+            .ok_or_else(|| mlua::Error::runtime("unknown session"))?;
+        let item = crate::workspace::session_item(&self.lua, app, session, &app.label(session))?;
+        let emit = &self.session_event;
+        match event {
+            SessionEvent::Create => emit.call(("session.create", item)),
+            SessionEvent::Enter => emit.call(("session.enter", item)),
+            SessionEvent::Start { untitled } => emit.call(("session.start", item, untitled)),
+            SessionEvent::Finish(result) => {
+                let outcome = match result {
+                    LastResult::Completed => "completed",
+                    LastResult::Interrupted => "interrupted",
+                    LastResult::Failed => "failed",
+                };
+                emit.call(("session.finish", item, outcome))
+            }
+            SessionEvent::Request(request) => emit.call(("session.request", item, request)),
+            SessionEvent::Signal(data) => {
+                emit.call(("session.signal", item, self.lua.to_value(data)?))
+            }
+            SessionEvent::Background => emit.call(("session.background", item)),
+            SessionEvent::Directory(path) => emit.call(("session.directory", item, path)),
+            SessionEvent::BackendChanged(from) => {
+                emit.call(("session.backend_changed", item, from))
+            }
+            SessionEvent::Moved { from, followed } => {
+                emit.call(("session.moved", item, from, followed))
+            }
+        }
     }
 
     fn emit_terminal(&self, app: &App, event: &TerminalEvent) -> mlua::Result<()> {
@@ -994,10 +1035,7 @@ impl Runtime {
                 .get(run.session.index())
                 .is_some_and(|s| !s.deleted && s.is_latest_run(*run))
         {
-            match self.lua.to_value(data) {
-                Ok(value) => self.emit_session(app, "session.signal", run.session.index(), value),
-                Err(error) => app.notify(format!("Lua · {error}")),
-            }
+            self.emit_session(app, run.session, SessionEvent::Signal(data));
         }
         let reported = match &msg {
             Msg::Agent(naive_client::AgentEvent::Directory { run, path }) => app
@@ -1005,13 +1043,13 @@ impl Runtime {
                 .get(run.session.index())
                 .filter(|s| s.is_latest_run(*run) && s.setup.is_none() && !s.deleted)
                 .filter(|s| s.directory != std::path::Path::new(path))
-                .map(|s| (s.id.index(), path.clone())),
+                .map(|s| (s.id, path.clone())),
             _ => None,
         };
         let background = match &msg {
             Msg::Agent(naive_client::AgentEvent::Background { run, .. }) => {
                 let index = run.session.index();
-                app.sessions().get(index).map(|s| (index, s.background()))
+                app.sessions().get(index).map(|s| (s.id, s.background()))
             }
             _ => None,
         };
@@ -1019,19 +1057,24 @@ impl Runtime {
         if background_callback {
             update.redraw = false;
         }
-        if let Some((index, before)) = background
-            && app.sessions()[index].background() != before
+        if let Some((id, before)) = background
+            && app.sessions()[id.index()].background() != before
         {
-            self.emit_session(app, "session.background", index, Value::Nil);
+            self.emit_session(app, id, SessionEvent::Background);
         }
-        if let Some((index, path)) = reported {
-            self.emit_session(app, "session.directory", index, Some(path));
+        if let Some((id, path)) = reported {
+            self.emit_session(app, id, SessionEvent::Directory(&path));
         }
         for (token, result) in app.take_moves() {
-            if let Ok(Some(moved)) = &result
-                && let Err(error) = self.emit_move(app, moved)
-            {
-                app.notify(format!("Lua · {error}"));
+            if let Ok(Some(moved)) = &result {
+                self.emit_session(
+                    app,
+                    moved.session,
+                    SessionEvent::Moved {
+                        from: &moved.from,
+                        followed: moved.followed,
+                    },
+                );
             }
             match self.finish_move(app, token, result.err()) {
                 Ok(Effect::None) => {}
@@ -1039,8 +1082,8 @@ impl Runtime {
                 Err(error) => app.notify(format!("Lua · {error}")),
             }
         }
-        if let Some((name, index, value)) = event {
-            self.emit_session(app, name, index, Some(value));
+        if let Some((id, event)) = event {
+            self.emit_session(app, id, event);
         }
         loop {
             for event in app.take_setup_events() {
@@ -1115,13 +1158,13 @@ impl Runtime {
         }
         if let Some(start) = created_from {
             for index in start..app.sessions().len() {
-                self.emit_session(app, "session.create", index, Value::Nil);
+                self.emit_session(app, app.sessions()[index].id, SessionEvent::Create);
             }
         }
         if let Some(id) = app.current().map(|s| s.id)
             && previous.0.as_ref().map(|s| s.0) != Some(id)
         {
-            self.emit_session(app, "session.enter", id.index(), Value::Nil);
+            self.emit_session(app, id, SessionEvent::Enter);
         }
         update = self.process_submissions(app, update);
         update.persist |= previous != version(app);
@@ -1875,7 +1918,7 @@ impl Runtime {
                 options: spec.get("options")?,
             });
             if app.backend(session) != from {
-                self.emit_session(app, "session.backend_changed", session.index(), Some(from));
+                self.emit_session(app, session, SessionEvent::BackendChanged(&from));
             }
             effect
         } else if let Some(choices) = options {
