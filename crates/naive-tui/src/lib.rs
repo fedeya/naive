@@ -61,6 +61,7 @@ pub struct Tui {
     next_input: Option<Input>,
     hits: Hits,
     children: HashMap<ResourceId, terminal::Terminal>,
+    attaching: HashMap<ResourceId, Vec<Event>>,
     terminal_scroll: HashMap<ResourceId, u64>,
     /// The terminal where a mouse button went down.
     dragging: Option<naive_client::PanelId>,
@@ -90,6 +91,7 @@ impl Tui {
             next_input: None,
             hits: Hits::default(),
             children: HashMap::new(),
+            attaching: HashMap::new(),
             terminal_scroll: HashMap::new(),
             dragging: None,
             divider: None,
@@ -214,8 +216,12 @@ impl Tui {
                     .is_some_and(|t| t.spec.host.is_none())
         })
     }
+    pub fn begin_terminal_attach(&mut self, id: u64) {
+        self.attaching.insert(ResourceId::Terminal(id), Vec::new());
+    }
     pub fn detach_terminal(&mut self, id: u64) {
         let resource = ResourceId::Terminal(id);
+        self.attaching.remove(&resource);
         if let Some(child) = self.children.remove(&resource) {
             if let Some(offset) = child.viewport_offset() {
                 self.terminal_scroll.insert(resource, offset);
@@ -235,12 +241,16 @@ impl Tui {
         bytes: &[u8],
     ) -> std::io::Result<()> {
         let resource = ResourceId::Terminal(id);
+        let input = self.attaching.remove(&resource).unwrap_or_default();
         let mut child = terminal::Terminal::shared(id, size, tx, bytes)?;
         let saved = self.terminal_scroll.remove(&resource);
         if let Some(old) = self.children.get(&resource) {
             child.resume_view(old);
         } else if let Some(offset) = saved {
             child.restore_viewport(offset);
+        }
+        for event in input {
+            child.input(&event);
         }
         self.children.insert(resource, child);
         Ok(())
@@ -258,6 +268,7 @@ impl Tui {
         let resource = ResourceId::Terminal(output.id);
         let active = app.terminal_visible(resource);
         if output.bytes.is_empty() {
+            self.attaching.remove(&resource);
             self.children.remove(&resource);
             self.terminal_scroll.remove(&resource);
             app.terminal_exited(resource);
@@ -931,6 +942,11 @@ impl Tui {
                 self.cancel_prefix();
                 let Some(child) = self.children.get_mut(&live.resource) else {
                     if live.spec.host.is_some() {
+                        if let Some(input) = self.attaching.get_mut(&live.resource)
+                            && matches!(event, Event::Key(_) | Event::Paste(_))
+                        {
+                            input.push(event);
+                        }
                         continue;
                     }
                     return Some(Command::Normal);

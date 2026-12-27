@@ -37,7 +37,7 @@ struct Client {
 enum Pending {
     History(Uuid),
     Prefetch { session: Uuid, picker: bool },
-    ExpiredHistory,
+    Expired,
     Discover(u64),
     Open(u64),
     Terminal(TerminalPlacement),
@@ -396,11 +396,19 @@ impl Client {
             if app.terminal_visible(terminal.resource) {
                 if !self.failed_attach.contains(&id) && self.viewing.insert(id) {
                     self.request(C::AttachTerminal(wire), Some(Pending::Attach(id)))?;
+                    if self.host.is_some() {
+                        tui.begin_terminal_attach(id);
+                    }
                 }
             } else {
                 self.failed_attach.remove(&id);
                 if self.viewing.remove(&id) {
                     tui.detach_terminal(id);
+                    for pending in self.pending.values_mut() {
+                        if matches!(pending, Pending::Attach(tid) if *tid == id) {
+                            *pending = Pending::Expired;
+                        }
+                    }
                     self.request(C::DetachTerminal(wire), None)?;
                 }
             }
@@ -547,10 +555,10 @@ impl Client {
             for pending in self.pending.values_mut() {
                 match pending {
                     Pending::History(session) if *session == uuid => {
-                        *pending = Pending::ExpiredHistory;
+                        *pending = Pending::Expired;
                     }
                     Pending::Prefetch { session, .. } if *session == uuid => {
-                        *pending = Pending::ExpiredHistory;
+                        *pending = Pending::Expired;
                         canceled = true;
                     }
                     _ => {}
@@ -740,7 +748,11 @@ impl Client {
         match event {
             E::SessionReset(snapshot) => self.snapshot(app, *snapshot),
             E::TerminalReset(snapshot) => {
-                self.replay(app, tui, snapshot.terminal, &bytes, None)?;
+                if !self.pending.values().any(
+                    |pending| matches!(pending, Pending::Attach(id) if *id == snapshot.terminal.id),
+                ) {
+                    self.replay(app, tui, snapshot.terminal, &bytes, None)?;
+                }
             }
             E::Reply { id, result } => {
                 self.acknowledge(id)?;
@@ -751,9 +763,10 @@ impl Client {
                 };
                 let mut reply = None;
                 match (result, pending) {
-                    (_, Some(Pending::ExpiredHistory)) => return Ok(Msg::Wake),
+                    (_, Some(Pending::Expired)) => return Ok(Msg::Wake),
                     (Err(reason), Some(Pending::Attach(tid))) => {
                         if self.viewing.remove(&tid) {
+                            tui.detach_terminal(tid);
                             self.failed_attach.insert(tid);
                         }
                         app.notify(reason);

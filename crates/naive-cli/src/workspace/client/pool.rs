@@ -718,5 +718,25 @@ mod tests {
         show(&mut app);
         client.sync_terminals(&app, &mut tui).unwrap();
         assert_eq!(rx.len(), 1);
+
+        let stale = client.next;
+        app.reconcile_focus(std::iter::empty());
+        client.sync_terminals(&app, &mut tui).unwrap();
+        show(&mut app);
+        client.sync_terminals(&app, &mut tui).unwrap();
+        client
+            .event(
+                &mut app,
+                &mut runtime,
+                &mut tui,
+                E::Reply {
+                    id: stale,
+                    result: Err("late failure".into()),
+                },
+                vec![],
+            )
+            .unwrap();
+        assert!(client.viewing.contains(&id));
+        assert!(!client.failed_attach.contains(&id));
     }
 }

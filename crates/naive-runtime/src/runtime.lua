@@ -78,7 +78,7 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@field restart? {force?: boolean, data?: string}
 ---@field processes? table[]
 ---@field net? table[]
----@field discover? fun(paths: string[])
+---@field discover? {host?: string, done: fun(paths: string[])}[]
 ---@field load? {id: integer, done: fun(), older?: integer}
 ---@field open? {path?: string, resource?: Naive.TerminalResource, window?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
 ---@field prepare? integer
@@ -96,7 +96,7 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
 ---@field backend? {id: integer, from: string, name: string, remember: boolean, options: table<string,string>}
----@field connect? string
+---@field connect? {name: string, host?: string}
 ---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string, steer?: string, origin?: Naive.Origin}
 ---@field focus? integer
 ---@field follow? boolean
@@ -986,9 +986,13 @@ function naive.sessions.options(backend, overrides, session)
   return lent.options(backend, overrides, session)
 end
 
-function naive.sessions.connect(name)
-  local session = naive.sessions.list({ active = true })[1]
-  local host = session and session.host
+function naive.sessions.connect(name, opts)
+  local host = opts and opts.host
+  if host == nil then
+    local session = naive.sessions.list({ active = true })[1]
+    host = session and session.host
+  end
+  if host == false then host = nil end
   check_backend(name, host)
   request("connect", { name = name, host = host })
 end

@@ -485,6 +485,33 @@ fn binary_output_can_be_decoded_and_drawn_in_lists_and_workspace_text() {
 }
 
 #[test]
+fn draining_deferred_effects_preserves_future_lua_deadlines() {
+    use std::time::Instant;
+
+    let mut rt = parse_config(
+        r#"
+        fired = false
+        naive.defer(60000, function() fired = true end)
+        "#,
+        None,
+        Role::Client,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let deadline = rt.next_timer().unwrap();
+    assert!(deadline > Instant::now());
+    rt.enqueue(Effect::Discover(7));
+    assert!(rt.next_timer().unwrap() <= Instant::now());
+    assert_eq!(rt.update(&mut app, Msg::Timer).effect, Effect::Discover(7));
+    assert!(!rt.lua.globals().get::<bool>("fired").unwrap());
+    assert_eq!(rt.next_timer(), Some(deadline));
+    rt.expire_next_timer();
+    rt.update(&mut app, Msg::Timer);
+    assert!(rt.lua.globals().get::<bool>("fired").unwrap());
+}
+
+#[test]
 fn background_work_is_quiet_until_a_notification_or_error() {
     let (mut rt, mut app, key) = setup(
         r#"

@@ -715,6 +715,13 @@ impl Runtime {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn expire_next_timer(&self) {
+        if let Some(timer) = self.lua.app_data_mut::<Vec<Timer>>().unwrap().last_mut() {
+            timer.due = timer.due.min(Instant::now());
+        }
+    }
+
     pub fn next_timer(&self) -> Option<Instant> {
         if !self.deferred.is_empty() || self.submissions.iter().any(submission::Pending::ready) {
             return Some(Instant::now());
@@ -1695,7 +1702,11 @@ impl Runtime {
             }
             UiEvent::Timer if self.wait_due() => Ok(Effect::None),
             UiEvent::Timer => {
-                let timer = self.lua.app_data_mut::<Vec<Timer>>().unwrap().pop();
+                let timer = self
+                    .lua
+                    .app_data_mut::<Vec<Timer>>()
+                    .unwrap()
+                    .pop_if(|timer| timer.due <= Instant::now());
                 match timer {
                     Some(timer) => self.call(app, timer.callback, ()),
                     None => Ok(Effect::None),

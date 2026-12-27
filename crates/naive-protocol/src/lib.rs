@@ -268,6 +268,8 @@ pub enum PluginMessage {
     PluginReply {
         id: u64,
         result: PluginResult,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unhandled: bool,
     },
 }
 

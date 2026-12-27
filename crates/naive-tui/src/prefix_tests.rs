@@ -722,8 +722,7 @@ async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
     );
 }
 
-#[tokio::test]
-async fn stalled_mount_discards_terminal_input_but_accepts_navigation() {
+fn attaching_terminal() -> (App, Tui, mpsc::Sender<Input>) {
     let (mut app, mut runtime, mut tui, tx) = setup();
     app.show_new_terminal(
         14,
@@ -740,15 +739,76 @@ async fn stalled_mount_discards_terminal_input_but_accepts_navigation() {
     assert_eq!(app.mode(), Mode::Terminal);
     assert!(app.focused_terminal().is_some());
     assert!(!tui.awaiting_terminal(&app));
-    key(&tx, KeyCode::Char('i'));
-    tx.try_send(Input::Event(1, Event::Paste("private".into())))
+    tui.begin_terminal_attach(14);
+    (app, tui, tx)
+}
+
+#[tokio::test]
+async fn attaching_mount_keeps_input_in_order_and_runs_global_bindings_immediately() {
+    let (mut app, mut tui, tx) = attaching_terminal();
+    app.keymap.set("<prefix>x", Some("projects.pick")).unwrap();
+    for ch in "echo ".chars() {
+        key(&tx, KeyCode::Char(ch));
+    }
+    tx.try_send(Input::Event(1, Event::Paste("one ".into())))
         .ok()
         .unwrap();
+    prefix(&tx);
+    key(&tx, KeyCode::Char('x'));
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Pick));
+    let (commands, mut rx) = mpsc::unbounded_channel();
+    tui.attach_terminal(15, tui.terminal_size(), commands.clone(), &[])
+        .unwrap();
+    assert!(rx.is_empty());
+    tui.attach_terminal(14, tui.terminal_size(), commands, &[])
+        .unwrap();
+    for ch in "two".chars() {
+        key(&tx, KeyCode::Char(ch));
+    }
     key(&tx, KeyCode::Enter);
     key(&tx, KeyCode::F(12));
     assert_eq!(
         next(&mut tui, &mut app).await,
         Some(Command::ToggleTerminal)
     );
-    assert!(app.current().unwrap().draft.is_empty());
+    let mut input = Vec::new();
+    while let Ok(command) = rx.try_recv() {
+        let TerminalCommand::Write(14, bytes) = command else {
+            panic!()
+        };
+        input.extend(bytes);
+    }
+    assert_eq!(input, b"echo one two\r");
+}
+
+#[tokio::test]
+async fn stalled_mount_discards_terminal_input_on_detach_but_accepts_navigation() {
+    for end in ["failure", "exit", "detach"] {
+        let (mut app, mut tui, tx) = attaching_terminal();
+        key(&tx, KeyCode::Char('i'));
+        tx.try_send(Input::Event(1, Event::Paste("private".into())))
+            .ok()
+            .unwrap();
+        key(&tx, KeyCode::Enter);
+        key(&tx, KeyCode::F(12));
+        assert_eq!(
+            next(&mut tui, &mut app).await,
+            Some(Command::ToggleTerminal)
+        );
+        let (commands, rx) = mpsc::unbounded_channel();
+        match end {
+            "failure" => assert!(
+                tui.attach_terminal(14, tui.terminal_size(), commands.clone(), b"bad snapshot")
+                    .is_err()
+            ),
+            "exit" => {
+                tui.feed_terminal(&mut app, 14, vec![]);
+            }
+            _ => tui.detach_terminal(14),
+        }
+        tui.attach_terminal(14, tui.terminal_size(), commands, &[])
+            .unwrap();
+        assert!(rx.is_empty());
+        assert!(app.current().unwrap().draft.is_empty());
+    }
 }

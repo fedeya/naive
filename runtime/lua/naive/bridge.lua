@@ -10,6 +10,7 @@ local M = {}
 ---@field id? integer|string Joins a reply to its request.
 ---@field payload? unknown
 ---@field error? string Why a request failed.
+---@field unhandled? boolean No handler was registered on this peer.
 
 local combined = naive.role == "combined"
 ---@type table<string, function[]>, table<string, function>
@@ -116,10 +117,11 @@ end
 ---@param payload unknown
 ---@return unknown result
 ---@return string? reason
+---@return boolean? unhandled
 local function run(method, payload, ...)
   local handler = handlers[scope(method, ...)]
   if not handler then
-    return nil, "Nothing answers " .. method
+    return nil, "Nothing answers " .. method, true
   end
   local ok, result, reason = pcall(handler, payload, ...)
   if ok then
@@ -190,7 +192,7 @@ end
 ---Ask the other side. Without a callback, wait for the reply in a suspendable
 ---action. In a single process the callback can run before `call` returns, and
 ---across a connection it runs later, so do not depend on the order. Several
----clients can be connected, and then the first reply counts.
+---clients can be connected, and then the first handler to reply counts.
 ---@param method string
 ---@param payload? unknown
 ---@param done? fun(result: any, reason?: string)
@@ -204,10 +206,12 @@ function M.call(method, payload, done, peer)
   payload = plain(payload)
   if combined then
     if not done then
-      return run(method, payload)
+      local result, reason = run(method, payload)
+      return result, reason
     end
     tasks._invoke(function()
-      done(run(method, payload))
+      local result, reason = run(method, payload)
+      done(result, reason)
     end)
     return
   end
@@ -422,14 +426,17 @@ function M._attach(to)
       if message.type == "event" then
         deliver(scope(message.topic, peer), message.payload, peer)
       elseif message.type == "request" then
-        if not daemon and peer and not handlers[scope(message.method, peer)] then return end
-        local result, reason = run(message.method, message.payload, peer)
+        local result, reason, unhandled = run(message.method, message.payload, peer)
         if live() then
-          post({ type = "reply", id = message.id, payload = result, error = reason }, peer)
+          post({ type = "reply", id = message.id, payload = result, error = reason, unhandled = unhandled }, peer)
         end
       else
         local call = waiting[message.id]
         if call and (daemon and call.targets[peer] or not daemon and call.host == peer) then
+          if daemon and message.unhandled then
+            call.targets[peer] = nil
+            if next(call.targets) then return end
+          end
           waiting[message.id] = nil
           call.done(message.payload, message.error)
         end

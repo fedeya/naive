@@ -1304,6 +1304,7 @@ exec /bin/sh -c "$4"
             ClientFrame::Plugin(PluginMessage::PluginReply {
                 id: u64::MAX,
                 result: naive_protocol::PluginResult::Ok(serde_json::Value::Null),
+                unhandled: false,
             }),
         ] {
             bad.write_all(&frame::encode(&message).unwrap()).unwrap();

@@ -37,6 +37,7 @@ fn outbound(lua: &Lua, message: Table) -> Result<PluginMessage> {
                 .get::<String>("id")?
                 .parse()
                 .map_err(Error::external)?,
+            unhandled: message.get("unhandled")?,
             result: match message.get("error")? {
                 Some(reason) => PluginResult::Err(reason),
                 None => payload()?.map_or(PluginResult::Empty, PluginResult::Ok),
@@ -64,8 +65,13 @@ fn inbound(lua: &Lua, message: &PluginMessage) -> Result<Table> {
             table.set("method", method.as_str())?;
             payload.as_ref()
         }
-        PluginMessage::PluginReply { id, result } => {
+        PluginMessage::PluginReply {
+            id,
+            result,
+            unhandled,
+        } => {
             table.set("type", "reply")?;
+            table.set("unhandled", *unhandled)?;
             table.set("id", i64::try_from(*id).map_err(Error::external)?)?;
             match result {
                 PluginResult::Ok(payload) => Some(payload),
