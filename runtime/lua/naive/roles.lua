@@ -1,0 +1,184 @@
+local M = {}
+local daemon, client = naive.role ~= "client", naive.role ~= "daemon"
+
+---Run a function only where the workspace keeps sessions, agents and tools.
+---@param fn fun(): ...
+---@return ...
+function M.on_daemon(fn)
+  assert(type(fn) == "function", "expected a function")
+  if daemon then
+    return fn()
+  end
+end
+
+---Run a function only where there is a screen and a keyboard.
+---@param fn fun(): ...
+---@return ...
+function M.on_client(fn)
+  assert(type(fn) == "function", "expected a function")
+  if client then
+    return fn()
+  end
+end
+
+local function nothing() end
+
+local function ignored()
+  return nothing
+end
+
+---@param name string
+local function wrong(name)
+  local where, wrapper = "a client", "on_client"
+  if not daemon then
+    where, wrapper = "the daemon", "on_daemon"
+  end
+  return function()
+    error(
+      ("%s is only available in %s (current role: %s); wrap in naive.%s(...)"):format(name, where, naive.role, wrapper),
+      2
+    )
+  end
+end
+
+---@param name string
+---@param registrations? table<string, function>
+local function unavailable(name, registrations)
+  local call = wrong(name)
+  return setmetatable(registrations or {}, {
+    __index = function()
+      return call
+    end,
+    __call = call,
+  })
+end
+
+---@param namespace table
+---@param name string
+---@param keys string[]
+local function guard(namespace, name, keys)
+  for _, key in ipairs(keys) do
+    namespace[key] = wrong(name .. "." .. key)
+  end
+end
+
+local function forward_notices()
+  local bridge, last = naive.bridge, 0
+  function naive.notify(content, opts)
+    last = last + 1
+    local id, notice = last, {}
+    local function send(text, options, update)
+      naive.after_action(function()
+        bridge.emit("naive.notify", { id = id, content = text, opts = options, update = update })
+      end)
+    end
+    function notice:update(text, options)
+      send(text, options, true)
+    end
+    function notice:close()
+      naive.after_action(function()
+        bridge.emit("naive.notify", { id = id, close = true })
+      end)
+    end
+    send(content, opts)
+    return notice
+  end
+end
+
+local function without_client()
+  naive.keymap.set, naive.keymap.del, naive.keymap.hint = nothing, nothing, nothing
+  guard(naive.mcp, "naive.mcp", { "show" })
+  naive.commands.add = nothing
+  naive.commands.open = wrong("naive.commands.open")
+  naive.colorscheme = nothing
+
+  local ui = naive.ui
+  ui.root, ui.redraw, ui.float, ui.panel = nothing, nothing, ignored, nothing
+  ui.highlight = setmetatable({}, {
+    __index = function()
+      return nothing
+    end,
+  })
+  local input = ui.input
+  local ask = wrong("naive.ui.input")
+  function ui.input(spec)
+    if type(spec) == "string" then
+      return ask()
+    end
+    return input(spec)
+  end
+  guard(ui, "naive.ui", { "select", "prompt", "picker", "command_line", "close", "is_open", "cursor", "set_cursor" })
+
+  naive.windows = unavailable("naive.windows", { on_open = nothing, on_close = nothing, on_reveal = nothing })
+  naive.buffers = unavailable("naive.buffers")
+  naive.tabs = unavailable("naive.tabs")
+  naive.panels = unavailable("naive.panels")
+  naive.clipboard = unavailable("naive.clipboard")
+  naive.resources = unavailable("naive.resources", {
+    register = ignored,
+    _pack = naive.resources._pack,
+    _unpack = naive.resources._unpack,
+  })
+  naive.terminals.on_toggle = nothing
+  guard(naive.terminals, "naive.terminals", { "open", "title", "current" })
+  guard(naive.sessions, "naive.sessions", { "focus", "edit", "draft", "set_draft", "submit", "prefetch" })
+  guard(naive.requests, "naive.requests", { "list", "approve", "decline" })
+  naive.quit = wrong("naive.quit")
+  forward_notices()
+end
+
+local function without_daemon()
+  naive.mcp.add, naive.mcp.remove, naive.mcp.clear = nothing, nothing, nothing
+  guard(naive.mcp, "naive.mcp", { "list", "resolve" })
+  naive.tools.register, naive.tools.remove = nothing, nothing
+  guard(naive.tools, "naive.tools", { "call", "describe", "wait" })
+  naive.instructions.add, naive.instructions.remove, naive.instructions.clear = nothing, nothing, nothing
+  guard(naive.sessions, "naive.sessions", { "prepare", "place", "report", "fail" })
+end
+
+local modules = { transcript = true, defaults = true, checkouts = true, schedules = true }
+
+---Adapt the API to the role, before any other bundled module or init.lua uses it.
+function M.install()
+  setmetatable(naive, {
+    __index = function(_, key)
+      if modules[key] then
+        return require("naive." .. key)
+      end
+    end,
+  })
+  if not client then
+    without_client()
+  end
+  if not daemon then
+    without_daemon()
+  end
+end
+
+---The host adds the registry of agents just before init.lua.
+function M.install_backends()
+  if daemon then
+    return
+  end
+  local backends, list = naive.backends, naive.backends.list
+  local named = {}
+  function backends.register(name)
+    named[name] = true
+  end
+  backends.setup = nothing
+  function backends.list()
+    local names, seen = list(), {}
+    for _, name in ipairs(names) do
+      seen[name] = true
+    end
+    for name in pairs(named) do
+      if not seen[name] then
+        names[#names + 1] = name
+      end
+    end
+    table.sort(names)
+    return names
+  end
+end
+
+return M

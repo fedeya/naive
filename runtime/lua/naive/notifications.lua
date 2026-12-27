@@ -124,7 +124,7 @@ local function label(session)
   return session.title or session.project or ("Session " .. session.id)
 end
 
-naive.group("notifications", { clear = true }):on("session.idle", function(event)
+naive.group("notifications", { clear = true, role = "client" }):on("session.idle", function(event)
   if not event.announce then return end
   local session = event.session
   local message = "Agent finished"
@@ -134,7 +134,7 @@ naive.group("notifications", { clear = true }):on("session.idle", function(event
   naive.notify(message, { kind = "success" })
 end, { desc = "Show agents that finished" })
 
-naive.group("notifications"):on("terminal.notification", function(event)
+naive.group("notifications", { role = "client" }):on("terminal.notification", function(event)
   if event.terminal.focused then return end
   local parts = {}
   for _, text in ipairs({ event.title, event.body }) do
@@ -142,6 +142,24 @@ naive.group("notifications"):on("terminal.notification", function(event)
   end
   if #parts > 0 then naive.notify(table.concat(parts, " · ")) end
 end, { desc = "Show notifications from terminal programs" })
+
+if naive.role == "client" then
+  local shown = {}
+  naive.bridge.on("naive.notify", function(notice)
+    for id, toast in pairs(shown) do
+      if toast.closed then shown[id] = nil end
+    end
+    if not notice.close and not notice.update then
+      shown[notice.id] = naive.notify(notice.content, notice.opts)
+      return
+    end
+    local toast = shown[notice.id]
+    if not toast then return end
+    if notice.update then return toast:update(notice.content, notice.opts) end
+    shown[notice.id] = nil
+    toast:close()
+  end)
+end
 
 return {
   render = render,

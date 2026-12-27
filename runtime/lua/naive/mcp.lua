@@ -121,11 +121,7 @@ local function names(values)
   end
 end
 
-function M.show()
-  local ctx = naive.tools.active()
-  if not ctx then
-    return naive.notify("Open a session first")
-  end
+local function inspect(ctx)
   local servers, items = M.resolve(ctx) or {}, {}
   for _, name in ipairs(M.list()) do
     local spec = servers[name]
@@ -139,6 +135,38 @@ function M.show()
           .. (private and ("\n\n%s · %s"):format(spec.url and "Headers" or "Environment", private) or ""),
       }
     end
+  end
+  return items
+end
+
+local function context(uuid)
+  if type(uuid) == "string" then
+    return naive.tools.inspect(naive.sessions.list({ uuid = uuid })[1])
+  end
+end
+
+naive.on_daemon(function()
+  naive.bridge.handle("mcp.inspect", function(uuid)
+    local ctx = context(uuid)
+    if not ctx then
+      return nil, "Session closed"
+    end
+    local ok, items = pcall(inspect, ctx)
+    if not ok then
+      return nil, "Could not resolve MCP servers"
+    end
+    return items
+  end)
+end)
+
+function M.show()
+  local session = naive.sessions.list({ active = true })[1]
+  if not session then
+    return naive.notify("Open a session first")
+  end
+  local items, reason = naive.bridge.call("mcp.inspect", session.uuid)
+  if not items then
+    return naive.notify(reason)
   end
   naive.ui.select(items, {
     header = "MCP servers for this session",

@@ -72,7 +72,7 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 
 Each task is a row in the parent's transcript. Select it with `j` or `k` and press `Enter` to [open its session](projects.md#subagents), `<leader>wv` to open it on the right or `<leader>ws` below. `:children` and `<leader>as` list it with its current status even when it is [hidden from the sidebar](projects.md#subagents-in-the-sidebar).
 
-Each result comes back as one row, such as `▸ ✓ Review the parser  Claude · completed`. Press `za` to read it in place or `Enter` to open its session. A message from another agent also takes one row, with its sender. The parent agent still receives the full text. The [reports module](../runtime/lua/naive/reports.lua) writes these prompts and [draws them](transcript.md#prompts-from-plugins) in Lua.
+Each result comes back as one row, such as `▸ ✓ Review the parser  Claude · completed`. Press `za` to read it in place or `Enter` to open its session. A message from another agent also takes one row, with its sender. The parent agent still receives the full text. The [reports module](../runtime/lua/naive/reports.lua) writes these prompts. Its [client half](../runtime/lua/naive/reports/client.lua) [draws them](transcript.md#prompts-from-plugins).
 
 ### Give a task its own worktree
 
@@ -227,6 +227,8 @@ naive.mcp.add("docs", {
 | `env` | Optional variables added to the environment of the program. |
 | `url` | A remote server over streamable HTTP, instead of `command`. |
 | `headers` | Optional headers sent with each HTTP request. |
+
+Both [roles](ui.md#daemon-and-client) load the same `init.lua`. Register a server once. The client ignores registrations and the daemon resolves them with its own session, tools and model. Use a function to read secrets only there. The client asks for `:mcp` rows by session UUID. Keep secrets out of URLs and command arguments because those appear in the inspector.
 
 A name has letters, digits, `_` or `-`. It cannot start or end with `_` or contain `__`, which separates a server from its tools. `naive` and names that start with `naive_` belong to the [built-in server](#transport). Adding an existing name replaces it in place. Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
 
