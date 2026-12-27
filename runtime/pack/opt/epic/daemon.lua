@@ -46,7 +46,9 @@ local function create(title, items)
     notes = notes .. "\n" .. title .. "\n"
   end
   for _, section in ipairs(epic.sections) do
-    notes = notes .. "\n## " .. section .. "\n"
+    if section ~= epic.reviews then
+      notes = notes .. "\n## " .. section .. "\n"
+    end
   end
   for _, item in ipairs(items or {}) do
     notes = epic.edit(notes, item.section, item.text)
@@ -57,6 +59,28 @@ local function create(title, items)
     return id
   end
   return nil, reason
+end
+
+local function record(coordinator, owner, section, add, remove, item)
+  if not epic.request(section) then
+    return
+  end
+  if remove then
+    naive.sessions.set_link(coordinator, epic.request_key(section, remove))
+  end
+  if add then
+    local source = naive.sessions.list({ id = owner })[1]
+    local turns = naive.sessions.turns(owner, { last = 1, items = 0 })
+    local turn = turns and turns[1]
+    local origin = {
+      uuid = source.uuid,
+      anchor = turn and turn.prompt and epic.anchor(turn.prompt),
+      blocks = item.blocks,
+      recommendation = item.recommendation,
+      options = item.options,
+    }
+    naive.sessions.set_link(coordinator, epic.request_key(section, add), naive.json.encode(origin))
+  end
 end
 
 ---Write the first notes and make a session their coordinator.
@@ -72,6 +96,9 @@ local function begin(session, title, items)
   end
   naive.sessions.set_link(session, link, id)
   naive.sessions.set_link(session, started_link, tostring(os.time()))
+  for _, item in ipairs(items or {}) do
+    record(session, session, item.section, item.text, nil, item)
+  end
   return id
 end
 
@@ -230,8 +257,8 @@ local function brief(section, text)
     ):format(size, epic.item_chars)
   )
   assert(
-    section ~= epic.questions or text:find("[?？]"),
-    "Open questions only takes a question for the user. "
+    section ~= epic.questions or text:find("?", 1, true) or text:find("？", 1, true),
+    "Ask one concrete question that requires the user’s decision. "
       .. "Work that is left goes in Plan, and what you can settle yourself in Decisions."
   )
   return text
@@ -243,6 +270,59 @@ end
 local function filled(value, label)
   assert(type(value) == "string" and value:find("%S"), "Invalid " .. label)
   return value
+end
+
+local blocks = {
+  type = "string",
+  description = "Required for a new Open questions item. Which work cannot proceed without the user's choice?",
+}
+local recommendation = {
+  type = "string",
+  description = "Required for a new Open questions item. Recommend one answer. With options, copy its exact label.",
+}
+local choices = {
+  type = "array",
+  minItems = 2,
+  maxItems = 5,
+  items = { type = "string" },
+  description = "For Open questions only, offer two to five short replies in display order.",
+}
+
+local function validate(section, add, item)
+  local options = item.options
+  if not add or section ~= epic.questions then
+    assert(
+      options == nil and item.blocks == nil and item.recommendation == nil,
+      "Only new Open questions items can have blocks, recommendation or options"
+    )
+    return
+  end
+  for _, key in ipairs { "blocks", "recommendation" } do
+    local value = item[key]
+    assert(
+      type(value) == "string" and value:find("%S"),
+      "A user decision requires "
+        .. key
+        .. ". Choose a safe default when possible. Keep comments in chat, progress in Plan and evidence in Reviews."
+    )
+    assert(not value:find("%c") and utf8.len(value) <= epic.item_chars, "Expected one short line for " .. key)
+  end
+  if options == nil then
+    return
+  end
+  assert(type(options) == "table" and #options >= 2 and #options <= 5, "Expected two to five options")
+  local seen, recommended = {}, false
+  for i = 1, #options do
+    local value = filled(options[i], "option")
+    assert(not value:find("%c") and utf8.len(value) <= 60, "Expected a short option on one line")
+    local key = epic.squash(value):lower()
+    assert(not seen[key], "Duplicate option")
+    seen[key] = true
+    if value == item.recommendation then
+      recommended = true
+    end
+  end
+  assert(recommended, "The recommendation must match one option exactly")
 end
 
 local function register()
@@ -268,7 +348,13 @@ local function register()
             type = "object",
             required = { "section", "text" },
             additionalProperties = false,
-            properties = { section = { type = "string", enum = epic.sections }, text = { type = "string" } },
+            properties = {
+              section = { type = "string", enum = epic.sections },
+              text = { type = "string" },
+              blocks = blocks,
+              recommendation = recommendation,
+              options = choices,
+            },
           },
         },
       },
@@ -283,6 +369,7 @@ local function register()
         assert(type(item) == "table", "Invalid items")
         known(item.section)
         brief(item.section, filled(item.text, "text"))
+        validate(item.section, item.text, item)
       end
       assert(not epic.find(naive.sessions.list(), ctx.session), "This session already belongs to an epic")
       assert(ctx.links["naive:subagent"] ~= "spawn", "A delegated task cannot start an epic")
@@ -340,7 +427,7 @@ local function register()
   })
 
   add("update_epic", {
-    description = "Add or remove one item in the notes of the epic that this session works on. Pass both to replace an item.",
+    description = "Add or remove one item in the notes of the epic that this session works on. Pass both to replace an item. Keep Plan checkboxes through completion. Include evidence links in Reviews.",
     input_schema = {
       type = "object",
       required = { "section" },
@@ -349,26 +436,36 @@ local function register()
         section = { type = "string", enum = epic.sections },
         add = {
           type = "string",
-          description = ("One sentence of at most %d characters. Include the reason for a decision and your recommendation for a question."):format(
+          description = ("One sentence of at most %d characters. Use Open questions only for a choice the user must make. Supply blocks and recommendation. Keep updates in Plan and comments in chat."):format(
             epic.item_chars
           ),
         },
+        blocks = blocks,
+        recommendation = recommendation,
+        options = choices,
         remove = { type = "string", description = "Exact text of an existing item, without its bullet." },
       },
     },
     run = function(ctx, args)
       known(args.section)
       for key, value in pairs(args) do
-        assert(key == "section" or key == "add" or key == "remove", "Unknown argument: " .. key)
-        filled(value, key)
+        if key ~= "options" and key ~= "blocks" and key ~= "recommendation" then
+          assert(key == "section" or key == "add" or key == "remove", "Unknown argument: " .. key)
+          filled(value, key)
+        end
       end
+      validate(args.section, args.add, args)
       assert(args.add or args.remove, "Expected add or remove")
       if args.add then
         brief(args.section, args.add)
       end
-      local _, id, notes = current(ctx)
+      local coordinator, id, notes = current(ctx)
       local edited = epic.edit(notes, args.section, args.add, args.remove)
+      if edited == notes then
+        return { section = args.section, updated = false }
+      end
       assert(write(id, edited))
+      record(coordinator.id, ctx.session, args.section, args.add, args.remove, args)
       naive.sessions.set_link(ctx.session, known_link, learned(ctx.links[known_link], notes, edited))
       if args.section == "Decisions" and args.add then
         decided[id] = true
