@@ -61,6 +61,12 @@ impl Hits {
         }
     }
 
+    pub(crate) fn target_at(&self, point: Position) -> Option<&(Rect, Command)> {
+        self.targets_at(point)
+            .iter()
+            .find(|(rect, _)| rect.contains(point))
+    }
+
     pub fn redraw_after(&mut self, delay: std::time::Duration) {
         let next = tokio::time::Instant::now() + delay;
         self.redraw_at = Some(self.redraw_at.map_or(next, |old| old.min(next)));
@@ -270,9 +276,7 @@ pub fn command(
         }
         Event::Mouse(mouse) => match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => hits
-                .targets_at(Position::new(mouse.column, mouse.row))
-                .iter()
-                .find(|(rect, _)| rect.contains(Position::new(mouse.column, mouse.row)))
+                .target_at(Position::new(mouse.column, mouse.row))
                 .map(|(rect, command)| match command {
                     Command::Activate(panel, Some(key))
                         if app.panels.get(*panel).is_some_and(|p| p.list.is_some()) =>

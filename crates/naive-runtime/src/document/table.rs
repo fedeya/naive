@@ -36,7 +36,11 @@ impl TableBlock {
         resolved: Option<naive_ui::ResolvedBlock>,
     ) -> Result<(Self, Vec<SourceLine>)> {
         let mut logical = match &resolved {
-            Some(block) => block.lines(),
+            Some(block) => block
+                .lines()
+                .into_iter()
+                .skip(usize::from(block.leading_gap(None)))
+                .collect(),
             None => TextFormat::markdown_lines(markdown),
         };
         let mut columns = 0;
@@ -132,7 +136,11 @@ impl TableBlock {
         let mut doc = Document::default();
         let mut rows = vec![];
         let mut rendered = match &self.resolved {
-            Some(block) => block.rows(width),
+            Some(block) => block
+                .rows(width)
+                .into_iter()
+                .skip(usize::from(block.leading_gap(Some(width))))
+                .collect(),
             None => TextFormat::Markdown.message_rows(&self.markdown, width),
         };
         if let [only] = rendered.as_slice()

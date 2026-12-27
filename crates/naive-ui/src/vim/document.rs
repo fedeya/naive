@@ -85,6 +85,7 @@ struct Mapping {
 #[derive(Default)]
 pub struct Document {
     mapping: Option<Box<Mapping>>,
+    leading: Option<Arc<[CellInterval]>>,
     has_mapping: bool,
     segments: Vec<Segment>,
     line_count: usize,
@@ -393,11 +394,38 @@ impl Document {
         self.row_count = self.rows.len();
     }
 
+    /// Add an unmapped row above a leaf without changing logical lines or byte offsets.
+    pub fn prepend_filler(&mut self) {
+        assert!(self.segments.is_empty() && self.leading.is_none() && !self.rows.is_empty());
+        self.rows.insert(0, 0..0);
+        self.row_count += 1;
+        self.has_mapping = true;
+        self.leading = Some(Arc::default());
+        if let Some(m) = &mut self.mapping {
+            for row in m
+                .first
+                .iter_mut()
+                .chain(&mut m.fallback)
+                .chain(m.positions.iter_mut().flatten())
+            {
+                *row += 1;
+            }
+        }
+    }
+
     pub fn mapped_cells(&self, row: usize) -> Option<&Arc<[CellInterval]>> {
         if !self.has_mapping {
             return None;
         }
         if self.segments.is_empty() {
+            let row = if self.leading.is_some() {
+                if row == 0 {
+                    return self.leading.as_ref();
+                }
+                row - 1
+            } else {
+                row
+            };
             return Some(&self.mapping.as_ref()?.rows[row]);
         }
         let (i, start, _) = self.segment(row);
@@ -566,7 +594,10 @@ impl Document {
             return m.positions[p].unwrap_or_else(|| m.fallback[self.number(p)]);
         }
         let last = self.rows.partition_point(|r| r.start <= p) - 1;
-        if self.rows[last].is_empty() && last > 0 && self.rows[last - 1].start == p {
+        if self.rows[last].is_empty()
+            && last > usize::from(self.leading.is_some())
+            && self.rows[last - 1].start == p
+        {
             self.rows.partition_point(|r| r.start < p)
         } else {
             last

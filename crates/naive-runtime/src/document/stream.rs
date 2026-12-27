@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use naive_ui::{BlockKind, MarkdownBlocks, TextRow};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 pub(super) struct Block(pub Rc<Item>);
@@ -17,8 +18,27 @@ struct Patch {
 }
 
 fn line(index: usize, row: TextRow) -> SourceLine {
+    let (prefix, continuation) = row
+        .logical_prefix()
+        .map(|(prefix, rest)| {
+            let style = row.spans().next().map_or("muted", |(_, s)| s.tone);
+            let span = |text| Span {
+                text,
+                style: style.into(),
+                ..Default::default()
+            };
+            (Some(span(prefix.into())), Some(span(rest)))
+        })
+        .unwrap_or_default();
+    let inset = prefix.as_ref().map_or(0, |s| s.text.len());
+    let mut skip = inset;
     let spans = row
         .spans()
+        .filter_map(|(text, s)| {
+            let cut = skip.min(text.len());
+            skip -= cut;
+            (cut < text.len()).then_some((&text[cut..], s))
+        })
         .map(|(text, s)| Span {
             text: text.into(),
             style: s.tone.into(),
@@ -27,8 +47,10 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         })
         .collect();
     let mut byte = 0;
-    let mut column = 0;
-    let mut glyphs = row.text.graphemes(true);
+    let mut column = row.inset;
+    let mut text = row.text;
+    text.drain(..inset);
+    let mut glyphs = text.graphemes(true);
     let mut offset = |target| {
         while column < target {
             let Some(g) = glyphs.next() else { break };
@@ -47,19 +69,34 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         .collect();
     SourceLine {
         id: (index + 1).to_string(),
-        text: row.text,
+        text,
+        prefix,
+        continuation,
         actions,
         spans,
         ..Default::default()
     }
 }
 
-fn project(blocks: &mut MarkdownBlocks, prefix: &str, width: usize, text: &str) -> Result<Patch> {
-    let delta = blocks.append(text);
+fn project(
+    blocks: &mut MarkdownBlocks,
+    prefix: &str,
+    width: usize,
+    text: &str,
+    resize: bool,
+    target: &std::sync::Weak<AtomicUsize>,
+) -> Result<Patch> {
+    let mut delta = blocks.append(text);
+    if resize {
+        delta.updated = (0..blocks.blocks().len())
+            .filter(|i| delta.inserted.binary_search(i).is_err())
+            .collect();
+    }
     let id = |n| format!("{prefix}{n}");
     let prepare = |i: usize| {
         let block = &blocks.blocks()[i];
         let resolved = blocks.resolved(i);
+        let gap = resolved.leading_gap(Some(width));
         let (table, lines) = if block.kind == BlockKind::Table {
             let (table, lines) = TableBlock::from_source("", Some(resolved))?;
             (Some(Box::new(table)), lines)
@@ -67,6 +104,7 @@ fn project(blocks: &mut MarkdownBlocks, prefix: &str, width: usize, text: &str) 
             let mut lines: Vec<_> = resolved
                 .lines()
                 .into_iter()
+                .skip(usize::from(resolved.leading_gap(None)))
                 .enumerate()
                 .map(|(i, r)| line(i, r))
                 .collect();
@@ -78,12 +116,15 @@ fn project(blocks: &mut MarkdownBlocks, prefix: &str, width: usize, text: &str) 
         Part::prepare(
             Item {
                 id: id(block.id).into(),
+                gap,
                 words: true,
                 table,
                 lines,
                 ..Default::default()
             },
             width,
+            block.revision,
+            target.clone(),
         )
     };
     Ok(Patch {
@@ -138,26 +179,55 @@ impl Patch {
 
 type Reply = std::result::Result<(u64, Patch), String>;
 struct Stream {
-    send: Sender<(u64, String)>,
+    target: Arc<AtomicUsize>,
+    send: Sender<(u64, usize, String)>,
     replies: Receiver<Reply>,
     sent: u64,
     applied: u64,
 }
 
 impl Stream {
+    fn submit(&mut self, width: usize, text: String) -> Result<()> {
+        self.send
+            .send((self.sent + 1, width, text))
+            .map_err(Error::external)?;
+        self.sent += 1;
+        self.target.store(width, Ordering::Relaxed);
+        Ok(())
+    }
+    fn append(&mut self, text: String) -> Result<()> {
+        self.submit(self.target.load(Ordering::Relaxed), text)
+    }
+    fn resize(&mut self, width: u16) -> Result<()> {
+        let width = usize::from(width);
+        if width == 0 {
+            return Err(Error::runtime("expected a positive Markdown width"));
+        }
+        if width != self.target.load(Ordering::Relaxed) {
+            self.submit(width, String::new())?;
+        }
+        Ok(())
+    }
+
     fn new(prefix: String, width: usize) -> Result<Self> {
-        let (send, rx) = mpsc::channel::<(u64, String)>();
+        let target = Arc::new(AtomicUsize::new(width));
+        let pending = Arc::downgrade(&target);
+        let (send, rx) = mpsc::channel::<(u64, usize, String)>();
         let (tx, replies) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("markdown".into())
             .spawn(move || {
                 let mut blocks = MarkdownBlocks::default();
-                while let Ok((mut serial, mut text)) = rx.recv() {
-                    for (n, s) in rx.try_iter() {
+                let mut previous = width;
+                while let Ok((mut serial, mut width, mut text)) = rx.recv() {
+                    for (n, w, s) in rx.try_iter() {
+                        width = w;
                         text.push_str(&s);
                         serial = n;
                     }
-                    let reply = project(&mut blocks, &prefix, width, &text)
+                    let resized = previous != width;
+                    previous = width;
+                    let reply = project(&mut blocks, &prefix, width, &text, resized, &pending)
                         .map(|p| (serial, p))
                         .map_err(|e| e.to_string());
                     let failed = reply.is_err();
@@ -168,6 +238,7 @@ impl Stream {
             })
             .map_err(Error::external)?;
         Ok(Self {
+            target,
             send,
             replies,
             sent: 0,
@@ -186,11 +257,8 @@ impl Handle {
 }
 impl UserData for Handle {
     fn add_methods<M: mlua::UserDataMethods<Self>>(m: &mut M) {
-        m.add_method_mut("append", |_, s, text: String| {
-            let s = s.get()?;
-            s.sent += 1;
-            s.send.send((s.sent, text)).map_err(Error::external)
-        });
+        m.add_method_mut("append", |_, s, text: String| s.get()?.append(text));
+        m.add_method_mut("resize", |_, s, width: u16| s.get()?.resize(width));
         m.add_method_mut("poll", |lua, s, index: usize| {
             if index == 0 || index > i32::MAX as usize {
                 return Err(Error::runtime("invalid Markdown insertion index"));
@@ -249,7 +317,7 @@ mod tests {
         ] {
             let (full, expected) = TableBlock::from_source(&md, None)?;
             let mut blocks = MarkdownBlocks::default();
-            let patch = project(&mut blocks, "msg:", 80, &md)?;
+            let patch = project(&mut blocks, "msg:", 80, &md, false, &Default::default())?;
             let item = &patch.inserted[0].1;
             let resolved = item.table.as_ref().unwrap();
             for (i, label) in ["one", "two"].iter().enumerate() {
@@ -283,6 +351,68 @@ mod tests {
     }
 
     #[test]
+    fn resize_keeps_published_rows_until_the_worker_replaces_them() -> Result<()> {
+        let lua = Lua::new();
+        let store = lua.create_userdata(Store::default())?;
+        let patch = store.get::<Function>("patch")?;
+        let mut stream = Stream::new("doc:".into(), 48)?;
+        let apply = |revision: u64, delta: Patch| -> Result<()> {
+            assert_eq!(
+                patch.call::<u64>((store.clone(), revision, delta.lua(&lua, 1)?))?,
+                revision + 1
+            );
+            Ok(())
+        };
+        let mount = |width: usize, old: Option<&Reader>| {
+            let opts = lua.create_table()?;
+            opts.set("width", width)?;
+            opts.set("height", 20)?;
+            Reader::mount(&*store.borrow::<Store>()?, old, opts, 1)
+        };
+        layout::WRAPS.with_borrow_mut(Vec::clear);
+        stream.append("# T\n\nUno.\n\nDos.\n\n- one two three [four](help) five\n\n> six seven eight nine\n\n|[one][r]|\n|---|\n|two|\n\n[r]: https://x".into())?;
+        let (_, initial) = stream.replies.recv().unwrap().unwrap();
+        apply(0, initial)?;
+        let wide = mount(48, None)?;
+        assert_eq!(wide.layout.source.lines(), 7);
+        assert_eq!(wide.layout.source.first_row(1), 1);
+        assert_eq!(wide.layout.source.first_row(2), 3);
+        assert_eq!(wide.layout.source.text(3), "one two three four five");
+        assert_eq!(wide.layout.source.text(4), "six seven eight nine");
+        assert_eq!(wide.layout.source.text(5), "one");
+        stream.resize(16)?;
+        let pending = mount(16, Some(&wide))?;
+        for (a, b) in wide.layout.parts.iter().zip(&pending.layout.parts) {
+            assert!(Arc::ptr_eq(&a.rows, &b.rows));
+        }
+        let (_, resized) = stream.replies.recv().unwrap().unwrap();
+        assert!(resized.inserted.is_empty() && resized.removed.is_empty());
+        assert_eq!(resized.updated.len(), wide.layout.parts.len());
+        apply(1, resized)?;
+        let narrow = mount(16, Some(&pending))?;
+        let doc = &narrow.layout.source;
+        assert!(doc.rows() > wide.layout.source.rows());
+        let link = doc.first_row(3) + 1;
+        assert_eq!(narrow.layout.row(link).1.indent, 2);
+        let reader = lua.create_userdata(narrow)?;
+        let key = reader.borrow::<Reader>()?.layout.key(link);
+        assert_eq!(reader.call_method::<String>("link", (key, 2))?, "help");
+        assert_eq!(
+            reader.call_method::<Option<String>>("link", (key, 1))?,
+            None
+        );
+        stream.resize(16)?;
+        assert_eq!(stream.sent, 2);
+        stream.append("\n\nlast".into())?;
+        let (_, delta) = stream.replies.recv().unwrap().unwrap();
+        apply(2, delta)?;
+        let after = mount(16, Some(&*reader.borrow::<Reader>()?))?;
+        assert_eq!(after.layout.source.text(7), "last");
+        layout::WRAPS.with_borrow(|w| assert!(w.is_empty(), "{w:?}"));
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "Release measurement with a one MiB document and a live worker"]
     fn markdown_document_latency() -> Result<()> {
         let lua = Lua::new();
@@ -310,8 +440,7 @@ mod tests {
                 " more".to_owned()
             };
             let start = Instant::now();
-            stream.sent += 1;
-            stream.send.send((stream.sent, text)).unwrap();
+            stream.append(text)?;
             let queued = start.elapsed();
             let (serial, delta) = stream.replies.recv().unwrap().unwrap();
             assert_eq!(serial, stream.sent);
@@ -347,6 +476,46 @@ mod tests {
             reader = Some(next);
         }
         layout::WRAPS.with_borrow(|w| assert_eq!(w.len(), 1));
+        for width in [34, 52, 80] {
+            layout::WRAPS.with_borrow_mut(Vec::clear);
+            let start = Instant::now();
+            stream.resize(width)?;
+            opts.set("width", width)?;
+            let pending = Reader::mount(
+                &*store.borrow::<Store>()?,
+                reader.as_ref(),
+                opts.clone(),
+                200,
+            )?;
+            let pending_time = start.elapsed();
+            let (_, delta) = stream.replies.recv().unwrap().unwrap();
+            let ready = Instant::now();
+            let revision = store.borrow::<Store>()?.revision;
+            let ops = delta.lua(&lua, 1)?;
+            assert_eq!(
+                patch.call::<u64>((store.clone(), revision, ops))?,
+                revision + 1
+            );
+            let next = Reader::mount(
+                &*store.borrow::<Store>()?,
+                Some(&pending),
+                opts.clone(),
+                300,
+            )?;
+            let publish_time = ready.elapsed();
+            layout::WRAPS.with_borrow(|w| assert!(w.iter().all(|(id, _, _)| &**id == "image")));
+            assert_eq!(
+                next.layout.parts[next.layout.parts.len() - 2]
+                    .source
+                    .text(0),
+                tail
+            );
+            eprintln!(
+                "width={width} pending UI={pending_time:?} publish UI={publish_time:?} total={:?}",
+                start.elapsed()
+            );
+            reader = Some(next);
+        }
         for (label, mut samples) in [
             ("enqueue", enqueue),
             ("publish+verify", publish),

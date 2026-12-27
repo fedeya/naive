@@ -440,6 +440,7 @@
 ---@field top? Naive.DocumentPosition
 
 ---@class Naive.MarkdownStream
+---@field resize fun(self: Naive.MarkdownStream, width: integer) Queue reflow at a positive column count.
 ---@field append fun(self: Naive.MarkdownStream, text: string) Queue a UTF-8 delta.
 ---@field poll fun(self: Naive.MarkdownStream, index?: integer): Naive.DocumentPatch?, boolean Returns the next patch and whether all queued input has been processed.
 ---@field close fun(self: Naive.MarkdownStream) Discard pending work.

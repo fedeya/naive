@@ -1,10 +1,14 @@
 use super::*;
+use std::sync::{
+    Weak,
+    atomic::{AtomicUsize, Ordering},
+};
 use store::{Item, Store};
 
 #[cfg(test)]
 thread_local! {pub(crate) static WRAPS: std::cell::RefCell<Vec<(Arc<str>,usize,usize)>>=const{std::cell::RefCell::new(Vec::new())};}
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Row {
     pub actions: Vec<TextAction>,
     pub fallback_column: usize,
@@ -32,21 +36,42 @@ fn blank(n: usize) -> Span {
 }
 pub(super) struct Ready {
     width: usize,
+    revision: u64,
+    target: Weak<AtomicUsize>,
     source: Arc<Document>,
     rows: Arc<[Row]>,
 }
+impl Ready {
+    fn same_block(&self, other: &Self) -> bool {
+        self.revision == other.revision && self.target.ptr_eq(&other.target)
+    }
+}
 impl PartialEq for Ready {
     fn eq(&self, other: &Self) -> bool {
-        self.width == other.width
+        self.width == other.width && self.same_block(other)
+    }
+}
+
+fn gap(item: &Item, source: &mut Document, rows: &mut Vec<Row>) {
+    if item.gap {
+        source.prepend_filler();
+        rows.insert(0, Row::default());
     }
 }
 
 impl Part {
-    pub fn prepare(item: Item, width: usize) -> Result<Item> {
+    pub fn prepare(
+        item: Item,
+        width: usize,
+        revision: u64,
+        target: Weak<AtomicUsize>,
+    ) -> Result<Item> {
         let item = Rc::new(item);
         let Self { rows, source, .. } = Self::build(&item, width, false, false, None, None)?;
         let mut item = Rc::into_inner(item).ok_or_else(|| Error::runtime("shared pending item"))?;
         item.ready = Some(Ready {
+            revision,
+            target,
             width,
             source,
             rows,
@@ -63,7 +88,11 @@ impl Part {
         reuse: Option<&Self>,
     ) -> Result<Self> {
         if let Some(ready) = &item.ready
-            && ready.width == width
+            && (ready.width == width
+                || ready
+                    .target
+                    .upgrade()
+                    .is_some_and(|w| w.load(Ordering::Relaxed) == width))
         {
             return Ok(Self {
                 item: Rc::clone(item),
@@ -75,7 +104,8 @@ impl Part {
             });
         }
         if let Some(block) = &item.table {
-            let (source, rows) = block.layout(&item.lines, width)?;
+            let (mut source, mut rows) = block.layout(&item.lines, width)?;
+            gap(item, &mut source, &mut rows);
             #[cfg(test)]
             WRAPS.with_borrow_mut(|w| w.push((Arc::clone(&item.id), item.lines.len(), 0)));
             return Ok(Self {
@@ -269,6 +299,7 @@ impl Part {
         }
         #[cfg(test)]
         WRAPS.with_borrow_mut(|w| w.push((Arc::clone(&item.id), count, text_wraps)));
+        gap(item, &mut source, &mut rows);
         Ok(Self {
             item: Rc::clone(item),
             rows: rows.into(),
@@ -405,7 +436,12 @@ impl Layout {
             && s == t
             && x.lines[i].media.as_ref().map(|m| &m.alt)
                 == y.lines[j].media.as_ref().map(|m| &m.alt)
-            && (std::ptr::eq(x, y) || x.table.is_none() && y.table.is_none())
+            && (std::ptr::eq(x, y)
+                || x.table.is_none() && y.table.is_none()
+                || x.ready
+                    .as_ref()
+                    .zip(y.ready.as_ref())
+                    .is_some_and(|(a, b)| a.same_block(b)))
             && x.lines[i].version == y.lines[j].version
     }
 }

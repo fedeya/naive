@@ -413,7 +413,20 @@ impl Mount {
             let x = |n: usize| (n + r.indent).min(bounds.width as usize) as u16;
             let shift = |range: std::ops::Range<usize>| x(range.start)..x(range.end);
             let cells = if let Some(cells) = intervals {
-                Arc::clone(cells)
+                if cells.iter().any(|(c, _)| c.end > bounds.width as usize) {
+                    cells
+                        .iter()
+                        .map(|(c, b)| {
+                            (
+                                c.start.min(bounds.width as usize)
+                                    ..c.end.min(bounds.width as usize),
+                                b.clone(),
+                            )
+                        })
+                        .collect()
+                } else {
+                    Arc::clone(cells)
+                }
             } else {
                 let mut cells = p.source.cells(i - base);
                 if cells.is_empty() && r.row_index.is_none() {

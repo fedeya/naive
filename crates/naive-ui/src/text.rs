@@ -335,6 +335,28 @@ impl TextRow {
         }
     }
 
+    /// The initial decoration of a logical line and its equal-width continuation.
+    pub fn logical_prefix(&self) -> Option<(&str, String)> {
+        if self.inset == 0 {
+            return None;
+        }
+        let mut rest = String::new();
+        let (mut cells, mut skip) = (0, 0);
+        for glyph in self.text.graphemes(true) {
+            if cells >= self.inset {
+                break;
+            }
+            skip += glyph.len();
+            cells += glyph.width();
+            if glyph == "▎" {
+                rest.push_str(glyph)
+            } else {
+                rest.extend(std::iter::repeat_n(' ', glyph.width()))
+            }
+        }
+        Some((&self.text[..skip], rest))
+    }
+
     pub fn spans(&self) -> impl Iterator<Item = (&str, TextStyle)> {
         let rest = (self.text.len(), TextStyle::default());
         let mut start = 0;

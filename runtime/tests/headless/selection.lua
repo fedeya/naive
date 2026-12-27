@@ -546,3 +546,69 @@ app:feed("Gk$")
 find("final")
 app:feed("yy")
 app:lua([[assert(naive.registers.get().text == ("data "):rep(20000) .. "final")]])
+
+app:lua([[
+  links, enters = {}, 0
+  function linked(value)
+    return {id="10", lines={{id="link", spans={{text="guide",action=value}}}}}
+  end
+  doc:replace {linked("help"),item(12,"tail")}
+]])
+app:feed("gg")
+for i = 1, 10 do
+  mouse("Down", 3, 0)
+  app:lua(('assert(doc:patch(doc.revision, {updated={item(12,"tail%d")}}))'):format(i))
+  mouse("Up", 3, 0)
+end
+eq("10", app:lua("=#links"))
+app:lua([[for _,value in ipairs(links) do assert(value=="help") end]])
+mouse("Down", 3, 0)
+app:lua([[doc:patch(doc.revision, {updated={linked("other")}})]])
+mouse("Up", 3, 0)
+mouse("Down", 3, 0)
+app:lua([[doc:patch(doc.revision, {moved={{id="10",index=2}}})]])
+mouse("Up", 3, 0)
+app:lua("assert(#links==10 and enters==0)")
+
+app:resize(28, 16)
+app:lua([[
+  doc:replace {item(1, "start")}
+  stream=naive.buffers.markdown{prefix="outline:",width=28}
+  stream:append("# T\n\nUno.\n\nDos.\n\n- one two three four five six seven\n\n> one two three four five eight nine")
+]])
+drain()
+app:feed("gg")
+local _, uno = find("Uno.")
+local _, dos = find("Dos.")
+eq(2, dos - uno)
+local indent = find("six")
+eq(2, indent)
+find("▎ eight")
+app:lua("stream:resize(48)")
+app:resize(48, 16)
+drain()
+find("• one two three four five six seven")
+find("▎ one two three four five eight nine")
+app:lua("stream:close()")
+app:resize(44, 9)
+app:lua([[
+  doc:replace {item(1,"start")}
+  stream=naive.buffers.markdown{prefix="scroll:",width=44}
+  stream:append("a\n\nb\n\nc\n\ndelta\n\ne\n\nf\n\ng\n\nh\n\ni\n\nj\n\nk")
+]])
+drain()
+app:feed("gg")
+app:scroll(3, 4, "down")
+app:scroll(3, 4, "down")
+local function check_gap()
+  local x, y = find("delta")
+  eq(0, x)
+  eq(1, y)
+end
+check_gap()
+app:lua("naive.ui.redraw()")
+check_gap()
+app:lua([[stream:append(" tail")]])
+drain()
+check_gap()
+app:lua("stream:close()")

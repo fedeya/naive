@@ -1286,22 +1286,9 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
             if row.rule {
                 line.raw_set("rule", true)?;
             }
-            if row.inset > 0 {
-                let mut rest = String::new();
-                let mut cells = 0;
-                for glyph in row.text.graphemes(true) {
-                    if cells >= row.inset {
-                        break;
-                    }
-                    skip += glyph.len();
-                    cells += glyph.width();
-                    if glyph == "▎" {
-                        rest.push_str(glyph);
-                    } else {
-                        rest.push_str(&" ".repeat(glyph.width()));
-                    }
-                }
-                line.raw_set("prefix", &row.text[..skip])?;
+            if let Some((prefix, rest)) = row.logical_prefix() {
+                skip = prefix.len();
+                line.raw_set("prefix", prefix)?;
                 line.raw_set("continuation", rest)?;
             }
         }

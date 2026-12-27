@@ -83,6 +83,7 @@ pub(super) struct Item {
     pub has_media: bool,
     pub folded: bool,
     pub foldable: bool,
+    pub gap: bool,
     pub words: bool,
     pub preview: Option<Span>,
     pub open: Option<Span>,
@@ -102,6 +103,7 @@ impl Item {
             has_media: _,
             folded,
             foldable,
+            gap,
             words,
             preview,
             open,
@@ -113,6 +115,7 @@ impl Item {
             && *table == other.table
             && *folded == other.folded
             && *foldable == other.foldable
+            && *gap == other.gap
             && *words == other.words
             && *preview == other.preview
             && *open == other.open
@@ -183,6 +186,7 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
         let (block, lines) = super::table::TableBlock::parse(&text)?;
         return Ok(Rc::new(Item {
             ready: None,
+            gap: false,
             id: id.into(),
             parent,
             lines,
@@ -300,6 +304,7 @@ fn parse(t: Table, store: &Store) -> Result<Rc<Item>> {
     };
     Ok(Rc::new(Item {
         ready: None,
+        gap: false,
         id: id(&t)?.into(),
         table: None,
         lines,

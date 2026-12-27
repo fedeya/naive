@@ -74,6 +74,16 @@ impl Press<Drag> {
             return Follow::Dismiss;
         }
         let result = self.track(event, |p, at| p.finish(hits, at));
+        if let Follow::Run(Command::ClickItem(panel, _, column)) = result {
+            let Some((rect, Command::Activate(current, Some(key)))) = hits.target_at(self.origin)
+            else {
+                return Follow::Dismiss;
+            };
+            if panel != self.source.panel || *current != panel || self.origin.x - rect.x != column {
+                return Follow::Dismiss;
+            }
+            return Follow::Run(Command::ClickItem(panel, key.clone(), column));
+        }
         if result == Follow::Redraw
             && let Some(at) = self.head
         {

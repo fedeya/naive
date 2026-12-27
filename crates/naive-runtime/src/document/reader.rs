@@ -91,8 +91,21 @@ impl Layout {
             r.row_index.unwrap_or(1) - 1,
         )
     }
+    fn restore_top(&self, old: &Self, point: &Point) -> Option<Point> {
+        let (part, start, _) = old.source.segment(point.row);
+        let item = &old.parts[part].item;
+        if point.row == start
+            && item.gap
+            && let Some(&i) = self.ids.get(&item.id)
+            && self.parts[i].item.gap
+        {
+            return Some(self.start(self.source.segment_start(i).0));
+        }
+        self.restore(old, point)
+    }
     fn first(&self, id: &str) -> Option<Point> {
-        Some(self.start(self.source.segment_start(*self.ids.get(id)?).0))
+        let i = *self.ids.get(id)?;
+        Some(self.start(self.source.segment_start(i).0 + usize::from(self.parts[i].item.gap)))
     }
 }
 
@@ -283,7 +296,7 @@ impl Reader {
         let mut top = None;
         if count > 0 {
             let restore = |p: &Point| layout.restore(prior?, p);
-            let previous = old.and_then(|r| r.top.as_ref()).and_then(restore);
+            let previous = old.and_then(|r| layout.restore_top(&r.layout, r.top.as_ref()?));
             let mut start = previous.as_ref().map_or(0, |p| p.row.min(last));
             let current = state.cursor.as_ref().and_then(restore);
             let mut mark = state.anchor.as_ref().and_then(restore);

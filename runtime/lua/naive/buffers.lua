@@ -8,6 +8,10 @@ return function(lent, entry_for)
         lent.outside_render("appending Markdown")
         worker:append(text)
       end,
+      resize = function(_, width)
+        lent.outside_render("resizing Markdown")
+        worker:resize(width)
+      end,
       poll = function(_, index)
         lent.outside_render("publishing Markdown")
         return worker:poll(index or 1)

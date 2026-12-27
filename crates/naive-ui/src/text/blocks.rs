@@ -146,11 +146,27 @@ pub struct MarkdownBlocks {
 pub struct ResolvedBlock {
     pub base: usize,
     source: String,
+    above: Drawn,
+    heading: bool,
     events: Vec<Placed>,
     actions: Vec<TextAction>,
 }
 
+fn placement(above: &Drawn, heading: bool, width: Option<usize>) -> Above {
+    if !above.at(width) {
+        Above::Nothing
+    } else if heading {
+        Above::Rows
+    } else {
+        Above::Gap
+    }
+}
+
 impl ResolvedBlock {
+    pub fn leading_gap(&self, width: Option<usize>) -> bool {
+        placement(&self.above, self.heading, width) == Above::Gap
+    }
+
     pub fn lines(&self) -> Vec<TextRow> {
         self.render(None)
     }
@@ -163,7 +179,7 @@ impl ResolvedBlock {
         block_layout(
             self.events.iter().cloned(),
             width,
-            Above::Nothing,
+            placement(&self.above, self.heading, width),
             None,
             &self.actions,
             &self.source,
@@ -267,13 +283,7 @@ impl MarkdownBlocks {
         above: Option<&TextRow>,
     ) -> Vec<TextRow> {
         let block = &self.blocks[index];
-        let place = if !block.above.at(width) {
-            Above::Nothing
-        } else if block.heading {
-            Above::Rows
-        } else {
-            Above::Gap
-        };
+        let place = placement(&block.above, block.heading, width);
         self.with_events(block, |events| {
             block_layout(events, width, place, above, actions, &self.text)
         })
@@ -316,6 +326,8 @@ impl MarkdownBlocks {
         ResolvedBlock {
             base,
             source: self.source(block).into(),
+            above: block.above.clone(),
+            heading: block.heading,
             events,
             actions,
         }
