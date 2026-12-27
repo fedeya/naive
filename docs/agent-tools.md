@@ -232,6 +232,7 @@ end)
 | `env` | Optional variables added to the environment of the program. |
 | `url` | A remote server over streamable HTTP, instead of `command`. |
 | `headers` | Optional headers sent with each HTTP request. |
+| `relay` | Whether the agent reaches a `url` server [through Naive](#keep-credentials-in-naive). Defaults to true for a server with headers. |
 
 Both [roles](ui.md#daemon-and-client) load the same `init.lua`. Register a server once. The client ignores registrations and the daemon resolves them with its own session, tools and model. The function reads `DOCS_TOKEN` only when the daemon resolves the server, so a client without the variable can still load `init.lua`. The client asks for `:mcp` rows by session UUID. Keep secrets out of URLs and command arguments because those appear in the inspector.
 
@@ -247,11 +248,46 @@ naive.mcp.add("database", function(ctx)
 end)
 ```
 
-- **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
-- **Secrets.** Put credentials in `env` or `headers`, never in `args` or the URL. Naive keeps those values out of command lines, but the provider and the server receive them. Read them from the environment so they stay out of `init.lua`.
+- **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). New headers of a [relayed server](#keep-credentials-in-naive) apply with the next turn. If its `url` changes, a conversation that is already open cannot reach the server until the provider resumes it. `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
+- **Secrets.** Put credentials in `env` or `headers`, never in `args` or the URL. Naive keeps those values out of command lines. Headers [stay out of what the provider receives](#keep-credentials-in-naive). The provider and the program receive `env`. Read values with `os.getenv` so they stay out of `init.lua`. This does not hide them from the agent, because its provider inherits the environment of Naive.
 - **Sign-in.** A server that needs an OAuth sign-in in the browser is not supported yet. Use a token in `headers`, or add that server in the provider.
-- **Failures.** Each provider starts the servers and reports the ones that fail in its own way. The bundled adapters try to hide the values of `env` and `headers` in the errors that they show, also in restored history, and put `[private]` in their place. This is a best effort and no guarantee. It covers a value as you wrote it, inside a JSON string, URL-encoded or without the scheme of a header such as `Bearer`. It skips values under eight characters, values that have changed since an error was saved, and everything that is not an error, such as the output of a tool. The adapter of a provider only learns the values from the turns that it starts. Until its first turn after Naive starts, restored history shows provider errors as the provider stored them. A wrong field stops the turn with the name of the server and the field.
+- **Failures.** Each provider starts the servers and reports the ones that fail in its own way. The bundled adapters try to hide the values of `env` and `headers` in the errors that they show, also in restored history, and put `[private]` in their place. This is a best effort and no guarantee. It covers a value as you wrote it, inside a JSON string, URL-encoded or without the scheme of a header such as `Bearer`. It skips values under eight characters, values that have changed since an error was saved, and everything that is not an error, such as the output of a tool. The adapter of a provider only learns the values from the turns that it starts. Until its first turn after Naive starts, restored history shows provider errors as the provider stored them. `:mcp` also shows what a [relayed server](#keep-credentials-in-naive) last answered. A wrong field stops the turn with the name of the server and the field.
 - **Name clashes.** Choose a name that no provider already uses for another server. Codex replaces its own entry for that conversation, and the other providers decide by their own rules.
+
+### Keep credentials in Naive
+
+A `url` server with `headers` goes through a relay in Naive. The agent's entry keeps the name of the server, but it holds a local address and a credential that only works for that session and that server. Naive forwards each request to the real address and adds your headers there.
+
+```text
+agent ── http://127.0.0.1:<port>/<id> + session credential ──▶ Naive ── your url + your headers ──▶ server
+```
+
+The daemon runs `naive.mcp.prepare` and `prune` beside the provider so the loopback address is reachable there. It keeps relay credentials and status there and sends the client a snapshot without those credentials. Type `:mcp` to see how each relayed server is doing. The row starts with `reachable`, or with the last problem, such as `credentials refused (401)` or `not reachable`. The preview adds what to check or why the connection failed. A server shows `not used yet` until its session starts a conversation, because Naive learns the state from the agent's own requests. The same applies after you change its `url`, until the next turn. `no answer yet` means that no answer has said anything about the server. That includes the case where Naive [lost some of them](ui.md#relay-http-with-private-headers) and the last one it knew may be out of date.
+
+```lua
+-- The provider connects by itself and receives the headers.
+naive.mcp.add("internal", {
+  url = "https://mcp.internal.example/mcp",
+  headers = { ["X-Team"] = "docs" },
+  relay = false,
+})
+
+-- No headers to protect, but :mcp shows whether it answers.
+naive.mcp.add("search", { url = "https://mcp.example.com/search", relay = true })
+```
+
+- **What this protects.** Your headers stay out of the configuration that Naive hands to the provider, out of command lines, out of the transcript and out of `:mcp`.
+- **What it cannot protect.** The agent runs as your user and can read whatever you can. That includes `init.lua`, the file or program that you load a token from, and the environment of Naive, which every provider inherits. A token that you read with `os.getenv("DOCS_TOKEN")` is still in the agent's own `DOCS_TOKEN`. Give the token only the access that the agent may have.
+- **Trust the server.** Responses pass unchanged. A server that repeats the credential it received, for example in an error, gives it to the agent and the transcript.
+- **Default.** Headers are where a credential goes, so a server with headers is relayed. A server without them connects directly, which also leaves the provider free to sign in to it by itself.
+- **Per session.** Return `relay` from a function to decide for each session, as with any other field.
+- **What passes.** Requests go only to the `url` you wrote. Naive forwards `Accept`, `Content-Type`, `Last-Event-ID` and the `Mcp-*` headers, and drops everything else that the agent sends, including its `Authorization`. A request body can have up to 8 MiB. Responses pass as they arrive, and a request that the agent cancels is cancelled at the server too. A server has an hour to start its answer. An event stream can stay open for longer. Change [`naive.mcp.transport`](../runtime/lua/naive/mcp.lua) to let another header through or to wait less.
+- **Who can call it.** The relay listens on `127.0.0.1` only. A program without the session's credential gets `401`, and a web page gets `403`. Deleting a session ends its relays and the requests in flight.
+- **Changes.** New headers keep the local address and its credential, so a running agent goes on with a renewed token. A new `url` counts as another server. Its relay gets a new address and credential, and no MCP session or status of the earlier one carries over. Removing a server closes its relay with the next turn of each session, even if that turn stops because of an error in your instructions or in another server. A change that one of your functions makes to the list applies from the next turn.
+- **Redirects.** Naive does not follow one, since it would carry your headers to another address. `:mcp` shows `redirected`.
+- **No relay.** If the relay cannot open, the turn stops and names the server. Naive never falls back to handing the headers to the provider. Set `relay = false` to accept that.
+
+`naive.mcp.status(session)` returns the same state by server name, with `ok`, `problem`, `hint` and `at`. `naive.mcp.judge(result)` decides what one answer means. Replace it to treat a status differently. A plugin can relay other HTTP services with [`naive.net.relay`](ui.md#relay-http-with-private-headers).
 
 ## Share skills
 
@@ -423,4 +459,4 @@ Return an array of literal argument strings. The host runs the program asynchron
 
 The [server](../crates/naive-mcp/src/lib.rs) uses the Rust MCP SDK. Each provider launches the current executable as `naive mcp` over stdio. This process authenticates with a temporary per-session credential and forwards the stream to a Unix socket in a private directory of the [process that hosts the agent](server.md#how-it-works). Naive routes calls to the session that owns the connection, even when another session is focused. The bridge never starts a workspace or opens SQLite. A credential lasts as long as that process, so it stays valid for a turn that continues through a restart.
 
-The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) passes a thread-specific MCP override to the shared app-server. The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) supplies an additional MCP configuration and appends the instructions. The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) starts a private `opencode acp` process for each turn because OpenCode shares MCP servers between sessions in the same directory within one process. It passes the bridge configuration over stdio when creating or resuming the session. It sends instructions as a separate text block for the assistant. The [Antigravity adapter](../runtime/lua/naive/backends/antigravity.lua) uses the same ACP flow with `agy acp`. Codex, Claude Code and OpenCode also translate the [shared servers](#share-mcp-servers). Codex gets one `mcp_servers` override per server, Claude Code gets them in the same MCP configuration with private values passed through the environment of the process, and OpenCode gets them in the ACP session. Antigravity receives only the built-in bridge. The adapters leave Naive tools and shared servers out of title generation and history reads.
+The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) passes a thread-specific MCP override to the shared app-server. The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) supplies an additional MCP configuration and appends the instructions. The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) starts a private `opencode acp` process for each turn because OpenCode shares MCP servers between sessions in the same directory within one process. It passes the bridge configuration over stdio when creating or resuming the session. It sends instructions as a separate text block for the assistant. The [Antigravity adapter](../runtime/lua/naive/backends/antigravity.lua) uses the same ACP flow with `agy acp`. Codex, Claude Code and OpenCode also translate the [shared servers](#share-mcp-servers). Codex gets one `mcp_servers` override per server, Claude Code gets them in the same MCP configuration with private values passed through the environment of the process, and OpenCode gets them in the ACP session. Antigravity receives only the built-in bridge. A [relayed server](#keep-credentials-in-naive) reaches every adapter as an ordinary HTTP entry that points at the [relay](../crates/naive-cli/src/net/relay.rs) of the workspace, so the adapters need nothing special for it. Its address and credential stay the same across turns. They end when the server is removed or gets another `url`, when the session is deleted or when the workspace ends. The adapters leave Naive tools and shared servers out of title generation and history reads.

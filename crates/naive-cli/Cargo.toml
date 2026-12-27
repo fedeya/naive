@@ -20,6 +20,10 @@ naive-store.workspace = true
 naive-tui.workspace = true
 tokio = { workspace = true, features = ["net"] }
 reqwest.workspace = true
+hyper = { version = "1.13", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+http-body-util = "0.1.5"
+getrandom = "0.4"
 rustls-platform-verifier.workspace = true
 tokio-rustls.workspace = true
 serde.workspace = true

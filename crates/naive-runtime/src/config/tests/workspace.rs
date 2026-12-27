@@ -2211,6 +2211,7 @@ fn render_rejects_effects_even_through_saved_functions_and_recovers() {
         "naive.ui.loader(print)",
         "naive.cancel_timer(print)",
         "naive.system({'echo'})",
+        "assert(naive.net.relay({url = 'https://example.com'}))",
         "naive.host.system({'echo'})",
         "naive.host.read('/tmp')",
         "naive.bridge.emit('broken')",

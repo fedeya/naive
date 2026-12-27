@@ -1,4 +1,4 @@
-//! Sockets opened by plugins. They report as messages, like processes.
+//! Sockets and relays opened by plugins. They report as messages, like processes.
 use std::{fmt, path::PathBuf, time::Duration};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,4 +107,62 @@ pub enum NetEvent {
     Done(HttpResult),
     /// Always the last event of a socket, with a reason unless it ended normally.
     Closed(Option<String>),
+    /// A relay forwarded one request.
+    Relayed(RelayResult),
+}
+
+/// What a relay forwards and what it adds. Lua chooses all of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelaySpec {
+    /// The only address that receives requests, unless `paths` is set.
+    pub url: String,
+    /// Also forward the path and query that the caller adds after the address
+    /// of the relay. The path always stays below the one of `url`.
+    pub paths: bool,
+    /// Added on the last hop. The caller of the relay never sees them.
+    pub headers: Vec<(String, String)>,
+    /// Lowercase names of the headers that pass in both directions. A name
+    /// that ends in `*` matches by prefix.
+    pub forward: Vec<String>,
+    pub methods: Vec<String>,
+    /// Lowercase names of headers whose values the upstream issues. A request
+    /// can only send a value that came back through this relay.
+    pub claim: Vec<String>,
+    /// The largest request body.
+    pub max_bytes: usize,
+    /// How long the upstream has to start its answer.
+    pub timeout: Duration,
+}
+
+/// Where the caller reaches a relay and the credential that it has to send.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelayEntry {
+    pub url: String,
+    pub token: String,
+}
+
+/// The answer of the upstream, or why there was none. It never holds the
+/// address, a query or a header value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelayResult {
+    /// The caller disconnected before the upstream sent response headers.
+    pub cancelled: bool,
+    pub method: String,
+    /// What the caller added to the path, for a relay that forwards paths.
+    pub path: Option<String>,
+    pub status: Option<u16>,
+    pub error: Option<String>,
+    /// How many results of this relay were dropped since the one before.
+    pub missed: u64,
+}
+
+/// The local HTTP relay of the host. A caller needs the address before it
+/// returns, so these run at once instead of waiting in the request queue.
+pub trait Relay {
+    /// The relay ends with `session`, a one-based ID, for as long as it is open.
+    fn open(&self, id: u64, spec: RelaySpec, session: Option<usize>) -> Result<RelayEntry, String>;
+    /// Replace what an open relay forwards. Its address, credential and session
+    /// stay. Another `url` forgets the values that the earlier one issued.
+    fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String>;
+    fn close(&self, id: u64);
 }

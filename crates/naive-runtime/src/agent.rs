@@ -294,6 +294,15 @@ mod tests {
         });
         app.dispatch(Command::Submit);
         app.open("/project/second".into());
+        let refused = rt.agent_config(&app, id).unwrap_err().to_string();
+        assert!(
+            refused
+                .contains("MCP server docs · could not open its relay · Relays are not available"),
+            "{refused}"
+        );
+        assert!(!refused.contains("Bearer key"));
+        let relay = crate::runtime::RecordedRelay::default();
+        rt.set_relay(Box::new(relay.clone()));
         let config = rt.agent_config(&app, id).unwrap();
         assert!(config.tools.iter().any(|tool| tool["name"] == "custom"));
         assert_eq!(
@@ -301,12 +310,29 @@ mod tests {
             "/project/first with codex\n\nUse custom for the directory."
         );
         assert_eq!(
-            config.servers.unwrap(),
-            json!({
-                "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer key"}},
+            config.servers.as_ref().unwrap(),
+            &json!({
+                "docs":{"url":"http://127.0.0.1:9/1","headers":{"Authorization":"Bearer token-1"}},
                 "first":{"command":"npx","args":["-y","server"],"env":{"ROOT":"/project/first"}},
                 "bare":{"command":"server"},
             })
+        );
+        {
+            let (_, _, spec) = &relay.0.borrow()[0];
+            assert_eq!(spec.url, "https://example.com/mcp");
+            assert_eq!(
+                spec.headers,
+                [("Authorization".into(), "Bearer key".into())]
+            );
+        }
+        assert_eq!(relay.1.borrow()[&1], Some(id.index() + 1));
+        assert_eq!(rt.agent_config(&app, id).unwrap().servers, config.servers);
+        assert_eq!(
+            relay.calls(),
+            [
+                "open 1 https://example.com/mcp",
+                "set 1 https://example.com/mcp"
+            ]
         );
         assert_eq!(
             rt.call_tool(&mut app, id, "custom", json!({})).unwrap(),

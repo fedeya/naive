@@ -348,6 +348,8 @@ async fn event_loop(
     let executable = std::env::current_exe()?;
     let mut processes = process::Processes::new();
     let mut sockets = net::Net::new();
+    let relays = sockets.relays();
+    runtime.set_relay(Box::new(relays.clone()));
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
     let mut restart: Option<(Option<String>, Instant)> = None;
@@ -373,6 +375,11 @@ async fn event_loop(
         }
         if update.persist || settled.is_some() {
             agents.retain(app);
+            relays.retain(|lua_id| {
+                app.sessions()
+                    .get(lua_id.wrapping_sub(1))
+                    .is_some_and(|s| !s.deleted)
+            });
             let revision = saves.queue(app);
             if let Some(run) = settled {
                 agents.settle(app, run, revision);

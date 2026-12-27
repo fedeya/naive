@@ -1,5 +1,8 @@
 use super::*;
-use naive_client::{HttpHead, HttpResult, NetAddress, NetEvent, NetRequest, UdpSpec};
+use crate::runtime::RecordedRelay;
+use std::time::Duration;
+
+use naive_client::{HttpHead, HttpResult, NetAddress, NetEvent, NetRequest, RelayResult, UdpSpec};
 
 fn setup(source: &str) -> (Runtime, App, Command) {
     let config = parse(source).unwrap();
@@ -234,6 +237,221 @@ fn a_program_can_exchange_raw_bytes() {
             b"Content-Length: 2\r\n\r\n{}\xff".to_vec()
         )]
     );
+}
+
+#[test]
+fn a_plugin_can_distinguish_cancellation_from_a_server_error() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          assert(naive.net.relay({
+            url = "https://example.test",
+            on_result = function(result)
+              naive.notify(tostring(result.cancelled))
+            end,
+          }))
+        end)"#,
+    );
+    rt.set_relay(Box::new(RecordedRelay::default()));
+    run(&mut rt, &mut app, key);
+    for cancelled in [false, true] {
+        let event = NetEvent::Relayed(RelayResult {
+            method: "POST".into(),
+            error: Some("No response".into()),
+            cancelled,
+            ..Default::default()
+        });
+        send(&mut rt, &mut app, 1, event);
+        assert_eq!(notification(&rt).unwrap(), cancelled.to_string());
+    }
+}
+
+#[test]
+fn a_plugin_relays_http_and_hears_each_result() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        local seen, relay, ended = {}, nil, nil
+        local function note(text) seen[#seen + 1] = text end
+        local steps = {
+          function()
+            local none, reason = naive.net.relay({ url = "https://example.com/api" })
+            note(tostring(none) .. " " .. reason)
+          end,
+          function()
+            local none, reason = naive.net.relay({ url = "file:///etc/passwd" })
+            note(tostring(none) .. " " .. reason)
+            relay = assert(naive.net.relay({
+              url = "https://example.com/api", headers = { Authorization = "Bearer key" },
+              forward = { "Accept", "MCP-*" }, methods = { "get", "post" }, claim = { "Mcp-Session-Id" },
+              max_bytes = 1024, timeout = 5000, session = 3, paths = true,
+              on_result = function(result)
+                local at = result.method .. (result.path or "")
+                local lost = result.missed and " missed " .. result.missed or ""
+                note(("%s %s %s"):format(at, tostring(result.status), tostring(result.error)) .. lost)
+              end,
+            }))
+            ended = assert(naive.net.relay({
+              url = "https://example.com/ended", session = 4, on_close = function() note("ended") end,
+            }))
+            note(relay.url .. " " .. relay.token)
+          end,
+          function()
+            note(tostring(relay:set({ url = "https://example.com/v2" })))
+            assert(relay:set({ url = "https://example.com/v2", session = 3 }))
+            note(table.concat({ relay:set({ url = "file:///etc/passwd" }) }, " ", 2))
+            relay:close()
+            relay:close()
+            note(table.concat({ tostring(relay:set({ url = "https://example.com/v3" })) }, " "))
+            local ok, reason = ended:set({ url = "https://example.com/v4" })
+            note(("%s %s %s"):format(tostring(ended.closed), tostring(ok), reason))
+          end,
+        }
+        naive.keymap.set("n", "P", function()
+          table.remove(steps, 1)()
+          naive.notify(table.concat(seen, "\n"))
+          seen = {}
+        end)"#,
+    );
+    run(&mut rt, &mut app, key.clone());
+    assert_eq!(
+        notification(&rt).as_deref(),
+        Some("nil Relays are not available here")
+    );
+
+    let relay = RecordedRelay::default();
+    rt.set_relay(Box::new(relay.clone()));
+    run(&mut rt, &mut app, key.clone());
+    assert_eq!(
+        notification(&rt).unwrap(),
+        "nil The address must start with http:// or https://\nhttp://127.0.0.1:9/1 token-1"
+    );
+    {
+        let (action, id, spec) = &relay.0.borrow()[0];
+        assert_eq!((action.as_str(), *id), ("open", 1));
+        assert_eq!(spec.url, "https://example.com/api");
+        assert_eq!(
+            spec.headers,
+            [("Authorization".into(), "Bearer key".into())]
+        );
+        assert_eq!(spec.forward, ["accept", "mcp-*"]);
+        assert_eq!(spec.methods, ["GET", "POST"]);
+        assert_eq!(spec.claim, ["mcp-session-id"]);
+        assert_eq!(spec.max_bytes, 1024);
+        assert_eq!(spec.timeout, Duration::from_secs(5));
+        assert!(spec.paths);
+    }
+
+    let answered = |status: Option<u16>, error: Option<&str>| {
+        NetEvent::Relayed(RelayResult {
+            cancelled: false,
+            path: status.map(|_| "/users".to_owned()),
+            method: "POST".into(),
+            status,
+            error: error.map(str::to_owned),
+            missed: u64::from(error.is_some()) * 3,
+        })
+    };
+    send(&mut rt, &mut app, 1, answered(Some(401), None));
+    let refused = answered(None, Some("Connection refused"));
+    send(&mut rt, &mut app, 1, refused);
+    send(&mut rt, &mut app, 2, NetEvent::Closed(None));
+    run(&mut rt, &mut app, key);
+    assert_eq!(
+        notification(&rt).unwrap(),
+        "POST/users 401 nil\nPOST nil Connection refused missed 3\nended\ntrue\n\
+         The address must start with http:// or https://\nfalse\ntrue false The relay is closed"
+    );
+    let (_, _, spec) = &relay.0.borrow()[2];
+    assert!(!spec.paths);
+    assert_eq!(spec.forward, ["accept", "content-type"]);
+    assert_eq!(
+        (&spec.methods, spec.max_bytes),
+        (&vec!["POST".to_owned()], 8 << 20)
+    );
+    assert!(spec.headers.is_empty() && spec.claim.is_empty());
+    assert_eq!(spec.timeout, Duration::from_secs(30));
+    assert_eq!(relay.1.borrow()[&1], Some(3));
+    assert_eq!(
+        relay.calls(),
+        [
+            "open 1 https://example.com/api",
+            "open 2 https://example.com/ended",
+            "set 1 https://example.com/v2",
+            "set 1 https://example.com/v2",
+            "close 1 https://example.com/api"
+        ]
+    );
+    send(&mut rt, &mut app, 1, answered(Some(200), None));
+    assert_eq!(notification(&rt).unwrap().lines().count(), 7);
+}
+
+#[test]
+fn a_relay_refuses_every_wrong_option_and_keeps_its_target() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        local wrong = {
+          { "expected a table with a url", { url = false }, { url = 5 } },
+          { "paths must be true or false", { paths = "all" }, { paths = 0 } },
+          { "headers must map names to text", { headers = false }, { headers = "a" }, { headers = { "a" } },
+            { headers = { A = false } }, { headers = { A = 5 } } },
+          { "max_bytes must be a size in bytes", { max_bytes = false }, { max_bytes = "many" },
+            { max_bytes = -1 }, { max_bytes = 1.5 } },
+          { "timeout must be in milliseconds", { timeout = false }, { timeout = "5" }, { timeout = 0 }, { timeout = 1.5 } },
+          { "session must be the ID of a session", { session = false }, { session = "3" }, { session = 0 }, { session = 1.5 } },
+          { "on_result must be a function", { on_result = false }, { on_result = "text" } },
+          { "on_close must be a function", { on_close = {} } },
+        }
+        for _, field in ipairs({ "claim", "forward", "methods" }) do
+          local case = { field .. " must be a list of names" }
+          for _, value in ipairs({
+            false, "a", 5, { [2] = "a" }, { "a", nil, "b" }, { [0] = "a" }, { [1.5] = "a" }, { a = "b" }, { a = true },
+            { "a", b = "c" }, { "a", false }, { 1 }, { "a", { "b" } },
+          }) do case[#case + 1] = { [field] = value } end
+          wrong[#wrong + 1] = case
+        end
+        naive.keymap.set("n", "P", function()
+          local relay = assert(naive.net.relay({ url = "https://example.com/v1", session = 3 }))
+          local count = 0
+          local function refused(expected, value, reason)
+            assert(not value and reason == expected, expected .. " · " .. tostring(value) .. " · " .. tostring(reason))
+            count = count + 1
+          end
+          for _, case in ipairs(wrong) do
+            for i = 2, #case do
+              local options = case[i]
+              if options.url == nil then options.url = "https://example.com/v2" end
+              local none, reason = naive.net.relay(options)
+              refused(case[1], none, reason)
+              local ok, why = relay:set(options)
+              assert(ok == false)
+              refused(case[1], ok, why)
+            end
+          end
+          refused("expected a table with a url", naive.net.relay(nil))
+          refused("expected a table with a url", relay:set(nil))
+          refused("A relay keeps its session", relay:set({ url = "https://example.com/v2", session = 4 }))
+          local secret = { url = "https://example.com/v2", headers = { Authorization = "Bearer key\255" } }
+          for _, reason in ipairs({ select(2, naive.net.relay(secret)), (select(2, relay:set(secret))) }) do
+            assert(reason:find("invalid utf-8", 1, true) and not reason:find("[\n]") and not reason:find("key", 1, true), reason)
+            count = count + 1
+          end
+          assert(relay:set({ url = "https://example.com/v3", forward = {}, methods = {}, claim = {} }))
+          naive.notify(tostring(count))
+        end)"#,
+    );
+    let relay = RecordedRelay::default();
+    rt.set_relay(Box::new(relay.clone()));
+    run(&mut rt, &mut app, key);
+    assert_eq!(notification(&rt).as_deref(), Some("131"));
+    assert_eq!(
+        relay.calls(),
+        [
+            "open 1 https://example.com/v1",
+            "set 1 https://example.com/v3"
+        ]
+    );
+    let (_, _, spec) = &relay.0.borrow()[1];
+    assert!(spec.forward.is_empty() && spec.methods.is_empty());
 }
 
 fn answer(status: u16, body: &str) -> NetEvent {

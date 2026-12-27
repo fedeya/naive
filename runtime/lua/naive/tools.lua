@@ -77,7 +77,13 @@ end
 ---@return table[] tools, string? instructions, table<string, Naive.McpServer>? servers
 function M.describe(session, model)
   local ctx = M.context(session, model)
-  return M.list(session.cwd), naive.instructions.resolve(ctx), naive.mcp.resolve(ctx)
+  local tools = M.list(session.cwd)
+  local ok, instructions = pcall(naive.instructions.resolve, ctx)
+  if not ok then
+    naive.mcp.prune(ctx)
+    error(instructions, 0)
+  end
+  return tools, instructions, naive.mcp.prepare(ctx)
 end
 
 ---@param session? Naive.Session

@@ -1,5 +1,6 @@
-//! Run the sockets and HTTP requests of plugins. The UI never waits for them.
+//! Run the sockets, HTTP requests and relays of plugins. The UI never waits for them.
 mod http;
+mod relay;
 mod tls;
 mod udp;
 
@@ -91,6 +92,7 @@ fn wire(keep_alive: bool) -> (Handle, Wires) {
 pub struct Net {
     live: HashMap<u64, Handle>,
     accepted: u64,
+    relays: relay::Relays,
     http: http::Clients,
     reports: Reports,
     received: mpsc::Receiver<(u64, Report)>,
@@ -102,10 +104,16 @@ impl Net {
         Self {
             live: HashMap::new(),
             accepted: ACCEPTED,
+            relays: relay::Relays::new(reports.clone()),
             http: http::Clients::default(),
             reports,
             received,
         }
+    }
+
+    /// Lua opens relays through this, and the event loop ends them.
+    pub fn relays(&self) -> relay::Relays {
+        self.relays.clone()
     }
 
     pub fn keep_alive(&self) -> bool {

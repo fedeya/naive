@@ -537,11 +537,42 @@
 ---@field send fun(self: Naive.Datagrams, data: string, to: Naive.Address) Queue one datagram, even before it opens.
 ---@field close fun(self: Naive.Datagrams) Send what is queued, then close.
 
+---What a relay forwards and what it adds on the way.
+---@class Naive.RelayOptions
+---@field url string The only address that receives requests, unless `paths` is set.
+---@field paths? boolean Also forward the path and query that the caller adds after the relay's address. The path always stays below `url`. Defaults to false.
+---@field headers? table<string, string> Added on the last hop. Whoever calls the relay does not receive them, unless the upstream repeats them in its answer.
+---@field forward? string[] Headers that pass in both directions. A name ending in `*` matches by prefix. Defaults to accept and content-type.
+---@field methods? string[] Defaults to POST.
+---@field claim? string[] Headers whose values the upstream issues. A request can only send a value that came back through this relay. Another `url` forgets them.
+---@field max_bytes? integer Largest request body. Defaults to 8 MiB.
+---@field timeout? integer Milliseconds for the upstream to start its answer. Defaults to 30 seconds.
+---@field session? integer The relay closes when this session is deleted. It stays the same for as long as the relay is open.
+---@field on_result? fun(result: Naive.RelayResult) After each forwarded request. When too many wait for Lua, the oldest are dropped. See `missed`.
+---@field on_close? fun() Naive closed it because its session was deleted.
+
+---@class Naive.RelayResult
+---@field cancelled boolean True if the caller disconnected before the upstream sent response headers.
+---@field method string
+---@field path? string What the caller added to the path, without the query. Only with `paths`.
+---@field status? integer What the upstream answered.
+---@field error? string Why there was no answer. It never holds the address, a query or a header value.
+---@field missed? integer How many results of this relay were dropped just before this one. Nil when none were.
+
+---@class Naive.Relay
+---@field url string A local address. Give it to the program that calls the upstream.
+---@field token string Its credential, sent as `Authorization: Bearer <token>`.
+---@field session? integer
+---@field set fun(self: Naive.Relay, options: Naive.RelayOptions): boolean, string? Replace what it forwards. The address, credential, session and handlers stay. For a wrong option or a closed relay it changes nothing and returns false and a reason.
+---@field closed? boolean
+---@field close fun(self: Naive.Relay) Stop answering and end open requests.
+
 ---@class Naive.Net
 ---@field connect fun(address: Naive.Address, handlers: Naive.ConnectOptions): Naive.Socket
 ---@field listen fun(address: Naive.Address, handlers: Naive.ListenOptions): Naive.Listener
 ---@field request fun(url: string, opts?: Naive.RequestOptions, done?: fun(response: Naive.Response)): Naive.Response|Naive.HttpRequest Wait for the response, or return at once with `done`.
 ---@field udp fun(address: Naive.Address, handlers: Naive.UdpOptions): Naive.Datagrams
+---@field relay fun(options: Naive.RelayOptions): Naive.Relay?, string? A reason instead of a relay for a wrong option or when none can open.
 
 ---@class Naive.Strings
 ---@field lower fun(text: string): string
@@ -581,6 +612,14 @@
 ---@field env? table<string, string> Added to the environment of the program.
 ---@field url? string
 ---@field headers? table<string, string> Sent with each HTTP request.
+---@field relay? boolean Reach a `url` server through Naive, which keeps the headers. Defaults to true when it has headers.
+
+---What a relayed server last answered. Empty until an answer says how it is, also after Naive lost some.
+---@class Naive.McpStatus
+---@field ok? boolean
+---@field problem? string Such as `credentials refused (401)`.
+---@field hint? string What to check, or the cause of a failed connection.
+---@field at? integer When, as `os.time()`.
 
 ---@class Naive.Skill
 ---@field name string

@@ -1239,3 +1239,44 @@ fn mcp_inspects_the_daemon_session_without_sending_private_values() {
         "#,
     );
 }
+
+#[test]
+fn mcp_relays_run_beside_the_provider_and_only_report_status_to_the_client() {
+    let mut pair = Pair::with_sessions(
+        r#"naive.mcp.add("docs", { url = "https://example.test", headers = { Key = "upstream-key" } })"#,
+    );
+    pair.daemon.lua(
+        r#"
+        naive.net.relay = function(opts)
+          eq(1, opts.session)
+          eq("upstream-key", opts.headers.Key)
+          answer = opts.on_result
+          return { url = "http://127.0.0.1:1234/1", token = "local-key", close = function() closed = true end }
+        end
+        ctx = naive.tools.inspect(sessions[1])
+        local server = naive.mcp.prepare(ctx).docs
+        eq("Bearer local-key", server.headers.Authorization)
+        answer({ method = "POST", status = 503 })
+        "#,
+    );
+    pair.client.lua(
+        r#"
+        for _, key in ipairs({ "prepare", "prune", "status" }) do
+          fails("only available in the daemon", naive.mcp[key])
+        end
+        naive.ui.select = function(items) rows = items end
+        naive.defer(0, naive.mcp.show)
+        "#,
+    );
+    pair.settle();
+    pair.client.lua(
+        r#"
+        eq("server failed (503)", rows[1].state)
+        for _, value in ipairs({ "upstream-key", "local-key", "127.0.0.1" }) do
+          assert(not naive.json.encode(rows):find(value, 1, true))
+        end
+        "#,
+    );
+    pair.daemon
+        .lua("naive.mcp.clear() naive.mcp.prune(ctx) eq(true, closed)");
+}
