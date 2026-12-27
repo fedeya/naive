@@ -14,12 +14,16 @@ fn connect() -> Protocol {
 }
 
 fn provider(name: &str) -> Protocol {
+    provider_with_flags(name, Default::default())
+}
+
+fn provider_with_flags(name: &str, flags: std::collections::BTreeMap<String, bool>) -> Protocol {
     let p = Protocol::new(&Provider {
         name: name.into(),
         module: format!("naive.backends.{name}"),
         path: String::new(),
         dirs: Vec::new(),
-        flags: Default::default(),
+        flags,
     })
     .unwrap();
     assert!(p.ready() && p.command.is_none() && p.capabilities.steer);
@@ -42,9 +46,16 @@ impl Agent {
     }
 
     fn antigravity() -> Self {
+        Self::antigravity_with_suggestions(false)
+    }
+
+    fn antigravity_with_suggestions(enabled: bool) -> Self {
         Self {
             program: "agy",
-            protocol: provider("antigravity"),
+            protocol: provider_with_flags(
+                "antigravity",
+                [("prompt_suggestions".into(), enabled)].into(),
+            ),
             process: 0,
         }
     }
@@ -100,7 +111,7 @@ impl Agent {
             ws,
             self.receive(json!({"id":init["id"],"result":{
                 "protocolVersion":1, "_meta":{"steering":{"supported":steering}},
-                "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}
+                "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"fork":{},"close":{}}}
             }}))
             .unwrap(),
         )
@@ -1228,4 +1239,306 @@ fn opencode_full_access_selects_only_one_time_grants_for_the_current_session() {
     assert!(apply(&mut ws, p.receive(request).unwrap()).is_empty());
     assert_eq!(ws.get(id).unwrap().latest().unwrap().requests.len(), 1);
     assert_eq!(prompt["method"], "session/prompt");
+}
+
+#[test]
+fn antigravity_steers_active_turn_with_concurrent_prompt() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "first".into());
+    let mut submission = ws.submit(id).unwrap();
+    submission.integration = Some(Box::new(json!({"instructions":"Rules"})));
+    let new = p.begin(Action::Submit(submission), false, &mut ws);
+    let first = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before"}}),
+    );
+    ws.set_draft(id, "follow-up".into());
+    let out = p.command(ws.steer(id, None, None).unwrap()).unwrap();
+    let steer = send(&mut ws, out);
+    assert_eq!(steer["method"], "session/prompt");
+    assert_eq!(
+        steer["params"],
+        json!({"sessionId":"s","prompt":[{"type":"text","text":"follow-up"}]})
+    );
+    assert_eq!(ws.get(id).unwrap().draft_for_save(), "follow-up");
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"still thinking"}}),
+    );
+    assert_eq!(ws.get(id).unwrap().draft_for_save(), "follow-up");
+    let superseded = p
+        .receive(json!({"id":first["id"],"result":{"stopReason":"end_turn"}}))
+        .unwrap();
+    assert!(apply(&mut ws, superseded).is_empty());
+    assert!(ws.get(id).unwrap().draft_for_save().is_empty());
+    assert!(ws.get(id).unwrap().steerable());
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after"}}),
+    );
+    let end = p
+        .receive(
+            json!({"id":steer["id"],"result":{"stopReason":"end_turn","usage":{"inputTokens":10}}}),
+        )
+        .unwrap();
+    assert!(apply(&mut ws, end).is_empty());
+    let turn = ws.get(id).unwrap().latest().unwrap();
+    assert_eq!(turn.status, Status::Finished(Outcome::Completed));
+    assert_eq!(
+        turn.items
+            .iter()
+            .filter(|i| i.info.kind != "thinking")
+            .map(|i| i.text.as_str())
+            .collect::<Vec<_>>(),
+        ["before", "follow-up", "after"]
+    );
+}
+
+#[test]
+fn antigravity_rejected_steer_restores_draft_while_first_prompt_finishes() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "first".into());
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    let first = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before"}}),
+    );
+    ws.set_draft(id, "follow-up".into());
+    let out = p.command(ws.steer(id, None, None).unwrap()).unwrap();
+    let steer = send(&mut ws, out);
+    let rejected = p
+        .receive(json!({"id":steer["id"],"error":{"code":-32602,"message":"Rejected"}}))
+        .unwrap();
+    assert!(apply(&mut ws, rejected).is_empty());
+    let session = ws.get(id).unwrap();
+    assert_eq!(session.draft, "follow-up");
+    assert_eq!(
+        session.active_turn().unwrap().notice.as_deref(),
+        Some("Rejected")
+    );
+    let end = p
+        .receive(
+            json!({"id":first["id"],"result":{"stopReason":"end_turn","usage":{"inputTokens":5}}}),
+        )
+        .unwrap();
+    assert!(apply(&mut ws, end).is_empty());
+    assert_eq!(
+        ws.get(id).unwrap().latest().unwrap().status,
+        Status::Finished(Outcome::Completed)
+    );
+}
+
+#[test]
+fn antigravity_steer_after_natural_turn_end_waits_for_second_prompt() {
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "first".into());
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    let first = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before"}}),
+    );
+    ws.set_draft(id, "follow-up".into());
+    let out = p.command(ws.steer(id, None, None).unwrap()).unwrap();
+    let steer = send(&mut ws, out);
+    let ended = p
+        .receive(
+            json!({"id":first["id"],"result":{"stopReason":"end_turn","usage":{"inputTokens":5}}}),
+        )
+        .unwrap();
+    assert!(apply(&mut ws, ended).is_empty());
+    assert_eq!(ws.get(id).unwrap().draft_for_save(), "follow-up");
+    let rejected = p
+        .receive(json!({"id":steer["id"],"error":{"code":-32000,"message":"Busy"}}))
+        .unwrap();
+    assert!(apply(&mut ws, rejected).is_empty());
+    assert_eq!(ws.get(id).unwrap().draft, "follow-up");
+    assert_eq!(
+        ws.get(id).unwrap().latest().unwrap().status,
+        Status::Finished(Outcome::Completed)
+    );
+}
+
+#[test]
+fn antigravity_suggests_next_prompt_via_fork_and_cleans_up() {
+    let mut p = Agent::antigravity_with_suggestions(true);
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "first".into());
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    let first = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    let run = ws.get(id).unwrap().latest().unwrap().id;
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}),
+    );
+    let out = p
+        .receive(
+            json!({"id":first["id"],"result":{"stopReason":"end_turn","usage":{"inputTokens":10}}}),
+        )
+        .unwrap();
+    let [fork] = apply(&mut ws, out).try_into().unwrap();
+    assert_eq!(
+        ws.get(id).unwrap().latest().unwrap().status,
+        Status::Finished(Outcome::Completed)
+    );
+    assert_eq!(fork["method"], "session/fork");
+    assert_eq!(fork["params"]["sessionId"], "s");
+    assert_eq!(fork["params"]["mcpServers"], json!([]));
+
+    let set = send(
+        &mut ws,
+        p.receive(json!({"id":fork["id"],"result":{
+            "sessionId":"fork-123",
+            "configOptions":[{
+                "id":"thought_level","name":"Thinking","type":"select","currentValue":"high",
+                "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]
+            }]
+        }}))
+        .unwrap(),
+    );
+    assert_eq!(set["method"], "session/set_config_option");
+    assert_eq!(set["params"]["sessionId"], "fork-123");
+    assert_eq!(set["params"]["configId"], "thought_level");
+    assert_eq!(set["params"]["value"], "low");
+
+    let ask = send(
+        &mut ws,
+        p.receive(json!({"id":set["id"],"result":{"configOptions":[]}}))
+            .unwrap(),
+    );
+    assert_eq!(ask["method"], "session/prompt");
+    assert_eq!(ask["params"]["sessionId"], "fork-123");
+
+    let chunk = p
+        .receive(json!({
+            "method":"session/update",
+            "params":{
+                "sessionId":"fork-123",
+                "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Run the tests"}}
+            }
+        }))
+        .unwrap();
+    assert!(chunk.is_empty());
+    assert_eq!(ws.get(id).unwrap().latest().unwrap().items.len(), 1);
+
+    let finished = p
+        .receive(json!({"id":ask["id"],"result":{"stopReason":"end_turn"}}))
+        .unwrap();
+    assert!(finished.iter().any(|item| matches!(
+        item,
+        Output::Event(AgentEvent::Signal { run: target, data })
+            if *target == run && data == &json!({"kind":"prompt_suggestion","text":"Run the tests"})
+    )));
+    let close_req = finished
+        .iter()
+        .find_map(|item| match item {
+            Output::Process(process::Request::Send(_, msg)) if msg["method"] == "session/close" => {
+                Some(msg.clone())
+            }
+            _ => None,
+        })
+        .expect("expected session/close for fork");
+    assert_eq!(close_req["params"]["sessionId"], "fork-123");
+
+    let after_close = p
+        .receive(json!({"id":close_req["id"],"result":{}}))
+        .unwrap();
+    assert!(after_close.iter().any(|item| matches!(
+        item,
+        Output::Process(process::Request::Start(_, spec))
+            if spec.argv == ["agy", "conversations", "clean", "-y", "fork-123"]
+    )));
+}
+
+#[test]
+fn antigravity_suggestion_aborts_on_tool_call_and_cleans_up() {
+    let mut p = Agent::antigravity_with_suggestions(true);
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "first".into());
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    let first = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    let out = p
+        .receive(json!({"id":first["id"],"result":{"stopReason":"end_turn"}}))
+        .unwrap();
+    let [fork] = apply(&mut ws, out).try_into().unwrap();
+    let ask = send(
+        &mut ws,
+        p.receive(json!({"id":fork["id"],"result":{"sessionId":"fork-tool","configOptions":[]}}))
+            .unwrap(),
+    );
+    let cancel = send(
+        &mut ws,
+        p.receive(json!({
+            "method":"session/update",
+            "params":{
+                "sessionId":"fork-tool",
+                "update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run"}
+            }
+        }))
+        .unwrap(),
+    );
+    assert_eq!(cancel["method"], "session/cancel");
+    assert_eq!(cancel["params"]["sessionId"], "fork-tool");
+
+    let finished = p
+        .receive(json!({"id":ask["id"],"result":{"stopReason":"end_turn"}}))
+        .unwrap();
+    assert!(
+        !finished
+            .iter()
+            .any(|item| matches!(item, Output::Event(AgentEvent::Signal { .. })))
+    );
+    let close_req = finished
+        .iter()
+        .find_map(|item| match item {
+            Output::Process(process::Request::Send(_, msg)) if msg["method"] == "session/close" => {
+                Some(msg.clone())
+            }
+            _ => None,
+        })
+        .expect("expected session/close after aborted fork");
+    let after_close = p
+        .receive(json!({"id":close_req["id"],"result":{}}))
+        .unwrap();
+    assert!(after_close.iter().any(|item| matches!(
+        item,
+        Output::Process(process::Request::Start(_, spec))
+            if spec.argv == ["agy", "conversations", "clean", "-y", "fork-tool"]
+    )));
 }

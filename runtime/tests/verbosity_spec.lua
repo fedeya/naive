@@ -21,7 +21,7 @@ t.describe("Transcript verbosity", function()
     t.eq(views.compact, transcript.render)
 
     app:open("/a")
-    for _, step in ipairs { { "compact", "minimal" }, { "minimal", "full" } } do
+    for _, step in ipairs { { "compact", "summary" }, { "summary", "minimal" }, { "minimal", "full" } } do
       app:feed(":")
       app:filter("set verbosity=")
       local choices = table.concat(app:dialog().rows, "\n")
@@ -158,4 +158,80 @@ t.it("minimal hides completed activity but keeps prompts, messages and non-compl
   t.eq({
     ui.item(prompt), ui.item(failed), ui.item(message), ui.item(followup), ui.item(running),
   }, views.minimal(turn))
+end)
+
+t.describe("Transcript summary", function()
+  local update = call("update", "completed", "Progress", "message")
+  local thought = call("thought", "completed", "Thought", "thinking")
+  local edit = call("edit", "completed", "Edit", "edit")
+
+  t.it("folds commentary and activity in order only once the turn finishes", function()
+    local items = { update, thought, command, edit, message }
+    local turn = { prompt = prompt, items = items, status = "working" }
+    t.eq(views.compact(turn, view), views.summary(turn, view))
+    turn.status = "done"
+    local blocks = views.summary(turn, view)
+    t.eq(3, #blocks)
+    t.eq(ui.item(prompt), blocks[1])
+    t.eq("fold", blocks[2].kind)
+    t.eq("Worked · 1 tool call · 1 edit", text(blocks[2]))
+    t.eq({ ui.item(update), ui.item(thought), ui.item(command), ui.item(edit) }, blocks[2].children)
+    t.eq(ui.item(message), blocks[3])
+  end)
+
+  t.it("shows the duration once and counts only calls and edits in each fold", function()
+    local items = { update, thought }
+    for i = 1, 12 do items[#items + 1] = call("call" .. i, "completed") end
+    for i = 1, 3 do items[#items + 1] = call("edit" .. i, "completed", "Edit", "edit") end
+    items[#items + 1] = failed
+    items[#items + 1] = tool
+    items[#items + 1] = message
+    local turn = { prompt = prompt, items = items, status = "done", duration_ms = 154999 }
+    local blocks = views.summary(turn, view)
+    t.eq("Worked for 2m 34s · 12 tool calls · 3 edits", text(blocks[2]))
+    t.eq(ui.item(failed), blocks[3])
+    t.eq("Worked · 1 tool call", text(blocks[4]))
+    t.eq("Worked for 2m 34s", text(views.summary(turn, { window = 1, width = 25 })[2]))
+    t.eq("Worked", text(views.summary(turn, { window = 1, width = 12 })[2]))
+  end)
+
+  t.it("formats short and long turns without inventing counts for commentary", function()
+    local turn = { prompt = prompt, items = { update, message }, status = "done" }
+    t.eq("Worked", text(views.summary(turn, view)[2]))
+    for ms, label in pairs { [0] = "<1s", [5100] = "5s", [60000] = "1m 0s", [3780000] = "1h 3m" } do
+      turn.duration_ms = ms
+      t.eq("Worked for " .. label, text(views.summary(turn, view)[2]))
+    end
+  end)
+
+  t.it("preserves the last message even with trailing activity and skips empty folds", function()
+    local turn = { prompt = prompt, items = { message }, status = "done" }
+    t.eq(views.full(turn), views.summary(turn, view))
+    turn.items = { update, message, tool }
+    local blocks = views.summary(turn, view)
+    t.eq({ ui.item(update) }, blocks[2].children)
+    t.eq(ui.item(message), blocks[3])
+    t.eq({ ui.item(tool) }, blocks[4].children)
+    assert(blocks[2].key ~= blocks[4].key)
+  end)
+
+  t.it("keeps follow-ups, problems and custom items in place even without a reply", function()
+    local followup = call("followup", "completed", "Also check tests", "prompt")
+    local report = call("report", "completed", "Coverage", "report")
+    local turn = { prompt = prompt, status = "done", items = { command, followup, tool, failed, running, report } }
+    local blocks = views.summary(turn, view)
+    t.eq({ ui.item(command) }, blocks[2].children)
+    t.eq(ui.item(followup), blocks[3])
+    t.eq({ ui.item(tool) }, blocks[4].children)
+    t.eq(ui.item(failed), blocks[5])
+    t.eq(ui.item(running), blocks[6])
+    t.eq(ui.item(report), blocks[7])
+  end)
+
+  t.it("leaves interrupted and failed turns open for diagnosis", function()
+    for _, status in ipairs { "interrupted", "error" } do
+      local turn = { prompt = prompt, items = { update, command, failed }, status = status }
+      t.eq(views.full(turn), views.summary(turn, view))
+    end
+  end)
 end)

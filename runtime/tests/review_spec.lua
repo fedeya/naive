@@ -124,6 +124,33 @@ t.it("falls back to Markdown when HTML is missing", function()
   t.eq(expected, conversation(data))
 end)
 
+t.it("shows PR opening and latest activity even in a narrow overview", function()
+  local now = os.time()
+  local function date(minutes) return os.date("!%Y-%m-%dT%H:%M:%SZ", now - minutes * 60 - 10) end
+  local data = {
+    title = "Search", headRefName = "feature", baseRefName = "main", headRefOid = "abc",
+    additions = 1, deletions = 0, changedFiles = 1, author = { login = "maya" },
+    state = "OPEN", createdAt = date(3000), updatedAt = date(8),
+  }
+  local function read(columns)
+    local lines = {}
+    for _, row in ipairs(rows({ data = data, tab = "Overview" }, columns)) do
+      local line = ""
+      for _, part in ipairs(row.line) do line = line .. part.text end
+      lines[#lines + 1] = line
+    end
+    return table.concat(lines, "\n")
+  end
+  assert(read(70):find("@maya opened 2d ago +Updated 8m ago"))
+  assert(read(30):find("@maya opened 2d ago\n Updated 8m ago"))
+  data.updatedAt = data.createdAt
+  assert(not read(70):find("Updated"))
+  data.state, data.closedAt = "CLOSED", date(80)
+  assert(read(70):find("Closed 1h ago"))
+  data.state, data.mergedAt = "MERGED", date(10)
+  assert(read(70):find("Merged 10m ago") and not read(70):find("Closed"))
+end)
+
 t.it("marks the sections of a description and the background of its code", function()
   local data = {
     title = "Example", headRefName = "feature", baseRefName = "main", headRefOid = "abc",
@@ -163,6 +190,39 @@ t.it("handles PR descriptions containing only template instructions", function()
   t.eq("No description.", items[#items].line[2].text)
 end)
 
+t.it("interleaves discussions by latest activity and folds the entire body", function()
+  local now = os.time()
+  local function date(minutes) return os.date("!%Y-%m-%dT%H:%M:%SZ", now - minutes * 60 - 10) end
+  local pr = {
+    tab = "Comments", expanded = {}, threads = {
+      { id = "t", path = "src/main.lua", comments = { nodes = {
+        { id = "root", body = "Question", createdAt = date(80) },
+        { id = "reply", body = "Answer", createdAt = date(5) },
+      } } },
+    },
+    data = {
+      comments = { { id = "a", body = "Earlier", createdAt = date(12) }, { id = "b", body = "Latest", createdAt = date(1) } },
+      reviews = { { id = "r", state = "APPROVED", submittedAt = date(8) } },
+    },
+  }
+  local function read()
+    local ids, lines = {}, {}
+    for i, row in ipairs(rows(pr, 42)) do
+      ids[row.id] = i
+      for _, part in ipairs(row.line) do lines[#lines + 1] = part.text end
+    end
+    return ids, table.concat(lines)
+  end
+  local ids, body = read()
+  assert(body:find("1m ago") and body:find("5m ago") and body:find("1h ago"), body)
+  assert(ids["comment:b"] < ids["thread:t"] and ids["thread:t"] < ids["comment:r"])
+  assert(ids["comment:r"] < ids["comment:a"] and body:find("Question.*Answer"))
+  pr.expanded["comment:b"], pr.expanded["thread:t"] = false, false
+  local folded, summary = read()
+  assert(folded["comment:b"] and folded["thread:t"] and summary:find("5m ago"))
+  assert(not summary:find("Latest") and not summary:find("Question") and not summary:find("Answer"))
+end)
+
 local compact = require("naive.review.bots")
 local vercel = [=[| Project | Deployment | Actions | Updated |
 | :--- | :----- | :------ | :------ |
@@ -193,15 +253,20 @@ t.it("restores deployment URLs on expansion", function()
   local function read()
     local lines = {}
     for _, row in ipairs(rows(pr, 70)) do
-      if row.id == "report:deploy" then t.eq(row.id, row.fold) end
-      if row.parent == "report:deploy" then
+      if row.id == "comment:deploy" then t.eq(row.id, row.fold) end
+      if row.parent == "comment:deploy" then
         for _, part in ipairs(row.line) do lines[#lines + 1] = part.text end
       end
     end
     return table.concat(lines):gsub("%s+", "")
   end
   assert(read():find("Preview") and not read():find("example.org"))
-  pr.expanded["report:deploy"] = true
+  assert(read():find("Showfullcomment"))
+  pr.expanded["comment:deploy"] = false
+  t.eq("", read())
+  pr.expanded["comment:deploy"] = true
+  pr.expanded["report:comment:deploy"] = true
+  assert(read():find("Showsummary"))
   assert(read():find("example.org/preview", 1, true))
   assert(read():find("Deploymentdetails"))
 end)
@@ -804,7 +869,7 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
     { number = 3, title = "Example", current = true }, { number = 4, title = naive.json.null },
   } }
   local screen, found = read()
-  assert(screen:find(" Example\n\n @ghost  three → two", 1, true), screen)
+  assert(screen:find(" Example\n\n @ghost\n three → two", 1, true), screen)
   assert(screen:find("✗ Conflicts with two", 1, true), screen)
   assert(screen:find("PR chain on main%s+3 of 4\n"), screen)
   assert(screen:find("   #1 First step with a title to…%s+Draft\n"), screen)

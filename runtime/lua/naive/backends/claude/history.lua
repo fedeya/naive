@@ -211,6 +211,7 @@ local function decode(lines)
   for line in lines do
     if line:find('"type":"user"', 1, true) or line:find('"type":"assistant"', 1, true)
         or line:find('"type":"queued_command"', 1, true)
+        or line:find('"subtype":"turn_duration"', 1, true)
         or line:find('"subtype":"compact_boundary"', 1, true)
         or line:find('"subtype":"local_command"', 1, true) then
       local entry = worker.json.decode(line) --[[@as Naive.ClaudeMessage?]]
@@ -225,7 +226,10 @@ local function decode(lines)
           and not (entry.isSidechain == true or entry.isMeta == true or entry.isCompactSummary == true) then
         seen[id] = true
         local attachment = entry.attachment
-        if turn and entry.type == "attachment" and attachment and attachment.type == "queued_command"
+        if turn and entry.type == "system" and entry.subtype == "turn_duration"
+            and math.type(entry.durationMs) == "integer" and entry.durationMs >= 0 then
+          turn.duration_ms = entry.durationMs
+        elseif turn and entry.type == "attachment" and attachment and attachment.type == "queued_command"
             and attachment.commandMode == "prompt" and tools.str(attachment.prompt) then
           turn.items[#turn.items + 1] = {
             id = attachment.source_uuid or id, kind = "prompt", status = "completed", text = attachment.prompt,

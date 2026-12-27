@@ -20,7 +20,8 @@ pub struct Hits {
     pub(crate) settled: Vec<(PanelId, SessionId, bool)>,
     pub redraw_at: Option<tokio::time::Instant>,
     pub prefix_visible: bool,
-    pub passive: Vec<Rect>,
+    /// Cells beneath passive floats, in paint order. Their bounds block clicks.
+    pub passive: Vec<ratatui::buffer::Buffer>,
     pub dialog: Option<crate::float::Dialog>,
     pub(crate) overlays: Vec<Rect>,
     pub(crate) overlay_panels: usize,

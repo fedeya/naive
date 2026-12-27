@@ -90,10 +90,7 @@ impl Runtime {
         };
         let finished = self.update(
             app,
-            Msg::Agent(AgentEvent::Turn {
-                run,
-                change: Change::Finished(outcome),
-            }),
+            Msg::Agent(AgentEvent::turn(run, Change::Finished(outcome))),
         );
         update.effect = finished.effect;
         update.redraw |= finished.redraw;

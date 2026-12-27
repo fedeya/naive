@@ -238,6 +238,7 @@ async fn claude_history_pages_across_blocks_at_human_prompts() {
         file.push_str(&format!(r#"{{"type":"user","uuid":"u{n}","message":{{"content":"prompt {n}"}}}}
 {{"type":"assistant","uuid":"a{n}","message":{{"id":"m{n}","content":[{{"type":"text","text":"{n}{}"}}]}}}}
 {{"type":"user","uuid":"s{n}","promptSource":"system","message":{{"content":"notice"}}}}
+{{"type":"system","uuid":"d{n}","subtype":"turn_duration","durationMs":{n}}}
 {{"type":"system","uuid":"c{n}","subtype":"compact_boundary"}}
 {{"type":"user","uuid":"summary{n}","isCompactSummary":true,"message":{{"content":"summary"}}}}
 "#, "x".repeat(1500)));
@@ -275,6 +276,7 @@ async fn claude_history_pages_across_blocks_at_human_prompts() {
             assert_eq!(turn.items.len(), 2);
             assert_eq!(turn.items[1].info.kind, "compaction");
             assert_eq!(turn.items[1].id, format!("c{}", 107 - count + i));
+            assert_eq!(turn.duration_ms, Some((107 - count + i) as u64));
         }
     }
     assert!(ws.load_older(id).is_none());

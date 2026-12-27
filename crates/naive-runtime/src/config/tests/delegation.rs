@@ -56,7 +56,7 @@ impl Team {
     }
 
     pub fn change(&mut self, run: RunId, change: Change) -> Effect {
-        let event = AgentEvent::Turn { run, change };
+        let event = AgentEvent::turn(run, change);
         self.rt.update(&mut self.app, Msg::Agent(event)).effect
     }
 
