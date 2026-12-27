@@ -400,6 +400,60 @@ t.it("does not restore sharing on another workspace in the same data directory",
   t.eq({}, other.ran)
 end)
 
+local function removed_transport()
+  local app = fixture {
+    ["/data/remote.json"] = naive.json.encode {
+      sharing = { transport = "removed", port = 9000, socket = "/tmp/naive.sock" },
+    },
+  }
+  app.remote.setup { transport = "tailscale", port = 5000 }
+  naive.dispatch("workspace.start")
+  assert(not app.remote.sharing() and not next(app.timers))
+  return app
+end
+
+t.it("uses the configured transport and port when retrying a removed transport", function()
+  local app = removed_transport()
+  app.pick = function(items)
+    return items[1]
+  end
+  app.remote.share()
+  assert(app.dialog and app.remote.sharing())
+  local saved = app.saved().sharing
+  t.eq({ "tailscale", 5000 }, { saved.transport, saved.port })
+end)
+
+t.it("offers Stop sharing even when the saved transport was removed", function()
+  local app = removed_transport()
+  app.pick = function(items)
+    return items[#items]
+  end
+  app.remote.share()
+  t.eq("Stop sharing", app.items[#app.items][1])
+  assert(not app.saved().sharing and #app.ran == 0)
+end)
+
+t.it("stops its gateway even if the sharing record disappeared or changed owners", function()
+  for _, other in ipairs { false, true } do
+    local app = fixture()
+    app.remote.share()
+    assert(app.remote.sharing())
+    local file = "/data/remote.json"
+    local saved = app.saved()
+    saved.sharing.socket = "/tmp/other.sock"
+    local replacement = other and naive.json.encode(saved) or nil
+    app.files[file] = replacement
+    app.forward = "127.0.0.1:4281"
+    app.pick = function(items)
+      return items[#items]
+    end
+    app.remote.share()
+    assert(app.killed and not app.remote.sharing())
+    t.eq(replacement, app.files[file])
+    t.eq("127.0.0.1:4281", app.forward)
+  end
+end)
+
 local function network(app)
   app.answers["tailscale status"].stdout = naive.json.encode {
     BackendState = "Running",
@@ -633,6 +687,22 @@ t.it("rechecks mount intent and pairing before retrying from another client", fu
     assert(not next(app.timers) and #app.dials == 1)
     t.eq(0, #app.remote.complete_disconnect(""))
   end
+end)
+
+t.it("connects on the first Enter after another client unmounted the computer", function()
+  local app = restored()
+  app.reply(false, "offline")
+  local saved = app.saved()
+  saved.mounted = nil
+  app.files["/data/remote.json"] = naive.json.encode(saved)
+  app.pick = function(items)
+    return items[1]
+  end
+  app.remote.connect()
+  assert(app.items[1].detail:find("reconnecting…"))
+  t.eq(2, #app.dials)
+  app.reply(true)
+  assert(app.saved().mounted.k and not next(app.timers))
 end)
 
 local function sharing(forwarded)

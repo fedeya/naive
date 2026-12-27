@@ -120,7 +120,9 @@ end
 local function save(change)
   local lock <close> = assert(naive.fs.lock(path() .. ".lock"))
   local saved = load()
-  change(saved)
+  if change(saved) == false then
+    return
+  end
   if #saved.computers == 0 then
     saved.computers = nil
   end
@@ -318,28 +320,33 @@ local function lost(state, reason)
   schedule(state, delays[state.step])
 end
 
-local function saved_mount(computer)
+local function saved_pairing(computer)
   local saved = load()
-  if saved.mounted[computer.key] then
-    for _, current in ipairs(saved.computers) do
-      if current.key == computer.key and current.name == computer.name then
-        return current
-      end
+  for _, current in ipairs(saved.computers) do
+    if current.key == computer.key and current.name == computer.name then
+      return current, saved.mounted[computer.key]
     end
   end
 end
 
-dial = function(state)
+dial = function(state, explicit)
   local computer = state.computer
   local name = computer.name
   local ok, reason = pcall(function()
     if state.saved then
-      computer = saved_mount(computer)
-      if not computer then
+      local wanted
+      computer, wanted = saved_pairing(computer)
+      if not computer or not (wanted or explicit) then
         failures[state.computer.key], mounts[name] = nil, nil
         return
       end
       state.computer = computer
+      if not wanted then
+        state.saved, state.step, failures[computer.key] = false, 0, nil
+      end
+    end
+    if not state.saved then
+      state.notice = naive.notify("Connecting to " .. name, { kind = "loading" })
     end
     local target = route(computer)
     if mounts[name] ~= state then
@@ -384,14 +391,13 @@ local function mount(computer, saved)
       return naive.notify("Already connecting to " .. name)
     end
     cancel(previous)
-    return dial(previous)
+    return dial(previous, not saved)
   end
   local state = { computer = computer, saved = saved, step = 0 }
   mounts[name] = state
   if saved then
     schedule(state, 0)
   else
-    state.notice = naive.notify("Connecting to " .. name, { kind = "loading" })
     dial(state)
   end
 end
@@ -1007,8 +1013,10 @@ local function issue()
   if saved and saved.socket and saved.socket ~= naive.socket then
     error("Stop sharing the other workspace first", 0)
   end
-  local settings = saved or options
-  share(settings.transport, settings.port)
+  if not process then
+    local settings = saved and transports[saved.transport] and saved or options
+    share(settings.transport, settings.port)
+  end
   return { code = ask({ type = "code" }, "code").code, address = address, auto = authorize ~= nil }
 end
 
@@ -1130,15 +1138,15 @@ end
 
 local function unshare()
   cancel_retry()
-  local saved = load().sharing
-  if not saved or saved.socket ~= naive.socket then
-    return
-  end
-  save(function(value)
-    value.sharing = nil
-  end)
   stop()
-  local way = transports[saved.transport]
+  local saved
+  save(function(value)
+    if not value.sharing or value.sharing.socket ~= naive.socket then
+      return false
+    end
+    saved, value.sharing = value.sharing, nil
+  end)
+  local way = saved and transports[saved.transport]
   if way and way.unshare then
     way.unshare(saved.port, saved.forwarded)
   end
@@ -1180,7 +1188,11 @@ local function manage(args, peer)
     error("Only local clients may manage sharing", 0)
   end
   if args.action == "status" then
-    return retry and "retrying" or M.sharing()
+    if M.sharing() then
+      return true
+    end
+    local saved = load().sharing
+    return (retry or (saved and saved.socket == naive.socket)) and "retrying" or false
   end
   if busy then
     error("Sharing is being updated", 0)
