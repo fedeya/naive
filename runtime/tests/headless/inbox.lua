@@ -205,7 +205,7 @@ root:lua([[
       items[i] = { id = "i"..i, lines = { {id="title",text="Title "..i}, {id="body",text="More "..i} } }
     end
     b:replace(items)
-    for _, key in ipairs { "<C-x>", "<Tab>", "g<Down>" } do
+    for _, key in ipairs { "<C-x>", "g<Tab>", "g<Down>" } do
       assert(not pcall(naive.keymap.set, "n", key, function() end, {buffer=b}))
     end
     naive.keymap.set("n", "<leader>Z", function() hits = hits + 1 end, {buffer=b})
@@ -264,6 +264,27 @@ app:lua([[
   naive.windows.set_resource(first, list)
 ]])
 app:lua([[check(first, "d9", "title")]])
+
+do
+  local filtered = naive.headless.new { width = 80, height = 12 }
+  filtered:open("/work/filtered")
+  filtered:feed("<Esc>")
+  filtered:lua([[
+    local ui = naive.ui
+    local resource = naive.resources.create { render = function() error("root") end }
+    local doc = naive.buffers.get_or_create(resource, "sections")
+    local function item(id, parent)
+      return {id=id, parent=parent, lines={{id="text",text=id}}}
+    end
+    doc:replace({item("first"),item("section"),item("nested","section"),item("last")})
+    ui.root(function() return ui.document {key="body", buffer=doc, filter=filter} end)
+  ]])
+  filtered:feed("ggVG")
+  filtered:lua('assert(naive.ui.cursor().anchor); filter = function(id) return id ~= "section" end; naive.ui.redraw()')
+  filtered:lua("assert(not naive.ui.cursor().anchor)")
+  filtered:feed("<Esc>ggVGy")
+  assert(filtered:inspect().clipboard == "first\nlast", filtered:inspect().clipboard)
+end
 
 local wheel = naive.headless.new { width = 80, height = 12 }
 wheel:open("/work/wheel")

@@ -1,7 +1,9 @@
 local ui = require("naive.ui")
 local api = require("naive.review.api")
 local checks = require("naive.review.checks")
-local rows = require("naive.review.rows")
+local document = require("naive.review.document")
+local drafts = require("naive.review.drafts")
+local bind
 local diff = require("naive.review.diff")
 local dialogs = require("naive.review.dialogs")
 local images = require("naive.review.images")
@@ -33,9 +35,35 @@ local function active(view)
   return windows.visible(view.id) and resources.states(view.resource)[view.id] == view
 end
 
-local function invalidate(model)
-  for _, view in pairs(resources.states(model.resource)) do view.rows = nil end
+local function conflicting(pr)
+  return pr.data and pr.data.state == "OPEN" and pr.data.mergeable == "CONFLICTING"
+end
+
+local function branch_action(pr)
+  if not pr.data or pr.data.state ~= "OPEN" or pr.error or pr.writing then return end
+  if conflicting(pr) then return "fix" end
+  if pr.data.viewerCanUpdateBranch then return "update" end
+end
+
+local function invalidate(model, ...)
+  if model.closed then return end
+  for _, key in ipairs({ ... }) do model.documents[key] = nil end
+  local states = resources.states(model.resource)
+  if not next(states) then return end
+  model.branch_action = branch_action(model)
+  document.get(model)
+  for _, view in pairs(states) do
+    if view.model then document.get(view) end
+  end
   if resources.visible(model.resource) then ui.redraw() end
+end
+
+local function same(a, b)
+  if a == b then return true end
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+  for k in pairs(b) do if a[k] == nil then return false end end
+  return true
 end
 
 local function load(pr, resource)
@@ -47,6 +75,13 @@ local function load(pr, resource)
     if pr.closed or pr.pending[resource] ~= request then return end
     pr.pending[resource], pr.due[resource] = nil, nil
     if resource == "stack" then pr.stack_at = os.time() end
+    local unchanged = same(items or pr[resource], pr[resource])
+    if pr.errors[resource] == err and unchanged then
+      if request.resume then request.resume() end
+      return
+    end
+    local inline = resource == "threads" and items and not unchanged
+      and (#items > 0 or (pr.threads and #pr.threads > 0))
     if resource == "threads" then
       if items then
         local count = 0
@@ -56,9 +91,18 @@ local function load(pr, resource)
         pr.open_threads = count
       end
     end
-    if resource == "files" and items then diff.index(items) end
+    if resource == "files" and items then
+      diff.index(items, pr.previous_files)
+      pr.previous_files = nil
+    end
     pr[resource], pr.errors[resource] = items or pr[resource], err
-    invalidate(pr)
+    if resource == "stack" then invalidate(pr, "Overview")
+    elseif resource == "commits" then invalidate(pr, "Commits")
+    elseif resource == "files" then invalidate(pr, "Diff", "Reading")
+    elseif inline then invalidate(pr, "Comments", "Diff", "Reading")
+    elseif not unchanged or not pr.threads then invalidate(pr, "Comments")
+    else ui.redraw() end
+    if request.resume then request.resume() end
   end)
 end
 
@@ -70,7 +114,6 @@ local function tick(pr)
     if pr.closed then return end
     for _, view in pairs(resources.states(pr.resource)) do
       if view.tab == "Checks" and active(view) then
-        view.rows = nil
         ui.redraw()
         tick(pr)
       end
@@ -80,11 +123,17 @@ end
 
 local function details(pr)
   if pr.tab == "Checks" then tick(pr.model) end
-  if pr.tab == "Comments" or (pr.tab == "Diff" and pr.expanded.Changes) then load(pr.model, "files") end
+  if pr.tab == "Comments" or pr.tab == "Diff" then load(pr.model, "files") end
   if pr.tab == "Commits" then load(pr.model, "commits") end
   if pr.tab == "Overview" then load(pr.model, "stack") end
   load(pr.model, "threads")
 end
+
+local overview_fields = {
+  "createdAt", "updatedAt", "mergedAt", "closedAt",
+  "title", "author", "body", "bodyHTML", "state", "viewerCanUpdateBranch", "mergeable",
+  "reviewDecision", "changedFiles", "additions", "deletions", "stack",
+}
 
 local function mergeable(pr)
   local data = pr.data
@@ -92,27 +141,61 @@ local function mergeable(pr)
     and not pr.writing and type(data.headRefOid) == "string" and data.headRefOid ~= ""
 end
 
-local function conflicting(pr)
-  return pr.data and pr.data.state == "OPEN" and pr.data.mergeable == "CONFLICTING"
+local sign_in = "Sign in to GitHub with gh auth login"
+
+local function post(view, draft)
+  local pr = view.model
+  if pr.closed or not active(view) or pr.writing or pr.loading or pr.error or not drafts.valid(view, draft) then
+    return drafts.reject(draft, "PR refreshing or destination changed")
+  end
+  pr.writing, pr.message = draft.thread and "reply" or "comments", nil
+  invalidate(pr, "Overview")
+  local owner = setmetatable({ model = pr, view = view }, { __mode = "v" })
+  local finished = false
+  local function finish(err, cancelled)
+    if finished then return end
+    finished = true
+    if err then
+      local reason = err == sign_in and sign_in or "Delivery unconfirmed · check GitHub"
+      drafts.reject(draft, cancelled and "Thread unavailable" or reason)
+    else
+      drafts.posted(draft)
+      naive.notify(draft.repo .. " #" .. draft.number .. " · " .. draft.kind .. " posted")
+    end
+    local model, origin = owner.model, owner.view
+    if not model or model.closed then return end
+    model.writing = nil
+    invalidate(model, "Overview")
+    if not err and draft.thread and origin and active(origin) then
+      origin.navigation[model.buffers[draft.projection]] = { folds = { [draft.fold] = false } }
+    end
+    if not cancelled or model.expired then model.expire() end
+  end
+  if not draft.thread then return api.write(pr, "comments", { body = draft.body }, finish) end
+  local pending = pr.pending.threads
+  if not pending then return api.reply(draft.thread.id, draft.body, finish) end
+  naive.notify("Validating reply against incoming threads…")
+  pending.resume = function()
+    pending.resume = nil
+    if pr.closed then return finish(true, true) end
+    naive.defer(0, function()
+      if pr.closed or not active(view) or not drafts.valid(view, draft) then return finish(true, true) end
+      api.reply(draft.thread.id, draft.body, finish)
+    end)
+  end
 end
 
-local function perform(pr, action, payload, view)
+local function perform(pr, action, payload)
   pr.writing, pr.message = action, nil
-  invalidate(pr)
+  invalidate(pr, "Overview")
   local function finish(err, status)
     pr.writing = nil
-    invalidate(pr)
+    invalidate(pr, "Overview")
     local success = {
       update = "Branch update requested", merge = "Merged", reviews = "Approved",
-      comments = "Comment posted", reply = "Reply posted",
     }
     pr.message = err
     naive.notify(pr.repo .. " #" .. pr.number .. " · " .. (err or status or success[action]))
-    if not err and action == "reply" then
-      pr.pending.threads = nil
-      view.expanded[payload.fold] = true
-      invalidate(pr)
-    end
     if not err and action == "merge" then
       pr.data.state = "MERGED"
       require("naive.github").refresh_link(pr.session, pr.url)
@@ -127,7 +210,6 @@ local function perform(pr, action, payload, view)
   end
   if action == "update" then api.update(payload, finish)
   elseif action == "merge_stack" then api.merge_stack(pr, payload, finish)
-  elseif action == "reply" then api.reply(payload.id, payload.body, finish)
   else api.write(pr, action, payload, finish) end
 end
 
@@ -149,31 +231,47 @@ local function refresh(pr)
   pr.loading, pr.expired = true, false
   api.read(pr, function(data, err)
     if pr.closed then return end
+    if pr.error ~= err then
+      if pr.data then pr.documents.Overview = nil else pr.documents = {} end
+    end
     pr.loading, pr.error = false, err
     if data then
       local old = pr.data
       local changed = not old or old.headRefOid ~= data.headRefOid or old.baseRefOid ~= data.baseRefOid
+      if not document.same_revision(pr, data) then
+        pr.documents = {}
+      else
+        if old.changedFiles ~= data.changedFiles or old.additions ~= data.additions or old.deletions ~= data.deletions then
+          pr.documents.Diff, pr.documents.Reading = nil, nil
+        end
+        if old.checkState ~= data.checkState or not same(old.statusCheckRollup, data.statusCheckRollup) then pr.documents.Checks = nil end
+        if old.reviewDecision ~= data.reviewDecision or not same(old.comments, data.comments)
+          or not same(old.reviews, data.reviews) then pr.documents.Comments = nil end
+        for _, key in ipairs(overview_fields) do
+          if not same(old[key], data[key]) then pr.documents.Overview = nil break end
+        end
+      end
       if changed then
+        pr.previous_files = pr.files
         pr.files, pr.threads, pr.pending, pr.errors = nil, nil, {}, {}
         pr.commits, pr.patches = nil, {}
         order.cancel(pr)
         pr.open_threads, pr.guide = nil, nil
         for _, view in pairs(resources.states(pr.resource)) do
-          if view.cursors then
-            view.cursors.Diff, view.cursors.Commits, view.last_thread, view.commit = nil, nil, nil, nil
-          end
-          for key in pairs(view.expanded or {}) do
-            if key:match("^hunk:") or key:match("^step:") then view.expanded[key] = nil end
+          view.last_thread, view.navigation = nil, {}
+          for _, key in ipairs({ "Reading", "Commits", "Diff" }) do
+            view.navigation[pr.buffers[key]] = { reset = true, folds = {} }
           end
         end
       end
       local moved = changed or old.state ~= data.state or old.baseRefName ~= data.baseRefName
       local native = type(data.stack) == "table"
-      if moved or native or (old and type(old.stack) == "table") then
+      if moved or not same(old.stack, data.stack) then
         pr.pending.stack, pr.stack, pr.stack_at, pr.errors.stack = nil, nil, nil, nil
       end
       if moved or os.time() - (pr.stack_at or 0) >= 120 then pr.due.stack = true end
-      pr.data, pr.checks, pr.due.threads = data, checks.collect(data), true
+      pr.data, pr.due.threads = data, true
+      if not pr.documents.Checks then pr.checks = checks.collect(data) end
       if native then load(pr, "stack") end
       for _, view in pairs(resources.states(pr.resource)) do
         if view.model and active(view) then details(view) end
@@ -194,12 +292,6 @@ local function refresh(pr)
     invalidate(pr)
     naive.defer(err and 60000 or 20000, pr.expire)
   end)
-end
-
-local function branch_action(pr)
-  if not pr.data or pr.data.state ~= "OPEN" or pr.error or pr.writing then return end
-  if conflicting(pr) then return "fix" end
-  if pr.data.viewerCanUpdateBranch then return "update" end
 end
 
 local function resolve(pr)
@@ -225,23 +317,13 @@ local function submit(view, reviewed, action, payload, wait)
     return
   end
   if action == "fix" then return resolve(pr) end
-  if action == "reply" then
-    local available = false
-    for _, thread in ipairs(pr.threads or {}) do
-      if thread.id == payload.id then available = thread.viewerCanReply break end
-    end
-    if not available or pr.errors.threads then
-      naive.notify("Thread unavailable · refresh and try again")
-      return
-    end
-  end
   if action == "merge" and wait then
     pr.waiting = { reviewed = reviewed, payload = payload }
     pr.message = nil
     invalidate(pr)
     return refresh(pr)
   end
-  perform(pr, action, payload, view)
+  perform(pr, action, payload)
 end
 
 local function write(pr, action, item)
@@ -254,22 +336,10 @@ local function write(pr, action, item)
   if action == "merge" and type(reviewed.stack) == "table" then action = "merge_stack" end
   local function send(payload, wait) submit(pr, reviewed, action, payload, wait) end
   if action == "reply" then
-    local thread = item and item.thread
-    if not thread then
-      naive.notify("Select a review thread to reply")
-      return
-    end
-    if not thread.viewerCanReply then
-      naive.notify("Replies are unavailable on this thread")
-      return
-    end
-    local line = tonumber(thread.line) or tonumber(thread.originalLine)
-    local target = thread.path:gsub("%c", " ") .. (line and ":" .. line or "")
-    local body = ui.input("Reply #" .. pr.number .. " · Enter sends · " .. target)
-    if body and body:find("%S") then send({ id = thread.id, body = body, fold = item.parent }) end
+    if not item then return naive.notify("Select a review thread to reply") end
+    drafts.write(pr, item, post)
   elseif action == "comments" then
-    local body = ui.input("Post to " .. pr.repo .. " #" .. pr.number .. " · Enter sends")
-    if body and body:find("%S") then send({ body = body }) end
+    drafts.write(pr, nil, post)
   elseif action == "fix" or action == "update" then
     if branch_action(pr) ~= action then return naive.notify("Branch action unavailable") end
     dialogs.branch(pr, action, send)
@@ -304,10 +374,18 @@ local function review(uri)
   local repo, number = parse(uri)
   assert(repo and enabled(), "Invalid or disabled GitHub review")
   local model = {
-    repo = repo, number = number, url = "https://github.com/" .. repo .. "/pull/" .. number,
+    tab = "Overview", documents = {}, buffers = {}, repo = repo, number = number, url = "https://github.com/" .. repo .. "/pull/" .. number,
     kind = review_kind, session = windows.session(), pending = {}, errors = {}, due = {}, expired = true,
   }
-  model.gallery = images.new(function() invalidate(model) end)
+  model.gallery = images.new(function(key)
+    for tab, doc in pairs(model.documents) do
+      if doc.images[key] then model.documents[tab] = nil end
+    end
+    invalidate(model)
+  end)
+  model.prepare = ui.loader(function(_, view)
+    if not model.closed and active(view) then document.get(view) end
+  end)
   model.refresh = function() refresh(model) end
   model.reload = function()
     model.stack_at = nil
@@ -322,11 +400,19 @@ local function review(uri)
     on_close = function() waiting(model) end,
     setup = function(resource)
       model.resource = resource
+      for _, key in ipairs({ "Overview", "Diff", "Reading", "Comments", "Commits", "Checks" }) do
+        local buffer = naive.buffers.get_or_create(resource, key)
+        model.buffers[key] = buffer
+        bind(model, buffer, key)
+      end
+      document.get(model)
       resource:on("visible", function() if model.expired then refresh(model) end end)
       resource:on("dispose", function()
         model.closed, model.waiting = true, nil
         naive.cancel_timer(model.expire)
         naive.cancel_timer(model.refresh)
+        local pending = model.pending.threads
+        if pending and pending.resume then pending.resume() end
         naive.defer(0, function() order.cancel(model) end)
         model.gallery.close()
       end)
@@ -335,8 +421,9 @@ local function review(uri)
       local view = win.state
       if not view.model then
         setmetatable(view, { __index = model })
-        view.model, view.id, view.list = model, win.id, win:key("review")
-        view.tab, view.cursors, view.level, view.expanded = view.tab or "Overview", {}, 2, { Changes = true }
+        view.model, view.id, view.navigation = model, win.id, {}
+        view.tab = view.tab or model.tab
+        view.reports = {}
       end
       return M.view(view, win.width, win.height)
     end,
@@ -369,27 +456,21 @@ function M.open(url)
   return true
 end
 
-local function toggle(pr, buffer, key)
-  buffer:toggle(key)
-  pr.rows = nil
-  details(pr)
-end
-
 local function close(pr)
   if active(pr) then windows.close(pr.id) end
 end
 local function browser(pr) require("naive.links").external(pr.url) end
 
 local function switch(pr, name)
-  local cursor = ui.cursor(pr.list)
-  if cursor then pr.cursors[pr.tab] = cursor.id end
-  pr.tab, pr.rows = name, nil
+  pr.tab = name
   details(pr)
-  return pr.cursors[name] or (name == "Diff" and "Changes" or name)
+  document.get(pr)
 end
 
 local function select_tab(pr, name)
-  if active(pr) then ui.set_cursor(pr.list, switch(pr, name)) end
+  if not active(pr) then return end
+  windows.focus(pr.id)
+  switch(pr, name)
 end
 
 local function cycle(pr, step)
@@ -400,29 +481,39 @@ end
 
 local function jump_step(pr, item, step)
   if not order.shown(pr) then
-    naive.notify("Press gk for a reading order")
+    naive.notify("Press gK for a reading order")
     return
   end
-  pr.expanded.Changes, pr.rows = true, nil
+  pr.expanded.Changes = true
   return order.jump(pr, item, step)
 end
 
-local function reading_order(pr, item)
+local function reading_order(pr)
   local guide = pr.guide
   if not pr.files or not pr.data then
     if pr.data then load(pr.model, "files") end
-    naive.notify(pr.errors.files or "Loading files · retry gk in a moment")
+    naive.notify(pr.errors.files or "Loading files · retry gK in a moment")
     return
   end
   if guide and guide.status == "ready" then
-    pr.patch_order, pr.rows = not pr.patch_order, nil
-    return item and item.step and pr.files[item.file].key or nil
+    pr.patch_order = not pr.patch_order
+    document.get(pr)
+    return
   end
-  if order.cancel(pr.model) then return invalidate(pr.model) end
+  if order.cancel(pr.model) then ui.redraw() return end
   if #pr.files == 0 then return end
   pr.patch_order = false
   local model = pr.model
-  order.find(model, function() invalidate(model) end)
+  order.find(model, function()
+    if model.guide and model.guide.status == "ready" then
+      for _, view in pairs(resources.states(model.resource)) do
+        if view.model and not view.patch_order then
+          view.navigation[model.buffers.Reading] = { from = model.buffers.Diff }
+        end
+      end
+    end
+    invalidate(model)
+  end)
 end
 
 function M.menu()
@@ -438,6 +529,7 @@ function M.menu()
     if link then require("naive.links").open(link.url) end
     return
   end
+  local reviewed, guide = pr.data, pr.guide
   local items = {}
   for _, tab in ipairs(tabs) do
     items[#items + 1] = { tab.name, function() select_tab(pr, tab.name) end, tab.key }
@@ -445,8 +537,9 @@ function M.menu()
   if pr.tab == "Diff" then
     local asking = pr.guide and pr.guide.status == "loading"
     local label = asking and "Cancel reading order" or order.shown(pr) and "Patch order" or "Reading order"
-    items[#items + 1] = { label, reading_order, "gk" }
+    items[#items + 1] = { label, reading_order, "gK" }
   end
+  drafts.menu(pr, items, post)
   items[#items + 1] = { "Refresh", pr.reload, "R" }
   items[#items + 1] = { "Open PR on GitHub", browser, "go" }
   items[#items + 1] = { "Close", close, "q" }
@@ -460,7 +553,7 @@ function M.menu()
   local branch = branch_action(pr)
   if branch then
     local fix = branch == "fix"
-    items[#items + 1] = { fix and "Resolve with agent…" or "Update branch…", function() write(pr, branch) end, fix and "f" or "u" }
+    items[#items + 1] = { fix and "Resolve with agent…" or "Update branch…", function() write(pr, branch) end, fix and "gf" or "u" }
   end
   if pr.stack and pr.stack.number and pr.data.state == "OPEN" then
     items[#items + 1] = { "Merge stack…", function() write(pr, "merge_stack") end, "M" }
@@ -471,7 +564,8 @@ function M.menu()
   })
   if item then
     naive.defer(0, function()
-      if not active(pr) then return end
+      if not active(pr) or not document.same_revision(pr, reviewed) then return end
+      if item[2] == reading_order and pr.guide ~= guide then return end
       item[2](pr)
     end)
   end
@@ -493,8 +587,7 @@ local function go_diff(pr, item)
     return
   end
   switch(pr, "Diff")
-  pr.rows = rows(pr, pr.width)
-  local id = pr.rows:resolve(thread.id)
+  local id = document.get(pr).rows:resolve(thread.id)
   if id then
     pr.last_thread = thread.id
     return id
@@ -518,56 +611,99 @@ local function go_comments(pr, item)
   return key
 end
 
-local function commit_patch(pr, oid)
-  pr.commit, pr.rows = pr.commit ~= oid and oid or nil, nil
+local function commit_patch(pr, oid, reader)
+  local key = "commit:" .. oid
+  local opening = reader:folded(key)
+  for _, commit in ipairs(pr.commits) do
+    pr.expanded["commit:" .. commit.oid] = opening and commit.oid == oid
+  end
   local model, patches = pr.model, pr.patches
-  if not pr.commit or (patches[oid] and not patches[oid].error) then return end
+  if not opening or (patches[oid] and not patches[oid].error) then return end
   patches[oid] = {}
+  invalidate(model, "Commits")
   api.patch(pr, oid, function(files, err)
     if model.closed or patches ~= model.patches then return end
     patches[oid] = { files = files, error = err }
-    invalidate(model)
+    invalidate(model, "Commits")
   end)
 end
 
-local function shortcuts(pr, buffer)
-  local keys = {
-    go = function() browser(pr) end,
-    gh = function() return switch(pr, "Commits") end,
-    gd = function(item) return go_diff(pr, item) end,
-    gc = function(item) return go_comments(pr, item) end,
-    gs = function() return switch(pr, "Checks") end,
-    gb = function() return switch(pr, "Overview") end,
-    h = function() return cycle(pr, -1) end,
-    l = function() return cycle(pr, 1) end,
-    ["<Tab>"] = function(item)
-      local key = item and (item.fold or item.parent)
-      if key then toggle(pr, buffer, key) return key end
-    end,
-    ["?"] = dialogs.help,
-    R = pr.reload, q = function() close(pr) end,
-    m = function() write(pr, "merge") end,
-    M = function() write(pr, "merge_stack") end,
-    f = function() write(pr, "fix") end,
-    u = function() write(pr, "update") end,
-    c = function() write(pr, "comments") end,
-    r = function(item) write(pr, "reply", item) end,
-    a = function() write(pr, "reviews") end,
-  }
-  if pr.tab ~= "Diff" then return keys end
-  keys.gk = function(item) return reading_order(pr, item) end
-  keys["]k"] = function(item) return jump_step(pr, item, 1) end
-  keys["[k"] = function(item) return jump_step(pr, item, -1) end
-  keys["]c"] = function(item) return diff.jump(pr, item, 1) end
-  keys["[c"] = function(item) return diff.jump(pr, item, -1) end
-  for level = 1, 4 do
-    keys[tostring(level)] = function()
-      local key = diff.level(pr, level)
-      details(pr)
-      return key
-    end
+local function activate(pr, item, ctx)
+  if item.commit then commit_patch(pr, item.commit, ctx.reader)
+  elseif item.action then write(pr, item.action)
+  elseif item.open_image then item.open_image(ctx.column)
+  elseif item.url then require("naive.links").open(item.url)
+  elseif item.reply then write(pr, "reply", item)
+  elseif item.report then
+    pr.reports[item.parent] = not item.full
+    pr.report_filter = nil
+    return item.parent
+  elseif item.fold then pr.expanded[item.fold] = ctx.reader:folded(item.fold)
   end
-  return keys
+end
+
+local function toggle(pr, item, ctx)
+  if item.commit then commit_patch(pr, item.commit, ctx.reader) return item.id end
+  local key = item.fold or item.parent
+  if key then pr.expanded[key] = ctx.reader:folded(key) return key end
+end
+
+bind = function(model, buffer, key)
+  local function map(lhs, desc, action)
+    naive.keymap.set("n", lhs, function(ctx)
+      local pr = ctx.window.state
+      local doc = pr.document
+      if not doc or doc.buffer ~= buffer or document.key(pr) ~= key or not active(pr) then return ctx:no_target() end
+      local item = doc.targets[ctx.target.item]
+      if not document.current(pr, doc, item) then return ctx:no_target() end
+      pr.expanded = {}
+      local id = action(pr, item, ctx)
+      if id or next(pr.expanded) then
+        local folds = {}
+        for k, open in pairs(pr.expanded) do folds[k] = not open end
+        pr.navigation[pr.buffers[document.key(pr)]] = { item = id, folds = folds }
+      end
+    end, { buffer = buffer, target = "item", desc = desc })
+  end
+  map("go", "Open PR on GitHub", browser)
+  map("gh", "Commits", function(pr) switch(pr, "Commits") end)
+  map("gd", "Diff or thread location", go_diff)
+  map("gc", "Comments or attached thread", go_comments)
+  map("gs", "Checks", function(pr) switch(pr, "Checks") end)
+  map("gb", "Overview", function(pr) switch(pr, "Overview") end)
+  map("[[", "Previous review tab", function(pr) cycle(pr, -1) end)
+  map("]]", "Next review tab", function(pr) cycle(pr, 1) end)
+  map("<Tab>", "Toggle fold", toggle)
+  if key == "Comments" then map("za", "Toggle thread, comment or review", toggle) end
+  map("<CR>", "Open or toggle fold", activate)
+  map("?", "Review keys", dialogs.help)
+  map("R", "Refresh review", model.reload)
+  map("q", "Close review", close)
+  local function request(action)
+    return function(pr, item) write(pr, action, item) end
+  end
+  map("m", "Merge…", request("merge"))
+  map("M", "Merge stack…", request("merge_stack"))
+  map("gf", "Resolve conflicts with agent…", request("fix"))
+  map("u", "Update branch…", request("update"))
+  map("c", "Post comment…", request("comments"))
+  map("r", "Reply to thread…", request("reply"))
+  map("a", "Approve…", request("reviews"))
+  local patch = key == "Diff" or key == "Reading"
+  if patch or key == "Commits" then
+    naive.keymap.set({ "x", "o" }, "ih", function(ctx)
+      return document.hunk(ctx, model.documents[key])
+    end, { buffer = buffer, desc = "Patch hunk" })
+  end
+  if not patch then return end
+  map("gK", "Request, cancel or toggle reading order", reading_order)
+  map("]k", "Next step", function(pr, item) return jump_step(pr, item, 1) end)
+  map("[k", "Previous step", function(pr, item) return jump_step(pr, item, -1) end)
+  map("]c", "Next hunk", function(pr, item) return diff.jump(pr, item, 1) end)
+  map("[c", "Previous hunk", function(pr, item) return diff.jump(pr, item, -1) end)
+  for level, label in ipairs({ "Summary", "Files", "Hunks", "Full patch" }) do
+    map("z" .. level, label, function(pr) return diff.level(pr, level) end)
+  end
 end
 
 local function link(label, style, action)
@@ -635,7 +771,8 @@ local function tab_bar(pr, width)
 end
 
 local function footer(pr, width)
-  local hint = width >= 44 and "  h/l tabs   " or "  "
+  local reviewed = pr.data
+  local hint = width >= 44 and "  [[ ]] tabs  " or "  "
   if width >= 55 and (pr.tab == "Diff" or pr.tab == "Comments") then hint = hint .. "Tab fold   " end
   local action = pr.loading and "Updating" or "Refresh"
   local merge = ""
@@ -650,37 +787,19 @@ local function footer(pr, width)
   }
   if merge ~= "" then
     local label = "   " .. merge
-    line[#line + 1] = pr.writing and ui.span(label, "muted") or link(label, "accent", function() write(pr, "merge") end)
+    line[#line + 1] = pr.writing and ui.span(label, "muted") or link(label, "accent", function()
+      if document.same_revision(pr, reviewed) then write(pr, "merge") end
+    end)
   end
   return bar(line, "footer")
 end
 
 function M.view(pr, width, height)
-  pr.branch_action = branch_action(pr)
-  if not pr.rows or pr.width ~= width then pr.rows, pr.width = rows(pr, width), width end
-  local buffer = pr.rows
-  for key, action in pairs(shortcuts(pr, buffer)) do buffer:map(key, action) end
   local panel = {
     width = width,
     header(pr, width),
     tab_bar(pr, width),
-    buffer:view {
-      key = "review", title = "Pull request",
-      render = function(item)
-        if item.line.images then pr.gallery.load(item) end
-        return { item.line }
-      end,
-      on_activate = function(item, column)
-        if item.commit then commit_patch(pr, item.commit) return item.id end
-        if item.action then write(pr, item.action) return item.id end
-        if item.open_image then item.open_image(column) return item.id end
-        if item.url then require("naive.links").open(item.url) return item.id end
-        if item.reply then write(pr, "reply", item) end
-        if item.report then toggle(pr, buffer, item.id) return item.parent end
-        if item.fold then toggle(pr, buffer, item.fold) end
-        return item.id
-      end,
-    },
+    document.mount(pr),
   }
   local threads = pr.tab == "Diff" or pr.tab == "Comments"
   local message, style = pr.error or (threads and pr.errors.threads), "warning"

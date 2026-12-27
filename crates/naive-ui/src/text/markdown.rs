@@ -163,13 +163,22 @@ pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<Text
 }
 
 pub(super) fn logical_lines(text: &str) -> Vec<TextRow> {
+    logical_layout(parse_events(text), &[], true)
+}
+
+pub(super) fn logical_layout<'a>(
+    events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
+    actions: &'a [TextAction],
+    urls: bool,
+) -> Vec<TextRow> {
     let mut renderer = Renderer {
-        urls: true,
+        actions,
+        urls,
         logical: true,
         width: usize::MAX,
         ..Default::default()
     };
-    for (event, range) in parse_events(text) {
+    for (event, range) in events {
         renderer.event(event, range);
     }
     renderer.writer.rows

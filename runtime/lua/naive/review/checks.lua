@@ -35,6 +35,7 @@ function M.collect(data)
     elseif result == "failed" then failed = failed + 1
     elseif result == "pending" then pending = pending + 1 end
     local job = {
+      key = "job:" .. (check.id or check.name or check.context or "Check"),
       name = text(check.name, text(check.context, "Check")), status = status,
       start = timestamp(check.startedAt), finish = timestamp(check.completedAt),
       url = text(check.detailsUrl):match("^https://github%.com/[^/]+/[^/]+/actions/runs/%d+/job/%d+.*$"),
@@ -69,7 +70,7 @@ function M.collect(data)
   }
 end
 
-local function elapsed(item, now)
+function M.elapsed(item, now)
   if not item.start or (not item.finish and outcome(item.status) ~= "pending") then return "" end
   local seconds = math.floor(math.max(0, (item.finish or now) - item.start))
   if seconds >= 3600 then return ("%dh %02dm"):format(seconds // 3600, seconds // 60 % 60) end
@@ -77,25 +78,24 @@ local function elapsed(item, now)
   return seconds .. "s"
 end
 
-function M.render(checks, buffer, cells)
+function M.render(checks, buffer)
   local now = os.time()
   local function line(item, prefix)
-    local icon, duration = icons[outcome(item.status)], elapsed(item, now)
+    local icon = icons[outcome(item.status)]
+    local duration = item.finish and M.elapsed(item, now) or ""
     local status = "  " .. item.status:lower():gsub("_", " ")
-    local room = cells - naive.str.width(prefix .. icon.text .. duration) - 1
-    if naive.str.width(item.name .. status) > room then status = "" end
-    local name = naive.str.truncate(item.name:gsub("%c", " "), math.max(1, room - #status))
-    local gap = math.max(1, room - naive.str.width(name .. status) + 1)
+    local name = item.name:gsub("%c", " ")
     return { span(prefix, "muted"), icon, span(name, "text", item.jobs ~= nil), span(status, "muted"),
-      span(string.rep(" ", gap) .. duration, "muted") }
+      span(duration ~= "" and "  " .. duration or "", "muted"),
+      clock = not item.finish and item.start and outcome(item.status) == "pending" and item or nil }
   end
   for _, item in ipairs(checks.items) do
     if item.jobs then
-      local prefix = buffer:open(item.key) and "▾ " or "▸ "
+      local prefix = "▾ "
       buffer:fold(item.key, line(item, prefix), function()
-        for _, job in ipairs(item.jobs) do buffer:line(line(job, "    "), { url = job.url }) end
+        for _, job in ipairs(item.jobs) do buffer:line(line(job, "    "), { id = job.key, url = job.url }) end
       end)
-    else buffer:line(line(item, "  "), { url = item.url }) end
+    else buffer:line(line(item, "  "), { id = item.key, url = item.url }) end
   end
 end
 

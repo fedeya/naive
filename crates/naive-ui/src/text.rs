@@ -12,7 +12,7 @@ mod syntax;
 mod thumbnail;
 mod tool;
 pub use diff::{DiffLine, parse_diff};
-pub use html::{HtmlRows, html_rows};
+pub use html::{HtmlRows, html_lines, html_rows};
 pub use syntax::highlight_rows;
 pub use thumbnail::{Graphic, PixelRow, Pixels, Section, Thumbnail, Viewport};
 pub use tool::ToolBody;

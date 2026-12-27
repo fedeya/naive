@@ -250,7 +250,14 @@ impl Scene {
         }
     }
 
-    fn rebuild(&mut self, lua: &Lua, app: &mut App, width: u16, height: u16) -> Result<Table> {
+    fn rebuild(
+        &mut self,
+        lua: &Lua,
+        app: &mut App,
+        width: u16,
+        height: u16,
+        cell: Option<(u16, u16)>,
+    ) -> Result<Table> {
         app.remember_capture();
         self.split_focus = None;
         app.clear_layout_splits();
@@ -445,6 +452,14 @@ impl Scene {
                         Some(ItemId::Integer(i)) => Some(*i),
                         _ => None,
                     };
+                    let pixels = if let Some((width, height)) = cell {
+                        let size = lua.create_table_with_capacity(0, 2)?;
+                        size.set("width", width)?;
+                        size.set("height", height)?;
+                        Some(size)
+                    } else {
+                        None
+                    };
                     let mount: Function = ui.get("_document")?;
                     let spec: Table = mount.call((
                         node,
@@ -455,6 +470,7 @@ impl Scene {
                         old_id(previous.and_then(|l| l.cursor.as_ref())),
                         old_id(previous.and_then(|l| l.anchor.as_ref())),
                         previous.and_then(|l| l.wheel.map(|step| step as i64)),
+                        pixels,
                     ))?;
                     let old = self
                         .sources
@@ -918,7 +934,10 @@ impl Workspace for Runtime {
     }
 
     fn set_cell(&mut self, cell: Option<(u16, u16)>) {
-        self.cell = cell;
+        if self.cell != cell {
+            self.cell = cell;
+            self.scene.refresh();
+        }
     }
 
     fn resolve_graphics(
@@ -1063,14 +1082,14 @@ impl Workspace for Runtime {
             let result = (|| -> Result<()> {
                 let layout = rendering(lua, || {
                     let mut layout = (scene.size != size)
-                        .then(|| scene.rebuild(lua, app, width, height))
+                        .then(|| scene.rebuild(lua, app, width, height, self.cell))
                         .transpose()?;
                     scene.render(lua, app)?;
                     let focused = app.panels.owner(app.panel());
                     if before != app.current().map(|s| s.id)
                         || scene.split_focus.is_some_and(|seen| seen != focused)
                     {
-                        layout = Some(scene.rebuild(lua, app, width, height)?);
+                        layout = Some(scene.rebuild(lua, app, width, height, self.cell)?);
                         scene.render(lua, app)?;
                     }
                     Ok(layout)
@@ -1325,8 +1344,10 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
         if let Some(level) = row.heading {
             line.raw_set("heading", level)?;
         }
-        if let (Some(width), Some(background)) = (grid, row.background) {
+        if let Some(background) = row.background {
             line.raw_set("background", background)?;
+        }
+        if let (Some(width), Some(_)) = (grid, row.background) {
             let space = width.saturating_sub(row.text.width());
             let span = lua.create_table_with_capacity(0, 1)?;
             span.raw_set("text", " ".repeat(space))?;

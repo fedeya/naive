@@ -342,14 +342,30 @@ impl Runtime {
         )?;
         ui.set(
             "html",
-            lua.create_function(|lua, (html, width): (String, usize)| {
-                let rows = naive_ui::html_rows(&html, width);
-                let lines = crate::workspace::html_lines(lua, rows.rows, width)?;
-                for (index, images) in rows.images {
-                    lines.raw_get::<Table>(index + 1)?.set("images", images)?;
-                }
-                Ok(lines)
-            })?,
+            lua.create_function(
+                |lua, (html, width, opts): (String, Option<usize>, Option<Table>)| {
+                    let logical = opts.is_some_and(|opts| opts.get("logical").unwrap_or(false));
+                    let (lines, images) = if logical {
+                        let html = naive_ui::html_lines(&html);
+                        (
+                            crate::workspace::project_rows(lua, html.rows, None)?,
+                            html.images,
+                        )
+                    } else {
+                        let width =
+                            width.ok_or_else(|| mlua::Error::runtime("expected HTML width"))?;
+                        let html = naive_ui::html_rows(&html, width);
+                        (
+                            crate::workspace::html_lines(lua, html.rows, width)?,
+                            html.images,
+                        )
+                    };
+                    for (index, images) in images {
+                        lines.raw_get::<Table>(index + 1)?.set("images", images)?;
+                    }
+                    Ok(lines)
+                },
+            )?,
         )?;
         ui.set("image_rows", lua.create_function(image_rows)?)?;
         let diff = lua.create_table()?;
