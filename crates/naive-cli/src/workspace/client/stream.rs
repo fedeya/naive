@@ -18,7 +18,7 @@ pub(super) async fn mount(
         id: 0,
         request: C::Hello(naive_protocol::VERSION),
     };
-    let welcome = crate::daemon::exchange(&mut stream, &hello, None)
+    let welcome = crate::daemon::exchange(&mut stream, &hello, crate::daemon::Endpoint::Remote)
         .await?
         .map_err(other)?;
     let R::Welcome {

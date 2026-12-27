@@ -242,7 +242,7 @@ pub async fn serve(
                 .write_all(&encode(
                     &E::Reply {
                         id,
-                        result: Err(if remote {
+                        result: Err(if remote && !matches!(request, C::Hello(_)) {
                             "Local workspace control is unavailable remotely"
                         } else {
                             "Incompatible Naive workspace"

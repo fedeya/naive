@@ -8,13 +8,13 @@ Both need macOS or Linux and Naive. The bundled transport also needs [Tailscale]
 
 1. On the computer you want to reach, run `:share`. It shows an address and a code, and keeps the port open for your Tailscale network.
 2. On the other one, run `:connect` and choose it from the list, or type `:connect <address>`.
-3. Type the code. It works once, for 10 minutes. Upper and lower case, spaces and dashes do not matter.
+3. With a direct Tailscale connection, untagged computers belonging to the same user pair automatically by default. If prompted, type the code. It works once, for 10 minutes. Upper and lower case, spaces and dashes do not matter.
 
 From then on, `:connect` lists it by name and `:connect work` connects directly. You can connect to several computers at once.
 
 `naive connect work` opens a client for that computer alone. Detach as usual, for example with `:quit`. The CLI options `--clean` and `--config` select your **local** plugins, including the transport. The command exits with an error if the connection drops.
 
-Sharing survives `:restart`, `:update` and closing every terminal. It needs a running Naive, so open it once after turning the computer on. Run `:share` again for another code, the list of paired computers and **Stop sharing**. Press `Ctrl-x` in the `:connect` list to forget a computer on this side, which also disconnects it or stops connecting to it. The name `local` always means this computer in commands, so a computer with that name appears as `local-2`.
+Sharing survives `:restart`, `:update` and closing every terminal. If Tailscale is still starting, Naive retries in the background after 2, 5, 15 and then every 30 seconds. Use `:share` to retry now or stop sharing. It needs a running Naive, so open it once after turning the computer on. Run `:share` again for another code, the list of paired computers and **Stop sharing**. Press `Ctrl-x` in the `:connect` list to forget a computer on this side, which also disconnects it or stops connecting to it. The name `local` always means this computer in commands, so a computer with that name appears as `local-2`.
 
 To use SSH instead, run [`naive connect host --remote-bin naive`](server.md#connect-over-ssh) from a shell.
 
@@ -35,23 +35,27 @@ When what you type reaches another computer, the status line starts with its nam
 
 Run `:connect work` again, or choose it in the `:connect` list, to go to the session you saw there last. Run `:disconnect` to take a computer out of your workspace. With several, choose one or name it, as in `:disconnect work`. `Ctrl-d` in the `:connect` list does the same. Its agents and terminals keep running there.
 
-If the connection drops, a notice explains why and the sessions of that computer leave the sidebar. Naive keeps their unsent drafts until you connect again or close it.
+A local client remembers successful mounts and restores them in the background when it starts. When a live connection drops, Naive shows one notice and removes the computer’s sessions from the sidebar. If you were working there, check the focused session before typing again. Background restores and further network retries are quiet. Naive keeps unsent drafts in memory and tries the pinned key again after 2, 5, 15 and then every 30 seconds. The delay resets after 20 seconds of continuous connection. Before each retry the client checks that the pairing and mount are still saved. A revoked key, changed identity, incompatible version, unknown transport or duplicate session UUID stops retries and shows a notice. The `:connect` list shows the last error until the next successful connection or explicit disconnect.
+
+In `:connect`, press `Enter` on **reconnecting…** to retry now. Press `Ctrl-d` to stop connecting or disconnect and remove the saved mount. `Ctrl-x` also forgets the key. These actions affect the current client and future starts. Other clients keep live connections, but stop retrying a removed mount.
 
 ## What a paired computer can do
 
-**Pairing grants command execution as your user**, including through PTYs and `naive.host.system`. Pair only computers you control. Remove a lost one with `:share` and **Paired computers**, which also disconnects it.
+**Pairing grants command execution as your user**, including through PTYs and `naive.host.system`. Pair only computers you control. Remove a lost one with `:share` and **Paired computers**, which also disconnects it. Revocation blocks that Naive public key from automatic pairing, even after restarting. Only a valid one-time code can restore it. **Also remove a lost device from Tailscale**. A computer still signed into your account could generate a new Naive identity. Disable automatic pairing on the sharing host if you want to approve each new key yourself.
+
+**Automatic pairing trusts every OS user and process on each of your other eligible Tailscale nodes.** Tailscale identifies the machine and its Tailscale owner. It cannot tell which local account or process initiated the connection. Naive rejects automatic pairing from the sharing host’s own Tailscale addresses and from shared or tagged nodes. Require codes if other people or untrusted processes can use your devices.
 
 - Each computer has its own key in `remote-key.json`, readable only by your user. Keep it out of backups that others can read.
-- The code proves that both ends are the ones you are looking at. After that, each side checks the key of the other.
+- On first use, either the transport authenticates the computers or both prove knowledge of the code. After that, each side checks the key of the other.
 - Naive encrypts everything between both computers with the [Noise protocol](https://noiseprotocol.org). A transport only sees encrypted bytes, their size and their timing.
-- The port listens on `127.0.0.1`. Nothing leaves the computer until the transport shares it. After a successful handshake the gateway sends an encrypted refusal to an unpaired computer without a valid code and closes the connection before it reaches the daemon.
+- The gateway listens on the local Tailscale IPv4 address when available. Lua checks the destination against Tailscale status and uses `tailscale whois --json` on the incoming TCP peer. A missing identity, shared or tagged node, different user or failed lookup cannot authorize pairing. If direct binding fails, Naive uses `127.0.0.1` and `tailscale serve --tcp`, which may require browser approval. Forwarded connections always need a code to pair. Naive records forwarding in `remote.json`. Before direct binding and when you stop sharing, it checks for a Tailscale Serve rule pointing at the same loopback port and removes it, including rules from older versions. A missing rule needs no action. If publication fails, Naive stops the gateway before trying again.
 - Only local clients can manage sharing. The daemon refuses remote stop, restart and window control requests. These protocol restrictions do not sandbox a shell. A paired user who runs commands on the host has that account’s access to files and local sockets.
 
 ## Limits
 
 - A local daemon must be running to share. Standalone windows have no daemon socket.
 - A standalone window (`--standalone`) shows one computer at a time. There `:connect` opens the other computer in the same terminal until you detach.
-- Naive does not reconnect by itself or remember which computers were connected after you close it.
+- Standalone windows and `naive connect` do not restore mounts. The terminal command still prompts for a code on first use.
 - Settings, themes and client plugins come from this computer. The other one uses its own agent tools, checkouts and project roots.
 - Both computers need compatible versions. If they differ, update both and restart Naive on the one you want to reach.
 - `:connect` does not work from inside `naive connect`. Go back to your own Naive first.
@@ -62,17 +66,20 @@ Everything works without configuration. To change something, call `setup` in `in
 
 ```lua
 require("naive.remote").setup {
+  auto_pair = true,        -- Set false to require a code for every new pairing.
   transport = "tailscale", -- How to share, and where `:connect` looks for computers.
   port = 4281,             -- Local port on the computer that shares.
   name = "studio",         -- What other computers call this one.
 }
 ```
 
+Set `naive.remote.setup { auto_pair = false }` in the sharing computer’s configuration and restart Naive to turn off automatic approvals. On a client the same option skips code-less requests. Existing pinned keys keep working.
+
 An address without a port uses 4281, even if you share on a different port. Each paired computer remembers its transport, so you can reach one over Tailscale and another over something else.
 
 ## Add a transport
 
-A transport only has to carry bytes between two computers. It can be slow to start, public or run by somebody else, because Naive does not trust it. Registering an existing name replaces it, including `tailscale`.
+A transport only has to carry bytes between two computers. Code pairing works over an untrusted relay. Only opt into automatic pairing when the transport authenticates both endpoints. Registering an existing name replaces it, including `tailscale`.
 
 ```lua
 require("naive.remote").register("name", {
@@ -87,12 +94,16 @@ require("naive.remote").register("name", {
 
 | Function | Runs | Does |
 |---|---|---|
-| `share(port)` | Where Naive is shared | Makes `127.0.0.1:port` reachable. Returns the address that `connect` needs. Runs when sharing starts and every time Naive starts after that, so keep the address stable. |
-| `connect(address, port)` | On the other computer | Returns a program whose stdin and stdout are a connection to that port. |
-| `unshare(port)` | Where Naive is shared | Undoes `share`. |
+| `bind(port)` | Where Naive is shared | Optionally return a local IP. If unavailable or binding fails, Naive uses loopback and disables approvals. |
+| `authorize(peer)` | Where Naive is shared | Optional. Return exactly true to approve the verified key on this TCP connection. The peer is the socket address including the port. Never trust a proxy address as the original peer. |
+| `share(port, bound)` | Where Naive is shared | Makes the listener reachable. The second argument is the successfully bound IP or nil for default loopback. Returns the address that `connect` needs, or `{ address = name, forwarded = true }` to record forwarding. Runs when sharing starts and every time Naive starts after that, so keep the address stable. |
+| `connect(address, port, auto)` | On the other computer | Returns a program whose stdin and stdout connect to the port. With `authorize` defined, `:connect` first asks for a route with `auto=true`. Authenticate the destination before returning this route, or return nil to request code pairing.  |
+| `unshare(port, forwarded)` | Where Naive is shared | Undoes `share`. The second argument is nil when the transport or an older version saved no forwarding state. |
 | `hosts()` | On the other computer | Lists computers for `:connect`. |
 
-They run in an [action](ui.md#async-actions), so they can call `naive.system` to prepare the way. Raise an error with a reason when something fails. `connect` returns the program instead of starting it because Naive joins it to your terminal without passing every key and frame through Lua. Put secrets in `env`, since other users of a computer can read the arguments of its programs.
+A transport may also set `revoke_hint` to a short reminder about removing lost devices. Naive shows it after revoking a key when automatic pairing is enabled.
+
+Transport functions run in an [action](ui.md#async-actions), so they can call `naive.system` to prepare the way. Raise an error with a reason when something fails. `connect` returns the program instead of starting it because Naive joins it to your terminal without passing every key and frame through Lua. Put secrets in `env`, since other users of a computer can read the arguments of its programs.
 
 `:share` always includes the transport in the command, for example `:connect tailscale:desk.example.ts.net` or `:connect iroh:<address>`. If you type an address without a prefix, Naive uses your configured default transport.
 
@@ -133,7 +144,9 @@ Set `IROH_SECRET` on the computer that shares. Without it, the address changes e
 
 The [Lua plugin](../runtime/lua/naive/remote/init.lua) owns the transport registry, persisted choices and dialogs. The local client calls `naive.remote.share` through `naive.bridge` for status, invites, devices, revocation and shutdown. Daemon handlers check `naive.bridge.remote(peer)` using the connection identity supplied by Rust. The daemon starts `naive remote serve` as a service and restores sharing on `workspace.start`. Closing the gateway’s stdin ends it.
 
-The [tunnel](../crates/naive-remote/src/tunnel.rs) uses Noise XX with X25519, ChaChaPoly and BLAKE2s. Each Ed25519 identity signs its static Noise public key. Pairing uses XXpsk0 with an 80-bit random code. Each side pins the verified identity for future connections. The data directory contains the private identity in `remote-key.json`, outbound pairings and sharing settings in `remote.json`, and authorized devices in `remote-devices.json`. Revocation closes active streams for that identity.
+The [tunnel](../crates/naive-remote/src/tunnel.rs) uses Noise XX with X25519, ChaChaPoly and BLAKE2s. Each Ed25519 identity signs its static Noise public key. Code pairing uses XXpsk0 with an 80-bit random code. Automatic pairing uses XX in a separate handshake mode. Each side pins the verified identity for future connections. The data directory contains the private identity in `remote-key.json`, outbound pairings and sharing settings in `remote.json`, and authorized devices in `remote-devices.json`. Revocation closes active streams for that identity. The gateway reads legacy device arrays and writes an object with `devices` and `revoked` on the next update. Older gateways cannot read the new object.
+
+`naive remote serve` defaults to loopback and code pairing. `--bind <ip>` changes the listener. With `--authorize`, a verified `naive remote pair --auto` attempt can emit a JSON line containing `type="pair_request"`, `id`, `key`, `name` and `peer`. Reply on stdin with `{"type":"pair_decision","id":1,"allow":true}` using that request’s ID. The gateway holds at most 16 handshakes and waits up to ten seconds for a decision. It checks revocation before asking and again before saving. Refusals return an encrypted `Pairing code required` greeting. Ordinary connection errors are reported directly.
 
 The gateway connects authenticated streams only to the daemon’s `.remote.sock` listener. Its v1 welcome advertises `remote` and omits the local control socket. Both listeners use [the same framing](server.md#how-it-works), including separate binary payloads for images and terminal snapshots. A single ordered stream carries all those frames. Idle tunnels send heartbeats every five seconds and close after twenty seconds of silence.
 

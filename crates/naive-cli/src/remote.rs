@@ -16,21 +16,34 @@ pub enum Command {
         socket: PathBuf,
         #[arg(long)]
         name: Option<String>,
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: std::net::IpAddr,
+        #[arg(long)]
+        authorize: bool,
     },
-    Pair,
+    Pair {
+        #[arg(long)]
+        auto: bool,
+    },
 }
 
 pub fn run(command: Command) -> io::Result<()> {
     let data = naive_store::data_dir()?;
     match command {
-        Command::Serve { port, socket, name } => naive_remote::serve(&data, port, socket, name),
-        Command::Pair => pair(data, serde_json::from_reader(io::stdin().lock())?),
+        Command::Serve {
+            port,
+            socket,
+            name,
+            bind,
+            authorize,
+        } => naive_remote::serve(&data, (bind, port).into(), socket, name, authorize),
+        Command::Pair { auto } => pair(data, auto, serde_json::from_reader(io::stdin().lock())?),
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn pair(data: PathBuf, invitation: naive_remote::Invitation) -> io::Result<()> {
-    let paired = naive_remote::pair(&data, &invitation).await?;
+async fn pair(data: PathBuf, auto: bool, invitation: naive_remote::Invitation) -> io::Result<()> {
+    let paired = naive_remote::pair(&data, &invitation, auto).await?;
     serde_json::to_writer(io::stdout().lock(), &paired)?;
     Ok(())
 }
