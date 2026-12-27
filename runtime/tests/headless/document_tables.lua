@@ -11,7 +11,10 @@ local md = [=[| Name | Notes | Identifier |
 | beta | a\|b \* \\ | |
 | omega | done | END |]=]
 doc:replace { { id = "report", markdown_table = md } }
-naive.keymap.set("n","gx",function(ctx) saved = ctx.cursor.source_byte end,{buffer=doc})
+naive.keymap.set("n","gx",function(ctx)
+  saved = ctx.cursor.source_byte
+  assert(not ctx.anchor and not ctx.shape)
+end,{buffer=doc})
 ui.root(function() return ui.document { key="table",buffer=doc } end)
 expected = md:find("xto",1,true)-1
 ]])
@@ -120,9 +123,9 @@ for _, width in ipairs { 90, 52, 34, 24 } do
         app:drag(x, y, u, v)
       end
       eq(expected, copied())
-      app:lua(("assert(naive.ui.cursor().anchor and naive.registers.get().text==%q)"):format(expected))
-      app:feed("y")
-      eq(expected, copied())
+      app:lua(("assert(not naive.ui.cursor().anchor and naive.registers.get().text==%q); saved = nil"):format(expected))
+      app:feed("gx")
+      app:lua("assert(saved)")
     end
   end
   compare(
@@ -165,9 +168,10 @@ end
 local function drag_both(x, y, u, v, expected)
   app:drag(x, y, u, v)
   eq(expected, copied())
-  app:feed("<Esc>")
+  app:lua("assert(not naive.ui.cursor().anchor)")
   app:drag(u, v, x, y)
   eq(expected, copied())
+  app:lua("assert(not naive.ui.cursor().anchor)")
 end
 
 local function wrapped()

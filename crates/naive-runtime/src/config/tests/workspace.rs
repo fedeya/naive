@@ -2948,7 +2948,7 @@ fn document_drags_require_current_source_bytes_even_before_repaint() {
     let fresh = drag(&pane.document.as_ref().unwrap().rows[0].geometry, 4);
     run(&mut runtime, &mut app, fresh);
     runtime.compose(&mut app, 40, 12);
-    assert!(app.visual_selection());
+    assert!(!app.visual_selection());
     runtime
         .lua
         .load(r#"assert(naive.registers.get().text == "hang")"#)
