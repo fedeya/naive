@@ -16,7 +16,7 @@ A dropped connection returns you to the local workspace with a notice or exits t
 
 Sharing survives `:restart`, `:update` and closing every terminal. It needs a running Naive, so open it once after turning the computer on. Run `:share` again for another code, the list of paired computers and **Stop sharing**. Press `Ctrl-x` in the `:connect` list to forget a computer on this side.
 
-To use SSH instead, run [`naive connect host --remote-bin naive`](server.md#connect-over-ssh) from a shell. To follow sessions from a phone, [pair it with the web](web.md).
+To use SSH instead, run [`naive connect host --remote-bin naive`](server.md#connect-over-ssh) from a shell.
 
 ## What a paired computer can do
 
@@ -25,9 +25,8 @@ To use SSH instead, run [`naive connect host --remote-bin naive`](server.md#conn
 - Each computer has its own key in `remote-key.json`, readable only by your user. Keep it out of backups that others can read.
 - The code proves that both ends are the ones you are looking at. After that, each side checks the key of the other.
 - Naive encrypts everything between both computers with the [Noise protocol](https://noiseprotocol.org). A transport only sees encrypted bytes, their size and their timing.
-- The port listens on `127.0.0.1`. Nothing leaves the computer until the transport shares it. Whoever reaches it without a paired key or a current code gets no answer.
+- The port listens on `127.0.0.1`. Nothing leaves the computer until the transport shares it. After a successful handshake the gateway sends an encrypted refusal to an unpaired computer without a valid code and closes the connection before it reaches the daemon.
 - Only local clients can manage sharing. The daemon refuses remote stop, restart and window control requests. These protocol restrictions do not sandbox a shell. A paired user who runs commands on the host has that account’s access to files and local sockets.
-- Pairing with the [web](web.md) and with `:share` are separate permissions.
 
 ## Limits
 
@@ -48,7 +47,7 @@ require("naive.remote").setup {
 }
 ```
 
-Each paired computer remembers its transport, so you can reach one over Tailscale and another over something else.
+An address without a port uses 4281, even if you share on a different port. Each paired computer remembers its transport, so you can reach one over Tailscale and another over something else.
 
 ## Add a transport
 

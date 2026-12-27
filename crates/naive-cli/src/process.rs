@@ -13,7 +13,7 @@ use naive_client::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
+    process::{Child, Command},
     sync::{mpsc, oneshot},
     time::{Duration, sleep, timeout},
 };
@@ -37,9 +37,119 @@ struct Handle {
 }
 
 pub struct Job {
-    pub command: Command,
-    pub done: oneshot::Sender<io::Result<ExitStatus>>,
+    command: Command,
+    stderr: Option<(u64, Stream, Events)>,
+    done: oneshot::Sender<io::Result<ExitStatus>>,
 }
+
+#[cfg(unix)]
+struct Terminal {
+    owner: nix::unistd::Pid,
+    modes: nix::sys::termios::Termios,
+}
+
+#[cfg(unix)]
+impl Terminal {
+    fn save() -> io::Result<Self> {
+        Ok(Self {
+            owner: nix::unistd::tcgetpgrp(io::stdin())?,
+            modes: nix::sys::termios::tcgetattr(io::stdin())?,
+        })
+    }
+
+    fn give_to(&self, group: &Group) -> io::Result<()> {
+        let pid = group
+            .0
+            .ok_or_else(|| io::Error::other("Missing child PID"))?;
+        nix::unistd::tcsetpgrp(io::stdin(), nix::unistd::Pid::from_raw(pid as i32))?;
+        group.signal(rustix::process::Signal::CONT);
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        use nix::sys::{
+            signal::{SigSet, SigmaskHow, Signal},
+            termios::{SetArg, tcsetattr},
+        };
+        let mut mask = SigSet::empty();
+        mask.add(Signal::SIGTTOU);
+        if let Ok(old) = mask.thread_swap_mask(SigmaskHow::SIG_BLOCK) {
+            let _ = nix::unistd::tcsetpgrp(io::stdin(), self.owner);
+            let _ = tcsetattr(io::stdin(), SetArg::TCSANOW, &self.modes);
+            let _ = old.thread_set_mask();
+        }
+    }
+}
+
+impl Job {
+    pub async fn run(self, cancel: oneshot::Receiver<()>) {
+        let mut done = self.done;
+        if done.is_closed() {
+            return;
+        }
+        let result = Self::execute(self.command, self.stderr, &mut done, cancel).await;
+        if result.as_ref().is_ok_and(|status| status.code().is_none()) {
+            naive_tui::Console::restore();
+        }
+        let _ = done.send(result);
+    }
+
+    async fn execute(
+        mut command: Command,
+        report: Option<(u64, Stream, Events)>,
+        done: &mut oneshot::Sender<io::Result<ExitStatus>>,
+        cancel: oneshot::Receiver<()>,
+    ) -> io::Result<ExitStatus> {
+        #[cfg(unix)]
+        let terminal = Terminal::save()?;
+        if report.is_some() {
+            command.stderr(Stdio::piped());
+        }
+        let (group, mut child) = spawn_group(command).await?;
+        #[cfg(unix)]
+        terminal.give_to(&group)?;
+        let pipe = child.stderr.take();
+        let stderr = async move {
+            if let Some(pipe) = pipe {
+                read(pipe, report, false).await?;
+            }
+            io::Result::Ok(())
+        };
+        let wait = async move {
+            tokio::select! {
+                status = child.wait() => return status,
+                _ = cancel => {}
+                _ = done.closed() => {}
+            }
+            group.terminate();
+            match timeout(GRACE, child.wait()).await {
+                Ok(status) => status,
+                Err(_) => {
+                    group.kill();
+                    #[cfg(not(unix))]
+                    child.start_kill()?;
+                    timeout(GRACE, child.wait()).await?
+                }
+            }
+        };
+        tokio::pin!(wait, stderr);
+        tokio::select! {
+            status = &mut wait => {
+                let status = status?;
+                timeout(GRACE, stderr).await??;
+                Ok(status)
+            }
+            logged = &mut stderr => {
+                logged?;
+                wait.await
+            }
+        }
+    }
+}
+
 pub struct Processes {
     console: Option<mpsc::Sender<Job>>,
     live: HashMap<u64, Handle>,
@@ -97,7 +207,10 @@ impl Processes {
                 let console = self.console.clone();
                 tokio::spawn(async move {
                     let result = if spec.foreground {
-                        foreground(spec, base, console, stopped).await
+                        let stderr = spec
+                            .stream_stderr
+                            .then(|| (id, Stream::Stderr, events.clone()));
+                        foreground(spec, base, console, stopped, stderr).await
                     } else {
                         execute(id, spec, base, &events, stopped, writes).await
                     };
@@ -138,6 +251,13 @@ impl Processes {
         }
         (id, event)
     }
+}
+
+async fn spawn_group(mut command: Command) -> io::Result<(Group, Child)> {
+    #[cfg(unix)]
+    command.process_group(0);
+    tokio::task::spawn_blocking(move || command.spawn().map(|child| (Group(child.id()), child)))
+        .await?
 }
 
 /// The process and its descendants. They end together unless disarmed.
@@ -203,6 +323,7 @@ async fn foreground(
     base: PathBuf,
     console: Option<mpsc::Sender<Job>>,
     mut stop: oneshot::Receiver<String>,
+    stderr: Option<(u64, Stream, Events)>,
 ) -> io::Result<ProcessResult> {
     let (done, result) = oneshot::channel();
     let mut command = Command::new(&spec.argv[0]);
@@ -214,7 +335,11 @@ async fn foreground(
     let unavailable = || io::Error::other("No terminal available");
     console
         .ok_or_else(unavailable)?
-        .try_send(Job { command, done })
+        .try_send(Job {
+            command,
+            done,
+            stderr,
+        })
         .map_err(|_| unavailable())?;
     let status = tokio::select! {
         status = result => status.map_err(|_| unavailable())??,
@@ -253,16 +378,9 @@ async fn execute(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    let spawned = tokio::task::spawn_blocking(move || {
-        command.spawn().map(|child| (Group(child.id()), child))
-    })
-    .await?
-    .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", spec.argv[0])))?;
-
-    let mut child = spawned.1;
-    let mut group = spawned.0;
+    let (mut group, mut child) = spawn_group(command)
+        .await
+        .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", spec.argv[0])))?;
     let input = child.stdin.take();
     let write = async move {
         let Some(mut pipe) = input else { return };

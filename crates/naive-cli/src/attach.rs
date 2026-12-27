@@ -18,11 +18,35 @@ fn hello() -> io::Result<Hello> {
     })
 }
 
+struct Running {
+    task: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>,
+    cancel: tokio::sync::oneshot::Sender<()>,
+}
+
 /// Show the workspace until either side ends the connection and return its
 /// farewell. None means that it was already closing, so nothing was shown.
 pub async fn attach(
     stream: impl AsyncRead + AsyncWrite,
+    jobs: tokio::sync::mpsc::Receiver<crate::process::Job>,
+    workspace: impl Future<Output = io::Result<Option<Farewell>>>,
+) -> io::Result<Option<Farewell>> {
+    let mut running = None;
+    let result = tokio::select! {
+        biased;
+        result = workspace => result,
+        result = display(stream, jobs, &mut running) => result,
+    };
+    if let Some(job) = running {
+        let _ = job.cancel.send(());
+        job.task.await;
+    }
+    result
+}
+
+async fn display(
+    stream: impl AsyncRead + AsyncWrite,
     mut jobs: tokio::sync::mpsc::Receiver<crate::process::Job>,
+    running: &mut Option<Running>,
 ) -> io::Result<Option<Farewell>> {
     let (mut input, mut out) = split(stream);
     if protocol::send(&mut out, &Request::Attach(hello()?))
@@ -40,8 +64,7 @@ pub async fn attach(
     };
     let mut terminal = Some(Console::open()?);
     let mut cell = Console::kitty_cell();
-    let mut running: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> =
-        Box::pin(std::future::pending());
+    let mut forwarding = true;
     let mut reply = first;
     loop {
         match reply {
@@ -65,33 +88,41 @@ pub async fn attach(
         let next = protocol::reply(&mut input);
         tokio::pin!(next);
         reply = loop {
-            tokio::select! {
+            let (event, resumed) = tokio::select! {
                 result = &mut next => break result?.ok_or_else(|| io::Error::other("Naive stopped unexpectedly"))?,
-                Some(mut job) = jobs.recv(), if terminal.is_some() => {
+                Some(job) = jobs.recv(), if terminal.is_some() && forwarding => {
                     drop(terminal.take());
-                    running = Box::pin(async move {
-                        tokio::select! {
-                            result = job.command.status() => { let _ = job.done.send(result); }
-                            _ = job.done.closed() => {}
-                        }
-                    });
+                    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+                    *running = Some(Running { cancel, task: Box::pin(job.run(cancelled)) });
+                    continue;
                 }
-                () = &mut running, if terminal.is_none() => {
+                () = async { running.as_mut().unwrap().task.as_mut().await }, if running.is_some() => {
+                    *running = None;
                     terminal = Some(Console::open()?);
                     let size = Console::size()?;
-                    cell = Console::kitty_cell();
-                    protocol::send(&mut out, &Request::Cell(cell)).await?;
-                    protocol::send(&mut out, &Request::Event(Event::Resize(size.width, size.height))).await?;
+                    (Event::Resize(size.width, size.height), true)
                 }
-                result = async { terminal.as_mut().unwrap().1.next().await }, if terminal.is_some() => {
+                result = async { terminal.as_mut().unwrap().1.next().await }, if terminal.is_some() && forwarding => {
                     let Some(event) = result? else { return Ok(Some(Farewell::Bye(String::new()))) };
-                    if matches!(event, Event::Resize(..)) && cell != Console::kitty_cell() {
-                        cell = Console::kitty_cell();
-                        protocol::send(&mut out, &Request::Cell(cell)).await?;
+                    (event, false)
+                }
+            };
+            if matches!(event, Event::Resize(..)) {
+                let size = Console::kitty_cell();
+                if resumed || cell != size {
+                    cell = size;
+                    if protocol::send(&mut out, &Request::Cell(cell))
+                        .await
+                        .is_err()
+                    {
+                        forwarding = false;
+                        continue;
                     }
-                    protocol::send(&mut out, &Request::Event(event)).await?;
                 }
             }
+            forwarding = protocol::send(&mut out, &Request::Event(event))
+                .await
+                .is_ok();
         };
     }
 }

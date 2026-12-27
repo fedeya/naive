@@ -99,6 +99,9 @@ local function fixture(files)
     api.options = opts
     for pattern, answer in pairs(api.answers) do
       if line:find(pattern, 1, true) then
+        if answer.lines then
+          opts.on_stderr(answer.lines)
+        end
         return answer
       end
     end
@@ -142,6 +145,24 @@ t.it("pairs once and then opens the computer by name", function()
   t.eq({ 3, 1 }, { #app.ran, #app.prompts })
   t.eq("connect work", app.remote.complete("wo")[1].text)
   t.eq("Pair with this address", app.remote.complete("other")[1].detail)
+end)
+
+t.it("uses the invitation port independently of the local sharing port", function()
+  local app = fixture()
+  app.remote.setup { port = 9000 }
+  app.code = "aaaa bbbb"
+  app.remote.connect("work.example.ts.net")
+  t.eq(4281, app.remote.computers()[1].port)
+  app.remote.connect("desk:4321")
+  t.eq(4321, app.remote.computers()[1].port)
+end)
+
+t.it("shows the reason a nested client could not connect", function()
+  local app = fixture()
+  app.code = "aaaa bbbb"
+  app.answers["connect -- work"] = { code = 1, lines = { "naive: This computer is no longer paired" } }
+  app.remote.connect("work")
+  t.eq("This computer is no longer paired", app.notices[1])
 end)
 
 t.it("keeps names unique and recognizes a computer that paired again", function()

@@ -26,7 +26,8 @@ local ui = naive.ui
 
 ---@class Naive.Remote
 local M = {}
-local options = { transport = "tailscale", port = 4281, name = nil }
+local default_port = 4281
+local options = { transport = "tailscale", port = default_port, name = nil }
 local kinds = { transport = "string", port = "number", name = "string" }
 ---@type table<string, Naive.RemoteTransport>
 local transports = {}
@@ -128,9 +129,20 @@ local function open(computer)
   table.insert(command, "connect")
   table.insert(command, "--")
   table.insert(command, computer.name)
-  local result = naive.system(command, { cwd = ".", foreground = true })
+  local reason
+  local result = naive.system(command, {
+    cwd = ".",
+    foreground = true,
+    on_stderr = function(lines)
+      for _, line in ipairs(lines) do
+        if line:find("%S") then
+          reason = line:gsub("^naive: ", "")
+        end
+      end
+    end,
+  })
   if result.error or result.code ~= 0 then
-    fail(result.error or "Disconnected from " .. computer.name)
+    fail(result.error or reason or "Disconnected from " .. computer.name)
   end
 end
 
@@ -193,7 +205,7 @@ local function parse(text)
   return {
     transport = name,
     address = address or rest,
-    port = tonumber(port) or options.port,
+    port = tonumber(port) or default_port,
     label = address or rest,
   }
 end
@@ -270,7 +282,7 @@ local function choose()
         items[#items + 1] = {
           label = host.name,
           detail = "not paired" .. offline,
-          host = { transport = options.transport, address = host.address, port = options.port, label = host.name },
+          host = { transport = options.transport, address = host.address, port = default_port, label = host.name },
         }
       end
     end
@@ -490,7 +502,7 @@ local function share(name, port)
   if type(result) ~= "string" then
     error("transport " .. name .. " returned no address", 0)
   end
-  address = (name == "tailscale" and "" or name .. ":") .. result .. (port == 4281 and "" or ":" .. port)
+  address = (name == "tailscale" and "" or name .. ":") .. result .. (port == default_port and "" or ":" .. port)
 end
 
 local function issue()

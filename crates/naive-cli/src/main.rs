@@ -86,7 +86,7 @@ async fn standalone(source: config::Source, restart: Option<String>) -> io::Resu
             server::Listener::Once(Some(server)),
             processes
         ),
-        attach::attach(client, jobs),
+        attach::attach(client, jobs, std::future::pending()),
     );
     ended?;
     match farewell? {

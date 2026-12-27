@@ -27,9 +27,15 @@ function M.key(session)
   return scratch(session.root) and "" or session.root
 end
 
+if naive.role ~= "client" then
+  naive.bridge.handle("naive.projects.scratch", function()
+    return naive.fs.tempdir(naive.paths.data(), prefix)
+  end)
+end
+
 ---Give a standalone conversation a persistent directory of its own.
 function M.scratch(backend, options)
-  local path, reason = naive.fs.tempdir(naive.paths.data(), prefix)
+  local path, reason = naive.bridge.call("naive.projects.scratch")
   if not path then return naive.notify("Cannot create scratch directory · " .. reason) end
   naive.sessions.create({ cwd = path, backend = backend, options = options })
 end

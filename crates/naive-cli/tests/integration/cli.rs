@@ -770,6 +770,63 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn interrupting_a_dial_returns_to_the_local_workspace() {
+        let laptop = Agent::new();
+        laptop.configure(r#"
+            naive.remote.register("stall", {
+              share=function() return "desk" end,
+              connect=function()
+                return {command={"sh","-c","echo dialing >/dev/tty; exec sleep 30"}}
+              end
+            })
+            naive.remote.computers=function()
+              return {{name="Slow",transport="stall",address="desk",port=4281,key=string.rep("ab",32)}}
+            end
+        "#);
+        let mut client = laptop.open();
+        client.open_project();
+        client.send("\x03");
+        client.wait("NORMAL");
+        client.send(":connect Slow\r");
+        client.wait("dialing");
+        let interrupt = Instant::now();
+        client.send("\x03");
+        client.wait("NORMAL");
+        assert!(interrupt.elapsed() < Duration::from_secs(10));
+        client.send("i");
+        client.wait("INSERT");
+    }
+
+    #[test]
+    fn cancelling_foreground_jobs_ends_descendants() {
+        let agent = Agent::new();
+        agent.configure(
+            r#"
+            naive.on_client(function()
+              local argv={"sh","-c","trap 'wait; exit' TERM; sleep 30 & echo descendant-$!; wait"}
+              naive.commands.add("expire",function()
+                naive.system(argv,{foreground=true,timeout=1000})
+              end,"Time out a foreground job")
+              naive.commands.add("cancel",function()
+                local job=naive.system(argv,{foreground=true},function() end)
+                naive.defer(1000,function() job:kill() end)
+              end,"Cancel a foreground job")
+            end)
+        "#,
+        );
+        let mut client = agent.open();
+        client.open_project();
+        client.send("\x03");
+        client.wait("NORMAL");
+        for command in [":expire\r", ":cancel\r"] {
+            client.send(command);
+            let pid = Agent::pid(&client, "descendant-");
+            client.wait("NORMAL");
+            Agent::ends(&pid);
+        }
+    }
+
+    #[test]
     fn encrypted_workspace_keeps_views_independent_and_revokes_live_clients() {
         let host = Agent::new();
         let laptop = Agent::new();
@@ -873,6 +930,23 @@ exec /bin/sh -c "$4"
         wait_visible(&remote, &mut remote_grid, "answered-privatedraft");
         remote.send("\x03");
         wait_visible(&remote, &mut remote_grid, "NORMAL");
+        remote.send(":scratch\r");
+        wait_visible(&remote, &mut remote_grid, "INSERT");
+        let scratch = |agent: &Agent| {
+            fs::read_dir(agent.dir().join("data"))
+                .unwrap()
+                .any(|entry| {
+                    entry
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".naive-scratch-")
+                })
+        };
+        assert!(scratch(&host));
+        assert!(!scratch(&laptop));
+        remote.send("\x03");
+        wait_visible(&remote, &mut remote_grid, "NORMAL");
         remote.send(":quit\r");
         assert!(remote.child.wait().unwrap().success());
         let mut again = connect();
@@ -889,16 +963,39 @@ exec /bin/sh -c "$4"
         wait_visible(&nested, &mut nested_grid, "Write a message");
         nested.send("\x03");
         wait_visible(&nested, &mut nested_grid, "NORMAL");
-        nested.send(":connect Office\r");
-        nested_grid = screen();
-        wait_visible(&nested, &mut nested_grid, "NORMAL");
-        nested.send(":scope\r");
-        wait_visible(&nested, &mut nested_grid, "scope-true-");
+        let enter = |nested: &mut Terminal| {
+            nested.send(":connect Office\r");
+            let mut grid = screen();
+            wait_visible(nested, &mut grid, "NORMAL");
+            nested.send(":scope\r");
+            wait_visible(nested, &mut grid, "scope-true-");
+        };
+        let back = |nested: &mut Terminal| {
+            let mut grid = screen();
+            wait_visible(nested, &mut grid, "NORMAL");
+            nested.send(":scope\r");
+            wait_visible(nested, &mut grid, "scope-false-");
+        };
+        enter(&mut nested);
         nested.send(":quit\r");
-        nested_grid = screen();
-        wait_visible(&nested, &mut nested_grid, "NORMAL");
-        nested.send(":scope\r");
-        wait_visible(&nested, &mut nested_grid, "scope-false-");
+        back(&mut nested);
+        enter(&mut nested);
+        let mut control = laptop.open();
+        control.wait("NORMAL");
+        control.send(":restart\r");
+        back(&mut nested);
+        enter(&mut nested);
+        laptop.stop(true);
+        assert!(nested.child.wait().unwrap().success());
+        use nix::sys::termios::LocalFlags;
+        let flags = nested._master.get_termios().unwrap().local_flags;
+        assert!(
+            flags.contains(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG),
+            "{flags:?}"
+        );
+        let cleanup: Vec<_> = nested.output.iter().flatten().collect();
+        let cleanup = String::from_utf8_lossy(&cleanup);
+        assert!(cleanup.contains("\x1b[?1049l") && cleanup.contains("\x1b[?1000l"));
         local.send(":revoke\r");
         wait_visible(&local, &mut grid, "Removed laptop");
         again.wait("Disconnected from Office");
@@ -906,6 +1003,10 @@ exec /bin/sh -c "$4"
         let mut refused = connect();
         refused.wait("no longer paired");
         assert!(!refused.child.wait().unwrap().success());
+        let mut returned = laptop.open();
+        returned.wait("NORMAL");
+        returned.send(":connect Office\r");
+        returned.wait("no longer paired");
     }
 
     #[test]

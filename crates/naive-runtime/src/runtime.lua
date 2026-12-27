@@ -345,7 +345,7 @@ local function start(command, opts, on_exit)
   opts = opts or {}
   assert(opts.stdin == nil or opts.stdin_path == nil, "choose either stdin or stdin_path")
   if opts.foreground then
-    assert(naive.role ~= "daemon" and not (opts.stdin or opts.stdin_path or opts.on_stdout or opts.on_stderr or opts.binary or opts.service), "foreground requires a local terminal and inherited streams")
+    assert(naive.role ~= "daemon" and not (opts.stdin or opts.stdin_path or opts.on_stdout or opts.binary or opts.service), "foreground requires a local terminal and inherited stdin and stdout")
   end
   processes = processes + 1
   process({

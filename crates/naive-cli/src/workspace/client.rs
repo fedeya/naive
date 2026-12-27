@@ -243,12 +243,14 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             };
         }
     };
-    tokio::select! {
-        biased;
-        result = ui => result,
-        result = crate::attach::attach(console, jobs) => result,
-        result = connection => { result?; Err(other("Naive stopped unexpectedly")) }
-    }
+    crate::attach::attach(console, jobs, async {
+        tokio::select! {
+            biased;
+            result = ui => result,
+            result = connection => { result?; Err(other("Naive stopped unexpectedly")) }
+        }
+    })
+    .await
 }
 fn register(app: &mut App, tui: &mut Tui, t: Terminal) {
     app.register_terminal(
