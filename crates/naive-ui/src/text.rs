@@ -388,6 +388,10 @@ impl TextFormat {
         markdown::logical_lines(text)
     }
 
+    pub fn markdown_lines_with_actions(text: &str, actions: &[TextAction]) -> Vec<TextRow> {
+        markdown::logical_layout(markdown::parse_events(text), actions, Some(text))
+    }
+
     /// Recover a header hidden by the record layout. Remove only the body
     /// so reference definitions and the original header offsets survive.
     pub fn markdown_table_header(text: &str) -> Option<(usize, bool, Vec<TextRow>)> {
