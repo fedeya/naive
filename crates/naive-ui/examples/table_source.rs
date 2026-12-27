@@ -87,6 +87,17 @@ fn main() {
             }
         }
     }
+    long_cell();
+}
+
+fn long_cell() {
+    let text = format!("| A |\n|---|\n| {} |", "word ".repeat(800));
+    let rows = TextFormat::markdown_lines(&text);
+    let count = rows[0].cell_positions().count();
+    let all = fastest(41, || {
+        black_box(rows[0].cell_positions().count());
+    });
+    println!("long_cell,characters={count},positions_us={all:.1}");
 }
 
 fn find(text: &str, rows: &[TextRow], width: usize) {

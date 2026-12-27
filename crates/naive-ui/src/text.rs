@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::UnicodeWidthStr;
 
 mod diff;
@@ -127,7 +127,8 @@ pub struct CellPosition {
     /// where the cell wraps. It stays at the end of the row above the break.
     pub columns: Range<usize>,
     /// Zero-based bytes. An entity is one character. The backslash of an escape
-    /// and the marks of a style or a link are not part of any.
+    /// and the marks of a style or a link are only part of a character that they
+    /// split.
     pub source: Range<usize>,
 }
 
@@ -154,25 +155,20 @@ impl CellSource {
             columns: narrow(start)?..narrow(start + glyph.cells)?,
             source: source..source.checked_add(glyph.bytes)?,
             text: narrow(text)?,
-            verbatim: glyph.text.len() == glyph.bytes as usize,
+            verbatim: glyph.verbatim,
         })
     }
 
-    /// Add what follows on the same row, if one range can describe both. A mark
-    /// without columns starts another range, because it could join the character
-    /// before it when they are measured together.
+    /// Add what follows on the same row, if one range can describe both.
     fn extend(&mut self, next: &Self) -> bool {
-        let adjacent = (self.column, self.columns.end) == (next.column, next.columns.start);
-        let follows = if self.verbatim && next.verbatim {
-            self.source.end == next.source.start && !next.columns.is_empty()
-        } else {
-            self.verbatim == next.verbatim && self.source == next.source
-        };
-        if adjacent && follows {
+        let adjacent = (self.column, self.columns.end, self.source.end)
+            == (next.column, next.columns.start, next.source.start);
+        let same = self.verbatim && next.verbatim && adjacent;
+        if same {
             self.columns.end = next.columns.end;
             self.source.end = next.source.end;
         }
-        adjacent && follows
+        same
     }
 
     /// The characters of this range, given the text of its row.
@@ -207,6 +203,13 @@ impl CellSource {
 }
 
 impl TextRow {
+    /// The characters of table cells on this row, from left to right. Read them
+    /// all with this instead of asking for every column or byte.
+    pub fn cell_positions(&self) -> impl Iterator<Item = CellPosition> + '_ {
+        let sources = self.cells.iter().flat_map(|cells| &cells.sources);
+        sources.flat_map(|source| source.characters(&self.text))
+    }
+
     /// The character of a table cell at a column of this row. None where the
     /// layout adds something, such as a border, a margin, the name of a column
     /// or the address of a link, and outside a Markdown table.
@@ -380,6 +383,7 @@ impl TextFormat {
             source: 0..text.len(),
             style: TextStyle::default(),
             added: false,
+            single: false,
         }];
         let glyphs = glyphs(&runs);
         wrap(&glyphs, width.max(1), true)
@@ -481,6 +485,8 @@ struct Run<'a> {
     style: TextStyle,
     /// The layout adds this text, even if a click on it leads to the source.
     added: bool,
+    /// Lay it out as one character, whatever its source has.
+    single: bool,
 }
 
 struct Glyph<'a> {
@@ -489,6 +495,8 @@ struct Glyph<'a> {
     source: usize,
     /// How many bytes of the source it shows.
     bytes: u32,
+    /// The source has the same text.
+    verbatim: bool,
     synthetic: bool,
     added: bool,
     style: TextStyle,
@@ -506,28 +514,88 @@ impl<'a> Glyph<'a> {
 }
 
 fn glyphs<'a>(runs: &'a [Run]) -> Vec<Glyph<'a>> {
-    runs.iter()
-        .flat_map(|run| {
-            let exact = run.text.len() == run.source.len();
-            let whole = u32::try_from(run.source.len()).unwrap_or(u32::MAX);
-            run.text.grapheme_indices(true).map(move |(at, text)| {
-                let bytes = if exact { text.len() as u32 } else { whole };
-                let text = match text {
-                    "\n" | "\r\n" => "\n",
-                    text => visible(text),
-                };
-                Glyph {
-                    text,
-                    cells: if text == "\n" { 0 } else { text.width() },
-                    source: run.source.start + if exact { at } else { 0 },
-                    bytes,
-                    synthetic: run.source.is_empty(),
-                    added: run.added,
-                    style: run.style,
-                }
-            })
+    let mut glyphs = Vec::new();
+    for run in runs {
+        let exact = run.text.len() == run.source.len();
+        let whole = u32::try_from(run.source.len()).unwrap_or(u32::MAX);
+        let glyph = |(at, source): (usize, &'a str)| {
+            let text = match source {
+                "\n" | "\r\n" => "\n",
+                text => visible(text),
+            };
+            Glyph {
+                text,
+                cells: if text == "\n" { 0 } else { text.width() },
+                source: run.source.start + if exact { at } else { 0 },
+                bytes: if exact { source.len() as u32 } else { whole },
+                verbatim: exact && !run.single && std::ptr::eq(text, source),
+                synthetic: run.source.is_empty(),
+                added: run.added,
+                style: run.style,
+            }
+        };
+        if run.single {
+            glyphs.push(glyph((0, &run.text)));
+        } else {
+            glyphs.extend(run.text.grapheme_indices(true).map(glyph));
+        }
+    }
+    glyphs
+}
+
+/// Prepare the text of a cell, so that no character is split and each one has a
+/// source of its own. An entity can show several characters, which stay together.
+/// Several events can also make one character, such as an emoji with an entity.
+fn cell_runs<'a>(source: &str, mut runs: Vec<Run<'a>>) -> Vec<Run<'a>> {
+    for run in &mut runs {
+        run.single = !run.added && source.get(run.source.clone()) != Some(&*run.text);
+    }
+    let ascii = |[a, b]: &[Run; 2]| {
+        let (before, after) = (a.text.as_bytes().last(), b.text.as_bytes().first());
+        before.is_none_or(u8::is_ascii) && after.is_none_or(u8::is_ascii)
+    };
+    if runs.array_windows().all(ascii) {
+        return runs;
+    }
+    let mut joined = Vec::with_capacity(runs.len());
+    for group in runs.chunk_by(|a, b| !a.added && !b.added) {
+        join(group, &mut joined);
+    }
+    joined
+}
+
+fn join<'a>(runs: &[Run<'a>], joined: &mut Vec<Run<'a>>) {
+    let text: String = runs.iter().map(|run| &*run.text).collect();
+    let mut end = 0;
+    let ends: Vec<_> = (runs.iter())
+        .map(|run| {
+            end += run.text.len();
+            end
         })
-        .collect()
+        .collect();
+    let whole =
+        |end: &usize| GraphemeCursor::new(*end, text.len(), true).is_boundary(&text, 0) == Ok(true);
+    if ends.iter().all(whole) {
+        return joined.extend_from_slice(runs);
+    }
+    let mut start = 0;
+    for (at, glyph) in text.grapheme_indices(true) {
+        let end = at + glyph.len();
+        let last = ends.partition_point(|other| *other < end);
+        if runs[last].single && end < ends[last] {
+            continue;
+        }
+        let first = ends.partition_point(|other| *other <= start);
+        let skipped = start + runs[first].text.len() - ends[first];
+        joined.push(Run {
+            text: text[start..end].to_owned().into(),
+            source: runs[first].source.start + skipped..runs[last].source.end - (ends[last] - end),
+            style: runs[first].style,
+            added: false,
+            single: true,
+        });
+        start = end;
+    }
 }
 
 /// Break at spaces when possible, or anywhere for code.
@@ -660,6 +728,7 @@ fn cell_source(
         let hidden = Glyph {
             text: "",
             cells: 0,
+            verbatim: false,
             ..*broken
         };
         add(&hidden, at, text);

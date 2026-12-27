@@ -42,8 +42,8 @@ fn project(html: &str, width: Option<usize>) -> HtmlRows {
     let mut reader = Reader::default();
     reader.read(&dom.document);
     let rows = match width {
-        Some(width) => markdown::layout(reader.events, width.max(1), &reader.images, false),
-        None => markdown::logical_layout(reader.events, &reader.images, false),
+        Some(width) => markdown::layout(reader.events, width.max(1), &reader.images, None),
+        None => markdown::logical_layout(reader.events, &reader.images, None),
     };
     let mut images = BTreeMap::<usize, Vec<String>>::new();
     for (index, row) in rows.iter().enumerate() {
