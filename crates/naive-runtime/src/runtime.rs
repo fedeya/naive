@@ -114,6 +114,7 @@ pub struct Runtime {
     pub(crate) float: Option<FloatSpec>,
     /// Pixels per cell of the terminal in use.
     pub(crate) cell: Option<(u16, u16)>,
+    pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
     /// Creation callbacks for conversations waiting for their directory.
     launching: HashMap<u64, Function>,
@@ -346,23 +347,7 @@ impl Runtime {
                 Ok(lines)
             })?,
         )?;
-        ui.set(
-            "image_rows",
-            lua.create_function(|lua, (source, columns, rows): (Table, u32, u32)| {
-                let image = crate::workspace::parse_thumbnail(&source, columns, rows)?;
-                let lines = lua.create_table()?;
-                for pixels in image.fit(columns, rows) {
-                    let line = lua.create_table()?;
-                    line.set("width", pixels.cells.len())?;
-                    line.set(
-                        "pixels",
-                        lua.create_any_userdata(std::sync::Arc::new(pixels))?,
-                    )?;
-                    lines.raw_push(line)?;
-                }
-                Ok(lines)
-            })?,
-        )?;
+        ui.set("image_rows", lua.create_function(image_rows)?)?;
         let diff = lua.create_table()?;
         diff.set(
             "parse",
@@ -499,6 +484,12 @@ impl Runtime {
             })?,
         )?;
         lent.set(
+            "image_cached",
+            lua.create_function(|_, key: mlua::LuaString| {
+                Ok(naive_backend::image_cached(&key.to_str()?))
+            })?,
+        )?;
+        lent.set(
             "decode_image",
             lua.create_function(naive_backend::decode_image)?,
         )?;
@@ -600,6 +591,7 @@ impl Runtime {
             next_callback: 0,
             float: None,
             cell: None,
+            had_pending_graphics: false,
             discovery: None,
             launching: HashMap::new(),
             moving: HashMap::new(),
@@ -2389,6 +2381,38 @@ fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
             }
         }
     })
+}
+
+fn image_rows(
+    lua: &Lua,
+    (source, columns, rows, cell): (Table, u32, u32, Option<Table>),
+) -> mlua::Result<Table> {
+    let mut image = crate::workspace::parse_thumbnail(&source, columns, rows)?;
+    if let Some(cell) = cell {
+        let dimension = |name: &str| {
+            cell.get::<Value>(name)?
+                .as_integer()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|&n| n > 0)
+                .ok_or_else(|| {
+                    mlua::Error::runtime(format!(
+                        "Expected cell.{name} to be an integer from 1 to 65535"
+                    ))
+                })
+        };
+        image.cell = (dimension("width")?, dimension("height")?);
+    }
+    let lines = lua.create_table()?;
+    for pixels in image.fit(columns, rows) {
+        let line = lua.create_table()?;
+        line.set("width", pixels.cells.len())?;
+        line.set(
+            "pixels",
+            lua.create_any_userdata(std::sync::Arc::new(pixels))?,
+        )?;
+        lines.raw_push(line)?;
+    }
+    Ok(lines)
 }
 
 /// Shorten by whole graphemes. The end of a path identifies it, so that side

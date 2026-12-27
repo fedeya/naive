@@ -360,6 +360,7 @@ impl Tui {
         let cell = self.screen.cell();
         workspace.set_cell(cell);
         let shared = self.screen.shares_cells();
+        let has_graphics = self.screen.has_graphics();
         for child in self.children.values_mut() {
             child.set_cell(cell, shared);
         }
@@ -418,6 +419,9 @@ impl Tui {
                 covered.append(&mut graphics);
             }
             covered.retain(graphics::Strip::keep_when_covered);
+            graphics::resolve(&mut graphics, has_graphics, |visible| {
+                workspace.resolve_graphics(app, visible);
+            });
             let shape = self.hits.cursor_shape.filter(|_| keys);
             screen::Extras {
                 terminal_keys: keys,

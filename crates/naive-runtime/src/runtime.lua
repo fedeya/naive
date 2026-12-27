@@ -156,7 +156,10 @@ function naive.clipboard.write(text)
   pending.clipboard = text
 end
 
-naive.image = {}
+naive.image = { cached = lent.image_cached }
+function lent.image_visibility(pending)
+  if naive.image.on_missing then naive.image.on_missing(pending) end
+end
 local function decoded(poll)
   local guard <close> = setmetatable({}, { __close = function() poll(true) end })
   while true do

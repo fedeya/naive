@@ -523,6 +523,32 @@ struct Upload {
     reusable: bool,
 }
 
+pub(crate) fn resolve(
+    strips: &mut Vec<Strip>,
+    enabled: bool,
+    resolve: impl FnOnce(&mut BTreeMap<String, Option<Arc<Graphic>>>),
+) {
+    let mut visible = BTreeMap::new();
+    if enabled {
+        for strip in strips.iter() {
+            if strip.image.pixels == Pixels::Pending && !strip.area.is_empty() {
+                visible.entry(strip.image.key.clone()).or_default();
+            }
+        }
+    }
+    resolve(&mut visible);
+    strips.retain_mut(|strip| {
+        if strip.image.pixels != Pixels::Pending {
+            return true;
+        }
+        let Some(Some(image)) = visible.get(&strip.image.key) else {
+            return false;
+        };
+        strip.image = Arc::clone(image);
+        true
+    });
+}
+
 impl Strip {
     pub(crate) fn keep_when_covered(&self) -> bool {
         !matches!(self.layout, Layout::Embedded { .. })
@@ -794,6 +820,7 @@ fn transmit(out: &mut Vec<u8>, id: u32, image: &Graphic) -> io::Result<()> {
         if first {
             let (width, height) = (image.width, image.height);
             match image.pixels {
+                Pixels::Pending => return Err(io::Error::other("Unresolved preview")),
                 Pixels::Png => write!(out, "a=t,t=d,f=100,")?,
                 Pixels::Rgb => write!(out, "a=t,t=d,f=24,s={width},v={height},")?,
                 Pixels::Rgba => write!(out, "a=t,t=d,f=32,s={width},v={height},")?,
@@ -812,6 +839,52 @@ fn transmit(out: &mut Vec<u8>, id: u32, image: &Graphic) -> io::Result<()> {
 mod tests {
     use super::*;
     use ghostty_vt::{RenderState, Terminal, TerminalOptions, render::ImageIterator};
+
+    #[test]
+    fn only_visible_missing_graphics_need_resolution_and_occurrences_keep_their_positions() {
+        let row = PixelRow {
+            cells: vec![[[0; 4]; 2]; 4].into(),
+            graphic: Some(Arc::new(Graphic {
+                key: "missing".into(),
+                pixels: Pixels::Pending,
+                ..Default::default()
+            })),
+            index: 0,
+            count: 1,
+            cell: (8, 16),
+        };
+        let draw = || {
+            let mut strips = Vec::new();
+            for y in [0, 2] {
+                record(&mut strips, Rect::new(0, y, 4, 1), &row);
+            }
+            strips
+        };
+        let mut hidden = draw();
+        resolve(&mut hidden, false, |pending| assert!(pending.is_empty()));
+        assert!(hidden.is_empty());
+
+        let mut first = draw();
+        resolve(&mut first, true, |pending| {
+            assert_eq!(pending.len(), 1);
+            assert!(pending["missing"].is_none());
+        });
+        assert!(first.is_empty());
+
+        let mut next = draw();
+        resolve(&mut next, true, |pending| {
+            *pending.get_mut("missing").unwrap() = Some(Arc::new(Graphic {
+                key: "missing".into(),
+                width: 32,
+                height: 16,
+                ..Default::default()
+            }));
+        });
+        assert_eq!(next.len(), 2);
+        assert!(Arc::ptr_eq(&next[0].image, &next[1].image));
+        assert_eq!((next[0].area.y, next[1].area.y), (0, 2));
+        assert_eq!(row.graphic.unwrap().pixels, Pixels::Pending);
+    }
 
     #[test]
     fn adjacent_previews_keep_independent_native_placements_after_scrolling() {

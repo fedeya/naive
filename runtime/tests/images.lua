@@ -6,6 +6,42 @@ local function reply(markdown)
   return app
 end
 
+local reader = naive.headless.new({ width = 100, height = 24, cwd = ".", cell = { 9, 18 } })
+reader:open("screens")
+reader:lua([[
+  missing = {}
+  naive.image.on_missing = function(rows) missing = rows end
+  naive.transcript.bodies.message = function()
+    local entries = {}
+    for index = 1, 129 do
+      local image = {
+        graphic = tostring(index), width = 1500, height = 4,
+        columns = 1, rows = 1, rgba = "AAAA/w==",
+      }
+      entries[index] = { offset = index, thumbnail = image }
+    end
+    return { format = "markdown", images = entries, columns = 88, rows = 22 }
+  end
+]])
+reader:submit("Inspect")
+reader:notify("reply", { session = 1, text = ("a"):rep(129) .. " ![Before](one%20shot.png)" })
+reader:lua('assert(missing["129"] and missing["1"] == nil)')
+reader:feed("<Esc>gg")
+reader:lua('assert(missing["1"] and missing["129"] == nil)')
+reader:feed("G")
+reader:lua('assert(missing["129"] and missing["1"] == nil)')
+reader:lua([[
+  assert(missing["116"])
+  uncover = naive.ui.float { focusable = false, width = 100, height = 10, y = 0, view = naive.ui.text("Panel") }
+]])
+reader:lua('assert(missing["129"] and missing["116"] == nil)')
+reader:lua("uncover()")
+reader:lua('assert(missing["116"])')
+reader:feed("i/")
+reader:lua("assert(next(missing) == nil)")
+reader:feed("<BS>")
+reader:lua('assert(missing["116"] and missing["129"])')
+
 local app = reply("![Before](one%20shot.png)\n\n[After](two.PNG)\n\nDone")
 local screen = app:screen()
 local first = assert(screen:find("Before"))
@@ -305,6 +341,30 @@ strip:feed("1j")
 assert(layer(strip).source[2] == 1940)
 strip:feed("0")
 assert(layer(strip).source[2] == 0)
+
+local projected = naive.headless.new({ width = 39, height = 10, cell = { 10, 24 } })
+projected:open("/work/example")
+projected:lua([[
+  local gif = "GIF89a\1\0\1\0\128\0\0\0\0\0\255\255\255,\0\0\0\0\1\0\1\0\0\2\2D\1\0;"
+  naive.defer(0, function()
+    local image = assert(naive.image.decode(gif))
+    local lines = naive.ui.image_rows(image, 39, 10, { width = 10, height = 24 })
+    naive.ui.root(function()
+      return naive.ui.list {
+        key = "preview", items = { { id = "image" } }, row_height = #lines,
+        render = function() return lines end,
+        on_activate = function() end,
+      }
+    end)
+  end)
+]])
+for _ = 1, 100 do
+  projected:wait(10)
+  local _, layers = projected:native()
+  if layers[1] then break end
+end
+local placement = layer(projected)
+assert(placement.destination[3] == 240 and placement.destination[4] == 240, projected:screen())
 
 local pair = naive.headless.new({ width = 40, height = 8 })
 pair:open("/work/example")
