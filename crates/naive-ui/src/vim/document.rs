@@ -72,8 +72,20 @@ impl Located<'_> {
     }
 }
 
+pub type CellInterval = (Range<usize>, Range<usize>);
+
+#[derive(Default)]
+struct Mapping {
+    rows: Vec<std::rc::Rc<[CellInterval]>>,
+    positions: Vec<Option<usize>>,
+    first: Vec<usize>,
+    fallback: Vec<usize>,
+}
+
 #[derive(Default)]
 pub struct Document {
+    mapping: Option<Box<Mapping>>,
+    has_mapping: bool,
     segments: Vec<Segment>,
     line_count: usize,
     row_count: usize,
@@ -85,6 +97,39 @@ pub struct Document {
 }
 
 impl Source for Document {
+    fn cursor_step(&self, p: usize, forward: bool) -> usize {
+        let step = |at| {
+            if forward {
+                self.after(at)
+            } else {
+                self.before(at)
+            }
+        };
+        let mut next = step(p);
+        if self.has_mapping {
+            let line = self.line(p);
+            while next > line.base && next < line.end() && self.separator(&line, next) {
+                next = step(next);
+            }
+        }
+        next
+    }
+
+    fn normal(&self, p: usize) -> usize {
+        let line = self.line(p);
+        let mut at = p;
+        if self.has_mapping {
+            while at < line.end() && self.separator(&line, at) {
+                at += 1
+            }
+        }
+        if at == line.end() && at > line.base {
+            self.cursor_step(at, false)
+        } else {
+            at
+        }
+    }
+
     fn visual_end(&self, at: usize) -> usize {
         if self.line(at).media.is_some() {
             at
@@ -123,7 +168,7 @@ impl Source for Document {
                 } else {
                     (line, last, self.line_start(i))
                 };
-                let next = if target.ends_with("down") {
+                let mut next = if target.ends_with("down") {
                     (index + n).min(max)
                 } else {
                     index.saturating_sub(n)
@@ -131,11 +176,40 @@ impl Source for Document {
                 if next == index {
                     return None;
                 }
-                let col = goal
-                    .filter(|g| g.0 == display)
-                    .map_or_else(|| self.line(i).col(i) - self.line(i).col(origin), |g| g.1);
+                let col = goal.filter(|g| g.0 == display).map_or_else(
+                    || {
+                        if display && let Some(cells) = self.mapped_cells(index) {
+                            cells
+                                .iter()
+                                .find(|(_, b)| b.contains(&(i - origin)))
+                                .map_or(0, |(cols, _)| cols.start)
+                        } else {
+                            self.line(i).col(i) - self.line(i).col(origin)
+                        }
+                    },
+                    |g| g.1,
+                );
                 c.goal = Some((display, col));
                 if display {
+                    while let Some(cells) = self.mapped_cells(next) {
+                        if let Some((_, bytes)) = cells
+                            .iter()
+                            .filter(|(cols, _)| !cols.is_empty())
+                            .min_by_key(|(cols, _)| {
+                                cols.start
+                                    .saturating_sub(col)
+                                    .max((col + 1).saturating_sub(cols.end))
+                            })
+                        {
+                            c.display_row = Some(next);
+                            return self.checked_offset(next, bytes.start);
+                        }
+                        next = if target.ends_with("down") {
+                            (next < max).then_some(next + 1)?
+                        } else {
+                            next.checked_sub(1)?
+                        };
+                    }
                     c.display_row = Some(next);
                     let r = self.range(next);
                     let l = self.line(r.start);
@@ -200,6 +274,22 @@ impl Source for Document {
 }
 
 impl Document {
+    fn separator(&self, line: &Located<'_>, at: usize) -> bool {
+        if line.text.as_bytes().get(at - line.base) != Some(&b'\t') {
+            return false;
+        }
+        let mapping = if self.segments.is_empty() {
+            &self.mapping
+        } else {
+            &self.segments[self.segments.partition_point(|s| s.byte <= at) - 1]
+                .index
+                .mapping
+        };
+        mapping
+            .as_ref()
+            .is_some_and(|m| m.positions[at - line.shift].is_none())
+    }
+
     pub fn append(&mut self, text: String, width: usize) -> Vec<(usize, String)> {
         self.append_wrapped(text, width, false)
     }
@@ -264,6 +354,63 @@ impl Document {
         rows
     }
 
+    /// Append a logical line of a mapped block. Each visual row can visit
+    /// several disjoint line-relative byte ranges, in any display order.
+    /// A position with no visible cells uses the fallback row within this line.
+    pub fn append_mapped(&mut self, text: String, rows: Vec<Vec<CellInterval>>, fallback: usize) {
+        assert!(fallback < rows.len() && self.segments.is_empty());
+        let base = self.lines.last().map_or(0, |l| l.end() + 1);
+        self.has_mapping = true;
+        let mapping = self.mapping.get_or_insert_with(Default::default);
+        assert_eq!(mapping.rows.len(), self.rows.len());
+        mapping.first.push(self.rows.len());
+        mapping.fallback.push(self.rows.len() + fallback);
+        mapping.positions.resize(base + text.len() + 1, None);
+        for cells in rows {
+            for (_, bytes) in &cells {
+                mapping.positions[base + bytes.start] = Some(self.rows.len());
+            }
+            self.rows.push(base..base + text.len());
+            mapping.rows.push(cells.into());
+        }
+        let mut col = 0;
+        let mut stops = Vec::new();
+        for (byte, g) in text.grapheme_indices(true) {
+            stops.push((base + byte, col));
+            col += g.width().max(1);
+        }
+        self.bytes = base + text.len();
+        stops.push((self.bytes, col));
+        self.lines.push(Line {
+            base,
+            text: Arc::new(text),
+            stops,
+            media: None,
+        });
+        self.line_count = self.lines.len();
+        self.row_count = self.rows.len();
+    }
+
+    pub fn mapped_cells(&self, row: usize) -> Option<&std::rc::Rc<[CellInterval]>> {
+        if !self.has_mapping {
+            return None;
+        }
+        if self.segments.is_empty() {
+            return Some(&self.mapping.as_ref()?.rows[row]);
+        }
+        let (i, start, _) = self.segment(row);
+        self.segments[i].index.mapped_cells(row - start)
+    }
+
+    pub fn selected_bytes(&self, row: usize, sel: &Selection) -> Option<Range<usize>> {
+        let line = self.line(self.range(row).start);
+        if line.end() < sel.span.start || line.base > sel.span.end {
+            return None;
+        }
+        let part = self.slice(&line, sel);
+        Some(part.start - line.base..part.end - line.base)
+    }
+
     pub fn append_media(&mut self, alt: Arc<str>, height: usize) {
         assert!(height > 0 && self.segments.is_empty());
         let base = self.lines.last().map_or(0, |l| l.end() + 1);
@@ -284,6 +431,9 @@ impl Document {
         let line = other.lines.get(number)?;
         let base = self.lines.last().map_or(0, |l| l.end() + 1);
         let shift = |offset: usize| base + (offset - line.base);
+        if other.mapping.is_some() || self.mapping.is_some() {
+            return None;
+        }
         let first = other.row(line.base);
         let last = other.rows.partition_point(|r| r.start <= line.end()) - 1;
         self.rows.extend(
@@ -318,6 +468,7 @@ impl Document {
             doc.bytes = byte + index.bytes;
             doc.line_count += index.line_count;
             doc.row_count += index.row_count;
+            doc.has_mapping |= index.has_mapping;
             doc.segments.push(Segment {
                 byte,
                 line,
@@ -337,6 +488,13 @@ impl Document {
         self.logical(n).line.text.as_str()
     }
     pub fn first_row(&self, n: usize) -> usize {
+        if !self.segments.is_empty() {
+            let s = &self.segments[self.segments.partition_point(|s| s.line <= n) - 1];
+            return s.row + s.index.first_row(n - s.line);
+        }
+        if let Some(m) = &self.mapping {
+            return m.first[n];
+        }
         self.row(self.logical(n).base)
     }
     pub fn line_number(&self, row: usize) -> usize {
@@ -373,7 +531,10 @@ impl Document {
         let r = &s.index.rows[n - row];
         s.byte + r.start..s.byte + r.end
     }
-    pub fn cells(&self, row: usize) -> Vec<(Range<usize>, Range<usize>)> {
+    pub fn cells(&self, row: usize) -> Vec<CellInterval> {
+        if let Some(cells) = self.mapped_cells(row) {
+            return cells.to_vec();
+        }
         let r = self.range(row);
         let l = self.line(r.start);
         let x = l.col(r.start);
@@ -399,6 +560,9 @@ impl Document {
             let s = &self.segments[self.segments.partition_point(|s| s.byte <= p) - 1];
             return s.row + s.index.row(p - s.byte);
         }
+        if let Some(m) = &self.mapping {
+            return m.positions[p].unwrap_or_else(|| m.fallback[self.number(p)]);
+        }
         let last = self.rows.partition_point(|r| r.start <= p) - 1;
         if self.rows[last].is_empty() && last > 0 && self.rows[last - 1].start == p {
             self.rows.partition_point(|r| r.start < p)
@@ -413,6 +577,12 @@ impl Document {
     pub fn row_column(&self, row: usize, byte: usize) -> Option<usize> {
         if row >= self.row_count {
             return None;
+        }
+        if let Some(cells) = self.mapped_cells(row) {
+            return cells
+                .iter()
+                .find(|(_, b)| b.start == byte)
+                .map(|(cols, _)| cols.start);
         }
         let r = self.range(row);
         let line = self.line(r.start);
@@ -563,6 +733,39 @@ mod tests {
         ModalAction {
             target: Target::Primitive(name.into()),
             ..ModalAction::new(Op::Move)
+        }
+    }
+
+    #[test]
+    fn mapped_rows_keep_logical_order_across_interleaved_wraps() {
+        let mut block = Document::default();
+        block.append_mapped(
+            "ab\t界c".into(),
+            vec![
+                vec![],
+                vec![(2..3, 0..1), (6..8, 3..6)],
+                vec![(2..3, 1..2), (6..7, 6..7)],
+            ],
+            1,
+        );
+        let mut intro = Document::default();
+        intro.append("x".into(), 10);
+        let doc = Document::joined([intro, block].into_iter().map(std::rc::Rc::new));
+        assert_eq!(doc.first_row(1), 1);
+        assert_eq!(doc.position(5), (2, 3));
+        assert_eq!(doc.position(3), (3, 1));
+        assert_eq!(doc.row_column(2, 3), Some(6));
+        assert_eq!(doc.row_column(2, 1), None);
+        let selection = doc.visual(5, 3, Shape::Character);
+        assert_eq!(doc.copy(&selection), "b\t界");
+        assert_eq!(doc.selected_bytes(2, &selection), Some(1..6));
+        let mut c = Cursor {
+            at: 5,
+            ..Default::default()
+        };
+        for (key, want) in [("left", 3), ("right", 5), ("row_down", 8), ("row_up", 5)] {
+            doc.resolve(&mut c, &command(key)).unwrap();
+            assert_eq!(c.at, want);
         }
     }
 

@@ -206,8 +206,20 @@ impl TextRow {
     /// The characters of table cells on this row, from left to right. Read them
     /// all with this instead of asking for every column or byte.
     pub fn cell_positions(&self) -> impl Iterator<Item = CellPosition> + '_ {
+        self.cell_positions_with_offsets().map(|(pos, _)| pos)
+    }
+
+    /// Byte starts in the rendered row disambiguate zero-width marks after
+    /// added text, such as the destination of a link.
+    pub fn cell_positions_with_offsets(&self) -> impl Iterator<Item = (CellPosition, usize)> + '_ {
         let sources = self.cells.iter().flat_map(|cells| &cells.sources);
-        sources.flat_map(|source| source.characters(&self.text))
+        sources.flat_map(|source| {
+            source.characters(&self.text).map(move |pos| {
+                let offset =
+                    source.text as usize + (pos.source.start - source.source.start as usize);
+                (pos, offset)
+            })
+        })
     }
 
     /// The character of a table cell at a column of this row. None where the
@@ -350,6 +362,24 @@ impl TextFormat {
     /// structural decorations separate until it mounts the document.
     pub fn markdown_lines(text: &str) -> Vec<TextRow> {
         markdown::logical_lines(text)
+    }
+
+    /// Recover a header hidden by the record layout. Remove only the body
+    /// so reference definitions and the original header offsets survive.
+    pub fn markdown_table_header(text: &str) -> Option<(usize, bool, Vec<TextRow>)> {
+        use pulldown_cmark::{Event, Options, Parser, Tag};
+        let mut events = Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter();
+        let (columns, table) = events.find_map(|(event, range)| match event {
+            Event::Start(Tag::Table(columns)) => Some((columns.len(), range)),
+            _ => None,
+        })?;
+        let body = events
+            .find_map(|(event, range)| {
+                matches!(event, Event::Start(Tag::TableRow)).then_some(range.start)
+            })
+            .unwrap_or(table.end);
+        let header = [&text[..body], &text[table.end..]].concat();
+        Some((columns, body < table.end, Self::markdown_lines(&header)))
     }
 
     pub fn markdown_tail(

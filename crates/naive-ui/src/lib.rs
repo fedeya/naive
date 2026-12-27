@@ -327,10 +327,15 @@ pub struct DocumentRow {
     pub selection: Option<std::ops::Range<u16>>,
     pub cursor: Option<std::ops::Range<u16>>,
     pub geometry: SourceRow,
+    /// Line-relative selection for rows with disjoint intervals.
+    pub selected_bytes: Option<std::ops::Range<usize>>,
 }
 
 #[derive(Clone)]
 pub struct SourceRow {
+    /// Logical order across segments, independent of wrapping.
+    pub number: usize,
+    pub mapped: bool,
     pub generation: i64,
     pub revision: u64,
     pub item: Rc<str>,

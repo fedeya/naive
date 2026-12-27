@@ -1479,7 +1479,7 @@ end, { buffer = tests })
 naive.commands.add("results", function() naive.windows.open(tests, { float = true }) end)
 ```
 
-- Create buffers during setup or actions. The same resource instance and key return one handle. Use separate keys for different projections. `buffer:replace(items)` copies a complete ordered snapshot and returns the new `buffer.revision`. Use unique nonempty string item IDs and line IDs unique within each item. Supply at least one UTF-8 line per item, without line breaks. An empty item array clears the document. Validation errors leave the previous revision intact.
+- Create buffers during setup or actions. The same resource instance and key return one handle. Use separate keys for different projections. `buffer:replace(items)` copies a complete ordered snapshot and returns the new `buffer.revision`. Use unique nonempty string item IDs and line IDs unique within each item. Supply at least one UTF-8 line without line breaks or a Markdown table per item. An empty item array clears the document. Validation errors leave the previous revision intact.
 - Compose `ui.document { key = "body", buffer = tests }` in a root or window. Normal sizing options apply. The host, local key and buffer identify a reader. Use distinct keys for simultaneous mounts. Hidden windows retain their readers. A covered screen or a failed render revokes published actions and selections but keeps reader state. Removing a slot from a successfully drawn host or closing the host releases its readers, including other projections previously shown there. A named resource disposes after its last owner releases it. Reopening its URI creates fresh handles.
 - `naive.windows.open(buffer, opts)` queues a new window. Its provider receives `win.primary`. Change the primary document with `naive.windows.set_resource(id, buffer)`. Switching between projections of the same resource keeps the window and restores each reader on return.
 - Use `naive.windows.place(id, opts)` to move a live window. Choose one of `float = true`, `maximized = true`, `split = "right"` or `split = "down"`. Maximizing fills the group. Docking uses the parent divider and needs a sibling. A float needs an existing window in the group and cannot open with `tab` or `replace`.
@@ -1487,6 +1487,23 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - Click a row to focus it or use panel navigation. Plain `j` and `k` step by logical line. `za` folds an item to its first line in one reader. Wrapped rows carry item, line and zero-based source byte offsets. Reflow resolves cursor, anchor and viewport separately. A missing endpoint cancels selection. The wheel moves the viewport, keeping both visual endpoints even offscreen. In normal mode it brings the cursor into the visible range.
 - Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>` or `<Tab>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
+
+**Markdown tables.** A report or a conversation can place a table between ordinary items. Supply one complete Markdown table in place of `lines`. While streaming, send incomplete tables as `lines` until the table is complete. Update the item through the same `replace` or `patch` call. A table can have a `parent`. Put fold controls, gutters and previews on that parent.
+
+```lua
+local results = naive.buffers.get_or_create(report, "results")
+results:replace {
+  { id = "summary", markdown_table = [[| Name | Notes |
+| --- | --- |
+| Parser | See [guide](https://example.org/guide) |
+| Layout | Ready |]] },
+}
+```
+
+- Mount with `ui.document { key = "results", buffer = results }`. Each reader lays out the same item at its own width. Rust uses the Markdown formatter's cell intervals for drawing, motions and mouse hits. Replacing an unchanged table or updating a sibling reuses its layout.
+- Each table row is a logical line. Its ID is a decimal string starting at `"1"` for the header. The alignment rule has no line. `j` and `k` move between logical rows. `h` and `l` skip the separators between cells.
+- `byte` indexes the clean UTF-8 line used by slices and yanks. Tabs separate cells, including empty ones. A newline separates rows. On a cell character, `source_byte` gives the zero-based byte of that character in the original Markdown block. It stays stable through reflow. The list layout reserves a blank row for the hidden header and retains a header cursor there without painting it over a repeated label.
+- Dragging and characterwise visual selection use the same logical endpoints. Borders, padding, repeated labels and appended link addresses have no source intervals. Dragging entirely on those decorations leaves the clipboard unchanged.
 
 **Styled outlines.** A report can keep one snapshot for readers of different widths. The transient list builder shares expansion state and has no source positions. Plain document lines alone cannot express groups of independently actionable items or keep markers out of a selection.
 

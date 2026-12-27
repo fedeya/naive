@@ -116,7 +116,7 @@ return function(lent, entry_for)
   end
 
   local function position(row)
-    if row then return { item = row.item, line = row.line, byte = row.byte } end
+    if row then return { item = row.item, line = row.line, byte = row.byte, source_byte = row.source_byte } end
   end
 
   local function copy(view, rows)
@@ -124,7 +124,7 @@ return function(lent, entry_for)
     for _, row in ipairs(rows) do
       if previous and (previous.item ~= row.item or previous.line ~= row.line) then text[#text + 1] = "\n" end
       local source = view:line(row.number).text
-      if row.row_index then
+      if row.row_index or row.mapped then
         if not previous or previous.number ~= row.number then text[#text + 1] = source end
         previous = row
       else
