@@ -502,6 +502,9 @@ fn workspace(
                     .wrap(ratatui::widgets::Wrap { trim: false }),
                 area.inner(Margin::new(2, 0)),
             );
+        } else if id == app.panels.native_transcript() {
+            hits.interrupt = app.interrupt_target().map(Command::Interrupt);
+            emergency_history(frame, palette, app, hits, area);
         } else if id == app.panels.native_prompt() {
             let view = InputView {
                 border: true,
@@ -549,6 +552,49 @@ fn workspace(
         }
     }
     overlays
+}
+
+fn emergency_history(frame: &mut Frame, palette: &Palette, app: &App, hits: &mut Hits, area: Rect) {
+    let Some(session) = app.current() else { return };
+    let mut rows = area.rows().rev();
+    if let Some(turn) = session.active_turn()
+        && let Some(row) = rows.next()
+    {
+        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        let state = if turn.status == naive_client::Status::Sending {
+            "Sending"
+        } else {
+            "Running"
+        };
+        let label = match hits.interrupt {
+            None => state.into(),
+            Some(_) if area.width < 30 => "Ctrl-a x interrupt".into(),
+            Some(_) => format!("{state} · Ctrl-a x interrupt"),
+        };
+        let status = Line::from(vec![
+            spinner[frame.count() % spinner.len()].fg(palette.fg("accent")),
+            " ".into(),
+            label.into(),
+        ]);
+        frame.render_widget(status, row);
+        hits.redraw_after(std::time::Duration::from_millis(120));
+    }
+    let lines = session.turns.iter().rev().flat_map(|turn| {
+        let items = turn
+            .items
+            .iter()
+            .rev()
+            .flat_map(|item| item.text.lines().rev().chain(item.info.title.lines().rev()));
+        items.map(Line::from).chain(
+            turn.prompt
+                .lines()
+                .rev()
+                .map(|line| Line::from(line).fg(palette.fg("accent"))),
+        )
+    });
+    for (row, line) in rows.zip(lines) {
+        frame.render_widget(line, row);
+    }
 }
 
 fn widget(

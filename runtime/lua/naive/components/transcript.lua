@@ -24,20 +24,27 @@ return function(ctx, render)
         return
       end
       if buffer.revision == 0 then
-        naive.keymap.set("n", "<CR>", function()
+        local function open()
           require("naive.pickers").new_session()
-        end, { buffer = buffer, target = "item" })
+        end
+        for _, key in ipairs { "<CR>", "i" } do
+          naive.keymap.set("n", key, open, { buffer = buffer, target = "item" })
+        end
       end
       local lines, width = {}, widths[1]
-      for i = 1, (readers[1].height - 2) // 2 do
-        lines[i] = { id = tostring(i), text = "" }
+      local function pad(rows)
+        for i = #lines + 1, rows do
+          lines[i] = { id = tostring(i), text = "" }
+        end
       end
+      pad((readers[1].height - 2) // 2)
       local function center(text, style)
         local pad = string.rep(" ", math.max(0, (width - #text) // 2))
         lines[#lines + 1] = { id = style, spans = { ui.span(pad .. text, style) } }
       end
       center("the terminal is dead.", "muted")
       center("yet here you are.", "accent")
+      pad(readers[1].height)
       buffer:replace { { id = "welcome", lines = lines } }
       columns, height = width, readers[1].height
     end

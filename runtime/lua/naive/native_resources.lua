@@ -23,7 +23,6 @@ return function(resources)
           }, { footer = naive.transcript.footer })
         end
       end
-      win.view = nil
       return surface(win)
     end,
   })

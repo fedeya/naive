@@ -147,7 +147,7 @@
 ---@field height integer
 
 ---@class Naive.WindowLeaf: Naive.ResourceView
----@field view fun(self: Naive.WindowLeaf, document?: Naive.Node): Naive.Node Mount the provider once.
+---@field view fun(self: Naive.WindowLeaf, document?: Naive.Node): Naive.Node Render the provider once. Its renderer can bind one document of this resource.
 
 ---@alias Naive.WindowRenderer fun(win: Naive.WindowLeaf, visible: Naive.WindowLeaf[]): Naive.Node
 

@@ -129,8 +129,8 @@ fn navigation(hits: &mut Hits, panel: PanelId, area: Rect, generation: i64, sear
         panel,
         Scroll {
             area,
-            up: key("k"),
-            down: key("j"),
+            up: key("<Up>"),
+            down: key("<Down>"),
             wheel_up: wheel(-1),
             wheel_down: wheel(1),
             end: key("G"),
@@ -151,8 +151,10 @@ mod tests {
         let (_, scroll) = hits.scrolls.remove(0);
         assert_eq!(
             [scroll.up, scroll.down, scroll.end],
-            ["k", "j", "G"].map(key)
+            ["<Up>", "<Down>", "G"].map(key)
         );
+        assert!(hits.bindings.contains(&(panel, Binding::Up, key("k"))));
+        assert!(hits.bindings.contains(&(panel, Binding::Down, key("j"))));
         assert!(
             hits.bindings
                 .contains(&(panel, Binding::FirstBlock, key("gg")))

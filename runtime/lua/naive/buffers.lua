@@ -30,7 +30,6 @@ return function(lent, entry_for)
   keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
   keys.motions.za = "fold"
   keys.motions["<Down>"], keys.motions["<Up>"] = "row_down", "row_up"
-  local arrows = { j = "<Down>", k = "<Up>" }
   keys.motions["<C-f>"], keys.motions["<C-b>"] = "page_down", "page_up"
   keys.motions["<C-d>"], keys.motions["<C-u>"] = "half_page_down", "half_page_up"
   keys.operators.d, keys.operators.c = "delete", "change"
@@ -645,7 +644,6 @@ return function(lent, entry_for)
 
     function frame.input(sequence, row, operator, resume, range)
       if not valid() or row and row.id ~= reader.selected then return end
-      if row then sequence = arrows[sequence] or sequence end
       if sequence == "<Esc>" then
         view:commit { highlight = false }
         ui.redraw()

@@ -209,3 +209,28 @@ fallback:lua([[
   local log = table.concat(events, ",")
   assert(log == "plugin:hidden,plugin:visible", log)
 ]])
+
+do
+  local app = naive.headless.new { width = 100, height = 24 }
+  app:open("/work/plugin")
+  app:feed("<Esc>")
+  app:lua([[
+    local ui = naive.ui
+    local resource = naive.resources.create {
+      render = function(win)
+        local doc = ui.document { key = "results", buffer = win.primary }
+        local view = win.view
+        assert(not pcall(view, win))
+        local body = win:view(doc)
+        assert(not pcall(view, win, doc))
+        assert(not pcall(view, win))
+        return ui.column { ui.text("Plugin heading", { height = 1 }), body }
+      end,
+    }
+    local buffer = naive.buffers.get_or_create(resource, "results")
+    buffer:replace { { id = "one", lines = { { id = "row", text = "Plugin result" } } } }
+    naive.windows.open(buffer, { split = "right" })
+  ]])
+  local screen = app:screen()
+  assert(screen:find("Plugin heading", 1, true) and screen:find("Plugin result", 1, true), screen)
+end

@@ -1451,7 +1451,7 @@ end)
 
 `render(win, visible)` runs once per visible window in tree order. `win:view()` calls the resource provider. Each window has a stable `id`, a `resource`, its `uri`, a `focused` flag, a local `state` table and its available `width` and `height`. The second argument lists those same windows, including `win`. The [conversation renderer](../runtime/lua/naive/defaults/conversation.lua) uses it with `ctx.last_conversation` to choose one composer for each visible session. Each leaf also reports `zoomed`, and conversations expose `following`, `cursor` and `selection_start`.
 
-Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, documents and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and draft keys remain workspace-wide. Give each session’s draft a distinct key. Use `projection` for a custom transcript projection.
+Call `win:view()` once per window to render its provider. Inside the provider’s `render(win)`, you can call `win:view(document)` once to give a document of the same resource the window’s focus identity. Calling `win:view()` recursively is an error. Surround it with ordinary rows, columns, text, documents and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and draft keys remain workspace-wide. Give each session’s draft a distinct key. Use `projection` for a custom transcript projection.
 
 Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](guide.md#conversation-splits).
 
@@ -1568,7 +1568,7 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>` or `<Tab>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
 
-**Preparing shared documents.** A live report and a conversation can both need the final viewport widths before they can queue layout. Lua cannot infer these from the outer window when a document shares a split with other widgets. Pass the same `prepare(widths, draw, views)` function on each `ui.document` mount to receive all its inner column counts once before the readers mount. Each entry of `views` contains only the mount `key` and its final `height`. Local reader motions prepare only mounts sharing the target callback when the layout and data are unchanged. A paged transcript or report can use those heights and the one-based `top_index` from `ui.document_state(key)` to prepare only the pages near its readers. Prepared items expose `line_count` before wrapping. Update the buffer there and use `draw(callback, ...)` to run projection hooks with the usual rendering restrictions. A `margin` reserves columns on either side. Use `win:view(document)` to place a document of the same resource in a native conversation slot, for example a transcript or a custom conversation outline. It retains the window's focus identity. Read `ui.document_state(win:key("body"))` for the presented buffer, whether the reader is `focused`, its cursor, anchor, top, follow state, display row count and viewport size, or nil when absent.
+**Preparing shared documents.** A live report and a conversation can both need the final viewport widths before they can queue layout. Lua cannot infer these from the outer window when a document shares a split with other widgets. Pass the same `prepare(widths, draw, views)` function on each `ui.document` mount to receive all its inner column counts once before the readers mount. Each entry of `views` contains only the mount `key` and its final `height`. Local reader motions prepare only mounts sharing the target callback when the layout and data are unchanged. A paged transcript or report can use those heights and the one-based `top_index` from `ui.document_state(key)` to prepare only the pages near its readers. Prepared items expose `line_count` before wrapping. Update the buffer there and use `draw(callback, ...)` to run projection hooks with the usual rendering restrictions. A `margin` reserves columns on either side. Read `ui.document_state(win:key("body"))` for the presented buffer, whether the reader is `focused`, its cursor, anchor, top, follow state, display row count and viewport size, or nil when absent.
 
 Use `naive.buffers.prepare_item(item)` inside `pcall` to validate and snapshot an individual item before publishing a batch. Pass the result directly to `replace`, `patch` or a resolver. Lua cannot check the native source, style and media rules itself. A conversation can recover one invalid turn and a test report can recover one invalid result without parsing the good rows twice. The snapshot retains the original content, ID and parent. The buffer still checks ordering and duplicate IDs when applying the batch. For a lazy item, prepare the resolved contents inside the callback.
 
@@ -1886,7 +1886,7 @@ local report = naive.resources.create {
   title = "Test results",
   render = function(win)
     local buffer = naive.buffers.get_or_create(win.resource, "cases")
-    return ui.document { key = "cases", buffer = buffer, prepare = function()
+    local document = ui.document { key = "cases", buffer = buffer, prepare = function()
       if buffer.revision > 0 then return end
       local items = {}
       for i, label in ipairs(cases) do
@@ -1895,6 +1895,7 @@ local report = naive.resources.create {
       buffer:replace(items)
       naive.keymap.set("n", "q", function() naive.windows.close() end, { buffer = buffer })
     end }
+    return ui.column { ui.text("Test results", { height = 1 }), win:view(document) }
   end,
 }
 
@@ -1907,7 +1908,7 @@ Keep an anonymous handle from `create` to reopen it later. For a named document,
 
 The renderer receives the window’s `id`, `resource`, `width`, `height`, `focused` flag and a private `state` table. Store shared data in a closure and per-window fields such as folds in `win.state`. Return rows or columns of text, documents and local inputs. Include a focusable widget such as `ui.document`. Widget keys are local to a window. Capture `win:key("cases")` to address that document from actions using `ui.document_state` or `ui.document_action`.
 
-Hiding a window preserves its ID, widgets and state. Closing, replacing or deleting the session retires the affected windows. An optional `on_close(id, state)` runs once per retired window. `naive.resources.states(resource)` maps window IDs to their live state tables, including hidden ones. `naive.resources.visible(resource)` reports whether any copy is visible. If composition fails, the native fallback counts the active conversation and draft as visible whenever their respective panes are shown. Plugin windows stay hidden until their views return.
+Hiding a window preserves its ID, widgets and state. Closing, replacing or deleting the session retires the affected windows. An optional `on_close(id, state)` runs once per retired window. `naive.resources.states(resource)` maps window IDs to their live state tables, including hidden ones. `naive.resources.visible(resource)` reports whether any copy is visible. If composition fails, the native fallback shows the latest lines of the active conversation as plain text and keeps the draft available. While a turn is running, it shows the status and offers `Ctrl-a x` when the provider supports interruption. The conversation and draft count as visible whenever their respective panes are shown. Plugin windows stay hidden until their views return.
 
 Subscribe once in the spec’s `setup(resource)` callback. Each subscription returns a function that removes the listener. Events run as independent deferred actions. Two visible copies share one visibility transition.
 

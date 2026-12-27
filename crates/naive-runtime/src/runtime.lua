@@ -8,7 +8,6 @@
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
----@field list fun(key: string): Naive.List?, integer?, table?
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]

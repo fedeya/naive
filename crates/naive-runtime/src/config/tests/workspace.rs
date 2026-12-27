@@ -113,7 +113,7 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
     run(
         &mut runtime,
         &mut app,
-        Command::ListKey(one, "j".into(), Some(generation)),
+        Command::ListKey(one, "<Down>".into(), Some(generation)),
     );
     runtime.compose(&mut app, 100, 16);
     assert_eq!(

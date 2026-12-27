@@ -113,13 +113,6 @@ pub struct Anchor {
 impl Anchor {
     const DISPLAY: usize = 1 << (usize::BITS - 2);
 
-    pub fn display_item(key: &str) -> usize {
-        let hash = key.bytes().fold(0xcbf29ce484222325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-        });
-        Self::DISPLAY | (hash as usize & (Self::DISPLAY - 1))
-    }
-
     pub fn is_display(self) -> bool {
         self.item & Self::DISPLAY != 0
     }
@@ -1665,11 +1658,6 @@ impl App {
 
     pub fn current(&self) -> Option<&Session> {
         self.projection.workspace.get(self.view.active?)
-    }
-
-    /// The session that Alternate would return to.
-    pub fn previous_session(&self) -> Option<SessionId> {
-        self.view.previous
     }
 
     /// A second conversation can be mounted alongside the focused one.

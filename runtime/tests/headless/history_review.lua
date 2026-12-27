@@ -5,13 +5,19 @@ local function check(name, test)
     failures[#failures + 1] = name .. " " .. tostring(why):sub(1, 240)
   end
 end
-check("welcome opens the project picker without a session", function()
-  local app = naive.headless.new { width = 90, height = 22 }
-  app:feed("<Esc>")
-  assert(app:screen():find("yet here you are.", 1, true))
-  app:feed("<CR>")
-  assert(app:screen():find("New session · Choose project", 1, true))
-end)
+for _, gesture in ipairs { "<CR>", "i", "click" } do
+  check("welcome opens the project picker with " .. gesture, function()
+    local app = naive.headless.new { width = 90, height = 22 }
+    app:feed("<Esc>")
+    assert(app:screen():find("yet here you are.", 1, true))
+    if gesture == "click" then
+      app:click(72, 18)
+    else
+      app:feed(gesture)
+    end
+    assert(app:screen():find("New session · Choose project", 1, true))
+  end)
+end
 
 local function start(setup)
   local app = naive.headless.new { width = 90, height = 30, backend = "history" }

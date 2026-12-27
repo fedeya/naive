@@ -779,6 +779,109 @@ fn activity_has_one_blank_row_above_it_when_history_fills_the_window() {
 }
 
 #[test]
+fn broken_layout_keeps_the_latest_turn_visible_and_interruptible() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect the workspace");
+    screen.confirm(run);
+    say(&mut screen, run, "Partial reply".into());
+    screen.lua("saved = naive.ui.root(); naive.ui.root(function() error('boom') end)");
+    let (hits, lines) = screen.render(80);
+    let text = lines.join("\n");
+    assert!(text.contains("Inspect the workspace"), "{text}");
+    assert!(text.contains("Partial reply"), "{text}");
+    assert!(
+        text.contains("Running") && text.contains("Ctrl-a x interrupt"),
+        "{text}"
+    );
+    assert_eq!(hits.interrupt, Some(Command::Interrupt(run)));
+    assert!(hits.redraw_at.is_some());
+    say(
+        &mut screen,
+        run,
+        format!("\n{}Latest line", "more\n".repeat(40)),
+    );
+    let text = screen.render(60).1.join("\n");
+    assert!(
+        text.contains("Latest line") && text.contains("interrupt"),
+        "{text}"
+    );
+    screen.app.update(Msg::BackendCapabilities(
+        "codex".into(),
+        naive_client::Capabilities {
+            history: true,
+            interrupt: false,
+            steer: false,
+            respond: false,
+        },
+    ));
+    let (hits, lines) = screen.render(60);
+    assert_eq!(hits.interrupt, None);
+    let text = lines.join("");
+    assert!(
+        text.contains("Running") && !text.contains("Ctrl-a x interrupt"),
+        "{text}"
+    );
+    screen.change(run, Change::Finished(Outcome::Completed));
+    let (hits, lines) = screen.render(60);
+    assert_eq!(hits.interrupt, None);
+    assert!(hits.redraw_at.is_none());
+    assert!(!lines.join("").contains("Ctrl-a x interrupt"));
+    screen.lua("naive.ui.root(saved)");
+    assert!(screen.render(80).1.join("").contains("Latest line"));
+}
+
+#[tokio::test]
+async fn broken_layout_still_routes_the_interrupt_chord() {
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(14).await;
+    let run = app.interrupt_target().unwrap();
+    runtime
+        .run_action(
+            &mut app,
+            "naive.eval",
+            "run",
+            "naive.ui.root(function() error('boom') end)",
+        )
+        .unwrap();
+    tui.draw(&mut app, &mut runtime);
+    send(Event::Key(KeyEvent::new(
+        KeyCode::Char('a'),
+        KeyModifiers::CONTROL,
+    )));
+    send(Event::Key(KeyCode::Char('x').into()));
+    let command = tui.next_command(&mut app).await.unwrap();
+    let update = runtime.update(&mut app, Msg::Command(command));
+    assert_eq!(update.effect, Effect::Agent(Action::Interrupt(run)));
+}
+
+#[test]
+fn document_up_binding_uses_local_k_while_arrow_moves_one_row() {
+    let mut screen = Screen::new();
+    screen.lua(
+        r#"
+        local ui = naive.ui
+        local owner = naive.resources.create { render = function() end }
+        local buffer = naive.buffers.get_or_create(owner, "keys")
+        buffer:replace { { id = "one", lines = { { id = "a", text = "one" }, { id = "b", text = "two" } } } }
+        calls = 0
+        naive.keymap.set("n", "k", function() calls = calls + 1 end, { buffer = buffer })
+        ui.root(function() return ui.document { key = "keys", buffer = buffer } end)
+    "#,
+    );
+    let hits = screen.render(80).0;
+    screen.event(&hits, Event::Key(KeyCode::Down.into()));
+    assert_eq!(cursor_row(&mut screen.runtime, &mut screen.app, 18), 1);
+    let hits = screen.render(80).0;
+    let up = input::binding_command(&screen.app, &hits, Binding::Up).unwrap();
+    screen.runtime.update(&mut screen.app, Msg::Command(up));
+    assert_eq!(screen.lua("=calls").trim(), "1");
+    let hits = screen.render(80).0;
+    screen.event(&hits, Event::Key(KeyCode::Up.into()));
+    screen.render(80);
+    assert_eq!(screen.lua("=calls").trim(), "1");
+    assert_eq!(cursor_row(&mut screen.runtime, &mut screen.app, 18), 0);
+}
+
+#[test]
 fn spinner_shares_the_interrupt_row_and_keeps_the_draft_clear() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect");
@@ -2204,7 +2307,6 @@ fn reaching_the_end_without_scrolling_resumes_following() {
     assert!(screen.render(40).1.join("").contains("New messages"));
     assert!(anchor(&screen).is_some());
     let (hits, _) = screen.render(160);
-    screen.keys("G");
     screen.render(160);
     assert_eq!(anchor(&screen), None);
     assert!(hits.redraw_at.is_some());
