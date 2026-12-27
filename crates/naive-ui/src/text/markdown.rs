@@ -1,13 +1,14 @@
 //! Markdown for a terminal. Incomplete text renders too, because replies are
 //! painted while they arrive. The HTML formatter lays out its blocks here too.
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
 
 use super::{
-    Cells, Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, glyphs, joined, tabs, wrap,
+    Cells, Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, cell_text, glyphs, joined,
+    tabs, wrap,
 };
 
 const MARKER: TextStyle = TextStyle::tone("accent");
@@ -45,6 +46,8 @@ struct Renderer<'a> {
     writer: Writer,
     /// Where the current event starts in the source.
     at: usize,
+    /// The row and the column of the cell to draw, in a table without a box.
+    cell: Option<(usize, usize)>,
     width: usize,
     containers: Vec<Container>,
     /// The next number of each open list.
@@ -369,6 +372,7 @@ impl<'a> Renderer<'a> {
                     text: text.into(),
                     source: range,
                     style,
+                    added: false,
                 };
                 match &mut self.code {
                     Some(code) => code.runs.push(run),
@@ -384,6 +388,7 @@ impl<'a> Renderer<'a> {
                     text: text.into(),
                     source: range,
                     style,
+                    added: false,
                 });
             }
             Event::Html(text) | Event::InlineHtml(text) => {
@@ -398,12 +403,14 @@ impl<'a> Renderer<'a> {
                     text,
                     source: range,
                     style,
+                    added: false,
                 });
             }
             Event::SoftBreak | Event::HardBreak => self.runs.push(Run {
                 text: "\n".into(),
                 source: range,
                 style: TextStyle::default(),
+                added: false,
             }),
             Event::Rule => {
                 self.separate();
@@ -582,16 +589,19 @@ impl<'a> Renderer<'a> {
                             text: " (".into(),
                             source: at..at,
                             style: MUTED,
+                            added: true,
                         },
                         Run {
                             text: url.into(),
                             source: at..range.end,
                             style: MUTED,
+                            added: true,
                         },
                         Run {
                             text: ")".into(),
                             source: at..at,
                             style: MUTED,
+                            added: true,
                         },
                     ]);
                 }
@@ -718,7 +728,7 @@ impl<'a> Renderer<'a> {
                 };
             }
             let join = joined(&glyphs, range.start);
-            let line = &glyphs[range];
+            let line = &glyphs[range.clone()];
             let (prefix, prefix_cells, prefix_quoted) = if index == 0 {
                 (&first, first_cells, first_quoted)
             } else {
@@ -741,6 +751,15 @@ impl<'a> Renderer<'a> {
             row.heading = self.heading.map(|level| level as u8);
             row.join = join;
             row.map_actions(self.actions, line, prefix_cells + margin);
+            if let Some((number, column)) = self.cell {
+                let mut text = Vec::with_capacity(1);
+                cell_text(&mut text, column, &glyphs, range, prefix_cells);
+                row.cells = Some(Box::new(Cells {
+                    row: number,
+                    text,
+                    ..Default::default()
+                }));
+            }
         }
     }
 
@@ -828,7 +847,7 @@ impl<'a> Renderer<'a> {
         };
         let indent = self::cells(&rest);
         let mut start = indent + 2;
-        let columns: Vec<_> = (widths.iter())
+        let columns: Arc<[_]> = (widths.iter())
             .map(|width| {
                 let column = start..start + width;
                 start += width + 3;
@@ -838,10 +857,10 @@ impl<'a> Renderer<'a> {
         let border = |renderer: &mut Self, prefix: &[Part], line: String, row: usize| {
             renderer.push(source, prefix, [(line.as_str(), MUTED)], None);
             renderer.writer.fill();
-            renderer.writer.rows.last_mut().unwrap().cells = Some(Cells {
+            renderer.writer.rows.last_mut().unwrap().cells = Some(Box::new(Cells {
                 row,
-                columns: Vec::new(),
-            });
+                ..Default::default()
+            }));
         };
         border(self, &first, rule("┌", "┬", "┐"), 0);
         let max_pad = widths.iter().copied().max().unwrap_or(0);
@@ -854,9 +873,12 @@ impl<'a> Renderer<'a> {
                 parts.push(("│ ", MUTED));
                 let mut at = None;
                 let mut targets = Vec::new();
+                let (mut found, mut breaks) = (Vec::with_capacity(widths.len()), Vec::new());
                 for (column, width) in widths.iter().enumerate() {
                     let range = wrapped.get(column).and_then(|c| c.get(line)).cloned();
-                    let text = range.map_or(&[][..], |range| &row[column][range]);
+                    let part = range.unwrap_or_default();
+                    let cell = row.get(column).map_or(&[][..], |cell| cell);
+                    let text = &cell[part.clone()];
                     at = at.or(text.first().map(|g| g.source));
                     let space = width.saturating_sub(size(text));
                     let left = match table.alignments.get(column) {
@@ -864,8 +886,13 @@ impl<'a> Renderer<'a> {
                         Some(Alignment::Center) => space / 2,
                         _ => 0,
                     };
+                    let start = columns[column].start + left;
                     if !self.actions.is_empty() {
-                        targets.push((columns[column].start + left, text));
+                        targets.push((start, text));
+                    }
+                    if !text.is_empty() {
+                        cell_text(&mut found, column, cell, part, start);
+                        breaks.extend(tabs(text, start));
                     }
                     if left > 0 {
                         parts.push((&spaces[..left], TextStyle::default()));
@@ -887,10 +914,12 @@ impl<'a> Renderer<'a> {
                 for (offset, text) in targets {
                     drawn.map_actions(self.actions, text, offset);
                 }
-                drawn.cells = Some(Cells {
+                drawn.tabs = breaks;
+                drawn.cells = Some(Box::new(Cells {
                     row: index,
                     columns: columns.clone(),
-                });
+                    text: found,
+                }));
             }
             if index + 1 < rows.len() && (tall || (index == 0 && table.header)) {
                 border(self, &rest, rule("├", "┼", "┤"), index);
@@ -909,13 +938,20 @@ impl<'a> Renderer<'a> {
             _ => (&[][..], &table.rows[..]),
         };
         let mut at = source;
+        let header = table.rows.len() - body.len();
         for (index, row) in body.iter().enumerate() {
+            let (number, from) = (header + index, self.writer.rows.len());
             if index > 0 {
                 let (_, rest) = self.prefixes();
                 let line = "─".repeat(self.width.saturating_sub(cells(&rest)));
                 self.push(at, &rest, [(line.as_str(), MUTED)], None);
                 self.writer.fill();
+                self.writer.rows.last_mut().unwrap().cells = Some(Box::new(Cells {
+                    row: number,
+                    ..Default::default()
+                }));
             }
+            let mut empty = Vec::new();
             for (column, cell) in row.iter().enumerate() {
                 at = cell.first().map_or(at, |run| run.source.start);
                 let label = labels.get(column).into_iter().flatten().map(|run| Run {
@@ -925,6 +961,7 @@ impl<'a> Renderer<'a> {
                         bold: true,
                         ..run.style
                     },
+                    added: true,
                 });
                 let mut runs: Vec<Run> = label.collect();
                 if !runs.is_empty() {
@@ -933,12 +970,23 @@ impl<'a> Renderer<'a> {
                         text: text.into(),
                         source: at..at,
                         style: MUTED,
+                        added: true,
                     });
                 }
                 runs.extend(cell.iter().cloned());
-                if !runs.is_empty() {
+                if runs.is_empty() {
+                    cell_text(&mut empty, column, &[], 0..0, 0);
+                } else {
+                    self.cell = Some((number, column));
                     self.block(&runs, at, None);
+                    self.cell = None;
                 }
+            }
+            if let Some(cells) = (self.writer.rows[from..].last_mut())
+                .and_then(|row| row.cells.as_mut())
+                .filter(|_| !empty.is_empty())
+            {
+                cells.text.extend(empty);
             }
         }
     }
@@ -957,7 +1005,7 @@ fn cells(parts: &[Part]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        TextFormat,
+        CellText, TextFormat,
         tests::{ordered, texts},
     };
     use super::*;
@@ -1174,32 +1222,65 @@ mod tests {
                 .any(|(text, style)| text.starts_with("a long") && !style.bold)
         );
         let cells = |row: usize| rows[row].cells.clone().unwrap();
-        let columns = vec![2..10, 13..18];
         assert_eq!((cells(0).row, cells(2).row, cells(5).row), (0, 0, 1));
-        assert!(
-            [0, 2, 5, 7]
-                .iter()
-                .all(|row| cells(*row).columns.is_empty())
-        );
-        assert_eq!(
-            cells(3),
-            Cells {
-                row: 1,
-                columns: columns.clone()
-            }
-        );
-        assert_eq!(
-            cells(4),
-            Cells {
-                row: 1,
-                columns: columns.clone()
-            }
-        );
-        assert_eq!(cells(6), Cells { row: 2, columns });
+        let border = |row: &usize| cells(*row).columns.is_empty() && cells(*row).text.is_empty();
+        assert!([0, 2, 5, 7].iter().all(border));
+        assert_eq!((cells(3).row, cells(4).row, cells(6).row), (1, 1, 2));
+        let bounds = [3, 4, 6].map(|row| cells(row).columns);
+        assert!(bounds.iter().all(|columns| **columns == [2..10, 13..18]));
+        let text = |column, columns, join: Option<&str>| CellText {
+            column,
+            columns,
+            join: join.map(Into::into),
+        };
+        assert_eq!(cells(3).text, [text(0, 2..8, None), text(1, 17..18, None)]);
+        assert_eq!(cells(4).text, [text(0, 2..6, Some(" "))]);
         assert_eq!(
             texts(&render("- | a | b |\n  |:-:|---|", 20)),
             ["• ┌───┬───┐", "  │ a │ b │", "  └───┴───┘"]
         );
+    }
+
+    /// The text of the cells is the same in a box and in a list. The rows know
+    /// which part of them is a label or an address.
+    #[test]
+    fn cells_have_the_same_text_in_a_box_and_in_a_list() {
+        let text = "| Name | Notes |\n|---|--:|\n\
+            | alpha | see [the docs](https://example.com/a/long/page) and  more |\n\
+            | | superlongidentifierhere<br>next |\n| x\\|y &amp; `code` | |\n";
+        let expected = [
+            ((1, 0), "alpha"),
+            ((1, 1), "see the docs and  more"),
+            ((2, 0), ""),
+            ((2, 1), "superlongidentifierhere\nnext"),
+            ((3, 0), "x|y & code"),
+            ((3, 1), ""),
+        ];
+        let mut boxes = 0;
+        for width in 5..70 {
+            let mut cells = std::collections::BTreeMap::<_, String>::new();
+            let rows = render(text, width);
+            boxes += usize::from(rows[0].text.starts_with('┌'));
+            for row in &rows {
+                let drawn = row.cells.as_ref().unwrap();
+                let mut first = std::collections::BTreeSet::new();
+                for column in 0..drawn.columns.len() {
+                    cells.entry((drawn.row, column)).or_default();
+                }
+                for part in &drawn.text {
+                    let known = cells.contains_key(&(drawn.row, part.column));
+                    let cell = cells.entry((drawn.row, part.column)).or_default();
+                    if first.insert(part.column) && known && !cell.is_empty() {
+                        cell.push_str(part.join.as_deref().unwrap_or("\n"));
+                    }
+                    let columns = row.text.chars().skip(part.columns.start);
+                    cell.extend(columns.take(part.columns.len()));
+                }
+            }
+            let body = cells.range((1, 0)..).map(|(at, text)| (*at, &**text));
+            assert_eq!(body.collect::<Vec<_>>(), expected, "{width}");
+        }
+        assert!((20..50).contains(&boxes), "{boxes}");
     }
 
     #[test]
@@ -1260,7 +1341,8 @@ mod tests {
             ("a long ", TextStyle::default()),
         ]));
         assert_eq!(rows[0].offset, text.find("a long").unwrap() + 1);
-        assert!(rows.iter().all(|row| row.cells.is_none()));
+        let columns = |row: &TextRow| row.cells.as_ref().map(|cells| cells.columns.len());
+        assert!(rows.iter().all(|row| columns(row) == Some(0)));
         assert_eq!(
             texts(&render("| Name | Count |\n|---|---|", 9)),
             ["Name", "Count"]
@@ -1481,7 +1563,7 @@ mod tests {
                 let border = row
                     .cells
                     .as_ref()
-                    .is_some_and(|cells| cells.columns.is_empty());
+                    .is_some_and(|cells| cells.columns.is_empty() && cells.text.is_empty());
                 let line = drawn.starts_with('─') && row.offset < text.find("---\n\n```").unwrap();
                 assert_eq!(
                     row.filler.is_some(),

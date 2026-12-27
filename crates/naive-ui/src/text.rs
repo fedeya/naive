@@ -1,6 +1,6 @@
 //! Turn text into styled rows. Each row remembers its byte in the source, so a
 //! reading position survives another width or another format.
-use std::{borrow::Cow, ops::Range, rc::Rc};
+use std::{borrow::Cow, ops::Range, rc::Rc, sync::Arc};
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -78,7 +78,7 @@ pub struct TextRow {
     /// of the source.
     pub join: Option<String>,
     /// Where this row draws the cells of a table.
-    pub cells: Option<Cells>,
+    pub cells: Option<Box<Cells>>,
 }
 
 /// The cells that a row of a table shows on one row of the screen.
@@ -87,9 +87,25 @@ pub struct Cells {
     /// The row of the table. A row that wraps keeps its number on every line,
     /// and a border has the number of the row before it.
     pub row: usize,
-    /// The columns of each cell without its border and margins. A border has
-    /// none.
-    pub columns: Vec<Range<usize>>,
+    /// The columns of each cell in a box, without its border and margins. A
+    /// border has none, and neither has a table drawn as a list.
+    pub columns: Arc<[Range<usize>]>,
+    /// Where this row shows text of the cells, in either layout.
+    pub text: Vec<CellText>,
+}
+
+/// Columns that show the text of one cell without a gap. The layout adds
+/// everything else, such as the name of the column, the space that aligns the
+/// text and the address of a link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellText {
+    /// The number of the cell in its row.
+    pub column: usize,
+    /// Empty if the row belongs to the cell and shows none of its text.
+    pub columns: Range<usize>,
+    /// Blanks where wrapping broke the cell before this row. None starts a line
+    /// of the source.
+    pub join: Option<String>,
 }
 
 impl TextRow {
@@ -211,6 +227,7 @@ impl TextFormat {
             text: text.into(),
             source: 0..text.len(),
             style: TextStyle::default(),
+            added: false,
         }];
         let glyphs = glyphs(&runs);
         wrap(&glyphs, width.max(1), true)
@@ -310,6 +327,8 @@ struct Run<'a> {
     text: Cow<'a, str>,
     source: Range<usize>,
     style: TextStyle,
+    /// The layout adds this text, even if a click on it leads to the source.
+    added: bool,
 }
 
 struct Glyph<'a> {
@@ -317,6 +336,7 @@ struct Glyph<'a> {
     cells: usize,
     source: usize,
     synthetic: bool,
+    added: bool,
     style: TextStyle,
 }
 
@@ -334,6 +354,7 @@ fn glyphs<'a>(runs: &'a [Run]) -> Vec<Glyph<'a>> {
                     cells: if text == "\n" { 0 } else { text.width() },
                     source: run.source.start + if exact { at } else { 0 },
                     synthetic: run.source.is_empty(),
+                    added: run.added,
                     style: run.style,
                 }
             })
@@ -375,14 +396,70 @@ fn wrap(glyphs: &[Glyph], width: usize, words: bool) -> Vec<Range<usize>> {
 /// How a row that starts at this glyph continues the previous one. Spaces at a
 /// break are invisible on screen, so the row has to remember them.
 fn joined(glyphs: &[Glyph], start: usize) -> Option<String> {
+    Some(blanks(glyphs, start)?.iter().map(blank).collect())
+}
+
+fn blanks<'a, 'b>(glyphs: &'a [Glyph<'b>], start: usize) -> Option<&'a [Glyph<'b>]> {
     let before = &glyphs[..start];
     if before.last()?.text == "\n" {
         return None;
     }
-    let blank = |glyph: &&Glyph| matches!(glyph.text, " " | TAB);
-    let first = start - before.iter().rev().take_while(blank).count();
-    let source = |glyph: &Glyph| if glyph.text == TAB { '\t' } else { ' ' };
-    Some(before[first..].iter().map(source).collect())
+    let count = before.iter().rev().take_while(|g| is_blank(g)).count();
+    Some(&before[start - count..])
+}
+
+fn is_blank(glyph: &Glyph) -> bool {
+    matches!(glyph.text, " " | TAB)
+}
+
+fn blank(glyph: &Glyph) -> char {
+    if glyph.text == TAB { '\t' } else { ' ' }
+}
+
+/// Find the text of a cell on a row that starts at this column and shows this
+/// part of the cell.
+fn cell_text(
+    text: &mut Vec<CellText>,
+    column: usize,
+    glyphs: &[Glyph],
+    part: Range<usize>,
+    mut at: usize,
+) {
+    let own = |blanks: &[Glyph]| blanks.iter().filter(|g| !g.added).map(blank).collect();
+    let mut join = blanks(glyphs, part.start).map(own);
+    let mut line = &glyphs[part.clone()];
+    while part.end < glyphs.len()
+        && let Some((last, rest)) = line.split_last()
+        && is_blank(last)
+    {
+        line = rest;
+    }
+    let first = text.len();
+    let mut open = false;
+    for glyph in line {
+        let columns = at..at + glyph.cells;
+        at = columns.end;
+        if glyph.added {
+            open = false;
+        } else if open && let Some(last) = text.last_mut() {
+            last.columns.end = columns.end;
+        } else {
+            open = true;
+            let join = join.take();
+            text.push(CellText {
+                column,
+                columns,
+                join,
+            });
+        }
+    }
+    if text.len() == first {
+        text.push(CellText {
+            column,
+            columns: 0..0,
+            join,
+        });
+    }
 }
 
 /// Find the tabs of a row whose text starts at this column.

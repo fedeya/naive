@@ -163,6 +163,7 @@ fn run(text: &str, start: usize, style: TextStyle) -> Run<'_> {
         text: text.into(),
         source: start..start + text.len(),
         style,
+        added: false,
     }
 }
 

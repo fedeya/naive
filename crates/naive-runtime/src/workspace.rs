@@ -1195,7 +1195,11 @@ pub(super) fn option_list<'a>(
 pub(super) fn html_lines(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) -> Result<Table> {
     let lines = styled_rows(lua, &rows, width)?;
     let mut offset = 0;
-    for group in rows.chunk_by(|a, b| a.cells == b.cells) {
+    let bounds = |row: &naive_ui::TextRow| {
+        let cells = row.cells.as_ref();
+        cells.map(|cells| (cells.row, cells.columns.clone()))
+    };
+    for group in rows.chunk_by(|a, b| bounds(a) == bounds(b)) {
         let first = offset;
         offset += group.len();
         let Some(bounds) = &group[0].cells else {
@@ -1205,7 +1209,7 @@ pub(super) fn html_lines(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) 
             continue;
         }
         let cells = lua.create_table()?;
-        for range in &bounds.columns {
+        for range in bounds.columns.iter() {
             let cell = lua.create_table()?;
             cell.set("column", range.start)?;
             cell.set("width", range.len())?;
