@@ -12,11 +12,8 @@ local function connect(url, opts)
   opts.on_open = opts.on_open or function(protocol) table.insert(wire.events, { "open", protocol }) end
   opts.on_message = opts.on_message or function(data, binary) table.insert(wire.events, { data, binary }) end
   opts.on_close = function(code, reason) table.insert(wire.events, { "close", code, reason }) end
-  local real, random, at = naive.net.connect, math.random, 0
-  math.random = function()
-    at = at + 1
-    return ("the sample nonce"):byte(at)
-  end
+  local real, random = naive.net.connect, naive.crypto.random
+  naive.crypto.random = function(count) return ("the sample nonce"):sub(1, count) end
   naive.net.connect = function(address, handlers)
     wire.address, wire.handlers = address, handlers
     return {
@@ -26,7 +23,7 @@ local function connect(url, opts)
   end
   naive.defer = function(ms, callback) wire.timer = { ms, callback } end
   local ok, socket = pcall(websocket.connect, url, opts)
-  naive.net.connect, math.random = real, random
+  naive.net.connect, naive.crypto.random = real, random
   assert(ok, socket)
   wire.socket = socket
   function wire.accept(extra) wire.handlers.on_data(accepted .. (extra or "") .. "\r\n") end

@@ -58,7 +58,9 @@ const NEVER: [&str; 10] = [
     "trailer",
 ];
 
+#[derive(PartialEq)]
 struct Target {
+    generation: u64,
     url: Url,
     paths: bool,
     headers: HeaderMap,
@@ -67,10 +69,13 @@ struct Target {
     claim: Vec<HeaderName>,
     max_bytes: usize,
     timeout: Duration,
+    report: Vec<HeaderName>,
+    replace: Vec<(StatusCode, HeaderValue, Bytes)>,
 }
 
 impl Target {
-    fn parse(spec: RelaySpec) -> Result<Self, String> {
+    fn parse(mut spec: RelaySpec) -> Result<Self, String> {
+        spec.replace.sort_by_key(|answer| answer.status);
         let url = Url::parse(&spec.url).map_err(|_| "Invalid address".to_owned())?;
         if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
             return Err("The address must start with http:// or https://".into());
@@ -90,6 +95,7 @@ impl Target {
             HeaderName::try_from(name.as_str()).map_err(|_| format!("Invalid header {name}"))
         };
         Ok(Self {
+            generation: 0,
             url,
             paths: spec.paths,
             headers,
@@ -107,6 +113,24 @@ impl Target {
                 .collect::<Result<_, _>>()?,
             max_bytes: spec.max_bytes,
             timeout: spec.timeout,
+            report: spec
+                .report
+                .into_iter()
+                .map(|name| {
+                    HeaderName::try_from(name.as_str())
+                        .map_err(|_| format!("Invalid header {name}"))
+                })
+                .collect::<Result<_, _>>()?,
+            replace: spec
+                .replace
+                .into_iter()
+                .map(|answer| {
+                    let status = StatusCode::from_u16(answer.status).ok();
+                    let kind = HeaderValue::try_from(answer.content_type).ok();
+                    Some((status?, kind?, Bytes::from(answer.body)))
+                })
+                .collect::<Option<_>>()
+                .ok_or("Invalid replacement")?,
         })
     }
 
@@ -283,15 +307,20 @@ impl Relay for Relays {
         })
     }
 
-    fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String> {
-        let target = Arc::new(Target::parse(spec)?);
+    fn set(&self, id: u64, spec: RelaySpec) -> Result<u64, String> {
+        let mut target = Target::parse(spec)?;
         let mut routes = self.0.routes.lock().unwrap();
         let route = routes.get_mut(&id).ok_or("The relay is closed")?;
+        target.generation = route.target.generation;
+        if *route.target == target {
+            return Ok(target.generation);
+        }
         if route.target.url != target.url {
             route.claimed = Arc::default();
         }
-        route.target = target;
-        Ok(())
+        target.generation += 1;
+        route.target = Arc::new(target);
+        Ok(route.target.generation)
     }
 
     fn close(&self, id: u64) {
@@ -554,6 +583,7 @@ async fn forward(
         events: &shared.events,
         closed: &closed,
         result: RelayResult {
+            generation: target.generation,
             method: head.method.to_string(),
             path: target.paths.then_some(rest),
             ..RelayResult::default()
@@ -591,7 +621,13 @@ async fn forward(
         }
     };
     let status = upstream.status();
+    let reported = target.report.iter().filter_map(|name| {
+        let values = upstream.headers().get_all(name).iter();
+        let values: Vec<&str> = values.filter_map(|value| value.to_str().ok()).collect();
+        (!values.is_empty()).then(|| (name.to_string(), values.join(", ")))
+    });
     pending.result.status = Some(status.as_u16());
+    pending.result.headers = reported.collect();
     drop(pending);
     if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
         return refuse(
@@ -613,9 +649,17 @@ async fn forward(
             }
         }
     }
+    if let Some((_, kind, body)) = target.replace.iter().find(|(code, ..)| *code == status) {
+        let mut response = refuse(status, "");
+        *response.body_mut() = Either::Left(Full::new(body.clone()));
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, kind.clone());
+        return response;
+    }
     let mut headers = HeaderMap::new();
     for (name, value) in upstream.headers() {
-        if target.passes(name) {
+        if !target.report.contains(name) && target.passes(name) {
             headers.append(name, value.clone());
         }
     }

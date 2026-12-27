@@ -88,6 +88,7 @@
 ---@class Naive.ClaudeConversation
 ---@field suggest? boolean Expect one suggestion after a successful result.
 ---@field integration? Naive.AgentIntegration
+---@field connected? table<string, Naive.McpServer>
 ---@field id? string
 ---@field cwd string Where Naive last asked it to work.
 ---@field located? string Where Claude went by itself. It returns there when resumed.
@@ -110,7 +111,8 @@
 local worker = naive --[[@as Naive.Worker]]
 local activity = require("naive.backends.activity")
 local compaction = require("naive.backends.compaction")
-local ordered = require("naive.backends.servers")
+local servers = require("naive.backends.servers")
+local ordered = servers.ordered
 local private = require("naive.backends.private")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
@@ -650,6 +652,8 @@ local function connect(_, flags)
       "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio",
     }
     local integration = conversation.integration
+    conversation.connected = integration and integration.servers
+    servers.connecting(conversation.run, conversation.connected)
     local servers, env = mcp_servers(integration)
     if servers then
       table.insert(command, "--mcp-config")
@@ -714,7 +718,8 @@ local function connect(_, flags)
     local turn = conversation and conversation.turn
     if not turn or turn.run ~= run then return end
     turn.interrupted = true
-    if turn.sent then control(conversation, { subtype = "interrupt", cancel_queued = true }) end
+    if not turn.sent then return finish(conversation, "interrupted") end
+    control(conversation, { subtype = "interrupt", cancel_queued = true })
   end
 
   ---@param run Naive.Run
@@ -769,20 +774,42 @@ local function connect(_, flags)
     if conversation.process and #conversation.tasks > 0 then suggest = conversation.launch.suggest end
     conversation.suggest = run.from_draft and suggest
     local launch = options.launch(chosen, suggest)
+    local current = integration and integration.servers
+    local revised, restart = servers.changes(conversation.connected, current)
+    local function reconnect(index)
+      local name = revised[index]
+      if not name then
+        if #revised > 0 then conversation.connected = current end
+        return send(conversation)
+      end
+      run:signal { kind = "mcp_connect", name = name }
+      control(conversation, { subtype = "mcp_reconnect", serverName = name }, function(_, err)
+        if not conversation.turn or conversation.turn.run ~= run then return end
+        local reason = err and err:lower() or ""
+        if reason:match("^unknown control") or reason:match("^unsupported control")
+            or reason:match("^unknown request subtype") or reason:match("^unsupported request subtype") then
+          conversation.launch = launch
+          return conversation.process:kill()
+        end
+        reconnect(index + 1)
+      end)
+    end
     if not conversation.process then
       start(conversation, launch)
       send(conversation)
-    elseif moved or conversation.launch.key ~= launch.key then
+    elseif restart or moved or conversation.launch.key ~= launch.key then
       conversation.launch = launch
       conversation.process:kill()
     elseif conversation.mode ~= launch.mode then
+      conversation.mode = nil
       control(conversation, { subtype = "set_permission_mode", mode = launch.mode }, function(_, err)
+        if not conversation.turn or conversation.turn.run ~= run then return end
         if err then return finish(conversation, "failed", err) end
         conversation.mode = launch.mode
-        send(conversation)
+        reconnect(1)
       end)
     else
-      send(conversation)
+      reconnect(1)
     end
   end
 

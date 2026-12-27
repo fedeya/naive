@@ -132,6 +132,18 @@ pub struct RelaySpec {
     pub max_bytes: usize,
     /// How long the upstream has to start its answer.
     pub timeout: Duration,
+    /// Lowercase names of response headers whose values go into each result.
+    pub report: Vec<String>,
+    /// What the caller reads instead of the upstream's body, by status.
+    pub replace: Vec<RelayAnswer>,
+}
+
+/// The body that a relay gives its caller when the upstream answers `status`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelayAnswer {
+    pub status: u16,
+    pub content_type: String,
+    pub body: String,
 }
 
 /// Where the caller reaches a relay and the credential that it has to send.
@@ -142,9 +154,11 @@ pub struct RelayEntry {
 }
 
 /// The answer of the upstream, or why there was none. It never holds the
-/// address, a query or a header value.
+/// address or a query, and only the header values that its owner asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayResult {
+    /// Forwarding configuration generation when the request started.
+    pub generation: u64,
     /// The caller disconnected before the upstream sent response headers.
     pub cancelled: bool,
     pub method: String,
@@ -152,6 +166,8 @@ pub struct RelayResult {
     pub path: Option<String>,
     pub status: Option<u16>,
     pub error: Option<String>,
+    /// The response headers named in `report` that the upstream sent.
+    pub headers: Vec<(String, String)>,
     /// How many results of this relay were dropped since the one before.
     pub missed: u64,
 }
@@ -163,6 +179,7 @@ pub trait Relay {
     fn open(&self, id: u64, spec: RelaySpec, session: Option<usize>) -> Result<RelayEntry, String>;
     /// Replace what an open relay forwards. Its address, credential and session
     /// stay. Another `url` forgets the values that the earlier one issued.
-    fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String>;
+    /// Return the current generation, unchanged for identical settings.
+    fn set(&self, id: u64, spec: RelaySpec) -> Result<u64, String>;
     fn close(&self, id: u64);
 }

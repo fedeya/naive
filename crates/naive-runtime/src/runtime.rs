@@ -14,9 +14,9 @@ use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
     App, Binding, Command, Direction, Effect, History, HttpHead, HttpSpec, InputBuffer,
     InsertAction, ItemId, Keymap, LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec,
-    OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Relay, RelaySpec,
-    Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent, TerminalPlacement,
-    TerminalSplit, UdpSpec, UiEvent, Update, WindowAction, project_name,
+    OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Relay,
+    RelayAnswer, RelaySpec, Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent,
+    TerminalPlacement, TerminalSplit, UdpSpec, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -273,6 +273,7 @@ impl Runtime {
         api.set("str", strings)?;
         api.set("json", naive_backend::json_api(&lua)?)?;
         api.set("fs", naive_backend::fs_api(&lua)?)?;
+        api.set("crypto", crate::crypto::api(&lua)?)?;
         api.set("runtimepath", naive_backend::runtimepath::api(&lua)?)?;
         api.set(
             "traceback",
@@ -1546,10 +1547,16 @@ impl Runtime {
             NetEvent::Closed(reason) => ("close", reason.into_lua(&self.lua)?),
             NetEvent::Relayed(result) => {
                 let table = self.lua.create_table()?;
+                table.set("generation", result.generation)?;
                 table.set("method", result.method)?;
                 table.set("path", result.path)?;
                 table.set("status", result.status)?;
                 table.set("error", result.error)?;
+                let headers = self.lua.create_table()?;
+                for (name, value) in result.headers {
+                    headers.set(name, value)?;
+                }
+                table.set("headers", headers)?;
                 table.set("cancelled", result.cancelled)?;
                 table.set("missed", Some(result.missed).filter(|count| *count > 0))?;
                 ("result", Value::Table(table))
@@ -2378,10 +2385,26 @@ fn relay(
         claim: spec.get("claim")?,
         max_bytes: spec.get("max_bytes")?,
         timeout: Duration::from_millis(spec.get("timeout")?),
+        report: spec.get("report")?,
+        replace: spec
+            .get::<Vec<Table>>("replace")?
+            .into_iter()
+            .map(|answer| {
+                Ok(RelayAnswer {
+                    status: answer.get("status")?,
+                    content_type: answer.get("content_type")?,
+                    body: answer.get("body")?,
+                })
+            })
+            .collect::<mlua::Result<_>>()?,
     };
     let entry = lua.create_table()?;
     let result = if action == "set" {
-        host.set(id, spec)
+        host.set(id, spec).and_then(|generation| {
+            entry
+                .set("generation", generation)
+                .map_err(|error| error.to_string())
+        })
     } else {
         host.open(id, spec, session).and_then(|opened| {
             let fields = entry
@@ -2449,11 +2472,19 @@ impl Relay for RecordedRelay {
         })
     }
 
-    fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String> {
+    fn set(&self, id: u64, spec: RelaySpec) -> Result<u64, String> {
         if !self.is_open(id) {
             return Err("The relay is closed".into());
         }
-        self.record("set", id, spec)
+        self.record("set", id, spec)?;
+        let calls = self.0.borrow();
+        let mut settings: Vec<_> = calls
+            .iter()
+            .filter(|call| call.1 == id)
+            .map(|call| &call.2)
+            .collect();
+        settings.dedup();
+        Ok(settings.len() as u64 - 1)
     }
 
     fn close(&self, id: u64) {

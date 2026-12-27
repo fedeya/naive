@@ -1280,3 +1280,99 @@ fn mcp_relays_run_beside_the_provider_and_only_report_status_to_the_client() {
     pair.daemon
         .lua("naive.mcp.clear() naive.mcp.prune(ctx) eq(true, closed)");
 }
+
+#[test]
+fn mcp_opens_the_browser_in_the_local_client_and_exchanges_on_the_daemon() {
+    let mut pair = Pair::with_sessions(
+        r#"
+        naive.mcp.add("docs", function()
+          return { url = "https://mcp.example.com/mcp", oauth = {
+            issuer = "https://auth.example.com", client_id = "demo", client_secret = "daemon-secret",
+          } }
+        end)
+        "#,
+    );
+    let stub = include_str!("../../../../../runtime/tests/oauth_stub.lua");
+    pair.daemon
+        .lua(&format!("stub = (function()\n{stub}\nend)()"));
+    pair.daemon.lua(
+        r#"
+        world = stub.new()
+        world.act = function(run) run() end
+        local encode = naive.json.encode
+        wire = ""
+        naive.json.encode = function(value)
+          local text = encode(value)
+          if type(value) == "table" and value.message then wire = wire .. text end
+          return text
+        end
+        "#,
+    );
+    pair.client.lua(
+        r#"
+        fails("only available in the daemon", naive.mcp.account, "docs")
+        require("naive.oauth").open = function(url) opened = url end
+        naive.ui.select = function(items, opts)
+          function press(key)
+            for _, action in ipairs(opts.actions) do
+              if action.key == key then
+                return action.run(items[1])
+              end
+            end
+            error("missing " .. key)
+          end
+        end
+        naive.notify = function(text) notice = text end
+        naive.host.remote = true
+        naive.defer(0, function() naive.mcp.show() press("<C-s>") end)
+        "#,
+    );
+    pair.settle();
+    pair.daemon.lua("eq(0, world.listeners)");
+    pair.client.lua(
+        r#"
+        assert(notice:find("same computer", 1, true), notice)
+        naive.host.remote = false
+        naive.defer(0, function() press("<C-s>") end)
+        "#,
+    );
+    pair.settle();
+    pair.client.lua(
+        r#"
+        assert(opened and opened:find("https://auth.example.com/authorize?", 1, true), notice)
+        naive.clipboard.write = function(text) copied = text end
+        naive.defer(0, function() naive.mcp.show() press("<C-y>") end)
+        "#,
+    );
+    pair.settle();
+    pair.client.lua("eq(opened, copied)");
+    let opened: String = pair.client.runtime.lua.globals().get("opened").unwrap();
+    pair.daemon
+        .runtime
+        .lua
+        .globals()
+        .set("url", opened)
+        .unwrap();
+    pair.daemon.lua(
+        r#"
+        eq(nil, world.opened)
+        world.opened = url
+        assert(world.approve():find("200 OK", 1, true))
+        assert(world.saved():find("access-1", 1, true))
+        "#,
+    );
+    pair.settle();
+    pair.client
+        .lua(r#"naive.defer(0, function() naive.mcp.show() press("<C-x>") end)"#);
+    pair.settle();
+    pair.daemon.lua(
+        r#"
+        eq("", world.saved())
+        for _, value in ipairs({ "access-1", "refresh-1", "daemon-secret", world.grants[1].code_verifier }) do
+          assert(not wire:find(value, 1, true))
+        end
+        assert(wire:find("code_challenge", 1, true))
+        world.cleanup()
+        "#,
+    );
+}

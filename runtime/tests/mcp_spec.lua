@@ -1,4 +1,5 @@
 local t = require("test")
+local stub = require("oauth_stub")
 
 local function context(app, path)
   app:open(path)
@@ -15,12 +16,16 @@ local function relays(refused)
       return nil, refused[spec.url]
     end
     local id = #opened + 1
-    local relay = { url = "http://127.0.0.1:4000/" .. id, token = "token" .. id, spec = spec, changes = 0 }
+    local relay = { url = "http://127.0.0.1:4000/" .. id, token = "token" .. id, spec = spec, generation = 0 }
     function relay.set(self, changed)
       if self.closed then
         return false, "The relay is closed"
       end
-      self.spec, self.changes = changed, self.changes + 1
+      changed.on_result, changed.on_close = self.spec.on_result, self.spec.on_close
+      if not pcall(t.eq, self.spec, changed) then
+        self.generation = self.generation + 1
+      end
+      self.spec = changed
       return true
     end
     function relay.close(self)
@@ -79,6 +84,28 @@ t.describe("MCP servers", function()
     t.eq("MCP server docs · env must map names to text", problem("docs", { command = "x", env = { PORT = 80 } }))
     t.eq("MCP server docs · relay must be true or false", problem("docs", { url = "https://x.dev", relay = "yes" }))
     t.eq("MCP server docs · relay needs a url", problem("docs", { command = "x", relay = false }))
+    t.eq("MCP server docs · oauth needs a url", problem("docs", { command = "x", oauth = true }))
+    t.eq("MCP server docs · oauth must be true or a table", problem("docs", { url = "https://x.dev", oauth = "yes" }))
+    t.eq(
+      "MCP server docs · oauth needs the relay",
+      problem("docs", { url = "https://x.dev", oauth = true, relay = false })
+    )
+    t.eq(
+      "MCP server docs · oauth sets Authorization, so leave it out of headers",
+      problem("docs", { url = "https://x.dev", oauth = true, headers = { authorization = "Bearer mine" } })
+    )
+    t.eq(
+      "MCP server docs · unknown field oauth.secret",
+      problem("docs", { url = "https://x.dev", oauth = { secret = "x" } })
+    )
+    t.eq(
+      "MCP server docs · oauth · client_secret needs a client_id",
+      problem("docs", { url = "https://x.dev", oauth = { client_secret = "x" } })
+    )
+    t.eq(
+      "MCP server docs · oauth · resource must be an HTTPS address, or HTTP on this machine",
+      problem("docs", { url = "http://x.dev", oauth = true })
+    )
     assert(problem("naive", { command = "x" }):find("built-in server", 1, true))
     for _, name in ipairs { "naive__docs", "my__docs", "docs___x" } do
       assert(problem(name, { command = "x" }):find("without __", 1, true))
@@ -180,7 +207,7 @@ t.describe("MCP servers", function()
     local _, _, again = naive.tools.describe(app:current())
     t.eq(servers.docs, again.docs)
     t.eq(2, #opened)
-    t.eq({ 1, "Bearer rotated" }, { docs.changes, docs.spec.headers.Authorization })
+    t.eq({ 1, "Bearer rotated" }, { docs.generation, docs.spec.headers.Authorization })
   end)
 
   t.it("starts over when the address of a server changes", function(app)
@@ -574,5 +601,717 @@ t.describe("MCP servers", function()
       not all:find("secret", 1, true) and not all:find("token", 1, true) and not all:find("127.0.0.1", 1, true),
       all
     )
+  end)
+
+  ---Run a case with a synthetic sign-in server and remove its files afterwards.
+  ---@param name string
+  ---@param body fun(world: OAuthWorld, app: TestApp, opened: table[])
+  local function signing(name, body)
+    t.it(name, function(app)
+      local world = stub.new(app)
+      local ok, problem = pcall(body, world, app, relays())
+      world.cleanup()
+      if not ok then
+        error(problem, 0)
+      end
+    end)
+  end
+
+  ---@param app TestApp
+  ---@return string text The rows and the preview of the inspector, which stays open.
+  local function inspector(app)
+    app:feed(":")
+    app:filter("mcp")
+    app:feed("<CR>")
+    local dialog = app:dialog()
+    return table.concat(dialog.rows, "\n") .. "\n" .. table.concat(dialog.preview, "\n")
+  end
+
+  ---@param relay table
+  ---@param status? integer
+  ---@param asked? string
+  local function answer(world, relay, status, asked, generation)
+    world.act(function()
+      relay.spec.on_result {
+        generation = generation or relay.generation,
+        method = "POST",
+        status = status,
+        headers = { ["www-authenticate"] = asked },
+      }
+    end)
+  end
+
+  signing("uses one registry snapshot for renewal and provider startup", function(world, app)
+    local ctx = context(app, "/work/shop")
+    local session, reads = app:current(), 0
+    naive.mcp.add("docs", function()
+      reads = reads + 1
+      naive.mcp.remove("docs")
+      return { url = world.server, oauth = true }
+    end)
+    world.act(function()
+      naive.dispatch("session.before_submit", { session = session })
+    end)
+    local _, _, servers = naive.tools.describe(session)
+    assert(servers and servers.docs and not servers.docs.oauth)
+    t.eq(1, reads)
+    t.eq(nil, naive.mcp.prepare(ctx))
+  end)
+
+  signing("uses a wider audience only by explicit choice", function(world, app)
+    local parent = "https://mcp.example.com"
+    world.protected.resource = parent
+    local ctx = context(app, "/work/shop")
+    for _, other in ipairs { "https://other.example.com", parent .. "/mc", parent .. "/mcp/sub", parent .. "?x" } do
+      assert(not pcall(naive.mcp.add, "docs", { url = world.server, oauth = { resource = other } }))
+    end
+    naive.mcp.add("docs", { url = world.server, oauth = { resource = parent } })
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    t.eq(parent, world.asked().resource)
+    world.approve()
+    naive.mcp.prepare(ctx)
+    world.advance(3300)
+    t.eq(parent, world.grants[1].resource)
+    t.eq(parent, world.grants[2].resource)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    t.eq(nil, naive.mcp.account("docs", ctx):token())
+  end)
+
+  signing("explains invalid_target without accepting broader access", function(world, app)
+    world.protected.resource = "https://mcp.example.com"
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.refuse = "invalid_target"
+    world.approve()
+    local text = inspector(app)
+    assert(text:find("invalid_target", 1, true) and text:find('resource = "https://mcp.example.com"', 1, true), text)
+  end)
+
+  for _, failure in ipairs { "first", "restart", "outage" } do
+    signing("tracks provider connection state after " .. failure, function(world, app, opened)
+      naive.mcp.add("docs", { url = world.server, oauth = true })
+      local ctx = context(app, "/work/shop")
+      world.act(function()
+        naive.mcp.sign_in("docs", ctx)
+      end)
+      world.approve()
+      local before = naive.mcp.prepare(ctx).docs.revision
+      if failure == "first" then
+        answer(world, opened[1], 503)
+        t.eq(before, naive.mcp.prepare(ctx).docs.revision)
+        world.advance(30)
+      else
+        answer(world, opened[1], 200)
+        if failure == "restart" then
+          local session = app:current()
+          world.act(function()
+            naive.dispatch("session.signal", { session = session, data = { kind = "mcp_connect", name = "docs" } })
+          end)
+          answer(world, opened[1], 401)
+        else
+          world.down = true
+          world.advance(3601)
+          world.down = nil
+          world.advance(60)
+        end
+      end
+      local after = naive.mcp.prepare(ctx).docs.revision
+      t.eq(failure == "outage", before == after)
+    end)
+  end
+
+  signing("retries a hung initialization after an overlapping turn", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    local function revision()
+      return naive.mcp.prepare(ctx).docs.revision
+    end
+    local first = revision()
+    local relay = opened[1]
+    local sent = relay.generation
+    t.eq(first, revision())
+    world.act(function()
+      relay.spec.on_result {
+        method = "POST",
+        generation = sent,
+        cancelled = true,
+        error = "The caller disconnected",
+      }
+    end)
+    world.advance(29)
+    t.eq(first, revision())
+    world.advance(1)
+    local retry = revision()
+    assert(retry ~= first)
+    t.eq(sent, relay.generation)
+    world.act(function()
+      relay.spec.on_result { method = "GET", generation = sent, cancelled = true, error = "The caller disconnected" }
+    end)
+    world.advance(60)
+    t.eq(retry, revision())
+    answer(world, relay, 200)
+    local healthy = naive.mcp.status(ctx.session)
+    t.eq(true, healthy.docs.ok)
+    for _, method in ipairs { "POST", "GET" } do
+      world.act(function()
+        relay.spec.on_result { method = method, generation = sent, cancelled = true, error = "The caller disconnected" }
+      end)
+      t.eq(healthy, naive.mcp.status(ctx.session))
+    end
+    world.advance(900)
+    t.eq(retry, revision())
+  end)
+
+  signing("keeps late server failures across header changes", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    local first = naive.mcp.prepare(ctx).docs.revision
+    local relay = opened[1]
+    local sent = relay.generation
+    naive.mcp.add("docs", { url = world.server, oauth = true, headers = { Team = "new" } })
+    t.eq(first, naive.mcp.prepare(ctx).docs.revision)
+    assert(sent ~= relay.generation)
+    answer(world, relay, 503, nil, sent)
+    t.eq("server failed (503)", naive.mcp.status(ctx.session).docs.problem)
+    answer(world, relay, 403, 'Bearer error="insufficient_scope"', sent)
+    t.eq("server failed (503)", naive.mcp.status(ctx.session).docs.problem)
+    world.advance(30)
+    assert(first ~= naive.mcp.prepare(ctx).docs.revision)
+  end)
+
+  signing("retries an abandoned initialization and clears its deadline on renewal", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    local function revision()
+      return naive.mcp.prepare(ctx).docs.revision
+    end
+    local function abandon()
+      world.act(function()
+        opened[1].spec.on_result { method = "POST", cancelled = true, error = "The caller disconnected" }
+      end)
+    end
+    local first = revision()
+    abandon()
+    world.advance(29)
+    t.eq(first, revision())
+    world.advance(1)
+    local retry = revision()
+    assert(retry ~= first)
+    abandon()
+    answer(world, opened[1], 401)
+    local renewed = revision()
+    assert(renewed ~= retry)
+    world.advance(60)
+    t.eq(renewed, revision())
+    abandon()
+    answer(world, opened[1], 200)
+    world.advance(120)
+    t.eq(renewed, revision())
+  end)
+
+  signing("backs off failed connections until success or sign-in", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    local function sign_in()
+      world.act(function()
+        naive.mcp.sign_in("docs", ctx)
+      end)
+      world.approve()
+    end
+    local function revision()
+      return naive.mcp.prepare(ctx).docs.revision
+    end
+    sign_in()
+    local before = revision()
+    local function retry(status, delay)
+      answer(world, opened[1], status)
+      world.advance(delay - 1)
+      t.eq(before, revision())
+      answer(world, opened[1], status)
+      world.advance(1)
+      local after = revision()
+      assert(after ~= before)
+      t.eq(after, revision())
+      before = after
+    end
+    for _, delay in ipairs { 30, 60, 120, 240, 480, 600, 600 } do
+      retry(503, delay)
+    end
+    answer(world, opened[1], 200)
+    local session = app:current()
+    world.act(function()
+      naive.dispatch("session.signal", { session = session, data = { kind = "mcp_connect", name = "docs" } })
+    end)
+    world.advance(60)
+    t.eq(before, revision())
+    retry(404, 30)
+    retry(500, 60)
+    answer(world, opened[1], 500)
+    sign_in()
+    assert(before ~= revision())
+    before = revision()
+    retry(nil, 30)
+  end)
+
+  signing("renews an expired grant before the first turn", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    world.clock = world.clock + world.life
+    local session = app:current()
+    world.act(function()
+      naive.dispatch("session.before_submit", { session = session })
+    end)
+    naive.mcp.prepare(ctx)
+    t.eq("Bearer access-2", opened[1].spec.headers.Authorization)
+  end)
+
+  signing("respects the retry delay across turns while offline", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    world.clock = world.clock + world.life
+    local session = app:current()
+    world.down = true
+    for _ = 1, 2 do
+      world.act(function()
+        naive.dispatch("session.before_submit", { session = session })
+      end)
+      naive.mcp.prepare(ctx)
+    end
+    t.eq(2, #world.grants)
+    t.eq(nil, opened[1].spec.headers.Authorization)
+    world.down = nil
+    world.advance(59)
+    t.eq(2, #world.grants)
+    world.advance(1)
+    t.eq("Bearer access-2", opened[1].spec.headers.Authorization)
+  end)
+
+  signing("limits the wait for renewal and reconnects when it finishes", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    world.clock = world.clock + world.life
+    local session = app:current()
+    local resume, before
+    local grant = world.routes[world.meta.token_endpoint]
+    world.routes[world.meta.token_endpoint] = function(request)
+      naive.task.wait(function(done)
+        resume = done
+      end)
+      return grant(request)
+    end
+    world.act(function()
+      naive.task.spawn(function()
+        naive.dispatch("session.before_submit", { session = session })
+        before = naive.mcp.prepare(ctx).docs
+      end)
+    end)
+    assert(resume and not before)
+    world.advance(5)
+    assert(before and not opened[1].spec.headers.Authorization)
+    world.act(resume)
+    t.eq("Bearer access-2", opened[1].spec.headers.Authorization)
+    assert(naive.mcp.prepare(ctx).docs.revision ~= before.revision)
+  end)
+
+  signing("refreshes each conversation once on sign-in but not on routine renewal", function(world, app)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local a, b = context(app, "/work/a"), context(app, "/work/b")
+    local first, second = naive.mcp.prepare(a).docs, naive.mcp.prepare(b).docs
+    world.act(function()
+      naive.mcp.sign_in("docs", a)
+    end)
+    world.approve()
+    local current = naive.mcp.prepare(a).docs
+    assert(current.revision ~= first.revision)
+    t.eq({ first.url, first.headers }, { current.url, current.headers })
+    world.advance(3300)
+    t.eq(current, naive.mcp.prepare(a).docs)
+    assert(second.revision ~= naive.mcp.prepare(b).docs.revision)
+  end)
+
+  signing("keeps an initialized conversation running through a successful 401 renewal", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    local before = naive.mcp.prepare(ctx)
+    answer(world, opened[1], 200)
+    answer(world, opened[1], 401)
+    t.eq("Bearer access-2", opened[1].spec.headers.Authorization)
+    t.eq(before, naive.mcp.prepare(ctx))
+  end)
+
+  signing("ignores late refusals for a previous relay generation", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    naive.mcp.prepare(ctx)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    local relay = opened[1]
+    local old = relay.generation
+    answer(world, relay, 401)
+    for _ = 1, 3 do
+      answer(world, relay, 401, nil, old)
+    end
+    t.eq(2, #world.grants)
+    t.eq("Bearer access-2", relay.spec.headers.Authorization)
+  end)
+
+  t.it("lets plugins revise a server without changing its address", function(app)
+    naive.mcp.add("docs", { url = "https://docs.example.com", revision = "two" })
+    t.eq("two", naive.mcp.prepare(context(app, "/work/shop")).docs.revision)
+  end)
+
+  signing("relays a server that signs in and never stops the turn for it", function(world, app, opened)
+    naive.mcp.add("docs", { url = "https://mcp.example.com/mcp", oauth = true, headers = { ["X-Team"] = "docs" } })
+    local ctx = context(app, "/work/shop")
+    t.eq({ name = "docs", resource = "https://mcp.example.com/mcp" }, naive.mcp.resolve(ctx).docs.oauth)
+    local _, _, servers = naive.tools.describe(app:current())
+    local relay = opened[1]
+    t.eq({ relay.url, { Authorization = "Bearer " .. relay.token } }, { servers.docs.url, servers.docs.headers })
+    t.eq({ ["X-Team"] = "docs" }, relay.spec.headers)
+    t.eq({ "www-authenticate" }, relay.spec.report)
+    t.eq(
+      "The MCP server docs needs a sign-in. Ask the user to type :mcp in Naive, select docs and press Ctrl-s. "
+        .. "The tools return on the next turn after sign-in.",
+      relay.spec.replace[401]
+    )
+    local challenge = 'Bearer resource_metadata="https://mcp.example.com/meta", scope="files:read"'
+    answer(world, relay, 401, challenge)
+    t.eq("sign in needed", naive.mcp.status(ctx.session).docs.problem)
+    t.eq(0, #world.requests)
+
+    world.routes["https://mcp.example.com/meta"] =
+      world.routes["https://mcp.example.com/.well-known/oauth-protected-resource/mcp"]
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    t.eq("https://mcp.example.com/meta", world.requests[1].url)
+    t.eq("files:read", world.asked().scope)
+    t.eq("Sign in to docs in the browser · :mcp has the address", app:notice())
+    t.eq({ ["X-Team"] = "docs" }, relay.spec.headers)
+    world.approve()
+    t.eq("Signed in to docs", app:notice())
+    t.eq({ ["X-Team"] = "docs", Authorization = "Bearer access-1" }, relay.spec.headers)
+    assert(relay.spec.replace[401]:find("renewing its sign-in to the MCP server docs", 1, true))
+    local _, _, again = naive.tools.describe(app:current())
+    assert(again.docs.revision ~= servers.docs.revision)
+    t.eq({ servers.docs.url, servers.docs.headers, 1 }, { again.docs.url, again.docs.headers, #opened })
+    answer(world, relay, 200)
+    t.eq(true, naive.mcp.status(ctx.session).docs.ok)
+    answer(world, relay, 403, 'Bearer error="insufficient_scope", scope="files:write"')
+    t.eq(
+      { "more access needed", "sign in again to grant it" },
+      { naive.mcp.status(ctx.session).docs.problem, naive.mcp.status(ctx.session).docs.hint }
+    )
+    t.eq("Bearer access-1", relay.spec.headers.Authorization)
+    world.advance(3300)
+    answer(world, relay, 403, 'Bearer error="access_denied"')
+    t.eq("more access needed", naive.mcp.status(ctx.session).docs.problem)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    t.eq("files:write files:read", world.asked().scope)
+  end)
+
+  signing("keeps concurrent server callbacks and sign-outs separate", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local issues_url = "https://issues.example.com/mcp"
+    world.routes["https://issues.example.com/.well-known/oauth-protected-resource/mcp"] = function()
+      return {
+        status = 200,
+        body = naive.json.encode { resource = issues_url, authorization_servers = { world.issuer } },
+      }
+    end
+    naive.mcp.add("issues", { url = issues_url, oauth = true })
+    local ctx = context(app, "/work/shop")
+    naive.mcp.prepare(ctx)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    local first, listener = world.opened, world.listener
+    world.act(function()
+      naive.mcp.sign_in("issues", ctx)
+    end)
+    assert(listener ~= world.listener and first ~= world.opened)
+    world.approve()
+    world.opened, world.listener = first, listener
+    world.approve()
+    local docs, issues = naive.mcp.account("docs", ctx), naive.mcp.account("issues", ctx)
+    t.eq({ "access-2", "access-1" }, { docs:token(), issues:token() })
+    world.act(function()
+      naive.mcp.sign_out("issues", ctx)
+    end)
+    t.eq({ "access-2", nil, 2 }, { docs:token(), issues:token(), #opened })
+    assert(not world.saved():find("access-1", 1, true))
+  end)
+
+  signing("stops renewal when a server is removed and resumes on reuse", function(world, app, opened)
+    local spec = { url = world.server, oauth = true }
+    naive.mcp.add("docs", spec)
+    local ctx = context(app, "/work/shop")
+    naive.mcp.prepare(ctx)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    naive.mcp.remove("docs")
+    t.eq(true, opened[1].closed)
+    t.eq(nil, world.next_timer())
+    world.advance(3301)
+    t.eq(1, #world.to(world.meta.token_endpoint))
+
+    naive.mcp.add("docs", spec)
+    naive.mcp.prepare(ctx)
+    world.advance(1)
+    t.eq("Bearer access-2", opened[2].spec.headers.Authorization)
+    naive.mcp.clear()
+    t.eq(nil, world.next_timer())
+    world.advance(3301)
+    t.eq(2, #world.to(world.meta.token_endpoint))
+  end)
+
+  signing("renews only while a session still uses the account", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local shop = context(app, "/work/shop")
+    naive.mcp.prepare(shop)
+    world.act(function()
+      naive.mcp.sign_in("docs", shop)
+    end)
+    world.approve()
+    naive.mcp.prepare(context(app, "/work/blog"))
+    opened[1].closed = true
+    opened[1].spec.on_close()
+    world.advance(3301)
+    t.eq("Bearer access-2", opened[2].spec.headers.Authorization)
+    opened[2].closed = true
+    opened[2].spec.on_close()
+    world.advance(3301)
+    t.eq(2, #world.to(world.meta.token_endpoint))
+  end)
+
+  signing("inspecting or signing in before the first turn leaves no renewal watcher", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    inspector(app)
+    app:feed("<C-s>")
+    world.approve()
+    t.eq("Signed in to docs", app:notice())
+    assert(inspector(app):find("signed in", 1, true))
+    app:close()
+    t.eq("signed_in", naive.mcp.account("docs", ctx):status().state)
+    t.eq(0, #opened)
+    world.advance(3301)
+    t.eq(1, #world.to(world.meta.token_endpoint))
+  end)
+
+  signing("Ctrl-x cancels a second sign-in without signing out", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    naive.mcp.prepare(ctx)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    inspector(app)
+    app:feed("<C-x>")
+    t.eq("Bearer access-1", opened[1].spec.headers.Authorization)
+    t.eq("signed_in", naive.mcp.account("docs", ctx):status().state)
+    assert(world.listener.closed)
+  end)
+
+  signing("a 401 during consent asks the caller to wait for sign-in", function(world, app, opened)
+    naive.mcp.add("docs", { url = world.server, oauth = true })
+    local ctx = context(app, "/work/shop")
+    naive.mcp.prepare(ctx)
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    world.approve()
+    world.act(function()
+      naive.mcp.sign_in("docs", ctx)
+    end)
+    answer(world, opened[1], 401)
+    t.eq("signing in", naive.mcp.status(ctx.session).docs.problem)
+    assert(not opened[1].spec.replace[401]:find("renewing"))
+    t.eq(1, #world.grants)
+  end)
+
+  signing("shares one sign-in between sessions and renews it when the server refuses it", function(world, app, opened)
+    naive.mcp.add("docs", { url = "https://mcp.example.com/mcp", oauth = true })
+    local shop = context(app, "/work/shop")
+    naive.tools.describe(app:current())
+    world.act(function()
+      naive.mcp.sign_in("docs", shop)
+    end)
+    world.approve()
+    local blog = context(app, "/work/blog")
+    naive.tools.describe(app:current())
+    t.eq(2, #opened)
+    local first, second = opened[1], opened[2]
+    t.eq(
+      { "Bearer access-1", "Bearer access-1" },
+      { first.spec.headers.Authorization, second.spec.headers.Authorization }
+    )
+
+    answer(world, first, 401, 'Bearer error="invalid_token"')
+    t.eq({
+      grant_type = "refresh_token",
+      refresh_token = "refresh-1",
+      client_id = "client-1",
+      resource = "https://mcp.example.com/mcp",
+    }, world.grants[2])
+    t.eq(
+      { "Bearer access-2", "Bearer access-2" },
+      { first.spec.headers.Authorization, second.spec.headers.Authorization }
+    )
+    t.eq(nil, naive.mcp.status(shop.session).docs.problem)
+    t.eq(nil, naive.mcp.status(blog.session).docs.ok)
+    world.advance(3300)
+    t.eq(
+      { "Bearer access-3", "Bearer access-3" },
+      { first.spec.headers.Authorization, second.spec.headers.Authorization }
+    )
+
+    answer(world, first, 200)
+    for _ = 1, 2 do
+      world.advance(60)
+      answer(world, second, 401)
+    end
+    t.eq("Bearer access-5", first.spec.headers.Authorization)
+    world.advance(60)
+    answer(world, second, 401)
+    t.eq({ nil, nil }, { first.spec.headers.Authorization, second.spec.headers.Authorization })
+    assert(second.spec.replace[401]:find("needs a sign-in", 1, true))
+    local account = naive.mcp.account("docs", blog)
+    t.eq({ state = "signed_out", problem = "the server refused the tokens of its own sign-in" }, account:status())
+
+    world.act(function()
+      naive.mcp.sign_in("docs", blog)
+    end)
+    world.approve()
+    answer(world, first, 200)
+    world.refuse = "invalid_grant"
+    world.advance(60)
+    answer(world, first, 401)
+    t.eq({ nil, "the sign-in ended · sign in again" }, { second.spec.headers.Authorization, account:status().problem })
+    world.refuse = nil
+    world.act(function()
+      naive.mcp.sign_in("docs", blog)
+    end)
+    world.approve()
+    first.closed = true
+    first.spec.on_close()
+    t.eq({}, naive.mcp.status(shop.session))
+    t.eq({ "Bearer access-7", "access-7" }, { second.spec.headers.Authorization, account:token() })
+  end)
+
+  signing("signs in and out from the inspector without showing a token", function(world, app, opened)
+    naive.mcp.add("docs", { url = "https://mcp.example.com/mcp", oauth = { client_id = "my-app", port = 8976 } })
+    naive.mcp.add("plain", { url = "https://example.com/plain", headers = { ["X-Key"] = "mine" } })
+    app:open("/work/shop")
+    local seen = {}
+    local function look()
+      local text = inspector(app)
+      seen[#seen + 1] = text
+      return text
+    end
+    local text = look()
+    assert(text:find("docs%s+sign in needed · https://mcp%.example"), text)
+    assert(text:find("Sign in needed · press Ctrl-s to sign in with the browser", 1, true), text)
+    assert(text:find("the agent gets a local address and Naive adds the sign-in", 1, true), text)
+
+    app:feed("<C-s>")
+    t.eq(nil, app:dialog())
+    t.eq("Sign in to docs in the browser · :mcp has the address", app:notice())
+    text = look()
+    assert(text:find("docs%s+signing in · https://mcp%.example"), text)
+    assert(text:find("Signing in · finish in the browser, or press Ctrl-x to stop", 1, true), text)
+    assert(text:find("https://auth.example.com/authorize?", 1, true), text)
+    app:feed("<C-y>")
+    t.eq("Copied the sign-in address of docs", app:notice())
+
+    world.approve()
+    t.eq("Signed in to docs", app:notice())
+    text = look()
+    assert(text:find("docs%s+signed in · https://mcp%.example"), text)
+    assert(text:find("Signed in · expires in 1 h", 1, true), text)
+    app:close()
+    naive.tools.describe(app:current())
+    local docs = opened[1].spec.url == "https://mcp.example.com/mcp" and opened[1] or opened[2]
+    answer(world, docs, 200)
+    text = look()
+    assert(text:find("Reachable · answered just now", 1, true), text)
+    app:close()
+    world.advance(60)
+    world.down = true
+    answer(world, docs, 401)
+    text = look()
+    assert(text:find("retrying", 1, true), text)
+    t.eq(nil, docs.spec.headers.Authorization)
+    assert(world.saved():find("refresh-1", 1, true))
+    app:close()
+    world.down = nil
+    world.advance(60)
+    t.eq("Bearer access-2", docs.spec.headers.Authorization)
+
+    look()
+    app:feed("<Down>")
+    app:feed("<C-s>")
+    t.eq("plain has no sign-in · add oauth = true to it", app:notice())
+    look()
+    app:feed("<C-x>")
+    t.eq("Signed out of docs", app:notice())
+    text = look()
+    assert(text:find("docs%s+sign in needed"), text)
+    t.eq(nil, docs.spec.headers.Authorization)
+
+    app:feed("<C-s>")
+    world.approve("error=access_denied")
+    t.eq("Could not sign in to docs · the sign-in was declined", app:notice())
+    text = look()
+    assert(text:find("docs%s+sign%-in failed"), text)
+    assert(text:find("Sign-in failed · the sign-in was declined · press Ctrl-s to try again", 1, true), text)
+    for _, shown in ipairs(seen) do
+      for _, secret in ipairs { "access%-%d", "refresh%-%d", "code%-%d", "mine" } do
+        assert(not shown:find(secret), shown)
+      end
+    end
   end)
 end)

@@ -208,7 +208,6 @@ guard(naive.bridge, "naive.bridge", { "emit", "on", "handle", "call", "shared" }
 naive.host = require("naive.host")
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
-naive.mcp = require("naive.mcp")
 naive.skills = require("naive.skills")
 naive.pack = require("naive.pack")(lent.optional)
 local options = require("naive.options")
@@ -493,7 +492,7 @@ end
 
 local Relay = {}
 Relay.__index = Relay
-local relay_defaults = { forward = { "accept", "content-type" }, methods = { "POST" }, claim = {} }
+local relay_defaults = { forward = { "accept", "content-type" }, methods = { "POST" }, claim = {}, report = {} }
 local relay_handlers = { on_result = true, on_close = true }
 
 local function expect(ok, problem)
@@ -548,6 +547,17 @@ local function relay_request(spec)
   whole("max_bytes", 8 * 1024 * 1024, 0, "max_bytes must be a size in bytes")
   whole("timeout", 30000, 1, "timeout must be in milliseconds")
   whole("session", nil, 1, "session must be the ID of a session")
+  local problem = "replace must map a status to a body"
+  expect(spec.replace == nil or type(spec.replace) == "table", problem)
+  request.replace = {}
+  for status, answer in pairs(spec.replace or {}) do
+    if type(answer) == "string" then answer = { body = answer } end
+    expect(math.type(status) == "integer" and type(answer) == "table" and type(answer.body) == "string", problem)
+    local kind = answer.content_type
+    if kind == nil then kind = "text/plain; charset=utf-8" end
+    expect(type(kind) == "string", "content_type must be text")
+    request.replace[#request.replace + 1] = { status = status, body = answer.body, content_type = kind }
+  end
   return request
 end
 
@@ -576,6 +586,7 @@ end
 function Relay.set(self, spec)
   if self.closed then return false, "The relay is closed" end
   local entry, reason = relay_call("set", self.id, spec, self.session)
+  if entry then self.generation = entry.generation end
   return entry ~= nil, reason
 end
 
@@ -596,7 +607,7 @@ function naive.net.relay(spec)
   local handlers = {}
   for name in pairs(relay_handlers) do handlers[name] = spec[name] end
   opened_sockets = opened_sockets + 1
-  local relay = setmetatable({ id = opened_sockets, url = entry.url, token = entry.token, session = spec.session }, Relay)
+  local relay = setmetatable({ id = opened_sockets, generation = 0, url = entry.url, token = entry.token, session = spec.session }, Relay)
   sockets[relay.id] = { socket = relay, handlers = handlers }
   return relay
 end
@@ -1179,6 +1190,7 @@ naive.group = events.group
 naive.on = events.on
 naive.emit = events.emit
 naive.dispatch = events.dispatch
+naive.mcp = require("naive.mcp")
 
 function hooks.before_submit(event, state)
   state.task = tasks.spawn(function() naive.dispatch("session.before_submit", event) end)

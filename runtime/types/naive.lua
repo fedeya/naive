@@ -548,10 +548,14 @@
 ---@field max_bytes? integer Largest request body. Defaults to 8 MiB.
 ---@field timeout? integer Milliseconds for the upstream to start its answer. Defaults to 30 seconds.
 ---@field session? integer The relay closes when this session is deleted. It stays the same for as long as the relay is open.
+---@field report? string[] Response headers to send to on_result.
+---@field replace? table<integer, string|{body: string, content_type?: string}> Substitute a local response for these statuses.
 ---@field on_result? fun(result: Naive.RelayResult) After each forwarded request. When too many wait for Lua, the oldest are dropped. See `missed`.
 ---@field on_close? fun() Naive closed it because its session was deleted.
 
 ---@class Naive.RelayResult
+---@field generation integer The relay generation used for this request.
+---@field headers table<string, string> Requested response headers by lowercase name.
 ---@field cancelled boolean True if the caller disconnected before the upstream sent response headers.
 ---@field method string
 ---@field path? string What the caller added to the path, without the query. Only with `paths`.
@@ -560,12 +564,17 @@
 ---@field missed? integer How many results of this relay were dropped just before this one. Nil when none were.
 
 ---@class Naive.Relay
+---@field generation integer Starts at zero and increases when set changes the forwarding configuration.
 ---@field url string A local address. Give it to the program that calls the upstream.
 ---@field token string Its credential, sent as `Authorization: Bearer <token>`.
 ---@field session? integer
 ---@field set fun(self: Naive.Relay, options: Naive.RelayOptions): boolean, string? Replace what it forwards. The address, credential, session and handlers stay. For a wrong option or a closed relay it changes nothing and returns false and a reason.
 ---@field closed? boolean
 ---@field close fun(self: Naive.Relay) Stop answering and end open requests.
+
+---@class Naive.Crypto
+---@field random fun(count: integer): string 1 to 4096 random bytes from the operating system.
+---@field sha256 fun(data: string): string The raw 32-byte digest.
 
 ---@class Naive.Net
 ---@field connect fun(address: Naive.Address, handlers: Naive.ConnectOptions): Naive.Socket
@@ -605,8 +614,18 @@
 ---@field instructions? string|fun(ctx: Naive.AgentContext): string?
 ---@field run fun(ctx: Naive.AgentContext, args: table): unknown
 
+---@class Naive.McpOAuth
+---@field resource? string Token audience. Defaults to the server URL. Only a parent on the same origin may override it.
+---@field client_id? string Pre-registered client ID.
+---@field client_secret? string Requires client_id.
+---@field issuer? string Restrict discovery to this issuer.
+---@field scopes? string[] Default scopes when the service gives no challenge.
+---@field port? integer Fixed callback port for pre-registered clients.
+
 ---One MCP server. Set `command` for a local program or `url` for streamable HTTP.
 ---@class Naive.McpServer
+---@field revision? string Change to reconnect on the next turn. Never sent to the provider.
+---@field oauth? boolean|Naive.McpOAuth Sign in through Naive. Requires url and a relay.
 ---@field command? string Program to run. The provider looks it up in its PATH.
 ---@field args? string[]
 ---@field env? table<string, string> Added to the environment of the program.
@@ -786,6 +805,7 @@
 ---@field paths Naive.Paths
 ---@field json Naive.Json
 ---@field net Naive.Net
+---@field crypto Naive.Crypto
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}

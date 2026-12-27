@@ -284,10 +284,14 @@ fn a_plugin_relays_http_and_hears_each_result() {
               url = "https://example.com/api", headers = { Authorization = "Bearer key" },
               forward = { "Accept", "MCP-*" }, methods = { "get", "post" }, claim = { "Mcp-Session-Id" },
               max_bytes = 1024, timeout = 5000, session = 3, paths = true,
+              report = { "WWW-Authenticate" },
+              replace = { [401] = "Sign in first", [403] = { body = "{}", content_type = "application/json" } },
               on_result = function(result)
+                assert(result.generation == 0 and relay.generation == 0)
                 local at = result.method .. (result.path or "")
+                local asked = result.headers["www-authenticate"]
                 local lost = result.missed and " missed " .. result.missed or ""
-                note(("%s %s %s"):format(at, tostring(result.status), tostring(result.error)) .. lost)
+                note(("%s %s %s"):format(at, tostring(result.status), tostring(result.error or asked)) .. lost)
               end,
             }))
             ended = assert(naive.net.relay({
@@ -297,8 +301,12 @@ fn a_plugin_relays_http_and_hears_each_result() {
           end,
           function()
             note(tostring(relay:set({ url = "https://example.com/v2" })))
+            assert(relay.generation == 1)
             assert(relay:set({ url = "https://example.com/v2", session = 3 }))
+            assert(relay.generation == 1)
+            assert(relay:set({ url = "https://example.com/v2", headers = { Key = "rotated" } }))
             note(table.concat({ relay:set({ url = "file:///etc/passwd" }) }, " ", 2))
+            assert(relay.generation == 2)
             relay:close()
             relay:close()
             note(table.concat({ tostring(relay:set({ url = "https://example.com/v3" })) }, " "))
@@ -339,12 +347,42 @@ fn a_plugin_relays_http_and_hears_each_result() {
         assert_eq!(spec.max_bytes, 1024);
         assert_eq!(spec.timeout, Duration::from_secs(5));
         assert!(spec.paths);
+        assert_eq!(spec.report, ["www-authenticate"]);
+        let mut replaced: Vec<_> = spec.replace.iter().collect();
+        replaced.sort_by_key(|answer| answer.status);
+        let replaced: Vec<_> = replaced
+            .iter()
+            .map(|answer| {
+                (
+                    answer.status,
+                    answer.content_type.as_str(),
+                    answer.body.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            replaced,
+            [
+                (401, "text/plain; charset=utf-8", "Sign in first"),
+                (403, "application/json", "{}")
+            ]
+        );
     }
 
     let answered = |status: Option<u16>, error: Option<&str>| {
         NetEvent::Relayed(RelayResult {
+            generation: 0,
             cancelled: false,
             path: status.map(|_| "/users".to_owned()),
+            headers: status
+                .map(|_| {
+                    (
+                        "www-authenticate".to_owned(),
+                        "Bearer scope=\"read\"".to_owned(),
+                    )
+                })
+                .into_iter()
+                .collect(),
             method: "POST".into(),
             status,
             error: error.map(str::to_owned),
@@ -358,11 +396,11 @@ fn a_plugin_relays_http_and_hears_each_result() {
     run(&mut rt, &mut app, key);
     assert_eq!(
         notification(&rt).unwrap(),
-        "POST/users 401 nil\nPOST nil Connection refused missed 3\nended\ntrue\n\
+        "POST/users 401 Bearer scope=\"read\"\nPOST nil Connection refused missed 3\nended\ntrue\n\
          The address must start with http:// or https://\nfalse\ntrue false The relay is closed"
     );
     let (_, _, spec) = &relay.0.borrow()[2];
-    assert!(!spec.paths);
+    assert!(!spec.paths && spec.report.is_empty() && spec.replace.is_empty());
     assert_eq!(spec.forward, ["accept", "content-type"]);
     assert_eq!(
         (&spec.methods, spec.max_bytes),
@@ -376,6 +414,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
         [
             "open 1 https://example.com/api",
             "open 2 https://example.com/ended",
+            "set 1 https://example.com/v2",
             "set 1 https://example.com/v2",
             "set 1 https://example.com/v2",
             "close 1 https://example.com/api"
@@ -400,8 +439,11 @@ fn a_relay_refuses_every_wrong_option_and_keeps_its_target() {
           { "session must be the ID of a session", { session = false }, { session = "3" }, { session = 0 }, { session = 1.5 } },
           { "on_result must be a function", { on_result = false }, { on_result = "text" } },
           { "on_close must be a function", { on_close = {} } },
+          { "replace must map a status to a body", { replace = false }, { replace = "no" },
+            { replace = { unauthorized = "text" } }, { replace = { [401] = 5 } }, { replace = { [401] = { body = false } } } },
+          { "content_type must be text", { replace = { [401] = { body = "no", content_type = false } } } },
         }
-        for _, field in ipairs({ "claim", "forward", "methods" }) do
+        for _, field in ipairs({ "claim", "forward", "methods", "report" }) do
           local case = { field .. " must be a list of names" }
           for _, value in ipairs({
             false, "a", 5, { [2] = "a" }, { "a", nil, "b" }, { [0] = "a" }, { [1.5] = "a" }, { a = "b" }, { a = true },
@@ -421,6 +463,7 @@ fn a_relay_refuses_every_wrong_option_and_keeps_its_target() {
               local options = case[i]
               if options.url == nil then options.url = "https://example.com/v2" end
               local none, reason = naive.net.relay(options)
+              assert(none == nil)
               refused(case[1], none, reason)
               local ok, why = relay:set(options)
               assert(ok == false)
@@ -435,14 +478,16 @@ fn a_relay_refuses_every_wrong_option_and_keeps_its_target() {
             assert(reason:find("invalid utf-8", 1, true) and not reason:find("[\n]") and not reason:find("key", 1, true), reason)
             count = count + 1
           end
-          assert(relay:set({ url = "https://example.com/v3", forward = {}, methods = {}, claim = {} }))
+          assert(relay.generation == 0)
+          assert(relay:set({ url = "https://example.com/v3", forward = {}, methods = {}, claim = {}, report = {}, replace = {} }))
+          assert(relay.generation == 1)
           naive.notify(tostring(count))
         end)"#,
     );
     let relay = RecordedRelay::default();
     rt.set_relay(Box::new(relay.clone()));
     run(&mut rt, &mut app, key);
-    assert_eq!(notification(&rt).as_deref(), Some("131"));
+    assert_eq!(notification(&rt).as_deref(), Some("169"));
     assert_eq!(
         relay.calls(),
         [

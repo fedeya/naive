@@ -120,6 +120,8 @@ fn spec(url: &str) -> RelaySpec {
         claim: list(&["mcp-session-id"]),
         max_bytes: 64,
         timeout: WAIT,
+        report: vec![],
+        replace: vec![],
     }
 }
 
@@ -194,11 +196,13 @@ async fn a_request_reaches_the_upstream_with_its_headers_and_without_the_relay_c
     assert!(!headers.contains_key("set-cookie") && !headers.contains_key("x-internal"));
     assert_eq!(response.text().await.unwrap(), r#"{"result":{}}"#);
     let answered = RelayResult {
+        generation: 0,
         cancelled: false,
         method: "POST".into(),
         path: None,
         status: Some(200),
         error: None,
+        headers: vec![],
         missed: 0,
     };
     assert_eq!(result(&mut net).await, (7, answered));
@@ -693,14 +697,96 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
         (
             2,
             RelayResult {
+                generation: 0,
                 cancelled: false,
                 method: "GET".into(),
                 path: None,
                 status: Some(200),
                 error: None,
+                headers: vec![],
                 missed: 0,
             }
         )
+    );
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_relay_reports_chosen_headers_and_words_an_answer_for_its_owner() {
+    let (upstream, mut requests) = stub().await;
+    let mut net = Net::new();
+    let relays = net.relays();
+    let agent = agent();
+    let mut signed = spec(&upstream);
+    signed.forward.push("www-*".into());
+    signed.report = vec!["www-authenticate".into(), "x-absent".into()];
+    signed.replace = vec![naive_client::RelayAnswer {
+        status: 401,
+        content_type: "text/plain; charset=utf-8".into(),
+        body: "Sign in to docs in Naive".into(),
+    }];
+    let entry = relays.open(1, signed.clone(), None).unwrap();
+    let post = || agent.post(&entry.url).bearer_auth(&entry.token).body("{}");
+
+    let sent = tokio::spawn(post().send());
+    let seen = next(&mut requests).await;
+    let challenge = "Bearer resource_metadata=\"https://example.com/meta\", scope=\"read\"";
+    let headers = [
+        ("www-authenticate", challenge),
+        ("content-type", "application/json"),
+        ("mcp-session-id", "abc"),
+    ];
+    seen.answer(401, &headers, r#"{"error":"upstream detail"}"#)
+        .await;
+    let response = sent.await.unwrap().unwrap();
+    assert_eq!(response.status(), 401);
+    let headers = response.headers();
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(headers["cache-control"], "no-store");
+    assert!(!headers.contains_key("www-authenticate") && !headers.contains_key("mcp-session-id"));
+    assert_eq!(response.text().await.unwrap(), "Sign in to docs in Naive");
+    let (_, refused) = result(&mut net).await;
+    assert_eq!(refused.status, Some(401));
+    assert_eq!(
+        refused.headers,
+        [("www-authenticate".to_owned(), challenge.to_owned())]
+    );
+
+    let sent = tokio::spawn(post().send());
+    let seen = next(&mut requests).await;
+    seen.answer(403, &[("content-type", "application/json")], "{}")
+        .await;
+    let response = sent.await.unwrap().unwrap();
+    assert_eq!(response.status(), 403);
+    assert_eq!(response.text().await.unwrap(), "{}");
+    assert!(result(&mut net).await.1.headers.is_empty());
+
+    let sent = tokio::spawn(post().send());
+    next(&mut requests)
+        .await
+        .answer(200, &[("www-authenticate", challenge)], "ok")
+        .await;
+    let response = sent.await.unwrap().unwrap();
+    assert!(!response.headers().contains_key("www-authenticate"));
+    assert_eq!(response.text().await.unwrap(), "ok");
+    assert_eq!(result(&mut net).await.1.headers[0].1, challenge);
+
+    signed.replace[0].status = 99;
+    assert_eq!(
+        relays.open(2, signed.clone(), None).err().unwrap(),
+        "Invalid replacement"
+    );
+    signed.replace[0].status = 401;
+    signed.replace[0].content_type = "text\nplain".into();
+    assert_eq!(
+        relays.open(2, signed.clone(), None).err().unwrap(),
+        "Invalid replacement"
+    );
+    signed.replace.clear();
+    signed.report = vec!["bad name".into()];
+    assert_eq!(
+        relays.open(2, signed, None).err().unwrap(),
+        "Invalid header bad name"
     );
     assert!(requests.try_recv().is_err());
 }
@@ -967,4 +1053,68 @@ async fn an_answer_without_changes_is_no_redirect() {
         seen.answer(status, &[("location", "/elsewhere")], "").await;
         assert_eq!(sent.await.unwrap().unwrap().status(), 502, "{status}");
     }
+}
+
+#[tokio::test]
+async fn setting_the_same_target_keeps_the_generation() {
+    let (upstream, mut requests) = stub().await;
+    let mut net = Net::new();
+    let relays = net.relays();
+    let entry = relays.open(1, spec(&upstream), None).unwrap();
+    for generation in [0, 1, 1] {
+        let mut target = spec(&upstream);
+        if generation == 1 {
+            target.headers[0].1 = "Bearer changed".into();
+        }
+        target.headers.reverse();
+        relays.set(1, target).unwrap();
+        let sent = tokio::spawn(agent().post(&entry.url).bearer_auth(&entry.token).send());
+        next(&mut requests).await.answer(200, &[], "ok").await;
+        sent.await.unwrap().unwrap();
+        assert_eq!(result(&mut net).await.1.generation, generation);
+    }
+}
+
+#[tokio::test]
+async fn a_late_result_reports_the_generation_that_sent_the_request() {
+    let (upstream, mut requests) = stub().await;
+    let mut net = Net::new();
+    let relays = net.relays();
+    let entry = relays.open(1, spec(&upstream), None).unwrap();
+    let call = || tokio::spawn(agent().post(&entry.url).bearer_auth(&entry.token).send());
+    let first = call();
+    let delayed = next(&mut requests).await;
+    let mut updated = spec(&upstream);
+    updated.headers[0].1 = "Bearer rotated".into();
+    relays.set(1, updated).unwrap();
+    let second = call();
+    next(&mut requests).await.answer(200, &[], "ok").await;
+    second.await.unwrap().unwrap();
+    assert_eq!(result(&mut net).await.1.generation, 1);
+    delayed.answer(401, &[], "old").await;
+    first.await.unwrap().unwrap();
+    assert_eq!(result(&mut net).await.1.generation, 0);
+}
+
+#[tokio::test]
+async fn an_abandoned_post_reports_the_original_generation() {
+    let (upstream, mut requests) = stub().await;
+    let mut net = Net::new();
+    let relays = net.relays();
+    let entry = relays.open(7, spec(&upstream), None).unwrap();
+    let waiting = tokio::spawn(agent().post(&entry.url).bearer_auth(&entry.token).send());
+    let mut seen = next(&mut requests).await;
+    let mut updated = spec(&upstream);
+    updated.headers.clear();
+    assert_eq!(relays.set(7, updated).unwrap(), 1);
+    waiting.abort();
+    assert!(seen.hung_up().await);
+    let (id, failure) = result(&mut net).await;
+    assert_eq!(id, 7);
+    assert_eq!(failure.method, "POST");
+    assert!(failure.cancelled);
+    assert_eq!(failure.generation, 0);
+    assert_eq!(failure.status, None);
+    assert_eq!(failure.error.as_deref(), Some("The caller disconnected"));
+    assert!(failure.headers.is_empty());
 }

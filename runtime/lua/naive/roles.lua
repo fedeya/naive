@@ -129,7 +129,11 @@ end
 
 local function without_daemon()
   naive.mcp.add, naive.mcp.remove, naive.mcp.clear = nothing, nothing, nothing
-  guard(naive.mcp, "naive.mcp", { "list", "resolve", "prepare", "prune", "status" })
+  guard(
+    naive.mcp,
+    "naive.mcp",
+    { "list", "resolve", "prepare", "prune", "status", "account", "sign_in", "sign_out", "refused" }
+  )
   naive.tools.register, naive.tools.remove = nothing, nothing
   guard(naive.tools, "naive.tools", { "call", "describe", "wait" })
   naive.instructions.add, naive.instructions.remove, naive.instructions.clear = nothing, nothing, nothing

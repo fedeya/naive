@@ -1115,6 +1115,27 @@ assert(floats:screen():find("Build finished"), floats:screen())
 floats:wait(150)
 assert(not floats:screen():find("Build finished"))
 
+do
+  local inspector = naive.headless.new({ width = 128, height = 26 })
+  inspector:open("/work/project")
+  inspector:lua('naive.mcp.add("docs", { url = "https://docs.example.com/mcp", oauth = true })')
+  inspector:feed("<Esc>:mcp<CR>")
+  for _, width in ipairs({ 128, 80 }) do
+    inspector:resize(width, 26)
+    local screen = inspector:screen()
+    assert(screen:find("sign in needed", 1, true), screen)
+    assert(screen:find("Ctrl-s sign in", 1, true) and screen:find("Ctrl-x sign out", 1, true), screen)
+  end
+  inspector:feed("<Esc><Esc>")
+  inspector:lua([[
+    require("naive.oauth").account = function()
+      return { status = function() return { state = "signing_in", url = "https://example.com/auth" } end }
+    end
+  ]])
+  inspector:feed(":mcp<CR>")
+  assert(inspector:screen():find("x cancel", 1, true), inspector:screen())
+end
+
 floats:lua([[
   naive.ui.select(function(done) load_items = done end, {
     actions = {

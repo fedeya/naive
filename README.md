@@ -20,7 +20,7 @@ Each session can hold a conversation, a shell and your editor. Run Codex, Claude
 
 The goal is a small language of motions and actions you can combine across sessions, much like you do with text in Vim. The sidebar, keybindings and agent integrations are Lua plugins. You can change them with the same API Naive uses.
 
-Configure [MCP servers](docs/agent-tools.md#share-mcp-servers) and [skills](docs/agent-tools.md#share-skills) once in Lua and inspect them with `:mcp` and `:instructions`.
+Configure [MCP servers](docs/agent-tools.md#share-mcp-servers) and [skills](docs/agent-tools.md#share-skills) once in Lua and inspect them with `:mcp` and `:instructions`. Use `:mcp` to [sign in to a shared server](docs/agent-tools.md#sign-in-to-a-server).
 
 ## Try it
 

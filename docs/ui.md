@@ -485,7 +485,7 @@ end)
 - `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
 - `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs. `opts.on_empty()` runs when filtering removes the last match.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
-- Use `opts.actions` for additional ways to choose an item. Each action has a `key`, a short `desc` for the footer and a `run(item)` callback. The picker shows actions in declaration order as space permits. Both modes use these bindings. Per-mode `opts.keys` entries override them, including `false` to disable a key. Actions take precedence over `picker.keys`.
+- Use `opts.actions` for additional ways to choose an item. Each action has a `key`, a short `desc` for the footer (text or a function of the selected item, which may be nil) and a `run(item)` callback. The picker shows actions in declaration order as space permits. Both modes use these bindings. Per-mode `opts.keys` entries override them, including `false` to disable a key. Actions take precedence over `picker.keys`.
 - An action receives the selected item and skips the default `choose` callback. If the caller awaits `naive.ui.select`, the action runs and the call returns `nil`. With no matches the picker stays open. During loading it remembers the action until the items arrive or the user changes the filter.
 - Set `opts.keep_open = true` to stay open until the action succeeds. The new session picker uses it so you can correct a path.
 - `opts.header`, `prompt`, `action`, `placeholder` and `empty` change the labels.
@@ -1194,6 +1194,28 @@ end, { desc = "Follow the builds channel" })
 - The module does not reconnect, compress messages or use the system's proxy. Connect again from `on_close`.
 - Call it from an action, like the sockets. In `init.lua`, wrap it in `naive.defer(0, callback)`.
 
+### Sign in from a plugin
+
+Use [`naive.oauth`](../runtime/lua/naive/oauth.lua) with an HTTP service offering OAuth authorization server or OpenID Connect discovery. If the service lacks protected resource metadata, pass the trusted authorization server URL as `issuer`. When metadata exists it must list that issuer. By default `resource` is both the service URL and the token audience. For a wider audience set `url` to the service URL and `resource` to a parent on the same origin. In a combined process an issue tracker can sign in from a key binding as shown below. In split mode create and watch the account inside `naive.on_daemon`. The daemon never opens a browser. Have a client on the same computer request sign-in with `naive.bridge.call` and return the authorization URL from `account:status().url` when ready. Only the client calls `require("naive.oauth").open(url)`. Keep the account and all credentials on the daemon. See [the MCP inspector](../runtime/lua/naive/mcp.lua).
+
+```lua
+local account = require("naive.oauth").account({
+  name = "tracker", resource = "https://issues.example.com/api",
+})
+local unwatch = account:watch(function()
+  naive.notify("Tracker · " .. account:status().state)
+end)
+naive.keymap.set("n", "<leader>il", function() account:sign_in() end)
+```
+
+Run sign-in and account changes outside render callbacks. The listener checks state before accepting either a code or an error and checks the issuer when required. For equal-length states it compares every byte. Discovery rejects credentials in URLs, ambiguous numeric hosts, redirects and resource paths that are not complete parent segments. Discovery cannot widen the token audience. Only recognized error codes reach the inspector. The issuer's error descriptions may contain secrets.
+
+Renewal takes a file lock and checks the saved grant before and after the request. A stale response cannot replace another workspace's grant or revoke a token that workspace kept. An omitted refresh token keeps the previous one. An invalid grant ends sign-in but preserves the client registration. A configured client secret stays out of the file.
+
+Call `account:token()` only to authorize a request to the resource. Never print it. Use `account:sign_in({ challenge = header })` with the service's WWW-Authenticate value, `account:refresh(true)` after a rejection, and `account:sign_out()` to forget the account. The second return from `refresh` is the shared renewal task when available. Call `:join()` to wait for it. A watcher keeps automatic renewal active until you call `unwatch()`. See [configuration and storage](agent-tools.md#sign-in-to-a-server).
+
+`naive.crypto.random(n)` returns 1–4096 unpredictable bytes from the operating system, suitable for a nonce or a WebSocket mask. `naive.crypto.sha256(bytes)` returns the 32 raw bytes of the digest, useful for PKCE or checking a download. Both use binary Lua strings. Encode them before putting them in a URL.
+
 ### Relay HTTP with private headers
 
 `naive.net.relay` gives a program a local address for one HTTP service, so that you do not have to hand it the credential. The program calls the local address with the relay's own token. Naive forwards the request to the real address, adds your headers and passes the response back as it arrives. This action runs a script against a GraphQL API without the key in its arguments or its configuration.
@@ -1212,7 +1234,7 @@ naive.system({ "sync-issues", "--api", relay.url }, { env = { API_TOKEN = relay.
 end)
 ```
 
-- Open, change and close relays outside render callbacks. The call returns at once with `url` and `token`, or with nil and a reason, also for a wrong option. `forward`, `methods` and `claim` are lists of text without gaps. Only an option that is nil gets its default. It needs no action callback, so it also works while Naive works out the [MCP servers](agent-tools.md#keep-credentials-in-naive) of a session. In `init.lua`, wrap it in `naive.defer(0, callback)`. The caller sends the token as `Authorization: Bearer <token>`.
+- Open, change and close relays outside render callbacks. The call returns at once with `url` and `token`, or with nil and a reason, also for a wrong option. `forward`, `methods`, `claim` and `report` are lists of text without gaps. Only an option that is nil gets its default. It needs no action callback, so it also works while Naive works out the [MCP servers](agent-tools.md#keep-credentials-in-naive) of a session. In `init.lua`, wrap it in `naive.defer(0, callback)`. The caller sends the token as `Authorization: Bearer <token>`.
 - **What it protects.** The program does not receive the headers from you, so they stay out of its arguments and its configuration. A program that runs as your user can still read your files and the environment that it inherits from Naive. In this example that includes `TRACKER_KEY`.
 - **What it trusts.** Response bodies pass unchanged. A service that repeats the credential it received gives it to the program.
 - Requests go only to `url`, without the path or query of the caller. `headers` are added on the last hop and win over what the caller sent.
@@ -1224,6 +1246,9 @@ end)
 - `session` ties the relay to a session ID. Deleting the session closes it and runs `on_close()`. The relay keeps its session until it closes.
 - `on_result(result)` runs after each forwarded request with `method` and either the `status` of the service or an `error`. If the caller disconnects before the upstream sends response headers, the relay cancels the request and reports an error with `cancelled = true`. Disconnecting during a response stream produces no second result. The error never holds the address, a query or a header value. Naive answers `502` to the caller when the service cannot be reached, takes too long or answers with a redirect, which it does not follow. It can miss some results. All relays together keep up to 1024 results that wait for Lua. When there are more, the oldest one of the relay that adds a result is dropped, or the oldest of any relay if that one has none waiting. The next result that arrives from the same relay has the number of dropped ones in `missed`, which is nil otherwise. Do not trust what you knew before such a result. A relay whose last waiting result was dropped has nothing to report until its next one. Until then you do not learn about the loss, and [`:mcp`](agent-tools.md#keep-credentials-in-naive) can show an old answer.
 - `relay:set(options)` replaces what it forwards, such as a renewed key. The address, the token, the session and the handlers stay, so a running program keeps working. Another `url` forgets the claimed values, because they belong to the earlier service. It never raises an error. It changes nothing and returns false and a reason if an option is wrong, such as another `session`, or if the relay is closed. `relay:close()` stops it and ends its open requests.
+- `relay.generation` starts at zero and advances only when `set` changes the forwarding configuration. Each `result.generation` identifies the settings that sent that request. Compare the two before acting on a late failure after rotating a key.
+- `report = { "WWW-Authenticate", "Retry-After" }` selects response headers for `result.headers`. Keys are lowercase and repeated values join with a comma and space. Treat them as private. Reported response headers stay private even if a forwarding rule matches.
+- `replace = { [401] = "Sign in first", [429] = { body = "{}", content_type = "application/json" } }` keeps the status and substitutes a local response without upstream headers. Text defaults to UTF-8 plain text. Redirects still return 502.
 - The relay listens on `127.0.0.1`. Without the token a caller gets `401`, and a request from a web page gets `403`. Relays end with the workspace, and [previews](preview.md) have none.
 
 #### Forward the paths of an API

@@ -2031,3 +2031,161 @@ fn following_a_mismatched_thread_does_not_start_a_turn() {
     assert!(session.turns.is_empty());
     assert_eq!(session.draft, "Unsent");
 }
+
+fn codex_with_server() -> (Workspace, Protocol, SessionId) {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let id = ws.open("/app".into());
+    p.command(Action::Submit(server_turn(&mut ws, id, "one")));
+    p.receive(json!({"id":1,"result":{"thread":{"id":"saved"}}}));
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"first"}}})),
+    );
+    apply(&mut ws, p.receive(server_turn_completed("first")));
+    (ws, p, id)
+}
+
+fn server_turn_completed(id: &str) -> Value {
+    json!({"method":"turn/completed","params":{
+        "threadId":"saved","turn":{"id":id,"status":"completed"}
+    }})
+}
+
+fn server_turn(ws: &mut Workspace, id: SessionId, revision: &str) -> naive_core::Submission {
+    ws.set_draft(id, "test".into()).unwrap();
+    let mut submission = ws.submit(id).unwrap();
+    submission.integration = Some(Box::new(
+        json!({"servers":{"docs":{"url":"https://example.com","revision":revision}}}),
+    ));
+    submission
+}
+
+fn closing_server(ws: &mut Workspace, p: &mut Protocol, id: SessionId) -> (RunId, u64) {
+    use crate::process::Request;
+    let submission = server_turn(ws, id, "two");
+    let run = submission.run;
+    let output = p.command(Action::Submit(submission));
+    let [Output::Send(unsubscribe)] = &output[..] else {
+        panic!("{output:?}")
+    };
+    assert_eq!(unsubscribe["method"], "thread/unsubscribe");
+    assert_eq!(unsubscribe["params"]["threadId"], "saved");
+    let output = p.receive(json!({"id":unsubscribe["id"],"result":{"status":"unsubscribed"}}));
+    let [Output::Process(Request::Start(timer, _))] = &output[..] else {
+        panic!("{output:?}")
+    };
+    (run, *timer)
+}
+
+#[test]
+fn codex_interrupt_during_close_never_sends_the_prompt() {
+    use crate::process::{Event, Exit, Request};
+    let (mut ws, mut p, id) = codex_with_server();
+    let (run, timer) = closing_server(&mut ws, &mut p, id);
+    let out = p.command(Action::Interrupt(run));
+    assert!(
+        matches!(&out[..], [Output::Process(Request::Kill(t)), Output::Event(AgentEvent::Turn {
+        change: Change::Finished(Outcome::Interrupted), ..
+    })] if *t == timer)
+    );
+    assert!(
+        p.receive(json!({"method":"thread/closed","params":{"threadId":"saved"}}))
+            .is_empty()
+    );
+    assert!(
+        p.0.process(timer, Event::Exited(Exit::default()))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn retiring_codex_finishes_a_revision_before_releasing_the_thread() {
+    use crate::process::{Event, Exit, Request};
+    let (mut ws, mut p, id) = codex_with_server();
+    let (_, timer) = closing_server(&mut ws, &mut p, id);
+    assert!(p.0.retire().unwrap().is_empty());
+    let closed = |thread: &str| json!({"method":"thread/closed","params":{"threadId":thread}});
+    assert!(p.receive(closed("other")).is_empty());
+    let out = p.receive(closed("saved"));
+    let [
+        Output::Process(Request::Kill(t)),
+        Output::Event(AgentEvent::Signal { .. }),
+        Output::Send(resume),
+    ] = &out[..]
+    else {
+        panic!("{out:?}")
+    };
+    assert_eq!(*t, timer);
+    assert_eq!(resume["method"], "thread/resume");
+    assert!(
+        p.0.process(timer, Event::Exited(Exit::default()))
+            .unwrap()
+            .is_empty()
+    );
+    let out = p.receive(json!({"id":resume["id"],"result":{"thread":{"id":"saved"}}}));
+    let [Output::Send(turn)] = &out[..] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(turn["method"], "turn/start");
+    apply(
+        &mut ws,
+        p.receive(json!({"id":turn["id"],"result":{"turn":{"id":"second"}}})),
+    );
+    let out = p.receive(server_turn_completed("second"));
+    assert!(
+        matches!(&out[..], [Output::Send(req), Output::Event(AgentEvent::Turn {
+        change: Change::Finished(Outcome::Completed), ..
+    })] if req["method"] == "thread/unsubscribe" && req["params"]["threadId"] == "saved")
+    );
+}
+
+#[test]
+fn codex_resumes_a_revised_server_on_the_shared_connection() {
+    use crate::process::{Event, Exit, Request};
+    let (mut ws, mut p, id) = codex_with_server();
+    for (turn_id, status) in [("second", "active"), ("third", "idle")] {
+        let (_, timer) = closing_server(&mut ws, &mut p, id);
+        let output = p.0.process(timer, Event::Exited(Exit::default())).unwrap();
+        let [
+            Output::Event(AgentEvent::Signal { data, .. }),
+            Output::Send(resume),
+        ] = &output[..]
+        else {
+            panic!("{output:?}")
+        };
+        assert_eq!(data, &json!({"kind":"mcp_connect","name":"docs"}));
+        assert_eq!(resume["method"], "thread/resume");
+        assert_eq!(resume["params"]["threadId"], "saved");
+        assert_eq!(
+            resume["params"]["config"]["mcp_servers.docs"],
+            json!({"url":"https://example.com"})
+        );
+        let wait = p.receive(json!({"id":resume["id"],"error":{"code":-32600,
+            "message":"thread saved is closing; retry thread/resume after the thread is closed"}}));
+        let [Output::Process(Request::Start(timer, _))] = &wait[..] else {
+            panic!("{wait:?}")
+        };
+        let retry = p.0.process(*timer, Event::Exited(Exit::default())).unwrap();
+        let [Output::Send(request)] = &retry[..] else {
+            panic!("{retry:?}")
+        };
+        assert_eq!(request["method"], "thread/resume");
+        assert_eq!(request["params"], resume["params"]);
+        let output = p.receive(
+            json!({"id":request["id"],"result":{"thread":{"id":"saved","status":{"type":status}}}}),
+        );
+        let [Output::Send(turn)] = &output[..] else {
+            panic!("{output:?}")
+        };
+        assert_eq!(turn["method"], "turn/start");
+        apply(
+            &mut ws,
+            p.receive(json!({"id":turn["id"],"result":{"turn":{"id":turn_id}}})),
+        );
+        apply(&mut ws, p.receive(server_turn_completed(turn_id)));
+    }
+    let same = p.command(Action::Submit(server_turn(&mut ws, id, "two")));
+    assert!(matches!(&same[..], [Output::Send(request)] if request["method"] == "turn/start"));
+}

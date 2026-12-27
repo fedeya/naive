@@ -70,14 +70,6 @@ local function sha1(message)
   return (">I4I4I4I4I4"):pack(h0, h1, h2, h3, h4)
 end
 
----@param count integer
----@return string
-local function random(count)
-  local bytes = {}
-  for i = 1, count do bytes[i] = math.random(0, 255) end
-  return string.char(table.unpack(bytes))
-end
-
 ---@param data string
 ---@param key string Four bytes.
 ---@return string
@@ -111,7 +103,7 @@ local function frame(opcode, payload)
   else
     head = string.char(0x80 | opcode, 0x80 | 127) .. (">I8"):pack(size)
   end
-  local key = random(4)
+  local key = naive.crypto.random(4)
   return head .. key .. mask(payload, key)
 end
 
@@ -134,7 +126,7 @@ end
 function M.connect(url, opts)
   assert(type(opts) == "table", "expected a table of options")
   local tls, host, port, authority, path = parse(url)
-  local key = base64(random(16))
+  local key = base64(naive.crypto.random(16))
   local request = {
     "GET " .. path .. " HTTP/1.1", "Host: " .. authority, "Upgrade: websocket", "Connection: Upgrade",
     "Sec-WebSocket-Key: " .. key, "Sec-WebSocket-Version: 13",

@@ -232,6 +232,8 @@ end)
 | `env` | Optional variables added to the environment of the program. |
 | `url` | A remote server over streamable HTTP, instead of `command`. |
 | `headers` | Optional headers sent with each HTTP request. |
+| `revision` | Optional string. Change it to make the adapter reconnect on the next turn. Only Naive reads it. |
+| `oauth` | Set to true or a table to [sign in](#sign-in-to-a-server) through Naive. Requires `url`. |
 | `relay` | Whether the agent reaches a `url` server [through Naive](#keep-credentials-in-naive). Defaults to true for a server with headers. |
 
 Both [roles](ui.md#daemon-and-client) load the same `init.lua`. Register a server once. The client ignores registrations and the daemon resolves them with its own session, tools and model. The function reads `DOCS_TOKEN` only when the daemon resolves the server, so a client without the variable can still load `init.lua`. The client asks for `:mcp` rows by session UUID. Keep secrets out of URLs and command arguments because those appear in the inspector.
@@ -248,9 +250,8 @@ naive.mcp.add("database", function(ctx)
 end)
 ```
 
-- **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). New headers of a [relayed server](#keep-credentials-in-naive) apply with the next turn. If its `url` changes, a conversation that is already open cannot reach the server until the provider resumes it. `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
+- **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). New headers of a [relayed server](#keep-credentials-in-naive) apply with the next turn. If its `url` changes, a conversation that is already open cannot reach the server until the provider resumes it. For servers with `revision` or `oauth`, Naive arranges that on the next turn. `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
 - **Secrets.** Put credentials in `env` or `headers`, never in `args` or the URL. Naive keeps those values out of command lines. Headers [stay out of what the provider receives](#keep-credentials-in-naive). The provider and the program receive `env`. Read values with `os.getenv` so they stay out of `init.lua`. This does not hide them from the agent, because its provider inherits the environment of Naive.
-- **Sign-in.** A server that needs an OAuth sign-in in the browser is not supported yet. Use a token in `headers`, or add that server in the provider.
 - **Failures.** Each provider starts the servers and reports the ones that fail in its own way. The bundled adapters try to hide the values of `env` and `headers` in the errors that they show, also in restored history, and put `[private]` in their place. This is a best effort and no guarantee. It covers a value as you wrote it, inside a JSON string, URL-encoded or without the scheme of a header such as `Bearer`. It skips values under eight characters, values that have changed since an error was saved, and everything that is not an error, such as the output of a tool. The adapter of a provider only learns the values from the turns that it starts. Until its first turn after Naive starts, restored history shows provider errors as the provider stored them. `:mcp` also shows what a [relayed server](#keep-credentials-in-naive) last answered. A wrong field stops the turn with the name of the server and the field.
 - **Name clashes.** Choose a name that no provider already uses for another server. Codex replaces its own entry for that conversation, and the other providers decide by their own rules.
 
@@ -279,7 +280,7 @@ naive.mcp.add("search", { url = "https://mcp.example.com/search", relay = true }
 - **What this protects.** Your headers stay out of the configuration that Naive hands to the provider, out of command lines, out of the transcript and out of `:mcp`.
 - **What it cannot protect.** The agent runs as your user and can read whatever you can. That includes `init.lua`, the file or program that you load a token from, and the environment of Naive, which every provider inherits. A token that you read with `os.getenv("DOCS_TOKEN")` is still in the agent's own `DOCS_TOKEN`. Give the token only the access that the agent may have.
 - **Trust the server.** Responses pass unchanged. A server that repeats the credential it received, for example in an error, gives it to the agent and the transcript.
-- **Default.** Headers are where a credential goes, so a server with headers is relayed. A server without them connects directly, which also leaves the provider free to sign in to it by itself.
+- **Default.** Headers are where a credential goes, so a server with headers is relayed. A server without headers or OAuth connects directly, which also leaves the provider free to sign in to it by itself.
 - **Per session.** Return `relay` from a function to decide for each session, as with any other field.
 - **What passes.** Requests go only to the `url` you wrote. Naive forwards `Accept`, `Content-Type`, `Last-Event-ID` and the `Mcp-*` headers, and drops everything else that the agent sends, including its `Authorization`. A request body can have up to 8 MiB. Responses pass as they arrive, and a request that the agent cancels is cancelled at the server too. A server has an hour to start its answer. An event stream can stay open for longer. Change [`naive.mcp.transport`](../runtime/lua/naive/mcp.lua) to let another header through or to wait less.
 - **Who can call it.** The relay listens on `127.0.0.1` only. A program without the session's credential gets `401`, and a web page gets `403`. Deleting a session ends its relays and the requests in flight.
@@ -288,6 +289,44 @@ naive.mcp.add("search", { url = "https://mcp.example.com/search", relay = true }
 - **No relay.** If the relay cannot open, the turn stops and names the server. Naive never falls back to handing the headers to the provider. Set `relay = false` to accept that.
 
 `naive.mcp.status(session)` returns the same state by server name, with `ok`, `problem`, `hint` and `at`. `naive.mcp.judge(result)` decides what one answer means. Replace it to treat a status differently. A plugin can relay other HTTP services with [`naive.net.relay`](ui.md#relay-http-with-private-headers).
+
+### Sign in to a server
+
+```lua
+naive.mcp.add("docs", { url = "https://docs.example.com/mcp", oauth = true })
+naive.mcp.add("issues", {
+  url = "https://issues.example.com/mcp",
+  oauth = { client_id = "registered-id", issuer = "https://login.example.com" },
+})
+```
+
+Open `:mcp`, select the server and press Ctrl-s. Finish in the browser. If it didn't open, reopen `:mcp` and press Ctrl-y to copy the pending address. During sign-in, Ctrl-x cancels only that attempt. Otherwise Ctrl-x signs out sessions sharing the account in this workspace, removes the local file and requests revocation when the issuer offers it. Other workspaces can keep an in-memory token until their next turn or renewal. The browser launcher receives the sign-in address, including `state`, on its command line.
+
+Naive follows [MCP authorization (2026-07-28)](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). The issuer must advertise S256. Naive accepts discovery metadata describing the server URL or a parent on the same origin, including when a challenge points to it. This is more permissive for discovery than [RFC 9728 §3.3](https://www.rfc-editor.org/rfc/rfc9728.html#section-3.3). Naive always requests a token for the configured URL unless you explicitly choose a parent. If the issuer refuses with `invalid_target`, review the proposed resource in `:mcp`. A wider token can grant access beyond the server path.
+
+```lua
+-- Only when you trust this server with a token for all of /teams.
+naive.mcp.add("team", {
+  url = "https://example.com/teams/docs/mcp",
+  oauth = { resource = "https://example.com/teams" },
+})
+```
+
+Naive allows internal hosts you name in the server URL or `issuer`. It rejects other private IP literals in discovery, but a DNS name can still resolve to a private address. If metadata is missing, an explicit `issuer` lets Naive discover that authorization server directly. Naive registers a native client when possible. Otherwise configure `client_id` and register `http://127.0.0.1:<port>/callback`. Set `port` only if the provider requires a fixed port. By default Naive chooses a free one. Naive hosts no client metadata document. Use HTTPS except for local testing. Set `issuer` to pin the authorization server, especially when a registered client needs `client_secret` on another origin. Avoid exporting secrets in the environment inherited by provider processes. A scope challenge takes priority over configured `scopes` and the server's advertised defaults.
+
+Sign in from a client on the same computer as the daemon. The client opens the browser and can copy the address. The browser redirects to a loopback listener on the daemon computer. The bundled inspector refuses to start sign-in on a remote client. Inside SSH, Naive cannot tell that the browser is on another computer.
+
+The inspector provides guidance without enforcing access control. The daemon and its clients share the same level of trust. A client can call `mcp.change` directly to start sign-in and can see a pending authorization URL through `mcp.inspect`. The daemon checks the callback, exchanges the code and stores and renews the tokens. The client receives the authorization URL and account status. The verifier, client secret and tokens stay on the daemon.
+
+OAuth always uses the relay. Leave out `headers.Authorization` and `relay = false`. The agent can start a turn while signed out. After sign-in, each session reconnects on its next turn to get the tools. If initialization fails or the provider abandons a hung initialization, Naive retries on the first turn at least 30 seconds after it learns of the failure, even if another turn started while the request was pending. The delay doubles up to ten minutes and resets when the connection succeeds or you sign in again.
+
+- Claude Code reconnects the named server. A server error leaves the other tools and background tasks running. Only a CLI that lacks the reconnect control needs a restart for a revision change. Claude must confirm a permission change before the prompt goes out. An interrupted change requires confirmation on the next turn.
+- Reconnecting a server in Codex ends background commands the conversation left running, such as a development server. Start any commands you need to keep running in a separate terminal.
+- OpenCode starts a new ACP process each turn.
+
+Naive starts renewals for expired grants together before the provider connects and waits up to five seconds in total. The provider receives the same server snapshot used for renewal. Slow renewals continue in the background. A 401 gives the agent instructions to retry after sign-in or renewal. Naive never replays a tool call. While at least one relay uses the account, Naive renews ahead of expiry when a refresh token is available and on a 401, updating running relays in place. Removing the OAuth server closes its relays. Opening the inspector alone never starts renewal. If renewal fails temporarily, Naive keeps the refresh grant and retries after a delay. Sign in again if the issuer ends the grant. A 403 requesting more scope also needs a new sign-in.
+
+Accounts share a private JSON file (mode 0600) under `naive.paths.data("oauth")` by name, server URL, token audience, configured client ID and pinned issuer. The file is readable by programs running as you. Trust the upstream server and local plugins. In a combined process a custom inspector can use `naive.mcp.account(name):status()`, `naive.mcp.sign_in(name)` and `naive.mcp.sign_out(name)` in an active session. In split mode call those functions on the daemon with an explicit session context. The client can call `naive.bridge.call("mcp.inspect", session.uuid)` for display rows or `naive.mcp.show()` for the bundled picker. Other plugins can [use OAuth directly](ui.md#sign-in-from-a-plugin).
 
 ## Share skills
 

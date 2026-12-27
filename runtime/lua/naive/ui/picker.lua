@@ -330,7 +330,9 @@ function Picker:footer(editing, columns)
   for _, action in ipairs(opts.actions or {}) do
     if keys[action.key] == action then
       local key = action.key:gsub("^<C%-(.+)>$", "Ctrl-%1")
-      hints[#hints + 1] = { key, action.desc }
+      local desc = action.desc
+      if type(desc) == "function" then desc = desc(self:current()) end
+      hints[#hints + 1] = { key, desc }
     end
   end
   local used = 0

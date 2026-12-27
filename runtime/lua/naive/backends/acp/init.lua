@@ -3,7 +3,8 @@ local worker = naive --[[@as Naive.Worker]]
 local transcript = require("naive.backends.acp.transcript")
 local empty = worker.json.decode("[]")
 
-local ordered = require("naive.backends.servers")
+local shared_servers = require("naive.backends.servers")
+local ordered = shared_servers.ordered
 local private = require("naive.backends.private")
 
 local function problem(name, err)
@@ -202,6 +203,7 @@ local function connect(agent)
         method = not state.turns and capabilities.resume and "session/resume" or "session/load"
       end
       local function open(directory, retried)
+        shared_servers.connecting(state.run, state.servers)
         rpc:request(method, {
           cwd = directory, sessionId = native_id, mcpServers = servers(integration, state.servers),
         }, function(response, failure)
