@@ -90,6 +90,8 @@ impl Session {
                 return None;
             };
             Some(HistoricalTurn {
+                provider_change: turn.provider_change.clone(),
+                notice: turn.notice.clone(),
                 duration_ms: turn.duration_ms,
                 prompt: turn
                     .origin
@@ -260,10 +262,10 @@ impl RunId {
 
 impl Session {
     /// The provider's history can already contain part of the running turn.
-    pub(crate) fn drop_live(&self, page: &mut Vec<HistoricalTurn>) {
+    pub(crate) fn drop_live(&self, cursor: &crate::HistoryCursor, page: &mut Vec<HistoricalTurn>) {
         if let Some(live) = self.active_turn()
-            && self.segment == self.previous_conversations.len()
-            && self.segment_read == 0
+            && cursor.segment == self.previous_conversations.len()
+            && cursor.segment_read == 0
             && page.last().is_some_and(|last| {
                 let (origin, prompt) = crate::Origin::detach(last.prompt.clone());
                 live.status == Status::Running
@@ -436,6 +438,8 @@ mod tests {
 
     fn past(prompt: &str, outcome: Outcome) -> HistoricalTurn {
         HistoricalTurn {
+            provider_change: None,
+            notice: None,
             duration_ms: None,
             prompt: prompt.into(),
             items: vec![],

@@ -2475,6 +2475,8 @@ fn another_lua_state_finds_the_targets_again() {
 fn links_follow_their_message_when_older_turns_arrive() {
     use naive_client::{ConversationRef, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus};
     let turn = |id: &str, line: usize| HistoricalTurn {
+        provider_change: None,
+        notice: None,
         duration_ms: None,
         prompt: "Look".into(),
         items: vec![ItemSnapshot {
@@ -2555,6 +2557,8 @@ fn prepend_selection(whole: bool) {
                 conversation: conversation.clone(),
                 older: older.map(Into::into),
                 result: Ok(vec![HistoricalTurn {
+                    provider_change: None,
+                    notice: None,
                     prompt: prompt.into(),
                     duration_ms: None,
                     outcome: Outcome::Completed,
@@ -2733,6 +2737,8 @@ fn reading_position(large: bool) {
         conversation: session.conversation.clone().unwrap(),
         older: None,
         result: Ok(vec![naive_client::HistoricalTurn {
+            provider_change: None,
+            notice: None,
             prompt: "Read".into(),
             duration_ms: None,
             outcome: Outcome::Completed,
@@ -2824,6 +2830,8 @@ fn paged_screen(turns: usize) -> (Screen, impl Fn(&mut Screen, Option<&str>, usi
     let session = screen.app.current().unwrap().id;
     let page = move |screen: &mut Screen, older: Option<&str>, turns: usize| {
         let turn = |i: usize| HistoricalTurn {
+            provider_change: None,
+            notice: None,
             duration_ms: None,
             prompt: format!(
                 "{} {i:03}",

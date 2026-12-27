@@ -28,6 +28,8 @@ const PROSE: &str = "## Findings\n\nThe **renderer** shares finished rows betwee
 fn rich_history(session: usize) -> Vec<HistoricalTurn> {
     (0..100)
         .map(|n| HistoricalTurn {
+            provider_change: None,
+            notice: None,
             duration_ms: None,
             prompt: format!("Session {session}, question {n}"),
             items: vec![
@@ -87,6 +89,8 @@ fn history(session: usize) -> Vec<HistoricalTurn> {
             });
         }
         HistoricalTurn {
+            provider_change: None,
+            notice: None,
             duration_ms: None,
             prompt: format!("Session {session}, question {n}"),
             items,

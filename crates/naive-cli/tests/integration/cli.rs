@@ -438,6 +438,11 @@ exec /bin/sh -c "$4"
                     local live = {}
                     return {
                       submit = function(run, text)
+                        if text == "earlier" then
+                          run:started("thread")
+                          run:final("x", "first-reply")
+                          return run:finish("completed")
+                        end
                         local process
                         local script = 'echo "begin-$$"; read answer; echo "end-$$"'
                         process = naive.spawn({ "/bin/sh", "-c", script }, {
@@ -512,6 +517,9 @@ exec /bin/sh -c "$4"
         /// Start a turn and return the PID of its process.
         fn begin(&self, terminal: &mut Terminal) -> String {
             terminal.open_project();
+            terminal.paste("earlier");
+            terminal.send("\r");
+            terminal.wait("first-reply");
             terminal.paste("hello agent");
             terminal.wait("hello agent");
             terminal.send("\r");
@@ -667,6 +675,7 @@ exec /bin/sh -c "$4"
             return { capabilities = { history = true }, connect = function() return {
               submit = function(run)
                 run:started("thread")
+                run:final("reply", "![restored](history.png)")
                 run:item { id = "tool", kind = "tool", title = "Chart", status = "completed",
                   data = { thumbnail = naive.thumbnail { base64 = "PNG" } } }
                 run:final("done", "ChartReady")
@@ -2289,7 +2298,7 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.child.wait().unwrap();
 
         let mut terminal = agent.open();
-        terminal.wait("first-reply");
+        wait_visible(&terminal, &mut screen(), "first-reply");
         terminal.send("i");
         terminal.wait("INSERT");
         terminal.paste("again");

@@ -496,6 +496,8 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
                 }
             }
             Ok(HistoricalTurn {
+                provider_change: None,
+                notice: None,
                 duration_ms: turn.get("duration_ms")?,
                 prompt: turn.get("prompt")?,
                 items,

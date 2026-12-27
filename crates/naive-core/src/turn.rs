@@ -11,7 +11,7 @@ pub struct RunId {
     pub index: usize,
 }
 
-/// The provider owns the transcript. This pair identifies it across processes.
+/// Identify a provider conversation across processes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationRef {
     pub provider: String,
@@ -36,6 +36,10 @@ pub enum History {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoricalTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_change: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     pub prompt: String,
@@ -88,7 +92,7 @@ fn unframe<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
 }
 
 /// What a plugin says about a prompt that it wrote. Naive gives it no meaning.
-/// The provider owns the history, so it travels with the prompt.
+/// It also travels with the prompt for compatibility with provider histories.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin(pub serde_json::Value);
 
@@ -322,6 +326,27 @@ impl Turn {
         matches!(self.status, Status::Sending | Status::Running)
     }
 
+    pub fn stored(id: RunId, source: HistoricalTurn, origin: Option<Origin>) -> Self {
+        let mut turn = Self::new(id, source.prompt, None);
+        turn.origin = origin;
+        turn.prompt_status = ItemStatus::Completed;
+        turn.items = source
+            .items
+            .into_iter()
+            .map(|item| Item {
+                id: item.id,
+                info: item.info,
+                text: item.text.unwrap_or_default(),
+                revision: 0,
+            })
+            .collect();
+        turn.status = Status::Finished(source.outcome);
+        turn.duration_ms = source.duration_ms;
+        turn.notice = source.notice;
+        turn.provider_change = source.provider_change;
+        turn
+    }
+
     pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
         let (origin, prompt) = Origin::detach(source.prompt);
         let prompt = original_prompt(&prompt)
@@ -344,6 +369,8 @@ impl Turn {
             turn.snapshot(snapshot);
         }
         turn.finish(source.outcome, source.duration_ms);
+        turn.provider_change = source.provider_change;
+        turn.notice = source.notice;
         turn
     }
 
@@ -552,7 +579,6 @@ impl Turn {
         self.progress = None;
         self.activity = None;
         self.requests.clear();
-        self.notice = None;
     }
 }
 
@@ -796,8 +822,8 @@ impl Session {
                     self.local.draft.clone_from(&turn.prompt);
                 }
                 if turn.status == Status::Running {
-                    if self.segment == self.previous_conversations.len() {
-                        self.segment_read += 1;
+                    if self.cursor.segment == self.previous_conversations.len() {
+                        self.cursor.segment_read += 1;
                     }
                     self.activity += 1;
                     if self.history != History::Loading {

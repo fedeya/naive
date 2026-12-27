@@ -89,6 +89,8 @@ fn history(runtime: &mut Runtime, app: &mut App, n: usize, prompt: &str, reply: 
         session: app.sessions()[n - 1].id,
         conversation: conversation(n),
         result: Ok(vec![HistoricalTurn {
+            provider_change: None,
+            notice: None,
             duration_ms: Some(154_000),
             prompt: prompt.into(),
             items: vec![tool, message("reply", reply)],
@@ -618,6 +620,8 @@ fn prepending_keeps_the_reading_position_and_the_live_run() {
             conversation: conversation(1),
             older: Some(prompt.into()),
             result: Ok(vec![HistoricalTurn {
+                provider_change: None,
+                notice: None,
                 duration_ms: None,
                 prompt: prompt.into(),
                 items: vec![],
@@ -1489,6 +1493,8 @@ fn update_follows_up_only_on_interrupted_threads_without_touching_drafts_or_focu
         session: first,
         conversation: conversation(1),
         result: Ok(vec![HistoricalTurn {
+            provider_change: None,
+            notice: None,
             duration_ms: None,
             prompt: "original task".into(),
             items: vec![],
@@ -1527,6 +1533,8 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
                 conversation: conversation(1),
                 older: Some("page".into()),
                 result: Ok(vec![HistoricalTurn {
+                    provider_change: None,
+                    notice: None,
                     duration_ms: None,
                     prompt: "recent".into(),
                     items: vec![],
@@ -1715,6 +1723,8 @@ fn a_tool_can_read_cold_and_older_history_without_focusing_the_target() {
             conversation: conversation(1),
             older: Some("page".into()),
             result: Ok(vec![HistoricalTurn {
+                provider_change: None,
+                notice: None,
                 duration_ms: None,
                 prompt: "recent".into(),
                 items: vec![],
