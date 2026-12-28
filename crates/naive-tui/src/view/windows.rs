@@ -3252,3 +3252,120 @@ fn every_way_to_the_first_turn_asks_for_older_ones() {
         assert!(screen.render(120).1[1].contains("› Older 001"));
     }
 }
+
+#[test]
+fn replaced_history_does_not_fail_with_invalid_item_offset() {
+    let mut screen = Screen::new();
+    let session = screen.app.current().unwrap().id;
+    let reply = |text: &str| naive_client::ItemSnapshot {
+        id: "answer".into(),
+        info: naive_client::ItemInfo::message(naive_client::ItemStatus::Completed),
+        text: Some(text.into()),
+    };
+    let turn = |prompt: &str, text: &str| naive_client::HistoricalTurn {
+        provider_change: None,
+        native_turn_id: None,
+        duration_ms: None,
+        prompt: prompt.into(),
+        items: vec![reply(text)],
+        outcome: Outcome::Completed,
+    };
+    screen.app.workspace_mut().replace_history(
+        session,
+        vec![turn("First", &"long response ".repeat(20))],
+        false,
+    );
+    let (_, initial) = screen.render(100);
+    assert!(initial.join("\n").contains("long response"));
+
+    screen
+        .app
+        .workspace_mut()
+        .replace_history(session, vec![turn("Reloaded", "short")], false);
+    let (hits, lines) = screen.render(100);
+    let rendered = lines.join("\n");
+    assert!(
+        !rendered.contains("invalid item offset"),
+        "unexpected error:\n{rendered}"
+    );
+    assert!(rendered.contains("Reloaded"), "{rendered}");
+    assert!(rendered.contains("short"), "{rendered}");
+
+    let click = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 40,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    });
+    if let Some(cmd) = input::command(&screen.app, &hits, &mut PendingKeys::default(), &click) {
+        screen.runtime.update(&mut screen.app, Msg::Command(cmd));
+    }
+    let (_, after_click) = screen.render(100);
+    let after = after_click.join("\n");
+    assert!(
+        !after.contains("invalid item offset"),
+        "error on click:\n{after}"
+    );
+    assert!(after.contains("short"), "{after}");
+}
+
+#[test]
+fn history_reload_behind_live_turn_keeps_streaming_without_offset_error() {
+    let mut screen = Screen::new();
+    let session = screen.app.current().unwrap().id;
+    let first = screen.start("Earlier");
+    screen.confirm(first);
+    for change in [
+        Change::Final {
+            item: "answer".into(),
+            text: "first answer".into(),
+        },
+        Change::Finished(Outcome::Completed),
+    ] {
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(first, change)));
+    }
+    let live = screen.start("Streaming");
+    screen.confirm(live);
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::turn(
+            live,
+            Change::Delta {
+                item: "answer".into(),
+                text: "part1".into(),
+            },
+        )),
+    );
+    screen.render(100);
+
+    let reply = |text: &str| naive_client::ItemSnapshot {
+        id: "answer".into(),
+        info: naive_client::ItemInfo::message(naive_client::ItemStatus::Completed),
+        text: Some(text.into()),
+    };
+    let hist = |prompt: &str, text: &str| naive_client::HistoricalTurn {
+        provider_change: None,
+        native_turn_id: None,
+        duration_ms: None,
+        prompt: prompt.into(),
+        items: vec![reply(text)],
+        outcome: Outcome::Completed,
+    };
+    screen.app.workspace_mut().replace_history(
+        session,
+        vec![
+            hist("Older", &"very long historical body ".repeat(20)),
+            hist("Earlier", "first answer"),
+        ],
+        false,
+    );
+    let (_, lines) = screen.render(100);
+    let rendered = lines.join("\n");
+    assert!(
+        !rendered.contains("invalid item offset"),
+        "unexpected error:\n{rendered}"
+    );
+    assert!(rendered.contains("first answer"), "{rendered}");
+}

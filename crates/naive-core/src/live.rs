@@ -340,6 +340,7 @@ impl Session {
         }
         let progress = turn.progress.take();
         turn.status = Status::Sending;
+        self.stamp_turn(&mut turn);
         self.turns.push(turn);
         self.revision += 1;
         if let Some(reference) = conversation {
