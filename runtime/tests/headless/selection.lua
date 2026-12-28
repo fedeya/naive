@@ -57,7 +57,8 @@ See https://example.test/page now.]] })
 
 eq("deliberately long so that it wraps around", select("deliberately", "around"))
 assert(app:screen():find("Copied", 1, true))
-eq("first item\nsecond item", select("• first", "second item"))
+eq("- first item\n- second item", select("• first", "second item"))
+eq("first item", select("first item", "first item"))
 eq("cargo test --workspace\n./deploy --now", select("cargo test", "--now"))
 
 eq("build:\n\tcargo build\t--release", select("build:", "--release"))

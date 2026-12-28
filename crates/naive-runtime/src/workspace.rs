@@ -23,7 +23,7 @@ mod lines;
 mod transcript;
 use crate::document::Mount;
 use input::{InputActions, InputSpec};
-pub(crate) use lines::placements;
+pub(crate) use lines::{display, placements};
 pub(crate) use lines::{item_key, line, lines};
 
 mod resource;
@@ -1271,45 +1271,59 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
             }
             if let Some((prefix, rest)) = row.logical_prefix() {
                 skip = prefix.len();
-                line.raw_set("prefix", prefix)?;
+                if row.decorative_prefix() {
+                    line.raw_set("prefix", prefix)?;
+                }
                 line.raw_set("continuation", rest)?;
             }
         }
-        let prefix = (skip > 0).then(|| lua.create_table()).transpose()?;
+        let prefix = (skip > 0 && row.decorative_prefix())
+            .then(|| lua.create_table())
+            .transpose()?;
         let mut column = row.inset;
         for (text, style) in row.spans() {
-            let push =
-                |parts: &Table, text: &str, action: Option<&naive_ui::TextAction>| -> Result<()> {
-                    let span = lua.create_table_with_capacity(0, 2)?;
-                    span.raw_set("text", text)?;
-                    if !style.tone.is_empty() {
-                        span.raw_set("style", style.tone)?;
-                    }
-                    if style.bold {
-                        span.raw_set("bold", true)?;
-                    }
-                    if style.italic {
-                        span.raw_set("italic", true)?;
-                    }
-                    if let Some(action) = action {
-                        span.raw_set("action", &*action.value)?;
-                        span.raw_set("underline", action.underline)?;
-                    }
-                    parts.raw_push(span)
-                };
+            let push = |parts: &Table,
+                        text: &str,
+                        display: Option<&str>,
+                        action: Option<&naive_ui::TextAction>|
+             -> Result<()> {
+                let span = lua.create_table_with_capacity(0, 2)?;
+                span.raw_set("text", text)?;
+                if let Some(display) = display {
+                    span.raw_set("display", display)?;
+                }
+                if !style.tone.is_empty() {
+                    span.raw_set("style", style.tone)?;
+                }
+                if style.bold {
+                    span.raw_set("bold", true)?;
+                }
+                if style.italic {
+                    span.raw_set("italic", true)?;
+                }
+                if let Some(action) = action {
+                    span.raw_set("action", &*action.value)?;
+                    span.raw_set("underline", action.underline)?;
+                }
+                parts.raw_push(span)
+            };
             let cut = skip.min(text.len());
             skip -= cut;
-            if cut > 0
-                && let Some(prefix) = &prefix
-            {
-                push(prefix, &text[..cut], None)?;
+            if cut > 0 {
+                if let Some(prefix) = &prefix {
+                    push(prefix, &text[..cut], None, None)?;
+                } else {
+                    for (source, display) in row.markers(&text[..cut]) {
+                        push(&line, source, display, None)?;
+                    }
+                }
             }
             let text = &text[cut..];
             if text.is_empty() {
                 continue;
             }
             if grid.is_some() || row.actions.is_empty() {
-                push(&line, text, None)?;
+                push(&line, text, None, None)?;
                 continue;
             }
             let mut start = 0;
@@ -1319,14 +1333,14 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
                 let action = row.actions.get(index).filter(|a| a.range.contains(&column));
                 if active != action {
                     if i > start {
-                        push(&line, &text[start..i], active)?;
+                        push(&line, &text[start..i], None, active)?;
                     }
                     start = i;
                     active = action;
                 }
                 column += if glyph == "\t" { 4 } else { glyph.width() };
             }
-            push(&line, &text[start..], active)?;
+            push(&line, &text[start..], None, active)?;
         }
         if let Some(prefix) = prefix {
             line.raw_set("prefix_spans", prefix)?;

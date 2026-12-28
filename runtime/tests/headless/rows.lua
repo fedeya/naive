@@ -42,6 +42,38 @@ local function act(app)
   return (app:lua("print(naive.registers.get().text .. '|' .. table.concat(log, '|'))"):gsub("\n", ""))
 end
 
+case("display spans keep their source through clipping and refresh", function(app)
+  app:lua([[
+    jobs = { { id = "task", text = { {text="- [x]", display="☑"}, ui.span(" Done") } } }
+    ui.root(function()
+      return ui.row { ui.row {width=7, view:document(jobs, {key="jobs"})}, ui.scroll {key="notes", text=""} }
+    end)
+  ]])
+  assert(app:screen():find("☑ Done", 1, true), app:screen())
+  app:feed("gg0vy")
+  app:lua("assert(naive.registers.get().text == '- [x]')")
+  app:lua("jobs[1].text[1].display='✓'; ui.redraw()")
+  assert(app:screen():find("✓ Done", 1, true), app:screen())
+  app:lua("jobs[1].text[1].display='completed'; ui.redraw()")
+  assert(app:screen():find("compl…", 1, true), app:screen())
+  app:feed("gg0vy")
+  app:lua("assert(naive.registers.get().text == '- [x]')")
+end)
+
+case("a wide display has one cell left after the label", function(app)
+  app:lua([[
+    jobs = { { id = "task", text = { ui.span("Task "), { text = "status", display = "界" } } } }
+    ui.root(function()
+      return ui.row { ui.row {width=7, view:document(jobs, {key="jobs"})}, ui.scroll {key="notes", text=""} }
+    end)
+  ]])
+  assert(app:screen():find("Task …", 1, true), app:screen())
+  app:feed("gg$vy")
+  app:lua("assert(naive.registers.get().text == 'status')")
+  app:lua([[jobs[1].text = { { text = "status", display = "A\tB" } }; ui.redraw()]])
+  assert(app:screen():find("A B", 1, true), app:screen())
+end)
+
 local MUTATE = [[
   local row = jobs[1]
   row.text[1].text, row.copy, row.note = "After", "After", "After"

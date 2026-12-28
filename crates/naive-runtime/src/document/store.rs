@@ -70,10 +70,24 @@ pub(super) struct SourceLine {
     pub id: String,
     pub text: String,
     pub spans: Vec<Span>,
+    pub replacements: Vec<(std::ops::Range<usize>, String)>,
     pub version: Option<Version>,
     pub prefix: Vec<Span>,
     pub continuation: Vec<Span>,
     pub fill: Option<Span>,
+}
+
+impl SourceLine {
+    fn push(&mut self, part: &Table) -> Result<()> {
+        let span = source_span(part)?;
+        let start = self.text.len();
+        self.text.push_str(&span.text);
+        if let Some(display) = crate::workspace::display(part, &span.text)? {
+            self.replacements.push((start..self.text.len(), display));
+        }
+        self.spans.push(span);
+        Ok(())
+    }
 }
 
 #[derive(Default, PartialEq)]
@@ -147,7 +161,15 @@ fn id(t: &Table) -> Result<String> {
         _ => Err(Error::runtime("expected a nonempty string ID")),
     }
 }
-pub(super) fn span(t: Table) -> Result<Span> {
+fn span(t: Table) -> Result<Span> {
+    let mut run = source_span(&t)?;
+    if let Some(text) = crate::workspace::display(&t, &run.text)? {
+        run.text = text;
+    }
+    Ok(run)
+}
+
+fn source_span(t: &Table) -> Result<Span> {
     let Value::String(text) = t.get("text")? else {
         return Err(Error::runtime("expected a UTF-8 source line"));
     };
@@ -297,42 +319,33 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             .map(Media::parse)
             .transpose()?
             .map(Box::new);
-        let mut actions = Vec::new();
-        let mut at = 0;
-        let spans = if media.is_some() {
+        let mut content = SourceLine::default();
+        if media.is_some() {
             for field in ["text", "spans", "fill"] {
                 if row.contains_key(field)? {
                     return Err(Error::runtime("supply media or text content"));
                 }
             }
-            vec![]
         } else if let Some(parts) = row.get::<Option<Table>>("spans")? {
             if row.contains_key("text")? {
                 return Err(Error::runtime("supply text or spans"));
             }
-            parts
-                .sequence_values::<Table>()
-                .map(|s| {
-                    let s = s?;
-                    let action = s.get::<Option<String>>("action")?;
-                    let underline = s.get("underline")?;
-                    let run = span(s)?;
-                    let end = at + run.text.len();
-                    if let Some(value) = action {
-                        actions.push(TextAction {
-                            range: at..end,
-                            value: value.into(),
-                            underline,
-                        });
-                    }
-                    at = end;
-                    Ok(run)
-                })
-                .collect::<Result<Vec<_>>>()?
+            for part in parts.sequence_values::<Table>() {
+                let part = part?;
+                let start = content.text.len();
+                content.push(&part)?;
+                let underline = part.get("underline")?;
+                if let Some(value) = part.get::<Option<String>>("action")? {
+                    content.actions.push(TextAction {
+                        range: start..content.text.len(),
+                        value: value.into(),
+                        underline,
+                    });
+                }
+            }
         } else {
-            vec![span(row.clone())?]
-        };
-        let text: String = spans.iter().map(|p| p.text.as_str()).collect();
+            content.push(&row)?;
+        }
         let version = match row.get("version")? {
             Value::Nil => None,
             Value::Integer(n) => Some(Version::Integer(n)),
@@ -347,13 +360,15 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         }
         let continuation = decoration(row.get("continuation")?)?;
         let fill = part(&row, "fill")?;
-        if !continuation.is_empty() && (prefix.is_empty() || width(&continuation) != width(&prefix))
+        if media
+            .as_ref()
+            .is_some_and(|spec| width(&continuation) > spec.column)
         {
-            return Err(Error::runtime("expected equal prefix widths"));
+            return Err(Error::runtime("media continuation exceeds its column"));
         }
         if fill
             .as_ref()
-            .is_some_and(|f| f.text.width() != 1 || !text.is_empty())
+            .is_some_and(|f| f.text.width() != 1 || !content.text.is_empty())
         {
             return Err(Error::runtime("expected a one-cell fill on an empty line"));
         }
@@ -361,15 +376,13 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             background: row.get("background")?,
             words: row.get("wrap_words")?,
             padding: row.get("padding")?,
-            actions,
             id: name,
             media,
-            text,
-            spans,
             version,
             prefix,
             continuation,
             fill,
+            ..content
         });
     }
     if lines.is_empty() {
@@ -382,13 +395,11 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         {
             return Err(Error::runtime("expected a single text header"));
         }
-        let spans = values.into_iter().map(span).collect::<Result<Vec<_>>>()?;
-        let text = spans.iter().map(|s| s.text.as_str()).collect();
-        Some(Box::new(SourceLine {
-            text,
-            spans,
-            ..Default::default()
-        }))
+        let mut header = SourceLine::default();
+        for part in values {
+            header.push(&part)?;
+        }
+        Some(Box::new(header))
     } else {
         None
     };
@@ -692,7 +703,34 @@ mod tests {
     }
 
     #[test]
-    fn continuation_spans_match_the_total_prefix_width() -> Result<()> {
+    fn display_validates_source_and_replacement_before_indexing() -> Result<()> {
+        let lua = Lua::new();
+        let input: Table = lua.load(r#"return {id="a",lines={{id="b",spans={{text="abc",display="☑"},{text=" defghij"}},continuation={text="  "}}}}"#).eval()?;
+        let item = parse(input.clone(), None)?;
+        let part = layout::Part::build(&item, 5, false, false, None, None)?;
+        assert_eq!(part.source.text(0), "abc defghij");
+        assert_eq!(part.rows[0].text, "☑ def");
+        assert_eq!(part.rows[1].text, "ghi");
+        assert_eq!(part.rows[1].byte, 7);
+        assert_eq!(part.rows[1].indent, 2);
+        let row: Table = input.get::<Table>("lines")?.get(1)?;
+        let span: Table = row.get::<Table>("spans")?.get(1)?;
+        for bad in ["", "\r", "x\ny", "\t", "\u{301}"] {
+            span.set("display", bad)?;
+            assert!(parse(input.clone(), None).is_err());
+        }
+        span.set("display", lua.create_string([0xff])?)?;
+        assert!(parse(input.clone(), None).is_err());
+        span.set("display", 42)?;
+        assert!(parse(input.clone(), None).is_err());
+        span.set("display", "abc")?;
+        span.set("text", "")?;
+        assert!(parse(input, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn continuation_spans_keep_their_own_width_and_style() -> Result<()> {
         let lua = Lua::new();
         let input: Table = lua.load(r#"return {id="a",lines={{id="b",text="wrap",
             prefix={text="界"},continuation={{text="│",style="muted"},{text="▎",style="warning"}}}}}"#).eval()?;
@@ -701,8 +739,25 @@ mod tests {
         assert_eq!(rest[0].style, "muted");
         assert_eq!(rest[1].style, "warning");
         let row: Table = input.get::<Table>("lines")?.get(1)?;
-        row.get::<Table>("prefix")?.set("text", "x")?;
-        assert!(parse(input, None).is_err());
+        for (prefix, first, rest) in [("x", 1, 2), ("abc", 3, 2), ("", 0, 2)] {
+            row.get::<Table>("prefix")?.set("text", prefix)?;
+            row.set("text", "abcdefghij")?;
+            let item = parse(input.clone(), None)?;
+            let part = layout::Part::build(&item, 6, false, false, None, None)?;
+            assert_eq!(part.rows[0].indent, first);
+            assert_eq!(part.rows[1].byte, 6 - first);
+            assert_eq!(part.rows[1].indent, rest);
+            assert_eq!(part.rows[1].text.len(), 6 - rest);
+        }
+        row.set(
+            "continuation",
+            lua.load(r#"return {text="│   "}"#).eval::<Table>()?,
+        )?;
+        let item = parse(input, None)?;
+        let part = layout::Part::build(&item, 3, false, false, None, None)?;
+        assert_eq!(part.rows[1].indent, 2);
+        assert_eq!(part.rows[1].text, "d");
+        assert_eq!(part.rows[1].spans[0].text, "│ ");
         Ok(())
     }
 
