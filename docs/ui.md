@@ -1372,7 +1372,7 @@ Sizes are recalculated on resize. Nested views share rounded cell boundaries. Fo
 | `ui.document { key = "results", buffer = results }` | Mount a [shared read-only document](#shared-read-only-documents). |
 | `ui.text({ { label } }, { height = 1 })` | Draw [styled lines with clickable spans](#clickable-text). |
 | `ui.span("Ready", "accent")` | Style text, a document row or an input badge. |
-| `ui.windows { key = "review", resource = ctx.session.conversation }` | Mount a [conversation group](#conversation-windows) or a [live terminal](#terminal-windows). |
+| `ui.windows { key = "review", resource = ctx.session.conversation }` | Mount a [conversation window](#conversation-windows) or a [live terminal](#terminal-windows). |
 | `ui.surface(id, opts)` | Place a native view using a handle from the render context. |
 
 Give every input, scroll view, and document a unique, stable string `key`. Plain text can omit the key. A view keeps its state while its key and kind stay in the tree. Removing it retires its panel ID. An unbound input reads `initial` only when created. Its value stays local to that view and never enters the session draft or SQLite. Save the submitted value in Lua to restore it when reopening a view.
@@ -1390,22 +1390,23 @@ require("naive.defaults").setup {
   transcript = function(ctx, render)
     if not ctx.session or ctx.width < 60 then return transcript(ctx, render) end
     local key, conversation = naive.tabs.workspace(ctx)
+    if not ctx.focused_group then ctx.restore_group = key end
     return ui.row {
       ui.windows { key = key .. ":plan", title = "Plan", resource = conversation, follow = false },
-      ui.windows { key = key, title = "Output", resource = conversation, follow = true, render = render },
+      naive.tabs.render(ctx, render),
     }
   end,
 }
 ```
 
 - `resource` accepts a plugin resource, a live terminal or any live session’s conversation, including before the first prompt. Draft resources use [inputs](#draft-inputs).
-- Each `key` names one tree in the client, across all sessions. The resource seeds the tree on first mount. Use a stable key and include a session identifier when you want separate trees. The client retains hidden groups, their splits and their reading positions until exit. Do not generate fresh keys on every render.
-- Set `reveal = true` on entry to select a leaf displaying the requested resource, or put it in the selected leaf if absent. A session switcher or a file navigator can use `ctx.selected[key]` to check the current resource before requesting this.
-- `render(win, visible)` builds each split. Omit it to show just the resource.
+- Each `key` names one window across the client. The resource seeds it on first mount. Include a session identifier for a separate view per session. Reuse the key to retain the window ID, readers and reading position across hides and moves.
+- Set `reveal = true` on entry to rebind that window to the requested resource. Inspect `ctx.selected[key]` to see its current resource.
+- `render(win, visible)` builds the window. Omit it to show just the resource.
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn until the user moves, even while the whole conversation fits, and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
-- Lua controls the outer placement of each group. The client controls its internal splits. Each leaf needs at least 12 columns and four rows. A split reserves one additional column or row between its children. When a resize leaves too little room, the group shows its selected leaf until it fits again.
-- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It runs once per layer and receives that layer’s workspace and window dividers as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` when no area is focused. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (a blend of `accent` and `border`) to show focus. A single divider stays neutral, since it touches both sides and the background already dims on the one without focus. With more dividers the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A window group with a single visible window has no internal separator.
+- Lua builds the entire layout with `ui.split` and `ui.overlay`. The bundled [pane tree](#nested-panes-and-display-rules) reserves 12 columns and four rows per window and a cell for each divider. When space runs out it shows the focused branch until both children fit again.
+- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It runs once per layer and receives that layer’s split dividers as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` when no area is focused. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (a blend of `accent` and `border`) to show focus. A single divider stays neutral, since it touches both sides and the background already dims on the one without focus. With more dividers the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets.
 - `title` names the window in the status line. The host leaves headings to the Lua renderer. The default layout only shows a position label when reading earlier output, selecting turns or zooming. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
 ### Resizable workspace regions
@@ -1426,7 +1427,7 @@ end
 - The initial `size` applies to the first child. Whole cells such as `30` imply `sizing = "cells"`. Fractions between zero and one, including the default `0.5`, imply `sizing = "ratio"`. Fractions use the space left after reserving one cell for the divider. Both minima default to one cell. Omit the split in Lua when its minima cannot fit.
 - When nesting splits, pass each subtree’s combined minimum to the parent as `min_first` or `min_second`. Along the same axis, add both child minima and one divider cell. Across axes, use the larger minimum. This keeps outer drags from shrinking a nested split below its minimum.
 - After a drag or keyboard resize, the client remembers the requested cell count or proportion by key, even while hidden. Set `sizing` explicitly to override how adjustments persist. For example, `size = 0.5, sizing = "cells"` starts halfway and keeps a fixed width after the first adjustment. From an action, call `naive.windows.release_split(key)` to forget an adjustment without closing either child.
-- `naive.windows.in_layout_split()` tells an action whether the focused panel is inside a workspace split. `naive.windows.resize_cells(direction, cells)` moves the nearest visible divider on that axis, starting inside the window group. Dragging preserves focus.
+- `naive.windows.in_layout_split()` tells an action whether the focused panel is inside a workspace split. `naive.windows.resize_cells(direction, cells)` moves the nearest visible divider on that axis, starting with the innermost visible split. Dragging preserves focus.
 - Migrate `ui.windows { left = ... }` to a layout split around the group. Place headings in the appropriate column. A root document has its own key and stays outside `naive.windows.list()`. Omit that child in Lua to hide it. The former `companion` field and `on_dismiss` callback are removed.
 
 ### Floating workspace regions
@@ -1451,13 +1452,13 @@ local function layout(editor, log_resource)
 end
 ```
 
-Call `windows.focus_group(key)` from an action such as `toggle_log`. It requests focus once, on the next composition, even if the group has never mounted. A returning group resumes its selected window, focused child and mode when available. A new terminal starts in Terminal mode. An absent key leaves normal fallback in effect. Mounting a new key does not emit `window.open`. Omit the group to hide it or call `windows.release(key)` to retire it and emit `window.close`. An action can call `release` and `release_split` multiple times to retire a subtree in call order.
+Call `windows.focus_group(key)` from an action such as `toggle_log`. It requests focus once, on the next composition, even if the group has never mounted. A returning window resumes its focused child and mode when available. A new terminal starts in Terminal mode. An absent key leaves normal fallback in effect. Mounting a new key does not emit `window.open`. Omit the group to hide it or call `windows.release(key)` to retire it and emit `window.close`. An action can call `release` and `release_split` multiple times to retire a subtree in call order.
 
 ### Nested panes and display rules
 
 The bundled workspace owns a `require("naive.panes")` tree per session. Its root holds session tabs. Opening a PR or an existing Goal (`:epic`) adds a tab in the right-hand `context` group. Opening the same resource again selects its live view. Explicit `split = "right"` or `"down"` targets the focused leaf. Single tabs have no bar. Use `naive.tabs.tree()` to inspect the current tree and `tree:parent(win.group, "tabs")` to find the enclosing group and child index.
 
-Tab navigation, selection, rename, close and `naive.tabs.toggle_bar()` use the nearest tab group, falling back to session tabs. `naive.tabs.agent()` always returns to the session conversation, including a surviving copy after the original pane closes. Hiding the Agent tab selects its next neighbor, wrapping to the first shell when the Agent tab is last. F12 restores the previous session tab and its zoom. Pass a session ID to `naive.tabs.list(id)` for the root tabs. `:totab` moves a live split or overlay to its enclosing tab group. `:toright`, `:tobelow` and `:tofloat` move it beside or over its sibling. From a tab they use the previous tab as the destination. For example, select PR #141, then PR #155, and run `:toright` to compare them. Lua can call `naive.tabs.move("right")`, `"down"`, `"float"` or `"tab"`. Moving keeps the reader, folds and selection.
+Tab shortcuts for next, previous and close, along with selection, rename and `naive.tabs.toggle_bar()`, use the focused window’s nearest tab group, falling back to session tabs. `naive.tabs.agent()` always returns to the session conversation, including a surviving copy after the original pane closes. Hiding the Agent tab selects its next neighbor, wrapping to the first shell when the Agent tab is last. F12 restores the previous session tab and its zoom. Pass a session ID to `naive.tabs.list(id)` for the root tabs. `:totab` moves a live split or overlay to its enclosing tab group. `:toright`, `:tobelow` and `:tofloat` move it beside or over its sibling. From a tab they use the previous tab as the destination. For example, select PR #141, then PR #155, and run `:toright` to compare them. Lua can call `naive.tabs.move("right")`, `"down"`, `"float"` or `"tab"`. Moving keeps the reader, folds and selection.
 
 Display rules run newest first for every bundled tree. Return nil to pass. The returned function removes a rule. Call `naive.tabs.remove_context()` to disable the default PR and Goal rule entirely. For example, to send reviews to their own group below the conversation, keep the default rule for Goals and register this override.
 
@@ -1469,7 +1470,11 @@ local remove = naive.tabs.register(function(request)
 end)
 ```
 
-Custom roots can still use legacy `ui.windows` groups or own a separate tree. This example installs a tree from an action in one session. Pass the same `open` function to a link handler and a key mapping.
+**Pre-release migration for custom roots.** Each `ui.windows` now mounts exactly one window. To keep the bundled window commands inside a custom `ui.root`, return `naive.tabs.render(ctx, render)` in the workspace region, as in [windows.lua](../examples/windows.lua), or wrap the original root. A standalone mount has no implicit split, swap, zoom, placement or close handler. Compose sibling nodes directly or create your own pane tree and bind actions to `tree:open`, `:move`, `:swap`, `:zoom` and `:close`. For new terminal splits, install the [terminal hooks](#terminal-windows).
+
+The old per-group context maps for splits, zoom and collapse thresholds are gone. Inspect `tree:parent(key, "split")`, `tree.zoomed` and `tree:minima(ctx)` on the owning tree. Use `ctx.focused_group` for the intended window key. Window keys and saved user resources survive this change.
+
+This example installs a tree from an action in one session. Pass the same `open` function to a link handler and a key mapping.
 
 ```lua
 local panes = require("naive.panes")
@@ -1532,7 +1537,7 @@ A custom layout that stores unmounted window specifications can call `naive.wind
 
 ### Composing window contents
 
-Use `ui.windows` for a group where Lua composes each visible split. This example puts the same heading above conversations, terminals and plugin views.
+Use `ui.windows` for one mounted view. This example puts the same heading above conversations, terminals and plugin views.
 
 ```lua
 local ui = require("naive.ui")
@@ -1561,12 +1566,12 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 | Function | Result |
 |---|---|
 | `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). `anchor_item` is the one-based item index, and zero for the prompt. `anchor_key` is the key of a [block that a plugin added](transcript.md#compose-an-item-from-blocks). A block that belongs to the turn rather than to an item has no `anchor_item`. |
-| `naive.windows.split("right")` or `split("down")` | Duplicate the focused plugin view or open a new view of the group’s conversation. |
+| `naive.windows.split("right")` or `split("down")` | Duplicate the focused plugin or conversation view in the bundled tree. |
 | `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
-| `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |
+| `naive.windows.swap()` | Exchange the children of the nearest split, keeping proportional shares with their panes. |
 | `naive.windows.resize_cells("left", 5)` | Move the nearest divider on that axis by a positive number of cells. Use `left`, `right`, `up` or `down`. Moving left grows the right side. Minimum sizes apply and zoomed or collapsed groups stay unchanged. |
 | `naive.windows.resize(10)` | Grow the focused side by ten percentage points in its parent split, falling back to the nearest enclosing workspace split for a single window or standalone panel. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
-| `naive.windows.zoom()` | Toggle between the selected window and the group's tree. |
+| `naive.windows.zoom()` | Toggle between the focused window and the active Lua layout. |
 | `naive.windows.close(id?)` | Retire the named or focused split's ID and expand its sibling. Closing the last window of an independent tab releases its group. |
 | `naive.windows.set_turn(cursor, selection_start)` | Move to a loaded turn and optionally anchor a selection. Omit the second argument to clear the selection. |
 | `naive.windows.previous_turn()`, `next_turn()`, `select_turn()` | Move the window's turn cursor or toggle its selection origin. Scrolling clears the highlight. |
@@ -1595,7 +1600,7 @@ naive.keymap.set("n", "<leader>H", function()
 end)
 ```
 
-Each leaf of the bundled layout has a separate `win.group`. Use the enclosing Lua pane to identify siblings. Legacy roots can still mount several windows in one native group. Focusing a window associated with a session updates `naive.windows.session()` without replacing the layout. A resource exposes its origin through `resource.session`. A terminal or client-scoped resource can have no session, in which case the last conversation stays active.
+Each window has a separate `win.group` key. Use the enclosing Lua pane to identify siblings. Focusing a window associated with a session updates `naive.windows.session()` without replacing the layout. A resource exposes its origin through `resource.session`. A terminal or client-scoped resource can have no session, in which case the last conversation stays active.
 
 During pre-release, migrate custom layouts from `ctx.host` and `windows.host()` to a stable group key. The bundled tab switcher provides `local key, conversation = naive.tabs.workspace(ctx)` for layouts that follow its navigation policy.
 
@@ -1622,9 +1627,9 @@ Choose a right split (default), `split = "down"`, `tab = true` or `replace = id`
 | `windows.set_resource(id, resource, state?)` | Keep the window ID, position and focus. Changing the resource retires the old widgets and initializes the view with the supplied state or a new table, as in `windows.open(resource, { replace = id, state = state })`. |
 | `windows.focus(id)` | Select a window and reveal its group in the default layout. |
 | `windows.visible(id)` | Whether this window was visible on the last draw. |
-| `windows.resource(key)` | Root resource of the tree named by the key. |
+| `windows.resource(key)` | Current resource of the window named by the key. |
 
-Use `windows.close(id)` to close a particular view, including a hidden one. This replaces the earlier `close_view(id)` helper for plugins. Closing a replacement in the final workspace slot returns it to the conversation. Set `collapse_below` in columns to show just the selected window when a group gets narrow. `ctx.collapse_below[key]` reports the largest threshold in each split group.
+Use `windows.close(id)` to close a particular bundled view, including a hidden one. Set `collapse_below` in columns on open to raise the minimum width of the enclosing split.
 
 ### Shared read-only documents
 
@@ -1666,7 +1671,7 @@ naive.commands.add("results", function() naive.windows.open(tests, { float = tru
 - Compose `ui.document { key = "body", buffer = tests }` in a root or window. Normal sizing options apply. The host, local key and buffer identify a reader. Use distinct keys for simultaneous mounts. Hidden windows retain their readers. A covered screen or a failed render revokes published actions and selections but keeps reader state. Removing a slot from a successfully drawn host or closing the host releases its readers, including other projections previously shown there. A named resource disposes after its last owner releases it. Reopening its URI creates fresh handles.
 - `naive.windows.open(buffer, opts)` queues a new window. Its provider receives `win.primary`. Change the primary document with `naive.windows.set_resource(id, buffer)`. Switching between projections of the same resource keeps the window and restores each reader on return.
 - Use `naive.windows.place(id, opts)` to move a live window. Choose one of `float = true`, `maximized = true`, `split = "right"` or `split = "down"`. Maximizing fills the group. Docking uses the parent divider and needs a sibling. A float needs an existing window in the group and cannot open with `tab` or `replace`.
-- One float overlays its group and keeps a place in its split tree. Changing focus leaves it floating. Its border and contents shield the background from clicks and scrolling. Ordinary dialogs still take input priority. Closing a float restores the previous zoom. If the last sibling goes away the float fills the group. Placing another window or splitting the float itself docks it.
+- A floating pane is the front of a `ui.overlay`. Changing focus leaves it floating. Its border and contents shield the background from clicks and scrolling. Ordinary dialogs still take input priority. Closing a float restores the previous zoom. If its sibling goes away the float fills the available region.
 - Click a row to focus it or use panel navigation. `j` and `k` step by display row and `gj` and `gk` by logical line. `za` folds an item to its first line in one reader. Wrapped rows carry item, line and zero-based source byte offsets. Reflow resolves cursor, anchor and viewport separately. A missing endpoint cancels selection. The wheel moves the viewport, keeping both visual endpoints even offscreen. In normal mode it brings the cursor into the visible range.
 - Register mappings with `naive.keymap.set` in normal, visual or operator-pending mode (`n`, `x`, `o`). Buffer-local mappings support printable sequences, `<leader>` and standalone `<CR>` or `<Tab>`. Other named keys are rejected. Enter in visual mode runs only the `x` mapping and otherwise leaves the selection alone. Use `naive.keymap.del` with the same buffer option to remove a mapping.
 - Callbacks receive `buffer`, `mount`, `host` (window ID or `"root"`), optional `window`, and snapshots of `cursor`, `anchor` and `top`. Positions have `item`, `line` and `byte`. With `target = "item"` a presented row is required. `ctx.target` adds its revision. Stale actions are dropped. Use the tagged results below for movement and operators. A plugin scheduling asynchronous work must recheck its own resource and revision.
@@ -2071,7 +2076,7 @@ end)
 
 Lua controls the placement and lifetime of the standalone terminal view above. For dynamic splits, call [`naive.terminals.open`](terminal.md#lua-shortcuts-available-today) from an action in a conversation group. Each live PTY can appear only once in a layout. When a process exits, its handle expires and the root runs again. Read the current list on each render.
 
-A terminal window uses the same client-wide key and split tree as a conversation window. Hiding it keeps the selected pane, split sizes and zoom. Use `ctx.windows[key]` to get the selected terminal resource for a saved key, even after the original shell exits. A different resource outside that tree starts a new tree. Use `naive.windows.release(key)` from an action callback to retire the tree. The processes remain available in the terminal picker.
+A terminal uses the same single-window mount as a conversation. Use `ctx.windows[key]` to resolve a live terminal key. Hiding its pane keeps the PTY, reader and Lua layout. Use `naive.windows.release(key)` from an action callback to retire the window. The process remains available in the terminal picker. A process exit retires all its windows, including hidden ones.
 
 ### Clickable text
 
@@ -2099,8 +2104,8 @@ The [tab plugin](../runtime/lua/naive/tabpages.lua) remembers tab order, names a
 To build a different switcher, store window keys in Lua and return the selected window from the layout. The [switcher test](../runtime/tests/tabs_spec.lua) uses `ui.stack`, a click handler and a custom layout. No selection command is required.
 
 - `naive.terminals.open { window = true }` starts a new process in its own window. The existing `tab = true` option is an alias.
-- `naive.windows.on_open(function(id, key, startup, target, direction) ... end)` receives a new independent group or the key of a group containing a resumed terminal, including a split in the workspace. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or the last process exits. A hidden session can receive this event.
-- A custom layout can register `naive.windows.handles_split(function(key, candidate) return managed[key] ~= nil and (not candidate or managed[key] == managed[candidate]) end)` where `managed` maps group keys to their owning tree. With only a target key, true requests an independent group. When a hidden window already holds the requested PTY, the callback also receives its key as `candidate`. Return true to reveal that group through `on_open` and reuse its window. The open callback receives the target key and direction so the plugin can mount the new group alongside that target. Otherwise the terminal uses the legacy native split. The bundled layout adopts the key with `tree:adopt(key, target, direction)` and calls `tree:bind(key, ctx.windows[key])` before rendering. If the resource is already available, pass it as the fourth argument of `tree:adopt`. Both paths check terminal uniqueness and validate future replacements. Use `tree:activate(key)` for selection outside actions and `tree:forget(key, release_split)` after an external group closes. During composition `ctx.restore_group` can request focus on the next mount.
+- `naive.windows.on_open(function(id, key, startup, target, direction) ... end)` receives a new independent group or the key of a group containing a resumed terminal, including a split in the workspace. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or its process exits. A hidden session can receive this event.
+- A custom layout can register `naive.windows.handles_split(function(key, candidate) return managed[key] ~= nil and (not candidate or managed[key] == managed[candidate]) end)` where `managed` maps group keys to their owning tree. With only a target key, true requests an independent group. When a hidden window already holds the requested PTY, the callback also receives its key as `candidate`. Return true to reveal that group through `on_open` and reuse its window. The open callback receives the target key and direction so the plugin can mount the new group alongside that target. Without a handler accepting the target, a new split fails before the process starts. The bundled layout adopts the key with `tree:adopt(key, target, direction)` and calls `tree:bind(key, ctx.windows[key])` before rendering. If the resource is already available, pass it as the fourth argument of `tree:adopt`. Both paths check terminal uniqueness and validate future replacements. Use `tree:activate(key)` for selection outside actions and `tree:forget(key, release_split)` after an external group closes. During composition `ctx.restore_group` can request focus on the next mount.
 - `naive.windows.on_reveal(function(win) ... end)` lets a layout show the group of a hidden window when an action focuses it. The bundled tab switcher selects the matching entry after the action succeeds.
 - `naive.terminals.on_toggle(function(id) ... end)` handles F12 from any tab. The bundled handler selects the previous tab. `naive.sessions.on_delete(function(id) ... end)` lets a plugin forget a session and optionally return an array of tree keys to release.
 - `naive.sessions.on_enter(function(session) ... end)` runs when entering a session. Inspect `id`, `parent`, `saved`, `turns`, `has_draft` and `backend`. Return true or nil to connect the agent, false to stay disconnected, or an argument array such as `{ "nvim", "." }` to launch a program when the checkout is ready. An empty array starts the shell.
@@ -2679,14 +2684,14 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | Context field | Value |
 |---|---|
 | `width`, `height` | Full workspace size in terminal cells |
-| `conversation_window` | Snapshot of the last focused conversation window, including its resource, follow state, zoom and turn selection. Use it for status line indicators. |
+| `conversation_window` | Snapshot of the last focused conversation window, including its resource, follow state and turn selection. Use it for status line indicators. |
 | `last_conversation` | ID of the last focused conversation window in the active session, if any. It can be hidden by zoom. |
-| `zoomed` | `zoomed[key]` is the resource filling a zoomed window group, or `nil`. A status line or tab label can check this before the group renders. |
-| `splits` | `splits[key]` is true for a group with splits, including zoomed groups and groups where only a different resource remains. |
+| `focused_group` | Requested window key for this composition, otherwise the focused window key. |
+| `selected` | Current resource by window key, including hidden windows. |
 | `terminals` | Live terminals in most recently used order. Each entry has `id`, `resource`, `cwd` and `command`. |
 | `surfaces` | Native handles for `header`, `mode`, `statusline`, `transcript`, and, with an active session, `prompt`. Mount `mode` to place the mode badge yourself. It centers the label in its width and `statusline` stops drawing it. |
 | `panels` | Registered text panel nodes in creation order, with `title` and `id` |
-| `host` | Session that owns the current tab and split trees, or `nil` on Home |
+| `windows` | Terminal and independent tab resources by window key. |
 | `active` | Focused session ID or `nil` |
 | `session` | Active session snapshot with a `conversation` resource handle and a `requests` array, or `nil` without a session |
 | `draft` | Active session draft handle or `nil` |

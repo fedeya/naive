@@ -547,6 +547,7 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     key(&mut rt, &mut app, ",wx");
     let swapped = windows(&mut rt, &mut app, 120, 26);
     assert_eq!(swapped[0].0, right);
+    assert_eq!(swapped[0].1.width, wide[1].1.width);
     key(&mut rt, &mut app, ",ws");
     let three = windows(&mut rt, &mut app, 120, 26);
     assert_eq!(three.len(), 3);
@@ -592,7 +593,8 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     assert_eq!(windows(&mut rt, &mut app, 120, 26), [(left, full)]);
     assert_eq!(app.saved_state().sessions[b.index()].anchor, Some(anchor));
     key(&mut rt, &mut app, ",wc");
-    assert_eq!(app.notice(), Some("Only one window"));
+    assert_eq!(notification(&rt).as_deref(), Some("Only one window"));
+    assert_eq!(app.notice(), None);
 }
 
 #[test]
@@ -694,6 +696,29 @@ fn lua_can_inspect_the_focused_window_and_reject_too_small_a_split() {
         "{:?}",
         app.notice()
     );
+    let split = naive_client::TerminalSplit {
+        target: id,
+        side_by_side: true,
+    };
+    let placement = naive_client::TerminalPlacement::NewSplit(split);
+    assert_eq!(
+        app.check_terminal_placement(placement),
+        Err("Layout does not accept terminal splits")
+    );
+    assert!(
+        app.show_terminal(
+            naive_client::TerminalSpec {
+                host: None,
+                cwd: "/a".into(),
+                argv: vec![]
+            },
+            placement
+        )
+        .is_err()
+    );
+    assert!(app.terminals().is_empty());
+    assert_eq!(app.window_leaves().len(), 1);
+    assert_eq!(app.panel(), id);
 }
 
 #[test]
@@ -840,7 +865,13 @@ fn terminal_split_rejects_stale_placement_and_retires_hidden_windows_on_exit() {
     run(&mut rt, &mut app, Command::Focus(a));
     rt.compose(&mut app, 120, 26);
     assert_eq!(app.panel(), transcript);
-    assert!(!app.panels.window(transcript).unwrap().zoomed);
+    rt.run_action(
+        &mut app,
+        "naive.eval",
+        "run",
+        "assert(not naive.windows.current().zoomed)",
+    )
+    .unwrap();
 }
 
 #[test]
@@ -887,19 +918,33 @@ fn lua_can_mount_a_live_terminal_without_a_session_and_detect_replacement() {
 
 #[test]
 fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
-    use naive_client::{TerminalPlacement, TerminalSpec, TerminalSplit, WindowAction};
+    use naive_client::{TerminalPlacement, TerminalSpec, TerminalSplit};
     let config = parse(
         r#"
         local ui = naive.ui
         local visible = true
+        local tree = require("naive.panes").new("tool")
+        local W = naive.windows
+        W.handles_split(function(key, candidate)
+          return tree:get(key) ~= nil and (not candidate or tree:get(candidate) ~= nil)
+        end)
+        W.on_open(function(_, key, _, target, direction)
+          if target then tree:adopt(key, target, direction) end
+        end)
+        W.on_close(function(_, key) if tree:get(key) then
+            tree:forget(key, function(split) naive.defer(0, function() W.release_split(split) end) end)
+          end end)
         naive.keymap.set("n", "Q", function() visible = not visible end)
+        naive.keymap.set("n", "Z", function() tree:zoom() end)
         ui.root(function(ctx)
           if not visible then
-            assert(ctx.zoomed.tool and ctx.zoomed.tool == ctx.windows.tool)
+            assert(tree.zoomed and tree:get(tree.zoomed).resource == ctx.windows[tree.zoomed])
             return ui.text("Hidden")
           end
-          local resource = ctx.windows.tool or ctx.terminals[1].resource
-          return ui.windows { key = "tool", resource = resource }
+          if not tree.root then tree:adopt("tool", nil, nil, ctx.terminals[1].resource) end
+          local node = tree:get(ctx.focused_group)
+          if node and not node.resource then tree:bind(node.key, ctx.windows[node.key]) end
+          return tree:render(ctx)
         end)
     "#,
     )
@@ -923,7 +968,7 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
     app.show_terminal(spec, TerminalPlacement::NewSplit(split))
         .unwrap();
     let right = rt.compose(&mut app, 100, 24)[1].id;
-    rt.try_window_action(&mut app, WindowAction::Zoom).unwrap();
+    run(&mut rt, &mut app, window_key(&config.keymap, "Z"));
     assert_eq!(rt.compose(&mut app, 100, 24).len(), 1);
     let toggle = || window_key(&config.keymap, "Q");
     run(&mut rt, &mut app, toggle());
@@ -935,10 +980,15 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
     assert_eq!(panes[0].id, right);
     assert_eq!(app.panel(), right);
     assert_eq!(app.mode(), Mode::Terminal);
-    rt.try_window_action(&mut app, WindowAction::Zoom).unwrap();
+    run(&mut rt, &mut app, window_key(&config.keymap, "Z"));
     assert_eq!(rt.compose(&mut app, 100, 24)[0].id, left);
     app.terminal_exited(first);
-    assert_eq!(rt.compose(&mut app, 100, 24)[0].id, right);
+    assert_eq!(
+        rt.compose(&mut app, 100, 24)[0].id,
+        right,
+        "{:?}",
+        app.notice()
+    );
     assert_eq!(app.notice(), None);
 }
 
@@ -949,8 +999,13 @@ fn moving_a_divider_preserves_draft_input() {
     let mut app = App::default();
     app.open("/project".into());
     rt.compose(&mut app, 80, 24);
-    rt.try_window_action(&mut app, WindowAction::SplitRight)
-        .unwrap();
+    rt.run_action(
+        &mut app,
+        "naive.eval",
+        "run",
+        "naive.windows.split('right')",
+    )
+    .unwrap();
     rt.compose(&mut app, 80, 24);
     run(&mut rt, &mut app, Command::Insert);
     let prompt = app.panel();
@@ -978,7 +1033,13 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
         .unwrap()
         .bounds
         .height;
-    rt.try_window_action(&mut app, SplitRight).unwrap();
+    rt.run_action(
+        &mut app,
+        "naive.eval",
+        "run",
+        "naive.windows.split('right')",
+    )
+    .unwrap();
     let right = bounds(&mut rt, &mut app);
     let split = TerminalSplit {
         target: app.panel(),
@@ -1001,7 +1062,7 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     assert_eq!(resized.height, before.height + 3);
     assert_eq!(resized.x + 1, right.x);
     assert_eq!(resized.y + 3, before.y);
-    rt.try_window_action(&mut app, Zoom).unwrap();
+    rt.try_zoom(&mut app).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), full);
     rt.try_window_action(&mut app, ResizeCells(Left, 2))
         .unwrap();
@@ -1011,7 +1072,7 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     rt.try_window_action(&mut app, ResizeCells(Right, 2))
         .unwrap();
     assert_eq!(bounds(&mut rt, &mut app), full);
-    rt.try_window_action(&mut app, Zoom).unwrap();
+    rt.try_zoom(&mut app).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), resized);
     rt.try_window_action(&mut app, ResizeCells(Down, u16::MAX))
         .unwrap();
@@ -1648,11 +1709,7 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
         .to_owned()
     };
     assert_eq!(selected(&mut rt, &mut app), "Restore the last tab");
-    run(
-        &mut rt,
-        &mut app,
-        Command::Window(naive_client::WindowAction::SplitDown),
-    );
+    run(&mut rt, &mut app, window_key(&config.keymap, " ws"));
     rt.compose(&mut app, 140, 30);
     let second = app.panel();
     let other = app.panels.owner(second);
@@ -1666,20 +1723,12 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
             .resource
     );
     assert_ne!(selected(&mut rt, &mut app), "Restore the last tab");
-    run(
-        &mut rt,
-        &mut app,
-        Command::Window(naive_client::WindowAction::Zoom),
-    );
+    run(&mut rt, &mut app, window_key(&config.keymap, " wz"));
     rt.compose(&mut app, 140, 30);
     assert!(app.panels.get(first).is_some());
     run(&mut rt, &mut app, Command::FocusPanel(first));
     assert_eq!(app.panel(), second);
-    run(
-        &mut rt,
-        &mut app,
-        Command::Window(naive_client::WindowAction::Close),
-    );
+    run(&mut rt, &mut app, window_key(&config.keymap, " wc"));
     rt.compose(&mut app, 140, 30);
     assert_eq!(app.panel(), first);
     assert_eq!(selected(&mut rt, &mut app), "Restore the last tab");
@@ -1709,14 +1758,16 @@ fn migrated_terminal_exit_preserves_split_and_overlay() {
 fn terminal_tab_exit(floating: bool, bundled: bool) {
     use naive_client::{TerminalPlacement, TerminalSpec};
     let layout = if bundled {
-        r#"naive.keymap.set("n","<leader>F",function()
-            naive.windows.place(naive.windows.current().id,{float=true})
-        end)"#
+        ""
     } else {
         r#"naive.ui.root(function(ctx) return naive.ui.windows{key="test",resource=ctx.session.conversation} end)"#
     };
     let config = parse(&format!(
-        "{}\n{layout}",
+        r#"{}
+        {layout}
+        naive.keymap.set("n","<leader>F",function()
+            naive.windows.place(naive.windows.current().id,{{float=true}})
+        end)"#,
         include_str!("../../../../../examples/results.lua")
     ))
     .unwrap();
@@ -1742,11 +1793,7 @@ fn terminal_tab_exit(floating: bool, bundled: bool) {
     assert!(app.panels.get(list).unwrap().list.is_some());
     let owner = app.panels.owner(list);
     if floating {
-        if bundled {
-            run(&mut rt, &mut app, leader_callback(&config.keymap, 'F'));
-        } else {
-            app.place_window(owner.get(), "float").unwrap();
-        }
+        run(&mut rt, &mut app, leader_callback(&config.keymap, 'F'));
         rt.compose(&mut app, 131, 25);
         if bundled {
             assert!(
@@ -1777,14 +1824,8 @@ fn terminal_tab_exit(floating: bool, bundled: bool) {
                 .eval::<bool>()
                 .unwrap()
         );
-        run(&mut rt, &mut app, window_key(&config.keymap, " wc"));
-    } else {
-        run(
-            &mut rt,
-            &mut app,
-            Command::Window(naive_client::WindowAction::Close),
-        );
     }
+    run(&mut rt, &mut app, window_key(&config.keymap, " wc"));
     rt.compose(&mut app, 130, 25);
     assert!(app.panels.get(list).is_none());
     assert_eq!(app.panel(), app.panels.transcript());
@@ -3647,13 +3688,13 @@ fn hidden_terminal_split_reveals_the_original_leaf() {
 
 #[test]
 fn ipc_zoom_uses_the_migrated_split_and_reports_failure_without_a_split() {
-    use naive_client::{TerminalPlacement, TerminalSpec, TerminalSplit, WindowAction::Zoom};
+    use naive_client::{TerminalPlacement, TerminalSpec, TerminalSplit};
     let mut rt = parse("").unwrap().runtime;
     let mut app = App::default();
     app.open("/work".into());
     rt.compose(&mut app, 120, 26);
     let home = app.panel();
-    assert!(rt.try_window_action(&mut app, Zoom).is_err());
+    assert!(rt.try_zoom(&mut app).is_err());
     app.show_terminal(
         TerminalSpec {
             host: None,
@@ -3669,7 +3710,7 @@ fn ipc_zoom_uses_the_migrated_split_and_reports_failure_without_a_split() {
     let shell = app.panel();
     rt.compose(&mut app, 120, 26);
     for zoom in [true, false] {
-        rt.try_window_action(&mut app, Zoom).unwrap();
+        rt.try_zoom(&mut app).unwrap();
         let panes = rt.compose(&mut app, 120, 26);
         assert_eq!(panes.iter().any(|p| p.id == home), !zoom);
         assert_eq!(app.panel(), shell);

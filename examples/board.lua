@@ -1,6 +1,5 @@
 local ui = naive.ui
 local original = ui.root()
-local transcript = require("naive.components.transcript")
 local header = require("naive.components.header")
 local statusline = require("naive.components.statusline")
 local composer = require("naive.components.composer")
@@ -74,7 +73,7 @@ ui.root(function(ctx)
       lane("Running", running),
       lane("Other", other),
     },
-    transcript(ctx),
+    naive.tabs.render(ctx),
     composer(ctx),
     statusline(ctx),
   }

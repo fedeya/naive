@@ -246,7 +246,7 @@
 ---@field opened fun(session: integer, key: string, startup: boolean)
 ---@field install fun(root: Naive.Root, tab: function)
 ---@field restore fun(id: integer, tree: Naive.PaneTree): Naive.PaneTree
----@field render fun(ctx: Naive.Context, render: Naive.WindowRenderer, bar?: Naive.Node|false): Naive.Responsive
+---@field render fun(ctx: Naive.Context, render?: Naive.WindowRenderer, bar?: Naive.Node|false): Naive.Responsive
 ---@field open fun(resource: Naive.WindowResource, opts: Naive.OpenWindow, primary?: Naive.Document): boolean
 ---@field place fun(id: integer, mode: string): boolean
 ---@field action fun(name: string, moving?: string): boolean
@@ -517,6 +517,8 @@
 ---@field title fun(resource: Naive.Resource): string?
 
 ---@class Naive.Window
+---@field width? integer Last mounted width.
+---@field height? integer Last mounted height.
 ---@field primary? Naive.Document
 ---@field floating boolean
 ---@field id integer
@@ -528,7 +530,7 @@
 ---@field uri string
 ---@field state table Local state for this window.
 ---@field following? boolean
----@field zoomed boolean
+---@field zoomed? boolean True for the zoomed leaf in the bundled Lua tree.
 ---@field cursor? integer
 ---@field anchor_item? integer Zero for the prompt, one-based for source items.
 ---@field anchor_key? string Key of the block at the anchor, if a plugin added it.
@@ -563,8 +565,8 @@
 ---@field focus fun(id: integer)
 ---@field on_reveal fun(callback: fun(win: Naive.Window)): function?
 ---@field visible fun(id: integer): boolean
----@field resource fun(key: string): Naive.WindowResource? Group root by client-wide key.
----@field handles_split fun(callback: fun(key: string, candidate?: string): boolean): function?
+---@field resource fun(key: string): Naive.WindowResource? Current resource of the single window mounted at this key.
+---@field handles_split fun(callback: fun(key: string, candidate?: string): boolean): function? Accept a terminal split or identify a reusable window in the same tree.
 ---@field split_size fun(key: string): number?, string?
 ---@field on_open fun(callback: fun(session: integer, key: string, startup: boolean, target?: string, direction?: Naive.Split)): function?
 ---@field on_close fun(callback: fun(session: integer, key: string)): function?

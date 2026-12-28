@@ -104,6 +104,8 @@ return function(lent, request, layout)
     local view = views[win.id]
     win.uri = win.resource.uri
     win.state = view and view.state
+    win.width, win.height = view and view.width, view and view.height
+    win.floating = win.visible and win.floating or false
     win.primary = view and view.primary
     reading(win)
     return win
@@ -160,9 +162,7 @@ return function(lent, request, layout)
 
   function windows.close(id)
     layout(function()
-      if naive.tabs.bundled() and naive.tabs.close_window(id) then return end
-      if id == nil then return request { action = "close" } end
-      request { action = "close_window", id = id }
+      if not naive.tabs.bundled() or not naive.tabs.close_window(id) then naive.notify("Only one window") end
     end)
   end
 
@@ -228,8 +228,7 @@ return function(lent, request, layout)
   function windows.place(id, opts)
     local mode = assert(placement(opts), "expected a placement")
     layout(function()
-      if naive.tabs.bundled() and naive.tabs.place(id, mode) then return end
-      request { action = "place_window", id = id, placement = mode }
+      assert(naive.tabs.bundled() and naive.tabs.place(id, mode), "No sibling to move beside")
     end)
   end
 
@@ -238,24 +237,18 @@ return function(lent, request, layout)
     local primary = documents.buffer(resource)
     if primary then resource = primary.resource end
     ---@cast resource Naive.WindowResource
-    local place = placement(opts)
+    placement(opts)
     assert(not (opts.float and (opts.tab or opts.replace)), "a float needs a sibling")
     assert(not opts.float or primary, "expected a buffer for a floating window")
     assert(not (opts.tab and (opts.split or opts.replace)), "choose a tab, a split or a replacement")
     assert(not opts.state or type(opts.state) == "table", "expected initial window state")
     ui._check_window(resource, windows.session())
-    if opts.reuse and not (opts.split and naive.tabs.bundled()) then
+    if opts.reuse and not opts.split then
       local win = windows.find { resource = resource, primary = primary }
       if win then return windows.focus(win.id) end
     end
     layout(function()
-      if naive.tabs.bundled() and naive.tabs.open(resource, opts, primary) then return end
-      request {
-        action = "open_resource", resource = resource, tab = opts.tab, right = opts.split ~= "down",
-        collapse_below = opts.collapse_below or 0, replace = opts.replace,
-        placement = not opts.split and place or nil,
-        mounted = function(id) attach(id, resource, opts.state).primary = primary end,
-      }
+      assert(naive.tabs.bundled() and naive.tabs.open(resource, opts, primary), "Layout does not accept new windows")
     end)
   end
 
@@ -303,12 +296,14 @@ return function(lent, request, layout)
   end
 
   function M._prepare(win)
+    if naive.tabs and naive.tabs.bundled() then naive.tabs.decorate(win) end
     local pane = tracked[win.group]
     local view = attach(win.id, win.resource, pane and pane.initial)
     if pane then
       if pane.primary then view.primary = pane.primary end
       pane.initial, pane.primary, pane.saved = nil, nil, nil
     end
+    view.width, view.height = win.width, win.height
     win.primary = view.primary
     win.uri, win.state, win.key = win.resource.uri, view.state, key
     reading(win)

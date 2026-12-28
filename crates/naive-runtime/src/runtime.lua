@@ -770,9 +770,10 @@ end
 ---@param direction Naive.Split
 function naive.windows.split(direction)
   assert(direction == "right" or direction == "down", "expected right or down")
-  local win = naive.windows.current()
-  if win and (win.primary or naive.tabs.bundled()) then return naive.windows.open(win.primary or win.resource, { split = direction }) end
-  request("window", { action = direction })
+  local win = assert(naive.windows.current(), "Focus a window first")
+  local width, height = direction == "right" and 25 or 12, direction == "down" and 9 or 4
+  assert(win.width and win.width >= width and win.height and win.height >= height, "Not enough space to split this window")
+  return naive.windows.open(win.primary or win.resource, { split = direction })
 end
 ---@param cursor integer
 ---@param selection? integer
@@ -825,8 +826,7 @@ end
 for _, action in ipairs({ "swap", "zoom" }) do
   naive.windows[action] = function()
     layout(function()
-      if naive.tabs.bundled() and naive.tabs.action(action, pending and pending.panel) then return end
-      request("window", { action = action })
+      assert(naive.tabs.bundled() and naive.tabs.action(action, pending and pending.panel), "Only one window")
     end)
   end
 end

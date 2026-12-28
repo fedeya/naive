@@ -27,7 +27,7 @@
 
 ---@class Naive.PanePlacement: Naive.PaneView
 ---@field duplicate? boolean Force a separate tab.
----@field group? string
+---@field group? string Named tab group, including the bundled context group for PRs and Goals.
 ---@field target? string Key of the subtree to wrap.
 ---@field direction? Naive.Split First placement of a named group.
 ---@field split? Naive.Split Force a separate view.
@@ -52,6 +52,7 @@
 ---@field root? table
 ---@field zoomed? string
 
+---Lua owns tabs, split order, overlays, collapse and zoom. Each leaf renders one ui.windows mount.
 ---@class Naive.PaneTree
 ---@field serial integer
 ---@field parent fun(self: Naive.PaneTree, key: string, kind?: string): Naive.Pane?, integer?

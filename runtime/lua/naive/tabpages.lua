@@ -144,6 +144,9 @@ windows.on_open(function(id, key, startup, target, direction)
   local tree, owner = locate(key)
   selected = owner or (startup and id) or selected or id
   tree = tree or state(selected, startup)
+  if startup and tree.root and #tree.root.children == 1 and tree.root.children[1].key == root_key(id) then
+    tree:forget(root_key(id))
+  end
   if not tree:activate(key) then tree:adopt(key, target, direction) end
   ui.redraw()
 end)
@@ -238,6 +241,7 @@ function ui.compose(ctx)
       tree.root.children[tree.root.active].zoom = tree.zoomed
     end
   end
+  ui.layout_owner = nil
   local key = M.key()
   walk(tree.root, function(node)
     if node.kind ~= "window" then return end
@@ -258,6 +262,7 @@ function ui.compose(ctx)
 end
 
 function M.render(ctx, render, bar)
+  ui.layout_owner = M
   local tree = M.tree()
   walk(tree.root, function(node)
     if node.kind == "window" then
@@ -371,8 +376,7 @@ function M.decorate(win)
   local tree, id = locate(win.group)
   if not tree then return end
   win.zoomed = tree.zoomed == win.group
-  local parent, index = tree:parent(win.group)
-  win.floating = win.visible and parent and parent.kind == "overlay" and index == 2 or false
+  local parent = tree:parent(win.group)
   if win.group ~= home_key(id) and parent == tree.root then win.independent = true end
 end
 
@@ -443,6 +447,12 @@ function M.action(action, moving)
   local split = tree:parent(win.group, "split")
   if not split then return false end
   if action == "swap" then
+    local size, sizing = windows.split_size(split.key)
+    size, sizing = size or split.size, sizing or split.sizing
+    if size and size < 1 and sizing ~= "cells" then
+      windows.release_split(split.key)
+      split.size = 1 - size
+    end
     tree:swap(split.key)
   else
     if moving then
@@ -469,7 +479,16 @@ function M.place(id, mode)
     end
     if not target or target.key == win.group then return false end
     tree.zoomed = nil
-    tree:move(win.group, { target = target.key, overlay = mode == "float", split = mode ~= "float" and mode or nil })
+    local size, sizing
+    if parent.kind == "split" and mode ~= "float" then
+      size, sizing = windows.split_size(parent.key)
+      size, sizing = size or parent.size, sizing or parent.sizing
+      if index == 1 and size and size < 1 then size = 1 - size end
+    end
+    tree:move(win.group, {
+      target = target.key, overlay = mode == "float", split = mode ~= "float" and mode or nil,
+      size = size, sizing = sizing,
+    })
   end
   return true
 end

@@ -436,10 +436,9 @@ mod tests {
                         width: 80,
                         height: 24,
                     },
+                    Default::default(),
                 )
-                .unwrap()
-                .windows[0]
-                .0;
+                .unwrap();
             assert_eq!(app.view_anchor(window, session), Some(old));
             assert_eq!(
                 app.saved_state().sessions[0].anchor_item_id.as_deref(),

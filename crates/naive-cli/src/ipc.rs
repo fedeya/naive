@@ -99,7 +99,7 @@ impl Request {
                 .send(Err("Terminal does not control the focused split"));
             return None;
         }
-        let action = match self.message.window {
+        let result = match self.message.window {
             Window::Focus { direction } => {
                 let cmd = tui.navigate(app, direction.into());
                 let _ = self
@@ -107,12 +107,13 @@ impl Request {
                     .send(cmd.as_ref().map(|_| ()).ok_or("No adjacent panel"));
                 return cmd;
             }
-            Window::Resize { direction, cells } => {
-                WindowAction::ResizeCells(direction.into(), cells.get())
-            }
-            Window::Zoom => WindowAction::Zoom,
+            Window::Resize { direction, cells } => runtime.try_window_action(
+                app,
+                WindowAction::ResizeCells(direction.into(), cells.get()),
+            ),
+            Window::Zoom => runtime.try_zoom(app),
         };
-        let _ = self.reply.send(runtime.try_window_action(app, action));
+        let _ = self.reply.send(result);
         None
     }
 }

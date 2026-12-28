@@ -224,10 +224,10 @@ impl Panels {
         id
     }
 
-    pub(crate) fn show_window(&mut self, id: WindowId, title: &str, zoomed: bool) {
+    pub(crate) fn show_window(&mut self, id: WindowId, title: &str, floating: bool) {
         let panel = self.registry.entries.get_mut(&id).unwrap();
         title.clone_into(&mut panel.title);
-        panel.view.as_mut().unwrap().zoomed = zoomed;
+        panel.view.as_mut().unwrap().floating = floating;
     }
 
     pub(crate) fn set_transcript(&mut self, window: Option<WindowId>) {

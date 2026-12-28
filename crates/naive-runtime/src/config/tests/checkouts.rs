@@ -431,7 +431,15 @@ fn shell_first_waits_for_the_checkout_and_connects_only_when_opening_chat() {
         panic!("expected the first shell");
     };
     assert_eq!(spec.cwd, PathBuf::from("/work/app-checkout"));
+    runtime.compose(&mut app, 100, 24);
     app.show_terminal(spec, TerminalPlacement::Startup).unwrap();
+    runtime.compose(&mut app, 100, 24);
+    runtime
+        .lua
+        .load("assert(naive.tabs.shell_only(1) and naive.tabs.count() == 1)")
+        .exec()
+        .unwrap();
+    assert!(app.terminal_layout());
     let session = app.current().unwrap().id;
     assert_eq!(
         run(&mut runtime, &mut app, Command::Focus(session)),

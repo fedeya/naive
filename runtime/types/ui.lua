@@ -137,7 +137,7 @@
 ---@field primary? Naive.Document
 ---@field floating boolean
 ---@field context Naive.Context
----@field zoomed boolean
+---@field zoomed? boolean Set by the bundled pane layout.
 ---@field cursor? integer
 ---@field following? boolean
 ---@field selection_start? integer
@@ -162,7 +162,7 @@
 ---@field title? string
 ---@field resource Naive.WindowResource
 ---@field follow? boolean
----@field reveal? boolean Select the resource on entry, reusing the selected leaf if needed.
+---@field reveal? boolean Rebind this window to the specified resource on entry.
 ---@field render? Naive.WindowRenderer
 ---@field projection? Naive.TranscriptProjection
 
@@ -204,15 +204,12 @@
 ---@field draft? Naive.Draft
 ---@field following? boolean
 ---@field panels Naive.Node[]
----@field splits table<string, boolean> Keys of groups with splits, including zoomed groups.
----@field zoomed table<string, Naive.WindowResource> Zoomed resource by group key.
 ---@field conversation_window? Naive.Window Last focused conversation window in this session.
 ---@field last_conversation? integer Last focused conversation window in this session.
 ---@field windows table<string, Naive.WindowResource> Tab resources by group key.
 ---@field focused_group? string Requested group for this frame, otherwise the focused window's group.
----@field selected table<string, Naive.WindowResource> Selected resource in each tree.
+---@field selected table<string, Naive.WindowResource> Current resource by window key.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
----@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
 ---@field surfaces {header: integer, mode: integer, statusline: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
@@ -476,8 +473,8 @@
 ---@field title? string
 
 ---@class Naive.UI
----@field _prepare_windows fun(visible: Naive.WindowLeaf[], ctx: Naive.Context, scopes: table, scope?: table): Naive.WindowLeaf[]
----@field _render_windows fun(render: Naive.WindowRenderer?, visible: Naive.WindowLeaf[], peers: Naive.WindowLeaf[]): Naive.Node[]
+---@field _prepare_window fun(win: Naive.WindowLeaf, ctx: Naive.Context, scopes: table, scope?: table): Naive.WindowLeaf[]
+---@field _render_window fun(render: Naive.WindowRenderer?, win: Naive.WindowLeaf, peers: Naive.WindowLeaf[]): Naive.Node
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
@@ -512,7 +509,7 @@
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
 ---@field window_separators fun(rects: Naive.WindowSeparator[], focused: Naive.WindowSeparator?): Naive.Line[][] `focused` is the rectangle of the focused window, when it is visible.
----@field windows fun(spec: Naive.WindowsSpec): Naive.Node
+---@field windows fun(spec: Naive.WindowsSpec): Naive.Node Mount one window at a stable client-wide key.
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.
 ---@field close fun() Close the dialog.

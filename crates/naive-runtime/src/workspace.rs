@@ -51,7 +51,6 @@ fn window_snapshot(
         snapshot.set("following", view.anchor.is_none())?;
         snapshot.set("saved_turn", view.anchor.map(|a| a.turn + 1))?;
     }
-    snapshot.set("zoomed", view.zoomed)?;
     snapshot.set("floating", view.floating)?;
     Ok(snapshot)
 }
@@ -299,11 +298,6 @@ impl Scene {
         let mut terminals = HashSet::new();
         let mut separators = Vec::new();
         let mut focused_area = None;
-        let viewport = Bounds {
-            width,
-            height,
-            ..Bounds::default()
-        };
         let focused = app.panels.owner(app.panel());
         let check_bounds = |bounds: Bounds| {
             if bounds.width == 0
@@ -399,43 +393,26 @@ impl Scene {
                     if reveal {
                         app.reveal_resource(&key, root).map_err(Error::runtime)?;
                     }
-                    let group = app
-                        .mount_group(root, key.clone(), title, follow, bounds)
+                    let id = app
+                        .mount_group(root, key.clone(), title, follow, bounds, slot)
                         .map_err(Error::runtime)?;
-                    for (i, area) in group.separators.into_iter().enumerate() {
-                        let key = format!("@separator:{key}:{i}");
-                        if !seen.insert(key.clone()) {
-                            return Err(Error::runtime("Repeated separator key"));
-                        }
-                        let id = app.panels.text(&key, String::new(), None, false);
-                        separators.push((id, area, slot));
+                    if id == focused {
+                        focused_area = Some((bounds, slot.layer()));
                     }
-                    let windows = group.windows;
-                    let mut slots = Vec::with_capacity(windows.len());
-                    let visible = lua.create_table()?;
-                    for &(id, area) in &windows {
-                        let window_slot = app.layout_window(slot, id, area, viewport);
-                        slots.push(window_slot);
-                        if id == focused {
-                            focused_area = Some((area, window_slot.layer()));
-                        }
-                        let win = window_snapshot(lua, app, id, app.panels.window(id).unwrap())?;
-                        win.set("group", key.as_str())?;
-                        win.set("projection", projection.as_ref())?;
-                        win.set("focused", app.panels.owner(app.panel()) == id)?;
-                        win.set("width", area.width)?;
-                        win.set("height", area.height)?;
-                        visible.raw_push(win)?;
-                    }
+                    let win = window_snapshot(lua, app, id, app.panels.window(id).unwrap())?;
+                    win.set("group", key.as_str())?;
+                    win.set("projection", projection.as_ref())?;
+                    win.set("focused", focused == id)?;
+                    win.set("width", bounds.width)?;
+                    win.set("height", bounds.height)?;
                     let peers = ui
-                        .get::<Function>("_prepare_windows")?
-                        .call::<Table>((&visible, &ctx, &scopes, scope))?;
+                        .get::<Function>("_prepare_window")?
+                        .call::<Table>((&win, &ctx, &scopes, scope))?;
                     ready.push((
                         Leaf::Prepared {
-                            windows,
-                            slots,
+                            id,
                             render,
-                            visible,
+                            win,
                             peers,
                         },
                         bounds,
@@ -457,33 +434,27 @@ impl Scene {
             let mut input = None;
             let (id, actions) = match leaf {
                 Leaf::Prepared {
-                    windows,
-                    slots,
+                    id,
                     render,
-                    visible,
+                    win,
                     peers,
                 } => {
-                    let views = ui
-                        .get::<Function>("_render_windows")?
-                        .call::<Table>((render, visible, peers))?;
-                    for (index, ((id, area), slot)) in
-                        windows.into_iter().zip(slots).enumerate().rev()
+                    let node = ui
+                        .get::<Function>("_render_window")?
+                        .call((render, win, peers))?;
+                    let actual = app.panels.window(id).unwrap().resource;
+                    if let ResourceId::Terminal(key) = actual
+                        && !terminals.insert(key)
                     {
-                        let actual = app.panels.window(id).unwrap().resource;
-                        if let ResourceId::Terminal(key) = actual
-                            && !terminals.insert(key)
-                        {
-                            return Err(Error::runtime("A terminal can only be visible once"));
-                        }
-                        let node = views.raw_get(index + 1)?;
-                        let children = layout_window(app, node, &mut seen, id, area, self.cursor)?;
-                        ready.extend(
-                            children
-                                .into_iter()
-                                .rev()
-                                .map(|(leaf, rect)| (leaf, rect, Some(id), slot)),
-                        );
+                        return Err(Error::runtime("A terminal can only be visible once"));
                     }
+                    let children = layout_window(app, node, &mut seen, id, bounds, self.cursor)?;
+                    ready.extend(
+                        children
+                            .into_iter()
+                            .rev()
+                            .map(|(leaf, rect)| (leaf, rect, Some(id), slot)),
+                    );
                     continue;
                 }
                 Leaf::Mounted(id) => {
@@ -2149,19 +2120,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     }
     ctx.set("selected", selected)?;
     ctx.set("focused_group", app.focused_group())?;
-    let splits = lua.create_table()?;
-    let collapse = lua.create_table()?;
-    let zoomed = lua.create_table()?;
-    for (key, resource) in app.split_groups() {
-        splits.set(key, true)?;
-        collapse.set(key, app.collapse_below(key))?;
-        if let Some(resource) = resource {
-            zoomed.set(key, Resource::get(lua, app, resource)?)?;
-        }
-    }
-    ctx.set("collapse_below", collapse)?;
-    ctx.set("splits", splits)?;
-    ctx.set("zoomed", zoomed)?;
     if let Some(id) = app.last_conversation_window()
         && let Some(view) = app.panels.window(id)
     {
@@ -2214,10 +2172,9 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 enum Leaf {
     Responsive(Function, u8),
     Prepared {
-        windows: Vec<(PanelId, Bounds)>,
-        slots: Vec<LayoutSlot>,
+        id: PanelId,
         render: Option<Function>,
-        visible: Table,
+        win: Table,
         peers: Table,
     },
     Overlay(Box<[Node<Leaf>; 2]>),

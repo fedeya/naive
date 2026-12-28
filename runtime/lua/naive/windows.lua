@@ -32,23 +32,13 @@ function M.split_right() split("right") end
 function M.grow() naive.windows.resize(10) end
 function M.shrink() naive.windows.resize(-10) end
 
-local function has_split()
-  if naive.windows.in_layout_split() then return true end
-  local current = naive.windows.current()
-  if not current then return false end
-  for _, win in ipairs(naive.windows.list()) do
-    if win.visible and win.group == current.group and win.id ~= current.id then return true end
-  end
-  return false
-end
-
 local steps = { left = 5, down = 5, up = 5, right = 10 }
 function M.move_divider(direction)
   naive.windows.resize_cells(direction, steps[direction])
 end
 
 function M.resize()
-  if not has_split() then return naive.notify("No visible split to resize") end
+  if not naive.windows.in_layout_split() then return naive.notify("No visible split to resize") end
   local ui = naive.ui
   local keys = { ["<CR>"] = ui.close }
   local function bind(key, arrow, direction)

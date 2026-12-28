@@ -202,4 +202,59 @@ case("custom and hidden bars", function(app)
   app:lua([[assert(wins.current().group=="other")]])
 end)
 
+case("overlay docks when space returns and closes after zoom", function(app)
+  app:resize(24, 20)
+  app:lua([[
+    base=wins.current().id
+    doc=naive.buffers.get_or_create(naive.resources.create{render=function(win) return ui.document{key="body",buffer=win.primary} end},"view")
+    doc:replace{{id="a",lines={{id="x",text="preview"}}}}
+    wins.open(doc,{float=true})
+  ]])
+  app:lua([[front=wins.current().id; assert(front~=base and wins.get(base).visible and wins.current().floating)]])
+  local overlay = app:inspect()
+  local inset = false
+  for _, win in ipairs(overlay.windows) do
+    if win.id == overlay.focused then inset = win.bounds[1] > 0 and win.bounds[3] < 24 end
+  end
+  assert(inset, app:screen())
+  app:lua([[wins.place(front,{split="right"})]])
+  app:lua([[assert(wins.current().id==front and not wins.get(base).visible)]])
+  app:resize(90, 20)
+  app:lua([[assert(wins.current().id==front and wins.get(base).visible); wins.place(front,{maximized=true})]])
+  app:lua([[assert(wins.current().zoomed and not wins.get(base).visible); wins.close(front)]])
+  app:lua([[assert(wins.current().id==base and not wins.get(front))]])
+  assert(not pcall(app.lua,app,[[wins.place(front,{float=true})]]))
+end)
+
+case("swap resize and dock retain share until last sibling closes", function(app)
+  app:lua([[
+    naive.g.hide_sidebar=true
+    base=wins.current().id
+    doc=naive.buffers.get_or_create(naive.resources.create{render=function(win) return ui.document{key="body",buffer=win.primary} end},"view")
+    assert(not pcall(wins.open,doc,{tab=true,float=true}))
+    wins.open(doc,{split="right"})
+  ]])
+  app:resize(101, 24)
+  app:lua([[moved=wins.current().id; wins.swap()]])
+  app:lua([[wins.resize(20)]])
+  local function check(x,width)
+    local frame = app:inspect()
+    for _, win in ipairs(frame.windows) do
+      if win.id == frame.focused then
+        assert(win.bounds[1] == x and win.bounds[3] == width, table.concat(win.bounds,","))
+        return
+      end
+    end
+    error(app:screen())
+  end
+  check(0,70)
+  app:lua([[wins.place(moved,{split="right"})]])
+  check(31,70)
+  app:lua([[assert(wins.current().id==moved);wins.place(moved,{float=true})]])
+  app:lua([[assert(wins.current().floating and wins.get(base).visible);wins.close(base)]])
+  check(0,101)
+  app:lua([[assert(wins.current().id==moved and not wins.current().floating)]])
+  assert(not pcall(app.lua,app,[[wins.place(moved,{float=true})]]))
+end)
+
 assert(#failures == 0, table.concat(failures, "\n"))
