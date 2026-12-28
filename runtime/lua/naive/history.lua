@@ -59,6 +59,10 @@ local function maps(state)
       return ctx:handled()
     end
     local id = ctx.cursor.item
+    local current = state.rows[state.index[id]]
+    if current and current.media_actions and current.media_actions[ctx.document:link()] then
+      if ctx.reader:open_link() then return ctx:handled() end
+    end
     local turn = state.owner[id]
     local source = turn and turn.sources and turn.sources[id]
     local target = { window = ctx.window and ctx.window.id, session = state.session }
@@ -292,9 +296,26 @@ local function apply(rows, patch)
   end
 end
 
-local function markdown(state, t, item, key, parent, add, gap, images)
+local function same_media(a, b)
+  if not a or not b then return a == b end
+  if #a ~= #b then return false end
+  for i, spec in ipairs(a) do
+    local other = b[i]
+    if spec.id ~= other.id or spec.offset ~= other.offset or spec.action ~= other.action
+      or spec.width_px ~= other.width_px or spec.height_px ~= other.height_px
+      or spec.max_columns ~= other.max_columns or spec.max_rows ~= other.max_rows
+    then
+      return false
+    end
+  end
+  return true
+end
+
+local function markdown(state, t, item, key, parent, add, gap, images, specs)
+  local waiting = false
   local api = naive.transcript
   local opts = {
+    media = specs,
     disable_links = not api.actions,
     defer_layout = true,
     gap = gap,
@@ -303,8 +324,10 @@ local function markdown(state, t, item, key, parent, add, gap, images)
     parent = parent,
   }
   local job = state.jobs[key]
+  local changed = job and not same_media(job.media, specs)
   if
     not job
+    or changed
     or job.chunks ~= item.chunks
     or job.parent ~= parent
     or job.gap ~= gap
@@ -315,7 +338,8 @@ local function markdown(state, t, item, key, parent, add, gap, images)
       close(state, job)
     end
     job = {
-      rows = job and job.parent == parent and job.rows or {},
+      media = specs,
+      rows = job and not changed and job.parent == parent and job.rows or {},
       gap = gap,
       sent = 0,
       chunks = item.chunks,
@@ -347,9 +371,9 @@ local function markdown(state, t, item, key, parent, add, gap, images)
       t.pending = true
       for _, row in ipairs(job.rows) do
         add(row)
-        images(row.end_byte)
+        images(row)
       end
-      return
+      return true
     end
     if not job.stream then
       job.stream = naive.buffers.markdown(opts)
@@ -382,6 +406,7 @@ local function markdown(state, t, item, key, parent, add, gap, images)
       apply(job.rows, patch)
     end
     if not done then
+      waiting = true
       t.pending = true
     elseif item.status ~= "running" or not t.active then
       close(state, job)
@@ -391,8 +416,9 @@ local function markdown(state, t, item, key, parent, add, gap, images)
   local rows = job.rows
   for _, row in ipairs(rows) do
     add(row)
-    images(row.end_byte)
+    images(row)
   end
+  return waiting
 end
 
 local function lines(text, style)
@@ -945,21 +971,51 @@ local function project(state, t, original, group, order)
         return (a.offset or math.huge) < (b.offset or math.huge)
       end)
     end
+    local specs
+    if format == "markdown" and entries then
+      for i, entry in ipairs(entries) do
+        if entry.offset then
+          local image = entry.thumbnail
+          specs = specs or {}
+          specs[#specs + 1] = {
+            id = i,
+            offset = entry.offset,
+            width_px = image.width or image.columns,
+            height_px = image.height or image.rows,
+            max_columns = body.columns or 48,
+            max_rows = math.min(body.rows or 12, 12),
+            action = entry.value,
+          }
+        end
+      end
+    end
     local next_image = 1
-    local function images(limit)
+    local function images(row)
+      local limit = row and row.end_byte
+      if row and row.claimed_media then
+        row.thumbnails, row.media_actions = {}, {}
+        for _, i in ipairs(row.claimed_media) do
+          local entry = entries[i]
+          row.thumbnails[i] = entry.thumbnail
+          if entry.value then row.media_actions[entry.value] = true end
+        end
+      end
       while entries and entries[next_image] do
         local entry = entries[next_image]
         if limit and (not entry.offset or entry.offset > limit) then
           break
         end
-        media(key .. "/image/" .. next_image, parent, entry, body)
+        if not (row and row.thumbnails and row.thumbnails[next_image]) then
+          media(key .. "/image/" .. next_image, parent, entry, body)
+        end
         next_image = next_image + 1
       end
     end
     local empty = item.bytes == 0 or (item.foldable and item.bytes <= 2 and read():match("^\r?\n$"))
     if not empty then
       if format == "markdown" then
-        markdown(state, t, item, key, parent, add, gap, images)
+        local waiting = markdown(state, t, item, key, parent, add, gap, images, specs)
+        if specs and waiting then return end
       else
         local guide = parent and format ~= "diff" and "muted" or nil
         local function resolve()
@@ -1732,11 +1788,28 @@ return function(area, opts)
     end
     models[buffer] = state
   end
+  local cache = {}
   local picture, strips, previous
   local function decorate(pos, width, cell)
     local row = state.rows[state.index[pos.item]]
     if not row then
       return
+    end
+    if pos.media and row.thumbnails then
+      local graphics = {}
+      for _, slot in ipairs(pos.media) do
+        local image = row.thumbnails[slot.id]
+        local key = table.concat({ slot.width, slot.height, cell and cell.width or 1, cell and cell.height or 2 }, ":")
+        local sizes = cache[image] or {}
+        cache[image] = sizes
+        local lines = sizes[key]
+        if not lines then
+          lines = ui.image_rows(image, slot.max_columns, slot.max_rows, cell)
+          sizes[key] = lines
+        end
+        graphics[#graphics + 1] = { column = slot.column, pixels = lines[slot.row].pixels }
+      end
+      return { graphics = graphics }
     end
     if row.image then
       local spec = row.media

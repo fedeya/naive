@@ -106,6 +106,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
 
 #[derive(Default)]
 struct Options {
+    media: Vec<naive_ui::TableMedia>,
     disable_links: bool,
     defer_layout: bool,
     gap: u8,
@@ -146,7 +147,7 @@ fn project(
             u8::from(resolved.leading_gap(Some(width)))
         };
         let (table, lines) = if block.kind == BlockKind::Table || resolved.is_nested_table() {
-            let (table, lines) = TableBlock::from_source("", Some(resolved))?;
+            let (table, lines) = TableBlock::from_source("", Some(resolved), &opts.media)?;
             (Some(Box::new(table)), lines)
         } else {
             let mut lines: Vec<_> = resolved
@@ -169,6 +170,7 @@ fn project(
                 end_byte: block.range.end,
                 code: block.kind == BlockKind::Code,
                 words: block.kind != BlockKind::Code,
+                has_media: table.as_ref().is_some_and(|b| !b.media.is_empty()),
                 table,
                 lines,
                 ..Default::default()
@@ -323,7 +325,7 @@ impl Stream {
 
     #[cfg(test)]
     fn new(prefix: String, width: usize) -> Result<Self> {
-        Self::open(prefix, width, None, 0, false, false)
+        Self::open(prefix, width, None, 0, false, false, vec![])
     }
     fn open(
         prefix: String,
@@ -332,6 +334,7 @@ impl Stream {
         gap: u8,
         defer_layout: bool,
         disable_links: bool,
+        media: Vec<naive_ui::TableMedia>,
     ) -> Result<Self> {
         let target = Arc::new(AtomicUsize::new(width));
         let pending = Arc::downgrade(&target);
@@ -343,6 +346,7 @@ impl Stream {
                 let mut blocks = MarkdownBlocks::default();
                 let mut previous = width;
                 let mut opts = Options {
+                    media,
                     defer_layout,
                     disable_links,
                     parent,
@@ -450,6 +454,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
         "markdown_blocks",
         lua.create_function(|lua, (text, opts): (String, Table)| {
             let mut options = Options {
+                media: store::table_media(&opts)?,
                 disable_links: opts.get("disable_links")?,
                 gap: opts.get::<Option<u8>>("gap")?.unwrap_or_default(),
                 parent: opts.get("parent")?,
@@ -487,6 +492,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
                 opts.get::<Option<u8>>("gap")?.unwrap_or_default(),
                 opts.get("defer_layout")?,
                 opts.get("disable_links")?,
+                store::table_media(&opts)?,
             )?)))
         })?,
     )
@@ -567,7 +573,7 @@ mod tests {
 
     #[test]
     fn split_stream_keeps_two_prepared_widths_and_incremental_actions() -> Result<()> {
-        let mut stream = Stream::open("a:".into(), 80, None, 0, true, false)?;
+        let mut stream = Stream::open("a:".into(), 80, None, 0, true, false, vec![])?;
         stream.widths(80, vec![44])?;
         let source = "word ".repeat(13);
         stream.submit(
@@ -620,7 +626,7 @@ mod tests {
             format!("{table}\n\n{definition}"),
             format!("{definition}\n\n{table}"),
         ] {
-            let (full, expected) = TableBlock::from_source(&md, None)?;
+            let (full, expected) = TableBlock::from_source(&md, None, &[])?;
             let mut blocks = MarkdownBlocks::default();
             let patch = project(
                 &mut blocks,
@@ -645,8 +651,8 @@ mod tests {
                 }
             }
             for width in [6, 32, 80] {
-                let (doc, rows) = resolved.layout(&item.lines, width)?;
-                let (_, whole) = full.layout(&expected, width)?;
+                let (doc, rows) = resolved.layout(&item.lines, width, None)?;
+                let (_, whole) = full.layout(&expected, width, None)?;
                 assert!(
                     rows.iter()
                         .map(|r| &r.text)

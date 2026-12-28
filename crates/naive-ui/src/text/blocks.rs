@@ -213,6 +213,72 @@ impl ResolvedBlock {
             None,
             &self.actions,
             &self.source,
+            Default::default(),
+        )
+    }
+
+    pub fn table_media(&self, specs: &[super::TableMedia]) -> Vec<super::markdown::CellMedia> {
+        use pulldown_cmark::TagEnd;
+        if specs.is_empty() {
+            return vec![];
+        }
+        let mut found = std::collections::BTreeMap::new();
+        let mut row = 0;
+        let mut col = 0;
+        let mut cell = None;
+        for (event, range) in &self.events {
+            match event {
+                Event::Start(Tag::TableCell) => {
+                    cell = self.source.get(range.clone()).map(str::trim)
+                }
+                Event::End(TagEnd::TableCell) => {
+                    col += 1;
+                    cell = None;
+                }
+                Event::End(TagEnd::TableRow | TagEnd::TableHead) => {
+                    row += 1;
+                    col = 0;
+                }
+                Event::Start(Tag::Image { .. } | Tag::Link { .. }) if cell.is_some() => {
+                    let first = specs.partition_point(|s| s.offset <= self.base + range.start);
+                    for (i, spec) in specs[first..]
+                        .iter()
+                        .take_while(|s| s.offset <= self.base + range.end)
+                        .enumerate()
+                    {
+                        let pure = matches!(event, Event::Start(Tag::Image { .. }))
+                            && cell == self.source.get(range.clone());
+                        let entry = super::markdown::CellMedia {
+                            spec: spec.clone(),
+                            row,
+                            col,
+                            pure,
+                            source: range.clone(),
+                        };
+                        found.insert(first + i, entry);
+                    }
+                }
+                _ => {}
+            }
+        }
+        found.into_values().collect()
+    }
+
+    pub fn table_rows(
+        &self,
+        width: usize,
+        media: &[super::markdown::CellMedia],
+        cell: Option<(u16, u16)>,
+    ) -> Vec<TextRow> {
+        let width = Some(width.max(1));
+        block_layout(
+            self.events.iter().cloned(),
+            width,
+            placement(&self.above, self.heading, width),
+            None,
+            &self.actions,
+            &self.source,
+            (media, cell),
         )
     }
 
@@ -260,6 +326,7 @@ impl ResolvedBlock {
                 None,
                 &self.actions,
                 &self.source,
+                Default::default(),
             ),
         ))
     }
@@ -336,7 +403,15 @@ impl MarkdownBlocks {
         let block = &self.blocks[index];
         let place = placement(&block.above, block.heading, width);
         self.with_events(block, |events| {
-            block_layout(events, width, place, above, actions, &self.text)
+            block_layout(
+                events,
+                width,
+                place,
+                above,
+                actions,
+                &self.text,
+                Default::default(),
+            )
         })
     }
 
@@ -909,6 +984,67 @@ mod tests {
                 assert_eq!(rows.len(), fresh.len(), "{at} {text:?}");
             }
         }
+    }
+
+    #[test]
+    fn table_media_fits_aligned_columns_and_stacks_below_labels() {
+        let md = "π ![outside](o)\n\n| A | Centered title | Right label |\n|---|:---:|---:|\n| ![left](a) | ![middle](b) v1 | [Ver](c.mp4) |";
+        let blocks = MarkdownBlocks::new(md);
+        let block = blocks.resolved(1);
+        let specs: Vec<_> = md
+            .match_indices(')')
+            .enumerate()
+            .map(|(i, (end, _))| crate::TableMedia {
+                id: crate::MediaId::Integer(i as i64),
+                offset: end + 1,
+                size: (160, 90),
+                bounds: (if i <= 1 { 48 } else { 6 }, 10),
+                action: Some(format!("open{i}").into()),
+            })
+            .collect();
+        let media = block.table_media(&specs);
+        assert_eq!(media.len(), 3);
+        let wide = block.table_rows(80, &media, None);
+        let slots = |row: &TextRow| {
+            row.cells
+                .as_ref()
+                .map(|c| c.media.len())
+                .unwrap_or_default()
+        };
+        let text = wide.iter().find(|r| r.text.contains("middle v1")).unwrap();
+        assert!(text.text.contains("Ver") && !text.text.contains("left"));
+        let row = wide.iter().find(|r| slots(r) == 3).unwrap();
+        let data = row.cells.as_ref().unwrap();
+        assert_eq!(row.text.matches('│').count(), 4);
+        assert_eq!(data.media[0].column, 2);
+        assert_eq!(data.media[0].width, 36);
+        assert_eq!(
+            data.media[1].column,
+            data.columns[1].start + (data.columns[1].len() - 6) / 2
+        );
+        assert_eq!(data.media[2].column + 6, data.columns[2].end);
+        for (i, slot) in data.media.iter().enumerate() {
+            assert!(
+                row.actions
+                    .iter()
+                    .any(|a| a.range == (slot.column..slot.column + slot.width)
+                        && *a.value == format!("open{}", i + 1)
+                        && !a.underline)
+            );
+        }
+        let narrow = block.table_rows(18, &media, None);
+        let label = narrow.iter().position(|r| r.text == "A:").unwrap();
+        assert_eq!(slots(&narrow[label + 1]), 1);
+        assert!(narrow.iter().all(|r| !r.text.contains("left")));
+        assert_eq!(
+            narrow
+                .iter()
+                .filter_map(|r| r.cells.as_ref())
+                .flat_map(|c| &c.media)
+                .filter(|s| s.row == 1)
+                .count(),
+            3
+        );
     }
 
     fn states(states: impl Iterator<Item = (u64, u64)>) -> Vec<(u64, u64)> {

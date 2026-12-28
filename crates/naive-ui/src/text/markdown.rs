@@ -20,6 +20,74 @@ const BAR: &str = "▎ ";
 /// A table column can break words longer than this.
 const WORD: usize = 12;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaId {
+    Integer(i64),
+    Text(Arc<str>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableMedia {
+    pub id: MediaId,
+    pub offset: usize,
+    pub size: (u32, u32),
+    pub bounds: (u16, u16),
+    pub action: Option<Arc<str>>,
+}
+
+#[derive(PartialEq)]
+pub struct CellMedia {
+    pub spec: TableMedia,
+    pub(super) row: usize,
+    pub(super) col: usize,
+    pub(super) pure: bool,
+    pub source: Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaSlot {
+    pub index: usize,
+    pub budget: usize,
+    pub column: usize,
+    pub width: usize,
+    pub height: usize,
+    pub row: usize,
+}
+
+type MediaLayout<'a> = (&'a [CellMedia], Option<(u16, u16)>);
+
+impl CellMedia {
+    fn fit(&self, width: usize, cell: Option<(u16, u16)>) -> (usize, usize) {
+        let (cols, rows) = self.spec.bounds;
+        let (w, h) = super::Thumbnail::fit_cells(
+            self.spec.size,
+            (width.clamp(1, cols.into()) as u16, rows),
+            cell.unwrap_or((1, 2)),
+        );
+        (w.into(), h.into())
+    }
+}
+
+impl MediaSlot {
+    fn place(self, media: &[CellMedia], drawn: &mut TextRow) {
+        if let Some(action) = &media[self.index].spec.action {
+            drawn.actions.push(TextAction {
+                range: self.column..self.column + self.width,
+                value: Arc::clone(action),
+                underline: false,
+            });
+        }
+        if let Some(cells) = &mut drawn.cells {
+            cells.media.push(self);
+        }
+    }
+}
+
+enum CellLine {
+    Text(Range<usize>),
+    Image(MediaSlot),
+}
+
 enum Container {
     /// The style of its bar.
     Quote(TextStyle),
@@ -41,6 +109,7 @@ struct Table<'a> {
 
 #[derive(Default)]
 struct Renderer<'a> {
+    media: MediaLayout<'a>,
     actions: &'a [TextAction],
     /// The whole message, if the events come from Markdown. Their ranges are bytes
     /// of it, a link shows where it leads when its label does not, and a fence at
@@ -246,6 +315,7 @@ pub(super) fn block_layout<'a>(
     above: Option<&TextRow>,
     actions: &'a [TextAction],
     source: &'a str,
+    media: MediaLayout<'a>,
 ) -> Vec<TextRow> {
     let above = above.map(|row| {
         Rc::new(TextRow {
@@ -263,6 +333,7 @@ pub(super) fn block_layout<'a>(
         source: Some(source),
         logical: width.is_none(),
         width: width.unwrap_or(usize::MAX),
+        media,
         gap: place == Above::Gap,
         has_prior_rows: place != Above::Nothing,
         ..Default::default()
@@ -1042,13 +1113,18 @@ impl<'a> Renderer<'a> {
         self.block(&code.runs, source, Some(&code.language));
     }
 
-    fn draw_table(&mut self, table: Table, source: usize) {
+    fn draw_table(&mut self, mut table: Table, source: usize) {
+        let (media, cell_size) = self.media;
+        table.header_image |= media.iter().any(|m| m.row == 0);
         if self.logical {
             return self.records(&table, source);
         }
         let mut rows: Vec<Vec<Vec<Glyph>>> = Vec::new();
         for row in &table.rows {
             rows.push(row.iter().map(|cell| glyphs(cell)).collect());
+        }
+        for image in media.iter().filter(|m| m.pure) {
+            rows[image.row][image.col].clear();
         }
         for glyph in (rows.iter_mut().take(table.header.into()).flatten()).flatten() {
             glyph.style.bold = true;
@@ -1070,6 +1146,11 @@ impl<'a> Renderer<'a> {
             }
         }
         let room = box_room(self.width, self.indent(), columns);
+        for image in media {
+            let natural = image.fit(usize::MAX, cell_size).0;
+            widths[image.col] = widths[image.col].max(natural);
+            words[image.col] = words[image.col].max(natural.min(WORD));
+        }
         if words.iter().sum::<usize>() > room {
             return self.records(&table, source);
         }
@@ -1098,20 +1179,53 @@ impl<'a> Renderer<'a> {
         let mut spare = room - floors.iter().sum::<usize>();
         let mut order: Vec<_> = (0..columns).collect();
         order.sort_by_key(|column| widths[*column] - floors[*column]);
-        for column in order {
-            let extra = spare.min(widths[column] - floors[column]);
+        for (i, column) in order.into_iter().enumerate() {
+            let available = if media.is_empty() {
+                spare
+            } else {
+                spare.div_ceil(columns - i)
+            };
+            let extra = available.min(widths[column] - floors[column]);
             widths[column] = floors[column] + extra;
             spare -= extra;
         }
-        let lines: Vec<Vec<_>> = rows
+        let mut lines: Vec<Vec<_>> = rows
             .iter()
             .map(|row| {
                 let cells = row.iter().zip(&widths);
                 cells
-                    .map(|(cell, width)| wrap(cell, *width, true))
+                    .map(|(cell, width)| {
+                        wrap(cell, *width, true)
+                            .into_iter()
+                            .map(CellLine::Text)
+                            .collect::<Vec<_>>()
+                    })
                     .collect()
             })
             .collect();
+        for (index, image) in media.iter().enumerate() {
+            let cell = &mut lines[image.row][image.col];
+            if image.pure {
+                cell.clear();
+            }
+            let (width, height) = image.fit(widths[image.col], cell_size);
+            let spare = widths[image.col] - width;
+            let column = match table.alignments.get(image.col) {
+                Some(Alignment::Right) => spare,
+                Some(Alignment::Center) => spare / 2,
+                _ => 0,
+            };
+            cell.extend((1..=height).map(|row| {
+                CellLine::Image(MediaSlot {
+                    index,
+                    budget: widths[image.col].min(image.spec.bounds.0.into()),
+                    column,
+                    width,
+                    height,
+                    row,
+                })
+            }));
+        }
         let tall = lines.iter().flatten().any(|cell| cell.len() > 1);
         let rule = |left: &str, middle: &str, right: &str| {
             let line: Vec<_> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
@@ -1148,10 +1262,21 @@ impl<'a> Renderer<'a> {
                 let mut bytes = prefix_bytes + "│ ".len();
                 sources.clear();
                 let mut at = None;
+                let mut slots = Vec::new();
                 let mut targets = Vec::new();
                 let (mut found, mut breaks) = (Vec::with_capacity(widths.len()), Vec::new());
                 for (column, width) in widths.iter().enumerate() {
-                    let range = wrapped.get(column).and_then(|c| c.get(line)).cloned();
+                    let range = match wrapped.get(column).and_then(|c| c.get(line)) {
+                        Some(CellLine::Text(part)) => Some(part.clone()),
+                        Some(CellLine::Image(slot)) => {
+                            slots.push(MediaSlot {
+                                column: columns[column].start + slot.column,
+                                ..*slot
+                            });
+                            None
+                        }
+                        None => None,
+                    };
                     let drawn = range.is_some();
                     let part = range.unwrap_or_default();
                     let cell = row.get(column).map_or(&[][..], |cell| cell);
@@ -1203,7 +1328,11 @@ impl<'a> Renderer<'a> {
                     columns: columns.clone(),
                     text: found,
                     sources: sources.as_slice().into(),
+                    media: vec![],
                 }));
+                for slot in slots {
+                    slot.place(media, drawn);
+                }
             }
             if index + 1 < rows.len() && (tall || (index == 0 && table.header)) {
                 border(self, &rest, rule("├", "┼", "┤"), index);
@@ -1232,6 +1361,16 @@ impl<'a> Renderer<'a> {
             let mut empty = Vec::new();
             for (column, cell) in row.iter().enumerate() {
                 at = cell.first().map_or(at, |run| run.source.start);
+                let (media, cell_size) = self.media;
+                let first = media.partition_point(|m| (m.row, m.col) < (number, column));
+                let images = media[first..]
+                    .iter()
+                    .take_while(|m| (m.row, m.col) == (number, column));
+                let cell = if images.clone().any(|m| m.pure) {
+                    &[][..]
+                } else {
+                    cell.as_slice()
+                };
                 let label = labels.get(column).into_iter().flatten().map(|run| Run {
                     text: run.text.replace('\n', " ").into(),
                     source: at..at,
@@ -1260,6 +1399,32 @@ impl<'a> Renderer<'a> {
                     self.cell = Some((number, column));
                     self.block(&runs, at, None);
                     self.cell = None;
+                }
+                for (i, image) in images.enumerate() {
+                    let (_, prefix) = self.prefixes();
+                    let x = cells(&prefix);
+                    let (width, height) = image.fit(self.width.saturating_sub(x), cell_size);
+                    let blank = " ".repeat(width);
+                    for row in 1..=height {
+                        self.push(at, &prefix, [(blank.as_str(), TextStyle::default())], None);
+                        let drawn = self.writer.rows.last_mut().unwrap();
+                        drawn.cells = Some(Box::new(Cells {
+                            row: number,
+                            ..Default::default()
+                        }));
+                        MediaSlot {
+                            index: first + i,
+                            budget: self
+                                .width
+                                .saturating_sub(x)
+                                .clamp(1, image.spec.bounds.0.into()),
+                            column: x,
+                            width,
+                            height,
+                            row,
+                        }
+                        .place(media, drawn);
+                    }
                 }
             }
             if let Some(cells) = (self.writer.rows[from..].last_mut())

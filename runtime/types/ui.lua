@@ -434,7 +434,26 @@
 ---@class Naive.StaticFloat: Naive.FloatView
 ---@field focusable? boolean
 
+---@class Naive.TableMedia
+---@field id string|integer Nonempty string or integer echoed in claimed_media and position.media.
+---@field offset integer Exclusive byte end of the Markdown image or link in the full input.
+---@field width_px integer Positive source width.
+---@field height_px integer Positive source height.
+---@field max_columns? integer 1 to 1000, default 1000.
+---@field max_rows? integer 1 to 1000, default 10.
+---@field action? string Destination on the image rectangle.
+
+---@class Naive.MediaSlot
+---@field id string|integer
+---@field column integer Zero-based inner column.
+---@field width integer Fitted columns.
+---@field height integer Fitted rows.
+---@field row integer One-based strip.
+---@field max_columns integer Column budget for ui.image_rows.
+---@field max_rows integer Row budget for ui.image_rows.
+
 ---@class Naive.DocumentRowPosition: Naive.DocumentPosition
+---@field media? Naive.MediaSlot[] Table strips on this display row.
 ---@field row_index? integer One-based visual row within a media line.
 
 ---@class Naive.ReadingPosition

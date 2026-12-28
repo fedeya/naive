@@ -357,6 +357,8 @@
 ---@field code? boolean Whether a prepared Markdown block is code.
 ---@field id string
 ---@field lines? Naive.DocumentLine[] Supply lines or markdown_table.
+---@field media? Naive.TableMedia[] Previews inside markdown_table.
+---@field claimed_media? (string|integer)[] IDs embedded by the prepared table.
 ---@field markdown_table? string One Markdown table. Row IDs start at "1". Tabs separate cells in each logical line.
 ---@field parent? string ID of an earlier item.
 ---@field folded? boolean Initial fold state in each reader.
@@ -497,8 +499,8 @@
 
 ---@class Naive.Buffers
 ---@field prepare_item fun(item: Naive.DocumentItem): Naive.DocumentItem Validate and snapshot an eager item before publication.
----@field markdown fun(opts: {prefix: string, width: integer, gap?: integer, parent?: string, defer_layout?: boolean, disable_links?: boolean}): Naive.MarkdownStream
----@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, gap?: integer, parent?: string, disable_links?: boolean, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch
+---@field markdown fun(opts: {prefix: string, width: integer, media?: Naive.TableMedia[], gap?: integer, parent?: string, defer_layout?: boolean, disable_links?: boolean}): Naive.MarkdownStream
+---@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, media?: Naive.TableMedia[], gap?: integer, parent?: string, disable_links?: boolean, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch
 ---@field get_or_create fun(resource: Naive.WindowResource, key: string): Naive.Document
 
 ---@class Naive.Placement

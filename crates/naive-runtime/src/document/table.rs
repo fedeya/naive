@@ -5,8 +5,9 @@ use std::ops::Range;
 #[derive(PartialEq)]
 pub(super) struct TableBlock {
     pub markdown: String,
+    pub media: Vec<naive_ui::CellMedia>,
     resolved: Option<naive_ui::ResolvedBlock>,
-    offsets: HashMap<usize, Range<usize>>,
+    offsets: std::collections::BTreeMap<usize, Range<usize>>,
     sources: Vec<Vec<Option<usize>>>,
 }
 
@@ -18,7 +19,10 @@ fn number(row: &TextRow) -> Result<usize> {
 }
 
 impl TableBlock {
-    pub fn parse(markdown: &str) -> Result<(Self, Vec<SourceLine>)> {
+    pub fn parse(
+        markdown: &str,
+        media: &[naive_ui::TableMedia],
+    ) -> Result<(Self, Vec<SourceLine>)> {
         let resolved = if markdown.contains('[') || markdown.contains('<') {
             let blocks = naive_ui::MarkdownBlocks::new(markdown);
             match blocks.blocks() {
@@ -28,12 +32,13 @@ impl TableBlock {
         } else {
             None
         };
-        Self::from_source(markdown, resolved)
+        Self::from_source(markdown, resolved, media)
     }
 
     pub fn from_source(
         markdown: &str,
-        resolved: Option<naive_ui::ResolvedBlock>,
+        mut resolved: Option<naive_ui::ResolvedBlock>,
+        media: &[naive_ui::TableMedia],
     ) -> Result<(Self, Vec<SourceLine>)> {
         let mut logical = match &resolved {
             Some(block) => block
@@ -62,10 +67,30 @@ impl TableBlock {
             .transpose()?
             .unwrap_or(usize::from(has_body))
             + 1;
+        let media = if let Some(block) = &mut resolved {
+            let matches = block.table_media(media);
+            let actions: Vec<_> = matches
+                .iter()
+                .filter_map(|m| {
+                    Some(TextAction {
+                        range: block.base + m.source.start..block.base + m.source.end,
+                        value: Arc::clone(m.spec.action.as_ref()?),
+                        underline: false,
+                    })
+                })
+                .collect();
+            if !actions.is_empty() {
+                block.set_actions(&actions);
+            }
+            matches
+        } else {
+            vec![]
+        };
         let mut block = Self {
             markdown: markdown.into(),
+            media,
             resolved,
-            offsets: HashMap::new(),
+            offsets: std::collections::BTreeMap::new(),
             sources: vec![vec![]; height],
         };
         let mut lines: Vec<_> = (1..=height)
@@ -132,12 +157,17 @@ impl TableBlock {
             .map(|byte| byte + self.resolved.as_ref().map_or(0, |b| b.base))
     }
 
-    pub fn layout(&self, lines: &[SourceLine], width: usize) -> Result<(Document, Vec<Row>)> {
+    pub fn layout(
+        &self,
+        lines: &[SourceLine],
+        width: usize,
+        cell: Option<(u16, u16)>,
+    ) -> Result<(Document, Vec<Row>)> {
         let mut doc = Document::default();
         let mut rows = vec![];
         let mut rendered = match &self.resolved {
             Some(block) => block
-                .rows(width)
+                .table_rows(width, &self.media, cell)
                 .into_iter()
                 .skip(usize::from(block.leading_gap(Some(width))))
                 .collect(),
@@ -176,6 +206,21 @@ impl TableBlock {
                         bytes.clone(),
                     ));
                 }
+                if let Some(data) = &row.cells {
+                    for slot in &data.media {
+                        let image = &self.media[slot.index];
+                        let bytes = self.offsets.range(image.source.clone()).map(|(_, b)| b);
+                        let count = bytes.clone().count().max(1);
+                        for (i, b) in bytes.enumerate() {
+                            let x = slot.column + i * slot.width / count;
+                            let end = slot.column + (i + 1) * slot.width / count;
+                            cells.push((x..end.max(x + 1), b.clone()));
+                        }
+                    }
+                    if !data.media.is_empty() {
+                        cells.sort_by_key(|(cols, _)| cols.start);
+                    }
+                }
                 let spans = row
                     .spans()
                     .map(|(text, s)| Span {
@@ -194,6 +239,7 @@ impl TableBlock {
                         .as_ref()
                         .and_then(|c| c.columns.first())
                         .map_or(0, |c| c.start),
+                    media: row.cells.map(|c| c.media).unwrap_or_default(),
                     actions: row.actions,
                     text: row.text,
                     spans,
@@ -209,6 +255,7 @@ impl TableBlock {
                     line,
                     byte: 0,
                     fallback_column: 0,
+                    media: vec![],
                     actions: vec![],
                     text: String::new(),
                     spans: vec![],
@@ -240,11 +287,11 @@ mod tests {
             format!("{definition}\n\n{table}"),
             format!("{table}\n\n{definition}"),
         ] {
-            let (block, lines) = TableBlock::parse(&md)?;
+            let (block, lines) = TableBlock::parse(&md, &[])?;
             assert_eq!(lines[0].text, "x\u{301}\tn");
             assert_eq!(block.source_byte(0, 0), Some(md.find("x]").unwrap()));
             for width in 1..=60 {
-                let (doc, _) = block.layout(&lines, width)?;
+                let (doc, _) = block.layout(&lines, width, None)?;
                 let first = doc.offset(doc.first_row(0), 0).unwrap();
                 assert_eq!(
                     doc.copy(&doc.visual(first, first, Shape::Character)),
@@ -259,12 +306,12 @@ mod tests {
     fn blank_headers_preserve_columns_and_logical_ids() -> Result<()> {
         for body in ["| x | y |", "| | |", "| | |\n| x | y |"] {
             let md = format!("| | |\n|---|---|\n{body}");
-            let (block, lines) = TableBlock::parse(&md)?;
+            let (block, lines) = TableBlock::parse(&md, &[])?;
             assert_eq!(lines.len(), body.lines().count() + 1);
             assert_eq!(lines[0].text, "\t");
             assert_eq!(lines[1].id, "2");
             for width in [4, 40] {
-                let (doc, _) = block.layout(&lines, width)?;
+                let (doc, _) = block.layout(&lines, width, None)?;
                 assert_eq!(doc.lines(), lines.len());
                 if width == 40 {
                     assert_eq!(doc.position(0).0, 1);

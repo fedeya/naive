@@ -244,7 +244,7 @@ impl Source for Document {
                     if let Some(cells) = self.mapped_cells(next) {
                         let nearest = cells
                             .iter()
-                            .filter(|(cols, _)| !cols.is_empty())
+                            .filter(|cell| self.mapped_stop(next, cell))
                             .min_by_key(|(cols, _)| {
                                 cols.start
                                     .saturating_sub(col)
@@ -338,6 +338,10 @@ impl Document {
         start..start.saturating_add(size).min(end)
     }
 
+    fn mapped_stop(&self, row: usize, (cols, bytes): &CellInterval) -> bool {
+        !cols.is_empty() && self.row(self.range(row).start + bytes.start) == row
+    }
+
     /// Walk `count` stops, skipping borders and fillers. A row without
     /// cells is a stop only if the cursor of its line rests there, as on a
     /// blank or hidden line. Going up from the middle of the first stop
@@ -345,7 +349,7 @@ impl Document {
     fn row_stop(&self, from: usize, count: usize, down: bool, size: usize) -> usize {
         let stops = |&row: &usize| {
             self.mapped_cells(row).is_none_or(|cells| {
-                cells.iter().any(|(cols, _)| !cols.is_empty())
+                cells.iter().any(|cell| self.mapped_stop(row, cell))
                     || self.row(self.normal(self.range(row).start)) == row
             })
         };
@@ -515,7 +519,8 @@ impl Document {
 
     /// Append a logical line of a mapped block. Each visual row can visit
     /// several disjoint line-relative byte ranges, in any display order.
-    /// A position with no visible cells uses the fallback row within this line.
+    /// The first row showing a byte is its motion target. A position with no
+    /// visible cells uses the fallback row within this line.
     pub fn append_mapped(&mut self, text: String, rows: Vec<Vec<CellInterval>>, fallback: usize) {
         assert!(fallback < rows.len() && self.segments.is_empty());
         let base = self.lines.last().map_or(0, |l| l.end() + 1);
@@ -527,7 +532,7 @@ impl Document {
         mapping.positions.resize(base + text.len() + 1, None);
         for cells in rows {
             for (_, bytes) in &cells {
-                mapping.positions[base + bytes.start] = Some(self.rows.len());
+                mapping.positions[base + bytes.start].get_or_insert(self.rows.len());
             }
             self.rows.push(base..base + text.len());
             mapping.rows.push(cells.into());

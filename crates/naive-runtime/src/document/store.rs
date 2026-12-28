@@ -16,23 +16,73 @@ pub(super) struct Media {
     pub max_columns: u16,
     pub alt: std::sync::Arc<str>,
 }
+fn media_dimensions(t: &Table, table: bool) -> Result<((u32, u32), (u16, u16))> {
+    let dimension = |key| match t.get::<Value>(key)? {
+        Value::Integer(n @ 1..) if u32::try_from(n).is_ok() => Ok(n as u32),
+        _ => Err(Error::runtime("expected a positive media dimension")),
+    };
+    let size = (dimension("width_px")?, dimension("height_px")?);
+    let limit = |key| match dimension(key)? {
+        n @ 1..=1000 => Ok(n as u16),
+        _ => Err(Error::runtime(format!("media {key} exceeds 1000"))),
+    };
+    let max_rows = if table && !t.contains_key("max_rows")? {
+        10
+    } else {
+        limit("max_rows")?
+    };
+    let max_columns = if t.contains_key("max_columns")? {
+        limit("max_columns")?
+    } else {
+        1000
+    };
+    Ok((size, (max_columns, max_rows)))
+}
+
+pub(super) fn table_media(opts: &Table) -> Result<Vec<naive_ui::TableMedia>> {
+    let mut media = Vec::new();
+    if let Some(entries) = opts.get::<Option<Table>>("media")? {
+        for entry in entries.sequence_values::<Table>() {
+            let t = entry?;
+            let id = match t.get("id")? {
+                Value::Integer(n) => naive_ui::MediaId::Integer(n),
+                Value::String(s) if !s.as_bytes().is_empty() => {
+                    naive_ui::MediaId::Text(s.to_str()?.as_ref().into())
+                }
+                _ => {
+                    return Err(Error::runtime(
+                        "expected a nonempty string or integer media id",
+                    ));
+                }
+            };
+            let offset = match t.get("offset")? {
+                Value::Integer(n @ 1..) => n as usize,
+                _ => return Err(Error::runtime("expected a positive media offset")),
+            };
+            let (size, bounds) = media_dimensions(&t, true)?;
+            media.push(naive_ui::TableMedia {
+                id,
+                offset,
+                size,
+                bounds,
+                action: t.get::<Option<String>>("action")?.map(Into::into),
+            });
+        }
+        media.sort_by_key(|m| m.offset);
+    }
+    Ok(media)
+}
+
+pub(super) fn media_id(lua: &Lua, id: &naive_ui::MediaId) -> Result<Value> {
+    Ok(match id {
+        naive_ui::MediaId::Integer(n) => Value::Integer(*n),
+        naive_ui::MediaId::Text(s) => Value::String(lua.create_string(s.as_bytes())?),
+    })
+}
+
 impl Media {
     fn parse(t: Table) -> Result<Self> {
-        let dimension = |key| match t.get::<Value>(key)? {
-            Value::Integer(n @ 1..) if u32::try_from(n).is_ok() => Ok(n as u32),
-            _ => Err(Error::runtime("expected a positive media dimension")),
-        };
-        let size = (dimension("width_px")?, dimension("height_px")?);
-        let limit = |key| match dimension(key)? {
-            n @ 1..=1000 => Ok(n as u16),
-            _ => Err(Error::runtime(format!("media {key} exceeds 1000"))),
-        };
-        let max_rows = limit("max_rows")?;
-        let max_columns = if t.contains_key("max_columns")? {
-            limit("max_columns")?
-        } else {
-            1000
-        };
+        let (size, (max_columns, max_rows)) = media_dimensions(&t, false)?;
         let column = match t.get("column")? {
             Value::Nil => 0,
             Value::Integer(n @ 0..) => n as usize,
@@ -215,6 +265,15 @@ pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
     t.set("code", item.code)?;
     t.set("end_byte", item.end_byte)?;
     t.set("line_count", item.lines.len())?;
+    if let Some(block) = &item.table
+        && !block.media.is_empty()
+    {
+        let ids = lua.create_table()?;
+        for m in &block.media {
+            ids.push(media_id(lua, &m.spec.id)?)?;
+        }
+        t.set("claimed_media", ids)?;
+    }
     t.set("block", Block(item))?;
     Ok(t)
 }
@@ -267,6 +326,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         let id = id(&t)?;
         let parent = t.get("parent")?;
         let text = markdown.to_str()?;
+        let media = table_media(&t)?;
         if let Some(store) = store
             && let Some(&i) = store.ids.get(id.as_str())
         {
@@ -274,15 +334,16 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             if old.parent == parent
                 && (old.gap, old.padding_top, old.padding_bottom)
                     == (gap, padding_top, padding_bottom)
-                && old
-                    .table
-                    .as_ref()
-                    .is_some_and(|b| !text.is_empty() && b.markdown == *text)
+                && old.table.as_ref().is_some_and(|b| {
+                    !text.is_empty()
+                        && b.markdown == *text
+                        && b.media.iter().map(|m| &m.spec).eq(&media)
+                })
             {
                 return Ok(Rc::clone(old));
             }
         }
-        let (block, lines) = super::table::TableBlock::parse(&text)?;
+        let (block, lines) = super::table::TableBlock::parse(&text, &media)?;
         return Ok(Rc::new(Item {
             ready: None,
             deferred: 0,
@@ -295,8 +356,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             id: id.into(),
             parent,
             lines,
+            has_media: !block.media.is_empty(),
             table: Some(Box::new(block)),
-            has_media: false,
             foldable: false,
             folded: false,
             words: false,
@@ -759,6 +820,25 @@ mod tests {
         assert_eq!(part.rows[1].text, "d");
         assert_eq!(part.rows[1].spans[0].text, "│ ");
         Ok(())
+    }
+
+    #[test]
+    fn table_media_validates_specs_before_preparation() -> Result<()> {
+        let lua = Lua::new();
+        let prepare = lua.create_function(prepare_item)?;
+        lua.load(r#"
+            local prepare = ...
+            local md = "| A |\n|---|\n| ![alt](x) |"
+            local function item(k,v)
+                local spec = {id=1,offset=#md-2,width_px=1,height_px=1}
+                spec[k]=v
+                return prepare {id="t",markdown_table=md,media={spec}}
+            end
+            assert(item("id","x").claimed_media[1]=="x")
+            for k,v in pairs {id="",offset=0,width_px=-1,height_px=1.5,max_rows=1001,max_columns=0} do
+                assert(not pcall(item,k,v),k)
+            end
+        "#).call(prepare)
     }
 
     #[test]

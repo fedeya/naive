@@ -48,6 +48,24 @@ impl Layout {
         t.set("byte", p.byte)?;
         if let Some(block) = &part.item.table {
             t.set("source_byte", block.source_byte(r.line, p.byte))?;
+            if !r.media.is_empty() {
+                let slots = lua.create_table()?;
+                for slot in &r.media {
+                    let entry = lua.create_table()?;
+                    entry.set(
+                        "id",
+                        store::media_id(lua, &block.media[slot.index].spec.id)?,
+                    )?;
+                    entry.set("column", slot.column)?;
+                    entry.set("max_columns", slot.budget)?;
+                    entry.set("max_rows", block.media[slot.index].spec.bounds.1)?;
+                    entry.set("width", slot.width)?;
+                    entry.set("height", slot.height)?;
+                    entry.set("row", slot.row)?;
+                    slots.push(entry)?;
+                }
+                t.set("media", slots)?;
+            }
         }
         t.set("index", p.row + 1)?;
         t.set("row_index", r.row_index)?;
@@ -1334,6 +1352,53 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_slots_remeasure_prepared_rows_for_each_reader() -> Result<()> {
+        let lua = Lua::new();
+        let lent = lua.create_table()?;
+        super::super::stream::install(&lua, &lent)?;
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(r#"
+            local api,store = ...
+            local md = "π\n\n| a | b |\n|---|---|\n| ![Antes](x) | ![Ahora](y) |"
+            local specs = {
+                {id="left",offset=md:find("x)",1,true)+1,width_px=100,height_px=100,max_columns=8,action="first"},
+                {id=2,offset=#md-2,width_px=100,height_px=100,max_columns=8,action="second"}
+            }
+            local ops = api.markdown_blocks(md,{prefix="t",width=60,media=specs})
+            local item = ops.inserted[2].item
+            assert(item.claimed_media[1]=="left" and item.claimed_media[2]==2)
+            assert(not ops.inserted[1].item.claimed_media)
+            store:replace {item}
+        "#).call::<()>((lent,data.clone()))?;
+        let mount = |prior: Option<&Reader>, h: usize| {
+            let opts: Table = lua
+                .load("return {width=60,height=30,cell={width=8,height=...}}")
+                .call(h)?;
+            Reader::mount(&*data.borrow::<Store>()?, prior, opts, 1)
+        };
+        let first = mount(None, 16)?;
+        let second = mount(Some(&first), 8)?;
+        for (r, height) in [(&first, 4), (&second, 8)] {
+            assert_eq!(r.layout.source.text(1), "Antes\tAhora");
+            let row = r.layout.parts[0]
+                .rows
+                .iter()
+                .position(|r| !r.media.is_empty())
+                .unwrap();
+            let point = r.layout.point(&lua, &r.layout.start(row + height - 1))?;
+            let slots: Vec<Table> = point.get("media")?;
+            assert_eq!(slots[0].get::<String>("id")?, "left");
+            assert_eq!(slots[1].get::<i64>("id")?, 2);
+            for slot in slots {
+                assert_eq!(slot.get::<usize>("height")?, height);
+                assert_eq!(slot.get::<usize>("row")?, height);
+            }
+            assert!(r.layout.row(row + height).1.media.is_empty());
+        }
+        Ok(())
+    }
 
     #[test]
     fn table_layout_survives_sibling_updates_and_tracks_raw_bytes() -> Result<()> {

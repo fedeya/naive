@@ -20,6 +20,7 @@ mod tool;
 pub use blocks::{BlockDelta, BlockKind, MarkdownBlock, MarkdownBlocks, ResolvedBlock};
 pub use diff::{DiffLine, parse_diff};
 pub use html::{HtmlRows, html_lines, html_rows};
+pub use markdown::{CellMedia, MediaId, MediaSlot, TableMedia};
 pub use syntax::highlight_rows;
 pub use thumbnail::{Graphic, PixelRow, Pixels, Section, Thumbnail, Viewport};
 pub use tool::ToolBody;
@@ -94,6 +95,7 @@ pub struct TextRow {
 /// The cells that a row of a table shows on one row of the screen.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cells {
+    pub media: Vec<MediaSlot>,
     /// The row of the table. A row that wraps keeps its number on every line,
     /// and a border has the number of the row before it.
     pub row: usize,
