@@ -429,6 +429,16 @@ local function target()
   naive.notify(browsing and "Move to a session first" or "Open a session first")
 end
 
+function M.sync()
+  local session = target()
+  if not session then return end
+  naive.sessions.sync(session.id, function(count, reason)
+    if reason then return naive.notify(reason) end
+    naive.notify(count == 0 and "Already up to date" or
+      ("Synced %d turn%s"):format(count, count == 1 and "" or "s"))
+  end)
+end
+
 ---@param session Naive.Session
 ---@param verb string
 ---@return boolean
