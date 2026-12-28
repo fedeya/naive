@@ -353,6 +353,7 @@
 ---@field filter? fun(items: T[], query: string): T[]? Return nil for the fuzzy matcher.
 ---@field preview? fun(item: T, size: Naive.PreviewSize): Naive.Lines
 ---@field preview_end? boolean Show the end of the preview first.
+---@field to_location? fun(item: T, entry?: table): Naive.Location? Convert a matched item into a navigable location (for quickfix and plugins).
 ---@field start_on_marked? boolean Without a filter, select the marked row instead of the first one.
 ---@field keep_open? boolean Stay until the action succeeds, so a failed one can be corrected.
 ---@field keys? Naive.PickerKeys Added to the defaults. False removes a key.

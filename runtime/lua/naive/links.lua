@@ -267,6 +267,16 @@ function M.pick()
   naive.ui.select(links, {
     preset = "dropdown", prompt = "Agent links", action = "open", placeholder = "Filter files and URLs…",
     format_item = label, preview = label,
+    to_location = function(link)
+      return {
+        label = label(link),
+        uri = link,
+        focus = function()
+          M.open(link, { host = host })
+          return true
+        end,
+      }
+    end,
   }, function(link) M.open(link, { host = host }) end)
 end
 

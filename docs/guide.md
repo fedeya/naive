@@ -162,6 +162,7 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `Ctrl-a p`, `:projects` | Return to the last session of an open project. Click the project path in the status line to open the same picker. |
 | `Ctrl-^` / `Ctrl-6`, `Ctrl-a Space` | Switch to the previous session. Click a sidebar row to focus it directly. |
 | `Ctrl-o` / `Ctrl-i` | Jump backward or forward through visited sessions, tabs, windows and document positions. `:jumps` browses the list and `:clearjumps` resets it. |
+| `[q` / `]q`, `[Q` / `]Q` | Step through the quickfix list (previous/next, first/last). Press `Ctrl-q` in any navigable picker (`Space Space`, `:sessions`, `:search`, `:requests`, `:links`, `:jumps`) to send its matches to quickfix, `:copen` / `:cclose` to toggle the bottom drawer, `:colder` / `:cnewer` to switch lists and `:cdo <code>` to run Lua over every item. |
 | `gs` (or `d` in Sessions) | [Settle the session](projects.md#clean-up-the-sidebar) and open the next one. In **Sessions** and **Settled**, `d` applies to the highlighted row and reopens a settled session. |
 | `gD` (or `D` in Sessions) | Delete the session after confirming. |
 | `[s` / `]s` | Move to the previous or next session row of the [sidebar](projects.md#the-sidebar), skipping what is folded. |

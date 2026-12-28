@@ -223,6 +223,16 @@ function M.pick()
       if not entry.id and not entry.session then detail = detail .. " · summary only" end
       return entry.title or entry.id, detail, conversation.icons[icon]
     end,
+    to_location = function(entry)
+      return {
+        session = entry.session or parent,
+        label = entry.title or entry.id,
+        focus = function()
+          open(parent, entry)
+          return true
+        end,
+      }
+    end,
   }, function(entry) if entry then open(parent, entry) end end)
   local function revision()
     local parts = { tostring(naive.sessions.revision(parent)) }

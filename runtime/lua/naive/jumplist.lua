@@ -220,6 +220,9 @@ function M.pick()
       local pos = offset_label(item.offset)
       return label, detail and (pos .. " · " .. detail) or pos, item.current
     end,
+    to_location = function(item)
+      return item.loc
+    end,
   }, function(item)
     if not item or item.current then
       return
