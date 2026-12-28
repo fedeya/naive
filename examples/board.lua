@@ -10,29 +10,44 @@ naive.keymap.set("n", "<leader>b", function()
   show_board = not show_board
 end, { desc = "toggle board" })
 
----@param name string
----@param items Naive.Session[]
----@param active Naive.SessionId
----@return Naive.Node
-local function lane(name, items, active)
-  return ui.list {
-    key = name,
-    heading = ("  %s  %d"):format(name, #items),
-    items = items,
-    active = active,
-    row_height = 2,
-    ---@param s Naive.Session
-    ---@param state Naive.RowState
-    ---@return Naive.Line[]
-    render = function(s, state)
-      local mark = state.selected and "▸ " or s.active and "› " or "  "
-      return {
-        mark .. (s.title or s.preview or "New session"),
-        { ui.span("  " .. s.project .. " · " .. s.status, "muted") },
-      }
-    end,
-    ---@param s Naive.Session
-    on_activate = function(s) naive.sessions.focus(s.id) end,
+local board = naive.resources.create {
+  title = "Board",
+  render = function(win)
+    return ui.document { key = "body", buffer = win.primary }
+  end,
+}
+
+local lanes = {}
+for _, name in ipairs { "Attention", "Running", "Other" } do
+  local buffer = naive.buffers.get_or_create(board, name)
+  lanes[name] = buffer
+  naive.keymap.set("n", "<CR>", function(ctx)
+    naive.sessions.focus(tonumber(ctx.target.item))
+  end, { buffer = buffer, target = "item" })
+end
+
+local function lane(name, sessions)
+  local buffer = lanes[name]
+  local items = {}
+  for i, s in ipairs(sessions) do
+    items[i] = {
+      id = tostring(s.id),
+      lines = {
+        {
+          id = "title",
+          text = s.title or s.preview or "New session",
+          prefix = { ui.span(s.active and "› " or "  ") },
+        },
+        { id = "detail", spans = { ui.span("  " .. s.project .. " · " .. s.status, "muted") } },
+      },
+    }
+  end
+  local function prepare()
+    buffer:replace(items)
+  end
+  return ui.column {
+    ui.text(("  %s  %d"):format(name, #sessions), { height = 1 }),
+    ui.document { key = name, buffer = buffer, prepare = prepare, cursorline = true, activate_on_click = true },
   }
 end
 
@@ -55,9 +70,9 @@ ui.root(function(ctx)
     header(ctx),
     ui.row {
       height = 0.38,
-      lane("Attention", attention, ctx.active),
-      lane("Running", running, ctx.active),
-      lane("Other", other, ctx.active),
+      lane("Attention", attention),
+      lane("Running", running),
+      lane("Other", other),
     },
     transcript(ctx),
     composer(ctx),

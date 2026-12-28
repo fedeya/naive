@@ -2,14 +2,13 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 use crate::agent::ToolStep;
 use crate::float::FloatSpec;
 use crate::role::Role;
-use crate::workspace::{Lists, RequestTarget, Resource, Scene, lend, styled_rows};
+use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
     App, Binding, Command, Direction, Effect, History, HttpHead, HttpSpec, InputBuffer,
@@ -97,8 +96,6 @@ struct Timer {
 }
 
 pub struct Runtime {
-    /// Tells this Lua state from any other of the process.
-    pub(crate) id: u64,
     role: Role,
     bridge: Option<bridge::Bridge>,
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
@@ -255,7 +252,6 @@ impl Runtime {
         Self::load_scoped(lua, role, false)
     }
     pub(crate) fn load_scoped(lua: Lua, role: Role, remote: bool) -> mlua::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         api.set("role", role.name())?;
@@ -576,17 +572,6 @@ impl Runtime {
         )?;
         lent.set("optional", optional_index(&lua)?)?;
         lent.set(
-            "list",
-            lua.create_function(|lua, key: String| {
-                let lists = lua.app_data_ref::<Lists>();
-                let Some(lists) = lists else {
-                    return Ok((None, None, None));
-                };
-                let (spec, width) = lists.by_key.get(&key).cloned().unzip();
-                Ok((spec, width, Some(lists.token.clone())))
-            })?,
-        )?;
-        lent.set(
             "image_cached",
             lua.create_function(|_, key: mlua::LuaString| {
                 Ok(naive_backend::image_cached(&key.to_str()?))
@@ -618,6 +603,7 @@ impl Runtime {
                 },
             )?,
         )?;
+        lent.set("draft_keys", modal.draft_keys())?;
         modal.lent.replace(Some(lent.clone()));
         crate::document::install(&lua, &lent, modal.clone())?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
@@ -661,7 +647,6 @@ impl Runtime {
         }
         let expressions = crate::expression::Expressions::new(lua.clone(), lent.clone());
         Ok(Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
             role,
             bridge: None,
             modal,
@@ -1639,14 +1624,6 @@ impl Runtime {
                     .call::<()>(("selection.finish", event))?;
                 Ok(Effect::None)
             }
-            UiEvent::TranscriptAction(value) => {
-                let api: Table = self.lua.globals().get("naive")?;
-                let transcript: Table = api.get("transcript")?;
-                let Some(callback) = transcript.get::<Option<Function>>("on_click")? else {
-                    return Ok(Effect::None);
-                };
-                self.call(app, callback, value.as_ref())
-            }
             UiEvent::SelectDocument(panel, range) => {
                 let Some(doc) = self.scene.document(panel) else {
                     return Ok(Effect::None);
@@ -1662,7 +1639,7 @@ impl Runtime {
                 self.call(app, run, ())
             }
             UiEvent::ListKey(panel, keys) => {
-                let Some((callback, item)) = self.scene.list_key(app, panel, &keys) else {
+                let Some((callback, item)) = self.scene.document_key(app, panel, &keys) else {
                     return Ok(Effect::None);
                 };
                 self.list_action(app, panel, callback, item)
@@ -1706,11 +1683,7 @@ impl Runtime {
                     }
                     return self.call(app, run, value);
                 }
-                let args = crate::modal::Invocation {
-                    list: app.focused_list().is_some(),
-                    cmd,
-                    selection,
-                };
+                let args = crate::modal::Invocation { cmd, selection };
                 self.call(app, self.modal.dispatch.clone(), args)
             }
             UiEvent::Callback(id) => {
@@ -2216,13 +2189,6 @@ impl Runtime {
                         direction(&spec.get::<String>("direction")?)?,
                         spec.get("amount")?,
                     ),
-                    "previous_turn" => WindowAction::PreviousTurn,
-                    "next_turn" => WindowAction::NextTurn,
-                    "select_turn" => WindowAction::SelectTurn,
-                    "set_turn" => WindowAction::SetTurn {
-                        cursor: spec.get("cursor")?,
-                        selection: spec.get("selection")?,
-                    },
                     _ => return Err(mlua::Error::runtime("Unknown window action")),
                 }))
             }

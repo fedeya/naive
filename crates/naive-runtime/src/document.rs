@@ -3,7 +3,7 @@ use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData, Value};
 use naive_client::modal::{Mode, Op, Shape, Target};
 use naive_client::{App, ItemId, PanelId};
 use naive_ui::vim::{Cursor, Selection, Source, document::Document, search::Pattern};
-use naive_ui::{Bounds, DocumentRow, DocumentView, Line, Navigation, SourceRow};
+use naive_ui::{Bounds, DocumentRow, DocumentView, Line, SourceRow};
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -276,7 +276,6 @@ pub(crate) struct Mount {
     pub node: Table,
     pub owner: Option<PanelId>,
     pub cell: Option<(u16, u16)>,
-    pub spec: Table,
     pub frame: Table,
     pub reading: Option<(naive_client::SessionId, Option<naive_client::Anchor>)>,
 }
@@ -405,13 +404,12 @@ impl Mount {
             None
         };
         opts.set("cell", cell.as_ref())?;
-        self.spec = self.node.get::<Function>("_mount")?.call((
+        self.frame = self.node.get::<Function>("_mount")?.call((
             &self.node,
             self.owner.map(PanelId::get),
             self.key.as_str(),
             opts,
         ))?;
-        self.frame = self.spec.get("document")?;
         let native = self.frame.get::<AnyUserData>("native")?;
         let reader = native.borrow::<Reader>()?;
         let layout = &reader.layout;
@@ -420,7 +418,6 @@ impl Mount {
         app.panels.document(
             id,
             generation,
-            vec![],
             reader
                 .state
                 .cursor
@@ -452,7 +449,7 @@ impl Mount {
             drag_id,
             generation,
             searching: reader.searching(),
-            navigation: None,
+            selected: None,
             rows: vec![],
         };
         let Some(at) = reader.cursor() else {
@@ -486,20 +483,9 @@ impl Mount {
         let current = reader.state.cursor.as_ref().map_or(0, |p| p.row);
         let height = bounds.height as usize;
         let key = |i: usize| ItemId::Integer(layout.key(i.min(doc.rows() - 1)));
-        let half = (height / 2).max(1);
         app.panels
             .place_cursor(id, key(current), current, current.saturating_sub(top));
-        view.navigation = Some(Navigation {
-            selected: key(current),
-            first: key(0),
-            last: key(doc.rows() - 1),
-            up: key(current.saturating_sub(1)),
-            down: key(current + 1),
-            half_page_up: key(current.saturating_sub(half)),
-            half_page_down: key(current + half),
-            page_up: key(current.saturating_sub(height)),
-            page_down: key(current + height),
-        });
+        view.selected = Some(key(current));
         let sel = reader.selection(at);
         let decorate = self.node.get::<Option<Function>>("decorate")?;
         for i in top..(top + height).min(doc.rows()) {

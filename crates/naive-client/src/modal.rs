@@ -36,8 +36,6 @@ impl Mode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
-    Workspace,
-    List,
     Draft { empty: bool },
     Field,
 }
@@ -73,7 +71,6 @@ pub enum Target {
     Unit,
     Selection,
     Primitive(String),
-    Motion(String),
     Object(String),
     Mapping(String),
     Span {

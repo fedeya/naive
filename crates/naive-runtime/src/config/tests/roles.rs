@@ -16,8 +16,8 @@ const INIT: &str = r#"
     naive.pack.add("naive.worktrees")
     naive.keymap.set("n", "<leader>x", naive.windows.zoom)
     naive.keymap.set("n", "<leader>f", "<Cmd>projects.pick<CR>")
-    require("naive.modal").text.normal.Z = "line"
-    naive.modal.operator("m", function() end)
+    naive.keymap.set("n", "Z", "V")
+    naive.keymap.set({"n","x"}, "m", function(ctx) return ctx:operator(function() end) end)
     naive.commands.add("hello", function() naive.notify("Hello") end, { desc = "Greet" })
     naive.tools.register("hello", { description = "Greet", run = function() return "Hello" end })
     naive.instructions.add("style", "Write short answers.")
@@ -770,12 +770,7 @@ fn epic_notes_that_arrive_late_show_their_sections() {
         let mut text = String::new();
         for pane in panes {
             let heading = pane.text.iter().flat_map(|t| &t.lines);
-            let rows = pane
-                .list
-                .iter()
-                .flat_map(|l| &l.rows)
-                .flat_map(|r| &r.lines);
-            for line in heading.chain(rows).chain(
+            for line in heading.chain(
                 pane.document
                     .iter()
                     .flat_map(|d| d.rows.iter().map(|r| &r.line)),

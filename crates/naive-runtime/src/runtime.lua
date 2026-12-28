@@ -8,7 +8,6 @@
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
----@field list fun(key: string): Naive.List?, integer?, table?
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
@@ -131,9 +130,24 @@ end
 function naive.ui.set_cursor(list, id, anchor)
   request("list_cursor", { list = list, id = id, anchor = anchor })
 end
-local list_spec = naive.modal.list.spec
-naive.ui.selection, list_spec.position, list_spec.select = require("naive.ui.selection").new(lent.list)
 
+local text = lent.draft_keys
+text.passthrough = { y = true, ['"'] = true }
+text.normal = {
+  i = "insert", a = "append", I = "first_insert", A = "end_insert",
+  o = "below", O = "above", R = "replace", X = "backspace", J = "join",
+  ["~"] = "case", x = "cut", s = "substitute", D = "cut_end", C = "change_end",
+  u = "undo", ["\18"] = "redo",
+}
+text.visual = { x = "delete", s = "change", I = "block_insert", A = "block_append" }
+text.operators = { d = "delete", c = "change" }
+require("naive.text_keys")(text)
+text.field_motions = { j = "row_down", k = "row_up", gj = "down", gk = "up" }
+text.field_operator_motions = { j = "down", k = "up", gj = "row_down", gk = "row_up" }
+text.arguments.r = "replace_char"
+text.normal["."], text.visual["."] = "repeat", "ignore"
+
+text.copied = require("naive.defaults.registers").yanked
 local context = {}
 function context:motion(to, shape, rule)
   return { kind = "motion", last = to, shape = shape, rule = rule }
@@ -741,7 +755,30 @@ function naive.windows.set_turn(cursor, selection)
   assert(selection == nil or (math.type(selection) == "integer" and selection > 0), "expected a selection index")
   local win = naive.windows.current()
   if win and win.state and win.state.set_turn and win.state.set_turn(cursor, selection) then return end
-  request("window", { action = "set_turn", cursor = cursor - 1, selection = selection and selection - 1 })
+  naive.notify("Turn outside loaded history")
+end
+
+local function move_turn(step)
+  local win = naive.windows.current()
+  local at = win and (win.cursor or win.anchor_turn)
+  if not at or not win.state or not win.state.set_turn then return end
+  local anchor = win.selection_start
+  if step == 0 then
+    if anchor then anchor = nil else anchor = at end
+  end
+  win.state.set_turn(math.max(1, at + step), anchor)
+end
+
+function naive.windows.previous_turn()
+  move_turn(-1)
+end
+
+function naive.windows.next_turn()
+  move_turn(1)
+end
+
+function naive.windows.select_turn()
+  move_turn(0)
 end
 
 ---@param amount integer
@@ -757,21 +794,6 @@ function naive.windows.resize_cells(direction, cells)
   assert(math.type(cells) == "integer" and cells > 0 and cells <= 65535,
     "expected an integer cell count from 1 to 65535")
   request("window", { action = "resize_cells", direction = direction, amount = cells })
-end
-
-for action, step in pairs({ previous_turn = -1, next_turn = 1, select_turn = 0 }) do
-  naive.windows[action] = function()
-    local win = naive.windows.current()
-    if win and win.state and win.state.set_turn then
-      local current, selection = win.anchor_turn, win.selection_start
-      if not current then return end
-      if step == 0 then
-        if selection then selection = nil else selection = current end
-      end
-      return win.state.set_turn(math.max(1, current + step), selection)
-    end
-    request("window", { action = action })
-  end
 end
 
 for _, action in ipairs({ "swap", "zoom" }) do

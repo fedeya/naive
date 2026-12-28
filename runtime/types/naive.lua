@@ -32,53 +32,7 @@
 
 ---Use <prefix> at the start for a global shortcut. Normal-mode <leader> mappings are independent.
 ---@alias Naive.MapMode "n"|"i"|"t"|"v"|"x"|"o"
----@alias Naive.RangeReader fun(ctx: Naive.RangeContext): integer?, integer?
----@class Naive.RangeContext
----@field scope string
----@field mode "x"|"o"
----@field cursor integer
----@field anchor? integer
----@field count integer
----@field size integer
----@field text? string
----@field operator? string
----@field register? string
-
----@class Naive.ModalSpec
----@field position fun(): integer?, integer?, integer?, integer?
----@field select fun(cursor: integer, anchor?: integer)
----@field read fun(first: integer, last: integer): Naive.Object?
----@field put? fun(value: Naive.Object, before: boolean, count: integer)
----@field copied? fun(value: Naive.Object, name?: string)
----@field motions? table<string, fun(cursor: integer, count: integer, size: integer): integer>
----@field objects? table<string, fun(first: integer, last: integer): Naive.Object?>
----@field normal? table<string, string>
----@field visual? table<string, string>
----@field operators? table<string, string>
----@field descriptions? table<string, string>
----@field empty? fun()
----@field missing? fun()
-
----@class Naive.ModalView
----@field spec Naive.ModalSpec
----@field mode fun(self: Naive.ModalView): "n"|"x"|"o"
----@field feed fun(self: Naive.ModalView, key: string): boolean
----@field keys fun(self: Naive.ModalView, close?: function): table<string, function>
-
----@class Naive.TextModal
----@field [string] table
----@field copied? fun(value: Naive.Object, name?: string) Runs after a yank in a draft.
-
----@class Naive.Modal
----@field workspace Naive.ModalView Loaded turns of a conversation.
----@field list Naive.ModalView Rows of the focused list.
----@field text Naive.TextModal
----@field new fun(spec: Naive.ModalSpec): Naive.ModalView
----@field get fun(name?: string): Naive.Object?
----@field yank fun(value: Naive.Object, name?: string)
----@field operator fun(key: string, run: fun(value: Naive.Object, name?: string), opts?: {default?: string})
-
----@alias Naive.Scope "draft"|"conversation"|"list"
+---@alias Naive.Scope "draft"
 
 ---@class Naive.MapOptions
 ---@field desc? string
@@ -87,7 +41,7 @@
 ---@field expr? boolean
 ---@field remap? boolean
 ---@field repeat_ms? integer
----@field scope? Naive.Scope Legacy adapters only.
+---@field scope? Naive.Scope Draft-only callbacks in x or o mode.
 ---@field target? "item"
 
 ---@class Naive.Keymap
@@ -440,6 +394,7 @@
 ---@field highlight fun(self: Naive.ReaderActions, query?: string, opts?: Naive.HighlightOptions) Mark the matches of a query, or nil to clear them.
 ---@field save fun(self: Naive.ReaderActions): Naive.SavedView
 ---@field restore fun(self: Naive.ReaderActions, saved: Naive.SavedView): Naive.RestoredPosition? Return the saved cursor, or the line next to it if its own is gone.
+---@field copy fun(self: Naive.ReaderActions): string? Visual selection using its copy policy. Nil when unavailable or stale.
 ---@field select fun(self: Naive.ReaderActions, range: table)
 ---@field reveal fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition)
 ---@field folded fun(self: Naive.ReaderActions, item: string): boolean
@@ -913,7 +868,6 @@
 ---@field g Naive.Settings
 ---@field keymap Naive.Keymap
 ---@field motions table<string, function>
----@field modal Naive.Modal
 ---@field registers Naive.Registers Shared by drafts, documents, conversations and lists.
 ---@field commands Naive.Commands
 ---@field tools Naive.Tools

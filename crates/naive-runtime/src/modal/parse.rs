@@ -24,10 +24,9 @@ fn lookup(spec: &Table, group: &str, key: &str) -> Result<Option<String>> {
     }
 }
 
-fn object(table: &Table, key: &str, text: bool) -> Result<Option<Target>> {
+fn object(table: &Table, key: &str) -> Result<Option<Target>> {
     Ok(match table.raw_get::<Value>(key)? {
         Value::Nil => None,
-        _ if !text => Some(Target::Object(key.into())),
         Value::Function(_) => Some(Target::Object(key.into())),
         Value::String(name) => Some(Target::Primitive(name.to_str()?.to_string())),
         _ => {
@@ -48,26 +47,12 @@ fn partial(table: &Table, prefix: &str) -> Result<bool> {
 }
 
 pub(super) struct Parser<'a> {
-    pub lua: &'a mlua::Lua,
     pub bindings: &'a Bindings,
     pub scope: Scope,
     pub spec: &'a Table,
-    pub hints: Option<&'a Table>,
 }
 
 impl Parser<'_> {
-    fn hint(&self, suffix: &str, desc: Option<&str>) -> Result<()> {
-        if let Some(hints) = self.hints
-            && !suffix.is_empty()
-        {
-            let entry = self.lua.create_table()?;
-            entry.set("keys", suffix)?;
-            entry.set("desc", desc)?;
-            hints.raw_push(entry)?;
-        }
-        Ok(())
-    }
-
     fn mapped(&self, mode: Mode, prefix: &str, cmd: &mut ModalAction) -> Result<bool> {
         let maps = self.bindings.maps.borrow();
         let Some(map) = maps.get(&(self.scope, mode == Mode::OperatorPending)) else {
@@ -84,13 +69,7 @@ impl Parser<'_> {
             }
             return Ok(true);
         }
-        let mut matched = false;
-        for (key, entry) in map {
-            if let Some(suffix) = key.strip_prefix(prefix) {
-                self.hint(suffix, entry.get::<Option<String>>(3)?.as_deref())?;
-                matched = true;
-            }
-        }
+        let matched = map.keys().any(|key| key.starts_with(prefix));
         if matched {
             cmd.action = Op::Pending(mode);
         }
@@ -103,7 +82,6 @@ impl Parser<'_> {
 
     pub fn parse(&self, mut keys: &str, mode: Mode, mappings: bool) -> Result<Option<ModalAction>> {
         let visual = matches!(mode, Mode::Visual(_));
-        let text = self.scope.text();
         if keys.ends_with('\x1b') {
             return Ok(if keys.len() > 1 {
                 Some(ModalAction::new(Op::Ignore))
@@ -131,16 +109,7 @@ impl Parser<'_> {
         }
 
         let head = &keys[..first.len_utf8()];
-        let plugin = self
-            .bindings
-            .operators
-            .borrow()
-            .get(&first)
-            .cloned()
-            .filter(|_| self.scope != Scope::Field);
-        let operator = if plugin.is_some() {
-            Some(Op::Operator)
-        } else {
+        let operator = {
             match lookup(self.spec, "operators", head)?.as_deref() {
                 Some("delete") => Some(Op::Delete),
                 Some("change") => Some(Op::Change),
@@ -163,18 +132,6 @@ impl Parser<'_> {
                 cmd.count = (cmd.count.max(1) * second.max(1)).min(MAX_COUNT);
             }
             let mapped = mappings && self.mapped(Mode::OperatorPending, keys, &mut cmd)?;
-            if self.hints.is_some() {
-                if keys.is_empty() {
-                    self.hint(head, Some("Current item"))?;
-                }
-                for pair in objects.pairs::<String, Value>() {
-                    let (key, _) = pair?;
-                    if let Some(suffix) = key.strip_prefix(keys) {
-                        let desc = lookup(self.spec, "descriptions", &key)?;
-                        self.hint(suffix, Some(desc.as_deref().unwrap_or(&key)))?;
-                    }
-                }
-            }
             if keys.is_empty() {
                 cmd.pending_operator = Some(op);
                 cmd.action = Op::Pending(Mode::OperatorPending);
@@ -184,11 +141,7 @@ impl Parser<'_> {
                 return Ok(Some(cmd));
             }
             if keys == head {
-                cmd.target = match plugin.and_then(|op| op.default) {
-                    Some(key) => object(&objects, &key, text)?,
-                    None => None,
-                }
-                .unwrap_or(Target::Unit);
+                cmd.target = Target::Unit;
                 return Ok(Some(cmd));
             }
             Mode::OperatorPending
@@ -230,7 +183,7 @@ impl Parser<'_> {
             return Ok(chars.next().is_none().then_some(cmd));
         }
         if operator.is_some() || visual {
-            if let Some(obj) = object(&objects, keys, text)? {
+            if let Some(obj) = object(&objects, keys)? {
                 cmd.target = obj;
                 cmd.action = operator.unwrap_or(Op::Select);
                 return Ok(Some(cmd));
@@ -252,11 +205,7 @@ impl Parser<'_> {
         }
         let motions = self.spec.raw_get::<Table>("motions")?;
         if motions.contains_key(keys)? {
-            cmd.target = if text {
-                Target::Primitive(motions.raw_get(keys)?)
-            } else {
-                Target::Motion(keys.into())
-            };
+            cmd.target = Target::Primitive(motions.raw_get(keys)?);
             return Ok(Some(cmd));
         }
         Ok(partial(&motions, keys)?.then(|| ModalAction::new(Op::Pending(waiting))))
@@ -270,7 +219,7 @@ mod tests {
     use naive_client::modal::feed;
 
     struct Fixture {
-        lua: Lua,
+        _lua: Lua,
         spec: Table,
         bindings: Bindings,
     }
@@ -293,7 +242,7 @@ mod tests {
                 )
                 .eval()?;
             Ok(Self {
-                lua,
+                _lua: lua,
                 spec,
                 bindings: Bindings::default(),
             })
@@ -301,11 +250,9 @@ mod tests {
 
         fn parser(&self) -> Parser<'_> {
             Parser {
-                lua: &self.lua,
                 bindings: &self.bindings,
                 scope: Scope::Draft,
                 spec: &self.spec,
-                hints: None,
             }
         }
     }

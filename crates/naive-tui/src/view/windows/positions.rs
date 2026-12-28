@@ -16,7 +16,7 @@ impl Pair {
 
     fn with(prompt: &str, config: &str) -> Self {
         let defaults = r#"require("naive.defaults").setup { sidebar = false }"#;
-        let mut screen = projected_screen(&format!("{defaults}\n{SURFACE}\n{config}"));
+        let mut screen = projected_screen(&format!("{defaults}\n{config}"));
         let run = screen.start(prompt);
         let left = screen.app.panel();
         screen.keys(" wv");
@@ -67,9 +67,12 @@ impl Pair {
         self.rows(width).1.swap_remove(0)
     }
 
-    fn key(&mut self, width: u16, code: KeyCode) {
-        let (hits, _) = self.rows(width);
-        self.screen.event(&hits, Event::Key(code.into()));
+    fn scroll(&mut self, width: u16, rows: isize) {
+        self.screen.runtime.update(
+            &mut self.screen.app,
+            Msg::Command(Command::ScrollList(self.right, rows)),
+        );
+        self.rows(width);
     }
 
     fn anchor(&self) -> Option<naive_client::Anchor> {
@@ -83,29 +86,34 @@ impl Pair {
 
     /// Go up one row at a time to the first block, and visit each position.
     fn climb(&mut self, width: u16, mut visit: impl FnMut(&mut Self, String)) -> usize {
-        let mut seen = vec![];
         let mut shown = self.rows(width).1;
-        loop {
-            self.key(width, KeyCode::Up);
-            let Some(anchor) = self.anchor() else {
-                panic!("scrolling up follows the end")
-            };
-            if seen.last() == Some(&anchor) {
-                break;
-            }
-            assert!(seen.last().is_none_or(|last| anchor < *last));
-            seen.push(anchor);
+        let index = |pair: &mut Pair| {
+            pair.screen
+                .lua("print(naive.ui.document_state(naive.ui.cursor().list).top_index)")
+                .trim()
+                .parse::<usize>()
+                .unwrap()
+        };
+        let end = index(self);
+        let mut seen = vec![];
+        for expected in (1..end).rev() {
+            self.scroll(width, -1);
+            assert_eq!(index(self), expected);
             let rows = self.rows(width).1;
-            assert_eq!(rows[1..], shown[..shown.len() - 1], "one row for each key");
+            assert_eq!(index(self), expected, "redraw");
+            assert_eq!(rows[1..], shown[..shown.len() - 1], "step {expected}");
             visit(self, rows[0].clone());
+            assert_eq!(index(self), expected, "top {:?}", rows[0]);
+            seen.push(rows[0].clone());
             shown = rows;
-            assert_eq!(self.anchor(), Some(anchor), "only the user moves it");
             assert!(self.follows());
         }
         for expected in seen.iter().rev() {
-            assert_eq!(self.anchor().as_ref(), Some(expected));
-            self.key(width, KeyCode::Down);
+            assert_eq!(&self.top(width), expected);
+            self.scroll(width, 1);
         }
+        assert_eq!(index(self), end);
+        self.screen.keys("G");
         self.rows(width);
         assert_eq!(self.anchor(), None);
         seen.len()
@@ -123,7 +131,7 @@ fn numbered(range: std::ops::Range<usize>) -> String {
         .collect()
 }
 
-fn image_tool(id: &str, text: &str, status: naive_client::ItemStatus) -> Change {
+pub(super) fn image_tool(id: &str, text: &str, status: naive_client::ItemStatus) -> Change {
     use naive_client::{ItemInfo, ItemSnapshot};
     let thumbnail = serde_json::json!({
         "columns": 1, "rows": 1, "rgba": "/wAA/w==", "width": 960, "height": 400,
@@ -166,35 +174,46 @@ fn a_reading_position_keeps_its_word_when_the_window_changes_width() {
 /// one height of the window reaches.
 #[test]
 fn separators_never_take_the_place_of_a_word() {
-    let mut pair = Pair::new("Inspect");
-    let text = numbered(0..240);
-    pair.say(&text);
+    let text = numbered(0..300);
     let mut starts = std::collections::BTreeSet::new();
-    let read = |pair: &mut Pair, word: &str, width| {
-        let anchor = naive_client::Anchor {
-            turn: 0,
-            item: 1,
-            offset: text.find(word).unwrap() as u64 + 1,
-        };
-        let command = Command::Read {
-            window: pair.right,
-            session: pair.run.session,
-            anchor: Some(anchor),
-        };
-        pair.screen
-            .runtime
-            .update(&mut pair.screen.app, Msg::Command(command));
-        pair.top(width)
+    let mut screen = projected_screen(
+        r#"
+        local ui=naive.ui
+        local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},"words")
+        ui.root(function() return ui.document{key="words",buffer=b,navigate=jump,margin=2} end)
+        function setup(text)
+          local patch=naive.buffers.markdown_blocks(text,{prefix="p",width=20})
+          local items={}
+          for _,op in ipairs(patch.inserted) do items[#items+1]=op.item end
+          b:replace(items)
+        end
+    "#,
+    );
+    screen.lua(&format!("setup([[{text}]])"));
+    let read = |screen: &mut Screen, word: &str, width| {
+        let n = word[1..].parse::<usize>().unwrap();
+        screen.lua(&format!(
+            "jump={{item='p{}',top_offset={}}}",
+            n / 40 + 1,
+            n % 40 * 5 + 1
+        ));
+        screen.render(width).1[0].trim().to_string()
     };
     for n in 0..200 {
-        let top = read(&mut pair, &format!("w{n:03}"), 24);
+        let top = read(&mut screen, &format!("w{n:03}"), 24);
         assert!(top.contains(&format!("w{n:03}")), "{n} {top:?}");
         starts.insert(top.split(' ').next().unwrap().to_owned());
     }
     assert_eq!(starts.len(), 50);
     for word in &starts {
-        assert!(read(&mut pair, word, 43).contains(word.as_str()), "{word}");
-        assert!(pair.top(24).starts_with(word.as_str()), "{word}");
+        assert!(
+            read(&mut screen, word, 43).contains(word.as_str()),
+            "{word}"
+        );
+        assert!(
+            screen.render(24).1[0].trim().starts_with(word.as_str()),
+            "{word}"
+        );
     }
 }
 
@@ -204,7 +223,10 @@ fn an_image_never_moves_the_place_of_the_text_below_it() {
     let mut pair = Pair::new("Take a screenshot");
     let log: String = (0..40).map(|n| format!("c{n:02}\n")).collect();
     pair.change(image_tool("shot", &log, ItemStatus::Completed));
+    pair.say(&log);
     pair.rows(43);
+    pair.screen.keys("gg");
+    pair.screen.keys("]i");
     pair.screen.keys("za");
     pair.rows(43);
     pair.screen.keys("G");
@@ -215,11 +237,17 @@ fn an_image_never_moves_the_place_of_the_text_below_it() {
     };
     let square = Some((10, 10));
     let mut heights = vec![];
-    for (width, cell) in [(43, None), (24, None), (24, square), (43, square)] {
+    for (width, cell) in [
+        (43, None),
+        (24, None),
+        (24, square),
+        (27, square),
+        (43, square),
+    ] {
         pair.screen.runtime.set_cell(cell);
         heights.push(height(&mut pair, width));
     }
-    assert_eq!(heights, [8, 4, 7, 10]);
+    assert_eq!(heights, [8, 4, 7, 8, 10]);
     pair.screen.runtime.set_cell(None);
     let (mut lines, mut images) = (0, 0);
     pair.climb(43, |pair, top| {
@@ -229,7 +257,7 @@ fn an_image_never_moves_the_place_of_the_text_below_it() {
             if top.contains('▀') {
                 assert!(other.contains('▀'), "{other}");
                 images += 1;
-            } else if top.contains(" c") {
+            } else if top.starts_with('c') {
                 assert_eq!(other, top);
                 lines += 1;
             }
@@ -255,13 +283,15 @@ fn every_row_without_text_is_one_step() {
         let mut pair = Pair::with("Inspect", &config);
         for (n, text) in [table, image].into_iter().enumerate() {
             let mut info = ItemInfo::message(ItemStatus::Completed);
-            info.data = serde_json::json!({ "images": (n == 1).then(|| [serde_json::json!({
+            if n == 1 {
+                info.data = serde_json::json!({ "images": [{
                 "offset": image.len(),
                 "thumbnail": {
                     "columns": 1, "rows": 1, "rgba": "/wAA/w==", "width": 960, "height": 400,
                 },
-            })]) })
-            .into();
+            }] })
+                .into();
+            }
             pair.change(Change::Item(ItemSnapshot {
                 id: format!("block-{n}"),
                 info,

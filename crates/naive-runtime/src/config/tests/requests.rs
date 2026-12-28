@@ -1,5 +1,5 @@
 use super::*;
-use naive_client::{Action, AgentEvent, Change, ItemId};
+use naive_client::{Action, AgentEvent, Change};
 use naive_ui::Workspace;
 
 #[tokio::test]
@@ -164,12 +164,12 @@ fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
           local item = ctx.session.requests[1]
           if not item then return end
           item.id = "other"
-          return naive.ui.list {
-            key = "review", title = "Review", height = 1,
-            items = item.actions,
-            render = function(action) return "Custom " .. action.label end,
-            on_activate = function(action) naive.requests.respond(item, action.id, "Check dependencies") end,
-          }
+          local rows = {}
+          for i, action in ipairs(item.actions) do
+            rows[i] = { id=action.id, text={naive.ui.span("Custom "..action.label)},
+              on_activate=function() naive.requests.respond(item, action.id, "Check dependencies") end }
+          end
+          return require("naive.ui.rows").view(ctx.session.conversation,"review"):document(rows,{key="review", title="Review", height=1})
         end,
       })
       naive.keymap.set("n", "r", function()
@@ -204,10 +204,14 @@ fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
         .find(|p| app.panels.get(p.id).unwrap().title == "Review")
         .unwrap();
     assert_eq!(
-        pane.list.as_ref().unwrap().rows[0].lines[0].spans[0].text,
+        pane.document.as_ref().unwrap().rows[0].line.spans[0].text,
         "Custom Inspect"
     );
-    let click = Command::Activate(pane.id, Some(ItemId::Text("inspect".into())));
+    let click = Command::ClickItem(
+        pane.id,
+        pane.document.as_ref().unwrap().rows[0].key.clone(),
+        0,
+    );
     assert_eq!(
         run(&mut rt, &mut app, window_key(&config.keymap, "r")),
         Effect::None
