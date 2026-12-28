@@ -360,6 +360,8 @@
 ---@field next_item fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, count: integer): Naive.DocumentPosition?
 ---@field item_bounds fun(self: Naive.DocumentReader, item: string, count: integer): Naive.DocumentPosition?, Naive.DocumentPosition?
 ---@field slice fun(self: Naive.DocumentReader, first: Naive.DocumentPosition, last: Naive.DocumentPosition): string
+---@field link fun(self: Naive.DocumentReader, pos?: Naive.DocumentPosition): string? Action destination at pos, or at the cursor.
+---@field line fun(self: Naive.DocumentReader, pos?: Naive.DocumentPosition): string? Logical line text at pos, or at the cursor.
 ---@field advance_bytes fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, bytes: integer): Naive.DocumentPosition?
 ---@field find fun(self: Naive.DocumentReader, query: string, opts?: Naive.FindOptions): Naive.DocumentMatch? Search visible content without moving.
 
@@ -389,6 +391,7 @@
 ---@class Naive.ReaderActions
 ---@field id Naive.ReaderId
 ---@field follow fun(self: Naive.ReaderActions, enabled?: boolean): boolean
+---@field open_link fun(self: Naive.ReaderActions, pos?: Naive.DocumentPosition): boolean Invoke the document's on_link handler at pos, or at the cursor.
 ---@field jump fun(self: Naive.ReaderActions, item: string) Move to the start of an item on the next mount.
 ---@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition, opts?: {extend?: boolean, center?: boolean}) Extend keeps the selection. Center applies when the row is offscreen.
 ---@field highlight fun(self: Naive.ReaderActions, query?: string, opts?: Naive.HighlightOptions) Mark the matches of a query, or nil to clear them.

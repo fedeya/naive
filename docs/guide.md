@@ -180,6 +180,7 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `gay` / `gan` | Approve or decline the first pending request from normal mode in any panel. |
 | `<leader>r` | Review pending approvals and answer questions in the current session. |
 | `:images` | Browse [session images](transcript.md#image-previews) full screen. Click a preview to open it and press `Esc` to return. |
+| `gx` | Open the [file, URL or image](transcript.md#open-a-link) under the cursor (or the visual selection) in a document or draft. |
 | `gl`, `:links` | Search [files and web links](transcript.md#open-a-link) in agent replies. You can also click an underlined link directly in the transcript. Code opens in `$EDITOR` at the cited line. |
 | `gr`, `:review` | Open the pull request review menu. |
 | `gag` | Choose or switch agents between turns. |

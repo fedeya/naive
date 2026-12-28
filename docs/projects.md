@@ -595,6 +595,8 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `Ctrl-c`, `gax` | `sessions.interrupt` | Interrupt the active turn. `Ctrl-a x` works while typing too. |
 | `gay` / `gan` | `naive.requests.approve` / `naive.requests.decline` | Approve or decline the first pending request from normal mode in any panel. |
 | `/` / `?`, `n` / `N` | `naive.search.*` | Search the focused document and repeat forward or backward. |
+| `gx` | `links.open_at` | Open the [file, URL or image](transcript.md#open-a-link) under the cursor or visual selection. |
+| `gl` | `links.pick` | Search [files and web links](transcript.md#open-a-link) in agent replies. |
 | `gag` | `pickers.agent` | Choose or switch the agent between turns. |
 | `gam` / `gar` / `gap` | `pickers.options(id)` | Choose the model, reasoning or permissions for the current session. |
 | `gaa` | `pickers.options()` | Choose an option, then its value. |

@@ -472,6 +472,18 @@ return function(lent, entry_for)
         assert(valid(), "stale document")
         return view:slice(a, z)
       end
+      function doc:link(p)
+        assert(valid(), "stale document")
+        local at = p or reader.cursor
+        if not at then return nil end
+        return view:link_at(at)
+      end
+      function doc:line(p)
+        assert(valid(), "stale document")
+        local at = p or reader.cursor
+        if not at then return nil end
+        return view:line_text(at)
+      end
       function doc:advance_bytes(p, bytes)
         assert(valid(), "stale document")
         assert(math.type(bytes) == "integer", "invalid offset")
@@ -597,6 +609,14 @@ return function(lent, entry_for)
         end
         if updates[ctx] and updates[ctx].follow ~= nil then return updates[ctx].follow end
         return reader.follow
+      end
+      function access:open_link(p)
+        assert(valid(), "stale document")
+        local at = p or reader.cursor
+        local link = at and view:link_at(at)
+        if not link or not node.on_link then return false end
+        node.on_link(link)
+        return true
       end
       ctx.reader = access
       return ctx, offset
