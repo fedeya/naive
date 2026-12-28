@@ -218,6 +218,7 @@ async fn run(
         }
         server::Listener::Once(_) => None,
     };
+    let mut imports = storage::Imports::new(config.backends.providers());
     let (mut connections, mut tui) = server::Connections::open(listener, control.path.clone())?;
     tui.appearance = config.appearance;
     #[cfg(unix)]
@@ -236,8 +237,9 @@ async fn run(
     }
     let result = tokio::select! {
         result = shutdown => result.map(|()| Ending::Stop),
-        result = event_loop(&mut tui, &mut app, (config.runtime, first,processes), (saves, synced), &mut agents, (events, calls), control, &mut connections) => result,
+        result = event_loop(&mut tui, &mut app, (config.runtime, first,processes), (saves, synced), &mut imports, &mut agents, (events, calls), control, &mut connections) => result,
     };
+    imports.close().await;
     drop(tui);
     connections.close().await;
     let saved = writer.await?;
@@ -375,6 +377,7 @@ async fn event_loop(
     app: &mut App,
     (mut runtime, first, mut processes): (Runtime, Command, process::Processes),
     (saves, mut synced): (storage::Saves, storage::Synced),
+    imports: &mut storage::Imports,
     agents: &mut Agents,
     (mut events, mut calls): (mpsc::Receiver<BackendEvent>, mpsc::Receiver<Call>),
     mut control: ipc::Server,
@@ -529,6 +532,12 @@ async fn event_loop(
             Effect::Connect(name, _) => {
                 agents.connect(&name);
             }
+            Effect::Sync(id) => {
+                if let Err(reason) = imports.sync(app, &saves, id) {
+                    msg = Msg::HistorySynced(id, Err(reason));
+                    continue;
+                }
+            }
             #[cfg_attr(
                 not(unix),
                 allow(
@@ -640,6 +649,9 @@ async fn event_loop(
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                 _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
+                event = imports.next() => if let Some(message) = imports.handle(app, &saves, &loads, event?) {
+                    break message
+                },
                 _ = ownership.tick(), if shared && connections.hub.attached() => connections.hub.refresh_ownership(app),
                 incoming = connections.next_input() => match incoming {
                     server::Incoming::Peer(input) => {
@@ -669,6 +681,9 @@ async fn event_loop(
                 },
                 _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
                 Some(event) = synced.recv() => match event {
+                    storage::SyncEvent::Import(event) => if let Some(message) = imports.handle(app, &saves, &loads, *event) {
+                        break message
+                    },
                     storage::SyncEvent::History(load) => match loads.advance(app, &saves, load) {
                         storage::Route::Message(msg) => break msg,
                         storage::Route::Provider(action) => if let Err(event) = agents.send(app, action) {

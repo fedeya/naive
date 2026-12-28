@@ -1,3 +1,4 @@
+mod sync;
 use super::{Store, blobs};
 use naive_client::{
     ConversationRef, HistoricalTurn, HistoryCursor, ItemInfo, ItemSnapshot, ItemStatus, Origin,
@@ -8,6 +9,7 @@ use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
+pub use sync::*;
 
 fn now() -> i64 {
     SystemTime::now()
@@ -250,7 +252,7 @@ impl Prepared {
         .bind(session)
         .fetch_one(&mut *db)
         .await?;
-        self.insert(db, session, conversation, seq).await
+        self.insert(db, session, conversation, seq, None).await
     }
 
     async fn insert(
@@ -259,12 +261,13 @@ impl Prepared {
         session: i64,
         conversation: i64,
         seq: i64,
+        meta: Option<&str>,
     ) -> Result<()> {
         let turn = &self.change.turn;
         let id = sqlx::query_scalar(
             "INSERT INTO turns(uuid,session_id,seq,conversation_id,
-                 native_turn_id,prompt,handoff_context,origin_json,status,started_at)
-                 VALUES(?,?,?,?,?,?,?,?,'running',?)
+                 native_turn_id,prompt,handoff_context,origin_json,status,started_at,meta_json)
+                 VALUES(?,?,?,?,?,?,?,?,'running',?,?)
                  RETURNING id",
         )
         .bind(turn.uuid)
@@ -276,6 +279,7 @@ impl Prepared {
         .bind(&turn.handoff_context)
         .bind(turn.origin.as_ref().map(|o| o.0.to_string()))
         .bind(turn.started_at.or(self.change.at))
+        .bind(meta)
         .fetch_one(&mut *db)
         .await?;
         self.finish(db, id).await
@@ -416,6 +420,22 @@ pub struct Backfill {
 }
 
 impl Store {
+    async fn native_counts(
+        db: &mut SqliteConnection,
+        id: i64,
+    ) -> Result<Vec<(String, String, i64)>> {
+        sqlx::query_as(
+            "SELECT c.provider,c.native_id,count(*)
+                 FROM turns t
+                 JOIN conversations c ON c.id=t.conversation_id
+                 WHERE t.session_id=? AND t.seq>0 AND t.superseded_at IS NULL
+                 AND t.status!='running'
+                 GROUP BY c.id",
+        )
+        .bind(id)
+        .fetch_all(db)
+        .await
+    }
     pub fn set_media(&mut self, media: Media) {
         self.media = Some(media);
     }
@@ -477,17 +497,7 @@ impl Store {
         let backfill = if !complete && (limit == 0 || rows.len() < limit) {
             let cursor =
                 serde_json::from_str(&cursor.ok_or(Error::RowNotFound)?).map_err(decode)?;
-            let native = sqlx::query_as(
-                "SELECT c.provider,c.native_id,count(*)
-                 FROM turns t
-                 JOIN conversations c ON c.id=t.conversation_id
-                 WHERE t.session_id=? AND t.seq>0 AND t.superseded_at IS NULL
-                 AND t.status!='running'
-                 GROUP BY c.id",
-            )
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
+            let native = Self::native_counts(&mut tx, id).await?;
             Some(Backfill {
                 cursor,
                 next,
@@ -597,6 +607,19 @@ impl Store {
         cursor: Option<HistoryCursor>,
         turns: Vec<Turn>,
     ) -> Result<bool> {
+        self.backfill_if_idle(uuid, conversation, next, cursor, turns, None)
+            .await
+    }
+
+    pub async fn backfill_if_idle(
+        &mut self,
+        uuid: Uuid,
+        conversation: ConversationRef,
+        next: i64,
+        cursor: Option<HistoryCursor>,
+        turns: Vec<Turn>,
+        expected: Option<&str>,
+    ) -> Result<bool> {
         let _guard = blobs::guard(&self.blobs, false).await?;
         let changes = turns
             .into_iter()
@@ -616,7 +639,8 @@ impl Store {
         let id: Option<i64> = sqlx::query_scalar(
             "UPDATE sessions SET backfill_next_seq=?,backfill_cursor=?,history_complete=?
                  WHERE uuid=? AND NOT deleted AND NOT history_complete AND backfill_next_seq=?
-                 AND (backfill_next_seq<0 OR NOT EXISTS (
+                 AND (?6 IS NULL OR backfill_cursor=?6)
+                 AND ((?6 IS NULL AND backfill_next_seq<0) OR NOT EXISTS (
                      SELECT 1 FROM turns WHERE session_id=sessions.id
                      AND superseded_at IS NULL AND status='running'
                  ))
@@ -627,6 +651,7 @@ impl Store {
         .bind(cursor.is_none())
         .bind(uuid)
         .bind(next)
+        .bind(expected)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(id) = id {
@@ -643,11 +668,13 @@ impl Store {
                 return Ok(false);
             };
             for (i, change) in changes.into_iter().rev().enumerate() {
-                change.insert(&mut tx, id, cid, next - i as i64).await?;
+                change
+                    .insert(&mut tx, id, cid, next - i as i64, None)
+                    .await?;
             }
         }
         tx.commit().await?;
-        Ok(true)
+        Ok(id.is_some() || expected.is_none())
     }
 }
 

@@ -2069,3 +2069,18 @@ fn failed_conversation_retries_on_enter() {
     let key = Command::ListKey(panel, "<CR>".into(), Some(generation));
     assert_eq!(loading(run(&mut runtime, &mut app, key)), 1);
 }
+
+#[test]
+fn sync_command_reports_appends_noop_and_error() {
+    let (mut rt, mut app, _) = restored(1);
+    let id = app.current().unwrap().id;
+    for (result, notice) in [
+        (Ok(2), "Synced 2 turns"),
+        (Ok(0), "Already up to date"),
+        (Err("No history".into()), "No history"),
+    ] {
+        assert_eq!(command_line(&mut rt, &mut app, "sync"), Effect::Sync(id));
+        rt.update(&mut app, Msg::HistorySynced(id, result));
+        assert_eq!(notification(&rt).as_deref(), Some(notice));
+    }
+}

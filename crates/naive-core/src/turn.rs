@@ -774,7 +774,11 @@ impl Session {
     }
 
     pub(crate) fn submit(&mut self, prompt: Option<String>) -> Option<Submission> {
-        if self.setup.is_some() || self.history != History::Ready || self.active_turn().is_some() {
+        if self.syncing
+            || self.setup.is_some()
+            || self.history != History::Ready
+            || self.active_turn().is_some()
+        {
             return None;
         }
         if self.queued() {

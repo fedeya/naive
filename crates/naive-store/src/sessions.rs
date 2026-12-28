@@ -326,8 +326,10 @@ impl Store {
                     let options = serde_json::to_string(&record.options)
                         .map_err(|e| sqlx::Error::Encode(e.into()))?;
                     sqlx::query(
-                        "UPDATE sessions SET draft=?2, title=?3, activity=?4, options=?5, backend=?6, updated_at=?7,
-                           stage=?8, last_result=?9, completed_at=?10 WHERE id=?1",
+                        "UPDATE sessions SET draft=?2, title=?3, activity=max(activity,?4), options=?5, backend=?6,
+                           updated_at=max(updated_at,?7), stage=?8,
+                           last_result=CASE WHEN activity<=?4 THEN ?9 ELSE last_result END,
+                           completed_at=CASE WHEN activity<=?4 THEN ?10 ELSE completed_at END WHERE id=?1",
                     )
                         .bind(id)
                         .bind(&record.draft)

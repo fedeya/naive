@@ -35,6 +35,7 @@ struct Client {
     terminals: mpsc::UnboundedSender<TerminalCommand>,
 }
 enum Pending {
+    Sync(SessionId),
     History(Uuid),
     Prefetch { session: Uuid, picker: bool },
     Expired,
@@ -163,6 +164,12 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
             pool.sync(&mut app, &update.effect, Tui::terminal_colors(&runtime))?;
             match update.effect {
+                Effect::Sync(id) if !capabilities.iter().any(|c| c == "sync_history") => {
+                    queued.push_back(Msg::HistorySynced(
+                        id,
+                        Err("This workspace does not support local history sync".into()),
+                    ));
+                }
                 Effect::Restart { .. } if remote => {
                     app.notify("Restart is only available on the local computer".into());
                     frames.request(Instant::now(), true);
@@ -594,6 +601,10 @@ impl Client {
             Effect::None => Ok(()),
             Effect::Quit => self.request(C::Detach, None),
             Effect::Restart { force, data } => self.request(C::Restart { force, data }, None),
+            Effect::Sync(id) => self.request(
+                C::SyncHistory(app.sessions()[id.index()].uuid),
+                Some(Pending::Sync(id)),
+            ),
             Effect::Discover(id) => self.request(C::ListProjects, Some(Pending::Discover(id))),
             Effect::Open(id, path) => {
                 let path = if self.host.is_some() || path.starts_with("~") {
@@ -777,6 +788,15 @@ impl Client {
                             self.failed_attach.insert(tid);
                         }
                         app.notify(reason);
+                    }
+                    (result, Some(Pending::Sync(sid))) => {
+                        return Ok(Msg::HistorySynced(
+                            sid,
+                            result.and_then(|reply| match reply {
+                                R::HistorySynced(n) => Ok(n),
+                                _ => Err("Unexpected sync response".into()),
+                            }),
+                        ));
                     }
                     (Ok(R::Projects(paths)), Some(Pending::Discover(token))) => {
                         return Ok(Msg::Discovered(

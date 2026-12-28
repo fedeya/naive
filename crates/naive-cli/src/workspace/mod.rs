@@ -123,6 +123,8 @@ pub struct Hub {
     locked: HashSet<Uuid>,
     providers: HashMap<String, Provider>,
     pending: HashMap<(u64, Uuid), (u64, bool)>,
+    syncing: HashMap<naive_client::SessionId, (u64, u64)>,
+    sync_reply: Option<(u64, u64, Answer)>,
     runs: HashSet<RunId>,
     resets: HashSet<(u64, Uuid)>,
     pub restart: Option<(bool, Option<String>)>,
@@ -146,6 +148,8 @@ impl Hub {
             locked: Default::default(),
             providers: Default::default(),
             pending: Default::default(),
+            syncing: Default::default(),
+            sync_reply: None,
             runs: Default::default(),
             resets: Default::default(),
             restart: None,
@@ -203,6 +207,21 @@ impl Hub {
     /// duration that this sets on a finished turn without one.
     pub fn before(&mut self, app: &App, msg: &mut Msg) {
         let (name, caps, options) = match msg {
+            Msg::HistorySynced(sid, result) => {
+                if matches!(result, Ok(1..)) {
+                    let uuid = app.sessions()[sid.index()].uuid;
+                    self.resets
+                        .extend(self.peers.keys().map(|&peer| (peer, uuid)));
+                }
+                if let Some((peer, id)) = self.syncing.remove(sid) {
+                    self.sync_reply = Some((
+                        peer,
+                        id,
+                        result.clone().map(|n| (R::HistorySynced(n), vec![])),
+                    ));
+                }
+                return;
+            }
             Msg::StorageFailed => return self.broadcast(&E::StorageFailed),
             Msg::BackendCapabilities(n, c) => (n, Some(*c), None),
             Msg::BackendOptions(n, o) => (n, None, Some(o.clone())),
@@ -345,6 +364,11 @@ impl Hub {
             p.images(services::images(&event));
             p.session(uuid, &event);
         }
+        if let Some((peer, id, answer)) = self.sync_reply.take()
+            && let Some(p) = self.peers.get_mut(&peer)
+        {
+            p.reply(id, answer);
+        }
         self.pending.retain(|&(peer, uuid), &mut (id, older)| {
             let Some(p) = self.peers.get_mut(&peer) else {
                 return false;
@@ -462,6 +486,7 @@ impl Hub {
                                 control
                                     .map(|p| format!("control:{}", p.display()))
                                     .into_iter()
+                                    .chain(["sync_history".into()])
                                     .collect()
                             },
                             providers: app
@@ -519,7 +544,12 @@ impl Hub {
                 let remote = self.peers[&peer].remote;
                 let control = if remote { None } else { control };
                 match request {
-                    C::Stop { .. } | C::Restart { .. } | C::WindowResult { .. } if remote => {
+                    C::Stop { .. }
+                    | C::Restart { .. }
+                    | C::WindowResult { .. }
+                    | C::SyncHistory(_)
+                        if remote =>
+                    {
                         self.peers.get_mut(&peer).unwrap().reply(
                             id,
                             Err("Local workspace control is unavailable remotely".into()),
@@ -564,6 +594,26 @@ impl Hub {
                             let result = services::handle(request).await;
                             let _ = tx.send(Input::Done(peer, id, result)).await;
                         });
+                    }
+                    C::SyncHistory(uuid) => {
+                        let result =
+                            app.session_by_uuid(uuid)
+                                .ok_or("Unknown session")
+                                .and_then(|sid| {
+                                    if self.syncing.contains_key(&sid)
+                                        || app.sessions()[sid.index()].syncing
+                                    {
+                                        return Err("Session is busy");
+                                    }
+                                    self.syncing.insert(sid, (peer, id));
+                                    runtime.enqueue(Effect::Sync(sid));
+                                    Ok(())
+                                });
+                        if let Err(reason) = result
+                            && let Some(p) = self.peers.get_mut(&peer)
+                        {
+                            p.reply(id, Err(reason.into()))
+                        }
                     }
                     C::SubscribeSession { session: uuid, .. } | C::LoadOlder(uuid)
                         if app.session_by_uuid(uuid).is_some() =>

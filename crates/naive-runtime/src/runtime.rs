@@ -121,6 +121,7 @@ pub struct Runtime {
     discovery: Option<Function>,
     discoveries: HashMap<u64, Function>,
     /// Creation callbacks for conversations waiting for their directory.
+    syncing: HashMap<SessionId, Function>,
     launching: HashMap<u64, Function>,
     moving: HashMap<u64, Function>,
     processes: HashMap<u64, ProcessCallbacks>,
@@ -668,6 +669,7 @@ impl Runtime {
             had_pending_graphics: false,
             discovery: None,
             discoveries: HashMap::new(),
+            syncing: HashMap::new(),
             launching: HashMap::new(),
             moving: HashMap::new(),
             processes: HashMap::new(),
@@ -1124,6 +1126,18 @@ impl Runtime {
             }
             _ => None,
         };
+        if let Msg::HistorySynced(id, result) = &msg
+            && let Some(done) = self.syncing.remove(id)
+        {
+            let args = match result {
+                Ok(n) => (Some(*n), None),
+                Err(e) => (None, Some(e.as_str())),
+            };
+            match self.call(app, done, args) {
+                Ok(effect) => self.enqueue(effect),
+                Err(e) => app.notify(format!("Lua · {e}")),
+            }
+        }
         let mut update = app.update(msg);
         if background_callback {
             update.redraw = false;
@@ -2403,6 +2417,24 @@ impl Runtime {
                     app.discover()
                 };
                 self.enqueue(scan);
+            }
+        }
+        if let Some(spec) = pending.get::<Option<Table>>("sync")? {
+            let id = session_id(app, spec.get("id")?)?;
+            let done = spec.get("done")?;
+            let check = app.sync_target(id).and_then(|_| {
+                if self.syncing.contains_key(&id) {
+                    Err("Session is busy".into())
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(reason) = check {
+                let reply = self.call(app, done, (Value::Nil, reason))?;
+                self.enqueue(reply);
+            } else {
+                self.syncing.insert(id, done);
+                self.enqueue(Effect::Sync(id));
             }
         }
         let effect = match load {
