@@ -90,6 +90,7 @@ end
 local function display(session, direction, origin)
   local windows = naive.windows
   local win = origin and windows.get(origin) or windows.current()
+  naive.locations.mark()
   if direction == "tab" then
     windows.open(session.conversation, { tab = true })
   elseif direction then
@@ -109,7 +110,10 @@ function M.focus(session, origin)
   local win = origin and naive.windows.get(origin) or naive.windows.current()
   local parent = win and naive.windows.find { group = win.group, resource = session.conversation }
   parent = parent or naive.windows.find { resource = session.conversation }
-  if parent then return naive.windows.focus(parent.id) end
+  if parent then
+    naive.locations.mark()
+    return naive.windows.focus(parent.id)
+  end
   display(session, nil, origin)
 end
 
