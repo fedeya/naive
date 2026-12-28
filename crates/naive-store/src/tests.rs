@@ -1646,3 +1646,353 @@ async fn competing_backfills_do_not_claim_the_draft_or_delete_shared_text() {
         }
     }
 }
+
+fn external(prompt: &str, id: Option<&str>) -> HistoricalTurn {
+    HistoricalTurn {
+        prompt: prompt.into(),
+        native_turn_id: id.map(str::to_owned),
+        outcome: Outcome::Completed,
+        provider_change: None,
+        duration_ms: Some(77),
+        items: vec![],
+    }
+}
+
+#[tokio::test]
+async fn sync_preserves_native_metadata_and_counts_repeated_attempts() {
+    use naive_client::{Origin, Turn};
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let state = two_projects();
+    let (app, _) = App::restore(state);
+    let state = app.saved_state();
+    let s = &app.sessions()[0];
+    let thread = s.conversation.clone().unwrap();
+    let make = |h| Turn::historical(RunId::session(s.id), h);
+    let mut original = make(external("same", None));
+    original.origin = Some(Origin(serde_json::json!({"kind":"test"})));
+    original.handoff_context = Some("prior".into());
+    let key = original.uuid;
+    let failed = make(HistoricalTurn {
+        outcome: Outcome::Failed("missing".into()),
+        ..external("same", None)
+    });
+    let changes = [original, failed, make(external("same", None))]
+        .into_iter()
+        .map(|t| Boundary::imported(s.uuid, thread.clone(), t))
+        .collect();
+    db.save_history(&SavedState::default(), &state, changes)
+        .await
+        .unwrap();
+    let mut history = vec![external("same", None); 2];
+    for _ in 0..2 {
+        let tail = db.sync_tail(s.uuid, thread.clone()).await.unwrap();
+        let (turns, _, _) = db
+            .append_history(s.id, tail, history.clone())
+            .await
+            .unwrap();
+        assert!(turns.is_empty());
+        history.push(external("same", None));
+    }
+    history.push(external("after", Some("native")));
+    for count in [2, 0] {
+        let tail = db.sync_tail(s.uuid, thread.clone()).await.unwrap();
+        let (turns, _, _) = db
+            .append_history(s.id, tail, history.clone())
+            .await
+            .unwrap();
+        assert_eq!(turns.len(), count);
+    }
+    let tail = db.sync_tail(s.uuid, thread).await.unwrap();
+    let (added, activity, at) = db
+        .append_history(
+            s.id,
+            tail,
+            vec![
+                external("rewrite", Some("native")),
+                external("last", Some("last")),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(added.len(), 1);
+    assert_eq!(activity, 6);
+    let (page, _) = db.history(s.uuid, s.id, i64::MAX, 0).await.unwrap();
+    let first = &page.turns[0];
+    assert_eq!(first.uuid, key);
+    assert_eq!(first.duration_ms, Some(77));
+    assert_eq!(first.handoff_context.as_deref(), Some("prior"));
+    assert_eq!(first.origin.as_ref().unwrap().0["kind"], "test");
+    let rows:Vec<i64>=sqlx::query_scalar("SELECT seq FROM turns WHERE meta_json='{\"source\":\"sync\"}' AND origin_json IS NULL ORDER BY seq").fetch_all(&mut db.connection).await.unwrap();
+    assert_eq!(rows, [4, 5, 6]);
+    let summary: (i64, i64, String) =
+        sqlx::query_as("SELECT updated_at,completed_at,last_result FROM sessions WHERE id=0")
+            .fetch_one(&mut db.connection)
+            .await
+            .unwrap();
+    assert_eq!(summary, (at, at, "completed".into()));
+}
+
+#[tokio::test]
+async fn incomplete_lists_providers_and_checks_running_without_a_lock() {
+    use naive_client::SessionLocks;
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = two_projects();
+    state.sessions[1].conversation = Some(reference("claude", "b"));
+    let claude = state.sessions[1].uuid;
+    let codex = state.sessions[0].uuid;
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.save(&SavedState::default(), &state).await.unwrap();
+    drop(db);
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.load().await.unwrap();
+    let rows = db.incomplete().await.unwrap();
+    assert!(rows.contains(&(claude, "claude".into())));
+    assert!(rows.contains(&(codex, "codex".into())));
+    let uuid = claude;
+    let (raw, b) = db.backfill_state(uuid).await.unwrap().unwrap();
+    let (app, _) = App::restore(state);
+    let s = &app.sessions()[1];
+    let thread = s.conversation.clone().unwrap();
+    let make = || naive_client::Turn::historical(RunId::session(s.id), external("one", None));
+    assert!(
+        db.backfill_if_idle(
+            uuid,
+            thread.clone(),
+            b.next,
+            Some(Default::default()),
+            vec![make()],
+            Some(&raw)
+        )
+        .await
+        .unwrap()
+    );
+    assert!(!db.locks.owned(uuid));
+    let (raw, b) = db.backfill_state(uuid).await.unwrap().unwrap();
+    assert_eq!(b.next, -1);
+    sqlx::query("UPDATE turns SET status='running'")
+        .execute(&mut db.connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.incomplete().await.unwrap(),
+        [(codex, "codex".to_string())]
+    );
+    assert!(db.backfill_state(uuid).await.unwrap().is_none());
+    assert!(
+        !db.backfill_if_idle(uuid, thread.clone(), b.next, None, vec![make()], Some(&raw))
+            .await
+            .unwrap()
+    );
+    assert!(db.locks.acquire(uuid));
+    assert!(
+        db.sync_tail(uuid, thread.clone())
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("busy")
+    );
+    sqlx::query("UPDATE turns SET status='completed'")
+        .execute(&mut db.connection)
+        .await
+        .unwrap();
+    assert!(
+        db.backfill_if_idle(uuid, thread, b.next, None, vec![make()], Some(&raw))
+            .await
+            .unwrap()
+    );
+    let (page, remaining) = db.history(uuid, s.id, i64::MAX, 0).await.unwrap();
+    assert_eq!(page.turns.len(), 2);
+    assert!(remaining.is_none());
+}
+
+#[tokio::test]
+async fn initial_sync_completes_an_empty_import_and_rejects_divergence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let state = two_projects();
+    db.save(&SavedState::default(), &state).await.unwrap();
+    let (app, _) = App::restore(state);
+    let s = &app.sessions()[0];
+    let thread = s.conversation.as_ref().unwrap();
+    let sync = || vec![external("first", None), external("last", None)];
+    let initial = db.sync_tail(s.uuid, thread.clone()).await.unwrap();
+    let stale = db.sync_tail(s.uuid, thread.clone()).await.unwrap();
+    assert_eq!(
+        db.append_history(s.id, initial, sync())
+            .await
+            .unwrap()
+            .0
+            .len(),
+        2
+    );
+    let activity: i64 = sqlx::query_scalar("SELECT activity FROM sessions WHERE uuid=?")
+        .bind(s.uuid)
+        .fetch_one(&mut db.connection)
+        .await
+        .unwrap();
+    assert_eq!(activity as usize, s.activity);
+    assert!(db.append_history(s.id, stale, sync()).await.is_err());
+    let tail = db.sync_tail(s.uuid, thread.clone()).await.unwrap();
+    assert!(
+        db.append_history(s.id, tail, vec![external("new", None)])
+            .await
+            .is_err()
+    );
+    let (page, remaining) = db.history(s.uuid, s.id, i64::MAX, 0).await.unwrap();
+    assert_eq!(page.turns.len(), 2);
+    assert!(remaining.is_none());
+}
+
+#[tokio::test]
+async fn sync_matches_status_changes_and_steers_without_duplicating_them() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Origin, Turn};
+    for (stored, reported, steer) in [
+        (Outcome::Failed("lost".into()), Outcome::Completed, false),
+        (Outcome::Interrupted, Outcome::Completed, false),
+        (Outcome::Completed, Outcome::Interrupted, false),
+        (Outcome::Completed, Outcome::Completed, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Store::open(dir.path()).await.unwrap();
+        let (app, _) = App::restore(two_projects());
+        let s = &app.sessions()[0];
+        let thread = s.conversation.clone().unwrap();
+        let mut h = external("question", None);
+        h.outcome = stored;
+        if steer {
+            let mut info = ItemInfo::message(ItemStatus::Completed);
+            info.kind = "prompt".into();
+            h.items.push(ItemSnapshot {
+                id: "steer".into(),
+                info,
+                text: Some("also docs".into()),
+            });
+        }
+        let changes = [external("first", None), h]
+            .into_iter()
+            .map(|turn| {
+                Boundary::imported(
+                    s.uuid,
+                    thread.clone(),
+                    Turn::historical(RunId::session(s.id), turn),
+                )
+            })
+            .collect();
+        db.save_history(&SavedState::default(), &app.saved_state(), changes)
+            .await
+            .unwrap();
+        let mut history = vec![external("first", None), external("question", None)];
+        history[1].outcome = reported;
+        if steer {
+            history.push(external("also docs", None));
+        }
+        let tail = db.sync_tail(s.uuid, thread.clone()).await.unwrap();
+        assert!(
+            db.append_history(s.id, tail, history.clone())
+                .await
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        let origin = Origin(serde_json::json!({"kind":"legacy"}));
+        history.push(external(&origin.attach("outside"), None));
+        let tail = db.sync_tail(s.uuid, thread).await.unwrap();
+        let (added, _, _) = db.append_history(s.id, tail, history).await.unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].origin, Some(origin));
+    }
+}
+
+#[tokio::test]
+async fn backfill_leaves_the_external_suffix_for_manual_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let (app, _) = App::restore(two_projects());
+    let state = app.saved_state();
+    let s = &app.sessions()[0];
+    let thread = s.conversation.clone().unwrap();
+    db.save(&SavedState::default(), &state).await.unwrap();
+    let turn =
+        |prompt| naive_client::Turn::historical(RunId::session(s.id), external(prompt, None));
+    db.save_history(
+        &state,
+        &state,
+        vec![Boundary::imported(s.uuid, thread.clone(), turn("in naive"))],
+    )
+    .await
+    .unwrap();
+    let history = vec![
+        external("old", None),
+        external("in naive", None),
+        external("outside", None),
+    ];
+    for mut page in [
+        vec![external("unrelated", None)],
+        vec![external("in naive", None); 2],
+    ] {
+        assert!(
+            db.trim_native(s.uuid, Some(&thread), &mut page)
+                .await
+                .is_err()
+        );
+    }
+    let mut page = history.clone();
+    db.trim_native(s.uuid, Some(&thread), &mut page)
+        .await
+        .unwrap();
+    assert_eq!(page, &history[..1]);
+    db.backfill(s.uuid, thread.clone(), 0, None, vec![turn("old")])
+        .await
+        .unwrap();
+    let tail = db.sync_tail(s.uuid, thread).await.unwrap();
+    let (added, _, _) = db.append_history(s.id, tail, history).await.unwrap();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].prompt, "outside");
+}
+
+#[tokio::test]
+async fn sync_refuses_an_unloaded_reused_conversation_before_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let mut state = two_projects();
+    let s = &mut state.sessions[0];
+    let thread = s.conversation.clone().unwrap();
+    let uuid = s.uuid;
+    s.activity = 5;
+    s.previous_conversations = vec![
+        naive_client::Segment {
+            conversation: thread.clone(),
+            end: 2,
+        },
+        naive_client::Segment {
+            conversation: reference("claude", "b"),
+            end: 4,
+        },
+    ];
+    db.save(&SavedState::default(), &state).await.unwrap();
+    assert!(db.sync_tail(uuid, thread).await.is_err());
+    assert_eq!(db.load().await.unwrap().sessions[0].activity, 5);
+}
+
+#[tokio::test]
+async fn corrupt_cursor_only_fails_its_own_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let mut state = two_projects();
+    state.sessions[1].conversation = Some(reference("claude", "expired"));
+    db.save(&SavedState::default(), &state).await.unwrap();
+    sqlx::query("UPDATE sessions SET backfill_cursor='{' WHERE id=1")
+        .execute(&mut db.connection)
+        .await
+        .unwrap();
+    assert_eq!(db.incomplete().await.unwrap().len(), 2);
+    assert!(db.backfill_state(state.sessions[1].uuid).await.is_err());
+    assert!(
+        db.backfill_state(state.sessions[0].uuid)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}

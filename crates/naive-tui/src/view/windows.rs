@@ -94,8 +94,12 @@ impl Screen {
         let (hits, _) = self.render(120);
         let mut pending = PendingKeys::default();
         let mut handled = false;
-        for ch in keys.chars() {
-            let event = Event::Key(KeyEvent::from(KeyCode::Char(ch)));
+        for token in naive_client::parse_keys(keys).unwrap() {
+            let event = if let Some(ch) = naive_client::Keymap::control_chord(&token) {
+                Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
+            } else {
+                Event::Key(KeyEvent::from(KeyCode::Char(token.chars().next().unwrap())))
+            };
             if let Some(cmd) = input::command(&self.app, &hits, &mut pending, &event) {
                 assert_eq!(
                     self.runtime.update(&mut self.app, Msg::Command(cmd)).effect,
@@ -499,7 +503,7 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
         &mut screen.app,
         delta((0..40).map(|n| format!("line {n:02}\n")).collect()),
     );
-    screen.keys(" wv");
+    screen.keys("<C-w>v");
     let (hits, lines) = screen.render(120);
     assert_eq!(lines.join("").matches("line 39").count(), 2);
     let left = hits.panels[1].0;
@@ -523,7 +527,7 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
     assert_eq!(screen.app.view_anchor(right, run.session), None);
     let (_, lines) = screen.render(120);
     let first = lines[3].split("line ").nth(1).unwrap()[..2].to_string();
-    screen.keys(" w+");
+    screen.keys("<C-w>+");
     screen
         .runtime
         .update(&mut screen.app, delta("new content\nfinal line".into()));
@@ -1044,7 +1048,7 @@ fn hiding_the_footer_keeps_the_interrupt_binding() {
 fn narrow_splits_keep_the_spinner_and_stop_action_while_sending() {
     let mut screen = Screen::new();
     screen.start("Inspect");
-    screen.keys(" wv");
+    screen.keys("<C-w>v");
     let (hits, lines) = screen.render(36);
     for start in [0, 18] {
         assert!(
@@ -1295,7 +1299,7 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
     for input in ["key", "click", "enter"] {
         let mut screen = Screen::new();
         let run = screen.start("Review");
-        screen.keys(" wv");
+        screen.keys("<C-w>v");
         let request = Request {
             data: Default::default(),
             id: "check".into(),
@@ -1379,7 +1383,7 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
 fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     let mut screen = Screen::new();
     let run = screen.start("Test the dialog");
-    screen.keys(" wv");
+    screen.keys("<C-w>v");
     let (base, _) = screen.render(190);
     let focused = screen.app.panel();
     let saved = screen.app.saved_state();
@@ -1499,7 +1503,7 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
         &mut screen.app,
         Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
     );
-    screen.keys(" wv");
+    screen.keys("<C-w>v");
     let right = screen.app.panel();
     screen.keys("[i");
     screen.keys("za");
@@ -1885,7 +1889,7 @@ fn custom_conversations_bind_projection_and_live_actions_to_each_split() {
     let run = screen.start("Inspect");
     screen.confirm(run);
     add_call(&mut screen, run, "alpha");
-    screen.keys(" wv");
+    screen.keys("<C-w>v");
     let (hits, lines) = screen.render(120);
     let text = lines.join("\n");
     assert!(hits.redraw_at.is_some());
@@ -3247,6 +3251,123 @@ fn every_way_to_the_first_turn_asks_for_older_ones() {
         screen.keys("gg");
         assert!(screen.render(120).1[1].contains("› Older 001"));
     }
+}
+
+#[test]
+fn replaced_history_does_not_fail_with_invalid_item_offset() {
+    let mut screen = Screen::new();
+    let session = screen.app.current().unwrap().id;
+    let reply = |text: &str| naive_client::ItemSnapshot {
+        id: "answer".into(),
+        info: naive_client::ItemInfo::message(naive_client::ItemStatus::Completed),
+        text: Some(text.into()),
+    };
+    let turn = |prompt: &str, text: &str| naive_client::HistoricalTurn {
+        provider_change: None,
+        native_turn_id: None,
+        duration_ms: None,
+        prompt: prompt.into(),
+        items: vec![reply(text)],
+        outcome: Outcome::Completed,
+    };
+    screen.app.workspace_mut().replace_history(
+        session,
+        vec![turn("First", &"long response ".repeat(20))],
+        false,
+    );
+    let (_, initial) = screen.render(100);
+    assert!(initial.join("\n").contains("long response"));
+
+    screen
+        .app
+        .workspace_mut()
+        .replace_history(session, vec![turn("Reloaded", "short")], false);
+    let (hits, lines) = screen.render(100);
+    let rendered = lines.join("\n");
+    assert!(
+        !rendered.contains("invalid item offset"),
+        "unexpected error:\n{rendered}"
+    );
+    assert!(rendered.contains("Reloaded"), "{rendered}");
+    assert!(rendered.contains("short"), "{rendered}");
+
+    let click = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 40,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    });
+    if let Some(cmd) = input::command(&screen.app, &hits, &mut PendingKeys::default(), &click) {
+        screen.runtime.update(&mut screen.app, Msg::Command(cmd));
+    }
+    let (_, after_click) = screen.render(100);
+    let after = after_click.join("\n");
+    assert!(
+        !after.contains("invalid item offset"),
+        "error on click:\n{after}"
+    );
+    assert!(after.contains("short"), "{after}");
+}
+
+#[test]
+fn history_reload_behind_live_turn_keeps_streaming_without_offset_error() {
+    let mut screen = Screen::new();
+    let session = screen.app.current().unwrap().id;
+    let first = screen.start("Earlier");
+    screen.confirm(first);
+    for change in [
+        Change::Final {
+            item: "answer".into(),
+            text: "first answer".into(),
+        },
+        Change::Finished(Outcome::Completed),
+    ] {
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(first, change)));
+    }
+    let live = screen.start("Streaming");
+    screen.confirm(live);
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::turn(
+            live,
+            Change::Delta {
+                item: "answer".into(),
+                text: "part1".into(),
+            },
+        )),
+    );
+    screen.render(100);
+
+    let reply = |text: &str| naive_client::ItemSnapshot {
+        id: "answer".into(),
+        info: naive_client::ItemInfo::message(naive_client::ItemStatus::Completed),
+        text: Some(text.into()),
+    };
+    let hist = |prompt: &str, text: &str| naive_client::HistoricalTurn {
+        provider_change: None,
+        native_turn_id: None,
+        duration_ms: None,
+        prompt: prompt.into(),
+        items: vec![reply(text)],
+        outcome: Outcome::Completed,
+    };
+    screen.app.workspace_mut().replace_history(
+        session,
+        vec![
+            hist("Older", &"very long historical body ".repeat(20)),
+            hist("Earlier", "first answer"),
+        ],
+        false,
+    );
+    let (_, lines) = screen.render(100);
+    let rendered = lines.join("\n");
+    assert!(
+        !rendered.contains("invalid item offset"),
+        "unexpected error:\n{rendered}"
+    );
+    assert!(rendered.contains("first answer"), "{rendered}");
 }
 
 #[test]

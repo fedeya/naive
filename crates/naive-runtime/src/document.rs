@@ -516,13 +516,16 @@ impl Mount {
                 crate::workspace::placements(&style, &mut line)?;
             }
             let source_line = &p.item.lines[r.line];
+            let mut background_start = 0;
             if line.background.is_none()
                 && i - base >= usize::from(p.item.gap) + usize::from(p.item.padding_top)
                 && i - base < p.rows.len() - usize::from(p.item.padding_bottom)
             {
                 line.background.clone_from(&source_line.background);
+                background_start = r.background_start.min(bounds.width.into()) as u16;
             }
             if i == current && cursorline.is_some() {
+                background_start = 0;
                 line.background.clone_from(&cursorline)
             }
             let matches = reader
@@ -624,6 +627,7 @@ impl Mount {
                 }
             }
             view.rows.push(DocumentRow {
+                background_start,
                 underlines,
                 extend,
                 key: key(i),

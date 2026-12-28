@@ -19,7 +19,7 @@ impl Pair {
         let mut screen = projected_screen(&format!("{defaults}\n{config}"));
         let run = screen.start(prompt);
         let left = screen.app.panel();
-        screen.keys(" wv");
+        screen.keys("<C-w>v");
         let right = screen.app.panel();
         assert_ne!(left, right);
         screen.render(120);

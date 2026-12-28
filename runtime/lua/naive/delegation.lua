@@ -473,13 +473,23 @@ function M.deliver(id)
   naive.sessions.follow_up(id, prompt.text, { origin = prompt.origin })
 end
 
-group:on("session.finish", function(event)
-  local id = event.session.id
+local function deliver_pending(id)
   if M.flush(id) then return end
   local session = naive.sessions.list({ id = id })[1]
   if not session then return end
   if session.parent and session.links[report] == "pending" then M.deliver(session.parent) end
   naive.defer(0, function() M.deliver(id) end, true)
-end, { desc = "Deliver messages and task results" })
+end
+
+group:on("session.finish", function(event) deliver_pending(event.session.id) end,
+  { desc = "Deliver messages and task results" })
+
+group:on("session.synced", function(event)
+  local id = event.session.id
+  if waiting[id] and not naive.sessions.turns(id, { last = 0 }) then
+    return naive.sessions.load(id, function() deliver_pending(id) end)
+  end
+  deliver_pending(id)
+end, { desc = "Resume delivery after history sync" })
 
 return M

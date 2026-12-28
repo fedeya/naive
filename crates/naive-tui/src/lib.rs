@@ -909,8 +909,7 @@ impl Tui {
             }
             if app.mode() == Mode::Terminal
                 && let Event::Key(key) = &event
-                && key.modifiers == KeyModifiers::CONTROL
-                && let KeyCode::Char(ch) = key.code
+                && let Some(ch) = input::control_char(*key)
                 && Some(ch) != app.keymap.prefix
                 && let Some(binding) = app.keymap.terminal_control(ch)
             {

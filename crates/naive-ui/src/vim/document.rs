@@ -11,6 +11,7 @@ pub(super) struct Line {
     base: usize,
     text: Arc<String>,
     media: Option<Arc<str>>,
+    insets: [usize; 2],
     stops: Vec<(usize, usize)>,
 }
 
@@ -64,7 +65,14 @@ impl<'a> Located<'a> {
         self.line.media.as_deref()
     }
     pub(super) fn boundary(&self, p: usize) -> bool {
-        self.line.stops[self.index(p)].0 + self.shift == p
+        let index = self.index(p);
+        let start = self.line.stops[index].0 + self.shift;
+        if start == p {
+            return true;
+        }
+        let stop = &self.source()[start - self.base..self.line.stops[index + 1].0 - self.line.base];
+        unicode_segmentation::GraphemeCursor::new(p - start, stop.len(), true).is_boundary(stop, 0)
+            == Ok(true)
     }
     fn end(&self) -> usize {
         self.base + self.text.len()
@@ -224,7 +232,8 @@ impl Source for Document {
                                 .find(|(_, b)| b.contains(&(i - origin)))
                                 .map_or(0, |(cols, _)| cols.start)
                         } else {
-                            self.line(i).col(i) - self.line(i).col(origin)
+                            let l = self.line(i);
+                            l.col(i) - l.col(origin) + l.insets[usize::from(origin > l.base)]
                         }
                     },
                     |g| g.1,
@@ -246,7 +255,8 @@ impl Source for Document {
                     }
                     let r = self.range(next);
                     let l = self.line(r.start);
-                    l.at(l.col(r.start) + col)
+                    let inset = l.insets[usize::from(r.start > l.base)];
+                    l.at(l.col(r.start) + col.saturating_sub(inset))
                         .min(self.before(r.end).max(r.start))
                 } else {
                     self.normal(self.logical(next).at(col))
@@ -388,25 +398,96 @@ impl Document {
         width: usize,
         words: bool,
     ) -> Vec<(usize, String)> {
+        self.append_display(text, width, width, words, &[])
+    }
+
+    /// Sorted, disjoint replacements each own one stop, regardless of the
+    /// number of source graphemes or displayed cells.
+    pub fn append_display(
+        &mut self,
+        text: String,
+        first: usize,
+        rest: usize,
+        words: bool,
+        replacements: &[(Range<usize>, String)],
+    ) -> Vec<(usize, String)> {
         assert!(self.segments.is_empty());
-        let mut boundary = None;
         let base = self.lines.last().map_or(0, |l| l.end() + 1);
         let mut stops = Vec::new();
+        let output = (&mut self.rows, &mut stops);
+        let widths = (first, rest);
+        let rows = if replacements.is_empty() {
+            Self::wrap(
+                text.grapheme_indices(true),
+                widths,
+                words,
+                base,
+                text.len(),
+                output,
+            )
+        } else {
+            let mut from = 0;
+            let glyphs = replacements
+                .iter()
+                .map(Some)
+                .chain([None])
+                .flat_map(|replacement| {
+                    let start = from;
+                    let end = replacement.map_or(text.len(), |(bytes, _)| bytes.start);
+                    let atom = replacement.map(|(bytes, display)| {
+                        from = bytes.end;
+                        (end, display.as_str())
+                    });
+                    text[start..end]
+                        .grapheme_indices(true)
+                        .map(move |(i, g)| (start + i, g))
+                        .chain(atom)
+                });
+            Self::wrap(glyphs, widths, words, base, text.len(), output)
+        };
+        self.lines.push(Line {
+            base,
+            text: Arc::new(text),
+            media: None,
+            insets: [rest.saturating_sub(first), first.saturating_sub(rest)],
+            stops,
+        });
+        self.line_count = self.lines.len();
+        self.row_count = self.rows.len();
+        self.bytes = self.lines.last().map_or(0, Line::end);
+        rows
+    }
+
+    fn wrap<'a>(
+        glyphs: impl Iterator<Item = (usize, &'a str)>,
+        (first, rest): (usize, usize),
+        words: bool,
+        base: usize,
+        len: usize,
+        (ranges, stops): (&mut Vec<Range<usize>>, &mut Vec<(usize, usize)>),
+    ) -> Vec<(usize, String)> {
+        let mut width = first;
+        let mut boundary = None;
+        let mut space = false;
         let mut rows = Vec::new();
         let (mut start, mut col, mut x) = (0, 0, 0);
         let mut display = String::new();
-        for (b, g) in text.grapheme_indices(true) {
-            let w = if g == "\t" {
+        for (b, g) in glyphs {
+            if space {
+                boundary = Some((b, display.len(), x));
+            }
+            let mut w = if g == "\t" {
                 (4 - col % 4).min(width.max(1))
             } else {
                 g.width().max(1)
             };
             if x > 0 && x + w > width {
+                width = rest;
                 let (end, cut, cells) = boundary
                     .take()
                     .filter(|&(_, _, cells)| g != " " && x - cells + w <= width)
                     .unwrap_or((b, display.len(), x));
-                self.rows.push(base + start..base + end);
+                ranges.push(base + start..base + end);
                 let rest = display.split_off(cut);
                 rows.push((start, std::mem::replace(&mut display, rest)));
                 start = end;
@@ -414,30 +495,21 @@ impl Document {
             }
             stops.push((base + b, col));
             if g == "\t" {
+                w = w.min(width);
                 display.push_str(&" ".repeat(w))
             } else if g.width() == 0 || w > width || g.chars().any(char::is_control) {
+                w = 1;
                 display.push('�')
             } else {
                 display.push_str(g)
             }
             x += w;
             col += w;
-            if words && g == " " && x > 1 {
-                boundary = Some((b + 1, display.len(), x));
-            }
+            space = words && g == " " && x > 1;
         }
-        stops.push((base + text.len(), col));
-        self.rows.push(base + start..base + text.len());
+        stops.push((base + len, col));
+        ranges.push(base + start..base + len);
         rows.push((start, display));
-        self.lines.push(Line {
-            base,
-            text: Arc::new(text),
-            media: None,
-            stops,
-        });
-        self.line_count = self.lines.len();
-        self.row_count = self.rows.len();
-        self.bytes = self.lines.last().map_or(0, Line::end);
         rows
     }
 
@@ -473,6 +545,7 @@ impl Document {
             text: Arc::new(text),
             stops,
             media: None,
+            insets: [0; 2],
         });
         self.line_count = self.lines.len();
         self.row_count = self.rows.len();
@@ -544,6 +617,7 @@ impl Document {
             base,
             text: Arc::default(),
             media: Some(alt),
+            insets: [0; 2],
             stops: vec![(base, 0)],
         });
         self.line_count = self.lines.len();
@@ -572,6 +646,7 @@ impl Document {
             base,
             text: Arc::clone(&line.text),
             media: line.media.clone(),
+            insets: line.insets,
             stops: line
                 .stops
                 .iter()
@@ -1044,6 +1119,53 @@ mod tests {
         for kind in [Shape::Line, Shape::Block] {
             assert_eq!(doc.copy(&doc.visual(2, 2, kind)), "");
         }
+    }
+
+    #[test]
+    fn inline_display_shares_one_stop_across_cells_search_and_wraps() {
+        use crate::vim::search::Pattern;
+        let mut doc = Document::default();
+        let text = "- [x] abc def ghi";
+        let rows = doc.append_display(text.into(), 8, 5, true, &[(0..5, "界!".into())]);
+        assert_eq!(
+            rows,
+            [
+                (0, "界! abc ".into()),
+                (10, "def ".into()),
+                (14, "ghi".into())
+            ]
+        );
+        assert_eq!(doc.cells(0)[0], (0..3, 0..5));
+        assert_eq!(doc.row_column(0, 5), Some(3));
+        assert_eq!(doc.after(0), 5);
+        assert_eq!(doc.before(5), 0);
+        assert_eq!(doc.offset(0, 3), Some(0));
+        let sel = doc.visual(0, 0, Shape::Character);
+        assert_eq!(doc.copy(&sel), "- [x]");
+        assert_eq!(doc.paint(0, Some(0), Some(&sel)), (Some(0..3), Some(0..3)));
+        for query in ["- [x]", "[x]", "- "] {
+            let pattern = Pattern::new(query, false);
+            assert_eq!(doc.find_from(0, &pattern, false, 1), Some((0..5, false)));
+            assert_eq!(doc.matched_columns(0, &pattern, 0), [(0..3, true)]);
+        }
+        assert_eq!(
+            doc.matched_columns(1, &Pattern::new("def", false), 0),
+            [(0..3, false)]
+        );
+        assert_eq!(
+            doc.destination(
+                &mut Cursor {
+                    at: 6,
+                    ..Default::default()
+                },
+                &command("row_down")
+            ),
+            Some(11)
+        );
+        assert_eq!(doc.copy(&doc.visual(0, 14, Shape::Line)), text);
+        let mut narrow = Document::default();
+        let rows = narrow.append_display("ab👋cd".into(), 3, 2, true, &[(2..6, " ".into())]);
+        assert_eq!(rows, [(0, "ab ".into()), (6, "cd".into())]);
     }
 
     #[test]

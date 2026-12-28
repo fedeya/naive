@@ -1185,6 +1185,38 @@ impl UserData for Reader {
                 .map(|a| lua.create_string(a.value.as_bytes()))
                 .transpose()
         });
+        m.add_method("link_at", |lua, r, pos: Table| {
+            let (row, _, byte) = r.layout.address(&pos)?;
+            let (part, line) = r.layout.row(row);
+            let source_line = &part.item.lines[line.line];
+            let actions = &source_line.actions;
+            let action = if !actions.is_empty() {
+                let j = actions.partition_point(|a| a.range.end <= byte);
+                actions.get(j).filter(|a| a.range.contains(&byte))
+            } else if source_line.media.is_some() {
+                line.actions.first()
+            } else {
+                r.layout
+                    .source
+                    .cells(row)
+                    .into_iter()
+                    .find(|(_, bytes)| bytes.contains(&byte))
+                    .and_then(|(cols, _)| {
+                        line.actions.iter().find(|a| a.range.contains(&cols.start))
+                    })
+            };
+            action
+                .map(|a| lua.create_string(a.value.as_bytes()))
+                .transpose()
+        });
+        m.add_method("line_text", |lua, r, pos: Table| {
+            let (_, n, _) = r.layout.address(&pos)?;
+            let text = r.layout.source.text(n);
+            if text.len() > 65536 {
+                return Err(Error::runtime("line exceeds 64 KiB"));
+            }
+            lua.create_string(text.as_bytes())
+        });
         m.add_method("row", |lua, r, i: usize| r.row_table(lua, i));
         m.add_method("first", |_, r, id: String| {
             Ok(r.layout
@@ -1579,6 +1611,54 @@ mod tests {
             assert!(r.follow);
             assert_eq!(cursor(&r), at);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn link_at_and_line_text_resolve_spans_media_and_tables() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store = ...
+            store:replace {
+                { id = "msg", lines = {
+                    { id = "1", spans = {
+                        { text = "See " },
+                        { text = "guide", action = "https://example.org/guide", underline = true },
+                        { text = " now" },
+                    } },
+                    { id = "img", media = {
+                        width_px = 4, height_px = 2, max_rows = 4,
+                        alt = "Chart", action = "image:deadbeef",
+                    } },
+                } },
+                { id = "tbl", markdown_table = "| Name | Link |\n| --- | --- |\n| App | [Docs](https://example.org/docs) |" },
+            }
+        "#,
+        )
+        .call::<()>(data.clone())?;
+        let opts = lua.create_table()?;
+        opts.set("width", 80)?;
+        opts.set("height", 20)?;
+        let reader =
+            lua.create_userdata(Reader::mount(&*data.borrow::<Store>()?, None, opts, 1)?)?;
+        lua.load(
+            r#"
+            local r = ...
+            assert(r:line_text({ item = "msg", line = "1", byte = 0 }) == "See guide now")
+            assert(r:link_at({ item = "msg", line = "1", byte = 0 }) == nil)
+            assert(r:link_at({ item = "msg", line = "1", byte = 4 }) == "https://example.org/guide")
+            assert(r:link_at({ item = "msg", line = "1", byte = 8 }) == "https://example.org/guide")
+            assert(r:link_at({ item = "msg", line = "1", byte = 9 }) == nil)
+            assert(r:link_at({ item = "msg", line = "img", byte = 0 }) == "image:deadbeef")
+            local row = r:line_text({ item = "tbl", line = "2", byte = 0 })
+            local byte = assert(row:find("Docs", 1, true)) - 1
+            assert(r:link_at({ item = "tbl", line = "2", byte = 0 }) == nil)
+            assert(r:link_at({ item = "tbl", line = "2", byte = byte }) == "https://example.org/docs")
+        "#,
+        )
+        .call::<()>(reader)?;
         Ok(())
     }
 }

@@ -20,8 +20,8 @@ The [tool call design note](transcript.md) compares four clients and records wha
 
 ## Control and recovery
 
-- **Interrupt.** Press `<prefix>x` (default `Ctrl-a x`) from any mode, including while typing. In normal mode, use `<leader>x` or `:interrupt`. You can also click the interrupt label or press `x` in the transcript. In the modal composer, `x` deletes a character. The command targets the turn shown on screen. During startup the adapter can cancel before sending the prompt, or wait for the turn ID to issue `turn/interrupt`. Other threads stay active.
-- **Review.** Every turn carries the [chosen permissions](guide.md#model-reasoning-and-permissions) and a human reviewer. Press `<leader>ay` or `n` in normal mode, or click an action in the [Lua request list](ui.md#interactive-requests), to answer the first request. Naive never approves a request on its own. Command, file, permission, and MCP elicitation requests use their own response formats. Unsupported requests receive an RPC error.
+- **Interrupt.** Press `<prefix>x` (default `Ctrl-a x`) from any mode, including while typing. In normal mode, use `Ctrl-c`, `gax` or `:interrupt`, or click the interrupt label. The command targets the turn shown on screen. During startup the adapter can cancel before sending the prompt, or wait for the turn ID to issue `turn/interrupt`. Other threads stay active.
+- **Review.** Every turn carries the [chosen permissions](guide.md#model-reasoning-and-permissions) and a human reviewer. Press `gay` or `gan` in normal mode, or click an action in the [Lua request list](ui.md#interactive-requests), to answer the first request. Naive never approves a request on its own. Command, file, permission, and MCP elicitation requests use their own response formats. Unsupported requests receive an RPC error.
 - **Failure.** An unsuccessful turn preserves the draft or restores the submitted text if there have been no further edits. There is no automatic resend. A fatal connection error ends that provider’s active turns and leaves the transcript and drafts visible. Run `naive stop` and open Naive again to reconnect on demand.
 
 ## What we verified

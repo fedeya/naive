@@ -33,7 +33,7 @@ naive.backends.register("echo", "backends.echo")
 naive.g.backend = "echo"
 ```
 
-Create a **new session** with `<leader>n` and send a prompt. Echo replies locally. Remove the second line to return to the bundled default, and use `<leader>ag` to choose Echo for a single session. Keep the registration while you still want to open Echo sessions.
+Create a **new session** with `<leader>n` and send a prompt. Echo replies locally. Remove the second line to return to the bundled default, and use `gag` to choose Echo for a single session. Keep the registration while you still want to open Echo sessions.
 
 The first argument is a stable ID containing ASCII letters, digits, underscores or hyphens. The second is a Lua module name. Naive resolves it through `require` on the worker, so a configuration callback never crosses Lua states. Registrations run after the [defaults](../runtime/lua/naive/defaults/backends.lua). Reusing an ID replaces its implementation for **all** conversations under that ID. Use a distinct ID for incompatible services or accounts.
 
@@ -184,7 +184,7 @@ The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "pro
 - During a running turn, call `run:activity("compacting")` to set a temporary activity key and `run:activity(nil)` when it ends. The key can be any nonempty string. The [activity row](ui.md#colors-and-message-layout) gives prompt delivery priority while a follow-up is pending. Finishing the turn clears the activity.
 - Use `run:notice(message)` for a nonfatal issue that should remain visible when activity changes.
 - End the turn once with `run:finish("completed")`, `run:finish("interrupted")` or `run:finish("failed", reason)`. Failures preserve the draft unless the user has edited it since submission.
-- Pass the provider's whole-turn elapsed milliseconds as the optional third argument, for example `run:finish("completed", nil, duration_ms)`. Zero is valid. Omit it for partial measurements such as tool or API time. Naive ignores invalid values and falls back to a monotonic clock if it observed `run:started`.
+- Pass the provider's whole-turn elapsed milliseconds as the optional third argument, for example `run:finish("completed", nil, duration_ms)`. Zero is valid. Omit it for partial measurements such as tool or API time. Naive ignores invalid values and falls back to a monotonic clock if it observed `run:started`. After a restart it can use the wall clock from the saved acceptance time.
 - If the agent starts to work in another directory, call `run:directory(path)` with the absolute path, even after `run:finish`. Naive [follows it](projects.md#when-a-session-moves) from the next turn on. Reports from earlier runs are ignored. The `cwd` of a later prompt can also differ from the one where the conversation started, because Naive can move a session too.
 - If the agent can leave commands or subagents running, call `run:background(count)` whenever their number changes, even after `run:finish`. Report it before finishing so that `session.finish` carries the right count. Include the answer that follows a finished task, and return to zero when nothing is left. A later prompt starts from zero and ignores reports from earlier runs.
 - Call `run:context(used, limit)` when the agent reports how full the conversation is. Both are token counts and `limit` is the window of the model. The status line shows the percentage and plugins read `session.context`. Naive saves the last report with the session and clears it when the agent confirms a different conversation. Report again after the agent compacts its context.
@@ -257,7 +257,7 @@ Codex and Claude Code accept one answer per question. Both map option numbers ba
 
 Naive enables `features.default_mode_request_user_input` when starting or resuming a Codex thread unless the Codex settings report it as disabled. This lets Codex ask questions outside plan mode. Secret questions are unsupported.
 
-The default `<leader>ay` and `n` shortcuts select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
+The default `gay` and `gan` shortcuts select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
 
 ### Processes
 

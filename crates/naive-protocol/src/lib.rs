@@ -309,6 +309,7 @@ pub enum ClientRequest {
     CachedImages(Vec<String>),
     /// The daemon tracks a separate cursor for each subscription.
     LoadOlder(Uuid),
+    SyncHistory(Uuid),
     /// Acknowledge only the completed_at value the reader has seen.
     MarkRead {
         session: Uuid,
@@ -448,6 +449,7 @@ pub enum DaemonReply {
         terminals: Vec<Terminal>,
     },
     Ok,
+    HistorySynced(usize),
     SessionCreated(Uuid),
     SessionSnapshot(SessionSnapshot),
     Older {
