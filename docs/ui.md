@@ -1463,19 +1463,30 @@ Call `windows.focus_group(key)` from an action such as `toggle_log`. It requests
 
 The bundled workspace owns a `require("naive.panes")` tree per session. Its root holds session tabs. Opening a PR or an existing Goal (`:epic`) adds a tab in the right-hand `context` group. Opening the same resource again selects its live view. Explicit `split = "right"` or `"down"` targets the focused leaf. Single tabs have no bar. Use `naive.tabs.tree()` to inspect the current tree and `tree:parent(win.group, "tabs")` to find the enclosing group and child index.
 
-Tab shortcuts for next, previous and close, along with selection, rename and `naive.tabs.toggle_bar()`, use the focused window’s nearest tab group, falling back to session tabs. `naive.tabs.agent()` always returns to the session conversation, including a surviving copy after the original pane closes. Hiding the Agent tab selects its next neighbor, wrapping to the first shell when the Agent tab is last. F12 restores the previous session tab and its zoom. Pass a session ID to `naive.tabs.list(id)` for the root tabs. `:totab` moves a live split or overlay to its enclosing tab group. `:toright`, `:tobelow` and `:tofloat` move it beside or over its sibling. From a tab they use the previous tab as the destination. For example, select PR #141, then PR #155, and run `:toright` to compare them. Lua can call `naive.tabs.move("right")`, `"down"`, `"float"` or `"tab"`. Moving keeps the reader, folds and selection.
+The numbered bar shows root windows. The unnumbered bar belongs to its pane. Clicking a tab selects it in that bar.
 
-Display rules run newest first for every bundled tree. Return nil to pass. The returned function removes a rule. Call `naive.tabs.remove_context()` to disable the default PR and Goal rule entirely. For example, to send reviews to their own group below the conversation, keep the default rule for Goals and register this override.
+- `<prefix>` (default `Ctrl-a`) targets root windows even from a review. Use `c` to open a shell, `1`–`9` to select a window, `[` and `]` to cycle, `L` or standalone `F12` to return to the previous window, `X` to close, `,` to rename and `B` to toggle the numbered bar.
+- In normal mode, `gt` and `gT` cycle the focused pane's tabs. If the pane has only one tab or no nested group, they cycle root windows. Use `:tabclose` to close the focused tab.
+
+`naive.tabs` accepts an optional final table on `select(index, opts)`, `rename(name, opts)`, `next`, `previous`, `last`, `close`, `toggle_bar`, `current`, `count`, `list` and `visible`. The default `{ scope = "focused" }` uses the nearest tab group or the root if there is none. Only `next` and `previous` skip a single-tab group. Use `{ scope = "root" }` for the session root, for example `naive.tabs.select(2, { scope = "root" })`. The session queries `list(id)` and `visible(id)` read that session's root. Replace the former boolean root argument with the options table.
+
+`naive.tabs.agent()` always returns to the session conversation, including a surviving copy after the original pane closes. Hiding the Agent tab selects its next neighbor, wrapping to the first shell when the Agent tab is last. F12 restores the previous session tab and its zoom.
+
+`:totab` moves a live split or overlay to its enclosing tab group. `:toright`, `:tobelow` and `:tofloat` move it beside or over its sibling. From a tab they use the previous tab as the destination. For example, select PR #141, then PR #155, and run `:toright` to compare them. Lua can call `naive.windows.move("right")`, `"down"`, `"float"` or `"tab"`. Moving keeps the reader, folds and selection.
+
+Display rules run newest first for every bundled tree. Return nil to pass. The returned function removes a rule. Call `naive.display.remove_context()` to disable the default PR and Goal rule entirely. A plugin can send its `report://` resources to the same pane as PRs and Goals while respecting explicit splits and overlays.
 
 ```lua
-local remove = naive.tabs.register(function(request)
-  if request.kind == "github" and not request.split and not request.overlay then
-    return { group = "reviews", direction = "down" }
+local remove = naive.display.register(function(request)
+  if request.uri:match("^report://") and not request.split and not request.overlay then
+    return { group = "context", direction = "right" }
   end
 end)
 ```
 
-**Pre-release migration for custom roots.** Each `ui.windows` now mounts exactly one window. To keep the bundled window commands inside a custom `ui.root`, return `naive.tabs.render(ctx, render)` in the workspace region, as in [windows.lua](../examples/windows.lua), or wrap the original root. A standalone mount has no implicit split, swap, zoom, placement or close handler. Compose sibling nodes directly or create your own pane tree and bind actions to `tree:open`, `:move`, `:swap`, `:zoom` and `:close`. For new terminal splits, install the [terminal hooks](#terminal-windows).
+**Pre-release migration.** Move calls to `naive.tabs.move` to `naive.windows.move`. Use `naive.display.register` and `naive.display.remove_context` in place of the old tab routing functions.
+
+**Custom roots.** Each `ui.windows` now mounts exactly one window. To keep the bundled window commands inside a custom `ui.root`, return `naive.tabs.render(ctx, render)` in the workspace region, as in [windows.lua](../examples/windows.lua), or wrap the original root. A standalone mount has no implicit split, swap, zoom, placement or close handler. Compose sibling nodes directly or create your own pane tree and bind actions to `tree:open`, `:place`, `:move`, `:swap`, `:zoom` and `:close`. For new terminal splits, install the [terminal hooks](#terminal-windows).
 
 The old per-group context maps for splits, zoom and collapse thresholds are gone. Inspect `tree:parent(key, "split")`, `tree.zoomed` and `tree:minima(ctx)` on the owning tree. Use `ctx.focused_group` for the intended window key. Window keys and saved user resources survive this change.
 
@@ -1511,7 +1522,7 @@ Every node has a `kind` and a `key`. The [type definitions](../runtime/types/pan
 
 | Kind | Contents |
 | --- | --- |
-| `window` | A live `resource` and optional `title`, `render`, `projection`, `follow`, `reveal`, `min_width`, `min_height` and `collapse_below` (minimum columns for showing siblings). Open options accept the same view fields. |
+| `window` | A live `resource` and optional `title`, `render`, `projection`, `follow`, `reveal`, `min_width`, `min_height` and `collapse_below` (minimum columns for the nearest split across all its live tabs, including inactive ones). Open options accept the same view fields. |
 | `split` | Two subtrees in `children`, with `direction`, `size` and `sizing` as in `ui.split`. |
 | `tabs` | Nonempty `children`, optional unique `name`, one-based `active` and previous index `history`. Give a composite tab a `title` to override its label. Set `bar = false` to hide this group’s bar, `true` to keep it visible, or supply `bar(group, select)` returning a one-row node. Bind clicks to `select(index)` from that callback. |
 | `overlay` | Two subtrees in `children`, base first and front second. |
@@ -1523,12 +1534,13 @@ Read `tree.root`, `tree:get(key)` or `tree:group(name)` to inspect nodes. Run on
 | `tree:focus(key)` | Reveal the subtree through all its ancestors and request its selected window. |
 | `tree:select(index, groupKey?)`, `:next()`, `:previous()`, `:last()` | Navigate the nearest enclosing tab group, falling back to root tabs. Each group remembers its own previous selection. |
 | `tree:split(target, subtree, opts?)`, `:overlay(target, subtree)` | Wrap an existing key with a new subtree. Use `{ split = "down", size = 8 }` for a horizontal divider. |
+| `tree:place(key, mode)` | Move beside a sibling (`"right"`, `"down"`), float over it (`"float"`), maximize (`"maximized"`) or join the nearest tab group (`"tab"`, creating root tabs if needed). Returns false if no target exists. |
 | `tree:move(key, placement)` | Move a live subtree into an existing named `group` or beside a `target` with `split` or `overlay`. Its window keys, readers and local state travel with it. |
 | `tree:set_resource(key, resource, opts?)` | Replace a mounted or pending leaf without changing its key. Optional view fields update after the action succeeds. A direct `naive.windows.set_resource` also updates the tracked resource. |
-| `tree:swap(splitKey)`, `:zoom(key?)` | Exchange siblings or toggle a full-size subtree (defaulting to the focused window). Zoom leaves the tree intact. |
-| `tree:close(key?)` | Retire a subtree, defaulting to the current tab or ungrouped window. Select the adjacent tab on the right, or the left neighbor at the end. Empty groups collapse and release their parent divider. Closing a background subtree leaves focus in place. A terminal process survives closing its view. |
+| `tree:swap(splitKey)`, `:zoom(key?)` | Exchange siblings or toggle a full-size subtree (defaulting to the focused window). Zoom leaves the tree intact. Swapping or moving across sides preserves the pane’s fractional share, including divider drags. |
+| `tree:close(key?)` | Retire a subtree, defaulting to the current tab or ungrouped window. Select the adjacent tab on the right, or the left neighbor at the end. Empty groups collapse and release their parent divider. Closing an overlay returns to its zoomed base. Closing the last sibling clears zoom. Closing a background subtree leaves focus in place. A terminal process survives closing its view. |
 
-`tree:render(ctx, opts?)` returns a workspace node. It measures the allocated region after the parent has applied its divider position. Optional `width` and `height` in cells further limit the space used to decide when to collapse. Use `local w, h = tree:minima(ctx, opts)` to get the space for all active branches. For example, pass `min_second = w` to clamp an enclosing horizontal split when both sides can fit. Omit the clamp to let the inner layout collapse. Set `show_single = true` for a persistent tab bar. The renderer adds a row for each visible bar and a cell for each divider along its axis. When a pair cannot fit, it shows the branch containing `ctx.focused_group` (the pending focus request or current group), otherwise its active child. This field also lets a custom sidebar or status line identify the intended group before the windows mount. Widening restores the keyed dividers.
+`tree:render(ctx, opts?)` returns a workspace node. It measures the allocated region after the parent has applied its divider position. Optional `width` and `height` in cells further limit the space used to decide when to collapse. Use `local w, h = tree:minima(ctx, opts)` to get the space for all active branches. For example, pass `min_second = w` to clamp an enclosing horizontal split when both sides can fit. Omit the clamp to let the inner layout collapse. Set `show_single = true` for a persistent tab bar. The renderer adds a row for each visible bar and a cell for each divider along its axis. When a pair cannot fit, it shows the branch containing `ctx.focused_group` (the pending focus request or current group), otherwise its active child. This field also lets a custom sidebar or status line identify the intended group before the windows mount. Widening restores the keyed dividers. Closing or moving a pane immediately removes its `collapse_below` requirement from its old split. Use `min_width` to constrain the pane itself.
 
 `tree:save()` copies the tree, key counter and zoom into a JSON-ready snapshot with URIs in place of handles. Supply `tree:save(function(leaf) return data end)` for a custom resource token. `panes.restore(snapshot, function(leaf) ... end)` calls the decoder with each copied leaf. Return a live resource and reattach any render or projection callbacks there. Register rules again on the returned tree. The tree retains resources referenced by hidden and never-mounted leaves until replacement or close. Restore custom bar functions on the returned groups. This does not install a restart hook or serialize native readers, divider adjustments or processes.
 

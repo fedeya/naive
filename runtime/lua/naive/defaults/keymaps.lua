@@ -93,22 +93,23 @@ map("n", "<prefix>ac", naive.tabs.agent, { desc = "Open agent tab" })
 map("n", "<prefix>as", subagents.pick, { desc = "Subagents" })
 map("n", "<prefix>ab", require("naive.side").parent, { desc = "Parent conversation" })
 map("n", "<prefix>b", function() naive.g.hide_sidebar = not naive.g.hide_sidebar end, { desc = "Toggle sidebar" })
-map("n", "<prefix>B", naive.tabs.toggle_bar, { desc = "Toggle tab bar" })
+local root = { scope = "root" }
+map("n", "<prefix>B", function() naive.tabs.toggle_bar(root) end, { desc = "Toggle tab bar" })
 map("n", "<prefix>c", tabs.new, { desc = "New shell tab" })
-map("n", "<prefix>L", naive.tabs.last, { desc = "Last tab" })
+map("n", "<prefix>L", function() naive.tabs.last(root) end, { desc = "Last tab" })
 for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
   map("n", "<prefix>" .. key, function() windows.move_divider(direction) end,
     { desc = "Move divider " .. direction, repeat_ms = 500 })
 end
-map("n", "<prefix>]", naive.tabs.next, { desc = "Next tab" })
-map("n", "<prefix>[", naive.tabs.previous, { desc = "Previous tab" })
-map("n", "<prefix>X", naive.tabs.close, { desc = "Close tab" })
+map("n", "<prefix>]", function() naive.tabs.next(root) end, { desc = "Next tab" })
+map("n", "<prefix>[", function() naive.tabs.previous(root) end, { desc = "Previous tab" })
+map("n", "<prefix>X", function() naive.tabs.close(root) end, { desc = "Close tab" })
 map("n", "<prefix>%", tabs.right, { desc = "New shell right" })
 map("n", '<prefix>"', tabs.down, { desc = "New shell below" })
 map("n", "<prefix>z", naive.windows.zoom, { desc = "Toggle zoom" })
-map("n", "<prefix>,", tabs.rename, { desc = "Rename tab" })
+map("n", "<prefix>,", function() tabs.rename(root) end, { desc = "Rename tab" })
 for i = 1, 9 do
-  map("n", "<prefix>" .. i, function() naive.tabs.select(i) end, { desc = "Tab " .. i })
+  map("n", "<prefix>" .. i, function() naive.tabs.select(i, root) end, { desc = "Tab " .. i })
 end
 map("n", "<prefix><leader>", "<Cmd>sessions.alternate<CR>", { desc = "Last session" })
 

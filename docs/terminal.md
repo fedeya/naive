@@ -31,7 +31,7 @@ This setting applies to empty sessions. Saved conversations, drafts, side chats 
 | `Ctrl-a a c` | Open or focus the agent prompt in this session. |
 | `Ctrl-a L`, `F12` | Switch to the last tab. The previous `Ctrl-a l` now moves a divider right. |
 | `Ctrl-a h/j/k/l` | Move a divider left, down, up or right. Repeat within 500 ms without pressing the prefix again. |
-| `Ctrl-a [` / `Ctrl-a ]` | Cycle through all tabs, including those beyond 9. In normal mode, `gt` and `gT` also cycle tabs. |
+| `Ctrl-a [` / `Ctrl-a ]` | Cycle through numbered session windows, including those beyond 9. |
 | `Ctrl-a %` / `Ctrl-a "` | Start a fresh shell on the right or below. From the composer this splits the conversation. In a terminal tab, `Ctrl-a w v` and `Ctrl-a w s` (or `Ctrl-w v` / `Ctrl-w s` in normal mode) also start fresh shells. |
 | `Ctrl-a w h/j/k/l` | Move left, down, up or right, including from a running program. |
 | `Ctrl-a z` | Zoom or restore the focused pane. |
@@ -39,7 +39,7 @@ This setting applies to empty sessions. Saved conversations, drafts, side chats 
 | `Ctrl-a X` | Close a tab. Resume hidden programs with `Ctrl-a o`. Closing the agent tab keeps the conversation and draft. |
 | `Ctrl-a b` / `Ctrl-a B` | Toggle the sidebar or the tab bar across sessions. |
 
-These examples use the default `<prefix>` of `Ctrl-a`. In normal mode, window commands live under `Ctrl-w` and tabs cycle with `gt` / `gT`, keeping `<leader>` clean. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`.
+Tab commands under `<prefix>` (default `Ctrl-a`) and `F12` always target numbered session windows. In normal mode, `gt` / `gT` cycle the focused pane’s tabs, falling back to session windows if the pane has fewer than two tabs. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`.
 
 Opening a second tab shows the tab bar beside the sidebar, above the main windows. Drag the sidebar divider to resize it for all tabs in this client. Zooming a split fills the main area and keeps the sidebar visible. On macOS and Linux the automatic title follows the focused pane's foreground process when available. Each terminal uses its entire pane, including the last row. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
 

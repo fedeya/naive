@@ -326,6 +326,9 @@ local function detach(tree, path, release)
     if parent.kind == "split" then
       (release or windows.release_split)(parent.key)
     end
+    if parent.kind == "overlay" and tree.zoomed == parent.key then
+      tree.zoomed = index == 2 and parent.return_zoom or nil
+    end
     replace(tree, path, items[1])
     return items[1]
   end
@@ -343,12 +346,19 @@ local function detach(tree, path, release)
   return items[parent.active]
 end
 
+local function repair_zoom(tree)
+  if tree.zoomed and not tree:parent(tree.zoomed, "split") then tree.zoomed = nil end
+  for _, item in ipairs(tree.root and tree.root.children or {}) do
+    if item.zoom and (not locate(item, item.zoom) or not tree:parent(item.zoom, "split")) then item.zoom = nil end
+  end
+end
+
 function Tree:forget(key, release)
   local node, path = locate(self.root, key)
   if not node then return end
   windows.untrack(node)
   local survivor = detach(self, path, release)
-  if not self:get(self.zoomed) then self.zoomed = nil end
+  repair_zoom(self)
   return survivor
 end
 
@@ -368,9 +378,7 @@ function Tree:close(key)
   local closing_focus = focused and locate(node, focused.group)
   retire(node)
   local survivor = detach(self, path)
-  if self.zoomed and not self:get(self.zoomed) then
-    self.zoomed = nil
-  end
+  repair_zoom(self)
   if survivor and closing_focus then
     return self:focus(survivor.key)
   end
@@ -401,9 +409,13 @@ local function insert(tree, target, child, opts, moving, external)
   if pair then
     local _, path = locate(tree.root, target.key)
     replace(tree, path, pair)
+    if opts.overlay and tree.zoomed == target.key then
+      pair.return_zoom, tree.zoomed = tree.zoomed, pair.key
+    end
   else
     table.insert(target.children, child)
   end
+  if moving then repair_zoom(tree) end
   if external then return tree:activate(child.key) end
   return tree:focus(child.key)
 end
@@ -471,9 +483,68 @@ function Tree:move(key, opts)
   return insert(self, target, node, opts, path)
 end
 
+local function split_size(node, invert)
+  local size, sizing = windows.split_size(node.key)
+  if not size then size, sizing = node.size, node.sizing end
+  if invert and size and size < 1 and sizing ~= "cells" then
+    return 1 - size, sizing, true
+  end
+  return size, sizing
+end
+
+function Tree:place(key, mode)
+  local node, path = locate(self.root, key)
+  if not node or not path then return false end
+  if mode == "maximized" then
+    self:focus(key)
+    self.zoomed = key
+    return true
+  end
+  local step = path[#path]
+  if not step then return false end
+  local parent, index = step.parent, step.index
+  if mode == "tab" then
+    local group = self:parent(key, "tabs")
+    if not group then
+      group = { kind = "tabs", active = 1, children = { self.root } }
+      assign_key(self, group, {})
+      self.root = group
+      table.insert(path, 1, { parent = group, index = 1 })
+    end
+    if group == parent then
+      self:focus(key)
+    else
+      insert(self, group, node, { group = group.key }, path)
+    end
+  else
+    local sibling = 3 - index
+    if parent.kind == "tabs" then
+      sibling = parent.history or (index == 1 and 2 or index - 1)
+    end
+    local target = parent.children[sibling]
+    if not target or target == node then return false end
+    local opts = {}
+    if mode == "float" then
+      opts.overlay = true
+    else
+      assert(mode == "right" or mode == "down", "invalid placement")
+      opts.split = mode
+      if parent.kind == "split" then opts.size, opts.sizing = split_size(parent, index == 1) end
+    end
+    insert(self, target, node, opts, path)
+  end
+  self.zoomed = nil
+  return true
+end
+
 function Tree:swap(key)
   local node = self:get(key)
   assert(node and node.kind == "split", "expected split")
+  local size, sizing, inverted = split_size(node, true)
+  if inverted then
+    windows.release_split(node.key)
+    node.size, node.sizing = size, sizing
+  end
   local items = node.children
   items[1], items[2] = items[2], items[1]
   node.active = 3 - node.active
@@ -566,6 +637,7 @@ function Tree:open(resource, opts)
       return n.resource == resource
     end, {})
     if hit then
+      hit.collapse_below = placement.collapse_below or hit.collapse_below
       return self:focus(hit.key)
     end
   end
@@ -645,6 +717,8 @@ function M.restore(state, decode)
   local tree = M.new(
     state.prefix,
     copy(state.root, function(leaf)
+      leaf.collapse_below = leaf.collapse_below or leaf.split_min_width
+      leaf.split_min_width = nil
       leaf.resource = decode(leaf)
     end)
   )
@@ -664,34 +738,28 @@ local function label(node)
   return leaf.title or naive.resources.title(leaf.resource)
 end
 
+local tab_bar = require("naive.ui.tab_bar")
+
 local function bar(tree, group)
-  return ui.text(function(width)
-    local items, active = group.children, group.active
-    local count = math.min(#items, math.max(1, width // 10))
-    local first = math.max(1, math.min(active - count // 2, #items - count + 1))
-    local size = math.min(26, width // count)
-    local spans = { background = "panel" }
-    for i = first, first + count - 1 do
-      local item = items[i]
-      local padding = size >= 4 and " " or ""
-      local name = naive.str.truncate(label(item):gsub("%c", " "), math.max(0, size - 2 * #padding))
-      local span = ui.span(padding .. name .. padding, i == active and "tabs.active" or "tabs.inactive")
-      span.on_click = function()
-        if tree:get(item.key) == item then
-          tree:focus(item.key)
-        end
-      end
-      spans[#spans + 1] = span
-    end
-    return { spans }
-  end, { key = group.key, height = 1 })
+  return tab_bar(group.key, group.children, group.active, label, function(item)
+    if tree:get(item.key) == item then tree:focus(item.key) end
+  end)
+end
+
+local function split_threshold(node)
+  if node.kind == "split" then return 1 end
+  local width = node.collapse_below or 1
+  for _, child in ipairs(node.children or {}) do
+    width = math.max(width, split_threshold(child))
+  end
+  return width
 end
 
 local function measure(node, ctx, opts)
   local plan = { node = node }
   if node.kind == "window" then
     plan.focused = ctx.focused_group == node.key
-    plan.width = math.max(1, node.min_width or 1, node.collapse_below or 1)
+    plan.width = math.max(1, node.min_width or 1)
     plan.height = math.max(1, node.min_height or 1)
   elseif node.kind == "tabs" then
     local child = measure(node.children[node.active], ctx, opts)
@@ -711,7 +779,10 @@ local function measure(node, ctx, opts)
       plan.height = a.height + b.height + 1
     end
   end
-  plan.width = math.max(plan.width, node.min_width or 1, node.child_min_width or 1)
+  if node.kind == "split" then
+    plan.width = math.max(plan.width, split_threshold(node.children[1]), split_threshold(node.children[2]))
+  end
+  plan.width = math.max(plan.width, node.min_width or 1)
   return plan
 end
 

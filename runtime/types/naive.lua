@@ -246,37 +246,35 @@
 ---@field name string
 ---@field active boolean
 
+---@class Naive.TabOptions
+---@field scope? "root"|"focused" Defaults to the focused pane's nearest tab group. Root selects numbered session windows.
+
+---@class Naive.Display
+---@field register fun(rule: fun(request: Naive.PaneRequest): Naive.PanePlacement?): fun() Newest rule runs first. Call the returned function to unregister.
+---@field remove_context fun() Disable the default PR and Goal placement rule.
+
 ---@class Naive.Tabs
 ---@field tree fun(id?: integer): Naive.PaneTree?
----@field register fun(rule: fun(request: Naive.PaneRequest): Naive.PanePlacement?): fun()
----@field remove_context fun()
----@field move fun(mode: "right"|"down"|"tab"|"float")
 ---@field bundled fun(): boolean
----@field opened fun(session: integer, key: string, startup: boolean)
 ---@field install fun(root: Naive.Root, tab: function)
 ---@field restore fun(id: integer, tree: Naive.PaneTree): Naive.PaneTree
 ---@field render fun(ctx: Naive.Context, render?: Naive.WindowRenderer, bar?: Naive.Node|false): Naive.Responsive
----@field open fun(resource: Naive.WindowResource, opts: Naive.OpenWindow, primary?: Naive.Document): boolean
----@field place fun(id: integer, mode: string): boolean
----@field action fun(name: string, moving?: string): boolean
----@field close_window fun(id?: integer): boolean
----@field decorate fun(win: Naive.Window)
 ---@field key fun(id?: integer): string?
 ---@field workspace fun(ctx: Naive.Context): string, Naive.Conversation
----@field list fun(id?: integer, root?: boolean): Naive.Tab[]
----@field visible fun(id?: integer, root?: boolean): boolean
+---@field list fun(id_or_opts?: integer|Naive.TabOptions, opts?: Naive.TabOptions): Naive.Tab[]
+---@field visible fun(id_or_opts?: integer|Naive.TabOptions, opts?: Naive.TabOptions): boolean
 ---@field shell_only fun(id: integer): boolean
 ---@field agent fun()
 ---@field is_terminal fun(): boolean
----@field current fun(): integer
----@field count fun(): integer
----@field toggle_bar fun()
----@field select fun(number: integer, root?: boolean)
----@field last fun()
----@field previous fun()
----@field next fun()
----@field close fun()
----@field rename fun(name: string)
+---@field current fun(opts?: Naive.TabOptions): integer
+---@field count fun(opts?: Naive.TabOptions): integer
+---@field toggle_bar fun(opts?: Naive.TabOptions)
+---@field select fun(number: integer, opts?: Naive.TabOptions)
+---@field last fun(opts?: Naive.TabOptions)
+---@field previous fun(opts?: Naive.TabOptions)
+---@field next fun(opts?: Naive.TabOptions)
+---@field close fun(opts?: Naive.TabOptions)
+---@field rename fun(name: string, opts?: Naive.TabOptions)
 
 ---@class Naive.TerminalOptions
 ---@field resource? Naive.TerminalResource
@@ -570,6 +568,7 @@
 ---@field untrack fun(spec: {key: string, resource: Naive.WindowResource})
 ---@field open fun(resource: Naive.WindowResource|Naive.Document, opts?: Naive.OpenWindow)
 ---@field place fun(id: integer, opts: Naive.Placement)
+---@field move fun(mode: "right"|"down"|"tab"|"float") Reposition the focused workspace window.
 ---@field set_resource fun(id: integer, resource: Naive.WindowResource|Naive.Document, state?: table) Rebind a window without changing its ID or taking focus.
 ---@field list fun(): Naive.Window[] All leaves in this client, including hidden tabs.
 ---@field get fun(id: integer): Naive.Window?
@@ -920,6 +919,7 @@
 ---@field try_action fun(callback: function): boolean, unknown, boolean
 ---@field after_action fun(callback: fun())
 ---@field tabs Naive.Tabs
+---@field display Naive.Display
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
 ---@field agent {ask: (fun(opts: Naive.AskOptions): unknown, string?), default: (fun(): string), defaults: {agent?: string, models: table<string, string>, timeout: integer}, providers: table<string, fun(question: Naive.Question): unknown, string?>} Ask an installed agent one question from a suspendable action.

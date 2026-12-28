@@ -13,11 +13,11 @@ t.it("resolves plugin links, partial overrides and derived backgrounds across sw
     ["marks.title"] = { bold = false },
     ["statusline.git"] = { bg = "#010203" },
   } })
-  t.eq({ fg = "#d8ee45", italic = true, bold = false }, hl.get("marks.title"))
+  t.eq({ fg = "#d8ee45", bg = "#262f44", italic = true, bold = false }, hl.get("marks.title"))
   t.eq("#134579", hl.get("sidebar.active").fg)
   t.eq("#010203", hl.get("statusline.git.edge").fg)
   naive.colorscheme("paper")
-  t.eq({ fg = "#1259b0", bold = true }, hl.get("marks.title"))
+  t.eq({ fg = "#191f29", bg = "#c4d5ea", bold = true }, hl.get("marks.title"))
   t.eq(nil, hl.get("lime"))
   t.eq("#808080", naive.ui.color.blend("#ffffff", "#000000", 0.5))
 end)
@@ -100,6 +100,29 @@ t.it("shows selected text on every background it can have", function()
   end
 end)
 
+t.it("keeps active and inactive tabs readable in every scheme", function()
+  local rgb = require("naive.ui.color").rgb
+  local function linear(channel)
+    local value = channel / 255
+    if value <= 0.04045 then return value / 12.92 end
+    return ((value + 0.055) / 1.055) ^ 2.4
+  end
+  local function luminance(hex)
+    local r, g, b = rgb(hex)
+    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+  end
+  for name in pairs(require("naive.ui.schemes")) do
+    naive.colorscheme(name)
+    assert(hl.get("tabs.active").bold)
+    for _, group in ipairs({ "tabs.active", "tabs.inactive" }) do
+      local style = assert(hl.get(group))
+      local a, b = luminance(style.fg), luminance(style.bg or hl.get("panel").bg)
+      local ratio = (math.max(a, b) + 0.05) / (math.min(a, b) + 0.05)
+      assert(ratio >= 4.5, ("%s %s contrast %.2f"):format(name, group, ratio))
+    end
+  end
+end)
+
 t.it("separates surfaces without borders after inactive panels dim", function()
   local color = require("naive.ui.color")
   local function distance(a, b)
@@ -112,6 +135,7 @@ t.it("separates surfaces without borders after inactive panels dim", function()
     local function bg(group) return hl.get(group).bg end
     local function dimmed(group) return color.blend(bg("dim"), bg(group), 0.3) end
     for _, case in ipairs({
+      { "active and inactive tabs", bg("tabs.active"), bg("panel"), 48 },
       { "sidebar and conversation", dimmed("panel"), bg("base"), 24 },
       { "focused and unfocused splits", dimmed("base"), bg("base"), 20 },
       { "dialog and conversation", bg("float"), dimmed("base"), 48 },

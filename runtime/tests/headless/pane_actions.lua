@@ -90,6 +90,49 @@ case("a rejected terminal move preserves focus and dragged geometry", function(a
   check()
 end)
 
+case("place keeps the dragged share and the live window", function(app)
+  app:lua([[install(pair(leaf("a"),leaf("b"))); tree:focus("a")]])
+  app:drag(50, 6, 60, 6)
+  app:lua([[id=wins.current().id; assert(tree:place("a","right"))]])
+  app:lua([[assert(wins.current().id==id and tree.root.children[2].key=="a")]])
+  local frame, bounds = app:inspect(), nil
+  for _, win in ipairs(frame.windows) do
+    if win.id == frame.focused then bounds = win.bounds end
+  end
+  assert(bounds and bounds[1] == 40 and bounds[3] == 60, app:screen())
+  app:lua([[assert(tree:place("a","tab"))]])
+  app:lua([[assert(tree.root.kind=="tabs" and tree.root.active==2 and wins.current().id==id)]])
+  app:lua([[assert(tree:place("a","down"))]])
+  app:lua([[assert(tree:parent("a").direction=="down" and wins.current().id==id)]])
+end)
+
+case("overlay returns to the zoomed pane until the split collapses", function(app)
+  app:lua([[install(pair(leaf("a"),leaf("b"))); tree:focus("a")]])
+  app:lua([[assert(tree:place("a","maximized"))]])
+  app:lua([[assert(tree.zoomed=="a"); tree:overlay("a",leaf("front"))]])
+  app:lua([[assert(tree.zoomed==tree:parent("front").key and not wins.find{group="b"}.visible);tree:close("front")]])
+  app:lua([[assert(tree.zoomed=="a" and wins.current().group=="a");tree:close("b")]])
+  app:lua([[assert(tree.zoomed==nil and tree.root.key=="a")]])
+end)
+
+case("live thresholds include inactive tabs until they move", function(app)
+  app:resize(90, 24)
+  app:lua([[
+    local pr=leaf("pr")
+    pr.collapse_below=76
+    install(tabs("root",pair(leaf("chat"),tabs("context",pr))))
+    tree:focus("pr")
+  ]])
+  app:lua([[
+    assert(wins.find{group="chat"}.visible and tree:minima({})==76)
+    goal=tree:open(named("goal"),{group="context",collapse_below=100}).key
+  ]])
+  app:lua([[assert(not wins.find{group="chat"}.visible); tree:focus("pr")]])
+  app:lua([[assert(tree:minima({})==100 and not wins.find{group="chat"}.visible); tree:move(goal,{group="root"})]])
+  app:lua([[tree:focus("pr")]])
+  app:lua([[assert(tree:minima({})==76 and wins.find{group="chat"}.visible)]])
+end)
+
 case("shared conversation draft", function(app)
   app:lua([[
     local draw=require("naive.defaults.conversation")
@@ -174,6 +217,26 @@ case("remember native focus and close in background", function(app)
   app:lua([[assert(wins.current().group=="b");tree:next()]])
   app:lua([[tree:close("a")]])
   app:lua([[assert(wins.current().group=="c" and tree.root.active==2)]])
+end)
+
+case("display rules route workspace resources and unregister", function(app)
+  app:lua([[
+    local display=naive.display
+    assert(not naive.tabs.register and not naive.tabs.move and not naive.tabs.remove_context)
+    assert(type(display.remove_context)=="function")
+    remove=display.register(function(request)
+      if request.uri:match("^view://") then return {group="context",direction="right"} end
+    end)
+    wins.open(named("one"))
+  ]])
+  app:lua([[
+    tree=naive.tabs.tree()
+    assert(tree:parent(wins.current().group)==tree:group("context"))
+    remove()
+    wins.open(named("two"))
+  ]])
+  app:lua([[assert(tree:parent(wins.current().group).kind=="split"); wins.move("tab")]])
+  app:lua([[assert(tree:parent(wins.current().group)==tree:group("context") and naive.tabs.count()==2)]])
 end)
 
 case("explicit target overrides a named route", function(app)

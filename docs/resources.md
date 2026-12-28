@@ -69,13 +69,13 @@ A click and a motion such as `gd` should use the same path.
 3. Apply the user's display rules. Reuse a window, open a split, show a floating preview or delegate externally. Let plugins supply defaults.
 4. Preserve a return location and reject stale actions if the target changed.
 
-The following Lua sketches describe the intended boundary. These functions are not registered today.
+Use [display rules](ui.md#nested-panes-and-display-rules) to place resources in the bundled workspace. This plugin groups reports with reviews and Goals unless the caller explicitly asks for a split or an overlay.
 
 ```lua
-naive.open("github://fedeya/naive/pull/42")
-
-naive.display.register("github.pull_request", function(resource)
-  return { split = "right", width = "45%", reuse = true }
+local remove = naive.display.register(function(request)
+  if request.uri:match("^report://") and not request.split and not request.overlay then
+    return { group = "context", direction = "right" }
+  end
 end)
 ```
 

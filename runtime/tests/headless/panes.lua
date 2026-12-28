@@ -41,7 +41,7 @@ app:lua([[
   tree:register(function(req)
     assert(req.session==1 and req.source.group=="chat" and req.kind=="sample")
     table.insert(calls,req.uri)
-    return {group="context",size=45,min_width=20,collapse_below=24,min_height=4}
+    return {group="context",size=45,min_width=24,collapse_below=24,min_height=4}
   end)
   naive.keymap.set("n","Q",function() open(goal) end)
   naive.keymap.set("n","W",function() open(b,"right") end)
@@ -127,7 +127,8 @@ check([[assert(active()==pair.children[2].key)]])
 app:resize(126, 22)
 assert(width("chat") == 76)
 app:drag(76, 6, 50, 6)
-app:click(61, 0)
+assert(app:screen():find("│  PR #141    Goal    PR #155", 1, true), app:screen())
+app:click(64, 0)
 check([[
   assert(context.active==2 and naive.windows.current().resource==goal)
   assert(naive.windows.find{group="chat"}.id==chat.id and naive.sessions.draft(1)=="Keep this draft")
@@ -166,7 +167,7 @@ check([[
 ]])
 assert(width("left1") == 73)
 check([[assert(active()=="left1" and tree:group("right").active==2); tree:swap("pair")]])
-assert(width("right2") == 73)
+assert(width("right2") == 52 and width("left1") == 73)
 check([[
   local json=naive.json
   local state=json.decode(json.encode(tree:save()))

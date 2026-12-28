@@ -1937,7 +1937,7 @@ fn restart_keeps_an_unmounted_tab_without_initial_state_across_two_restarts() {
 
 fn check_grouped_restart(twice: bool) {
     let source = r#"
-        naive.tabs.register(function(req)
+        naive.display.register(function(req)
           if req.uri:match("^reports:") then return {group="reports"} end
         end)
         naive.resources.register("reports", {

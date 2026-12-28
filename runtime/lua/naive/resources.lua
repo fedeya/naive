@@ -1,4 +1,5 @@
 return function(lent, request, layout)
+  local workspace
   local M, ui, windows = {}, naive.ui, naive.windows
   local events = require("naive.events")
   local specs = setmetatable({}, { __mode = "k" })
@@ -100,7 +101,7 @@ return function(lent, request, layout)
   end
   local tracked = setmetatable({}, { __mode = "v" })
   local function snapshot(win)
-    if naive.tabs and naive.tabs.bundled() then naive.tabs.decorate(win) end
+    if naive.tabs and naive.tabs.bundled() then workspace.decorate(win) end
     local view = views[win.id]
     win.uri = win.resource.uri
     win.state = view and view.state
@@ -162,7 +163,7 @@ return function(lent, request, layout)
 
   function windows.close(id)
     layout(function()
-      if not naive.tabs.bundled() or not naive.tabs.close_window(id) then naive.notify("Only one window") end
+      if not naive.tabs.bundled() or not workspace.close_window(id) then naive.notify("Only one window") end
     end)
   end
 
@@ -228,8 +229,18 @@ return function(lent, request, layout)
   function windows.place(id, opts)
     local mode = assert(placement(opts), "expected a placement")
     layout(function()
-      assert(naive.tabs.bundled() and naive.tabs.place(id, mode), "No sibling to move beside")
+      local win, tree = windows.get(id), naive.tabs.tree()
+      assert(win and naive.tabs.bundled() and tree and tree:place(win.group, mode), "No sibling to move beside")
     end)
+  end
+
+  function windows.move(mode)
+    assert(mode == "right" or mode == "down" or mode == "float" or mode == "tab", "invalid window move")
+    local win, tree = windows.current(), naive.tabs.tree()
+    if not win or not naive.tabs.bundled() or not tree or not tree:get(win.group) then
+      return naive.notify("Focus a workspace window")
+    end
+    if not tree:place(win.group, mode) then naive.notify("No sibling to move beside") end
   end
 
   function windows.open(resource, opts)
@@ -248,7 +259,7 @@ return function(lent, request, layout)
       if win then return windows.focus(win.id) end
     end
     layout(function()
-      assert(naive.tabs.bundled() and naive.tabs.open(resource, opts, primary), "Layout does not accept new windows")
+      assert(naive.tabs.bundled() and workspace.open(resource, opts, primary), "Layout does not accept new windows")
     end)
   end
 
@@ -296,7 +307,7 @@ return function(lent, request, layout)
   end
 
   function M._prepare(win)
-    if naive.tabs and naive.tabs.bundled() then naive.tabs.decorate(win) end
+    if naive.tabs and naive.tabs.bundled() then workspace.decorate(win) end
     local pane = tracked[win.group]
     local view = attach(win.id, win.resource, pane and pane.initial)
     if pane then
@@ -326,5 +337,6 @@ return function(lent, request, layout)
 
   M.register("anonymous", { open = function(uri) return anonymous[uri] end })
   require("naive.native_resources")(M)
-  return M
+  if naive.role ~= "daemon" then workspace = require("naive.tabpages") end
+  return M, workspace
 end

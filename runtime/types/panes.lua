@@ -5,7 +5,7 @@
 ---@field title? string
 ---@field min_width? integer
 ---@field min_height? integer
----@field collapse_below? integer
+---@field collapse_below? integer Minimum width of the nearest enclosing split, including inactive tabs.
 ---@field reveal? boolean
 ---@field follow? boolean
 ---@field projection? Naive.TranscriptProjection
@@ -68,6 +68,7 @@
 ---@field open fun(self: Naive.PaneTree, resource: Naive.WindowResource, opts?: Naive.PanePlacement): Naive.Pane
 ---@field split fun(self: Naive.PaneTree, target: string, subtree: Naive.Pane, opts?: Naive.PanePlacement): Naive.Pane
 ---@field overlay fun(self: Naive.PaneTree, target: string, subtree: Naive.Pane): Naive.Pane
+---@field place fun(self: Naive.PaneTree, key: string, mode: "right"|"down"|"float"|"maximized"|"tab"): boolean Reposition a live pane. Returns false without a suitable target.
 ---@field move fun(self: Naive.PaneTree, key: string, opts: Naive.PanePlacement): Naive.Pane
 ---@field focus fun(self: Naive.PaneTree, key: string): Naive.Pane?
 ---@field set_resource fun(self: Naive.PaneTree, key: string, resource: Naive.WindowResource, opts?: Naive.PaneView)
