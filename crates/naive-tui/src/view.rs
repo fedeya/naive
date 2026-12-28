@@ -136,6 +136,7 @@ pub fn render(
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance, &hits) {
         hits = Hits {
             dialog: Some(dialog),
+            redraw_at: hits.redraw_at,
             ..Hits::default()
         };
     } else {
