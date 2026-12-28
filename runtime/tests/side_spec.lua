@@ -37,7 +37,7 @@ local function fixture()
   end
   naive.sessions.turns = function(_, opts)
     if opts.last then
-      return { { uuid = "latest", index = parent.loaded_turns } }
+      return { { uuid = "latest", index = parent.loaded_turns, accepted = true } }
     end
     if parent.loaded_turns == 1 then
       return { { uuid = "latest", index = 1 } }

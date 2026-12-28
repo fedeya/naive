@@ -98,8 +98,8 @@ The bundled plugins save these kinds:
 | Kind | From | To |
 | --- | --- | --- |
 | `delegated` | The turn that called `delegate_task` | The first turn of the task |
-| `spawned` | The turn that called `create_session`, or the latest one before `/spawn` | The first turn of the new session |
-| `branched` | The latest turn before `/side` | The first turn of the side chat |
+| `spawned` | The turn that called `create_session`, or the latest accepted one before `/spawn` | The first turn of the new session |
+| `branched` | The latest accepted turn before `/side` | The first turn of the side chat |
 | `reported` | The last turn of a task | The turn that received its result |
 | `messaged` | The turn that called `send_message` | The turn that received the message |
 

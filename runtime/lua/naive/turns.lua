@@ -1,27 +1,38 @@
 local M = {}
 
+---The latest loaded turn that matches, without its items.
+---@param id Naive.SessionId
+---@param matches fun(turn: Naive.Turn): boolean
+---@return Naive.Turn?
+function M.latest(id, matches)
+  local through
+  while through ~= 0 do
+    local turn = (naive.sessions.turns(id, { last = 1, through = through, items = 0 }) or {})[1]
+    if not turn or matches(turn) then
+      return turn
+    end
+    through = turn.index - 1
+  end
+end
+
 ---Find a loaded turn, such as the one of an event whose session may already be
----in a later turn. Starts from the latest.
+---in a later turn.
 ---@param id Naive.SessionId
 ---@param uuid string
 ---@param opts? {items?: integer, output?: boolean}
 ---@return Naive.Turn?
 function M.find(id, uuid, opts)
-  local through
-  while through ~= 0 do
-    local turn = (naive.sessions.turns(id, { last = 1, through = through, items = 0 }) or {})[1]
-    if not turn then
-      return
-    end
-    if turn.uuid == uuid then
-      local query = { last = 1, through = turn.index }
-      for key, value in pairs(opts or {}) do
-        query[key] = value
-      end
-      return naive.sessions.turns(id, query)[1]
-    end
-    through = turn.index - 1
+  local turn = M.latest(id, function(turn)
+    return turn.uuid == uuid
+  end)
+  if not turn then
+    return
   end
+  local query = { last = 1, through = turn.index }
+  for key, value in pairs(opts or {}) do
+    query[key] = value
+  end
+  return naive.sessions.turns(id, query)[1]
 end
 
 ---Move the transcript of the active session to a saved turn, loading older

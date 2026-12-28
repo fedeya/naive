@@ -1,18 +1,22 @@
+local turns = require("naive.turns")
+
 local M = {}
 
 local source = "naive:source"
 
----Remember the latest turn of a session as the source of a new one. The link
----waits in the new session, across restarts, until its first turn is saved.
+---Remember the latest accepted turn of a session as the source of a new one. A
+---turn still being sent is not saved yet, and never will be if that fails. The
+---link waits in the new session, across restarts, until its first turn is saved.
 ---@param id Naive.SessionId
 ---@param kind string Relation kind.
 ---@param links? table<string, string>
 ---@return table<string, string>
 function M.links(id, kind, links)
   links = links or {}
-  local turns = naive.sessions.turns(id, { last = 1, items = 0 })
-  local turn = turns and turns[1]
-  if turn and turn.uuid then
+  local turn = turns.latest(id, function(turn)
+    return turn.accepted
+  end)
+  if turn then
     links[source] = kind .. ":" .. turn.uuid
   end
   return links
