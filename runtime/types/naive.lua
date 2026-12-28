@@ -308,8 +308,7 @@
 ---@field text? string Supply text, spans or media.
 ---@field spans? Naive.DocumentSpan[] Concatenated source with inline styles.
 ---@field prefix? Naive.Span|Naive.Span[] Decoration before the first display row.
----@field continuation? Naive.Span|Naive.Span[] Hanging indent on wrapped rows. Must match prefix width when paired.
----@field hang? Naive.Span|Naive.Span[] Extra hanging indent after a paired text gutter.
+---@field continuation? Naive.Span|Naive.Span[] Decoration of independent width on wrapped rows. Defaults to spaces matching the prefix.
 ---@field fill? Naive.Span One cell repeated across an empty line.
 ---@field style? Naive.Style
 

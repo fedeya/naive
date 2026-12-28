@@ -42,7 +42,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
             if row.decorative_prefix() {
                 prefix.push(span(part));
             } else {
-                for (source, display) in TextRow::markers(part) {
+                for (source, display) in row.markers(part) {
                     let start = marker.len();
                     marker.push_str(source);
                     if let Some(shown) = display {
@@ -84,12 +84,6 @@ fn line(index: usize, row: TextRow) -> SourceLine {
             a
         })
         .collect();
-    let mut continuation: Vec<_> = continuation.into_iter().collect();
-    let hang = if prefix.is_empty() {
-        std::mem::take(&mut continuation)
-    } else {
-        vec![]
-    };
     SourceLine {
         id: (index + 1).to_string(),
         text,
@@ -98,8 +92,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         background: row.background.map(String::from),
         words: row.background.map(|_| false),
         padding: row.background.is_some(),
-        continuation,
-        hang,
+        continuation: continuation.into_iter().collect(),
         actions,
         spans,
         fill: row.rule.then(|| Span {
@@ -537,6 +530,11 @@ mod tests {
                 .flat_map(|r| &r.spans)
                 .any(|s| s.text.contains('◦') && !s.style.is_empty())
         );
+        let ordered = build("10. [x] first\n11. [ ] second", 40)?;
+        assert_eq!(ordered.rows[0].text, "☑ first");
+        assert_eq!(ordered.source.text(0), "10. [x] first");
+        assert_eq!(ordered.source.text(1), "11. [ ] second");
+        assert_eq!(ordered.source.cells(0)[0], (0..1, 0..7));
         let nested = build("> - [x] [first](a) [second](b)", 10)?;
         assert_eq!(nested.source.text(0), "> - [x] first second");
         assert_eq!(nested.rows[0].text, "▎ ☑ first ");

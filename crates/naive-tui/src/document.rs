@@ -27,7 +27,7 @@ pub fn draw(
         let mut band = Rect::new(rect.x - row.extend, rect.y, rect.width + row.extend * 2, 1);
         if row.background_start > 0 {
             band.x = rect.x + row.background_start;
-            band.width = rect.width - row.background_start;
+            band.width = rect.width - row.background_start + row.extend;
         }
         frame.render_widget(Block::new().bg(bg), band);
         frame.render_widget(palette.line(&row.line.spans), rect);

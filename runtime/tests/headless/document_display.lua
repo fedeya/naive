@@ -131,3 +131,30 @@ app:lua([[
   end)
 ]])
 find("• Item")
+
+app:lua([[
+  doc:replace({{id="code",lines={{id="row",text=("a"):rep(50),prefix={text=" │ "},
+    continuation={text=" │   "},padding=true,background="code"}}}})
+  ui.root(function()
+    return ui.document {key="report",buffer=doc,margin=2,decorate=function() return {extend=2} end}
+  end)
+]])
+local code = app:lua("=ui.highlight.get('code').bg"):match("#%x+")
+assert(code and cell(4, 0) ~= code and cell(5, 0) == code and cell(39, 0) == code, app:screen())
+assert(cell(6, 1) ~= code and cell(7, 1) == code and cell(39, 1) == code, app:screen())
+press("ggyy", ("a"):rep(50))
+app:lua([[
+  doc:replace({{id="code",lines={{id="row",text=("b"):rep(50),prefix={text=" │   "},
+    continuation={text=" │ "},padding=true,background="code"}}}})
+]])
+app:feed("gg0j")
+at(31)
+app:feed("k")
+at(0)
+app:lua([[
+  local row = ui.markdown("10. [x] Done",nil,{logical=true})[1]
+  doc:replace({{id="task",lines={{id="row",spans=row}}}})
+]])
+find("☑ Done")
+press("ggyy", "10. [x] Done")
+press("0vy", "10. [x]")

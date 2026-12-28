@@ -35,6 +35,32 @@ fn blank(n: usize) -> Span {
         ..Default::default()
     }
 }
+fn decorate(spans: &mut Vec<Span>, decoration: &[Span], mut room: usize) {
+    for span in decoration {
+        let width = span.text.width();
+        if width > room {
+            let mut clipped = span.clone();
+            for (i, glyph) in span.text.grapheme_indices(true) {
+                if glyph.width() > room {
+                    clipped.text.truncate(i);
+                    break;
+                }
+                room -= glyph.width();
+            }
+            spans.push(clipped);
+            break;
+        }
+        spans.push(span.clone());
+        room -= width;
+        if room == 0 {
+            break;
+        }
+    }
+    if room > 0 {
+        spans.push(blank(room))
+    }
+}
+
 type PreparedWidth = (usize, Arc<Document>, Arc<[Row]>);
 pub(super) struct Ready {
     width: usize,
@@ -226,14 +252,18 @@ impl Part {
             } else {
                 gutter
             };
-            let inset = Some(store::width(&l.prefix))
-                .filter(|&n| n < width - gutter)
-                .unwrap_or(0);
+            let available = width - gutter;
+            let first_inset = store::width(&l.prefix).min(available - 1);
             let words = l.words.unwrap_or(item.words);
-            let padding = usize::from(l.padding && width - gutter - inset > 2);
-            let room = width - gutter - inset - 2 * padding;
-            let hang = store::width(&l.hang);
-            let hang = if hang < room { hang } else { 0 };
+            let padding = usize::from(l.padding && available - first_inset > 2);
+            let available = available - 2 * padding;
+            let rest_inset = if l.continuation.is_empty() {
+                first_inset
+            } else {
+                store::width(&l.continuation).min(available - 1)
+            };
+            let room = available - first_inset;
+            let rest_room = available - rest_inset;
             let wrap = |doc: &mut Document, text: &str, width, words| {
                 let count = l
                     .replacements
@@ -241,7 +271,7 @@ impl Part {
                 doc.append_display(
                     text.into(),
                     width,
-                    width.saturating_sub(hang).max(1),
+                    rest_room,
                     words,
                     &l.replacements[..count],
                 )
@@ -297,18 +327,14 @@ impl Part {
                             .unwrap_or_else(|| blank(gutter)),
                     );
                 }
-                let indent = gutter + inset + padding + if byte == 0 { 0 } else { hang };
+                let (inset, decoration) = if byte == 0 {
+                    (first_inset, &l.prefix)
+                } else {
+                    (rest_inset, &l.continuation)
+                };
+                let indent = gutter + inset + padding;
                 if inset > 0 {
-                    if byte == 0 {
-                        spans.extend_from_slice(&l.prefix)
-                    } else if l.continuation.is_empty() {
-                        spans.push(blank(inset))
-                    } else {
-                        spans.extend_from_slice(&l.continuation)
-                    }
-                }
-                if byte > 0 && hang > 0 {
-                    spans.extend_from_slice(&l.hang)
+                    decorate(&mut spans, decoration, inset);
                 }
                 if padding > 0 {
                     spans.push(blank(padding));
@@ -368,11 +394,7 @@ impl Part {
                     byte,
                     text: display,
                     indent,
-                    background_start: if l.padding && inset > 0 {
-                        gutter + inset
-                    } else {
-                        0
-                    },
+                    background_start: if l.padding { gutter + inset } else { 0 },
                     spans,
                     preview: suffix.is_some(),
                     row_index: None,

@@ -79,6 +79,7 @@ pub struct TextRow {
     pub heading: Option<u8>,
     /// Leading columns added by the layout, such as line numbers.
     pub inset: usize,
+    ordered_task: Option<Box<str>>,
     /// A horizontal separator sized by the reader.
     pub rule: bool,
     /// Columns where a tab of the source became `TAB`.
@@ -362,15 +363,18 @@ impl TextRow {
     }
 
     /// Split a styled piece of a Markdown inset into source and optional display.
-    pub fn markers(mut part: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
+    pub fn markers<'a>(
+        &'a self,
+        mut part: &'a str,
+    ) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
         std::iter::from_fn(move || {
             if part.is_empty() {
                 return None;
             }
             let marker = |c| match c {
                 '•' | '◦' | '▪' => Some("-"),
-                '☑' => Some("- [x]"),
-                '☐' => Some("- [ ]"),
+                '☑' => Some(self.ordered_task.as_deref().unwrap_or("- [x]")),
+                '☐' => Some(self.ordered_task.as_deref().unwrap_or("- [ ]")),
                 '▎' => Some(">"),
                 _ => None,
             };

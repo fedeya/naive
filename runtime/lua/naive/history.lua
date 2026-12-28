@@ -476,16 +476,23 @@ local function diagnostic(err)
 end
 
 local function prepend(line, first, rest)
-  if not line.prefix and line.continuation then
-    line.hang, line.continuation = line.continuation, nil
-  end
   local prefix = line.prefix or {}
-  table.insert(prefix, 1, first)
-  line.prefix = prefix
+  if prefix.text then
+    prefix = { prefix }
+  end
   local continuation = line.continuation or {}
   if continuation.text then
     continuation = { continuation }
   end
+  if #continuation == 0 and #prefix > 0 then
+    local width = 0
+    for _, span in ipairs(prefix) do
+      width = width + naive.str.width(span.display or span.text)
+    end
+    continuation = { ui.span((" "):rep(width)) }
+  end
+  table.insert(prefix, 1, first)
+  line.prefix = prefix
   table.insert(continuation, 1, rest)
   line.continuation = continuation
 end

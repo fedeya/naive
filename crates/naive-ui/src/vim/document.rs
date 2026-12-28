@@ -11,7 +11,7 @@ pub(super) struct Line {
     base: usize,
     text: Arc<String>,
     media: Option<Arc<str>>,
-    hang: usize,
+    insets: [usize; 2],
     stops: Vec<(usize, usize)>,
 }
 
@@ -233,7 +233,7 @@ impl Source for Document {
                                 .map_or(0, |(cols, _)| cols.start)
                         } else {
                             let l = self.line(i);
-                            l.col(i) - l.col(origin) + if origin > l.base { l.hang } else { 0 }
+                            l.col(i) - l.col(origin) + l.insets[usize::from(origin > l.base)]
                         }
                     },
                     |g| g.1,
@@ -255,8 +255,8 @@ impl Source for Document {
                     }
                     let r = self.range(next);
                     let l = self.line(r.start);
-                    let hang = if r.start > l.base { l.hang } else { 0 };
-                    l.at(l.col(r.start) + col.saturating_sub(hang))
+                    let inset = l.insets[usize::from(r.start > l.base)];
+                    l.at(l.col(r.start) + col.saturating_sub(inset))
                         .min(self.before(r.end).max(r.start))
                 } else {
                     self.normal(self.logical(next).at(col))
@@ -449,7 +449,7 @@ impl Document {
             base,
             text: Arc::new(text),
             media: None,
-            hang: first.saturating_sub(rest),
+            insets: [rest.saturating_sub(first), first.saturating_sub(rest)],
             stops,
         });
         self.line_count = self.lines.len();
@@ -545,7 +545,7 @@ impl Document {
             text: Arc::new(text),
             stops,
             media: None,
-            hang: 0,
+            insets: [0; 2],
         });
         self.line_count = self.lines.len();
         self.row_count = self.rows.len();
@@ -617,7 +617,7 @@ impl Document {
             base,
             text: Arc::default(),
             media: Some(alt),
-            hang: 0,
+            insets: [0; 2],
             stops: vec![(base, 0)],
         });
         self.line_count = self.lines.len();
@@ -646,7 +646,7 @@ impl Document {
             base,
             text: Arc::clone(&line.text),
             media: line.media.clone(),
-            hang: line.hang,
+            insets: line.insets,
             stops: line
                 .stops
                 .iter()

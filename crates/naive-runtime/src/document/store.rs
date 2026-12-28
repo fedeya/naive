@@ -74,7 +74,6 @@ pub(super) struct SourceLine {
     pub version: Option<Version>,
     pub prefix: Vec<Span>,
     pub continuation: Vec<Span>,
-    pub hang: Vec<Span>,
     pub fill: Option<Span>,
 }
 
@@ -359,24 +358,13 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         {
             return Err(Error::runtime("media prefix exceeds its column"));
         }
-        let mut continuation = decoration(row.get("continuation")?)?;
-        let mut hang = decoration(row.get("hang")?)?;
+        let continuation = decoration(row.get("continuation")?)?;
         let fill = part(&row, "fill")?;
         if media
             .as_ref()
             .is_some_and(|spec| width(&continuation) > spec.column)
         {
             return Err(Error::runtime("media continuation exceeds its column"));
-        }
-        if !continuation.is_empty() && !prefix.is_empty() && width(&continuation) != width(&prefix)
-        {
-            return Err(Error::runtime("expected equal prefix widths"));
-        }
-        if !hang.is_empty() && (media.is_some() || prefix.is_empty()) {
-            return Err(Error::runtime("use hang only with a text prefix"));
-        }
-        if media.is_none() && prefix.is_empty() {
-            hang = std::mem::take(&mut continuation);
         }
         if fill
             .as_ref()
@@ -393,7 +381,6 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             version,
             prefix,
             continuation,
-            hang,
             fill,
             ..content
         });
@@ -743,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn continuation_spans_match_the_total_prefix_width() -> Result<()> {
+    fn continuation_spans_keep_their_own_width_and_style() -> Result<()> {
         let lua = Lua::new();
         let input: Table = lua.load(r#"return {id="a",lines={{id="b",text="wrap",
             prefix={text="界"},continuation={{text="│",style="muted"},{text="▎",style="warning"}}}}}"#).eval()?;
@@ -752,8 +739,25 @@ mod tests {
         assert_eq!(rest[0].style, "muted");
         assert_eq!(rest[1].style, "warning");
         let row: Table = input.get::<Table>("lines")?.get(1)?;
-        row.get::<Table>("prefix")?.set("text", "x")?;
-        assert!(parse(input, None).is_err());
+        for (prefix, first, rest) in [("x", 1, 2), ("abc", 3, 2), ("", 0, 2)] {
+            row.get::<Table>("prefix")?.set("text", prefix)?;
+            row.set("text", "abcdefghij")?;
+            let item = parse(input.clone(), None)?;
+            let part = layout::Part::build(&item, 6, false, false, None, None)?;
+            assert_eq!(part.rows[0].indent, first);
+            assert_eq!(part.rows[1].byte, 6 - first);
+            assert_eq!(part.rows[1].indent, rest);
+            assert_eq!(part.rows[1].text.len(), 6 - rest);
+        }
+        row.set(
+            "continuation",
+            lua.load(r#"return {text="│   "}"#).eval::<Table>()?,
+        )?;
+        let item = parse(input, None)?;
+        let part = layout::Part::build(&item, 3, false, false, None, None)?;
+        assert_eq!(part.rows[1].indent, 2);
+        assert_eq!(part.rows[1].text, "d");
+        assert_eq!(part.rows[1].spans[0].text, "│ ");
         Ok(())
     }
 

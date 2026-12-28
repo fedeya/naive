@@ -1313,7 +1313,7 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
                 if let Some(prefix) = &prefix {
                     push(prefix, &text[..cut], None, None)?;
                 } else {
-                    for (source, display) in naive_ui::TextRow::markers(&text[..cut]) {
+                    for (source, display) in row.markers(&text[..cut]) {
                         push(&line, source, display, None)?;
                     }
                 }
