@@ -451,3 +451,55 @@ t.it("leaves split keys alone for ordinary selectors", function(app)
   end
   assert(app:dialog())
 end)
+
+t.it("history ignores stale results after edits and close and loads to the selected offset", function()
+  local callbacks, timer, filter, choose, visible = {}
+  local sessions = {
+    { id = 1, uuid = "here", root = "/here", active = true },
+    { id = 2, uuid = "there", root = "/there", project = "Other", title = "Plan", loaded_turns = 1, has_older = true },
+  }
+  naive.sessions.list = t.session_list(sessions)
+  naive.defer = function(_, fn) timer = fn end
+  naive.cancel_timer = function(fn) if fn == timer then timer = nil end end
+  naive.sessions.search = function(text, _, done) callbacks[text] = done end
+  naive.ui.select = function(source, opts, done)
+    filter, choose = opts.filter, done
+    source(function(rows) visible = rows end)
+  end
+  local hit = { session = 2, uuid = "there", snippet = "New\ntext", offset = 4 }
+  local function search(text)
+    t.eq({}, filter(visible, text))
+    timer()
+    return callbacks[text]
+  end
+  local open = require("naive.pickers").search
+  open()
+  local old, new = search("old"), search("new")
+  new({ matches = { hit } })
+  old({ matches = {} })
+  t.eq("Plan · Other", visible[1].label)
+  t.eq("New text", visible[1].snippet)
+  local late = search("late")
+  choose(nil)
+  late({ matches = {} })
+  t.eq(hit, visible[1])
+  open()
+  search("text")({ matches = { hit } })
+  local jumped
+  naive.sessions.focus = function(id)
+    t.eq(2, id)
+    sessions[1].active, sessions[2].active = false, true
+  end
+  naive.sessions.load = function(_, done) done() end
+  naive.sessions.load_older = function(id, count, done)
+    t.eq(2, id)
+    t.eq(4, count)
+    sessions[2].loaded_turns = 6
+    done(true)
+  end
+  naive.windows.set_turn = function(index) jumped = index end
+  choose(visible[1])
+  timer()
+  timer()
+  t.eq(2, jumped)
+end)

@@ -310,6 +310,7 @@ pub enum ClientRequest {
     /// The daemon tracks a separate cursor for each subscription.
     LoadOlder(Uuid),
     SyncHistory(Uuid),
+    SearchTurns(naive_core::TurnSearch),
     /// Acknowledge only the completed_at value the reader has seen.
     MarkRead {
         session: Uuid,
@@ -450,6 +451,7 @@ pub enum DaemonReply {
     },
     Ok,
     HistorySynced(usize),
+    SearchResults(naive_core::SearchPage),
     SessionCreated(Uuid),
     SessionSnapshot(SessionSnapshot),
     Older {

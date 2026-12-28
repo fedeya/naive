@@ -107,6 +107,88 @@ function M.new_session(backend, options, path, host)
   end, hosts)
 end
 
+local function open_hit(hit)
+  local id = hit.session
+  naive.sessions.focus(id)
+  local function locate()
+    local active = naive.sessions.list({ active = true })[1]
+    if not active or active.uuid ~= hit.uuid then return end
+    local index = active.loaded_turns - hit.offset
+    if index > 0 then
+      naive.windows.set_turn(index)
+    elseif active.has_older then
+      naive.sessions.load_older(id, math.min(32, 1 - index), function(changed)
+        if changed then naive.defer(16, locate) end
+      end)
+    end
+  end
+  naive.sessions.load(id, function() naive.defer(16, locate) end)
+end
+
+function M.search()
+  local current = naive.sessions.list({ active = true })[1]
+  local query, generation, publish = "", 0, nil
+  local opts = {
+    preset = "dropdown", prompt = "Saved turns", action = "open",
+    placeholder = "Search prompts and replies…", expanded = true, search_detail = true,
+    empty = "Type to search local history.",
+    format_item = function(hit) return hit.label, hit.snippet end,
+  }
+  local function search()
+    local request = generation
+    naive.sessions.search(query, { limit = 100 }, function(page, reason)
+      if request ~= generation then return end
+      local rows, labels, activity = {}, {}, {}
+      for _, hit in ipairs(page and page.matches or {}) do
+        if hit.session then
+          local label = labels[hit.session]
+          if not label then
+            local s = naive.sessions.list({ id = hit.session })[1]
+            if s and s.uuid == hit.uuid then
+              label = conversation.title(s)
+              if not current or s.root ~= current.root then label = label .. " · " .. s.project end
+              labels[hit.session] = label
+              activity[hit.session] = s.updated_at
+            end
+          end
+          if label then
+            hit.label = label
+            hit.snippet = hit.snippet:gsub("%s+", " ")
+            rows[#rows + 1] = hit
+          end
+        end
+      end
+      table.sort(rows, function(a, b)
+        if a.session == b.session then return a.offset < b.offset end
+        if activity[a.session] == activity[b.session] then return a.session > b.session end
+        return activity[a.session] > activity[b.session]
+      end)
+      opts.empty = reason or "No matching turns."
+      publish(rows)
+    end)
+  end
+  opts.filter = function(items, text)
+    if query == text then return items end
+    query, generation = text, generation + 1
+    naive.cancel_timer(search)
+    if text:find("%S") then
+      opts.empty = "Searching…"
+      naive.defer(100, search)
+    else
+      opts.empty = "Type to search local history."
+    end
+    return {}
+  end
+  naive.ui.select(function(done)
+    publish = done
+    done({})
+  end, opts, function(hit)
+    generation = generation + 1
+    naive.cancel_timer(search)
+    if hit then open_hit(hit) end
+  end)
+end
+
 function M.sessions()
   local sessions = naive.sessions.list()
   if #sessions == 0 then return naive.notify("No sessions yet") end

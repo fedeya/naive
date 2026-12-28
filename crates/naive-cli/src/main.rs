@@ -536,6 +536,9 @@ async fn event_loop(
             Effect::Connect(name, _) => {
                 agents.connect(&name);
             }
+            Effect::Search(token, query) => {
+                jobs.spawn(saves.search(token, query));
+            }
             Effect::Backfill(id) => {
                 if let Some(result) = imports.backfill(app, &saves, &loads, id) {
                     msg = result;

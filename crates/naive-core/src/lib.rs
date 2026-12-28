@@ -113,6 +113,31 @@ impl HistoryCursor {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnSearch {
+    pub query: String,
+    pub sessions: Option<Vec<Uuid>>,
+    pub limit: usize,
+    pub offset: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchHit {
+    pub uuid: Uuid,
+    pub turn_uuid: Uuid,
+    pub seq: i64,
+    pub offset: i64,
+    pub snippet: String,
+    pub match_in: String,
+    pub history_complete: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchPage {
+    pub matches: Vec<SearchHit>,
+    pub has_more: bool,
+}
+
 pub struct StoredPage {
     pub join_index: Option<usize>,
     pub recovered: Option<(usize, i64)>,

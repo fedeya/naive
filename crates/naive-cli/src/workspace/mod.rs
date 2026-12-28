@@ -150,6 +150,7 @@ pub struct Hub {
     locked: HashSet<Uuid>,
     providers: HashMap<String, Provider>,
     pending: HashMap<(u64, Uuid), PendingHistory>,
+    searches: HashMap<Uuid, (u64, u64)>,
     syncing: HashMap<SessionId, (u64, u64)>,
     sync_reply: Option<(u64, u64, Answer)>,
     runs: HashSet<RunId>,
@@ -175,6 +176,7 @@ impl Hub {
             locked: Default::default(),
             providers: Default::default(),
             pending: Default::default(),
+            searches: Default::default(),
             syncing: Default::default(),
             sync_reply: None,
             runs: Default::default(),
@@ -234,6 +236,18 @@ impl Hub {
     /// duration that this sets on a finished turn without one.
     pub fn before(&mut self, app: &App, msg: &mut Msg) {
         let (name, caps, options) = match msg {
+            Msg::Searched(token, result) => {
+                if let Some((peer, id)) = self.searches.remove(token)
+                    && let Some(p) = self.peers.get_mut(&peer)
+                {
+                    p.reply(
+                        id,
+                        std::mem::replace(result, Ok(Default::default()))
+                            .map(|page| (R::SearchResults(page), vec![])),
+                    );
+                }
+                return;
+            }
             Msg::HistorySynced(sid, result) => {
                 if matches!(result, Ok(1..)) {
                     let uuid = app.sessions()[sid.index()].uuid;
@@ -255,6 +269,7 @@ impl Hub {
                 return;
             }
             Msg::StorageFailed => {
+                self.searches.clear();
                 self.syncing.clear();
                 return self.broadcast(&E::StorageFailed);
             }
@@ -522,7 +537,7 @@ impl Hub {
                                 control
                                     .map(|p| format!("control:{}", p.display()))
                                     .into_iter()
-                                    .chain(["sync_history".into()])
+                                    .chain(["sync_history".into(), "search_turns".into()])
                                     .collect()
                             },
                             providers: app
@@ -583,6 +598,7 @@ impl Hub {
                     C::Stop { .. }
                     | C::Restart { .. }
                     | C::WindowResult { .. }
+                    | C::SearchTurns(_)
                     | C::SyncHistory(_)
                         if remote =>
                     {
@@ -630,6 +646,18 @@ impl Hub {
                             let result = services::handle(request).await;
                             let _ = tx.send(Input::Done(peer, id, result)).await;
                         });
+                    }
+                    C::SearchTurns(query) => {
+                        if app.storage_failed() {
+                            self.peers
+                                .get_mut(&peer)
+                                .unwrap()
+                                .reply(id, Err("Local history storage is unavailable".into()));
+                        } else {
+                            let token = Uuid::now_v7();
+                            self.searches.insert(token, (peer, id));
+                            runtime.enqueue(Effect::Search(token, query));
+                        }
                     }
                     C::SyncHistory(uuid) => {
                         let result =

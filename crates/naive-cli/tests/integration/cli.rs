@@ -1917,6 +1917,50 @@ with sqlite3.connect("data/naive.db") as db:
     }
 
     #[test]
+    fn search_saved_turns_standalone_and_via_daemon() {
+        for standalone in [true, false] {
+            let agent = Agent::new();
+            fs::write(
+                agent.dir().join("lua/shell.lua"),
+                r#"
+              return { connect = function()
+                return { submit = function(run)
+                  run:started("thread")
+                  run:final("answer", "Archived migration plan")
+                  run:finish("completed")
+                end }
+              end }
+            "#,
+            )
+            .unwrap();
+            let mut client = if standalone {
+                Terminal::with_args(
+                    agent.dir(),
+                    100,
+                    &["--config", "config.lua", "--standalone"],
+                )
+            } else {
+                agent.open()
+            };
+            let mut grid = client.open_project();
+            client.paste("Review storage");
+            client.send("\r");
+            wait_visible(&client, &mut grid, "Archived migration plan");
+            client.send("\x1b");
+            wait_visible(&client, &mut grid, "NORMAL");
+            client.send(":search\r");
+            wait_visible(&client, &mut grid, "Type to search local history");
+            client.paste("missing");
+            wait_visible(&client, &mut grid, "No matching turns");
+            client.send("\x15");
+            client.paste("migr");
+            wait_visible(&client, &mut grid, "1/1");
+            client.send("\r");
+            wait_visible(&client, &mut grid, "NORMAL");
+        }
+    }
+
+    #[test]
     fn sync_refreshes_attached_transcripts_once() {
         let agent = Agent::new();
         fs::write(agent.dir().join("lua/shell.lua"),r#"

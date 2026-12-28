@@ -655,6 +655,8 @@ naive.keymap.set("n", "<C-b>", "<Cmd>panels.left<CR>")
 
 ## Find a session
 
+Use `:search` to find [saved prompts and replies](persistence.md#searching-saved-turns) across local projects. Type word prefixes in any order. The picker groups up to 100 hits by session, with recently active sessions first. Press Enter to open a session and load the matching turn. Results cover the part of each history already archived on this computer.
+
 `<prefix>s` (`:sessions`) lists every session with its status, title and project. `<leader><leader>` (`:smart`) uses the same ranking and appends unopened projects below. Open sessions follow the sidebar's section order across all projects, so **Needs you** comes first even when the project is folded. Within each section, recent activity comes first and tasks stay with their parent. Settled sessions and [hidden subagents](#subagents-in-the-sidebar) come last. Type words from the title or the project in any order to rank matches.
 
 The preview shows the last turns of the highlighted conversation, starting from the end. Replies are [formatted](transcript.md#text-formats) and tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.

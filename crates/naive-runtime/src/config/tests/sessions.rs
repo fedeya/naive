@@ -1766,7 +1766,17 @@ fn pending_history_tools_expire_with_their_callers_turn() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
-    assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
+    let Effect::Search(token, query) = rt.update(&mut app, Msg::Wake).effect else {
+        panic!("expected index search")
+    };
+    assert_eq!(query.sessions, Some(vec![app.sessions()[0].uuid]));
+    assert_eq!(
+        loading(
+            rt.update(&mut app, Msg::Searched(token, Err("unavailable".into())))
+                .effect
+        ),
+        1
+    );
     rt.update(
         &mut app,
         Msg::Agent(AgentEvent::turn(
@@ -2145,4 +2155,49 @@ fn daemon_backfill_dispatches_only_one_page_at_a_time() {
         Effect::None
     );
     assert_eq!(next(&mut rt, &mut app), Effect::Backfill(Some(first)));
+}
+
+#[test]
+fn complete_literal_search_replies_without_loading_the_transcript() {
+    let (mut rt, mut app, _) = restored(2);
+    let caller = app.current().unwrap().id;
+    let target = app.sessions()[0].uuid;
+    app.dispatch(Command::SetDraft {
+        session: caller,
+        text: "search".into(),
+    });
+    assert!(matches!(app.dispatch(Command::Submit), Effect::Agent(_)));
+    let args = serde_json::json!({"query":"old prompt","all_projects":true});
+    let crate::ToolReply::Later(read) = rt
+        .call_tool(&mut app, caller, "search_sessions", args)
+        .unwrap()
+    else {
+        panic!("expected search");
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    let Effect::Search(token, query) = rt.update(&mut app, Msg::Wake).effect else {
+        panic!("expected search")
+    };
+    assert_eq!(query.sessions, Some(vec![target]));
+    let page = naive_client::SearchPage {
+        matches: vec![naive_client::SearchHit {
+            uuid: target,
+            turn_uuid: naive_client::Uuid::now_v7(),
+            seq: -43,
+            offset: 47,
+            match_in: "prompt".into(),
+            snippet: "Old prompt".into(),
+            history_complete: true,
+        }],
+        has_more: false,
+    };
+    assert_eq!(
+        rt.update(&mut app, Msg::Searched(token, Ok(page))).effect,
+        Effect::None
+    );
+    let result = rx.try_recv().unwrap().unwrap();
+    assert_eq!(result["sessions"][0]["offset"], 47);
+    assert_eq!(result["sessions"][0]["snippet"], "Old prompt");
+    assert!(app.sessions()[0].turns.is_empty());
 }
