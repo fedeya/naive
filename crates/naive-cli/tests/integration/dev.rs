@@ -54,7 +54,8 @@ fn input_resize_click_and_replay_share_the_rendered_frame() {
             .iter()
             .any(|w| w["id"] == inspect["focused"])
     );
-    assert!(run(&["keys", "<Esc><leader>s"]).contains("Sessions"));
+    assert!(run(&["keys", "<Esc><leader><leader>"]).contains("Switch"));
+    assert!(run(&["keys", "<Esc><prefix>s"]).contains("Sessions"));
     assert_eq!(run(&["fixture", &saved]), narrow);
     assert_eq!(run(&["reload"]), narrow);
 }

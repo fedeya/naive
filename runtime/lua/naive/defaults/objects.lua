@@ -38,5 +38,5 @@ local function put(before)
   if value then registers.put(value, before, 1) else naive.notify("Empty register") end
 end
 
-map("n", "<leader>yP", function() put(true) end, { desc = "Prepend to draft" })
-map("n", "<leader>yp", function() put(false) end, { desc = "Append to draft" })
+map("n", "gP", function() put(true) end, { desc = "Prepend to draft" })
+map("n", "gp", function() put(false) end, { desc = "Append to draft" })

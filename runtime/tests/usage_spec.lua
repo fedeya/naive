@@ -69,7 +69,7 @@ t.describe("Agent usage", function()
   end)
 
   t.it("closes stdin when limits are unavailable and keeps error details private", function(app)
-    app:feed(" au")
+    app:feed("gau")
     calls.codex.opts.on_stdout({ [[{"id":2,"error":{"message":"private details"}}]] })
     assert(calls.codex.closed and not calls.codex.killed)
     calls.claude.opts.on_stdout({
@@ -87,7 +87,7 @@ t.describe("Agent usage", function()
 
   t.it("isolates failures, retries and ignores replies after refresh and close", function(app)
     app:open("/work/app")
-    app:feed(" au")
+    app:feed("gau")
     calls.codex.finish({ error = "private error" })
     calls.opencode.finish({ code = 0, stdout = "bad json" })
     local text = content(app)

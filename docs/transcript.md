@@ -29,11 +29,11 @@ A successful read starts folded. An image preview can open while the tool is the
 Click an underlined link in an agent reply. Code and other text open in your editor, in a split on the right. Images, PDFs, folders and web links open with the default app on the workspace host. A Markdown label and its displayed URL lead to the same destination. Relative paths start in the session directory.
 
 - **Line.** `src/main.rs:42`, `src/main.rs:42:7` and `src/main.rs#L42` open the file at that position. HTML, RTF and SVG files open in the default app unless the reply cites a line.
-- **Neovim.** Files opened from the same directory share one Neovim, including the one from `<leader>we` or `<leader>e`. Its splits and unsaved changes stay as you left them. If you closed the split, a link brings it back. A Neovim that you started by hand in a shell stays separate.
+- **Neovim.** Files opened from the same directory share one Neovim, including the one from `Ctrl-w e` or `<leader>e`. Its splits and unsaved changes stay as you left them. If you closed the split, a link brings it back. A Neovim that you started by hand in a shell stays separate.
 - **Other editors.** Naive uses `$VISUAL`, then `$EDITOR`, and starts a program per link. Without either, it uses `nvim` if it is installed, or else the default app.
 - **Missing files.** Naive shows `File not found` with the path.
 
-Press `<leader>u` or run `:links` to search the loaded replies in this session, newest first. Each destination and line appears once. Press `Enter` or click a result. The [link plugin](../runtime/lua/naive/links.lua) uses `open` on macOS and `xdg-open` on Linux for the default app.
+Press `gl` or run `:links` to search the loaded replies in this session, newest first. Each destination and line appears once. Press `Enter` or click a result. The [link plugin](../runtime/lua/naive/links.lua) uses `open` on macOS and `xdg-open` on Linux for the default app.
 
 ### Choose the editor
 

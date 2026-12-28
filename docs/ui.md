@@ -288,9 +288,9 @@ With a name, the first three create the directory for your user only. Without on
 
 ## Key preview
 
-Pause after a partial normal-mode mapping or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `Space` shows `w  + Windows` and typing `w` reveals the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
+Pause after a partial normal-mode mapping (including control-chord prefixes such as `Ctrl-w`) or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `g` shows `a  + Agent` and typing `a` reveals the agent commands, while `Ctrl-w` shows the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
 
-The resolver applies the configured leader, remaps and deletions before Lua receives matches. Give callbacks a `desc` and name shared prefixes in `naive.g.which_key_groups`. Group labels apply to one map at a time. For example, name `<prefix>g` and `<leader>g` separately.
+The resolver applies the configured leader, remaps and deletions before Lua receives matches. Give callbacks a `desc` and name shared prefixes in `naive.g.which_key_groups`. Group labels apply to one map at a time. For example, name `<prefix>w` and `<C-w>` separately.
 
 ```lua
 naive.g.which_key_delay = 200 -- milliseconds, defaults to 300. Use 0 for immediate feedback.
@@ -300,7 +300,7 @@ map("n", "<leader>gp", require("naive.pickers").projects, { desc = "Project" })
 map("n", "<leader>gr", require("naive.pickers").requests, { desc = "Request" })
 ```
 
-Use `require("naive.defaults").setup { which_key = false }` to turn off the preview. Supply a function to replace it or wrap the default. The following config hides previews for single-choice prefixes.
+Use `require("naive.defaults").setup { which_key = false }` to turn off the preview, or `{ leader = false }` to clear all bundled `<leader>` mappings while keeping your own. Supply a function to replace or wrap the default preview. The following config hides previews for single-choice prefixes.
 
 ```lua
 local preview = require("naive.components.which_key")
@@ -395,7 +395,7 @@ To experiment on synthetic data, use [preview lua](preview.md#run-lua-in-the-pre
 
 ### Lua commands
 
-Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "<leader>d", { default = true })` keeps `:settle` working.
+Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "gs", { default = true })` keeps `:settle` working.
 
 ```lua
 local function edit_config()
@@ -937,7 +937,7 @@ end)
 - The `yank` event runs as a later action, after the register changes. Use the fields of the event, since another yank can replace the register first. `register` is nil for the unnamed one. `partial` is true if a folded preview hid part of the text. `buffer` is the document, and is absent in a draft.
 - Emit the event yourself after `set` if a custom action should count as a yank. It takes the same fields.
 
-A document is read-only, so `p` and `P` do nothing there by default. They leave the draft and the registers alone and discard the rest of a mapping such as `yypj`. Use `<leader>yp` or `<leader>yP` to send the unnamed register to the draft from any pane. **This changed before the first release.** Earlier builds pasted into the draft.
+A document is read-only, so `p` and `P` do nothing there by default. They leave the draft and the registers alone and discard the rest of a mapping such as `yypj`. Use `gp` or `gP` to send the unnamed register to the draft from any pane. **This changed before the first release.** Earlier builds pasted into the draft.
 
 Both keys dispatch a `put` event for plugins that want an action. This listener brings back pasting into the draft. Map `p` with `{ buffer = buf }` to change a single document instead.
 
@@ -1777,7 +1777,7 @@ Lua owns projections, default keys, actions and clipboard policy. Inbox and Revi
 - Search ignores case unless the text has an uppercase letter. It wraps around the ends and says so. Enter with an empty field repeats the last search. Without a match the cursor stays in place.
 - It covers what the reader shows. A mount with `search_folds`, such as a conversation, also covers the contents of closed folds, except for operators such as `yn`. Matches include wrapped lines, table cells and image labels, and leave out borders, gutters and link addresses that Naive adds. A match has to fit in one logical line and one table cell.
 - Every reader keeps its own last search and highlighted matches, even when two readers share a buffer. Any other cursor movement clears the highlights and `n` brings them back. Esc in Normal mode clears them too, without moving the cursor or the focus. The highlight groups are `search` and `search.current`. `search.bar` colors the row where you type.
-- In a document `n` never answers a request. Use `<leader>an` there. The list of a pending request maps `n` to declining it, as its row says. Outside documents `n` still declines.
+- `n` repeats the last search and never answers a request. Use `gan` to decline from any panel, or press `n` inside the focused request action list.
 
 [`naive.search`](../runtime/lua/naive/search.lua) is a plugin over the following calls. Replace a key globally with `naive.keymap.set`, or bind `require("naive.search").forward`, `backward`, `next` or `previous` elsewhere.
 
@@ -2024,7 +2024,7 @@ The [default component](../runtime/lua/naive/components/requests.lua) shows the 
 
 Approvals use the same card as questions. Click an inline action to respond immediately. When the request or its choices do not fit, click **Review** or press `<leader>r` to see the full request. Commands display as literal text. Each approval has one entry in the pending picker, including when the agent offers a session-wide permission.
 
-The approval dialog starts with no selection. Choose an action with `j` or `k`, the arrows, a number or a click. Press `Enter` or click **Confirm** to respond. `Esc` and `Ctrl-c` leave the request pending and clear the selection. Outside the dialog, `<leader>ay` and `<leader>an` still respond directly to the first request.
+The approval dialog starts with no selection. Choose an action with `j` or `k`, the arrows, a number or a click. Press `Enter` or click **Confirm** to respond. `Esc` and `Ctrl-c` leave the request pending and clear the selection. Outside the dialog, `gay` and `gan` still respond directly to the first request.
 
 The chat shows the current question and a row of clickable answers. Click a choice to answer that page, or click the question or press `<leader>r` to open the questionnaire. If several independent requests are pending, first select a request. The dialog keeps the full question, numbered options and optional text field together.
 
@@ -2191,9 +2191,9 @@ Try `naive --config examples/theme.lua` to see a [compact layout](../examples/th
 
 ### Conversation objects
 
-Try `yia` in a conversation, switch sessions with `<leader><leader>` and press `<leader>yp` to append the answer to the draft. Use `<leader>yP` to prepend. Read-only documents leave `p` and `P` idle unless a plugin handles [put events](#registers).
+Try `yia` in a conversation, switch sessions with `Ctrl-^` (or `<leader><leader>`) and press `gp` to append the answer to the draft. Use `gP` to prepend. Read-only documents leave `p` and `P` idle unless a plugin handles [put events](#registers).
 
-`yy` copies one logical line. `yit` copies the whole turn. `vit` selects the turn for `y`. `yip` copies its prompts, `yia` its assistant messages and `yid` the edit bodies supplied by the backend. `yis` copies all **loaded** turns. Turn and session copies include speaker labels and omit tool output and thinking. A missing object leaves the previous register intact. Registers live in the client until restart. `y` starts a yank, so approvals now use `<leader>ay`.
+`yy` copies one logical line. `yit` copies the whole turn. `vit` selects the turn for `y`. `yip` copies its prompts, `yia` its assistant messages and `yid` the edit bodies supplied by the backend. `yis` copies all **loaded** turns. Turn and session copies include speaker labels and omit tool output and thinking. A missing object leaves the previous register intact. Registers live in the client until restart. `y` starts a yank, so approvals use `gay`.
 
 Use `v`, `V` or `Ctrl-v` for character, line or block selection. Press `o` to swap endpoints. A turn object retains its structured export until the range changes.
 
@@ -2457,7 +2457,7 @@ conversation:after("composer", "project", function(ctx)
 end)
 ```
 
-The [example](../examples/conversation.lua) puts the editor above history and leaves pending approvals below it. Split with `<leader>wv` and switch back with `Ctrl-h`. Both windows show history. Only the window that owns the draft shows the editor, project, queue and approvals.
+The [example](../examples/conversation.lua) puts the editor above history and leaves pending approvals below it. Split with `Ctrl-w v` and switch back with `Ctrl-h`. Both windows show history. Only the window that owns the draft shows the editor, project, queue and approvals.
 
 Each part receives a render context scoped to the window. `ctx.window` is the leaf, `width` and `height` are its size, and `session`, `active` and `draft` refer to its session. `ctx.statusline` says whether the workspace has a status line. The [window renderer](../runtime/lua/naive/defaults/conversation.lua) chooses one draft owner per visible session. Use `ctx.owns_draft` for rows that follow it.
 

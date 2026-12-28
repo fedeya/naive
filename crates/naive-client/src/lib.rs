@@ -14,7 +14,7 @@ pub use commands::WorkspaceCommand;
 pub use float::{
     Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
 };
-pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Keymap, PendingKeys};
+pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Key, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
 pub use net::{HttpHead, HttpResult, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec, UdpSpec};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};

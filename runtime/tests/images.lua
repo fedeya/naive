@@ -415,7 +415,7 @@ for _, width in ipairs({ 120, 50 }) do
       return decode(source)
     end
   ]])
-  saved:feed("<Esc><leader>asDesign<CR>")
+  saved:feed("<Esc>gasDesign<CR>")
   local function wait_for_pixel(previous)
     for _ = 1, 100 do
       saved:wait(10)

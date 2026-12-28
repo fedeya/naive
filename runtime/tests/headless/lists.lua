@@ -49,7 +49,7 @@ app:lua("assert(naive.g.activated and not naive.ui.document_state('results').anc
 
 app:feed("gg2yyp")
 app:lua('assert(naive.sessions.draft(1)=="")')
-app:feed("<leader>yp")
+app:feed("gp")
 app:lua('local draft = naive.sessions.draft(1); assert(draft == "result 1\\n  detail", draft)')
 app:feed("yiz")
 app:lua('assert(select(2, naive.registers.get().text:gsub("result", "")) == 6)')
