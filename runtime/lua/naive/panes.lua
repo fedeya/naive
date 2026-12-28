@@ -244,7 +244,16 @@ function Tree:set_resource(key, resource, opts)
   end
   naive.after_action(function()
     node.resource = resource
-    for _, field in ipairs { "title", "follow", "projection", "render", "min_width", "min_height", "collapse_below", "reveal" } do
+    for _, field in ipairs {
+      "title",
+      "follow",
+      "projection",
+      "render",
+      "min_width",
+      "min_height",
+      "collapse_below",
+      "reveal",
+    } do
       if opts and opts[field] ~= nil then
         node[field] = opts[field]
       end
