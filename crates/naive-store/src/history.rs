@@ -789,17 +789,19 @@ impl Store {
             "SELECT t.native_turn_id,t.prompt,t.origin_json,t.status='running' FROM turns t
              JOIN sessions s ON s.id=t.session_id JOIN conversations c ON c.id=t.conversation_id
              WHERE s.uuid=? AND c.provider=? AND c.native_id=? AND t.seq>0
-             AND t.superseded_at IS NULL ORDER BY t.seq DESC LIMIT ?",
+             AND t.superseded_at IS NULL ORDER BY t.seq DESC",
         )
         .bind(uuid)
         .bind(&conversation.provider)
         .bind(&conversation.native_id)
-        .bind(page.len() as i64 + 1)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
         let mut live = None;
         for (native, prompt, origin, active) in keys {
+            if page.is_empty() {
+                break;
+            }
             let origin = origin
                 .map(|raw| serde_json::from_str(&raw).map(Origin))
                 .transpose()
@@ -813,7 +815,15 @@ impl Store {
                 }
             } else if matched {
                 page.pop();
-            } else {
+            } else if let Some(i) = native.as_ref().and_then(|id| {
+                page.iter()
+                    .rposition(|h| h.native_turn_id.as_ref() == Some(id))
+            }) {
+                page.truncate(i);
+            } else if page
+                .iter()
+                .any(|h| h.matches_prompt(native.as_deref(), &prompt, origin.as_ref()))
+            {
                 break;
             }
         }

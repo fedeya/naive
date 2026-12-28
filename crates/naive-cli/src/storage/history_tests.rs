@@ -832,3 +832,64 @@ async fn overlap_never_jumps_over_an_unrelated_prompt() {
         .unwrap();
     assert_eq!(history, vec![past("same"), past("unrelated")]);
 }
+
+#[tokio::test]
+async fn unmatched_tail_turn_still_trims_earlier_overlapping_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let (id, _) = local
+        .app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                conversation: Some(thread("codex")),
+                background: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    local.saves.queue(&local.app);
+    close(local).await;
+
+    let mut local = open(dir.path()).await.unwrap();
+    let live = LiveTurn::joined(RunId::session(id), thread("codex"), "live".into());
+    let run = local.app.adopt(id, live).unwrap();
+    local.saves.adopted(&local.app);
+    assert!(matches!(
+        local.synced.recv().await,
+        Some(SyncEvent::Committed(_))
+    ));
+    let mut loads = Loads::default();
+    let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
+    page(
+        &mut local,
+        &mut loads,
+        request,
+        &[("codex", None, "old|live", None)],
+    )
+    .await;
+    finish(&mut local, run);
+    for prompt in ["second", "third"] {
+        let run = start(&mut local, id, "codex", prompt).run();
+        finish(&mut local, run);
+    }
+    close(local).await;
+
+    let mut reopened = open(dir.path()).await.unwrap();
+    let request = reopened.app.workspace_mut().load_recent(id, 0).unwrap();
+    page(
+        &mut reopened,
+        &mut loads,
+        request,
+        &[("codex", None, "old|live|second", None)],
+    )
+    .await;
+    let prompts: Vec<_> = reopened.app.sessions()[id.index()]
+        .turns
+        .iter()
+        .map(|t| t.prompt.as_str())
+        .collect();
+    assert_eq!(prompts, ["old", "live", "second", "third"]);
+    close(reopened).await;
+}
