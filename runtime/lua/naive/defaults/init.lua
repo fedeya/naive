@@ -17,6 +17,8 @@ require("naive.clipboard")
 ---@param opts? Naive.Components
 function M.setup(opts)
   opts = opts or {}
+  assert(opts.leader == nil or type(opts.leader) == "boolean", "leader must be a boolean")
+  if opts.leader ~= nil then require("naive.defaults.keymaps").set_leader(opts.leader) end
   ---@type Naive.Components
   local components = {}
   for _, name in ipairs({ "header", "sidebar", "settled", "tabs", "transcript", "queued", "requests", "composer", "statusline", "which_key", "activity" }) do

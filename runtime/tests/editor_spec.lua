@@ -62,7 +62,7 @@ end)
 t.it("shares the project's Neovim with its shortcuts and starts another after it exits", function(app)
   editor.command = "nvim"
   local seen = setup(app, { ["/work/project/a.lua"] = "x" })
-  app:feed(" we")
+  app:feed("<C-w>e")
   t.eq(".", seen.terminals[1].command[4])
   t.eq(true, editor.shared(seen.terminals[1]))
   click(app, "./a.lua and ./a.lua:2")

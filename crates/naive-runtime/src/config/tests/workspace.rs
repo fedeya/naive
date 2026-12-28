@@ -532,7 +532,7 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
             anchor: Some(anchor),
         },
     );
-    key(&mut rt, &mut app, ",wv");
+    key(&mut rt, &mut app, "<C-w>v");
     let views = windows(&mut rt, &mut app, 120, 26);
     assert_eq!(views.len(), 2);
     let (right, bounds) = views[1];
@@ -541,13 +541,13 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     assert_eq!(views[0].1.width + 1 + bounds.width, full.width);
     assert_eq!(app.view_anchor(left, b), Some(anchor));
     assert_eq!(app.view_anchor(right, b), None);
-    key(&mut rt, &mut app, ",w+");
+    key(&mut rt, &mut app, "<C-w>+");
     let wide = windows(&mut rt, &mut app, 120, 26);
     assert!(wide[1].1.width > bounds.width);
-    key(&mut rt, &mut app, ",wx");
+    key(&mut rt, &mut app, "<C-w>x");
     let swapped = windows(&mut rt, &mut app, 120, 26);
     assert_eq!(swapped[0].0, right);
-    key(&mut rt, &mut app, ",ws");
+    key(&mut rt, &mut app, "<C-w>s");
     let three = windows(&mut rt, &mut app, 120, 26);
     assert_eq!(three.len(), 3);
     let bottom = app.panel();
@@ -560,7 +560,7 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
         three.iter().map(|w| w.0).collect::<Vec<_>>()
     );
     assert_eq!(restored[0].1.height + 1 + restored[1].1.height, full.height);
-    key(&mut rt, &mut app, ",wz");
+    key(&mut rt, &mut app, "<C-w>z");
     assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, full)]);
     run(&mut rt, &mut app, Command::Focus(a));
     assert_eq!(windows(&mut rt, &mut app, 120, 26).len(), 1);
@@ -568,14 +568,14 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     run(&mut rt, &mut app, Command::Focus(b));
     assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, full)]);
     assert_eq!(app.panel(), bottom);
-    key(&mut rt, &mut app, ",wz");
+    key(&mut rt, &mut app, "<C-w>z");
     let restored = windows(&mut rt, &mut app, 120, 26);
     assert_eq!(
         restored.iter().map(|w| w.0).collect::<Vec<_>>(),
         three.iter().map(|w| w.0).collect::<Vec<_>>()
     );
     assert_eq!(restored[0].1.height + 1 + restored[1].1.height, full.height);
-    key(&mut rt, &mut app, ",wc");
+    key(&mut rt, &mut app, "<C-w>c");
     assert_eq!(windows(&mut rt, &mut app, 120, 26), swapped);
     assert!(app.panels.get(bottom).is_none());
     run(
@@ -588,10 +588,10 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
         },
     );
     assert_eq!(app.anchor(b), None);
-    key(&mut rt, &mut app, ",wc");
+    key(&mut rt, &mut app, "<C-w>c");
     assert_eq!(windows(&mut rt, &mut app, 120, 26), [(left, full)]);
     assert_eq!(app.saved_state().sessions[b.index()].anchor, Some(anchor));
-    key(&mut rt, &mut app, ",wc");
+    key(&mut rt, &mut app, "<C-w>c");
     assert_eq!(app.notice(), Some("Only one window"));
 }
 
@@ -682,7 +682,7 @@ fn lua_can_inspect_the_focused_window_and_reject_too_small_a_split() {
     let mut app = App::default();
     app.open("/a".into());
     let id = rt.compose(&mut app, 40, 7)[0].id;
-    run(&mut rt, &mut app, window_key(&config.keymap, " ws"));
+    run(&mut rt, &mut app, window_key(&config.keymap, "<C-w>s"));
     assert!(app.notice().unwrap().contains("Not enough space"));
     let panes = rt.compose(&mut app, 100, 20);
     assert_eq!(panes.len(), 1);
@@ -719,7 +719,7 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
             anchor,
         },
     );
-    let open = || window_key(&config.keymap, ",we");
+    let open = || window_key(&config.keymap, "<C-w>e");
     let Effect::Open(request, path) = run(&mut rt, &mut app, open()) else {
         panic!()
     };
@@ -748,14 +748,14 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
     let resource = app.terminals()[0].resource;
     run(&mut rt, &mut app, Command::Normal);
     assert_eq!(app.panel(), id);
-    run(&mut rt, &mut app, window_key(&config.keymap, ",wz"));
+    run(&mut rt, &mut app, window_key(&config.keymap, "<C-w>z"));
     assert!(
         !rt.compose(&mut app, 120, 26)
             .iter()
             .any(|p| p.id == transcript)
     );
     assert_eq!(app.anchor(session), anchor);
-    run(&mut rt, &mut app, window_key(&config.keymap, ",wc"));
+    run(&mut rt, &mut app, window_key(&config.keymap, "<C-w>c"));
     rt.compose(&mut app, 120, 26);
     assert_eq!(app.panel(), transcript);
     assert!(app.panels.get(id).is_none());
@@ -804,7 +804,7 @@ fn terminal_split_rejects_stale_placement_and_retires_hidden_windows_on_exit() {
     let a = app.current().unwrap().id;
     rt.compose(&mut app, 120, 26);
     let transcript = app.panel();
-    let Effect::Open(request, path) = run(&mut rt, &mut app, window_key(&config.keymap, " wt"))
+    let Effect::Open(request, path) = run(&mut rt, &mut app, window_key(&config.keymap, "<C-w>t"))
     else {
         panic!()
     };
@@ -829,7 +829,7 @@ fn terminal_split_rejects_stale_placement_and_retires_hidden_windows_on_exit() {
     let id = app.panel();
     rt.compose(&mut app, 120, 26);
     run(&mut rt, &mut app, Command::Normal);
-    run(&mut rt, &mut app, window_key(&config.keymap, " wz"));
+    run(&mut rt, &mut app, window_key(&config.keymap, "<C-w>z"));
     run(&mut rt, &mut app, Command::Focus(b));
     rt.compose(&mut app, 120, 26);
     let other = app.panel();
@@ -1334,17 +1334,17 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
         assert_eq!(app.mode(), Mode::Terminal);
         app.window_terminal(app.panel()).unwrap().resource
     };
-    let first = open(&mut rt, &mut app, " c");
-    let right = open(&mut rt, &mut app, " %");
+    let first = open(&mut rt, &mut app, "<prefix>c");
+    let right = open(&mut rt, &mut app, "<prefix>%");
     assert_ne!(first, right);
     let right_id = app.panel();
     assert!(app.terminal_visible(first));
-    run(&mut rt, &mut app, key(" z"));
+    run(&mut rt, &mut app, key("<prefix>z"));
     rt.compose(&mut app, 100, 24);
     assert!(!app.terminal_visible(first));
-    let next = open(&mut rt, &mut app, " c");
+    let next = open(&mut rt, &mut app, "<prefix>c");
     assert_ne!(next, right);
-    run(&mut rt, &mut app, key(" l"));
+    run(&mut rt, &mut app, key("<prefix>L"));
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
     assert!(!app.terminal_visible(first));
@@ -1363,14 +1363,14 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, first);
     assert_eq!(app.mode(), Mode::Terminal);
-    run(&mut rt, &mut app, key(" 1"));
+    run(&mut rt, &mut app, key("<prefix>1"));
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.mode(), Mode::Insert);
     assert_eq!(app.panel(), app.panels.prompt());
     assert_eq!(app.current().unwrap().draft, "unfinished");
-    run(&mut rt, &mut app, key(" 2"));
+    run(&mut rt, &mut app, key("<prefix>2"));
     rt.compose(&mut app, 100, 24);
-    run(&mut rt, &mut app, key(" X"));
+    run(&mut rt, &mut app, key("<prefix>X"));
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.terminal_windows().count(), 0);
     assert_eq!(app.terminals()[0].resource, first);
@@ -1434,8 +1434,8 @@ fn shell_exit_renumbers_the_agent_and_the_last_exit_leaves_a_usable_prompt() {
     app.show_terminal(spec, naive_client::TerminalPlacement::Window)
         .unwrap();
     let second = app.terminals()[0].resource;
-    run(&mut rt, &mut app, key(" ac"));
-    run(&mut rt, &mut app, key(" 2"));
+    run(&mut rt, &mut app, key("<prefix>ac"));
+    run(&mut rt, &mut app, key("<prefix>2"));
     app.terminal_exited(first);
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, second);
@@ -1443,7 +1443,7 @@ fn shell_exit_renumbers_the_agent_and_the_last_exit_leaves_a_usable_prompt() {
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.terminal_windows().count(), 1);
     assert!(!app.terminal_layout());
-    run(&mut rt, &mut app, key(" X"));
+    run(&mut rt, &mut app, key("<prefix>X"));
     app.terminal_exited(second);
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.terminal_windows().count(), 0);

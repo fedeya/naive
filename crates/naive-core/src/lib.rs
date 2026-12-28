@@ -71,6 +71,7 @@ pub enum Setup {
 pub struct SessionLocal {
     committed: Option<Uuid>,
     joined: Option<(usize, usize)>,
+    next_turn_key: u64,
     pub draft: String,
     draft_revision: u64,
     pub send_failed: bool,
@@ -465,7 +466,12 @@ impl Session {
         }
     }
 
-    fn finish_window(&mut self, history: Vec<Turn>, older: Option<String>) {
+    pub(crate) fn stamp_turn(&mut self, turn: &mut Turn) {
+        self.local.next_turn_key += 1;
+        turn.key = self.local.next_turn_key;
+    }
+
+    fn finish_window(&mut self, mut history: Vec<Turn>, older: Option<String>) {
         self.local.restore_limit = None;
         self.cursor.older = older;
         self.history = History::Ready;
@@ -476,10 +482,12 @@ impl Session {
             self.summary.result = Some(outcome.into());
         }
         let live = self.turns.pop().filter(Turn::active);
-        self.turns = history;
-        for (index, turn) in self.turns.iter_mut().enumerate() {
-            turn.id.index = index + usize::from(live.is_some());
+        let offset = usize::from(live.is_some());
+        for (index, turn) in history.iter_mut().enumerate() {
+            turn.id.index = index + offset;
+            self.stamp_turn(turn);
         }
+        self.turns = history;
         self.turns.extend(live);
         if self.title.is_none() && !self.has_older() {
             self.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
@@ -625,11 +633,13 @@ impl Workspace {
 
     pub fn replace_history(&mut self, id: SessionId, turns: Vec<HistoricalTurn>, older: bool) {
         let s = &mut self.sessions[id.0];
-        s.turns = turns
-            .into_iter()
-            .enumerate()
-            .map(|(index, t)| Turn::historical(RunId { session: id, index }, t))
-            .collect();
+        let mut next = Vec::with_capacity(turns.len());
+        for (index, t) in turns.into_iter().enumerate() {
+            let mut turn = Turn::historical(RunId { session: id, index }, t);
+            s.stamp_turn(&mut turn);
+            next.push(turn);
+        }
+        s.turns = next;
         s.cursor.older = older.then(|| "daemon".into());
         s.history = History::Ready;
         s.loading_older = false;
@@ -1145,11 +1155,13 @@ impl Workspace {
         s.older_failed = page.failed.is_some();
         if s.loading_older {
             s.loading_older = false;
+            let base = s.turns.len();
             for (i, turn) in page.turns.iter_mut().enumerate() {
                 turn.id = RunId {
                     session: s.id,
-                    index: s.turns.len() + i,
+                    index: base + i,
                 };
+                s.stamp_turn(turn);
             }
             s.turns.splice(..0, page.turns);
             if !s.has_older() && s.title.is_none() {
@@ -1222,7 +1234,10 @@ impl Workspace {
                     s.loading_older = false;
                     s.older_failed = result.is_err();
                     if let Ok(history) = result {
-                        let turns = s.take_page(index, history, &mut older);
+                        let mut turns = s.take_page(index, history, &mut older);
+                        for turn in &mut turns {
+                            s.stamp_turn(turn);
+                        }
                         s.turns.splice(..0, turns);
                         s.cursor.older = older;
                         if !s.has_older() && s.title.is_none() {
@@ -1495,7 +1510,7 @@ mod tests {
     }
 
     #[test]
-    fn an_origin_travels_with_its_prompt_and_comes_back_from_history() {
+    fn an_origin_stays_out_of_the_text_and_older_frames_still_decode() {
         let conversation = ConversationRef {
             provider: "a".into(),
             native_id: "1".into(),
@@ -1531,13 +1546,19 @@ mod tests {
             .follow_up(session, "Finished".into(), Some(origin("report")))
             .unwrap();
         assert_eq!(submission.origin, Some(origin("report")));
+        assert_eq!(submission.text, "Finished");
         let started = Change::Started(conversation.clone());
         ws.apply(AgentEvent::turn(submission.run, started));
-        let Some(Action::Steer { text, .. }) =
-            ws.steer(session, Some("Also this".into()), Some(origin("message")))
+        let Some(Action::Steer {
+            text, origin: sent, ..
+        }) = ws.steer(session, Some("Also this".into()), Some(origin("message")))
         else {
             panic!("expected a steer")
         };
+        assert_eq!(
+            (text.as_str(), sent),
+            ("Also this", Some(origin("message")))
+        );
         let live = &ws.get(session).unwrap().turns[1];
         assert_eq!(live.prompt, "Finished");
         assert_eq!(live.items[0].text, "Also this");
@@ -1550,7 +1571,7 @@ mod tests {
                 status: ItemStatus::Completed,
                 data: SharedValue::Null,
             },
-            text: Some(text),
+            text: Some(origin("message").attach(&text)),
         };
         let context = "<naive-context bytes=2>\nhi\n</naive-context>\n\nFinished";
         let (saved, id) = load(origin("report").attach(context), vec![steered]);
@@ -1582,5 +1603,88 @@ mod tests {
         assert_eq!(workspace.sessions().len(), 2);
         assert_eq!(workspace.get(first).unwrap().draft, "hello");
         assert!(workspace.get(other).unwrap().draft.is_empty());
+    }
+
+    #[test]
+    fn turn_keys_stay_unique_across_replacements_and_backfill() {
+        let mut ws = Workspace::default();
+        let conversation = ConversationRef {
+            provider: "codex".into(),
+            native_id: "thread".into(),
+        };
+        let session = ws.restore(
+            "/work".into(),
+            Record {
+                conversation: Some(conversation.clone()),
+                ..Record::new()
+            },
+        );
+        let hist = |prompt: &str| HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
+            duration_ms: None,
+            prompt: prompt.into(),
+            items: vec![],
+            outcome: Outcome::Completed,
+        };
+        ws.replace_history(session, vec![hist("one"), hist("two")], false);
+        let first_keys: Vec<u64> = ws
+            .get(session)
+            .unwrap()
+            .turns
+            .iter()
+            .map(|t| t.key)
+            .collect();
+        assert_eq!(first_keys, vec![1, 2]);
+
+        ws.replace_history(session, vec![hist("reloaded")], true);
+        let replaced_keys: Vec<u64> = ws
+            .get(session)
+            .unwrap()
+            .turns
+            .iter()
+            .map(|t| t.key)
+            .collect();
+        assert_eq!(replaced_keys, vec![3]);
+
+        assert!(ws.load_older(session).is_some());
+        ws.apply(AgentEvent::History {
+            session,
+            conversation: conversation.clone(),
+            older: None,
+            result: Ok(vec![hist("older")]),
+        });
+        let backfilled_keys: Vec<u64> = ws
+            .get(session)
+            .unwrap()
+            .turns
+            .iter()
+            .map(|t| t.key)
+            .collect();
+        assert_eq!(backfilled_keys, vec![4, 3]);
+
+        let sub = ws.follow_up(session, "live".into(), None).unwrap();
+        ws.apply(AgentEvent::turn(
+            sub.run,
+            Change::Started(conversation.clone()),
+        ));
+        let live_key = ws.get(session).unwrap().turns.last().unwrap().key;
+        assert_eq!(live_key, 5);
+
+        ws.sessions[session.0].history = History::Loading;
+        ws.apply(AgentEvent::History {
+            session,
+            conversation,
+            older: None,
+            result: Ok(vec![hist("h1"), hist("h2"), hist("h3")]),
+        });
+        let final_keys: Vec<u64> = ws
+            .get(session)
+            .unwrap()
+            .turns
+            .iter()
+            .map(|t| t.key)
+            .collect();
+        assert_eq!(final_keys, vec![6, 7, 8, 5]);
     }
 }

@@ -202,7 +202,7 @@ end
 
 t.describe("Session picker", function()
   t.it("requires an open session", function(app)
-    app:feed(" s")
+    app:feed("<prefix>s")
     t.eq("No sessions yet", app:notice())
   end)
 
@@ -212,7 +212,7 @@ t.describe("Session picker", function()
     app:restore(sessions)
     t.eq(3, app:current().id)
     app:feed("[p")
-    app:feed(" s")
+    app:feed("<prefix>s")
     app:feed("<CR>")
     t.eq(1, app:current().id)
   end)
@@ -227,7 +227,7 @@ t.describe("Session picker", function()
     app:restore(sessions)
     t.eq({ 1, 3, 5 }, t.sessions(app))
     t.eq({ "section" }, app:list_ids("settled"))
-    app:feed(" s")
+    app:feed("<prefix>s")
     local rows = app:dialog(120, 40).rows
     for i, id in ipairs { 1, 3, 5, 4, 2 } do
       t.eq("task " .. id, rows[2 * i - 1]:match("task %d+$"))
@@ -237,7 +237,7 @@ t.describe("Session picker", function()
   t.it("lets a plugin override the default order", function(app)
     require("naive.pickers").session_order = function(a, b) return a.id < b.id end
     app:restore(projects(2))
-    app:feed(" s")
+    app:feed("<prefix>s")
     app:feed("<CR>")
     t.eq(1, app:current().id)
   end)
@@ -252,7 +252,7 @@ t.describe("Session picker", function()
       if text == "**Done**" then calls = calls + 1 end
       return markdown(text, ...)
     end
-    app:feed(" s")
+    app:feed("<prefix>s")
     local preview = app:dialog(180, 48).preview
     local _, count = table.concat(preview, "\n"):gsub("Done", "")
     t.eq(2, count)
@@ -263,7 +263,7 @@ t.describe("Session picker", function()
 
   t.it("keeps its size while filtering and moves the preview on resize", function(app)
     app:restore(projects(2))
-    app:feed(" s")
+    app:feed("<prefix>s")
     local wide = app:dialog(180, 48)
     t.eq({ 158, 38 }, { wide.width, wide.height })
     assert(wide.preview_x > wide.x + 40)
@@ -284,7 +284,7 @@ t.describe("Session picker", function()
   for row = 1, 2 do
     t.it("opens the scrolled session from line " .. row, function(app)
       app:restore(projects(20))
-      app:feed(" s")
+      app:feed("<prefix>s")
       local page = #app:dialog().rows // 2
       for _ = 1, page - 1 + 5 do app:feed("<Down>") end
       local rows = app:dialog().rows
@@ -302,16 +302,63 @@ t.it("settles the session under the cursor without moving focus", function(app)
   app:feed("]s")
   app:select("sessions", 4)
   for _, step in ipairs { { 4, { 3, 2, 1 } }, { 3, { 2, 1 } } } do
-    app:feed(" d")
+    app:feed("gs")
     t.eq("Settled · task " .. step[1], app:notice())
     t.eq(step[2], t.sessions(app))
     t.eq(2, app:current().id)
     t.eq("sessions", app:focused())
   end
   app:select("sessions", "section:work:Idle")
-  app:feed(" D")
+  app:feed("gD")
   t.eq(nil, app:dialog())
   t.eq("Move to a session first", app:notice())
+end)
+
+t.describe("Smart picker and pending request cycling", function()
+  t.it("lists sessions before unopened projects and opens either", function(app)
+    require("naive.projects").sources = {
+      function(done) done({ "/work/project-1", "/work/fresh" }) end,
+    }
+    app:restore(projects(2))
+    app:feed("<leader><leader>")
+    local dialog = app:dialog(140, 36)
+    local joined = table.concat(dialog.rows, "\n")
+    assert(joined:find("task 2", 1, true) and joined:find("fresh", 1, true), joined)
+    assert(not joined:find("project-1 · project", 1, true), joined)
+    app:filter("task 1")
+    app:feed("<CR>")
+    t.eq(1, app:current().id)
+    local create, created = naive.sessions.create, nil
+    naive.sessions.create = function(opts) created = opts end
+    app:feed("<leader><leader>")
+    app:filter("fresh")
+    app:feed("<CR>")
+    naive.sessions.create = create
+    t.eq("/work/fresh", created and created.cwd)
+  end)
+
+  t.it("cycles sessions with pending requests across projects", function(app)
+    app:restore { { title = "Idle" }, { title = "First" }, { title = "Second" } }
+    local list = naive.sessions.list
+    naive.sessions.list = function(opts)
+      local items = list(opts)
+      for _, s in ipairs(items) do
+        if s.id == 2 or s.id == 3 then
+          s.requests = { { id = "r" .. s.id, kind = "approval", title = "Run?", actions = {} } }
+        end
+      end
+      return items
+    end
+    app:feed("]r")
+    t.eq(2, app:current().id)
+    app:feed("]r")
+    t.eq(3, app:current().id)
+    app:feed("[r")
+    t.eq(2, app:current().id)
+    naive.sessions.list = list
+    app:feed("]r")
+    t.eq("No pending requests", app:notice())
+  end)
 end)
 
 t.describe("Agent handoff", function()

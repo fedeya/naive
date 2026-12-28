@@ -1407,6 +1407,7 @@ fn steer_requires_confirmation_for_the_same_turn() {
     let steer = || Action::Steer {
         run,
         text: "also test".into(),
+        origin: Some(naive_core::Origin(json!({"kind":"report"}))),
     };
     let output = p.command(steer());
     assert!(

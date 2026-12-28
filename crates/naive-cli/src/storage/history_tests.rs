@@ -1,6 +1,7 @@
 use super::*;
 use naive_client::{
-    Effect, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus, LiveTurn, NewSession, Outcome,
+    Effect, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus, LiveTurn, NewSession, Origin,
+    Outcome,
 };
 
 fn thread(name: &str) -> ConversationRef {
@@ -892,4 +893,241 @@ async fn unmatched_tail_turn_still_trims_earlier_overlapping_turns() {
         .collect();
     assert_eq!(prompts, ["old", "live", "second", "third"]);
     close(reopened).await;
+}
+
+/// A prompt from a plugin that a different agent accepted after a handoff.
+async fn report(dir: &std::path::Path) -> (LocalWorkspace, SessionId, Origin, LiveTurn) {
+    let mut local = open(dir).await.unwrap();
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    let origin = Origin(serde_json::json!({"kind":"report"}));
+    local
+        .app
+        .workspace_mut()
+        .set_backend(id, "codex".into(), false);
+    let Effect::Agent(Action::Submit(mut submission)) =
+        local
+            .app
+            .submit_shared(id, "Finished".into(), Some(origin.clone()))
+    else {
+        panic!()
+    };
+    submission.attach_context("Earlier notes");
+    assert!(submission.text.starts_with("<naive-context "));
+    assert!(!submission.text.contains("<naive-origin"));
+    local.app.workspace_mut().record_handoff(&submission);
+    let mut live = LiveTurn::submitted("codex".into(), &submission);
+    let change = Change::Started(thread("codex"));
+    live.apply(change.clone());
+    step(&mut local, submission.run, change);
+    (local, id, origin, live)
+}
+
+#[tokio::test]
+async fn a_plugin_prompt_survives_a_restart_without_frames_in_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (local, id, origin, live) = report(dir.path()).await;
+    let uuid = local.app.current().unwrap().uuid;
+    close(local).await;
+
+    let mut wire = serde_json::to_value(&live).unwrap();
+    let started_at = wire["turn"]["started_at"].as_i64().unwrap();
+    wire["turn"]["started_at"] = (started_at - 154_000).into();
+    let live = serde_json::from_value(wire).unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let run = local.app.adopt(id, live).unwrap();
+    local.saves.adopted(&local.app);
+    local.app.update(Msg::BackendCapabilities(
+        "codex".into(),
+        naive_client::Capabilities {
+            history: true,
+            interrupt: true,
+            steer: true,
+            respond: true,
+        },
+    ));
+    let Effect::Agent(Action::Steer {
+        text, origin: sent, ..
+    }) = local
+        .app
+        .steer(id, "Also this".into(), Some(origin.clone()))
+    else {
+        panic!()
+    };
+    assert_eq!((text.as_str(), &sent), ("Also this", &Some(origin.clone())));
+    local
+        .app
+        .update(Msg::Agent(AgentEvent::turn(run, Change::Steered(Ok(())))));
+    finish(&mut local, run);
+    close(local).await;
+
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let (page, _) = db.history(uuid, id, i64::MAX, 0).await.unwrap();
+    let [turn] = page.turns.as_slice() else {
+        panic!()
+    };
+    assert_eq!(turn.prompt, "Finished");
+    assert_eq!(turn.origin, Some(origin.clone()));
+    assert_eq!(turn.handoff_context.as_deref(), Some("Earlier notes"));
+    assert!((154_000..200_000).contains(&turn.duration_ms.unwrap()));
+    assert_eq!(turn.items[0].text, "Also this");
+    assert_eq!(turn.items[0].info.data["origin"], origin.0);
+
+    let framed = |kind: &str| Origin(serde_json::json!({ "kind": kind })).attach("Finished");
+    for (copy, left) in [
+        ("Finished".to_owned(), 1),
+        (framed("report"), 1),
+        (framed("other"), 2),
+    ] {
+        let mut history = vec![past("older"), past(&copy)];
+        db.trim_native(uuid, Some(&thread("codex")), &mut history)
+            .await
+            .unwrap();
+        assert_eq!(history.len(), left, "{copy}");
+    }
+}
+
+#[tokio::test]
+async fn an_orphan_with_an_origin_recovers_from_a_clean_provider_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (local, id, origin, _) = report(dir.path()).await;
+    let uuid = local.app.current().unwrap().uuid;
+    close(local).await;
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.load().await.unwrap();
+    let orphan = db.orphan(uuid, id).await.unwrap().unwrap();
+    assert_eq!(orphan.turn.origin, Some(origin.clone()));
+    let mut source = past("Finished");
+    source.duration_ms = Some(52);
+    let change = orphan.reconcile(uuid, vec![past("older"), source]);
+    db.recover(change).await.unwrap().unwrap();
+    let (page, _) = db.history(uuid, id, i64::MAX, 0).await.unwrap();
+    let turn = &page.turns[0];
+    assert_eq!(turn.status, Status::Finished(Outcome::Completed));
+    assert_eq!(turn.duration_ms, Some(52));
+    assert_eq!(
+        (&turn.prompt[..], &turn.origin),
+        ("Finished", &Some(origin))
+    );
+    assert_eq!(turn.handoff_context.as_deref(), Some("Earlier notes"));
+}
+
+/// Store earlier turns, lose the last one and recover it from a provider page.
+async fn recover(
+    earlier: &[(&str, Outcome)],
+    origins: [Option<&str>; 2],
+    page: &[(&str, &str)],
+) -> (usize, Status, Vec<String>) {
+    let origin = |kind: Option<&str>| kind.map(|k| Origin(serde_json::json!({ "kind": k })));
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    local.app.open("/work".into());
+    let (id, uuid) = local.app.current().map(|s| (s.id, s.uuid)).unwrap();
+    local
+        .app
+        .workspace_mut()
+        .set_backend(id, "opencode".into(), false);
+    let turns = earlier
+        .iter()
+        .map(|(prompt, outcome)| (*prompt, origins[0], Some(outcome)))
+        .chain([("Continue", origins[1], None)]);
+    for (prompt, kind, outcome) in turns {
+        let Effect::Agent(Action::Submit(submission)) =
+            local.app.submit_shared(id, prompt.into(), origin(kind))
+        else {
+            panic!()
+        };
+        let run = submission.run;
+        step(&mut local, run, Change::Started(thread("opencode")));
+        if let Some(outcome) = outcome {
+            step(&mut local, run, Change::Finished(outcome.clone()));
+        }
+    }
+    close(local).await;
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.load().await.unwrap();
+    let orphan = db.orphan(uuid, id).await.unwrap().unwrap();
+    let limit = orphan.limit();
+    let history = page
+        .iter()
+        .map(|(prompt, answer)| {
+            let mut turn = past(prompt);
+            turn.items.push(ItemSnapshot {
+                id: "answer".into(),
+                info: ItemInfo::message(ItemStatus::Completed),
+                text: Some((*answer).into()),
+            });
+            turn
+        })
+        .collect();
+    db.recover(orphan.reconcile(uuid, history))
+        .await
+        .unwrap()
+        .unwrap();
+    let (page, _) = db.history(uuid, id, i64::MAX, 0).await.unwrap();
+    let turn = page.turns.last().unwrap();
+    assert_eq!(turn.origin, origin(origins[1]));
+    let answers = turn.items.iter().map(|i| i.text.clone()).collect();
+    (limit, turn.status.clone(), answers)
+}
+
+#[tokio::test]
+async fn an_orphan_never_takes_the_answer_of_an_earlier_copy_of_its_prompt() {
+    let done = Outcome::Completed;
+    let lost = (Status::Finished(Outcome::Interrupted), vec![]);
+    let found = (Status::Finished(done.clone()), vec!["new".to_owned()]);
+    for origins in [[None, Some("wait")], [Some("report"), Some("wait")]] {
+        let copies = [("Start", done.clone()), ("Continue", done.clone())];
+        for (page, expected) in [
+            (vec![("Start", "s"), ("Continue", "old")], &lost),
+            (vec![("Continue", "old"), ("Continue", "new")], &found),
+            (
+                vec![("Continue", "older"), ("Start", "s"), ("Continue", "old")],
+                &lost,
+            ),
+            (vec![("Continue", "old")], &lost),
+            (vec![], &lost),
+        ] {
+            let (limit, status, answers) = recover(&copies, origins, &page).await;
+            assert_eq!(limit, 2);
+            assert_eq!(&(status, answers), expected, "{origins:?} {page:?}");
+        }
+    }
+
+    let unseen = [
+        ("Start", done.clone()),
+        ("Continue", done.clone()),
+        ("Other", Outcome::Failed("offline".into())),
+    ];
+    for (page, expected) in [
+        (
+            vec![("Continue", "older"), ("Start", "s"), ("Continue", "old")],
+            &lost,
+        ),
+        (
+            vec![("Start", "s"), ("Continue", "old"), ("Continue", "new")],
+            &found,
+        ),
+        (
+            vec![("Continue", "old"), ("Other", "o"), ("Continue", "new")],
+            &found,
+        ),
+    ] {
+        let (limit, status, answers) = recover(&unseen, [None, Some("wait")], &page).await;
+        assert_eq!(limit, 3);
+        assert_eq!(&(status, answers), expected, "{page:?}");
+    }
+
+    let retry = [
+        ("Start", done.clone()),
+        ("Continue", Outcome::Failed("offline".into())),
+    ];
+    let (limit, status, answers) = recover(
+        &retry,
+        [None, Some("wait")],
+        &[("Start", "s"), ("Continue", "new")],
+    )
+    .await;
+    assert_eq!(limit, 2);
+    assert_eq!(&(status, answers), &found);
 }

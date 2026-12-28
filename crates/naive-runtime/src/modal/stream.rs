@@ -68,6 +68,8 @@ impl Grammar {
             for ((default, m, key), entry) in self.layers.borrow().iter() {
                 if m == mode
                     && *default == (layer == 2)
+                    && !key.contains("<C-")
+                    && !key.contains("<c-")
                     && !(key.starts_with('<') && key.contains('>'))
                 {
                     offer(key, entry)

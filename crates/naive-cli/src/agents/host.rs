@@ -334,7 +334,16 @@ impl Agents {
         }
     }
 
-    async fn agent(&mut self, event: AgentEvent) {
+    async fn agent(&mut self, mut event: AgentEvent) {
+        if let AgentEvent::Turn {
+            run,
+            change: Change::Finished(_),
+            duration_ms: duration_ms @ None,
+            ..
+        } = &mut event
+        {
+            *duration_ms = self.live.get(run).and_then(LiveTurn::elapsed_ms);
+        }
         let reply = Reply::Agent(self.slots.uuid(event.session()), event);
         let encoded = self.client.is_some().then(|| encode(&reply));
         let Reply::Agent(_, event) = reply else {
@@ -859,6 +868,42 @@ mod tests {
         );
         let forget = Request::Forget(fixture.session, fixture.run.index);
         ask(&mut client, forget).await;
+        fixture.exits().await;
+    }
+
+    #[tokio::test]
+    async fn a_reconnected_workspace_receives_the_time_that_the_host_measured() {
+        let mut fixture = Fixture::new();
+        let adapter = ADAPTER.replace("\"completed\", nil, 154000", "\"completed\"");
+        assert_ne!(adapter, ADAPTER);
+        std::fs::write(fixture.dir.path().join("sample.lua"), adapter).unwrap();
+        let (client, _) = fixture.begin().await;
+        drop(client);
+        let mut client = fixture.connect().await;
+        assert_eq!(fixture.turns(&mut client).await[0].outcome, None);
+        ask(&mut client, fixture.answer()).await;
+        let sent = loop {
+            if let Reply::Agent(
+                _,
+                AgentEvent::Turn {
+                    change: Change::Finished(_),
+                    duration_ms,
+                    ..
+                },
+            ) = next(&mut client).await
+            {
+                break duration_ms;
+            }
+        };
+        assert!(sent.is_some());
+        drop(client);
+        let mut client = fixture.connect().await;
+        assert_eq!(fixture.turns(&mut client).await[0].elapsed_ms(), sent);
+        ask(
+            &mut client,
+            Request::Forget(fixture.session, fixture.run.index),
+        )
+        .await;
         fixture.exits().await;
     }
 

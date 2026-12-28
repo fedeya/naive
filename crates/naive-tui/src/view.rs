@@ -1803,20 +1803,43 @@ pub(super) mod tests {
             let (preview, text) = screen(" ");
             assert_eq!(preview.panels, base.panels);
             assert_eq!(preview.passive[0].area.bottom(), height - 1);
-            match width {
-                110 => assert!(text.contains("+ Windows") && text.contains("Switch project")),
-                54 => assert!(
-                    text.contains("+ Windows") && text.contains("… o p r s t u x z"),
+            if width == 24 {
+                assert!(
+                    text.contains("Switch sessio") && text.contains("… n r t"),
                     "{text}"
+                );
+            } else {
+                assert!(
+                    text.contains("Switch session") && text.contains("New session"),
+                    "{text}"
+                );
+            }
+            let (win_preview, win_text) = screen("<C-w>");
+            assert_eq!(win_preview.panels, base.panels);
+            assert_eq!(win_preview.passive[0].area.bottom(), height - 1);
+            match width {
+                110 => assert!(
+                    win_text.contains("Ctrl-w · Windows") && win_text.contains("Split right"),
+                    "{win_text}"
+                ),
+                54 => assert!(
+                    win_text.contains("Ctrl-w · Windows") && win_text.contains("…"),
+                    "{win_text}"
                 ),
                 _ => assert!(
-                    text.contains("+ Agent") && text.contains("… g w y b c d e l n"),
-                    "{text}"
+                    win_text.contains("Ctrl-w · Windows") && win_text.contains("…"),
+                    "{win_text}"
                 ),
             }
-            let (nested, text) = screen(" w");
+            let (go_preview, go_text) = screen("g");
+            assert_eq!(go_preview.panels, base.panels);
+            assert!(go_text.contains("+ Agent"), "{go_text}");
+            let (nested, text) = screen("ga");
             assert_eq!(nested.panels, base.panels);
-            assert!(text.contains("Windows") && !text.contains("Switch project"));
+            assert!(
+                text.contains("Agent") && text.contains("All options"),
+                "{text}"
+            );
             let (after, _) = screen("");
             assert_eq!(after.panels, base.panels);
         }

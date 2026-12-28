@@ -659,8 +659,11 @@ impl Client {
                         }
                     }
                     Action::Submit(_) => return Ok(()),
-                    Action::Steer { text, run: local } => {
-                        let (origin, text) = naive_client::Origin::detach(text);
+                    Action::Steer {
+                        text,
+                        origin,
+                        run: local,
+                    } => {
                         return self.request(
                             C::Steer {
                                 session,

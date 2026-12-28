@@ -284,7 +284,7 @@ impl Loads {
                 conversation: orphan.conversation.clone(),
                 directory: s.directory.clone(),
                 cursor: None,
-                limit: 1,
+                limit: orphan.limit(),
                 follow: false,
             });
         } else if load.read.follow
