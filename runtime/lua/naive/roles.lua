@@ -150,7 +150,7 @@ local function without_daemon()
   naive.tools.register, naive.tools.remove = nothing, nothing
   guard(naive.tools, "naive.tools", { "call", "describe", "wait" })
   naive.instructions.add, naive.instructions.remove, naive.instructions.clear = nothing, nothing, nothing
-  guard(naive.sessions, "naive.sessions", { "prepare", "place", "report", "fail" })
+  guard(naive.sessions, "naive.sessions", { "prepare", "place", "report", "fail", "incomplete", "backfill" })
 end
 
 local modules = { transcript = true, defaults = true, checkouts = true, schedules = true }

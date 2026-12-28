@@ -310,6 +310,20 @@ pub fn command(
     }
 }
 
+pub(crate) fn control_char(key: KeyEvent) -> Option<char> {
+    let KeyCode::Char(ch) = key.code else {
+        return None;
+    };
+    if !key.modifiers.contains(KeyModifiers::CONTROL)
+        || key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::SUPER)
+    {
+        return None;
+    }
+    naive_client::Keymap::control_char(ch, key.modifiers.contains(KeyModifiers::SHIFT))
+}
+
 fn key_command(
     app: &App,
     hits: &Hits,
@@ -318,27 +332,27 @@ fn key_command(
 ) -> Option<Command> {
     use KeyCode::*;
     let binding = |action| binding_command(app, hits, action);
-    if app.mode() == Mode::Normal
-        && key.code == Char('v')
-        && key.modifiers == KeyModifiers::CONTROL
-        && app.focused_list().is_some_and(|l| l.document.is_some())
-    {
-        return pending.push_for(app, '\x16', binding);
-    }
-    if let Char(ch) = key.code
-        && key.modifiers == KeyModifiers::CONTROL
-        && app.mode() == Mode::Insert
-        && hits.controls.contains(&(app.panel(), ch))
-    {
-        return Some(Command::Input(app.panel(), InputAction::Control(ch)));
-    }
-    if let Char(ch) = key.code
-        && key.modifiers == KeyModifiers::CONTROL
-        && let Some(action) = app.keymap.control(ch)
-    {
-        pending.clear();
-        if matches!(action, Binding::Panel(_)) || app.mode() == Mode::Normal {
-            return binding(action);
+    if let Some(ch) = control_char(key) {
+        if app.mode() == Mode::Insert {
+            if hits.controls.contains(&(app.panel(), ch)) {
+                return Some(Command::Input(app.panel(), InputAction::Control(ch)));
+            }
+            if let Some(action) = app.keymap.control(ch)
+                && matches!(action, Binding::Panel(_))
+            {
+                pending.clear();
+                return binding(action);
+            }
+        } else if app.mode() == Mode::Normal {
+            if ch == 'v'
+                && !pending.keymap_prefix()
+                && app.focused_list().is_some_and(|l| l.document.is_some())
+            {
+                return pending.push_for(app, '\x16', binding);
+            }
+            if pending.keymap_prefix() || app.keymap.has_control(ch) {
+                return pending.push_control(&app.keymap, ch).and_then(binding);
+            }
         }
     }
     if app.mode() == Mode::Normal
@@ -349,12 +363,15 @@ fn key_command(
     }
     if app.mode() == Mode::Normal && key.code == Tab && key.modifiers.is_empty() {
         pending.clear();
-        return pending.push_for(app, '\t', binding);
+        if let Some(cmd) = pending.push_for(app, '\t', binding) {
+            return Some(cmd);
+        }
+        if !pending.busy() && app.keymap.has_control('i') {
+            return pending.push_control(&app.keymap, 'i').and_then(binding);
+        }
+        return None;
     }
-    if pending.busy()
-        && (key.code == Esc
-            || (key.code == Enter && app.focused_list().is_some_and(|l| l.document.is_some())))
-    {
+    if pending.busy() && matches!(key.code, Esc | Enter) {
         pending.clear();
         return None;
     }
@@ -459,6 +476,9 @@ mod tests {
         let mut app = App::default();
         app.keymap.set("<leader>p", Some("projects.pick")).unwrap();
         app.keymap.set("<leader>n", Some("sessions.new")).unwrap();
+        app.keymap
+            .set("<leader><leader>", Some("sessions.alternate"))
+            .unwrap();
         let mut pending = PendingKeys::default();
         for (next, expected) in [
             ('p', Some(Command::Pick)),
@@ -474,6 +494,130 @@ mod tests {
             press(&app, &mut pending, KeyCode::Char('i')),
             Some(Command::Insert)
         );
+    }
+
+    #[test]
+    fn control_chord_sequences_and_caret_aliases_dispatch() {
+        let mut app = App::default();
+        assert_eq!(
+            press(&app, &mut PendingKeys::default(), KeyCode::Char('x')),
+            None
+        );
+        app.keymap.set("<C-w>v", Some("projects.pick")).unwrap();
+        app.keymap.set("<C-w><C-w>", Some("sessions.new")).unwrap();
+        app.keymap.set("<C-^>", Some("sessions.alternate")).unwrap();
+        let mut pending = PendingKeys::default();
+        let ctrl = |code, mods| Event::Key(KeyEvent::new(code, KeyModifiers::CONTROL | mods));
+        assert_eq!(
+            command(
+                &app,
+                &Hits::default(),
+                &mut pending,
+                &ctrl(KeyCode::Char('w'), KeyModifiers::NONE)
+            ),
+            None
+        );
+        assert_eq!(pending.prefix(), "<C-w>");
+        assert_eq!(
+            press(&app, &mut pending, KeyCode::Char('v')),
+            Some(Command::Pick)
+        );
+        assert!(pending.prefix().is_empty());
+        assert_eq!(
+            command(
+                &app,
+                &Hits::default(),
+                &mut pending,
+                &ctrl(KeyCode::Char('w'), KeyModifiers::NONE)
+            ),
+            None
+        );
+        assert_eq!(
+            command(
+                &app,
+                &Hits::default(),
+                &mut pending,
+                &ctrl(KeyCode::Char('w'), KeyModifiers::NONE)
+            ),
+            Some(Command::NewSession)
+        );
+        assert_eq!(
+            command(
+                &app,
+                &Hits::default(),
+                &mut pending,
+                &ctrl(KeyCode::Char('6'), KeyModifiers::NONE)
+            ),
+            Some(Command::Alternate)
+        );
+        assert_eq!(
+            command(
+                &app,
+                &Hits::default(),
+                &mut pending,
+                &ctrl(KeyCode::Char('6'), KeyModifiers::SHIFT)
+            ),
+            Some(Command::Alternate)
+        );
+        assert_eq!(
+            command(
+                &app,
+                &Hits::default(),
+                &mut pending,
+                &ctrl(KeyCode::Char('^'), KeyModifiers::SHIFT)
+            ),
+            Some(Command::Alternate)
+        );
+        assert_eq!(
+            command(
+                &app,
+                &Hits::default(),
+                &mut pending,
+                &ctrl(KeyCode::Char('w'), KeyModifiers::NONE)
+            ),
+            None
+        );
+        assert_eq!(press(&app, &mut pending, KeyCode::Esc), None);
+        assert!(pending.prefix().is_empty());
+        assert_eq!(press(&app, &mut pending, KeyCode::Char('v')), None);
+        assert_eq!(
+            command(
+                &app,
+                &Hits::default(),
+                &mut pending,
+                &ctrl(KeyCode::Char('w'), KeyModifiers::NONE)
+            ),
+            None
+        );
+        assert_eq!(press(&app, &mut pending, KeyCode::Enter), None);
+        assert!(pending.prefix().is_empty());
+        assert!(
+            app.keymap
+                .set("<leader><C-w>", Some("projects.pick"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ctrl_i_and_unclaimed_tab_dispatch_ctrl_i_mapping() {
+        let mut app = App::default();
+        app.keymap.set("<C-i>", Some("sessions.next")).unwrap();
+        let mut pending = PendingKeys::default();
+        let ctrl_i = Event::Key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::CONTROL));
+        assert_eq!(
+            command(&app, &Hits::default(), &mut pending, &ctrl_i),
+            app.adjacent_session(1).map(Command::Focus)
+        );
+        app.open("/a".into());
+        app.open("/b".into());
+        let target = app.adjacent_session(1).map(Command::Focus);
+        assert!(target.is_some());
+        assert_eq!(
+            command(&app, &Hits::default(), &mut pending, &ctrl_i),
+            target
+        );
+        assert_eq!(press(&app, &mut pending, KeyCode::Tab), target);
+        assert!(app.keymap.set("<C-m>", Some("quit")).is_err());
     }
 
     #[test]

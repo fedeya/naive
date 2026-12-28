@@ -10,7 +10,7 @@ const ONE_PROJECT: &str = "require('naive.sessions').group = function() return '
 /// Saved sessions called "task 1" and so on. The last one has focus.
 fn restored(count: usize) -> (Runtime, App, Command) {
     let config = parse(ONE_PROJECT).unwrap();
-    let key = leader_callback(&config.keymap, 's');
+    let key = window_key(&config.keymap, "<prefix>s");
     let sessions = (1..=count).map(|n| SavedSession {
         directory: format!("/work/project-{n}").into(),
         project: None,
@@ -89,6 +89,8 @@ fn history(runtime: &mut Runtime, app: &mut App, n: usize, prompt: &str, reply: 
         session: app.sessions()[n - 1].id,
         conversation: conversation(n),
         result: Ok(vec![HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
             duration_ms: Some(154_000),
             prompt: prompt.into(),
             items: vec![tool, message("reply", reply)],
@@ -406,7 +408,7 @@ fn active(app: &App) -> usize {
 fn organized() -> (Runtime, App, [Command; 3]) {
     let map = parse("").unwrap().keymap;
     let next = window_key(&map, "]s");
-    let actions = [leader_callback(&map, 'd'), leader_callback(&map, 'D'), next];
+    let actions = [window_key(&map, "gs"), window_key(&map, "gD"), next];
     let (mut runtime, mut app, _) = restored(4);
     let id = app.sessions()[1].id;
     run(&mut runtime, &mut app, Command::Focus(id));
@@ -618,6 +620,8 @@ fn prepending_keeps_the_reading_position_and_the_live_run() {
             conversation: conversation(1),
             older: Some(prompt.into()),
             result: Ok(vec![HistoricalTurn {
+                provider_change: None,
+                native_turn_id: None,
                 duration_ms: None,
                 prompt: prompt.into(),
                 items: vec![],
@@ -1489,6 +1493,8 @@ fn update_follows_up_only_on_interrupted_threads_without_touching_drafts_or_focu
         session: first,
         conversation: conversation(1),
         result: Ok(vec![HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
             duration_ms: None,
             prompt: "original task".into(),
             items: vec![],
@@ -1527,6 +1533,8 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
                 conversation: conversation(1),
                 older: Some("page".into()),
                 result: Ok(vec![HistoricalTurn {
+                    provider_change: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt: "recent".into(),
                     items: vec![],
@@ -1565,6 +1573,10 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
             assert!(submit.text.contains("initial answer"));
             assert!(submit.text.contains("recent"));
             assert!(submit.text.ends_with("continue"));
+            let turn = app.current().unwrap().active_turn().unwrap();
+            assert_eq!(turn.prompt, "continue");
+            let context = turn.handoff_context.as_deref().unwrap();
+            assert!(context.contains("initial answer") && !context.contains("naive-context"));
         }
     }
 }
@@ -1715,6 +1727,8 @@ fn a_tool_can_read_cold_and_older_history_without_focusing_the_target() {
             conversation: conversation(1),
             older: Some("page".into()),
             result: Ok(vec![HistoricalTurn {
+                provider_change: None,
+                native_turn_id: None,
                 duration_ms: None,
                 prompt: "recent".into(),
                 items: vec![],
@@ -1752,7 +1766,17 @@ fn pending_history_tools_expire_with_their_callers_turn() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
-    assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
+    let Effect::Search(token, query) = rt.update(&mut app, Msg::Wake).effect else {
+        panic!("expected index search")
+    };
+    assert_eq!(query.sessions, Some(vec![app.sessions()[0].uuid]));
+    assert_eq!(
+        loading(
+            rt.update(&mut app, Msg::Searched(token, Err("unavailable".into())))
+                .effect
+        ),
+        1
+    );
     rt.update(
         &mut app,
         Msg::Agent(AgentEvent::turn(
@@ -1920,7 +1944,8 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         panic!("{effects:?}")
     };
     assert_eq!(again.run.session, task.run.session);
-    assert!(again.text.ends_with("</naive-origin>\n\nFix them"));
+    assert!(again.text.ends_with("Fix them") && !again.text.contains("<naive-origin"));
+    assert_eq!(again.origin.as_ref().unwrap().0["kind"], "naive.messages");
     rt.update(
         &mut app,
         turn(again.run, Change::Started(thread("claude", "c"))),
@@ -2053,4 +2078,126 @@ fn failed_conversation_retries_on_enter() {
     run(&mut runtime, &mut app, Command::FocusPanel(panel));
     let key = Command::ListKey(panel, "<CR>".into(), Some(generation));
     assert_eq!(loading(run(&mut runtime, &mut app, key)), 1);
+}
+
+#[test]
+fn sync_command_reports_appends_noop_and_error() {
+    let (mut rt, mut app, _) = restored(1);
+    let id = app.current().unwrap().id;
+    for (result, notice) in [
+        (Ok(2), "Synced 2 turns"),
+        (Ok(0), "Already up to date"),
+        (Err("No history".into()), "No history"),
+    ] {
+        assert_eq!(command_line(&mut rt, &mut app, "sync"), Effect::Sync(id));
+        rt.update(&mut app, Msg::HistorySynced(id, result));
+        assert_eq!(notification(&rt).as_deref(), Some(notice));
+    }
+}
+
+#[test]
+fn focus_during_sync_resumes_the_deferred_history_load() {
+    for result in [Ok(0), Ok(1), Err("offline".into())] {
+        let (_, mut app, _) = restored(2);
+        let id = app.sessions()[0].id;
+        app.begin_sync(id).unwrap();
+        assert!(!matches!(
+            app.dispatch(Command::Focus(id)),
+            Effect::Agent(Action::LoadHistory { .. })
+        ));
+        assert_eq!(
+            loading(app.update(Msg::HistorySynced(id, result)).effect),
+            1
+        );
+    }
+}
+
+#[test]
+fn storage_failure_completes_pending_sync_and_unlocks_the_session() {
+    let (mut rt, mut app, _) = restored(1);
+    let id = app.current().unwrap().id;
+    assert_eq!(command_line(&mut rt, &mut app, "sync"), Effect::Sync(id));
+    app.begin_sync(id).unwrap();
+    rt.update(&mut app, Msg::StorageFailed);
+    assert!(!app.current().unwrap().busy());
+    assert!(notification(&rt).unwrap().contains("storage"));
+}
+
+#[test]
+fn daemon_backfill_dispatches_only_one_page_at_a_time() {
+    let (mut rt, mut app, _) = restored(2);
+    fn next(rt: &mut Runtime, app: &mut App) -> Effect {
+        for _ in 0..10 {
+            rt.expire_next_timer();
+            let effect = rt.update(app, Msg::Timer).effect;
+            if effect != Effect::None {
+                return effect;
+            }
+        }
+        panic!("missing backfill request")
+    }
+    rt.storage_ready().unwrap();
+    assert!(settle(&mut rt, &mut app).is_empty());
+    assert_eq!(next(&mut rt, &mut app), Effect::Backfill(None));
+    let sessions = app.sessions();
+    let (first, second) = (sessions[0].id, sessions[1].id);
+    let rows = vec![
+        (sessions[0].uuid, "codex".into()),
+        (sessions[1].uuid, "claude".into()),
+    ];
+    assert_eq!(
+        rt.update(&mut app, Msg::Incomplete(Ok(rows))).effect,
+        Effect::Backfill(Some(second))
+    );
+    assert_eq!(
+        rt.update(&mut app, Msg::Backfilled(Err("missing".into())))
+            .effect,
+        Effect::None
+    );
+    assert_eq!(next(&mut rt, &mut app), Effect::Backfill(Some(first)));
+}
+
+#[test]
+fn complete_literal_search_replies_without_loading_the_transcript() {
+    let (mut rt, mut app, _) = restored(2);
+    let caller = app.current().unwrap().id;
+    let target = app.sessions()[0].uuid;
+    app.dispatch(Command::SetDraft {
+        session: caller,
+        text: "search".into(),
+    });
+    assert!(matches!(app.dispatch(Command::Submit), Effect::Agent(_)));
+    let args = serde_json::json!({"query":"old prompt","all_projects":true,"cursor": format!("{target}:47")});
+    let crate::ToolReply::Later(read) = rt
+        .call_tool(&mut app, caller, "search_sessions", args)
+        .unwrap()
+    else {
+        panic!("expected search");
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    let Effect::Search(token, query) = rt.update(&mut app, Msg::Wake).effect else {
+        panic!("expected search")
+    };
+    assert_eq!(query.sessions, Some(vec![target]));
+    let page = naive_client::SearchPage {
+        matches: vec![naive_client::SearchHit {
+            uuid: target,
+            turn_uuid: naive_client::Uuid::now_v7(),
+            seq: -43,
+            offset: 47,
+            match_in: "prompt".into(),
+            snippet: "Old prompt".into(),
+            history_complete: true,
+        }],
+        has_more: false,
+    };
+    assert_eq!(
+        rt.update(&mut app, Msg::Searched(token, Ok(page))).effect,
+        Effect::None
+    );
+    let result = rx.try_recv().unwrap().unwrap();
+    assert_eq!(result["sessions"][0]["offset"], 47);
+    assert_eq!(result["sessions"][0]["snippet"], "Old prompt");
+    assert!(app.sessions()[0].turns.is_empty());
 }

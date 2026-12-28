@@ -40,7 +40,7 @@ local function measure()
   return before == counts()
 end
 local single = measure()
-app:feed("<Esc><C-k><leader>wv")
+app:feed("<Esc><C-k><C-w>v")
 app:lua([[naive.windows.resize_cells("right",10)]])
 local split = measure()
 assert(single and split, "unchanged preview was reparsed")

@@ -14,7 +14,7 @@ pub use commands::WorkspaceCommand;
 pub use float::{
     Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
 };
-pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Keymap, PendingKeys};
+pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Key, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
 pub use net::{HttpHead, HttpResult, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec, UdpSpec};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
@@ -29,10 +29,11 @@ pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, Window
 
 pub use naive_core::{
     Action, AdvertisedTurn, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef,
-    HistoricalTurn, History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn,
-    OptionChoice, OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId,
-    Segment, Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status, Submission,
-    Summary, Turn, Uuid, valid_title,
+    HistoricalTurn, History, HistoryCursor, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult,
+    LiveTurn, OptionChoice, OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId,
+    Response, RunId, SearchHit, SearchPage, Segment, Session, SessionId, Settings, Setup,
+    SharedLiveTurn, SharedValue, Status, StoredPage, Submission, Summary, Turn, TurnSearch, Uuid,
+    valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -331,6 +332,9 @@ pub enum Effect {
     },
     /// Start this backend early, so its options are known before the first prompt.
     Connect(String, Option<String>),
+    Sync(SessionId),
+    Search(Uuid, TurnSearch),
+    Backfill(Option<SessionId>),
     Discover(u64),
     Open(u64, PathBuf),
     Terminal(TerminalSpec, TerminalPlacement),
@@ -341,6 +345,10 @@ pub enum Msg {
     /// Drain work queued by a host callback.
     Wake,
     Command(Command),
+    Searched(Uuid, Result<SearchPage, String>),
+    HistorySynced(SessionId, Result<usize, String>),
+    Incomplete(Result<Vec<(Uuid, String)>, String>),
+    Backfilled(Result<bool, String>),
     Discovered(u64, Vec<PathBuf>),
     /// From a process that Lua started.
     Process(u64, ProcessEvent),
@@ -351,6 +359,7 @@ pub enum Msg {
     Terminal(Vec<TerminalEvent>),
     Resolved(u64, Result<PathBuf, String>),
     Agent(AgentEvent),
+    Stored(StoredPage),
     BackendCapabilities(String, Capabilities),
     BackendOptions(String, Vec<OptionSpec>),
     Disconnected(String, String),
@@ -659,6 +668,8 @@ impl App {
                         ..
                     })
                     | Msg::Agent(AgentEvent::History { result: Ok(_), .. })
+                    | Msg::HistorySynced(_, Ok(1..))
+                    | Msg::Stored(_)
                     | Msg::Disconnected(..)
             );
         let effect = match msg {
@@ -670,7 +681,15 @@ impl App {
                 self.view.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
             }
-            Msg::Wake | Msg::Terminal(_) => Effect::None,
+            Msg::HistorySynced(id, _) => {
+                self.workspace_mut().set_syncing(id, false);
+                self.refresh_history()
+            }
+            Msg::Searched(..)
+            | Msg::Incomplete(_)
+            | Msg::Backfilled(_)
+            | Msg::Wake
+            | Msg::Terminal(_) => Effect::None,
             Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
             Msg::Net(id, event) => Effect::Ui(UiEvent::Net(id, event)),
@@ -788,40 +807,6 @@ impl App {
                     ),
                     AgentEvent::History { session, .. } => (*session, false),
                 };
-                let visible = self.view.float.is_some()
-                    || self.view.active == Some(session)
-                    || self
-                        .view
-                        .windows
-                        .visible
-                        .iter()
-                        .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
-                let older = self
-                    .projection
-                    .workspace
-                    .get(session)
-                    .is_some_and(|s| s.loading_older);
-                let before = self
-                    .projection
-                    .workspace
-                    .get(session)
-                    .map_or(0, |s| s.turns.len());
-                let empty = self
-                    .projection
-                    .workspace
-                    .get(session)
-                    .is_none_or(|s| s.turns.len() == usize::from(s.active_turn().is_some()));
-                if let AgentEvent::History { result, .. } = &event {
-                    if self.view.prefetching == Some(session) {
-                        self.view.prefetching = None;
-                    }
-                    if older
-                        && self.view.active == Some(session)
-                        && let Err(reason) = result
-                    {
-                        self.notify(format!("Could not load older turns · {reason}"))
-                    }
-                }
                 let finished = matches!(
                     &event,
                     AgentEvent::Turn {
@@ -829,56 +814,24 @@ impl App {
                         ..
                     }
                 );
-                let history_event = matches!(&event, AgentEvent::History { .. });
-
-                let applied = self.projection.workspace.apply(event);
-                if applied
-                    && history_event
-                    && let Some(action) = self
-                        .projection
-                        .workspace
-                        .get(session)
-                        .and_then(Session::remaining_history)
-                {
-                    return Update {
-                        effect: Effect::Agent(action),
-                        redraw: false,
-                        persist: false,
-                    };
-                }
-                let loaded = history_event
-                    && self.projection.workspace.get(session).is_some_and(|s| {
-                        s.history == History::Ready && (!older || !s.older_failed)
-                    });
-                if applied
-                    && loaded
-                    && self.view.active == Some(session)
-                    && self.current().is_some_and(|s| s.older_failed)
-                {
-                    self.notify("Some earlier turns are unavailable".into());
-                }
-                if applied && self.view.active == Some(session) && (finished || loaded) {
-                    self.mark_current_read();
-                }
-                if applied && loaded {
-                    if older {
-                        self.prepend_positions(
-                            session,
-                            self.sessions()[session.index()].turns.len() - before,
-                        );
-                    } else if empty {
-                        self.resolve_anchor(session);
-                    }
-                }
-                if applied && (finished || loaded) {
-                    self.touch_history(session);
-                }
-                redraw = applied && (visible || !content);
-                if applied && loaded {
-                    self.refresh_history()
-                } else {
-                    Effect::None
-                }
+                let failure = match &event {
+                    AgentEvent::History { result, .. } => Some(result.as_ref().err().cloned()),
+                    _ => None,
+                };
+                return self.apply_content(session, content, finished, failure, persist, |ws| {
+                    ws.apply(event)
+                });
+            }
+            Msg::Stored(page) => {
+                let failure = page.failed.clone();
+                return self.apply_content(
+                    page.session,
+                    false,
+                    false,
+                    Some(failure),
+                    persist,
+                    |ws| ws.apply_stored(page),
+                );
             }
             Msg::Synced(rows) => {
                 let had_focus = self.view.active.is_some();
@@ -893,7 +846,14 @@ impl App {
             }
             Msg::StorageFailed => {
                 self.storage_failed = true;
-                Effect::None
+                for i in 0..self.sessions().len() {
+                    let s = &self.sessions()[i];
+                    if s.syncing {
+                        let id = s.id;
+                        self.workspace_mut().set_syncing(id, false)
+                    }
+                }
+                self.refresh_history()
             }
             Msg::BackendCapabilities(provider, capabilities) => {
                 self.projection
@@ -948,6 +908,107 @@ impl App {
         }
     }
 
+    fn apply_content(
+        &mut self,
+        session: SessionId,
+        content: bool,
+        finished: bool,
+        history: Option<Option<String>>,
+        persist: bool,
+        apply: impl FnOnce(&mut Workspace) -> bool,
+    ) -> Update {
+        let history_event = history.is_some();
+        let failure = history.flatten();
+        let visible = self.view.float.is_some()
+            || self.view.active == Some(session)
+            || self
+                .view
+                .windows
+                .visible
+                .iter()
+                .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
+        let older = self
+            .projection
+            .workspace
+            .get(session)
+            .is_some_and(|s| s.loading_older);
+        let before = self
+            .projection
+            .workspace
+            .get(session)
+            .map_or(0, |s| s.turns.len());
+        let empty = self
+            .projection
+            .workspace
+            .get(session)
+            .is_none_or(|s| s.turns.len() == usize::from(s.active_turn().is_some()));
+        if history_event {
+            if self.view.prefetching == Some(session) {
+                self.view.prefetching = None;
+            }
+            if older
+                && self.view.active == Some(session)
+                && let Some(reason) = failure
+            {
+                self.notify(format!("Could not load older turns · {reason}"))
+            }
+        }
+        let applied = apply(&mut self.projection.workspace);
+        if applied
+            && history_event
+            && let Some(action) = self
+                .projection
+                .workspace
+                .get(session)
+                .and_then(Session::remaining_history)
+        {
+            return Update {
+                effect: Effect::Agent(action),
+                redraw: false,
+                persist: false,
+            };
+        }
+        let loaded = history_event
+            && self
+                .projection
+                .workspace
+                .get(session)
+                .is_some_and(|s| s.history == History::Ready && (!older || !s.older_failed));
+        if applied
+            && loaded
+            && self.view.active == Some(session)
+            && self.current().is_some_and(|s| s.older_failed)
+        {
+            self.notify("Some earlier turns are unavailable".into());
+        }
+        if applied && self.view.active == Some(session) && (finished || loaded) {
+            self.mark_current_read();
+        }
+        if applied && loaded {
+            if older {
+                self.prepend_positions(
+                    session,
+                    self.sessions()[session.index()].turns.len() - before,
+                );
+            } else if empty {
+                self.resolve_anchor(session);
+            }
+        }
+        if applied && (finished || loaded) {
+            self.touch_history(session);
+        }
+        let redraw = applied && (visible || !content);
+        let effect = if applied && loaded {
+            self.refresh_history()
+        } else {
+            Effect::None
+        };
+        Update {
+            effect,
+            persist,
+            redraw,
+        }
+    }
     fn needs_title(&self, id: SessionId) -> bool {
         self.titles
             && self
@@ -1249,6 +1310,53 @@ impl App {
     /// A live snapshot can replace only the history of a single writable thread.
     pub fn focus_live(&mut self, id: SessionId) -> Effect {
         self.resume_thread(id, self.view.active != Some(id))
+    }
+
+    pub fn history_available(&self, provider: &str) -> Result<(), String> {
+        let catalog = &self.projection.local;
+        if let Some(reason) = catalog.offline.get(provider) {
+            return Err(reason.clone());
+        }
+        if catalog
+            .capabilities
+            .get(provider)
+            .is_some_and(|c| !c.history)
+        {
+            return Err(format!("{provider} does not support history"));
+        }
+        Ok(())
+    }
+
+    pub fn sync_target(&self, id: SessionId) -> Result<&ConversationRef, String> {
+        let s = self.workspace().get(id).ok_or("Unknown session")?;
+        if s.host.is_some() {
+            return Err("Sync is only available for local sessions".into());
+        }
+        if s.busy() || s.queued() || s.loading_older || s.history == History::Loading {
+            return Err("Session is busy".into());
+        }
+        let conversation = s
+            .conversation
+            .as_ref()
+            .filter(|c| !c.native_id.is_empty())
+            .ok_or("Session has no saved conversation")?;
+        if self.storage_failed() {
+            return Err("Local history storage is unavailable".into());
+        }
+        if self.read_only(id) {
+            return Err("Session is read-only in this window".into());
+        }
+        self.history_available(&conversation.provider)?;
+        Ok(conversation)
+    }
+
+    pub fn begin_sync(&mut self, id: SessionId) -> Result<ConversationRef, String> {
+        let conversation = self.sync_target(id)?.clone();
+        if !self.claim(id) {
+            return Err("Session is read-only in this window".into());
+        }
+        self.workspace_mut().set_syncing(id, true);
+        Ok(conversation)
     }
 
     pub fn follow_history(&mut self, id: SessionId) -> Effect {
@@ -2040,12 +2148,17 @@ impl App {
         }
     }
 
+    fn can_read_history(&self, id: SessionId) -> bool {
+        (self.locks.is_some() && self.workspace().get(id).is_some_and(|s| s.host.is_none()))
+            || !self.catalog_for(id).offline.contains_key(self.backend(id))
+    }
+
     pub fn prefetch_target(&self) -> Option<SessionId> {
         let id = self.prefetch_candidate()?;
         let s = self.projection.workspace.get(id)?;
         (self.view.active != Some(id)
             && s.outdated()
-            && !self.catalog_for(id).offline.contains_key(self.backend(id))
+            && self.can_read_history(id)
             && !self
                 .view
                 .prefetching
@@ -2104,7 +2217,7 @@ impl App {
     fn earlier(&mut self, id: SessionId, anchor: Option<Anchor>) -> Effect {
         if self.view.active == Some(id)
             && anchor.is_some_and(|a| a.turn < 3)
-            && !self.catalog_for(id).offline.contains_key(self.backend(id))
+            && self.can_read_history(id)
             && let Some(action) = self.projection.workspace.load_older(id)
         {
             return Effect::Agent(action);
@@ -2114,7 +2227,7 @@ impl App {
 
     /// Read a conversation without focusing its session.
     pub fn load_history(&mut self, id: SessionId) -> Effect {
-        if self.catalog_for(id).offline.contains_key(self.backend(id)) {
+        if !self.can_read_history(id) {
             return Effect::None;
         }
         self.projection
@@ -2255,12 +2368,14 @@ impl App {
     }
 
     pub fn connect_agent(&mut self, id: SessionId) -> Effect {
+        if self.can_read_history(id)
+            && let Some(action) = self.projection.workspace.load_history(id)
+        {
+            return Effect::Agent(action);
+        }
         if let Some(error) = self.catalog_for(id).offline.get(self.backend(id)) {
             self.view.notice = Some(error.clone());
             return Effect::None;
-        }
-        if let Some(action) = self.projection.workspace.load_history(id) {
-            return Effect::Agent(action);
         }
         if self.capabilities(id).is_none() {
             return Effect::Connect(
@@ -2448,10 +2563,7 @@ impl App {
             } => {
                 if self.current().is_some_and(|s| {
                     s.id == session && s.history_revision == revision && !s.older_failed
-                }) && !self
-                    .catalog_for(session)
-                    .offline
-                    .contains_key(self.backend(session))
+                }) && self.can_read_history(session)
                     && let Some(action) = self.projection.workspace.load_older_page(session, limit)
                 {
                     return Effect::Agent(action);
@@ -3141,6 +3253,7 @@ mod async_tests {
         let steer = Effect::Agent(Action::Steer {
             run,
             text: "more".into(),
+            origin: None,
         });
         assert_eq!(app.dispatch(Command::Submit), steer);
         assert!(app.current().unwrap().draft.is_empty());
@@ -3326,6 +3439,8 @@ mod async_tests {
                 session: app.current().unwrap().id,
                 conversation: conversation.clone(),
                 result: Ok(vec![naive_core::HistoricalTurn {
+                    provider_change: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt,
                     items: vec![],

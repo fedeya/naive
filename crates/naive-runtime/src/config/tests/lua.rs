@@ -205,14 +205,43 @@ impl UserData for TestApp {
             }
             let mut pending = PendingKeys::default();
             let mut binding = None;
-            for ch in keys.chars() {
+            let rest = if let Some(rest) = keys.strip_prefix("<prefix>") {
+                pending.start_global(&this.app.keymap);
+                rest
+            } else {
+                keys.as_str()
+            };
+            let expanded = rest.replace("<leader>", &this.app.keymap.leader().to_string());
+            let mut rem = expanded.as_str();
+            while let Some(ch) = rem.chars().next() {
                 if binding.is_some() {
                     return Err(Error::runtime("feed expects one mapping"));
                 }
-                binding = pending.push_for(&this.app, ch, |action| match action {
+                let resolve = |action| match action {
                     Binding::Callback(id) => Some(Command::Callback(id)),
+                    Binding::Alternate => Some(Command::Alternate),
+                    Binding::Pick => Some(Command::Pick),
+                    Binding::NewSession => Some(Command::NewSession),
+                    Binding::Quit => Some(Command::Quit),
                     _ => None,
-                });
+                };
+                if !pending.is_global()
+                    && ch == '<'
+                    && let Some(end) = rem.find('>')
+                    && let Some(ctrl) = Keymap::control_chord(&rem[..=end])
+                {
+                    binding = pending
+                        .push_control(&this.app.keymap, ctrl)
+                        .and_then(resolve);
+                    rem = &rem[end + 1..];
+                } else {
+                    binding = if pending.is_global() {
+                        pending.push(&this.app.keymap, ch).and_then(resolve)
+                    } else {
+                        pending.push_for(&this.app, ch, resolve)
+                    };
+                    rem = &rem[ch.len_utf8()..];
+                }
                 if binding.is_none() && pending.prefix().is_empty() {
                     return Err(Error::runtime(format!("unknown mapping: {keys}")));
                 }

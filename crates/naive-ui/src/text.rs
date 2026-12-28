@@ -86,6 +86,7 @@ pub struct TextRow {
     pub heading: Option<u8>,
     /// Leading columns added by the layout, such as line numbers.
     pub inset: usize,
+    ordered_task: Option<Box<str>>,
     /// A horizontal separator sized by the reader.
     pub rule: bool,
     /// Columns where a tab of the source became `TAB`.
@@ -364,6 +365,39 @@ impl TextRow {
             }
         }
         Some((&self.text[..skip], rest))
+    }
+
+    pub fn decorative_prefix(&self) -> bool {
+        self.background.is_some() || self.rule
+    }
+
+    /// Split a styled piece of a Markdown inset into source and optional display.
+    pub fn markers<'a>(
+        &'a self,
+        mut part: &'a str,
+    ) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
+        std::iter::from_fn(move || {
+            if part.is_empty() {
+                return None;
+            }
+            let marker = |c| match c {
+                '•' | '◦' | '▪' => Some("-"),
+                '☑' => Some(self.ordered_task.as_deref().unwrap_or("- [x]")),
+                '☐' => Some(self.ordered_task.as_deref().unwrap_or("- [ ]")),
+                '▎' => Some(">"),
+                _ => None,
+            };
+            let first = part.chars().next()?;
+            let source = marker(first);
+            let len = if source.is_some() {
+                first.len_utf8()
+            } else {
+                part.find(|c| marker(c).is_some()).unwrap_or(part.len())
+            };
+            let (shown, rest) = part.split_at(len);
+            part = rest;
+            Some((source.unwrap_or(shown), source.map(|_| shown)))
+        })
     }
 
     pub fn spans(&self) -> impl Iterator<Item = (&str, TextStyle)> {

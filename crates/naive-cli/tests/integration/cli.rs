@@ -165,7 +165,7 @@ mod attached {
         child: Box<dyn Child + Send + Sync>,
         input: Box<dyn Write + Send>,
         output: Receiver<Vec<u8>>,
-        _master: Box<dyn MasterPty + Send>,
+        master: Box<dyn MasterPty + Send>,
     }
 
     impl Terminal {
@@ -209,7 +209,7 @@ mod attached {
                 child,
                 input: pty.master.take_writer().unwrap(),
                 output,
-                _master: pty.master,
+                master: pty.master,
             }
         }
 
@@ -218,10 +218,12 @@ mod attached {
             self.input.flush().unwrap();
         }
 
-        fn open_project(&mut self) {
-            self.wait("alpha");
+        fn open_project(&mut self) -> ghostty_vt::Terminal {
+            let mut grid = screen_with(self.master.get_size().unwrap().cols);
+            wait_visible(self, &mut grid, "alpha");
             self.send("\r");
-            self.wait("Write a message");
+            wait_visible(self, &mut grid, "Write a message");
+            grid
         }
 
         fn paste(&mut self, text: &str) {
@@ -438,6 +440,11 @@ exec /bin/sh -c "$4"
                     local live = {}
                     return {
                       submit = function(run, text)
+                        if text == "earlier" then
+                          run:started("thread")
+                          run:final("x", "first-reply")
+                          return run:finish("completed")
+                        end
                         local process
                         local script = 'echo "begin-$$"; read answer; echo "end-$$"'
                         process = naive.spawn({ "/bin/sh", "-c", script }, {
@@ -472,7 +479,7 @@ exec /bin/sh -c "$4"
                       history = function(_, done)
                         done({
                           { prompt = "earlier", items = { { id = "x", kind = "message", status = "completed", text = "first-reply" } }, status = "completed" },
-                          { prompt = "hello agent", items = {}, status = "interrupted" },
+                          { prompt = "hello agent", items = { { id = "partial", kind = "message", status = "interrupted", text = "recovered-tail" } }, status = "interrupted" },
                         })
                       end,
                     }
@@ -511,9 +518,13 @@ exec /bin/sh -c "$4"
 
         /// Start a turn and return the PID of its process.
         fn begin(&self, terminal: &mut Terminal) -> String {
-            terminal.open_project();
+            let mut grid = terminal.open_project();
+            terminal.paste("earlier");
+            wait_visible(terminal, &mut grid, "earlier");
+            terminal.send("\r");
+            wait_visible(terminal, &mut grid, "first-reply");
             terminal.paste("hello agent");
-            terminal.wait("hello agent");
+            wait_visible(terminal, &mut grid, "hello agent");
             terminal.send("\r");
             Self::pid(terminal, "begin-")
         }
@@ -621,6 +632,20 @@ exec /bin/sh -c "$4"
             self.wait(&STANDARD.encode(header));
         }
 
+        fn reopened_approval(&self) -> ghostty_vt::Terminal {
+            let marker = "\x1b[?1049h";
+            let output = self.wait(marker);
+            let mut grid = screen();
+            grid.vt_write(output.split_once(marker).unwrap().1.as_bytes());
+            wait_screen(
+                self,
+                &mut grid,
+                "restored first-reply and pending approval",
+                |visible| visible.contains("first-reply") && visible.contains("Continue?"),
+            );
+            grid
+        }
+
         fn restart(&mut self) {
             self.send("\x1b");
             std::thread::sleep(Duration::from_millis(200));
@@ -667,6 +692,7 @@ exec /bin/sh -c "$4"
             return { capabilities = { history = true }, connect = function() return {
               submit = function(run)
                 run:started("thread")
+                run:final("reply", "![restored](history.png)")
                 run:item { id = "tool", kind = "tool", title = "Chart", status = "completed",
                   data = { thumbnail = naive.thumbnail { base64 = "PNG" } } }
                 run:final("done", "ChartReady")
@@ -710,10 +736,10 @@ exec /bin/sh -c "$4"
         for _ in 0..2 {
             terminal.send(":lua naive.system({'sleep', '0.5'}, {cwd = '/'}, function() end)\r");
             terminal.send(":restart\r");
-            terminal.wait_reopened("first-reply");
+            terminal.reopened_approval();
             assert!(Agent::alive(&pid));
         }
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut screen(), &format!("end-{pid}"));
         Agent::ends(&pid);
 
@@ -725,7 +751,7 @@ exec /bin/sh -c "$4"
         assert_eq!(Agent::parent(&next), host);
         terminal.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut screen(), &format!("end-{next}"));
     }
 
@@ -974,7 +1000,7 @@ exec /bin/sh -c "$4"
     fn restored(mut nested: Terminal) {
         assert!(nested.child.wait().unwrap().success());
         use nix::sys::termios::LocalFlags;
-        let flags = nested._master.get_termios().unwrap().local_flags;
+        let flags = nested.master.get_termios().unwrap().local_flags;
         assert!(
             flags.contains(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG),
             "{flags:?}"
@@ -1560,8 +1586,12 @@ exec /bin/sh -c "$4"
     }
 
     fn screen() -> ghostty_vt::Terminal {
+        screen_with(100)
+    }
+
+    fn screen_with(cols: u16) -> ghostty_vt::Terminal {
         ghostty_vt::Terminal::new(TerminalOptions {
-            cols: 100,
+            cols,
             rows: 24,
             ..Default::default()
         })
@@ -1887,6 +1917,115 @@ with sqlite3.connect("data/naive.db") as db:
     }
 
     #[test]
+    fn search_saved_turns_standalone_and_via_daemon() {
+        for standalone in [true, false] {
+            let agent = Agent::new();
+            fs::write(
+                agent.dir().join("lua/shell.lua"),
+                r#"
+              return { connect = function()
+                return { submit = function(run, text)
+                  run:started("thread")
+                  local later = ("Progress line\n"):rep(48) .. "Later reply"
+                  run:final("answer", text == "Review storage" and "Archived migration plan" or later)
+                  run:finish("completed")
+                end }
+              end }
+            "#,
+            )
+            .unwrap();
+            let mut client = if standalone {
+                Terminal::with_args(
+                    agent.dir(),
+                    100,
+                    &["--config", "config.lua", "--standalone"],
+                )
+            } else {
+                agent.open()
+            };
+            let mut grid = client.open_project();
+            client.paste("Review storage");
+            client.send("\r");
+            wait_visible(&client, &mut grid, "Archived migration plan");
+            client.send("\x1b");
+            wait_visible(&client, &mut grid, "NORMAL");
+            if standalone {
+                client.send(":lua naive.sessions.follow_up(1, 'another turn')\r");
+                wait_visible(&client, &mut grid, "Later reply");
+                wait_hidden(&client, &mut grid, "Archived migration plan");
+            }
+            client.send(" t");
+            wait_visible(&client, &mut grid, "TERMINAL");
+            client.send("\x1b[24~");
+            wait_visible(&client, &mut grid, "NORMAL");
+            client.send(":search\r");
+            wait_visible(&client, &mut grid, "Type to search local history");
+            client.paste("missing");
+            wait_visible(&client, &mut grid, "No matching turns");
+            client.send("\x15");
+            client.paste("migr");
+            wait_visible(&client, &mut grid, "1/1");
+            if !standalone {
+                let mut observer = agent.open();
+                let mut second = screen();
+                wait_visible(&observer, &mut second, "Archived migration plan");
+                observer.send(":lua naive.sessions.follow_up(1, 'another turn')\r");
+                wait_visible(&observer, &mut second, "Later reply");
+            }
+            client.send("\r");
+            wait_screen(
+                &client,
+                &mut grid,
+                "first answer in the conversation",
+                |text| {
+                    !text.contains("Saved turns")
+                        && text.contains("Archived migration plan")
+                        && text.contains("another turn")
+                        && !text.contains("Later reply")
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn sync_refreshes_attached_transcripts_once() {
+        let agent = Agent::new();
+        fs::write(agent.dir().join("lua/shell.lua"),r#"
+          return { capabilities = { history = true }, connect = function()
+            return {
+              submit = function(run)
+                run:started("thread")
+                run:final("first", "local reply")
+                run:finish("completed")
+              end,
+              history = function(_, done)
+                done({
+                  { prompt = "local question", status = "completed", items = {} },
+                  { prompt = "outside", status = "completed", messages = {{ id = "two", text = "external reply" }} },
+                })
+              end,
+            }
+          end }
+        "#).unwrap();
+        let mut client = agent.open();
+        let mut grid = client.open_project();
+        client.paste("local question");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "local reply");
+        let observer = agent.open();
+        let mut other = screen();
+        wait_visible(&observer, &mut other, "local reply");
+        client.send("\x1b");
+        wait_visible(&client, &mut grid, "NORMAL");
+        client.send(":sync\r");
+        wait_visible(&client, &mut grid, "Synced 1 turn");
+        wait_visible(&client, &mut grid, "external reply");
+        wait_visible(&observer, &mut other, "external reply");
+        client.send(":sync\r");
+        wait_visible(&client, &mut grid, "Already up to date");
+    }
+
+    #[test]
     fn daemon_follows_a_native_child_and_streams_its_turn() {
         let agent = Agent::new();
         fs::write(
@@ -2161,7 +2300,7 @@ with sqlite3.connect("data/naive.db") as db:
         second.wait("accepted-revision");
         second.send("\x1b");
         second.wait("NORMAL");
-        second.send(" ay");
+        second.send("gay");
         wait_visible(&first, &mut screen(), &format!("end-{pid}"));
         wait_visible(&second, &mut screen(), &format!("end-{pid}"));
         second.send("i");
@@ -2191,10 +2330,9 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
         terminal.send(":restart\r");
-        let mut grid = screen();
-        wait_visible(&terminal, &mut grid, "first-reply");
+        let mut grid = terminal.reopened_approval();
         assert!(Agent::alive(&pid));
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut grid, &format!("end-{pid}"));
         Agent::ends(&host);
         let next = Agent::follow_up(&mut terminal, grid);
@@ -2216,14 +2354,14 @@ with sqlite3.connect("data/naive.db") as db:
             100,
             &["--config", "config.lua", "--standalone"],
         );
-        standalone.wait("read only");
+        wait_visible(&standalone, &mut screen(), "read only");
         standalone.send(":quit\r");
         standalone.child.wait().unwrap();
 
         let mut terminal = agent.open();
         let mut grid = screen();
         wait_visible(&terminal, &mut grid, "first-reply");
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut grid, &format!("end-{pid}"));
 
         Agent::follow_up(&mut terminal, grid);
@@ -2269,7 +2407,7 @@ with sqlite3.connect("data/naive.db") as db:
         }
         let resume = Resume(host);
         let mut reopened = agent.open();
-        reopened.wait("read only");
+        wait_visible(&reopened, &mut screen(), "read only");
         assert!(agent.stop(false).contains("--force"));
         assert!(Agent::alive(&pid));
         assert_eq!(agent.stop(true).trim(), "Naive stopped");
@@ -2289,7 +2427,12 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.child.wait().unwrap();
 
         let mut terminal = agent.open();
-        terminal.wait("first-reply");
+        wait_screen(
+            &terminal,
+            &mut screen(),
+            "restored first-reply and recovered-tail",
+            |visible| visible.contains("first-reply") && visible.contains("recovered-tail"),
+        );
         terminal.send("i");
         terminal.wait("INSERT");
         terminal.paste("again");

@@ -7,12 +7,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. Version 7 adds optional turn durations.
-pub const VERSION: u32 = 7;
+/// carry. Version 10 carries the origin of a steer apart from its text.
+pub const VERSION: u32 = 10;
 
 /// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
+/// Versions before 10 ignore the origin of a steer and deliver only its text.
+/// Such a host cannot give the origin back if the workspace restarts again
+/// before that turn ends.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 7 && matches!(version, 3..=6))
+    version == VERSION || (VERSION == 10 && matches!(version, 3..=9))
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -156,6 +159,7 @@ mod tests {
             action: Box::new(action),
         };
         let event = |event| Reply::Agent(uuid, event);
+        let turn_uuid = submission.turn_uuid;
         let sent = json!([
             action(Action::Submit(submission)),
             action(Action::Respond(Response {
@@ -165,6 +169,11 @@ mod tests {
                 text: None
             })),
             action(Action::Interrupt(run)),
+            action(Action::Steer {
+                run,
+                text: "s".into(),
+                origin: Some(naive_client::Origin(json!({ "kind": "k" }))),
+            }),
             Request::CachedImages(vec!["k".into()]),
             Request::Forget(uuid, 0),
             Request::Stop,
@@ -196,6 +205,8 @@ mod tests {
             event(AgentEvent::Turn {
                 run,
                 change: Change::Finished(Outcome::Completed),
+                joined_uuid: None,
+                native_turn_id: None,
                 duration_ms: Some(0),
             }),
             event(AgentEvent::History {
@@ -203,6 +214,8 @@ mod tests {
                 conversation: conversation(),
                 older: None,
                 result: Ok(vec![HistoricalTurn {
+                    provider_change: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt: "q".into(),
                     items: vec![item()],
@@ -210,22 +223,25 @@ mod tests {
                 }]),
             }),
         ]);
+        let started_at = received[4]["Turn"][1]["turn"]["started_at"].clone();
+        assert!(started_at.is_i64());
         let message =
             json!({ "kind": "message", "status": "Completed", "title": "", "data": null });
         let zero = "00000000-0000-0000-0000-000000000000";
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 7);
+        assert_eq!(VERSION, 10);
         assert_eq!(
             sent,
             json!([
                 act(json!({ "Submit": {
-                    "activity":0,"conversation": null, "run": at, "directory": "/work", "text": "Go",
+                    "turn_uuid":turn_uuid,"activity":0,"conversation": null, "run": at, "directory": "/work", "text": "Go",
                     "origin":null,"from_draft":true,"options": {}, "title_seed": null, "integration": null,
                 } })),
                 act(json!({ "Respond": { "run": at, "request": "r", "action": "a", "text": null } })),
                 act(json!({ "Interrupt": at })),
+                act(json!({ "Steer": { "run": at, "text": "s", "origin": { "kind": "k" } } })),
                 { "CachedImages": ["k"] },
                 { "Forget": [zero, 0] },
                 "Stop", "Attach", "StopIfIdle", "Park", "Retire",
@@ -234,14 +250,15 @@ mod tests {
         assert_eq!(
             received,
             json!([
-                { "Welcome": 7 },
+                { "Welcome": 10 },
                 { "CheckImages": ["k"] },
                 { "Image": image() },
                 { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },
                 { "Turn": [zero, {
                     "activity":0,"provider": "p", "conversation": thread, "outcome": null,
                     "turn": {
-                        "id": at, "prompt": "Go", "prompt_status": "Completed", "status": "Running",
+                        "uuid":turn_uuid,"id": at, "prompt": "Go", "prompt_status": "Completed", "status": "Running",
+                        "started_at": started_at,
                         "items": [{ "id": "i", "info": message, "text": "t", "revision": 1 }],
                         "item_index": { "i": 0 },
                         "requests": [{

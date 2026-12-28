@@ -118,8 +118,10 @@ function M.get(pr)
           spans = parts,
           version = source,
           background = row.line.background,
-          prefix = row.line.prefix and ui.span(display(row.line.prefix), "muted"),
-          continuation = row.line.continuation and ui.span(display(row.line.continuation), "muted"),
+          padding = row.line.prefix ~= nil and row.line.background == "review.code",
+          prefix = row.line.prefix_spans or (row.line.prefix and ui.span(display(row.line.prefix), "muted")),
+          continuation = row.line.continuation_span
+            or (row.line.continuation and ui.span(display(row.line.continuation), "muted")),
           fill = row.line.rule and ui.span("─", "muted"),
         },
       },

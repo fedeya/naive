@@ -2,7 +2,7 @@
 
 Run Codex, Claude Code, OpenCode and Antigravity in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
 
-Naive [saves sessions](persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own conversation when you send the first prompt. [Choose the agent](#choose-an-agent) and its [model, reasoning and permissions](#model-reasoning-and-permissions) for each one. The agent keeps the conversation history. Run `:import` to [continue sessions](projects.md#import-sessions) from Codex, Claude Code, OpenCode or T3 Code.
+Naive [saves sessions](persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own conversation when you send the first prompt. [Choose the agent](#choose-an-agent) and its [model, reasoning and permissions](#model-reasoning-and-permissions) for each one. Naive copies older history into SQLite in the background, starting with Claude Code. Run `:import` to [continue sessions](projects.md#import-sessions) from Codex, Claude Code, OpenCode or T3 Code.
 
 Codex, Claude Code, OpenCode and Antigravity can [use Naive tools and instructions](agent-tools.md) configured in Lua. Ask an agent to [find a previous session or read its replies](agent-tools.md#session-history). Searches default to the current project. Type `:tools` or `:instructions` to inspect the available tools and guidance. Keep [skills](agent-tools.md#share-skills) in one place and every agent can use them.
 
@@ -71,7 +71,8 @@ For a shell outside any session, press `Ctrl-a c` at the initial project picker 
 |---|---|
 | `Space t` | Focus the matching shell or open a shell tab in this worktree. |
 | `Space e` | Focus Neovim or open an editor tab in this worktree. |
-| `Space o` | Resume a running terminal in its tab or split. Use `:edit ~/.config` to open a directory in Neovim. |
+| `Ctrl-a o`, `:open` | Resume a running terminal in its tab or split. Use `:edit ~/.config` to open a directory in Neovim. |
+| `gt` / `gT` | Switch to the next or previous tab in this session. |
 | `F12` | Switch to the previous tab in this session, like `Ctrl-a L`. |
 | `Ctrl-\` then `Ctrl-n` | Enter normal mode in the terminal pane. |
 
@@ -86,10 +87,14 @@ Programs in a terminal can [show images](terminal.md#show-images-in-a-terminal) 
 1. Choose a project on first launch. Type to filter by name, move with the arrow keys or mouse wheel, then press `Enter` or click a row.
 2. The prompt is ready. Ask “Suggest two names for a function that lists projects.” Press `Enter` to send. This starts the local Codex App Server and uses your Codex account.
 3. Press `Esc`, then `Space n`. Choose the same project or another one. Send a second prompt. The sidebar shows both sessions and their activity.
-4. Press `Esc`, then `Space Space` to return. Press `i` and ask “Which name do you prefer?” to continue the first conversation.
+4. Press `Esc`, then `Ctrl-^` (or `Ctrl-a Space`) to return. Press `Space Space` to search sessions and projects. Press `i` and ask “Which name do you prefer?” to continue the first conversation.
 5. Leave an unsent draft. Press `Ctrl-a d` to detach or run `:quit` in normal mode. Run `naive` again to check the draft, conversation, and previous session.
 
 Ask Codex to read a file in your project. The [transcript](transcript.md) shows what ran and whether it succeeded. Failed commands include a short output preview. Reopening the session loads the command records retained by Codex.
+
+### Sync a conversation
+
+After continuing a conversation in an external CLI, run `:sync` in its idle local session. Naive checks the active provider conversation and appends new turns without replacing saved replies. Only the window with write access can sync. If Naive cannot identify the saved tail within 64 pages, it reports the problem and leaves the saved turns intact. Providers without stable turn IDs may need to return the entire conversation.
 
 ## Agent sounds
 
@@ -130,9 +135,9 @@ Run `:events` to inspect [event listeners and groups](ui.md#event-listeners). Th
 
 ## Controls
 
-`Space` is the default `<leader>`. In normal mode, press it and pause for 300 ms to see the available next keys. Press `w` to narrow the list to windows, then `v` to split right. Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus. The [Lua key preview](ui.md#key-preview) works with any prefix, including `[` and `]`.
+Normal mode follows Neovim conventions: `Ctrl-w` for windows, `Ctrl-^` (or `Ctrl-6`) for the last session, `Ctrl-o` / `Ctrl-i` for the jump list, `gt` / `gT` for tabs, `[` / `]` for cycling, `g` for jumps and `ga` for agent controls. `<leader>` (`Space` by default) stays small with five essentials (`Space Space` smart switcher, `Space n`, `Space r`, `Space e`, `Space t`), and you can disable it with `require("naive.defaults").setup { leader = false }`. Pause for 300 ms after any prefix (`Space`, `Ctrl-w`, `g`, `ga`, `[` or `]`) to see the [Lua key preview](ui.md#key-preview). Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus.
 
-**Use `<prefix>` (default `Ctrl-a`) from any mode**, including a prompt, picker, shell or Neovim. Most shortcuts share a suffix. `Ctrl-a d` detaches this terminal while `Space d` settles a session. Try `Ctrl-a s` to find a session, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
+**Use `<prefix>` (default `Ctrl-a`) from any mode**, including a prompt, picker, shell or Neovim. `Ctrl-a` carries the tmux-style global shortcuts independently of `<leader>`. Try `Ctrl-a d` to detach, `Ctrl-a s` to find a session, `Ctrl-a p` for projects, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
 
 Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and `Ctrl-p`. `Esc` switches to normal mode, where `j`, `k` and [Vim edits](ui.md#move-and-edit-in-the-picker) work. Press `Esc` again or click outside the dialog to dismiss it and return to the same panel.
 
@@ -147,18 +152,22 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `:` | Open the floating [command line](ui.md#command-line). Try `:set ` to see session options or [`:lua =naive.windows.current()`](ui.md#run-lua) to inspect the focused window. `Tab` completes, `Enter` runs and `Esc` cancels. |
 | `/side <question>` | Ask in a [side chat](projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
 | `/spawn <agent[:model]> <task>` | [Start a background task](projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
-| `<leader>as`, `:subagents` | Find [subagents](projects.md#subagents), running tasks first. Use `Enter` in place, `Ctrl-v` on the right, `Ctrl-s` below or `Ctrl-t` in a new tab. |
-| `Enter` on an agent | Open its thread or delegated task. Use `<leader>wv` or `<leader>ws` on the transcript row to keep the parent visible. |
-| `<leader>ab`, `:parent` | Go up one conversation without stopping the child. |
+| `gas`, `:subagents` | Find [subagents](projects.md#subagents), running tasks first. Use `Enter` in place, `Ctrl-v` on the right, `Ctrl-s` below or `Ctrl-t` in a new tab. |
+| `Enter` on an agent | Open its thread or delegated task. Use `Ctrl-w v` or `Ctrl-w s` on the transcript row to keep the parent visible. |
+| `gu`, `:parent` | Go up one conversation without stopping the child. |
 | `:children`, `:promote` | Pick a child or make the current session independent. |
+| `<leader><leader>`, `:smart` | Switch across sessions and unopened projects in one picker, with live conversation previews. |
 | `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+** in the Sessions heading. |
-| `<leader>s` | [Find a session](projects.md#find-a-session) by title or project, with a preview of its conversation. |
-| `<leader>p` | Return to the last session of an open project. Click the project path in the status line to open the same picker. |
-| `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
-| `<leader>d` | [Settle the session](projects.md#clean-up-the-sidebar) and open the next one. In **Sessions**, it applies to the highlighted row. Press it on a settled session to reopen it. |
-| `<leader>D` | Delete the session after confirming. |
+| `Ctrl-a s`, `:sessions` | [Find a session](projects.md#find-a-session) by title or project, with a preview of its conversation. |
+| `Ctrl-a p`, `:projects` | Return to the last session of an open project. Click the project path in the status line to open the same picker. |
+| `Ctrl-^` / `Ctrl-6`, `Ctrl-a Space` | Switch to the previous session. Click a sidebar row to focus it directly. |
+| `Ctrl-o` / `Ctrl-i` | Jump backward or forward through visited sessions, tabs, windows and document positions. `:jumps` browses the list and `:clearjumps` resets it. |
+| `gs` (or `d` in Sessions) | [Settle the session](projects.md#clean-up-the-sidebar) and open the next one. In **Sessions** and **Settled**, `d` applies to the highlighted row and reopens a settled session. |
+| `gD` (or `D` in Sessions) | Delete the session after confirming. |
 | `[s` / `]s` | Move to the previous or next session row of the [sidebar](projects.md#the-sidebar), skipping what is folded. |
 | `[p` / `]p` | Unfold the previous or next project in the sidebar without leaving the session. |
+| `[r` / `]r` | Jump to the previous or next session with a pending request across projects. |
+| `gt` / `gT` | Switch to the next or previous tab in this session. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline when the completion menu is closed and `Esc` keeps focus in the prompt in normal mode. |
 | `j` / `k`, `gj` / `gk` | Move by display row or logical line. Use `{` and `}` for conversation blocks. |
 | `Ctrl-u` / `Ctrl-d` | Move up or down half a page. |
@@ -171,16 +180,17 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `gg` or `Home` | Jump to the start of the transcript or the first list item. |
 | `G` or `End` | Follow new output in the transcript or jump to the last list item. |
 | `Ctrl-C` | Cancel editing, a selection or a partial shortcut first. In normal mode, interrupt the active turn. An embedded terminal receives the chord directly. |
-| `Ctrl-a x`, `<leader>x`, `:interrupt` | Interrupt the current turn. Use `Ctrl-a x` while typing to keep editing your draft. |
-| `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
-| `n` | Decline the first pending request. In the conversation or Sessions, go to the next match of a search. |
-| `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
+| `Ctrl-a x`, `gax`, `:interrupt` | Interrupt the current turn. Use `Ctrl-a x` while typing to keep editing your draft. |
+| `/` / `?`, `n` / `N` | Search the focused document and repeat forward or backward. |
+| `gay` / `gan` | Approve or decline the first pending request from normal mode in any panel. |
 | `<leader>r` | Review pending approvals and answer questions in the current session. |
 | `:images` | Browse [session images](transcript.md#image-previews) full screen. Click a preview to open it and press `Esc` to return. |
-| `<leader>u` | Search [files and web links](transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. Code opens in `$EDITOR` at the cited line. |
-| `<leader>ag` | Choose or switch agents between turns. |
-| `<leader>au` | Show [agent usage](#agent-usage). |
-| `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
+| `gx` | Open the [file, URL or image](transcript.md#open-a-link) under the cursor (or the visual selection) in a document or draft. |
+| `gl`, `:links` | Search [files and web links](transcript.md#open-a-link) in agent replies. You can also click an underlined link directly in the transcript. Code opens in `$EDITOR` at the cited line. |
+| `gr`, `:review` | Open the pull request review menu. |
+| `gag` | Choose or switch agents between turns. |
+| `gau` | Show [agent usage](#agent-usage). |
+| `gam` / `gar` / `gap` | Choose the model, reasoning level or permissions for this session. `gaa` lists every option. |
 
 Codex shows `Thinking…` during reasoning and the elapsed time when available. If Codex shares a summary or Claude Code shares thinking text, the transcript previews the latest two lines. Press `za` on a folded block to read it again. A dot marks activity with no text to expand.
 
@@ -190,28 +200,31 @@ Try [interactive requests](backends.md#interactive-requests) locally with `NAIVE
 
 ### Conversation splits
 
-Scroll back to a plan and press `Space w v` in normal mode. The left window stays where you were reading. The new window on the right follows the same agent. Use `Ctrl-h/j/k/l` or click to focus a window. The mouse wheel scrolls the window under the pointer without moving focus.
+Scroll back to a plan and press `Ctrl-w v` in normal mode. The left window stays where you were reading. The new window on the right follows the same agent. Use `Ctrl-h/j/k/l` (or `Ctrl-w h/j/k/l`) or click to focus a window. The mouse wheel scrolls the window under the pointer without moving focus.
 
-To edit next to the agent, focus the transcript and press `Space w e`. Neovim receives the keyboard immediately. Press `Ctrl-h` to focus the agent and `Ctrl-l` to resume typing in the editor. To stay on the terminal in normal mode, press `Ctrl-\` then `Ctrl-n`. Closing its split keeps the program running. Repeating the shortcut brings it back. Clicking a file in a reply opens it in that same Neovim.
+To edit next to the agent, focus the transcript and press `Ctrl-w e`. Neovim receives the keyboard immediately. Press `Ctrl-h` to focus the agent and `Ctrl-l` to resume typing in the editor. To stay on the terminal in normal mode, press `Ctrl-\` then `Ctrl-n`. Closing its split keeps the program running. Repeating the shortcut brings it back. Clicking a file in a reply opens it in that same Neovim.
 
 | Default keys | Action in a window group |
 |---|---|
-| `<leader>we` / `<leader>wt` | Open Neovim on the right or a shell below. |
-| `<leader>gd` | [View unstaged changes](terminal.md#review-a-git-diff) on the right. Press `q` to close. |
-| `<leader>wv` / `<leader>ws` | Open a live conversation view to the right or below. |
-| `<leader>wx` | Swap the focused window with its sibling. |
+| `Ctrl-w e` / `Ctrl-w t` | Open Neovim on the right or a shell below. |
+| `gd` | [View unstaged changes](terminal.md#review-a-git-diff) on the right. Press `q` to close. |
+| `Ctrl-w v` / `Ctrl-w s` | Open a live conversation view to the right or below. |
+| `Ctrl-w x` | Swap the focused window with its sibling. |
+| `Ctrl-w h/j/k/l` | Move focus left, down, up or right. |
 | `<prefix>h/j/k/l` | Move the divider left, down, up or right. Repeat within 500 ms without the prefix, or drag the divider with the mouse. |
-| `<leader>wr`, `<prefix>wr`, `:resize` | Move the divider repeatedly with `h/j/k/l` (with or without Ctrl) or the arrow keys. Finish with `Esc` or `Enter`. |
-| `<leader>w+` / `<leader>w-` | Grow or shrink the focused window along its nearest split. |
-| `<leader>wz` | Zoom the focused window inside its group or restore the split tree. |
+| `Ctrl-w r`, `<prefix>wr`, `:resize` | Move the divider repeatedly with `h/j/k/l` (with or without Ctrl) or the arrow keys. Finish with `Esc` or `Enter`. |
+| `Ctrl-w +` / `Ctrl-w -` | Grow or shrink the focused window along its nearest split. |
+| `Ctrl-w z` | Zoom the focused window inside its group or restore the split tree. |
 | `<prefix>d`, `:quit`, `:qa` | [Detach this terminal](server.md). In standalone mode these exit Naive. |
-| `<leader>wc`, `:q`, `:close` | Close the focused split. The last window stays open. |
+| `Ctrl-w c`, `:q`, `:close` | Close the focused split. The last window stays open. |
 | `[t` / `]t` | Move the turn cursor backward or forward. |
 | `v` / `V` / `Ctrl-v` | Select characters, lines or a block. Swap ends with `o`, copy with `y` or cancel with `Esc`. |
 | `yy` | Copy the current logical line. |
 | `yit` / `vit` then `y`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](ui.md#conversation-objects) and the [clipboard](ui.md#copy-text). |
-| `<leader>yp` / `<leader>yP` | Append or prepend the unnamed register to the draft. Plain `p` and `P` are idle in read-only documents. |
+| `gp` / `gP` | Append or prepend the unnamed register to the draft. Plain `p` and `P` are idle in read-only documents. |
 | `G` / `End` | Resume live output in this window. |
+
+Every `Ctrl-w` window command also works from any mode through `<prefix>w` (default `Ctrl-a w`).
 
 Each session remembers its splits while the workspace runs. After it stops, SQLite restores one reading position per session. The [Lua window API](ui.md#conversation-windows) also supports custom layouts. Run `cargo run --locked -- --config examples/windows.lua` to try the [plan and output example](../examples/windows.lua).
 
@@ -219,22 +232,27 @@ Each session remembers its splits while the workspace runs. After it stops, SQLi
 
 The [LuaLS setup](ui.md#editor-support) provides completions for the host API, bundled modules and backend handlers. The repository includes its own [LuaLS configuration](../.luarc.json).
 
-Naive reads `~/.config/naive/init.lua` when the [workspace starts](server.md#attach-detach-and-stop), or `$XDG_CONFIG_HOME/naive/init.lua` when set. This example changes the leader to a comma, keeps `,n` for new sessions and `,,` for switching back, and moves the project picker to `,f`.
+Naive reads `~/.config/naive/init.lua` when the [workspace starts](server.md#attach-detach-and-stop), or `$XDG_CONFIG_HOME/naive/init.lua` when set. This example changes the leader to a comma, keeps `,n` for new sessions and `,,` for the smart switcher, and binds `,f` to the project picker.
 
 ```lua
 naive.g.mapleader = ","
-naive.keymap.del("n", "<leader>p", { default = true })
 naive.keymap.set("n", "<leader>f", require("naive.pickers").projects)
 ```
 
-The two maps are independent. The example leaves `<prefix>p` bound to the project picker. To move the global shortcut too, add these lines.
+To keep the entire `<leader>` namespace for your own shortcuts while retaining native normal-mode bindings and `<prefix>`, turn off the bundled `<leader>` defaults:
+
+```lua
+require("naive.defaults").setup { leader = false }
+```
+
+The `<leader>` and `<prefix>` maps are independent. Changing `<leader>` leaves `<prefix>p` bound to the project picker. To move a global shortcut too, edit `<prefix>` separately.
 
 ```lua
 naive.keymap.del("n", "<prefix>p", { default = true })
 naive.keymap.set("n", "<prefix>f", require("naive.pickers").projects)
 ```
 
-Set `naive.g.prefix = "<C-g>"` to change the prefix or `naive.g.prefix = nil` to disable it. The shortcut for switching back is `<prefix><leader>`, which uses both settings.
+Set `naive.g.prefix = "<C-g>"` to change the prefix or `naive.g.prefix = nil` to disable it. The global shortcut for switching back is `<prefix><leader>`, which uses both settings. Normal mode also accepts control-chord sequences starting with `<C-…>`, such as `<C-w>v`, `<C-w><C-w>` and `<C-^>` (aliased to `<C-6>`).
 
 Use [terminal mode](terminal.md#terminal-keybindings) to remap a Ctrl chord only while typing in a terminal.
 
@@ -337,7 +355,7 @@ naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
 
 ### Choose an agent
 
-New sessions use Codex. Between turns, press `<leader>ag` or type `:agent` to choose Claude Code, [OpenCode](backends.md#opencode), [Antigravity](backends.md#antigravity) or another registered agent. The composer shows the selected agent. After you send, the spinner shows `Handing off…` until the new agent accepts the prompt. The transcript then marks the switch, for example `Codex → Claude`. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
+New sessions use Codex. Between turns, press `gag` or type `:agent` to choose Claude Code, [OpenCode](backends.md#opencode), [Antigravity](backends.md#antigravity) or another registered agent. The composer shows the selected agent. After you send, the spinner shows `Handing off…` until the new agent accepts the prompt. The transcript then marks the switch, for example `Codex → Claude`. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
 
 Use [command arguments](ui.md#command-arguments) to skip the pickers. For example, `:new agent=claude, project=naive` opens a new session in the named project. In an existing session, type `:agent claude model=` to see Claude's models. Press `Tab` to complete a value or `Enter` to apply the selection.
 
@@ -357,15 +375,15 @@ naive.g.backend = "opencode"
 
 ### Agent usage
 
-Press `<leader>au` or type `:usage` to check Codex, Claude Code, Antigravity and OpenCode without sending a prompt. Press `r` to refresh and `Esc` or `q` to close. Use `j` and `k` to scroll on short screens.
+Press `gau` or type `:usage` to check Codex, Claude Code, Antigravity and OpenCode without sending a prompt. Press `r` to refresh and `Esc` or `q` to close. Use `j` and `k` to scroll on short screens.
 
 Codex, Claude Code and Antigravity show the percentage left for each reported account limit and the next reset in local time when available. Antigravity groups limits by the models that share them. These limits include activity outside Naive. OpenCode shows today's local token count, including cached tokens, and the cost reported by `opencode stats` across projects. Each CLI runs independently when you open or refresh the dialog. Older CLIs or accounts without usage data may leave a section unavailable.
 
 ### Model, reasoning and permissions
 
-The composer shows the agent and settings for the next prompt, such as `Codex · GPT-6.2-Sol · high · Edit project`. In normal mode, type `:set model=` to see available models. Choose one with the arrow keys and press `Enter`. You can also type a complete command such as `:set reasoning=high` or `:set permissions=workspace`. The direct shortcuts are `<leader>am`, `<leader>ar` and `<leader>ap`. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your account with each agent.
+The composer shows the agent and settings for the next prompt, such as `Codex · GPT-6.2-Sol · high · Edit project`. In normal mode, type `:set model=` to see available models. Choose one with the arrow keys and press `Enter`. You can also type a complete command such as `:set reasoning=high` or `:set permissions=workspace`. The direct shortcuts are `gam`, `gar` and `gap`. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your account with each agent.
 
-**Upgrade note.** An existing `naive.backends.setup("*", { permissions = "full" })` now enables automatic approvals in Antigravity and OpenCode too. To keep their normal approval prompts, set `permissions = "default"` for each of those backends or select **Agent rules** with `<leader>ap` for one session. Without a configured level, both use **Agent rules**.
+**Upgrade note.** An existing `naive.backends.setup("*", { permissions = "full" })` now enables automatic approvals in Antigravity and OpenCode too. To keep their normal approval prompts, set `permissions = "default"` for each of those backends or select **Agent rules** with `gap` for one session. Without a configured level, both use **Agent rules**.
 
 - **Antigravity** skips tool permission prompts with **Full access**. The separate `:set mode=` picker controls Default, Plan, Accept edits or Auto.
 - **OpenCode** grants each request once with **Full access**. Explicit denials remain in force. If the agent offers no one-time approval, you choose how to respond. Use `:set mode=plan` or `:set mode=build` to change its mode.
@@ -484,7 +502,7 @@ From a checkout with Python 3 and Cargo, run these commands to review the same s
 
 ```sh
 scripts/preview replay examples/preview.json
-scripts/preview keys '<leader>s'
+scripts/preview keys '<leader><leader>'
 scripts/preview resize 80x24
 scripts/preview inspect
 scripts/preview reload

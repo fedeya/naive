@@ -104,7 +104,7 @@ local function conversation(data)
   for _, row in ipairs(rows({ tab = "Comments", threads = {}, data = data }, 54)) do
     if row.line.prefix then lines[#lines + 1] = row.line.prefix end
     for i, part in ipairs(row.line) do
-      if not row.line.indent or i > 2 then lines[#lines + 1] = part.text end
+      if not row.line.indent or i > 2 then lines[#lines + 1] = part.display or part.text end
     end
   end
   return table.concat(lines)

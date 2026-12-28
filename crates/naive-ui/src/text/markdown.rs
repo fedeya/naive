@@ -919,8 +919,17 @@ impl<'a> Renderer<'a> {
         parts: impl IntoIterator<Item = (&'b str, TextStyle)>,
         background: Option<&'static str>,
     ) {
-        let prefix = prefix.iter().map(|(text, style)| (text.as_str(), *style));
-        self.writer.push(source, prefix.chain(parts), background);
+        let inset = prefix.iter().map(|(text, style)| (text.as_str(), *style));
+        self.writer.push(source, inset.chain(parts), background);
+        if self.logical
+            && let Some(Some(next)) = self.lists.last()
+            && let Some((marker, _)) = prefix.last()
+            && matches!(marker.as_str(), "☑ " | "☐ ")
+            && let Some(row) = self.writer.rows.last_mut()
+        {
+            let check = if marker == "☑ " { 'x' } else { ' ' };
+            row.ordered_task = Some(format!("{}. [{check}]", next - 1).into_boxed_str());
+        }
     }
 
     fn separate(&mut self) {

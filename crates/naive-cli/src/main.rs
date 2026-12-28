@@ -195,6 +195,7 @@ async fn run(
         mut app,
         first,
         saves,
+        search,
         synced,
         writer,
     } = local;
@@ -218,6 +219,11 @@ async fn run(
         }
         server::Listener::Once(_) => None,
     };
+    config
+        .runtime
+        .storage_ready()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let mut imports = storage::Imports::new(config.backends.providers());
     let (mut connections, mut tui) = server::Connections::open(listener, control.path.clone())?;
     tui.appearance = config.appearance;
     #[cfg(unix)]
@@ -236,8 +242,9 @@ async fn run(
     }
     let result = tokio::select! {
         result = shutdown => result.map(|()| Ending::Stop),
-        result = event_loop(&mut tui, &mut app, (config.runtime, first,processes), (saves, synced), &mut agents, (events, calls), control, &mut connections) => result,
+        result = event_loop(&mut tui, &mut app, (config.runtime, first,processes), (saves, synced, search), &mut imports, &mut agents, (events, calls), control, &mut connections) => result,
     };
+    imports.close().await;
     drop(tui);
     connections.close().await;
     let saved = writer.await?;
@@ -259,7 +266,12 @@ enum Ending {
 
 /// Give providers a short chance to record the interruption before closing
 /// their transports. Preserve acknowledgements that arrive during shutdown.
-async fn interrupt(app: &mut App, agents: &mut Agents, events: &mut mpsc::Receiver<BackendEvent>) {
+async fn interrupt(
+    saves: &storage::Saves,
+    app: &mut App,
+    agents: &mut Agents,
+    events: &mut mpsc::Receiver<BackendEvent>,
+) {
     for session in app.sessions() {
         if let Some(turn) = session.active_turn() {
             let _ = agents.send(app, naive_client::Action::Interrupt(turn.id));
@@ -269,7 +281,12 @@ async fn interrupt(app: &mut App, agents: &mut Agents, events: &mut mpsc::Receiv
         while app.sessions().iter().any(|s| s.active_turn().is_some()) {
             match events.recv().await {
                 Some(BackendEvent::Agent(event)) => {
-                    app.update(Msg::Agent(event));
+                    let msg = Msg::Agent(event);
+                    let runs = storage::boundaries(app, &msg);
+                    app.update(msg);
+                    if !runs.is_empty() {
+                        saves.record(app, runs);
+                    }
                 }
                 Some(_) => {}
                 None => break,
@@ -364,7 +381,8 @@ async fn event_loop(
     tui: &mut Tui,
     app: &mut App,
     (mut runtime, first, mut processes): (Runtime, Command, process::Processes),
-    (saves, mut synced): (storage::Saves, storage::Synced),
+    (saves, mut synced, search): (storage::Saves, storage::Synced, naive_store::SearchReader),
+    imports: &mut storage::Imports,
     agents: &mut Agents,
     (mut events, mut calls): (mpsc::Receiver<BackendEvent>, mpsc::Receiver<Call>),
     mut control: ipc::Server,
@@ -373,6 +391,8 @@ async fn event_loop(
     let mut jobs = JoinSet::new();
     let executable = std::env::current_exe()?;
 
+    let mut loads = storage::Loads::default();
+    saves.adopted(app);
     let mut sockets = net::Net::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
@@ -387,6 +407,16 @@ async fn event_loop(
         Msg::Command(first)
     };
     loop {
+        msg = loop {
+            match loads.provider(app, &saves, msg) {
+                storage::Route::Message(msg) => break msg,
+                storage::Route::Provider(action) => match agents.send(app, action) {
+                    Ok(()) => break Msg::Wake,
+                    Err(event) => msg = Msg::Agent(*event),
+                },
+            }
+        };
+        let boundaries = storage::boundaries(app, &msg);
         let immediate = !matches!(
             msg,
             Msg::Agent(_) | Msg::Process(..) | Msg::Net(..) | Msg::Timer
@@ -402,15 +432,15 @@ async fn event_loop(
             _ => None,
         };
         if shared {
-            connections.hub.before(app, &msg);
+            connections.hub.before(app, &mut msg);
         }
         let update = runtime.update(app, msg);
         if command && app.float().is_none() && !matches!(update.effect, Effect::Quit) {
             quit_armed = None;
         }
-        if update.persist || settled.is_some() {
+        if update.persist || settled.is_some() || !boundaries.is_empty() {
             agents.retain(app);
-            let revision = saves.queue(app);
+            let revision = saves.record(app, boundaries);
             if let Some(run) = settled {
                 agents.settle(app, run, revision);
             }
@@ -447,7 +477,7 @@ async fn event_loop(
                     app.notify("Restarting Naive…".into());
                     tui.draw(app, &mut runtime);
                     if !agents.persistent() {
-                        interrupt(app, agents, &mut events).await;
+                        interrupt(&saves, app, agents, &mut events).await;
                     }
                     saves.queue(app);
                     if shared {
@@ -507,6 +537,31 @@ async fn event_loop(
             Effect::Connect(name, _) => {
                 agents.connect(&name);
             }
+            Effect::Search(token, query) => {
+                if app.storage_failed() {
+                    msg = Msg::Searched(token, Err("Local history storage is unavailable".into()));
+                    continue;
+                }
+                let reader = search.clone();
+                jobs.spawn(async move {
+                    Msg::Searched(
+                        token,
+                        reader.search_turns(query).await.map_err(|e| e.to_string()),
+                    )
+                });
+            }
+            Effect::Backfill(id) => {
+                if let Some(result) = imports.backfill(app, &saves, &loads, id) {
+                    msg = result;
+                    continue;
+                }
+            }
+            Effect::Sync(id) => {
+                if let Err(reason) = imports.sync(app, &saves, id) {
+                    msg = Msg::HistorySynced(id, Err(reason));
+                    continue;
+                }
+            }
             #[cfg_attr(
                 not(unix),
                 allow(
@@ -533,9 +588,18 @@ async fn event_loop(
                         }
                     }
                 }
-                if let Err(event) = agents.send(app, action) {
-                    msg = Msg::Agent(*event);
-                    continue;
+                match saves.read(app, &action) {
+                    storage::ReadRoute::Queued => {}
+                    storage::ReadRoute::Failed(page) => {
+                        msg = Msg::Stored(*page);
+                        continue;
+                    }
+                    storage::ReadRoute::Provider => {
+                        if let Err(event) = agents.send(app, action) {
+                            msg = Msg::Agent(*event);
+                            continue;
+                        }
+                    }
                 }
             }
             Effect::Ui(_) => unreachable!("Lua effects run synchronously"),
@@ -609,6 +673,9 @@ async fn event_loop(
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                 _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
+                event = imports.next() => if let Some(message) = imports.handle(app, &saves, &loads, event) {
+                    break message
+                },
                 _ = ownership.tick(), if shared && connections.hub.attached() => connections.hub.refresh_ownership(app),
                 incoming = connections.next_input() => match incoming {
                     server::Incoming::Peer(input) => {
@@ -638,6 +705,15 @@ async fn event_loop(
                 },
                 _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
                 Some(event) = synced.recv() => match event {
+                    storage::SyncEvent::Import(event) => if let Some(message) = imports.handle(app, &saves, &loads, *event) {
+                        break message
+                    },
+                    storage::SyncEvent::History(load) => match loads.advance(app, &saves, load) {
+                        storage::Route::Message(msg) => break msg,
+                        storage::Route::Provider(action) => if let Err(event) = agents.send(app, action) {
+                            break Msg::Agent(*event)
+                        },
+                    },
                     storage::SyncEvent::Rows(rows) => break Msg::Synced(rows),
                     storage::SyncEvent::Committed(revision) => agents.committed(app, revision),
                 },

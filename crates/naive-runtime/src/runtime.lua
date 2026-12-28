@@ -107,7 +107,7 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"search"|"backfill"|"sync"|"open"|"edit"|"release"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -898,6 +898,46 @@ function naive.sessions.load(id, done)
   tasks.wait(load)
 end
 
+---@overload fun(query: string, done: Naive.SearchCallback)
+---@param query string
+---@param opts? Naive.SearchOptions
+---@param done? Naive.SearchCallback
+---@return Naive.SearchPage? page
+---@return string? reason
+function naive.sessions.search(query, opts, done)
+  if type(opts) == "function" then done, opts = opts, nil end
+  opts = opts or {}
+  assert(type(query) == "string", "expected a search query")
+  local limit, offset = opts.limit or 20, opts.offset or 0
+  assert(math.type(limit) == "integer" and limit > 0, "expected a positive limit")
+  assert(math.type(offset) == "integer" and offset >= 0, "expected a nonnegative offset")
+  local function search(resume)
+    request("search", { query = query, sessions = opts.sessions, limit = math.min(limit, 100), offset = offset, done = resume })
+  end
+  if done then return search(done) end
+  return tasks.wait(search)
+end
+
+function naive.sessions.incomplete(done)
+  local function list(resume) request("backfill", { done = resume }) end
+  if done then return list(done) end
+  return tasks.wait(list)
+end
+
+function naive.sessions.backfill(id, done)
+  local function page(resume) request("backfill", { id = session_id(id), done = resume }) end
+  if done then return page(done) end
+  return tasks.wait(page)
+end
+
+---@param id Naive.SessionId
+---@param done? fun(count: integer?, reason: string?)
+function naive.sessions.sync(id, done)
+  local function sync(resume) request("sync", { id = session_id(id), done = resume }) end
+  if done then return sync(done) end
+  return tasks.wait(sync)
+end
+
 ---@param id Naive.SessionId
 ---@param limit integer
 ---@param done? fun(changed: boolean, more: boolean)
@@ -1206,6 +1246,7 @@ naive.on = events.on
 naive.emit = events.emit
 naive.dispatch = events.dispatch
 naive.remote = require("naive.remote")
+if naive.role ~= "daemon" then naive.locations = require("naive.locations") end
 
 function hooks.before_submit(event, state)
   state.task = tasks.spawn(function() naive.dispatch("session.before_submit", event) end)

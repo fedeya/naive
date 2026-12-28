@@ -334,7 +334,16 @@ impl Agents {
         }
     }
 
-    async fn agent(&mut self, event: AgentEvent) {
+    async fn agent(&mut self, mut event: AgentEvent) {
+        if let AgentEvent::Turn {
+            run,
+            change: Change::Finished(_),
+            duration_ms: duration_ms @ None,
+            ..
+        } = &mut event
+        {
+            *duration_ms = self.live.get(run).and_then(LiveTurn::elapsed_ms);
+        }
         let reply = Reply::Agent(self.slots.uuid(event.session()), event);
         let encoded = self.client.is_some().then(|| encode(&reply));
         let Reply::Agent(_, event) = reply else {
@@ -344,13 +353,17 @@ impl Agents {
             run,
             change,
             duration_ms,
+            native_turn_id,
+            joined_uuid,
         } = event
         {
             if let Change::Joined(conversation, prompt) = change {
                 self.next = self.next.max(run.index + 1);
-                let turn = LiveTurn::joined(run, conversation, prompt);
+                let mut turn = LiveTurn::joined(run, conversation, prompt);
+                turn.identify(joined_uuid, native_turn_id);
                 self.live.insert(run, turn);
             } else if let Some(turn) = self.live.get_mut(&run).filter(|t| t.outcome.is_none()) {
+                turn.identify(joined_uuid, native_turn_id);
                 turn.apply_timed(change, duration_ms);
                 if self.client.is_none() && turn.outcome.is_some() {
                     self.waiting = Instant::now() + RESULTS;
@@ -859,6 +872,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reconnected_workspace_receives_the_time_that_the_host_measured() {
+        let mut fixture = Fixture::new();
+        let adapter = ADAPTER.replace("\"completed\", nil, 154000", "\"completed\"");
+        assert_ne!(adapter, ADAPTER);
+        std::fs::write(fixture.dir.path().join("sample.lua"), adapter).unwrap();
+        let (client, _) = fixture.begin().await;
+        drop(client);
+        let mut client = fixture.connect().await;
+        assert_eq!(fixture.turns(&mut client).await[0].outcome, None);
+        ask(&mut client, fixture.answer()).await;
+        let sent = loop {
+            if let Reply::Agent(
+                _,
+                AgentEvent::Turn {
+                    change: Change::Finished(_),
+                    duration_ms,
+                    ..
+                },
+            ) = next(&mut client).await
+            {
+                break duration_ms;
+            }
+        };
+        assert!(sent.is_some());
+        drop(client);
+        let mut client = fixture.connect().await;
+        assert_eq!(fixture.turns(&mut client).await[0].elapsed_ms(), sent);
+        ask(
+            &mut client,
+            Request::Forget(fixture.session, fixture.run.index),
+        )
+        .await;
+        fixture.exits().await;
+    }
+
+    #[tokio::test]
     async fn tools_wait_for_the_next_workspace_but_never_run_twice() {
         let mut fixture = Fixture::new();
         let (mut client, env) = fixture.begin().await;
@@ -937,6 +986,8 @@ mod tests {
                 _,
                 AgentEvent::Turn {
                     change: Change::Finished(Outcome::Completed),
+                    joined_uuid: None,
+                    native_turn_id: None,
                     duration_ms: Some(154000),
                     ..
                 }

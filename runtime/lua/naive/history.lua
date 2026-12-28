@@ -35,6 +35,9 @@ local function seek(state, ctx, index)
   if t and t.rows[1] then
     local first = visible(ctx, t)
     if first then
+      if ctx.mode == "n" and (not ctx.cursor or first.item ~= ctx.cursor.item or first.line ~= ctx.cursor.line) then
+        naive.locations.mark(naive.locations.current({ ctx = ctx }))
+      end
       state.targets[ctx.key] = index
       ctx.reader:move(first)
       return ctx:handled()
@@ -80,6 +83,9 @@ local function maps(state)
   end)
   map("n", "G", function(ctx)
     if not ctx.count_given then
+      if not ctx.reader:follow() then
+        naive.locations.mark(naive.locations.current({ ctx = ctx }))
+      end
       ctx.reader:follow(true)
       return ctx:handled()
     end
@@ -110,6 +116,9 @@ local function maps(state)
             if p or not state.at[n] and not row.parent then
               count = count - 1
               if count == 0 then
+                if ctx.mode == "n" then
+                  naive.locations.mark(naive.locations.current({ ctx = ctx }))
+                end
                 state.targets[ctx.key] = n
                 if p then
                   return ctx:motion(p, "line", "inclusive")
@@ -481,12 +490,22 @@ end
 
 local function prepend(line, first, rest)
   local prefix = line.prefix or {}
-  table.insert(prefix, 1, first)
-  line.prefix = prefix
+  if prefix.text then
+    prefix = { prefix }
+  end
   local continuation = line.continuation or {}
   if continuation.text then
     continuation = { continuation }
   end
+  if #continuation == 0 and #prefix > 0 then
+    local width = 0
+    for _, span in ipairs(prefix) do
+      width = width + naive.str.width(span.display or span.text)
+    end
+    continuation = { ui.span((" "):rep(width)) }
+  end
+  table.insert(prefix, 1, first)
+  line.prefix = prefix
   table.insert(continuation, 1, rest)
   line.continuation = continuation
 end

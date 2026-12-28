@@ -107,31 +107,178 @@ function M.new_session(backend, options, path, host)
   end, hosts)
 end
 
+local function open_hit(hit)
+  local id = hit.session
+  naive.sessions.focus(id)
+  local seen, revealed = 0, false
+  local function locate()
+    local active = naive.sessions.list({ active = true })[1]
+    if not active or active.uuid ~= hit.uuid then return end
+    local current = naive.windows.current()
+    if not current or current.resource ~= active.conversation then
+      if revealed then return end
+      revealed = true
+      local win = naive.windows.find({ resource = active.conversation })
+      if win then naive.windows.focus(win.id) else naive.tabs.agent() end
+      return naive.defer(16, locate)
+    end
+    local count = active.loaded_turns - seen
+    if count > 0 then
+      for _, turn in ipairs(naive.sessions.turns(id, { through = count, items = 0 }) or {}) do
+        if turn.uuid == hit.turn_uuid then return naive.windows.set_turn(turn.index) end
+      end
+    end
+    if not active.has_older or count <= 0 then return naive.notify("Could not find the selected turn") end
+    seen = active.loaded_turns
+    naive.sessions.load_older(id, 10, function()
+      naive.defer(16, locate)
+    end)
+  end
+  naive.sessions.load(id, function() naive.defer(16, locate) end)
+end
+
+function M.search()
+  local current = naive.sessions.list({ active = true })[1]
+  local query, generation, publish = "", 0, nil
+  local opts = {
+    preset = "dropdown", prompt = "Saved turns", action = "open",
+    placeholder = "Search prompts and replies…", expanded = true, search_detail = true,
+    empty = "Type to search local history.",
+    format_item = function(hit) return hit.label, hit.snippet end,
+  }
+  local function search()
+    local request = generation
+    naive.sessions.search(query, { limit = 100 }, function(page, reason)
+      if request ~= generation then return end
+      local rows, labels = {}, {}
+      for _, hit in ipairs(page and page.matches or {}) do
+        if hit.session then
+          local label = labels[hit.session]
+          if not label then
+            local s = naive.sessions.list({ id = hit.session })[1]
+            if s and s.uuid == hit.uuid then
+              label = conversation.title(s)
+              if not current or s.root ~= current.root then label = label .. " · " .. s.project end
+              labels[hit.session] = label
+            end
+          end
+          if label then
+            hit.label = label
+            hit.snippet = hit.snippet:gsub("%s+", " ")
+            rows[#rows + 1] = hit
+          end
+        end
+      end
+      opts.empty = reason or "No matching turns."
+      publish(rows)
+    end)
+  end
+  opts.filter = function(items, text)
+    if query == text then return items end
+    query, generation = text, generation + 1
+    naive.cancel_timer(search)
+    if text:find("%S") then
+      opts.empty = "Searching…"
+      naive.defer(100, search)
+    else
+      opts.empty = "Type to search local history."
+    end
+    return {}
+  end
+  naive.ui.select(function(done)
+    publish = done
+    done({})
+  end, opts, function(hit)
+    generation = generation + 1
+    naive.cancel_timer(search)
+    if hit then open_hit(hit) end
+  end)
+end
+
 function M.sessions()
   local sessions = naive.sessions.list()
   if #sessions == 0 then return naive.notify("No sessions yet") end
   M.choose_session(sessions, "Sessions")
 end
 
+---@param session Naive.Session
+local function session_row(session)
+  return conversation.title(session),
+    projects.on(projects.label(session), session.host) .. (session.stage == "settled" and " · settled" or "")
+      .. (session.active and " · current" or ""),
+    conversation.icon(session)
+end
+
+---@param sessions Naive.Session[]
+local function ordered_sessions(sessions)
+  if M.session_order then
+    table.sort(sessions, M.session_order)
+    return sessions
+  end
+  return organize.ordered(sessions)
+end
+
+---Switch across pending requests, sessions and available projects in one picker.
+function M.smart()
+  local sessions = ordered_sessions(naive.sessions.list())
+  local open = {}
+  for _, session in ipairs(sessions) do
+    if session.stage ~= "settled" then
+      open[(session.host or "") .. "\0" .. session.root] = true
+    end
+  end
+  local function build(listed)
+    local items = {}
+    for _, session in ipairs(sessions) do
+      items[#items + 1] = { session = session }
+    end
+    for _, project in ipairs(listed or {}) do
+      if not open[(project.host or "") .. "\0" .. project.path] then
+        items[#items + 1] = { project = project }
+      end
+    end
+    return items
+  end
+
+  naive.ui.select(function(done)
+    naive.projects.list(function(listed)
+      done(build(listed))
+    end)
+  end, {
+    prompt = "Switch", action = "open", expanded = true,
+    placeholder = "Search sessions or projects…", empty = "No matching sessions or projects.",
+    search_detail = true,
+    format_item = function(item)
+      if item.session then return session_row(item.session) end
+      local project = item.project
+      return projects.on(project.name, project.host), short(project.path, project.host) .. " · project"
+    end,
+    preview = function(item, size)
+      if item.session then return conversation.preview(item.session, size) end
+      local project = item.project
+      return projects.on(project.name, project.host) .. "\n\n" .. short(project.path, project.host)
+        .. "\n\nStart a new session in this project."
+    end,
+    preview_end = true,
+    on_move = function(item) naive.sessions.prefetch(item.session and item.session.id or nil) end,
+    on_empty = function() naive.sessions.prefetch(nil) end,
+  }, function(item)
+    if not item then return end
+    if item.session then return naive.sessions.focus(item.session.id) end
+    M.new_session(nil, nil, item.project.path, item.project.host)
+  end)
+end
+
 ---@param sessions Naive.Session[]
 ---@param header string
 function M.choose_session(sessions, header)
-  if M.session_order then
-    table.sort(sessions, M.session_order)
-  else
-    sessions = organize.ordered(sessions)
-  end
+  sessions = ordered_sessions(sessions)
 
   naive.ui.select(sessions, {
     prompt = header, action = "open", expanded = true,
     placeholder = "Search by title or project…", empty = "No matching sessions.",
     search_detail = true,
-    format_item = function(session)
-      return conversation.title(session),
-        projects.on(projects.label(session), session.host) .. (session.stage == "settled" and " · settled" or "")
-          .. (session.active and " · current" or ""),
-        conversation.icon(session)
-    end,
+    format_item = session_row,
     preview = conversation.preview,
     preview_end = true,
     on_move = function(session) naive.sessions.prefetch(session.id) end,

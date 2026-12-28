@@ -24,9 +24,13 @@ pub fn draw(
     let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
         let bg = palette.bg(row.line.background.as_deref().unwrap_or(background));
-        let band = Rect::new(rect.x - row.extend, rect.y, rect.width + row.extend * 2, 1);
+        let mut band = Rect::new(rect.x - row.extend, rect.y, rect.width + row.extend * 2, 1);
+        if row.background_start > 0 {
+            band.x = rect.x + row.background_start;
+            band.width = rect.width - row.background_start + row.extend;
+        }
         frame.render_widget(Block::new().bg(bg), band);
-        frame.render_widget(palette.line(&row.line.spans).bg(bg), rect);
+        frame.render_widget(palette.line(&row.line.spans), rect);
         let indicator = if view.margin > 0
             && row.geometry.row_index.is_some()
             && row

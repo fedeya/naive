@@ -249,7 +249,7 @@ local function connect(rpc, flags)
             threads[run.session] = thread
             active[thread] = { run = run, cwd = cwd, turn = turn.id, requests = {}, edits = {}, thoughts = {}, agents = live }
             for _, item in ipairs(snapshot.items) do run:item(item) end
-          end, snapshot.prompt)
+          end, snapshot.prompt, turn.id)
         end
         turns[#turns + 1] = snapshot
       end
@@ -492,7 +492,7 @@ local function connect(rpc, flags)
         return run:finish("failed", error_message(err, "Codex did not return a turn ID"))
       end
       a.turn = id
-      run:started(thread)
+      run:started(thread, id)
       for _, m in ipairs(a.early) do notification(m[1], m[2], m[3]) end
       a.early = nil
       if a.cancelled then api.interrupt(run) end

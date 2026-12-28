@@ -1,9 +1,16 @@
-//! Character sequences and single Ctrl chords. Only complete mappings resolve to actions.
+//! Character and control-chord sequences. Only complete mappings resolve to actions.
 //! The frontend supplies the targets from its last presented frame.
 use crate::{App, Command, Direction};
 use std::rc::Rc;
 
 use crate::modal::{self, Modal, Mode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Key {
+    Char(char),
+    Ctrl(char),
+    Enter,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Binding {
@@ -38,61 +45,130 @@ pub trait Expressions {
     fn resolve(&self, app: &mut App, id: usize) -> Result<Option<Binding>, String>;
 }
 
-const DEFAULTS: &[(&str, &str, Binding)] = &[
-    ("i", "prompt.insert", Binding::Insert),
-    ("x", "turn.interrupt", Binding::Interrupt),
-    ("k", "transcript.up", Binding::Up),
-    ("j", "transcript.down", Binding::Down),
-    ("<C-u>", "transcript.scroll_up", Binding::ScrollUp),
-    ("<C-d>", "transcript.scroll_down", Binding::ScrollDown),
-    ("<C-b>", "transcript.page_up", Binding::PageUp),
-    ("<C-f>", "transcript.page_down", Binding::PageDown),
-    ("gg", "transcript.first", Binding::FirstBlock),
-    ("G", "transcript.follow", Binding::Follow),
-    ("<C-h>", "panels.left", Binding::Panel(Direction::Left)),
-    ("<C-j>", "panels.down", Binding::Panel(Direction::Down)),
-    ("<C-k>", "panels.up", Binding::Panel(Direction::Up)),
-    ("<C-l>", "panels.right", Binding::Panel(Direction::Right)),
-    ("[s", "sessions.previous", Binding::Previous),
-    ("]s", "sessions.next", Binding::Next),
-    ("za", "transcript.toggle_fold", Binding::ToggleFold),
-    ("[i", "transcript.previous_tool", Binding::PreviousTool),
-    ("]i", "transcript.next_tool", Binding::NextTool),
-    ("<leader><leader>", "sessions.alternate", Binding::Alternate),
+const COMMANDS: &[(&str, Binding)] = &[
+    ("quit", Binding::Quit),
+    ("projects.pick", Binding::Pick),
+    ("sessions.new", Binding::NewSession),
+    ("prompt.insert", Binding::Insert),
+    ("turn.interrupt", Binding::Interrupt),
+    ("transcript.up", Binding::Up),
+    ("transcript.down", Binding::Down),
+    ("transcript.scroll_up", Binding::ScrollUp),
+    ("transcript.scroll_down", Binding::ScrollDown),
+    ("transcript.page_up", Binding::PageUp),
+    ("transcript.page_down", Binding::PageDown),
+    ("transcript.first", Binding::FirstBlock),
+    ("transcript.follow", Binding::Follow),
+    ("panels.left", Binding::Panel(Direction::Left)),
+    ("panels.down", Binding::Panel(Direction::Down)),
+    ("panels.up", Binding::Panel(Direction::Up)),
+    ("panels.right", Binding::Panel(Direction::Right)),
+    ("sessions.previous", Binding::Previous),
+    ("sessions.next", Binding::Next),
+    ("sessions.alternate", Binding::Alternate),
+    ("transcript.toggle_fold", Binding::ToggleFold),
+    ("transcript.previous_tool", Binding::PreviousTool),
+    ("transcript.next_tool", Binding::NextTool),
+];
+
+const DEFAULTS: &[(&str, Binding)] = &[
+    ("i", Binding::Insert),
+    ("k", Binding::Up),
+    ("j", Binding::Down),
+    ("<C-u>", Binding::ScrollUp),
+    ("<C-d>", Binding::ScrollDown),
+    ("<C-b>", Binding::PageUp),
+    ("<C-f>", Binding::PageDown),
+    ("gg", Binding::FirstBlock),
+    ("G", Binding::Follow),
+    ("<C-h>", Binding::Panel(Direction::Left)),
+    ("<C-j>", Binding::Panel(Direction::Down)),
+    ("<C-k>", Binding::Panel(Direction::Up)),
+    ("<C-l>", Binding::Panel(Direction::Right)),
+    ("[s", Binding::Previous),
+    ("]s", Binding::Next),
+    ("za", Binding::ToggleFold),
+    ("[i", Binding::PreviousTool),
+    ("]i", Binding::NextTool),
 ];
 
 impl Binding {
     pub fn named(name: &str) -> Result<Self, String> {
-        match name {
-            "quit" => Ok(Self::Quit),
-            "projects.pick" => Ok(Self::Pick),
-            "sessions.new" => Ok(Self::NewSession),
-            _ => DEFAULTS
-                .iter()
-                .find(|(_, cmd, _)| *cmd == name)
-                .map(|entry| entry.2)
-                .ok_or_else(|| format!("Unknown command · {name}")),
-        }
+        COMMANDS
+            .iter()
+            .find(|(cmd, _)| *cmd == name)
+            .map(|entry| entry.1)
+            .ok_or_else(|| format!("Unknown command · {name}"))
     }
 }
 
 pub const DEFAULT_LEADER: char = ' ';
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Keys {
-    Enter,
-    Text(String),
-    Global(String),
-    Ctrl(char),
+    Normal(Vec<Key>),
+    Global(Vec<Key>),
 }
 
 impl Keys {
-    fn sequence(&self, global: bool) -> Option<&str> {
+    fn slice(&self, global: bool) -> Option<&[Key]> {
         match (self, global) {
-            (Self::Text(keys), false) | (Self::Global(keys), true) => Some(keys),
+            (Self::Normal(keys), false) | (Self::Global(keys), true) => Some(keys),
             _ => None,
         }
     }
+}
+
+fn encode_key(key: Key, out: &mut String) {
+    match key {
+        Key::Char(ch) => out.push(ch),
+        Key::Ctrl(ch) => {
+            out.push_str("<C-");
+            out.push(ch);
+            out.push('>');
+        }
+        Key::Enter => out.push_str("<CR>"),
+    }
+}
+
+fn encode_keys(keys: &[Key]) -> String {
+    let mut out = String::new();
+    for &key in keys {
+        encode_key(key, &mut out);
+    }
+    out
+}
+
+fn parse_tokens(text: &str, allow_special: bool) -> Result<Vec<Key>, String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        if ch.is_control() {
+            return Err("Key sequences must contain printable characters".into());
+        }
+        if allow_special
+            && ch == '<'
+            && let Some(end) = rest.find('>')
+        {
+            let token = &rest[..=end];
+            if token == "<CR>" {
+                out.push(Key::Enter);
+                rest = &rest[end + 1..];
+                continue;
+            }
+            if let Some(ctrl) = Keymap::control_chord(token) {
+                if ctrl == 'm' {
+                    return Err("Enter is reserved".into());
+                }
+                out.push(Key::Ctrl(ctrl));
+                rest = &rest[end + 1..];
+                continue;
+            }
+        }
+        out.push(Key::Char(ch));
+        rest = &rest[ch.len_utf8()..];
+    }
+    Ok(out)
 }
 
 #[derive(Clone)]
@@ -146,8 +222,8 @@ impl Keymap {
             bindings: Vec::new(),
             defaults: Vec::new(),
         };
-        for &(keys, _, action) in DEFAULTS {
-            map.bind(keys, action, false);
+        for &(keys, action) in DEFAULTS {
+            let _ = map.bind(keys, action, false);
         }
         map.defaults = map.bindings.clone();
         map
@@ -161,56 +237,29 @@ impl Keymap {
         keys.replace("<leader>", &self.leader.to_string())
     }
 
-    pub fn control_chord(keys: &str) -> Option<char> {
-        if let [b'<', b'C' | b'c', b'-', letter, b'>'] = keys.as_bytes()
-            && letter.is_ascii_alphabetic()
-        {
-            return Some(letter.to_ascii_lowercase() as char);
+    pub fn control_char(ch: char, shift: bool) -> Option<char> {
+        if ch.is_ascii_alphabetic() && !shift {
+            return Some(ch.to_ascii_lowercase());
+        }
+        if matches!(ch, '^' | '6') {
+            return Some('^');
         }
         None
     }
 
-    fn keys(&self, keys: &str) -> Keys {
-        if keys == "<CR>" {
-            return Keys::Enter;
-        }
-        if let Some(rest) = keys.strip_prefix("<prefix>") {
-            return Keys::Global(format!("{}{}", self.leader, self.expand(rest)));
-        }
-        Self::control_chord(keys).map_or_else(|| Keys::Text(self.expand(keys)), Keys::Ctrl)
-    }
-
-    fn bind(&mut self, keys: &str, action: Binding, explicit: bool) {
-        let label = keys.replace(' ', "<space>");
-        let keys = self.keys(keys);
-        let hint = match &keys {
-            Keys::Enter => "Enter".into(),
-            Keys::Ctrl(ch) => format!("Ctrl-{ch}"),
-            Keys::Global(sequence) => {
-                let Some(ch) = self.prefix else { return };
-                let rest = sequence[self.leader.len_utf8()..].replace(' ', "<space>");
-                format!("Ctrl-{ch} {rest}")
+    pub fn control_chord(keys: &str) -> Option<char> {
+        if let [b'<', b'C' | b'c', b'-', byte, b'>'] = keys.as_bytes() {
+            if byte.is_ascii_alphabetic() {
+                return Some(byte.to_ascii_lowercase() as char);
             }
-            Keys::Text(_) if self.leader.is_whitespace() => label,
-            Keys::Text(_) => self.expand(&label),
-        };
-        self.bindings.retain(|m| m.keys != keys);
-        self.bindings.push(Mapping {
-            explicit,
-            keys,
-            hint,
-            action,
-            description: None,
-            repeat_ms: None,
-        });
+            if matches!(byte, b'^' | b'6') {
+                return Some('^');
+            }
+        }
+        None
     }
 
-    pub fn set(&mut self, keys: &str, command: Option<&str>) -> Result<(), String> {
-        let action = command.map(Binding::named).transpose()?;
-        self.set_binding(keys, action)
-    }
-
-    pub fn set_binding(&mut self, keys: &str, action: Option<Binding>) -> Result<(), String> {
+    fn parse_keys(&self, keys: &str) -> Result<Keys, String> {
         if keys.is_empty() || keys.chars().any(char::is_control) {
             return Err("Key sequences must contain printable characters".into());
         }
@@ -224,14 +273,119 @@ impl Keymap {
                 "<prefix> must appear once at the start, followed by printable keys".into(),
             );
         }
-        if matches!(self.keys(keys), Keys::Ctrl('i' | 'm')) {
-            return Err("Tab and Enter are reserved".into());
+        if let Some(rest) = keys.strip_prefix("<prefix>") {
+            let mut seq = vec![Key::Char(self.leader)];
+            seq.extend(parse_tokens(&self.expand(rest), false)?);
+            return Ok(Keys::Global(seq));
         }
+        let seq = parse_tokens(&self.expand(keys), true)?;
+        if seq.len() > 1 && seq.contains(&Key::Enter) {
+            return Err("Enter must be bound on its own".into());
+        }
+        if seq.first().is_some_and(|k| matches!(k, Key::Char(_)))
+            && seq.iter().any(|k| matches!(k, Key::Ctrl(_)))
+        {
+            return Err("Control chords must start a normal-mode sequence".into());
+        }
+        Ok(Keys::Normal(seq))
+    }
+
+    fn format_hint(&self, raw: &str, keys: &Keys) -> Option<String> {
+        match keys {
+            Keys::Global(seq) => {
+                let ch = self.prefix?;
+                let mut rest = String::new();
+                for key in &seq[1..] {
+                    if let Key::Char(c) = key {
+                        if *c == ' ' {
+                            rest.push_str("<space>");
+                        } else {
+                            rest.push(*c);
+                        }
+                    }
+                }
+                Some(format!("Ctrl-{ch} {rest}"))
+            }
+            Keys::Normal(seq) => {
+                if seq.as_slice() == [Key::Enter] {
+                    return Some("Enter".into());
+                }
+                if let [Key::Ctrl(ch)] = seq.as_slice() {
+                    return Some(format!("Ctrl-{ch}"));
+                }
+                if seq.iter().any(|k| !matches!(k, Key::Char(_))) {
+                    let mut out = String::new();
+                    let mut prev_special = false;
+                    for (idx, key) in seq.iter().enumerate() {
+                        match key {
+                            Key::Ctrl(ch) => {
+                                if idx > 0 {
+                                    out.push(' ');
+                                }
+                                out.push_str("Ctrl-");
+                                out.push(*ch);
+                                prev_special = true;
+                            }
+                            Key::Enter => {
+                                if idx > 0 {
+                                    out.push(' ');
+                                }
+                                out.push_str("Enter");
+                                prev_special = true;
+                            }
+                            Key::Char(ch) => {
+                                if prev_special {
+                                    out.push(' ');
+                                    prev_special = false;
+                                }
+                                if *ch == ' ' {
+                                    out.push_str("<space>");
+                                } else {
+                                    out.push(*ch);
+                                }
+                            }
+                        }
+                    }
+                    return Some(out);
+                }
+                let label = raw.replace(' ', "<space>");
+                Some(if self.leader.is_whitespace() {
+                    label
+                } else {
+                    self.expand(&label)
+                })
+            }
+        }
+    }
+
+    fn bind(&mut self, raw: &str, action: Binding, explicit: bool) -> Result<(), String> {
+        let keys = self.parse_keys(raw)?;
+        let Some(hint) = self.format_hint(raw, &keys) else {
+            return Ok(());
+        };
+        self.bindings.retain(|m| m.keys != keys);
+        self.bindings.push(Mapping {
+            explicit,
+            keys,
+            hint,
+            action,
+            description: None,
+            repeat_ms: None,
+        });
+        Ok(())
+    }
+
+    pub fn set(&mut self, keys: &str, command: Option<&str>) -> Result<(), String> {
+        let action = command.map(Binding::named).transpose()?;
+        self.set_binding(keys, action)
+    }
+
+    pub fn set_binding(&mut self, keys: &str, action: Option<Binding>) -> Result<(), String> {
+        let parsed = self.parse_keys(keys)?;
         if let Some(action) = action {
-            self.bind(keys, action, true);
+            self.bind(keys, action, true)?;
         } else {
-            let expanded = self.keys(keys);
-            self.bindings.retain(|m| m.keys != expanded);
+            self.bindings.retain(|m| m.keys != parsed);
         }
         Ok(())
     }
@@ -244,7 +398,7 @@ impl Keymap {
         desc: Option<String>,
         repeat: Option<u16>,
     ) -> Result<(), String> {
-        let expanded = self.keys(keys);
+        let expanded = self.parse_keys(keys)?;
         let prior = self
             .bindings
             .iter()
@@ -321,7 +475,9 @@ impl Keymap {
     }
 
     pub fn configure(&mut self, keys: &str, description: Option<String>, repeat_ms: Option<u16>) {
-        let keys = self.keys(keys);
+        let Ok(keys) = self.parse_keys(keys) else {
+            return;
+        };
         if let Some(mapping) = self.bindings.iter_mut().find(|m| m.keys == keys) {
             mapping.description = description.map(|s| s.replace(char::is_control, " "));
             mapping.repeat_ms = repeat_ms;
@@ -331,8 +487,8 @@ impl Keymap {
     pub fn repeatable(&self, ch: char) -> Option<(Binding, u16)> {
         self.bindings.iter().find_map(|m| {
             let ms = m.repeat_ms?;
-            let suffix = m.keys.sequence(true)?.strip_prefix(self.leader)?;
-            suffix.chars().eq([ch]).then_some((m.action, ms))
+            let seq = m.keys.slice(true)?;
+            (seq == [Key::Char(self.leader), Key::Char(ch)]).then_some((m.action, ms))
         })
     }
 
@@ -342,7 +498,7 @@ impl Keymap {
                 return false;
             }
             match (&m.keys, &mapping.keys) {
-                (Keys::Text(a), Keys::Text(b)) | (Keys::Global(a), Keys::Global(b)) => {
+                (Keys::Normal(a), Keys::Normal(b)) | (Keys::Global(a), Keys::Global(b)) => {
                     a != b && b.starts_with(a)
                 }
                 _ => false,
@@ -356,36 +512,50 @@ impl Keymap {
         &'a self,
         prefix: &'a str,
         global: bool,
-    ) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
+    ) -> impl Iterator<Item = (String, Option<&'a str>)> {
+        let prefix_keys = parse_tokens(prefix, !global).unwrap_or_default();
         self.bindings.iter().filter_map(move |m| {
-            let rest = m.keys.sequence(global)?.strip_prefix(prefix)?;
+            let rest = m.keys.slice(global)?.strip_prefix(prefix_keys.as_slice())?;
             if rest.is_empty() || !self.visible(m) {
                 return None;
             }
-            let desc = m.description.as_deref().or_else(|| match m.action {
-                Binding::Pick => Some("projects.pick"),
-                Binding::NewSession => Some("sessions.new"),
-                action => DEFAULTS
+            let desc = m.description.as_deref().or_else(|| {
+                COMMANDS
                     .iter()
-                    .find(|entry| entry.2 == action)
-                    .map(|entry| entry.1),
+                    .find(|entry| entry.1 == m.action)
+                    .map(|entry| entry.0)
             });
-            Some((rest, desc))
+            Some((encode_keys(rest), desc))
         })
     }
 
     pub fn enter(&self) -> Option<Binding> {
         self.bindings
             .iter()
-            .find(|m| m.keys == Keys::Enter)
+            .find(|m| matches!(&m.keys, Keys::Normal(seq) if seq.as_slice() == [Key::Enter]))
             .map(|m| m.action)
     }
 
     pub fn control(&self, ch: char) -> Option<Binding> {
-        self.bindings
-            .iter()
-            .find(|m| m.keys == Keys::Ctrl(ch))
-            .map(|m| m.action)
+        let target = [Key::Ctrl(ch)];
+        for explicit in [true, false] {
+            if let Some(m) = self
+                .bindings
+                .iter()
+                .find(|m| m.explicit == explicit && m.keys.slice(false) == Some(&target))
+            {
+                return Some(m.action);
+            }
+        }
+        None
+    }
+
+    pub fn has_control(&self, ch: char) -> bool {
+        self.bindings.iter().any(|m| {
+            m.keys
+                .slice(false)
+                .is_some_and(|seq| seq.first() == Some(&Key::Ctrl(ch)))
+        })
     }
 
     /// Callbacks still reachable from any input mode after remapping.
@@ -423,9 +593,9 @@ impl Keymap {
     }
 
     pub fn command_hints(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        DEFAULTS
+        COMMANDS
             .iter()
-            .filter_map(|&(_, name, action)| self.hint(action).map(|hint| (name, hint)))
+            .filter_map(|&(name, action)| self.hint(action).map(|hint| (name, hint)))
     }
 
     pub fn hint(&self, action: Binding) -> Option<&str> {
@@ -440,6 +610,7 @@ impl Keymap {
 /// Private to one input stream. A partial sequence produces no command.
 #[derive(Default)]
 pub struct PendingKeys {
+    keys: Vec<Key>,
     sequence: String,
     global: bool,
     stream: Option<Box<dyn modal::TextStream>>,
@@ -455,6 +626,10 @@ impl PendingKeys {
     }
     pub fn busy(&self) -> bool {
         !self.sequence.is_empty() || self.stream.as_ref().is_some_and(|s| s.pending())
+    }
+
+    pub fn keymap_prefix(&self) -> bool {
+        !self.keys.is_empty() && !self.global && self.stream.is_none()
     }
 
     pub fn prefix(&self) -> &str {
@@ -474,6 +649,7 @@ impl PendingKeys {
     pub fn start_global(&mut self, keymap: &Keymap) {
         self.clear();
         self.global = true;
+        self.keys.push(Key::Char(keymap.leader()));
         self.sequence.push(keymap.leader());
     }
 
@@ -481,6 +657,7 @@ impl PendingKeys {
         self.global = false;
         self.stream = None;
         self.list = None;
+        self.keys.clear();
         self.sequence.clear();
     }
 
@@ -493,6 +670,9 @@ impl PendingKeys {
         binding: impl FnOnce(Binding) -> Option<Command>,
     ) -> Option<Command> {
         let map = &app.keymap;
+        if self.keymap_prefix() {
+            return binding(self.push_key(map, Key::Char(ch))?);
+        }
         let panel = app.panel();
         let current = (panel, app.focused_list().and_then(|list| list.document));
         if self.sequence.is_empty() && self.stream.as_ref().is_some_and(|s| !s.pending()) {
@@ -564,19 +744,27 @@ impl PendingKeys {
         binding(self.push(map, ch)?)
     }
 
-    pub fn push(&mut self, keymap: &Keymap, ch: char) -> Option<Binding> {
-        self.sequence.push(ch);
+    pub fn push_control(&mut self, keymap: &Keymap, ch: char) -> Option<Binding> {
+        if !self.keymap_prefix() {
+            self.clear();
+        }
+        self.push_key(keymap, Key::Ctrl(ch))
+    }
+
+    pub fn push_key(&mut self, keymap: &Keymap, key: Key) -> Option<Binding> {
+        self.keys.push(key);
+        encode_key(key, &mut self.sequence);
         for explicit in [true, false] {
             let mut partial = false;
             for mapping in keymap.bindings.iter().filter(|m| m.explicit == explicit) {
-                let Some(keys) = mapping.keys.sequence(self.global) else {
+                let Some(keys) = mapping.keys.slice(self.global) else {
                     continue;
                 };
-                if keys == self.sequence {
+                if keys == self.keys.as_slice() {
                     self.clear();
                     return Some(mapping.action);
                 }
-                partial |= keys.starts_with(&self.sequence);
+                partial |= keys.starts_with(&self.keys);
             }
             if partial {
                 return None;
@@ -584,5 +772,9 @@ impl PendingKeys {
         }
         self.clear();
         None
+    }
+
+    pub fn push(&mut self, keymap: &Keymap, ch: char) -> Option<Binding> {
+        self.push_key(keymap, Key::Char(ch))
     }
 }

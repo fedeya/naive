@@ -366,7 +366,8 @@ fn a_message_joins_a_running_task_or_waits_for_its_turn_to_end() {
     let (status, effects) = send(&codex["session_id"]);
     assert_eq!(status, "added to the running turn");
     assert!(
-        matches!(&effects[..], [Effect::Agent(Action::Steer { text, .. })] if text.ends_with("</naive-origin>\n\nAlso the docs")),
+        matches!(&effects[..], [Effect::Agent(Action::Steer { text, origin: Some(_), .. })]
+            if text.ends_with("Also the docs") && !text.contains("<naive-origin")),
         "{effects:?}"
     );
     let (status, effects) = send(&claude["session_id"]);
@@ -377,7 +378,8 @@ fn a_message_joins_a_running_task_or_waits_for_its_turn_to_end() {
     team.finish(second.run, "Done");
     let next = team.submitted();
     assert_eq!(next.run.session, second.run.session);
-    assert!(next.text.ends_with("</naive-origin>\n\nAlso the docs"));
+    assert!(next.origin.is_some());
+    assert!(next.text.ends_with("Also the docs") && !next.text.contains("<naive-origin"));
     team.start(next.run);
     team.finish(next.run, "Docs too");
     team.finish(team.turn, "Waiting");
@@ -545,4 +547,31 @@ fn tools_can_answer_background_notifications_only_while_the_completed_run_is_liv
         }),
     );
     assert!(team.call(team.lead, "list_sessions", json!({})).is_err());
+}
+
+#[test]
+fn delegated_message_waiting_on_sync_is_delivered_when_sync_ends() {
+    let mut team = Team::new("");
+    let (child, work) = team.spawn("delegate_task", json!({"task":"One"}));
+    team.start(work.run);
+    team.finish(work.run, "Done");
+    team.settle();
+    let id = work.run.session;
+    team.app.begin_sync(id).unwrap();
+    let reply = team
+        .call(
+            team.lead,
+            "send_message",
+            json!({"session_id":child["session_id"],"message":"After sync"}),
+        )
+        .unwrap();
+    assert!(team.settle().is_empty());
+    assert_eq!(
+        reply.try_recv().unwrap().unwrap()["status"],
+        "queued until its turn ends"
+    );
+    team.rt.update(&mut team.app, Msg::HistorySynced(id, Ok(0)));
+    let next = team.submitted();
+    assert_eq!(next.run.session, id);
+    assert!(next.text.ends_with("After sync"));
 }

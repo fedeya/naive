@@ -4,7 +4,7 @@
 ---@alias Naive.RpcId integer|string
 ---@alias Naive.RpcCallback fun(result: table?, err: Naive.RpcError?)
 ---@alias Naive.RpcHandler fun(params: table, id: Naive.RpcId?, method: string)
----@alias Naive.HistoryDone fun(turns: Naive.HistoricalTurn[]?, reason?: string, older?: string, join?: fun(run: Naive.Run), prompt?: string)
+---@alias Naive.HistoryDone fun(turns: Naive.HistoricalTurn[]?, reason?: string, older?: string, join?: fun(run: Naive.Run), prompt?: string, native_turn_id?: string)
 
 ---@class Naive.Json
 ---@field null lightuserdata
@@ -78,7 +78,7 @@
 ---@field session integer Zero-based worker session index.
 ---@field progress fun(self: Naive.Run, key: string) Report progress without confirming delivery.
 ---@field activity fun(self: Naive.Run, key: string?) Set or clear temporary activity during a running turn.
----@field started fun(self: Naive.Run, native_id: string)
+---@field started fun(self: Naive.Run, native_id: string, native_turn_id?: string)
 ---@field delta fun(self: Naive.Run, item: string, text: string)
 ---@field final fun(self: Naive.Run, item: string, text: string)
 ---@field notice fun(self: Naive.Run, message: string)
@@ -91,6 +91,7 @@
 ---@field context fun(self: Naive.Run, used: integer, limit: integer) Report the tokens in the conversation and in the model's window.
 
 ---@class Naive.HistoricalTurn
+---@field native_turn_id? string Stable ID within the native conversation.
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field prompt string
 ---@field items? Naive.ItemSnapshot[]

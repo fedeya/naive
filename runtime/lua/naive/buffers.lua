@@ -202,14 +202,49 @@ return function(lent, entry_for)
     end
   end
 
+  local function frame_state(frame, focused)
+    local reader = frame.reader
+    return { key = frame.key, window = frame.host, buffer = frame.buffer,
+      focused = focused ~= nil and focused or frame.focused,
+      explicit = reader.explicit, top_index = reader.top and reader.top.index,
+      follow = reader.follow, top = position(reader.top),
+      cursor = position(reader.cursor), anchor = position(reader.anchor), rows = reader.rows,
+      width = frame.width, height = frame.height }
+  end
+
   function ui.document_state(key)
-    local frame = lent.staged_readers and lent.staged_readers[key] or find(key)
-    if frame then
-      local reader = frame.reader
-      return { buffer = frame.buffer, focused = frame.focused, explicit = reader.explicit, top_index = reader.top and reader.top.index,
-        follow = reader.follow, top = position(reader.top),
-        cursor = position(reader.cursor), anchor = position(reader.anchor), rows = reader.rows, width = frame.width, height = frame.height }
+    local frame
+    local source = lent.staged_readers or presented
+    if key == nil then
+      for _, entry in pairs(source) do
+        if entry.focused then frame = entry break end
+      end
+    elseif type(key) == "number" then
+      for _, entry in pairs(source) do
+        if entry.host == key then
+          frame = entry
+          if entry.focused then break end
+        end
+      end
+      if not frame then
+        local saved
+        for _, slot in pairs(slots) do
+          if slot.host == key and slot.last then
+            saved = slot.last
+            if slot.focused then break end
+          end
+        end
+        if saved then
+          local copy = {}
+          for k, v in pairs(saved) do copy[k] = v end
+          copy.focused = false
+          return copy
+        end
+      end
+    else
+      frame = lent.staged_readers and lent.staged_readers[key] or find(key)
     end
+    if frame then return frame_state(frame) end
   end
 
   function ui.document_row(reader, target)
@@ -290,6 +325,7 @@ return function(lent, entry_for)
     slot.ids[buffer] = slot.ids[buffer] or {}
     slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
     slot.homes[buffer], slot.focused = frame.home, frame.focused
+    slot.last = frame_state(frame)
   end
 
   local function search_pages(next_page, hidden, opts, query, from, frame, cell, doc)
@@ -472,6 +508,18 @@ return function(lent, entry_for)
         assert(valid(), "stale document")
         return view:slice(a, z)
       end
+      function doc:link(p)
+        assert(valid(), "stale document")
+        local at = p or reader.cursor
+        if not at then return nil end
+        return view:link_at(at)
+      end
+      function doc:line(p)
+        assert(valid(), "stale document")
+        local at = p or reader.cursor
+        if not at then return nil end
+        return view:line_text(at)
+      end
       function doc:advance_bytes(p, bytes)
         assert(valid(), "stale document")
         assert(math.type(bytes) == "integer", "invalid offset")
@@ -597,6 +645,14 @@ return function(lent, entry_for)
         end
         if updates[ctx] and updates[ctx].follow ~= nil then return updates[ctx].follow end
         return reader.follow
+      end
+      function access:open_link(p)
+        assert(valid(), "stale document")
+        local at = p or reader.cursor
+        local link = at and view:link_at(at)
+        if not link or not node.on_link then return false end
+        node.on_link(link)
+        return true
       end
       ctx.reader = access
       return ctx, offset

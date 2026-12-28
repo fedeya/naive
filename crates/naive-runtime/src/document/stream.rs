@@ -22,6 +22,9 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         .unwrap_or_default();
     let mut prefix = Vec::new();
     let mut spans = Vec::new();
+    let mut replacements = Vec::new();
+    let mut marker = String::new();
+    let mut tone = String::new();
     let mut skip = inset;
     for (text, style) in row.spans() {
         let cut = skip.min(text.len());
@@ -33,7 +36,22 @@ fn line(index: usize, row: TextRow) -> SourceLine {
             italic: style.italic,
         };
         if cut > 0 {
-            prefix.push(span(&text[..cut]));
+            let part = &text[..cut];
+            if part.contains('▎') {
+                tone = style.tone.into()
+            }
+            if row.decorative_prefix() {
+                prefix.push(span(part));
+            } else {
+                for (source, display) in row.markers(part) {
+                    let start = marker.len();
+                    marker.push_str(source);
+                    if let Some(shown) = display {
+                        replacements.push((start..marker.len(), shown.into()));
+                    }
+                    spans.push(span(source));
+                }
+            }
         }
         if cut < text.len() {
             spans.push(span(&text[cut..]));
@@ -41,17 +59,16 @@ fn line(index: usize, row: TextRow) -> SourceLine {
     }
     let continuation = rest.map(|text| Span {
         text,
-        style: prefix
-            .iter()
-            .find(|s| s.text.contains('▎'))
-            .map_or_else(String::new, |s| s.style.clone()),
+        style: tone,
         ..Default::default()
     });
-    let mut byte = 0;
+    let mut byte = marker.len();
     let mut column = row.inset;
     let mut text = row.text;
-    text.drain(..inset);
-    let mut glyphs = text.graphemes(true);
+    if inset > 0 {
+        text.replace_range(..inset, &marker);
+    }
+    let mut glyphs = text[byte..].graphemes(true);
     let mut offset = |target| {
         while column < target {
             let Some(g) = glyphs.next() else { break };
@@ -72,6 +89,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         id: (index + 1).to_string(),
         text,
         prefix,
+        replacements,
         background: row.background.map(String::from),
         words: row.background.map(|_| false),
         padding: row.background.is_some(),
@@ -622,12 +640,37 @@ mod tests {
         let code = build("```rs\naa bbbbbb\n```", 8)?;
         assert_eq!(code.rows[0].text, "aa bbb");
         let list = build("- first\n  - second", 40)?;
+        assert_eq!(list.rows[0].indent, 0);
+        assert_eq!(list.source.cells(0)[0], (0..1, 0..1));
+        assert_eq!(list.source.text(0), "- first");
+        assert_eq!(list.source.text(1), "  - second");
+        assert_eq!(
+            list.source.copy(&list.source.visual(0, 10, Shape::Line)),
+            "- first\n  - second"
+        );
         assert!(
             list.rows
                 .iter()
                 .flat_map(|r| &r.spans)
                 .any(|s| s.text.contains('◦') && !s.style.is_empty())
         );
+        let ordered = build("10. [x] first\n11. [ ] second", 40)?;
+        assert_eq!(ordered.rows[0].text, "☑ first");
+        assert_eq!(ordered.source.text(0), "10. [x] first");
+        assert_eq!(ordered.source.text(1), "11. [ ] second");
+        assert_eq!(ordered.source.cells(0)[0], (0..1, 0..7));
+        let nested = build("> - [x] [first](a) [second](b)", 10)?;
+        assert_eq!(nested.source.text(0), "> - [x] first second");
+        assert_eq!(nested.rows[0].text, "▎ ☑ first ");
+        assert_eq!(nested.rows[1].indent, 4);
+        assert_eq!(nested.rows[1].spans[0].text, "▎   ");
+        let actions = &nested.item.lines[0].actions;
+        assert_eq!(actions[0].range, 8..13);
+        assert_eq!(actions[1].range, 14..20);
+        let code = build("> ```\n> alpha beta\n> ```", 10)?;
+        assert_eq!(code.source.text(0), "alpha beta");
+        assert_eq!(code.rows[0].indent, 3);
+        assert_eq!(code.rows[1].indent, 3);
         for prefix in ["> ", "- "] {
             let md = format!(
                 "{prefix}| a | b |\n{}|---|---|\n{}| c | d |",
@@ -825,8 +868,8 @@ mod tests {
         assert_eq!(wide.layout.source.lines(), 7);
         assert_eq!(wide.layout.source.first_row(1), 1);
         assert_eq!(wide.layout.source.first_row(2), 3);
-        assert_eq!(wide.layout.source.text(3), "one two three four five");
-        assert_eq!(wide.layout.source.text(4), "six seven eight nine");
+        assert_eq!(wide.layout.source.text(3), "- one two three four five");
+        assert_eq!(wide.layout.source.text(4), "> six seven eight nine");
         assert_eq!(wide.layout.source.text(5), "one");
         stream.resize(16)?;
         let pending = mount(16, Some(&wide))?;

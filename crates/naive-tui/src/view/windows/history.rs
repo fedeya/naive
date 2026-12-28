@@ -23,6 +23,8 @@ fn history(count: usize, older: Option<String>) -> App {
         older,
         result: Ok((0..count)
             .map(|n| HistoricalTurn {
+                provider_change: None,
+                native_turn_id: None,
                 duration_ms: None,
                 prompt: n.to_string(),
                 items: vec![],
@@ -74,6 +76,8 @@ async fn fill_uses_the_rendered_height_and_stops_when_full() {
         conversation: conversation.clone(),
         older: Some("more".into()),
         result: Ok(vec![HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
             duration_ms: None,
             prompt: "wrapped ".repeat(500),
             items: vec![],
@@ -170,6 +174,8 @@ fn older_images_fill_the_space_above_the_latest_turn() {
             conversation,
             older: None,
             result: Ok(vec![HistoricalTurn {
+                provider_change: None,
+                native_turn_id: None,
                 duration_ms: None,
                 prompt: "Show the palette".into(),
                 items: vec![ItemSnapshot {

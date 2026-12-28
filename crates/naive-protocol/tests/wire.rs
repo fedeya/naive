@@ -161,10 +161,14 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
     let mut live = LiveTurn::submitted("p".into(), &submission);
     let at = json!({"session":0,"index":0});
     let expected = json!({"activity":0,"provider":"p","conversation":null,"outcome":null,
-        "turn":{"id":at,"prompt":"go","prompt_status":"Running","status":"Sending",
+        "turn":{"id":at,"uuid":submission.turn_uuid,"prompt":"go","prompt_status":"Running","status":"Sending",
             "items":[],"item_index":{},"requests":[],"origin":null,"provider_change":null,
             "activity":null,"notice":null,"progress":"sending","draft_revision":null,"steering":null}
     });
+    let mut legacy = expected.clone();
+    legacy["turn"].as_object_mut().unwrap().remove("uuid");
+    let restored: SharedLiveTurn = serde_json::from_value(legacy).unwrap();
+    assert_eq!(restored.live().uuid().get_version_num(), 7);
     let shared = SharedLiveTurn::from(LiveTurn::submitted("p".into(), &submission));
     assert_eq!(serde_json::to_value(&shared).unwrap(), expected);
     golden::<DaemonReply>(
@@ -199,6 +203,7 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
     live.request(&Action::Steer {
         run: submission.run,
         text: "steer".into(),
+        origin: None,
     });
     let shared: SharedLiveTurn =
         serde_json::from_value(serde_json::to_value(live).unwrap()).unwrap();

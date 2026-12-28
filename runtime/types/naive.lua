@@ -4,7 +4,7 @@
 ---@alias Naive.Status "preparing"|"new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
 ---@alias Naive.Split "right"|"down"
 ---@alias Naive.SessionId integer One-based UI session ID.
----@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"|"request.decline"
+---@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"
 ---@alias Naive.Mapping function|string
 ---Chooses the action for a key before the program receives it. Return nil to pass the key through.
 ---@alias Naive.KeyExpression fun(): Naive.Mapping?
@@ -68,6 +68,12 @@
 ---@field scan (fun(): string[])|(fun(done: fun(paths: string[]), opts?: {host?: string})) Directories directly under the search roots.
 ---@field open fun(path: string, opts?: {host?: string})
 
+---@class Naive.IncompleteSession
+---@field id Naive.SessionId
+---@field provider string
+---@field updated_at integer
+---@field offline boolean
+
 ---@class Naive.Session
 ---@field conversation Naive.Conversation
 ---@field options Naive.SessionOption[] Empty until the backend connects.
@@ -114,6 +120,7 @@
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
 ---@class Naive.Turn
+---@field uuid string Matches SearchHit.turn_uuid for a saved turn.
 ---@field run integer Stable within this session as older turns are loaded.
 ---@field structure integer Changes when output may have been replaced.
 ---@field notice? string
@@ -164,7 +171,29 @@
 ---@field prompt? string Send as the first message.
 ---@field consume? string Clear this exact active parent draft on creation. Not with cwd.
 
+---@class Naive.SearchOptions
+---@field sessions? (Naive.SessionId|string)[] Session IDs or UUIDs. An empty list matches nothing.
+---@field limit? integer Defaults to 20, capped at 100.
+---@field offset? integer Number of matches to skip.
+
+---@class Naive.SearchHit
+---@field uuid string Session UUID.
+---@field session? Naive.SessionId
+---@field turn_uuid string
+---@field seq integer
+---@field offset integer Number of newer turns when the query ran.
+---@field match_in "prompt"|"body"
+---@field snippet string
+---@field history_complete boolean
+
+---@class Naive.SearchPage
+---@field matches Naive.SearchHit[] Most recently active sessions first, newest turns first within each session.
+---@field has_more boolean
+
+---@alias Naive.SearchCallback fun(page: Naive.SearchPage?, reason: string?)
+
 ---@class Naive.Sessions
+---@field search fun(query: string, opts?: Naive.SearchOptions|Naive.SearchCallback, done?: Naive.SearchCallback): Naive.SearchPage?, string?
 ---@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
 ---@field on_delete fun(callback: fun(id: integer): string[]?): function?
 ---@field edit fun()
@@ -184,6 +213,9 @@
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
 ---@field set_backend fun(name: string, options?: table<string,string>) Choose who answers the next prompt between turns.
+---@field incomplete fun(done?: fun(rows: Naive.IncompleteSession[]?, reason: string?)): Naive.IncompleteSession[]?, string? List incomplete local histories in the daemon.
+---@field backfill fun(id: Naive.SessionId, done?: fun(saved: boolean?, reason: string?)): boolean?, string? Archive one page in the daemon. False when deferred or complete.
+---@field sync fun(id: Naive.SessionId, done?: fun(count: integer?, reason: string?)): integer?, string? Append external turns to an idle local conversation.
 ---@field load_older fun(id: Naive.SessionId, limit: integer, done?: fun(changed: boolean, more: boolean)): boolean, boolean Wait for an earlier page. Returns whether it loaded and whether more remain.
 ---@field focus fun(id: Naive.SessionId, opts?: {follow?: boolean}) Request a live snapshot of an idle provider thread with follow.
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
@@ -308,7 +340,7 @@
 ---@field text? string Supply text, spans or media.
 ---@field spans? Naive.DocumentSpan[] Concatenated source with inline styles.
 ---@field prefix? Naive.Span|Naive.Span[] Decoration before the first display row.
----@field continuation? Naive.Span|Naive.Span[] Equal-width decoration for subsequent rows.
+---@field continuation? Naive.Span|Naive.Span[] Decoration of independent width on wrapped rows. Defaults to spaces matching the prefix.
 ---@field fill? Naive.Span One cell repeated across an empty line.
 ---@field style? Naive.Style
 
@@ -360,6 +392,8 @@
 ---@field next_item fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, count: integer): Naive.DocumentPosition?
 ---@field item_bounds fun(self: Naive.DocumentReader, item: string, count: integer): Naive.DocumentPosition?, Naive.DocumentPosition?
 ---@field slice fun(self: Naive.DocumentReader, first: Naive.DocumentPosition, last: Naive.DocumentPosition): string
+---@field link fun(self: Naive.DocumentReader, pos?: Naive.DocumentPosition): string? Action destination at pos, or at the cursor.
+---@field line fun(self: Naive.DocumentReader, pos?: Naive.DocumentPosition): string? Logical line text at pos, or at the cursor.
 ---@field advance_bytes fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, bytes: integer): Naive.DocumentPosition?
 ---@field find fun(self: Naive.DocumentReader, query: string, opts?: Naive.FindOptions): Naive.DocumentMatch? Search visible content without moving.
 
@@ -389,6 +423,7 @@
 ---@class Naive.ReaderActions
 ---@field id Naive.ReaderId
 ---@field follow fun(self: Naive.ReaderActions, enabled?: boolean): boolean
+---@field open_link fun(self: Naive.ReaderActions, pos?: Naive.DocumentPosition): boolean Invoke the document's on_link handler at pos, or at the cursor.
 ---@field jump fun(self: Naive.ReaderActions, item: string) Move to the start of an item on the next mount.
 ---@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition, opts?: {extend?: boolean, center?: boolean}) Extend keeps the selection. Center applies when the row is offscreen.
 ---@field highlight fun(self: Naive.ReaderActions, query?: string, opts?: Naive.HighlightOptions) Mark the matches of a query, or nil to clear them.
@@ -761,6 +796,19 @@
 ---@field buffer Naive.Document
 ---@field cancelled? boolean Skip the remaining listeners and the rest of the mapping.
 
+---@class Naive.JumpEvent
+---@field location Naive.Location Origin location recorded before moving elsewhere.
+---@field cancelled? boolean Stop remaining listeners.
+
+---@class Naive.Locations
+---@field current fun(opts?: {session?: Naive.Session, window?: Naive.Window, doc?: table, tab?: string|false, ctx?: Naive.DocumentAction}): Naive.Location?
+---@field same fun(a?: Naive.Location, b?: Naive.Location): boolean
+---@field valid fun(loc?: Naive.Location): boolean
+---@field describe fun(loc: Naive.Location, session?: Naive.Session, win?: Naive.Window): string, string?
+---@field mark fun(loc?: Naive.Location): boolean Dispatch a `jump` event with this origin (or the current location).
+---@field jump fun(loc: Naive.Location): boolean Navigate to a location without triggering re-entrant `jump` events.
+---@field navigating fun(): boolean Whether `jump` is currently restoring a saved location.
+
 ---@class Naive.SelectionEvent
 ---@field text string Wrapped rows are joined and line numbers are left out.
 
@@ -824,7 +872,8 @@
 ---| (fun(name: "session.before_backend_change", callback: fun(event: Naive.BackendChange), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.create"|"session.enter", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "storage.ready", callback: fun(), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.create"|"session.enter"|"session.synced", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.open_requested", callback: fun(event: Naive.TerminalOpenEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.bell", callback: fun(event: Naive.TerminalEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())
@@ -885,6 +934,7 @@
 ---@field try_action fun(callback: function): boolean, unknown, boolean
 ---@field after_action fun(callback: fun())
 ---@field tabs Naive.Tabs
+---@field locations Naive.Locations
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
 ---@field agent {ask: (fun(opts: Naive.AskOptions): unknown, string?), default: (fun(): string), defaults: {agent?: string, models: table<string, string>, timeout: integer}, providers: table<string, fun(question: Naive.Question): unknown, string?>} Ask an installed agent one question from a suspendable action.

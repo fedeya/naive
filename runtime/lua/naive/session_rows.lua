@@ -99,6 +99,8 @@ local insert = { "<Cmd>prompt.insert<CR>", desc = "Write a prompt" }
 local keys = {
   sessions = {
     i = insert,
+    d = { organize.settle, desc = "Settle session" },
+    D = { organize.delete, desc = "Delete session" },
     ["."] = { function(row, ctx, view)
       if view.rows.rooted or not row or not row.project then return end
       organize.root(row.project)
@@ -106,7 +108,11 @@ local keys = {
     end, desc = "Show this project alone" },
     ["-"] = { function(_, ctx, view) M.leave_root(ctx, view) end, desc = "Show every project" },
   },
-  settled = { i = insert },
+  settled = {
+    i = insert,
+    d = { organize.settle, desc = "Reopen session" },
+    D = { organize.delete, desc = "Delete session" },
+  },
 }
 
 ---Create the lists of a resource. Call it outside of rendering.

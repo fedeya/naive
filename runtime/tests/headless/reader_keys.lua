@@ -477,8 +477,8 @@ for _, rhs in ipairs {
   "fzx",
   "di(x",
   "fzi!<CR>",
-  "fz<leader>ay",
-  "fz<leader>x",
+  "fzgay",
+  "fzgax",
   "vfz<Esc>n",
   "Hn",
   "Tn",
@@ -505,7 +505,7 @@ safe:lua([[
   naive.windows.open(doc, { split = "right" })
 ]])
 check_edges("n")
-for _, rhs in ipairs { "fzn", "fzyw", "fz<leader>ay", "fz<leader>x", "Hn", "Tn", "J", "vfz<Esc>n" } do
+for _, rhs in ipairs { "fzn", "fzyw", "fzgay", "fzgax", "Hn", "Tn", "J", "vfz<Esc>n" } do
   failed(rhs)
   if rhs:sub(1, 1) == "v" then
     safe:feed("<Esc>")
